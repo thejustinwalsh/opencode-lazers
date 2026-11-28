@@ -14,22 +14,31 @@ export function sinceBaseValue(request: ReviewRequest) {
 export function sinceBaseChoices(input: {
   request: ReviewRequest
   baselines: readonly CodeReviewReviewedBaseline[]
+  revisions: readonly Revision[]
   attempts: readonly AttemptChoice[]
+  implicitHeadAttemptID?: string | null
 }): SinceChoice[] {
-  const { request, baselines, attempts } = input
+  const { request, baselines, revisions, attempts } = input
+  const headAttemptID = request.headAttemptID ?? input.implicitHeadAttemptID ?? undefined
+  if (!headAttemptID) return []
   const choices = [
     ...baselines
-      .filter((baseline) => baseline.identity.attemptID !== request.headAttemptID)
+      .filter((baseline) =>
+        validBaselineAttempt(baseline.identity.attemptID, headAttemptID, revisions),
+      )
       .map((baseline) => ({
         value: `comparison:${baseline.comparisonID}`,
         label: `Reviewed · ${new Date(baseline.reviewedAt * 1000).toLocaleDateString()}`,
       })),
     ...attempts
-      .filter((attempt) => attempt.value !== request.headAttemptID)
+      .filter((attempt) => validBaselineAttempt(attempt.value, headAttemptID, revisions))
       .map((attempt) => ({ value: `attempt:${attempt.value}`, label: attempt.label })),
   ]
   const selected = sinceBaseValue(request)
-  return selected && !choices.some((choice) => choice.value === selected)
+  const selectedAttemptID = selectedBaseAttempt(request, baselines)
+  return selected &&
+    validBaselineAttempt(selectedAttemptID, headAttemptID, revisions) &&
+    !choices.some((choice) => choice.value === selected)
     ? [...choices, { value: selected, label: "Previously selected baseline" }]
     : choices
 }
@@ -64,6 +73,7 @@ export function sinceBaseRequest(input: {
   request: ReviewRequest
   baselines: readonly CodeReviewReviewedBaseline[]
   revisions: readonly Revision[]
+  implicitHeadAttemptID?: string | null
 }): ReviewRequest | undefined {
   const { value, request, baselines, revisions } = input
   const baseComparisonID = value.startsWith("comparison:")
@@ -76,12 +86,17 @@ export function sinceBaseRequest(input: {
       ? value.slice("attempt:".length)
       : undefined
   if (!baseComparisonID && !baseAttemptID) return undefined
-  const headAttemptID = request.headAttemptID
+  const headAttemptID = request.headAttemptID ?? input.implicitHeadAttemptID ?? undefined
+  if (!headAttemptID) return undefined
+  const selectedBaseAttemptID =
+    baseAttemptID ??
+    baselines.find((baseline) => baseline.comparisonID === baseComparisonID)?.identity.attemptID
+  if (!validBaselineAttempt(selectedBaseAttemptID, headAttemptID, revisions)) return undefined
   const base = revisions.find((revision) => revision.attemptID === baseAttemptID)
-  const head = revisions.find((revision) => revision.attemptID === headAttemptID)
+  const head = revisions.find((revision) => revision.attemptID === request.headAttemptID)
   const keepHead =
-    headAttemptID &&
-    headAttemptID !== baseAttemptID &&
+    request.headAttemptID &&
+    request.headAttemptID !== baseAttemptID &&
     (!base || !head || head.attemptNumber > base.attemptNumber)
   return {
     mode: "since",
@@ -97,4 +112,16 @@ function selectedBaseAttempt(
   if (!request.baseComparisonID) return request.baseAttemptID
   return baselines.find((baseline) => baseline.comparisonID === request.baseComparisonID)?.identity
     .attemptID
+}
+
+function validBaselineAttempt(
+  baseAttemptID: string | null | undefined,
+  headAttemptID: string | undefined,
+  revisions: readonly Revision[],
+) {
+  if (!baseAttemptID || !headAttemptID) return true
+  if (baseAttemptID === headAttemptID) return false
+  const base = revisions.find((revision) => revision.attemptID === baseAttemptID)
+  const head = revisions.find((revision) => revision.attemptID === headAttemptID)
+  return !base || !head || base.attemptNumber < head.attemptNumber
 }

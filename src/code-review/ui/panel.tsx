@@ -48,6 +48,7 @@ import { rpcReviewTransport } from "./transport.ts"
 import type { IntegrationTarget, ReviewTransport } from "./transport.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { reviewPinState } from "./adapters/navigation.ts"
+import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
 import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
 import { applyReviewTarget } from "./loading/navigation.ts"
 import { comparisonMatchesRequest } from "./adapters/comparison-request.ts"
@@ -417,18 +418,26 @@ export function ReviewPanel(
   const [markingReviewed, setMarkingReviewed] = createSignal(false)
   const markReviewed = async () => {
     const t = transport()
+    const ownerTaskID = taskID()
     const resolved = selectedComparison()
-    if (!t || !resolved?.available || markingReviewed()) return
+    if (!t || !ownerTaskID || !resolved?.available || markingReviewed()) return
     setMarkingReviewed(true)
     try {
-      const baseline = await t.markReviewed(resolved, crypto.randomUUID(), ctx.signal)
-      choices.addBaseline(baseline)
-      setNotice("This comparison is marked as reviewed. This does not approve the task.")
-    } catch (error) {
-      if (!ctx.signal.aborted)
-        setNotice(
-          `Could not mark this comparison reviewed: ${error instanceof Error ? error.message : String(error)}`,
-        )
+      await markReviewedForTask({
+        transport: t,
+        comparison: resolved,
+        taskID: ownerTaskID,
+        signal: ctx.signal,
+        currentTaskID: () => taskID(),
+        currentTransport: () => transport(),
+        addBaseline: choices.addBaseline,
+        onSuccess: () =>
+          setNotice("This comparison is marked as reviewed. This does not approve the task."),
+        onError: (error) =>
+          setNotice(
+            `Could not mark this comparison reviewed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+      })
     } finally {
       setMarkingReviewed(false)
     }
@@ -587,7 +596,9 @@ export function ReviewPanel(
     sinceBaseChoices({
       request: view().request,
       baselines: choices.baselines(),
+      revisions: revisions(),
       attempts: attemptOptions(),
+      implicitHeadAttemptID: latestRetainedAttemptID(),
     })
   const sinceHeadOptions = () =>
     sinceHeadChoices({
@@ -614,6 +625,7 @@ export function ReviewPanel(
       request: chosen(),
       baselines: choices.baselines(),
       revisions: revisions(),
+      implicitHeadAttemptID: latestRetainedAttemptID(),
     })
     if (next) setRequest(next)
   }

@@ -130,7 +130,8 @@ export function createRetainedChoices(input: {
     ...(baselinePage()?.baselines ?? []),
     ...(baselineOwner === baselineInput() ? baselineExtra() : []),
   ]
-  const addBaseline = (baseline: CodeReviewReviewedBaseline) => {
+  const addBaseline = (baseline: CodeReviewReviewedBaseline, expectedTaskID: string) => {
+    if (baseline.taskID !== expectedTaskID || baselineInput()?.taskID !== expectedTaskID) return
     if (baselines().some((entry) => entry.baselineID === baseline.baselineID)) return
     setBaselineExtra((rows) => [baseline, ...rows])
   }
