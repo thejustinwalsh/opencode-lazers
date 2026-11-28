@@ -1,0 +1,349 @@
+diff --git a/src/streams/host-source.test.ts b/src/streams/host-source.test.ts
+index 581d41850..375dcf7e4 100644
+--- a/src/streams/host-source.test.ts
++++ b/src/streams/host-source.test.ts
+@@ -154,6 +154,26 @@ test("seek to a key places it at the center or the start; a missing key rejects"
+   stream.close()
+ })
+ 
++test("a host key near the head fills the window and reverses without changing its size", async () => {
++  const stream = openHostStream(source(fresh(100)), {
++    filter: {},
++    window: 10,
++    anchor: { key: [3] },
++    runtime: undefined as never,
++  })
++  try {
++    await stream.ready()
++    expect(ids(stream)).toEqual(range(1, 10))
++    expect([stream.before, stream.after]).toEqual([0, "more"])
++    await stream.slide(3)
++    expect(ids(stream)).toEqual(range(4, 13))
++    await stream.slide(-3)
++    expect(ids(stream)).toEqual(range(1, 10))
++  } finally {
++    stream.close()
++  }
++})
++
+ test("a hint after new rows updates the window; an unchanged window emits nothing", async () => {
+   const state = fresh(5)
+   const stream = openHostStream(source(state), {
+diff --git a/src/streams/reader-worker.test.ts b/src/streams/reader-worker.test.ts
+index d925d2fbd..819197b7d 100644
+--- a/src/streams/reader-worker.test.ts
++++ b/src/streams/reader-worker.test.ts
+@@ -90,6 +90,31 @@ test("seek(key) centres the window on the key and clamps at both ends", async ()
+   h.stream.close()
+ })
+ 
++test("a start-key window near an end stays full and reversible for both sort directions", async () => {
++  for (const tier of ["shared", "transfer", "copy"] as const) {
++    for (const order of ["id", "newest"] as const) {
++      const ordered = order === "id" ? range(1, 10_000) : range(1, 10_000).reverse()
++      const h = openHarness(pool, itemSource, {
++        filter: {},
++        order,
++        anchor: { key: [ordered.at(-3)!], place: "start" },
++        window: 100,
++        tier,
++      })
++      try {
++        const tail = await h.next()
++        expect(tail.ids).toEqual(ordered.slice(-100))
++        expect(tail.header.before).toBe(9_900)
++        expect(tail.header.after).toBe(0)
++        expect((await h.slide(-25)).ids).toEqual(ordered.slice(-125, -25))
++        expect((await h.slide(25)).ids).toEqual(ordered.slice(-100))
++      } finally {
++        h.stream.close()
++      }
++    }
++  }
++})
++
+ test("windows follow SQL OFFSET truth for every order, with ties and nulls, across random slides", async () => {
+   const query = (order: string, group: string | undefined) => {
+     const where = group ? "WHERE grp = ?" : ""
+diff --git a/test/observation-panels/tasks-streams.test.ts b/test/observation-panels/tasks-streams.test.ts
+index 72cafeaa0..c5218f85e 100644
+--- a/test/observation-panels/tasks-streams.test.ts
++++ b/test/observation-panels/tasks-streams.test.ts
+@@ -647,6 +647,48 @@ test("scrolling down and back up slides the window without moving what is read",
+   })
+ })
+ 
++test("enlarging the Tasks window near the tail preserves a full reversible range", async () => {
++  await withPanel(async (h) => {
++    const order = storedOrder(
++      "retired=0 AND bucket IN ('running','queued','paused','blocked','open')",
++    )
++    const { list, setFit, dispose } = h.host.taskListHarness(
++      {
++        open: (input: never) => h.service.open(input),
++        slide: (stream: string, delta: number) => h.service.slide({ stream, delta }),
++        seek: (stream: string, anchor: never) => h.service.seek({ stream, anchor }),
++        read: (stream: string) => h.service.read({ stream }),
++        touch: (stream: string) => h.service.touch({ stream }),
++        close: async (stream: string) => void h.service.close({ stream }),
++        onChanged: () => () => {},
++      },
++      PROJECT,
++      SESSION,
++      order.at(-3)!,
++    ) as {
++      list: import("../../src/tasks/panel-streams.ts").TaskList
++      setFit(fit: number): void
++      dispose(): void
++    }
++    const held = () => list.rows().map(({ row }) => row.taskID)
++    try {
++      await until(() => list.loaded())
++      expect(held()).toEqual(order.slice(-70))
++      setFit(40)
++      await until(() => list.loaded())
++      expect(held()).toEqual(order.slice(-90))
++      list.slide(-25)
++      await until(() => list.after() !== 0)
++      expect(held()).toEqual(order.slice(-115, -25))
++      list.slide(25)
++      await until(() => list.after() === 0)
++      expect(held()).toEqual(order.slice(-90))
++    } finally {
++      dispose()
++    }
++  })
++})
++
+ test("expanding a row opens one dependency stream and collapsing closes it", async () => {
+   await withPanel(async (h) => {
+     await until(() => h.topLevel().length > 0)
+diff --git a/test/streams/dom-entry.tsx b/test/streams/dom-entry.tsx
+index 40848d67d..199a579f6 100644
+--- a/test/streams/dom-entry.tsx
++++ b/test/streams/dom-entry.tsx
+@@ -3,6 +3,7 @@ import { render } from "solid-js/web"
+ import {
+   createStream,
+   type GuiStreamOptions,
++  type GuiStream,
+   type StreamsTransport,
+ } from "../../src/streams/gui.ts"
+ import { sourceRef } from "../../src/streams/source.ts"
+@@ -18,8 +19,10 @@ export function harness(
+   visible = 50,
+ ) {
+   const [options, setOptions] = createSignal(initial)
++  let current!: GuiStream<typeof itemColumns>
+   const dispose = render(() => {
+     const stream = createStream(transport, source, options)
++    current = stream
+     return (
+       <div>
+         <span aria-label="range">
+@@ -32,5 +35,5 @@ export function harness(
+       </div>
+     )
+   }, root)
+-  return { dispose, setOptions }
++  return { dispose, setOptions, stream: () => current }
+ }
+diff --git a/test/streams/gui.test.tsx b/test/streams/gui.test.tsx
+index 3cab3474f..827ae81d2 100644
+--- a/test/streams/gui.test.tsx
++++ b/test/streams/gui.test.tsx
+@@ -4,7 +4,8 @@ import solid from "vite-plugin-solid"
+ import { build } from "vite"
+ import { fileURLToPath, pathToFileURL } from "node:url"
+ import { createStreamsService, type StreamsService } from "../../src/streams/rpc.ts"
+-import type { StreamsTransport } from "../../src/streams/gui.ts"
++import type { ChangedEvent, StreamsTransport } from "../../src/streams/gui.ts"
++import type { StreamFrame } from "../../src/streams/contract.ts"
+ import { seedItems, testPool, type SeededDatabase } from "../../src/streams/test-harness.ts"
+ import type { ReaderPool } from "../../src/streams/pool.ts"
+ 
+@@ -93,7 +94,13 @@ function wire(service: StreamsService) {
+       () => void listeners.delete(listener as never)
+     ),
+   }
+-  return { transport, calls }
++  return {
++    transport,
++    calls,
++    emit: (event: ChangedEvent) => {
++      for (const listener of listeners) listener(event as never)
++    },
++  }
+ }
+ 
+ const open = async () => {
+@@ -158,3 +165,127 @@ test("readWindow reads one window and closes its stream", async () => {
+   expect(calls).toEqual(["open", "close"])
+   expect(service.size).toBe(0)
+ })
++
++/** Real reader and RPC frames, with only delivery delays and service loss injected. */
++async function recoveryHarness() {
++  const root = dom.document.createElement("main")
++  dom.document.body.append(root)
++  const service = createStreamsService({ pool, changed: () => {} })
++  const wired = wire(service)
++  let streamID = ""
++  let opens = 0
++  let read: StreamsTransport["read"] = async (stream) => {
++    try {
++      return await service.read({ stream })
++    } catch (error) {
++      if (error instanceof Error && error.name === "UnknownStreamError")
++        throw { type: "unknown_stream", stream }
++      throw error
++    }
++  }
++  const normalRead = read
++  const transport: StreamsTransport = {
++    ...wired.transport,
++    open: async (input) => {
++      streamID = input.stream
++      opens++
++      return wired.transport.open(input)
++    },
++    read: (stream) => read(stream),
++  }
++  const api = mount(root as never, transport, { filter: {}, order: "id", window: 60 })
++  await until(() => api.stream().loaded())
++  return {
++    api,
++    service,
++    emit: wired.emit,
++    opens: () => opens,
++    first: () => Number(api.stream().items()[0]?.id),
++    lose: () => service.close({ stream: streamID }),
++    delayReads: (handler: typeof read) => (read = handler),
++    normalRead,
++    dispose: () => {
++      api.dispose()
++      service.dispose()
++      root.remove()
++    },
++  }
++}
++
++test("a lost GUI stream resumes its current window rather than its opening position", async () => {
++  const h = await recoveryHarness()
++  try {
++    h.api.stream().slide(25)
++    await until(() => h.first() === 26)
++    expect(h.first()).toBe(26)
++    h.lose()
++    h.emit("resync")
++    await until(() => h.opens() === 2 && h.api.stream().loaded())
++    await tick()
++    expect(h.first()).toBe(26)
++  } finally {
++    h.dispose()
++  }
++})
++
++test("a response from before recovery cannot replace the reopened window", async () => {
++  const h = await recoveryHarness()
++  const delayed = Promise.withResolvers<StreamFrame>()
++  try {
++    for (const first of [26, 51, 76]) {
++      h.api.stream().slide(25)
++      await until(() => h.first() === first)
++      expect(h.first()).toBe(first)
++    }
++    let oldFrame: StreamFrame | undefined
++    h.delayReads(async (stream) => {
++      oldFrame = await h.normalRead(stream)
++      return delayed.promise
++    })
++    h.emit("resync")
++    await until(() => oldFrame !== undefined)
++    h.delayReads(h.normalRead)
++    h.lose()
++    h.emit("resync")
++    await until(() => h.opens() === 2)
++    await tick()
++    h.api.stream().seek({ key: [300], place: "start" })
++    await until(() => h.first() === 300)
++    expect(h.first()).toBe(300)
++    delayed.resolve(oldFrame!)
++    await tick()
++    expect(h.first()).toBe(300)
++    h.api.stream().slide(-25)
++    await until(() => h.first() === 275)
++    expect(h.first()).toBe(275)
++  } finally {
++    delayed.resolve({ seq: 0, data: "" })
++    h.dispose()
++  }
++})
++
++test("simultaneous lost-stream replies share one reopen", async () => {
++  const h = await recoveryHarness()
++  const lost = Promise.withResolvers<void>()
++  let reads = 0
++  try {
++    h.delayReads(async (stream) => {
++      reads++
++      await lost.promise
++      throw { type: "unknown_stream", stream }
++    })
++    h.lose()
++    h.emit("resync")
++    h.emit("resync")
++    await until(() => reads === 2)
++    expect(reads).toBe(2)
++    h.delayReads(h.normalRead)
++    lost.resolve()
++    await until(() => h.opens() >= 2)
++    await tick()
++    expect(h.opens()).toBe(2)
++  } finally {
++    lost.resolve()
++    h.dispose()
++  }
++})
+diff --git a/test/task-panel/fixtures/tasks-dom-entry.ts b/test/task-panel/fixtures/tasks-dom-entry.ts
+index 654b552f5..b92d0b8dd 100644
+--- a/test/task-panel/fixtures/tasks-dom-entry.ts
++++ b/test/task-panel/fixtures/tasks-dom-entry.ts
+@@ -1,4 +1,6 @@
+-import { createComponent, createSignal } from "solid-js"
++import { createComponent, createRoot, createSignal } from "solid-js"
++import { createTaskList } from "../../../src/tasks/panel-streams.ts"
++import type { StreamsTransport } from "../../../src/streams/gui.ts"
+ import { render } from "solid-js/web"
+ import { LinkHandler, Panel } from "@opencode/plugin/gui"
+ import type { Panel as PanelContribution } from "@opencode/plugin/gui"
+@@ -18,6 +20,29 @@ export { LinkHandler }
+ /** The bundle's own Solid signal, for reactive host fixtures (a session whose fields update). */
+ export { createSignal }
+ 
++/** Resize the actual Tasks window independently of the browser layout shim. */
++export function taskListHarness(
++  transport: StreamsTransport,
++  project: string,
++  sessionID: string,
++  startAt: string,
++) {
++  return createRoot((dispose) => {
++    const [fit, setFit] = createSignal(20)
++    const list = createTaskList({
++      transport,
++      project,
++      scope: { kind: "session", sessionID },
++      search: () => "",
++      state: () => "open",
++      fit,
++      expanded: () => new Set<string>(),
++      startAt,
++    })
++    return { list, setFit, dispose }
++  })
++}
++
+ export function taskPanelRegistration(registrations: Array<{ token: unknown; value: unknown }>) {
+   return registrations.find(
+     (entry) => entry.token === Panel && (entry.value as { id?: string }).id === "tasks",
