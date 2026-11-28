@@ -4,7 +4,8 @@ Authorized 2026-11-28. Basis: [Settings review](../../design/reviews/settings-an
 
 ## Outcomes and ownership
 
-Deliver all three requested increments. Project supplements extend packaged
+Deliver the three agent/check increments and linked hierarchical capacity
+controls. Project supplements extend packaged
 agent bases; `AGENTS.md` is complementary, not a substitute. Preserve native
 permissions, request settings, model/effort selections and ordinary tools.
 Setup stays optional. No approval or activation-confirmation step is added.
@@ -14,6 +15,7 @@ Setup stays optional. No approval or activation-confirmation step is added.
 | Truthful project checks/setup | Native Luna Max | Reserved external Opus Settings UI |
 | Per-agent project supplements | Native Luna Max | Reserved external Opus Settings UI |
 | Native custom scheduled workers | Native Luna Max | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
+| Global/project/branch-root capacity | Linked native capacity producer after LZ-296 | Reserved external Opus Settings UI |
 
 The three backend features are sequenced because they share project identity and
 agent/route contracts. One UI task owns the coherent Settings experience, rather
@@ -102,7 +104,13 @@ Deliver:
    save/conflict/error behavior.
 3. Native custom worker discovery/source navigation and links into existing
    Models assignments and trajectory, using the producer's supported eligibility
-   and identity rather than hardcoded built-in-only lists.
+    and identity rather than hardcoded built-in-only lists.
+4. Tunable global, project and stable branch-root concurrency, using the
+   [hierarchical capacity contract](delegated-capacity-settings-20261128.md).
+   Show inherited versus explicit root values, effective bounds and
+   active/waiting usage. Preserve existing values; three is the current project
+   choice, not a fixed product maximum. Limit changes apply without restart;
+   lowering them does not interrupt current work.
 
 Models owns model/effort/cost routing. Settings links there, and Models links to
 agent configuration. Use native theme/fonts/controls and preserve project/server
@@ -123,8 +131,10 @@ implemented capability. The external task begins against that committed
 boundary, not a made-up adapter or a mock-only persistence facade.
 
 Before launch, Architect confirms planning helpers have released their slots
-and tells the driver the remaining delegation capacity. External Opus counts
-within the project's total of three. Readiness of the consumer contract is a
+and tells the driver the remaining applicable delegation capacity. External
+Opus shares global/project and any bound-root accounting; the current project
+choice remains three until changed. Readiness of the implemented capacity and
+agent consumer contracts is a
 dependency, not a new user approval gate.
 
 ### External delivery and integration

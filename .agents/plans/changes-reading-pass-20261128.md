@@ -22,7 +22,8 @@ the symbol producer after the current UI repair integrates. LZ-290 consumes real
 symbols once LZ-289 integrates, preserving its existing target/discussion
 obligations. Only the new progressing Plan/PR consumer needs LZ-296.
 Serialize UI writers in this order; preserve current workers. All native
-implementation/review uses OpenAI Luna Max within the project limit of three.
+implementation/review uses OpenAI Luna Max within configured applicable capacity
+ceilings; this project's current limit remains three until changed.
 External Opus remains reserved for Settings UI.
 
 LZ-297 and LZ-289 are isolated and have no dependency on each other. Their

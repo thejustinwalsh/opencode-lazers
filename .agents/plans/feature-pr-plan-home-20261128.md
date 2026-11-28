@@ -89,9 +89,11 @@ plan home does not justify moving that parent or making the user base disposable
 
 Distinct physical feature-base worktrees with independent branch/targets are
 eligible concurrently, including matching relative edit paths and shared-mode
-execution. Keep one repository core, settings authority and scheduler, with the
-configured **total** delegated capacity of three across all branches and native
-helpers. Do not allocate another scheduler or capacity pool per PR.
+execution. Keep one repository core, settings/admission authority and scheduler.
+Honor every configured global, project and stable branch-root ceiling through
+the [hierarchical capacity feature](delegated-capacity-settings-20261128.md).
+Preserve this project's current choice of three until changed; it is not a
+hardcoded maximum. Do not allocate another scheduler or independent pool per PR.
 
 Use one plan-home/target-aware conflict decision throughout admission and
 resumption. Execution identity must work on PR-less feature branches and remain
@@ -234,8 +236,9 @@ Matching relative A/B scopes may run together; a shared A checkout does not
 reserve B or the entire repository. A shared physical checkout/path alias and
 same-target overlapping scopes still serialize; disjoint trunk work retains
 today's policy. Include an unpublished feature branch and attach PR metadata
-later without changing execution identity. Fill the total project capacity
-with workers/helpers across branches and show that a fourth cannot start.
+later without changing execution identity. Fill configured project capacity
+with workers/helpers across branches and show that an additional execution
+waits. Include the current three-slot case without hardcoding product policy.
 
 Hold, finish, recover, amend scope, adopt and clean A while B/trunk remain
 correctly routed and eligible; exercise prompt admission after selection and
@@ -264,6 +267,11 @@ existing target/proof/dependency/cleanup/continuation regressions and
 probe observations in `design/plan-workspaces/`.
 
 ## Integration order and overlap
+
+The linked hierarchical-capacity producer consumes this feature's stable root
+identity and graph through existing settings/admission, then feeds reserved
+Settings UI. Publish the real root identity contract; do not build a second
+limiter here or make root identity depend on an optional PR number.
 
 One coherent systems task owns binding producers, routing/recovery consumers
 and regressions. The native Settings backend plan is its prerequisite: reuse

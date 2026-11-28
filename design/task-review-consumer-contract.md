@@ -11,7 +11,8 @@ until their native handlers land; they are not alternative UI endpoints.
   `bun.lock` and the vendored renderer. The product label is **Review**.
 - Native Luna Max workers own server contracts, RPC, comparison/analysis reads,
   integration lineage, discussion storage and streams.
-- Keep one external UI lane within the project limit of three delegated lanes.
+- Keep one external UI lane within configured applicable delegated-capacity
+  ceilings; the current project choice remains three until changed.
   Architect composes additive shared registrations; workers do not chase moving
   branches or replace one another.
 - Oaink is read-only reference. Use `DESIGN.md`, `design/task-code-review.md`,
