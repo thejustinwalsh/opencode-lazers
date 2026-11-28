@@ -25,7 +25,8 @@ the producer; LZ-298 after LZ-290 consumes that contract.
 
 **LZ-296** is one coherent systems feature, reusing target/native-worktree/state-machine
 flows after the native Settings producers. Current Settings and Changes work
-continues; the external Opus Settings UI reservation remains separate. Additional
+continues; the external Opus Settings UI reservation remains separate.
+
 The [authorized Changes reading pass](../.agents/plans/changes-reading-pass-20261128.md)
 delivers host themes, populated real semantics, importance-ordered rendered
 files/navigation and readable unchanged-code dimming. Presentation follows
