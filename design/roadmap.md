@@ -5,6 +5,14 @@ changes with clear intent, efficient execution and little manual intervention.
 
 ## Integration-target continuation — 2026-11-28
 
+The priority [Radar session-delivery repair](../.agents/plans/radar-session-delivery-20261128.md)
+restores missing live worker/helper projections through the existing fold and
+capability-provider lifecycle. Native sessions are running in the correct
+project, but queued reads fail with “No live LAZERS location can provide native
+capabilities.” Fix delivery and honest coverage before treating empty Flow as
+inactivity; no polling, duplicate inventory or worker restart. Existing Changes,
+retrospective, Settings and PR/trunk work remains intact.
+
 Extend the existing shared feature-target authority with a
 [durable per-plan PR worktree home](../.agents/plans/feature-pr-plan-home-20261128.md).
 The user's existing feature worktree/branch and external PR are the plan's
