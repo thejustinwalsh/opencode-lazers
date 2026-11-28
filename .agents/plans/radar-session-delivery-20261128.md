@@ -68,6 +68,28 @@ Prioritize the original captured-provider recovery and regular Desktop
 verification. Keep fallback text concise (for example, “Syncing activity”);
 stored-row and projection details belong in diagnostics.
 
+### Subsequent pair-mode event-delivery proof
+
+The same temporary repro was extended to count actual source subscriptions,
+change the source row's `updatedAt` from 2 to 3 after 4.3 seconds, emit
+`session.usage.updated` through the replacement queue, and await fold settlement.
+
+| One-shot mode | Old/new source subscriptions | Stored `host_updated_at` | Result |
+| --- | --- | --- | --- |
+| Default `every-copy` | 1 / 1 | 3, expected 3 | Replacement event delivered |
+| Opt-in `LAZERS_NATIVE_EVENT_PAIR=1` (`two-locations`) | 1 / 0 | 2, expected 3 | Replacement event lost |
+
+Both modes restore the initial row through resync. The pair-mode result proves
+the dead same-location legacy member can retain subscription position and block
+replacement events; initial row recovery alone is insufficient. Add a
+discriminating old→fixed post-handover event regression and proportional
+membership handover within the existing fold/event authorities.
+
+Production mode remains unmeasured. This does not establish default-mode event
+failure or revive the disproved continuous-churn claim. Root will observe actual
+mode and current workers/events in the integrated regular Desktop. No live
+settings, services, production data or source were changed by the driver.
+
 ### Boundaries and source findings
 
 - `src/host-sessions/native.ts` reads native get/list and pending facts;
