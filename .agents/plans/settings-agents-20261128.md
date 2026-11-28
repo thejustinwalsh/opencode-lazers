@@ -15,7 +15,7 @@ Setup stays optional. No approval or activation-confirmation step is added.
 | Truthful project checks/setup | Native Luna Max | Reserved external Opus Settings UI |
 | Per-agent project supplements | Native Luna Max | Reserved external Opus Settings UI |
 | Native custom scheduled workers | Native Luna Max | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
-| Global/project/branch-root capacity | Linked native capacity producer after LZ-296 | Reserved external Opus Settings UI |
+| Global/project/branch-root capacity | LZ-299 after LZ-296 | Reserved external Opus LZ-295 |
 
 The three backend features are sequenced because they share project identity and
 agent/route contracts. One UI task owns the coherent Settings experience, rather

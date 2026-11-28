@@ -268,7 +268,7 @@ probe observations in `design/plan-workspaces/`.
 
 ## Integration order and overlap
 
-The linked hierarchical-capacity producer consumes this feature's stable root
+LZ-299, the linked hierarchical-capacity producer, consumes this feature's stable root
 identity and graph through existing settings/admission, then feeds reserved
 Settings UI. Publish the real root identity contract; do not build a second
 limiter here or make root identity depend on an optional PR number.

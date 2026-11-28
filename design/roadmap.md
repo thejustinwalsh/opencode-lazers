@@ -19,7 +19,7 @@ feature worktrees/branches may execute matching relative paths together,
 including before publishing a PR. Reuse one admission authority for tunable
 global, project and stable-root ceilings over delegated workers/helpers; preserve
 the current project choice of three until changed, not a hardcoded maximum.
-The [capacity Settings producer](../.agents/plans/delegated-capacity-settings-20261128.md)
+The [capacity Settings producer LZ-299](../.agents/plans/delegated-capacity-settings-20261128.md)
 consumes LZ-296 root identity and feeds reserved Opus LZ-295 without holding
 independent Changes work. The same physical shared checkout and
 same-target conflicting scopes remain serialized; disjoint trunk parallelism

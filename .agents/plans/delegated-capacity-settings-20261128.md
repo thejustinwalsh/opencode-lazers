@@ -2,6 +2,8 @@
 
 Authorized 2026-11-28. Extend existing admission/settings authorities, not a
 second limiter, persistent store, scheduler per PR or agent framework.
+Tracked by **LZ-299**, native OpenAI Luna Max, after LZ-296. Reserved external
+Opus **LZ-295** consumes its implemented contract and remains unadmitted.
 
 ## Hierarchical delegated admission and Settings contract
 
@@ -119,7 +121,7 @@ LZ-296 graph fixtures and independently observed admitted counts; pure
 
 Run `bun run verify`; new public multi-project/root tests;
 `bun test src/runner/delegated-agent-capacity.test.ts
-src/runner/roles-capacity.test.ts src/runner/delegated-native-lifecycle.test.ts
+src/runner/roles-capacity.test.ts src/runner/roles-runner-capacity.test.ts
 src/projects/settings.test.ts src/projects/rpc.test.ts
 src/projects/overview-store.test.ts`; existing scheduling/continuation/cleanup
 regressions; and `bun run build:server`. No extra Desktop profile, actual user
