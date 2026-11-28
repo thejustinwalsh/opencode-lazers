@@ -23,6 +23,14 @@ and explicit dependencies are preserved. Reuse the conflict decision across
 selection, prompt/recovery, scope/adoption and Tasks blocker projections, not
 only the selector. Integration serializes per branch, not across unrelated PRs.
 
+The model is a graph, not a worktree tree: preserve immutable plan origin
+(session/worktree/branch/start revision) separately from selected execution
+home/target and observed head. Tasks keep plan/dependency edges; attempts keep
+exact session/source/native-resource/artifact/landing links after ephemeral
+cleanup. Several plans may share a target. New attempts inherit valid
+dependency/target baselines rather than always the origin commit. Extend the
+existing runner/target/lineage/XState records, not a new graph database.
+
 Research/reuse an actual native or connected-integration PR association before
 selecting a fallback. Changes and review tools resolve task → plan/base session
 → existing target without independent PR fields on every task/session. Full

@@ -7,29 +7,43 @@ producer plan. Runtime task/plan records remain authoritative for execution stat
 
 ## Durable feature-PR plan home
 
-The user starts an existing feature worktree from main, opens OpenCode there,
-creates a plan/tasks and associates an existing external GitHub PR. That
-worktree and feature branch are the plan's execution and integration home.
-Parallel workers use native child worktrees; Architect lands their work into
-the same user-owned base worktree/PR branch.
+The user opens OpenCode in an existing trunk or feature worktree and creates a
+plan/tasks there. Preserve that original session, worktree, branch and pinned
+starting revision as origin history. The initial execution home comes from that
+validated creator workspace; represent the selected execution home/integration
+target and its evolving observed head separately from origin history. A feature
+branch may exist before a PR is published; associating an existing PR later does
+not change execution identity. Native parallel attempts land back into the
+selected user-owned base/target.
 
 Completing the plan proves integration into that feature target. It does not
 require main to contain the changes, switch main's branch, merge the external
 PR or delete the user-owned base worktree.
 
 ```text
-Repository identity / settings / normal scheduler capacity
-  ├─ Plan A → existing user base A / feature-A / existing PR A
-  │            ├─ native worker child A1
-  │            └─ native worker child A2
-  └─ Plan B → existing user base B / feature-B / existing PR B
-               └─ native worker child B1
+Repository → one core / settings / total delegated capacity
+
+Origin(session, worktree, branch, starting revision) → Plan A
+                                                      ├─ Task A1 → Attempt A1
+                                                      └─ Task A2 → Attempt A2
+                                                         ↑ dependency A1
+Plan A ── selected home/target ──→ Target T ←── Plan C
+                                 home + branch/base + observed head + optional PR
+Plan B ── selected home/target ──→ Target U
+
+Attempt → exact session + source revision + native worktree/resource
+        → resulting artifact → recorded landing range on T or U
 ```
 
-Persist a per-plan binding, captured from the validated caller's actual
-workspace when the plan is created, and reuse the existing integration target
-for its branch/base/PR association. Task provenance alone is not routing.
-The exact schema/helper names are implementation details, not existing APIs.
+Preserve this graph through existing PlanInput dependencies, runner
+plans/nodes/attempts, integration targets/lineage and XState transitions.
+Origin, selected execution home, changing head observations, source artifacts
+and actual landed ranges are distinct facts, not interchangeable directory or
+commit fields. A target can serve several plans; do not force a single tree.
+Persist only missing linkage, reusing existing immutable provenance/history
+and target authority. Task provenance alone is not routing. No graph database,
+second scheduler, agent framework or per-branch settings partition is needed.
+Exact helper/schema names remain implementation details, not existing APIs.
 
 Keep repository/canonical-project identity, settings and resource ownership
 separate from a plan's execution directory. Do not globally redefine
@@ -42,8 +56,10 @@ separate from a plan's execution directory. Do not globally redefine
   home, not unrelated canonical main. Preserve explicit historical baseline
   selection semantics where supported.
 - Shared attempts execute in their own plan home. Isolated roots and dependent
-  attempts use the plan's bound source and freshly proved integration target,
-  retaining conflict resolutions and exact source/landed identities.
+  attempts use a valid current dependency/target baseline, retaining conflict
+  resolutions and exact source/landed identities. New attempts must not blindly
+  reset to the original starting commit. Preserve the original start and each
+  attempt's actual admitted source revision independently.
 - Public controls can associate the plan with an existing external PR through
   the existing target authority. Different plans may bind different base
   worktrees/branches/PRs in the same repository without changing shared settings
@@ -51,13 +67,16 @@ separate from a plan's execution directory. Do not globally redefine
 - Integration, combined/retained verification, continuation and fresh Architect
   recovery resolve the saved plan home/target. A caller running elsewhere must
   not silently redirect the plan to that caller's checkout or canonical main.
-- Inspection and recorded observations expose the home/target distinction.
+- Inspection and recorded observations expose origin, selected home/target,
+  evolving head, task/dependency and exact attempt/resource/landing links.
   Missing, foreign, moved or branch-mismatched homes produce actionable existing
   recovery behavior, never silent fallback or recreation of a user worktree.
 - Cleanup distinguishes the user-owned plan home from owned worker/check
   resources. Keep the base directory, branch, PR association and local files.
   Remove only eligible native child/check resources through existing non-forced
-  ownership, containment and quiescence checks.
+  ownership, containment and quiescence checks. Ephemeral worktree removal must
+  not erase graph edges, exact session/source/resource identities, resulting
+  artifacts/landing ranges or retained pinned review sources.
 - Trunk plans and existing recorded attempts remain compatible. Do not relocate
   running work, rewrite old proofs or infer a new home for old plans from an
   arbitrary recent session.
@@ -228,6 +247,16 @@ src/runner/runtime-scope.test.ts src/runner/adopted-descendant.test.ts
 src/runner/runtime-continuation.test.ts src/runner/runtime-dependencies.test.ts
 src/runner/runtime-cleanup.test.ts src/runner/scheduler-coordinator.test.ts
 src/tasks/schedule/` alongside the authored native plan-home suite.
+
+Include two plans sharing one target and independent plans on another target.
+After successive landings and a dependency becoming valid, start a new attempt
+and prove its baseline includes the evidenced target/dependency result, not
+just the origin commit. Origin history must remain unchanged as the selected
+target and observed head advance. Restart and remove eligible ephemeral child
+worktrees; task/dependency, attempt/session/resource, source/artifact/landing
+edges and old pinned review links remain readable while user bases survive.
+Cover old trunk plans and current live attempts without migrating their
+recorded paths or rewriting their source/landing history.
 
 Run `bun run verify`, focused new plan-workspace/public-entrypoint tests,
 existing target/proof/dependency/cleanup/continuation regressions and
