@@ -1,5 +1,6 @@
 import type { PanelProps } from "@opencode/plugin/gui"
 import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
+import { reviewRequestForAttempt } from "../code-review/ui/attempt-navigation.ts"
 
 export function openTrajectoryReview(input: {
   open?: (session: PanelProps["session"], target: ReviewOpenRequest) => void
@@ -7,6 +8,8 @@ export function openTrajectoryReview(input: {
   projectDirectory?: string
   taskID?: string
   attemptID?: string
+  status?: string
+  artifact?: string | null
   reference?: string
   path?: string
 }): boolean {
@@ -15,7 +18,11 @@ export function openTrajectoryReview(input: {
     projectDirectory: input.projectDirectory,
     taskID: input.taskID,
     ...(input.reference ? { reference: input.reference } : {}),
-    request: { mode: "attempt", ...(input.attemptID ? { attemptID: input.attemptID } : {}) },
+    request: reviewRequestForAttempt({
+      attemptID: input.attemptID,
+      status: input.status,
+      artifact: input.artifact,
+    }),
     ...(input.path ? { path: input.path } : {}),
   })
   return true

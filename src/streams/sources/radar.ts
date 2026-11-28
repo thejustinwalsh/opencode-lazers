@@ -2,6 +2,7 @@ import { defineSource, type StreamContext } from "../source.ts"
 import {
   RADAR_SOURCES,
   radarAssignmentColumns,
+  radarAttemptColumns,
   radarAttemptDetail,
   radarGroupColumns,
   radarJournalColumns,
@@ -123,7 +124,7 @@ export const radarAttemptSource = defineSource({
       params: [input.sessionID, input.projectDirectory],
     }
   },
-  columns: radarAssignmentColumns,
+  columns: radarAttemptColumns,
   detail: radarAttemptDetail,
 })
 

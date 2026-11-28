@@ -43,7 +43,7 @@ export type RadarNodesFilter = Scoped & { planID: string }
 /** The latest recorded transition per lifecycle edge of one plan node. */
 export type RadarPlanEventsFilter = Scoped & { planID: string; taskID: string }
 
-const assignmentColumns = {
+const attemptColumns = {
   id: "text",
   session_id: "text",
   plan_id: "text",
@@ -67,7 +67,11 @@ const assignmentColumns = {
   concern_action: "text",
   concern_because: "text",
 } as const satisfies Columns
-export const radarAssignmentColumns = assignmentColumns
+export const radarAssignmentColumns = {
+  ...attemptColumns,
+  artifact: "text",
+} as const satisfies Columns
+export const radarAttemptColumns = attemptColumns
 export const radarAttemptDetail = {
   workspace: "text",
   base_commit: "text",
@@ -155,10 +159,10 @@ export const radarNodeColumns = {
 } as const satisfies Columns
 
 export const radarRefs = {
-  assignments: sourceRef({ name: RADAR_SOURCES.assignments, columns: assignmentColumns }),
+  assignments: sourceRef({ name: RADAR_SOURCES.assignments, columns: radarAssignmentColumns }),
   attempt: sourceRef({
     name: RADAR_SOURCES.attempt,
-    columns: assignmentColumns,
+    columns: radarAttemptColumns,
     detail: radarAttemptDetail,
   }),
   nativeCalls: sourceRef({ name: RADAR_SOURCES.nativeCalls, columns: radarNativeCallColumns }),

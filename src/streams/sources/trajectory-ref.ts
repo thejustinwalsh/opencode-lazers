@@ -100,6 +100,7 @@ export const trajectoryAttemptColumns = {
   task_id: "text",
   number: "int",
   state: "text",
+  artifact: "text",
   session_id: "text",
   started_at: "int",
   tool_count: "int",

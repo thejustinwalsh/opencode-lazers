@@ -220,6 +220,8 @@ function TrajectoryOpenActions(props: {
   taskID?: string | null
   reference?: string
   attemptID?: string
+  attemptStatus?: string
+  artifact?: string
   path?: string
 }) {
   const openTask = () => {
@@ -236,6 +238,8 @@ function TrajectoryOpenActions(props: {
       projectDirectory: props.projectDirectory,
       taskID: props.taskID ?? undefined,
       attemptID: props.attemptID,
+      status: props.attemptStatus,
+      artifact: props.artifact,
       reference: props.reference,
       path: props.path,
     })
@@ -1745,6 +1749,8 @@ function PanelView(
                     taskID={taskIDOf(currentData())}
                     reference={reference()}
                     attemptID={selectedAttemptID()}
+                    attemptStatus={selectedAttempt()?.state}
+                    artifact={selectedAttempt()?.artifact}
                     path={selectedReviewPath()}
                   />
                   <Show when={report()}>
