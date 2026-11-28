@@ -254,6 +254,84 @@ describe("analysis", () => {
     expect(session.fallback().has("f1.ts")).toBe(false)
   })
 
+  test("a delayed structural fingerprint cannot publish after the file load is replaced", async () => {
+    const f = fake({ analysis: (path) => ({ comparisonID: CMP, path, diff: structural(path) }) })
+    const sideReads = new Map<CodeReviewSide, number>()
+    const transport: ReviewTransport = {
+      ...f.transport,
+      async source(source, startLine, endLine, signal) {
+        signal.throwIfAborted()
+        const generation = (sideReads.get(source.side) ?? 0) + 1
+        sideReads.set(source.side, generation)
+        const prefix = source.side === "base" ? "base" : "head"
+        return {
+          source,
+          startLine,
+          endLine,
+          lineCount: 2,
+          text: `${prefix}-${generation}\nsecond\n`,
+        } as never
+      },
+    }
+    const { session } = open({ ...f, transport })
+    await session.load()
+    const publishedVersions: number[] = []
+    session.onItem = (item) => publishedVersions.push(item.version ?? -1)
+
+    const subtle = globalThis.crypto.subtle
+    const originalDigest = subtle.digest.bind(subtle)
+    const digestDescriptor = Object.getOwnPropertyDescriptor(subtle, "digest")
+    let digestCalls = 0
+    let fingerprintStarted!: () => void
+    const started = new Promise<void>((resolve) => (fingerprintStarted = resolve))
+    let releaseFingerprint!: () => void
+    const fingerprintGate = new Promise<void>((resolve) => (releaseFingerprint = resolve))
+    Object.defineProperty(subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+        digestCalls++
+        if (digestCalls === 2) {
+          fingerprintStarted()
+          await fingerprintGate
+        }
+        return originalDigest(algorithm, data)
+      },
+    })
+
+    const staleLoad = session.ensure("f1.ts")
+    try {
+      await started
+      expect(session.view("f1.ts").phase).toBe("loading")
+      const replacement = session.retry("f1.ts")
+      await replacement
+      expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
+      expect(session.textsOf("f1.ts")).toEqual({
+        base: "base-2\nsecond\n",
+        head: "head-2\nsecond\n",
+      })
+      expect(publishedVersions).toEqual([1])
+
+      releaseFingerprint()
+      await staleLoad
+      expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
+      expect(session.textsOf("f1.ts")).toEqual({
+        base: "base-2\nsecond\n",
+        head: "head-2\nsecond\n",
+      })
+      expect(publishedVersions).toEqual([1])
+    } finally {
+      releaseFingerprint()
+      try {
+        await staleLoad
+      } finally {
+        if (digestDescriptor) Object.defineProperty(subtle, "digest", digestDescriptor)
+        else Reflect.deleteProperty(subtle, "digest")
+        session.dispose()
+      }
+    }
+  })
+
   test("no analysis source is a line diff", async () => {
     const { session } = open(fake())
     await session.load()

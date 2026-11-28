@@ -371,19 +371,24 @@ export class ReviewSession {
     setView({ phase: "loading" })
     try {
       const texts = await this.loadFileTexts(path, file, signal, setView)
+      if (!this.ownsLoad(path, load, signal)) return
       if (!texts) return
       const analysis = await this.readAnalysis(path, file, signal)
-      signal.throwIfAborted()
+      if (!this.ownsLoad(path, load, signal)) return
       const matching = await this.matchAnalysis(path, file, analysis)
+      if (!this.ownsLoad(path, load, signal)) return
       this.publishReadyFile(path, texts, matching, setView)
     } catch (error) {
-      const cancelled = signal.aborted
+      if (!this.ownsLoad(path, load, signal)) return
       load.abort(error)
-      if (cancelled) return
       setView({ phase: "failed", error: error instanceof Error ? error.message : String(error) })
     } finally {
       if (this.loads.get(path) === load) this.loads.delete(path)
     }
+  }
+
+  private ownsLoad(path: string, load: AbortController, signal: AbortSignal) {
+    return !signal.aborted && this.loads.get(path) === load
   }
 
   private async loadFileTexts(
