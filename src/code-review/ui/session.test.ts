@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
 import type { StructuralDiff } from "../structural/contract.ts"
+import { DIFFTASTIC_VERSION } from "../structural/contract.ts"
 import { estimatedRows, placeholderDiff, ReviewSession } from "./session.ts"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
+import { reviewFingerprint, structuralSourceReference } from "./adapters/identity.ts"
 
 const oid = (n: number) => n.toString(16).padStart(40, "0")
 const CMP = "a".repeat(64)
@@ -132,10 +134,16 @@ function fake(options: { analysis?: (path: string) => FakeAnalysis | undefined }
             head: import("../contract.ts").CodeReviewSourceIdentity | null
           }) => {
             const value = options.analysis!(request.file.path)
+            const sourceID = await reviewFingerprint({
+              comparison: request.comparison.identity,
+              engineVersion: DIFFTASTIC_VERSION,
+              base: structuralSourceReference(request.file.baseInventory, request.base),
+              head: structuralSourceReference(request.file.headInventory, request.head),
+            })
             return value
               ? {
                   comparisonID: value.comparisonID,
-                  sourceID: value.sourceID ?? "a".repeat(64),
+                  sourceID: value.sourceID ?? sourceID ?? "a".repeat(64),
                   path: value.path,
                   baseSource: request.base,
                   headSource: request.head,
@@ -178,6 +186,22 @@ describe("load", () => {
 })
 
 describe("near", () => {
+  test("defers near reads until every side of the paged inventory is known", async () => {
+    const f = fake()
+    const { session } = open(f)
+    const loading = session.load()
+    session.near(["f1.ts"])
+    const ensure = session.ensure("f1.ts")
+    await until(() => session.files().length === 3)
+    expect(f.calls.shape).toEqual([])
+    await loading
+    await ensure
+    await until(() =>
+      ["f1.ts", "f2.ts", "f3.ts"].every((path) => session.view(path).phase === "ready"),
+    )
+    expect(session.items().map((item) => item.id)).toEqual(session.files().map((file) => file.path))
+  })
+
   test("loads the file and the next two only", async () => {
     const f = fake()
     const { session } = open(f)

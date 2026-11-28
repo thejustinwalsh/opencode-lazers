@@ -34,10 +34,14 @@ const { files } = (await (await fetch("/data.json")).json()) as { files: Harness
 const [mode, setMode] = createSignal<"light" | "dark">(
   params().get("mode") === "light" ? "light" : "dark",
 )
+const [palette, setPalette] = createSignal<"default" | "midnight">(
+  params().get("palette") === "midnight" ? "midnight" : "default",
+)
 const [split, setSplit] = createSignal(params().get("split") === "1")
 const [wrap, setWrap] = createSignal(params().get("wrap") === "1")
 const fallbackPaths = new Set(params().getAll("fallback"))
 document.documentElement.dataset.mode = mode()
+document.documentElement.dataset.palette = palette()
 
 const build = (file: HarnessFile) =>
   file.diff && !fallbackPaths.has(file.path)
@@ -135,6 +139,10 @@ Object.assign(window, {
     setMode: (next: "light" | "dark") => {
       document.documentElement.dataset.mode = next
       setMode(next)
+    },
+    setPalette: (next: "default" | "midnight") => {
+      document.documentElement.dataset.palette = next
+      setPalette(next)
     },
     setSplit,
     setWrap,

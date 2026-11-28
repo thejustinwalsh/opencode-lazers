@@ -7,7 +7,9 @@ import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
 import { mapBounded } from "./loading/bounded.ts"
-import { sameSourceIdentity } from "./adapters/identity.ts"
+import { updateReadingNeighborhood } from "./reading/neighborhood.ts"
+import { orderReviewFiles } from "./reading/importance.ts"
+import { matchingStructuralAnalysis } from "./reading/analysis.ts"
 import {
   CONTEXT_LINES,
   lineCounts,
@@ -36,9 +38,6 @@ export type FileView =
   /** An exact pinned inventory/source lookup failed; no absence or replacement is inferred. */
   | { phase: "unavailable"; reason: string }
   | { phase: "failed"; error: string }
-
-/** Files mounted beside the viewport whose text loads before the reader reaches them. */
-const AHEAD = 2
 
 /** Rows a file reserves before its text loads: its hunks plus their context, or one region. */
 export function estimatedRows(file: ReviewFile): number {
@@ -131,6 +130,10 @@ export class ReviewSession {
   private readonly pendingLoads = new Map<string, Promise<unknown>>()
   private readonly controller = new AbortController()
   private versions = new Map<string, number>()
+  private visibleIDs: readonly string[] = []
+  private inventoryStarted = false
+  private readonly inventorySettled: Promise<void>
+  private resolveInventorySettled!: () => void
   /** Called with a rebuilt item so the view can update one file in place. */
   onItem: ((item: ReviewItem) => void) | undefined
 
@@ -140,6 +143,9 @@ export class ReviewSession {
     signal: AbortSignal,
   ) {
     this.comparison = comparison
+    this.inventorySettled = new Promise((resolve) => {
+      this.resolveInventorySettled = resolve
+    })
     signal.addEventListener("abort", () => this.dispose(), { once: true })
     ;[this.files, this.setFiles] = createSignal<readonly ReviewFile[]>([])
     ;[this.complete, this.setComplete] = createSignal(false)
@@ -154,6 +160,7 @@ export class ReviewSession {
 
   dispose() {
     this.controller.abort()
+    this.resolveInventorySettled()
     for (const load of this.loads.values()) load.abort()
     this.loads.clear()
     this.pendingLoads.clear()
@@ -187,6 +194,7 @@ export class ReviewSession {
    * whole base inventory and kept only for those paths.
    */
   async load() {
+    this.inventoryStarted = true
     const signal = this.controller.signal
     const loadController = new AbortController()
     const readSignal = AbortSignal.any([signal, loadController.signal])
@@ -195,7 +203,7 @@ export class ReviewSession {
     const heads = new Map<CodeReviewSide, Map<string, FileRow>>()
     const unavailableBase = new Set<string>()
     const publish = () => {
-      const files = joinFiles(this.comparison, base, heads, unavailableBase)
+      const files = orderReviewFiles(joinFiles(this.comparison, base, heads, unavailableBase))
       batch(() => {
         this.setFiles(files)
         this.setItems(files.map((file) => this.placeholderItem(file)))
@@ -213,6 +221,7 @@ export class ReviewSession {
             throw new Error("The file inventory returned a row outside the selected comparison.")
           target.set(row.path, row)
         }
+        publish()
       }
       const layers = headSides(this.comparison)
       await Promise.all(
@@ -235,6 +244,7 @@ export class ReviewSession {
           } catch {
             readSignal.throwIfAborted()
             unavailableBase.add(path)
+            publish()
             return
           }
           if (result.status === "unavailable") unavailableBase.add(path)
@@ -242,6 +252,7 @@ export class ReviewSession {
             base.set(path, result.row)
             unavailableBase.delete(path)
           }
+          publish()
         })
       } else
         await this.transport.files(
@@ -252,8 +263,11 @@ export class ReviewSession {
       readSignal.throwIfAborted()
       publish()
       this.setComplete(true)
+      this.resolveInventorySettled()
+      this.near(this.visibleIDs)
     } catch (error) {
       loadController.abort(error)
+      this.resolveInventorySettled()
       if (!signal.aborted) this.setError(error instanceof Error ? error.message : String(error))
     }
   }
@@ -284,32 +298,25 @@ export class ReviewSession {
    * keep what they loaded; an unfinished load of one that left is abandoned.
    */
   near(ids: readonly string[]) {
-    const files = this.files()
-    const index = new Map(files.map((file, position) => [file.path, position]))
-    const wanted = new Set<string>()
-    for (const id of ids) {
-      const position = index.get(id)
-      if (position === undefined) continue
-      for (let offset = 0; offset <= AHEAD; offset++) {
-        const file = files[position + offset]
-        if (file) wanted.add(file.path)
-      }
-    }
-    for (const [path, load] of this.loads)
-      if (!wanted.has(path)) {
-        load.abort()
-        this.loads.delete(path)
-        this.pendingLoads.delete(path)
-        if (this.view(path).phase === "loading") this.viewSignal(path)[1]({ phase: "waiting" })
-      }
-    for (const path of wanted) {
-      const phase = this.view(path).phase
-      if (phase === "waiting") void this.loadFile(path)
-    }
+    this.visibleIDs = [...ids]
+    updateReadingNeighborhood({
+      complete: this.complete(),
+      ids,
+      files: this.files(),
+      loads: this.loads,
+      pendingLoads: this.pendingLoads,
+      view: (path) => this.view(path),
+      setWaiting: (path) => this.viewSignal(path)[1]({ phase: "waiting" }),
+      load: (path) => this.loadFile(path),
+    })
   }
 
   /** Loads one file now, wherever it is (a jump from the file list or a link). */
-  ensure(path: string) {
+  ensure(path: string): Promise<unknown> {
+    if (!this.complete()) {
+      if (!this.inventoryStarted || this.signal.aborted) return Promise.resolve()
+      return this.inventorySettled.then(() => (this.complete() ? this.ensure(path) : undefined))
+    }
     if (this.view(path).phase === "waiting") return this.loadFile(path)
     if (this.view(path).phase === "loading")
       return this.pendingLoads.get(path) ?? this.loadFile(path)
@@ -367,7 +374,7 @@ export class ReviewSession {
       if (!texts) return
       const analysis = await this.readAnalysis(path, file, signal)
       signal.throwIfAborted()
-      const matching = this.matchAnalysis(path, file, analysis)
+      const matching = await this.matchAnalysis(path, file, analysis)
       this.publishReadyFile(path, texts, matching, setView)
     } catch (error) {
       const cancelled = signal.aborted
@@ -418,20 +425,17 @@ export class ReviewSession {
     ).catch(() => undefined)
   }
 
-  private matchAnalysis(
-    path: string,
-    file: ReviewFile,
-    analysis: FileAnalysis | undefined,
-  ): FileAnalysis | undefined {
+  private matchAnalysis(path: string, file: ReviewFile, analysis: FileAnalysis | undefined) {
     const base = file.base ? sourceIdentity(this.comparison, path, file.base) : null
     const head = file.head ? sourceIdentity(this.comparison, path, file.head) : null
-    return analysis &&
-      analysis.comparisonID === this.comparison.identity.comparisonID &&
-      analysis.path === path &&
-      sameSourceIdentity(analysis.baseSource, base) &&
-      sameSourceIdentity(analysis.headSource, head)
-      ? analysis
-      : undefined
+    return matchingStructuralAnalysis({
+      comparison: this.comparison,
+      file,
+      path,
+      base,
+      head,
+      analysis,
+    })
   }
 
   private publishReadyFile(
