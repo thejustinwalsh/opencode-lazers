@@ -58,6 +58,7 @@ export function ReviewCodeView(props: {
 }): JSX.Element {
   let host: HTMLDivElement | undefined
   let view: CodeView<undefined, undefined> | undefined
+  let off = () => {}
   const headers = new Map<string, { element: HTMLElement; dispose(): void }>()
 
   const headerFor = (id: string) => {
@@ -91,6 +92,33 @@ export function ReviewCodeView(props: {
         rendered.element.toggleAttribute(FALLBACK_ATTRIBUTE, fallback)
     }
   }
+  const nameHunkControls = () => {
+    const visit = (root: ParentNode) => {
+      for (const element of root.querySelectorAll<HTMLElement>("[data-expand-button]")) {
+        const label =
+          element.hasAttribute("data-expand-both") || element.hasAttribute("data-expand-all-button")
+            ? "Expand all unchanged lines"
+            : element.hasAttribute("data-expand-up")
+              ? "Expand unchanged lines above"
+              : "Expand unchanged lines below"
+        element.setAttribute("aria-label", label)
+        element.title = label
+        element.tabIndex = 0
+        if (element.dataset.lzReviewNamed === "true") continue
+        element.dataset.lzReviewNamed = "true"
+        element.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return
+          event.preventDefault()
+          element.click()
+        })
+      }
+      for (const element of root.querySelectorAll<HTMLElement>("*"))
+        if (element.shadowRoot) visit(element.shadowRoot)
+    }
+    if (host) visit(host)
+    for (const item of view?.getRenderedItems() ?? [])
+      if (item.element.shadowRoot) visit(item.element.shadowRoot)
+  }
 
   const options = (): CodeViewOptions<undefined, undefined> => ({
     theme: { dark: HOST_SYNTAX_THEME, light: HOST_SYNTAX_THEME },
@@ -113,6 +141,7 @@ export function ReviewCodeView(props: {
     onSelectedLinesChange: (selection) => props.onSelection(selection),
     onPostRender: () => {
       markFallback()
+      nameHunkControls()
       props.onRendered(view?.getRenderedItems().map((item) => item.id) ?? [])
     },
     layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
@@ -130,7 +159,7 @@ export function ReviewCodeView(props: {
     view.setup(host)
     view.setItems(untrack(() => props.items))
     view.render(true)
-    const off = view.subscribeToScroll((top) => props.onScroll?.(top))
+    off = view.subscribeToScroll((top) => props.onScroll?.(top))
     props.ref({
       scrollTo: (target) => view?.scrollTo(target),
       updateItem: (item) => {
@@ -149,6 +178,7 @@ export function ReviewCodeView(props: {
     })
     onCleanup(() => {
       off()
+      off = () => {}
       props.ref(undefined)
       view?.cleanUp()
       view = undefined
@@ -169,14 +199,36 @@ export function ReviewCodeView(props: {
       { defer: true },
     ),
   )
+  createEffect(
+    on(
+      () => props.pool,
+      (pool, previous) => {
+        if (!view || !host || pool === previous) return
+        const position = view.getScrollTop()
+        const selection = view.getSelectedLines()
+        off()
+        view.cleanUp()
+        view = new CodeView<undefined, undefined>(options(), pool)
+        view.setup(host)
+        view.setItems(untrack(() => props.items))
+        view.render(true)
+        off = view.subscribeToScroll((top) => props.onScroll?.(top))
+        if (selection) view.setSelectedLines(selection)
+        if (position > 0) view.scrollTo({ type: "position", position })
+      },
+      { defer: true },
+    ),
+  )
   // Mode, layout or wrap: new options; Pierre redraws mounted files in place.
   createEffect(
     on(
       () => [props.mode, props.split, props.wrap] as const,
       () => {
         if (!view) return
+        const selection = view.getSelectedLines()
         view.setOptions(options())
         view.render(true)
+        if (selection) view.setSelectedLines(selection)
       },
       { defer: true },
     ),

@@ -6,12 +6,15 @@ until their native handlers land; they are not alternative UI endpoints.
 
 ## Ownership and integration
 
-- External Opus owns `src/code-review/ui/**`, the Solid/imperative Pierre adapter,
-  GUI entry, navigation and styles, and UI dependencies in `package.json`,
-  `bun.lock` and the vendored renderer. The product label is **Review**.
+- Preserve the original external UI foundation and Solid/imperative Pierre
+  adapter. Native Luna Max owns the serialized Changes continuation: LZ-291,
+  LZ-297 presentation, LZ-290 semantic/discussion/landed-target consumers, then
+  LZ-298 progressing Plan/PR consumption. The product label is **Changes**;
+  native OpenCode **Review** remains untouched.
 - Native Luna Max workers own server contracts, RPC, comparison/analysis reads,
   integration lineage, discussion storage and streams.
-- Keep one external UI lane within the project limit of three delegated lanes.
+- Keep one active Changes UI writer within the project limit of three delegated
+  agents; external Opus remains reserved for Settings UI.
   Architect composes additive shared registrations; workers do not chase moving
   branches or replace one another.
 - Oaink is read-only reference. Use `DESIGN.md`, `design/task-code-review.md`,
@@ -21,7 +24,7 @@ until their native handlers land; they are not alternative UI endpoints.
 integration-authority audit ─┐
                             ├─ shared target + actual lineage ─ discussions
 structural consumer bridge ─┘                                  + draft references
-external Opus UI ─────────────────────────────────────────────── assembled Review
+retained UI → LZ-291 → LZ-297 → LZ-290 ────────────────────────── assembled Changes
 ```
 
 The audit informs the target feature, not the independent structural bridge.

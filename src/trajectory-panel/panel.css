@@ -157,7 +157,8 @@
   background: var(--surface-base-hover);
   color: var(--text-strong);
 }
-.lazers-trajectory-open-task {
+.lazers-trajectory-open-task,
+.lazers-trajectory-open-review {
   color: var(--text-base);
   font-size: 12.5px;
 }

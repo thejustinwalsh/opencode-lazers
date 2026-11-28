@@ -104,6 +104,9 @@ import {
 } from "./viewport.ts"
 import type { Viewport } from "./viewport.ts"
 import css from "./panel.css?inline"
+import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
+import { openTrajectoryReview } from "./review-navigation.ts"
+import { changesLabels } from "../code-review/ui/labels.ts"
 
 const SelectionKind = Schema.Literals(["", "attempt", "check", "event"])
 const TaskTarget = Schema.Struct({
@@ -206,6 +209,72 @@ export type TrajectoryOpeners = {
     session: PanelProps["session"],
     target: { projectDirectory: string; taskID: string },
   ): void
+  openReview?(session: PanelProps["session"], target: ReviewOpenRequest): void
+}
+
+function TrajectoryOpenActions(props: {
+  ui: TrajectoryContext["ui"]
+  openers?: TrajectoryOpeners
+  session: PanelProps["session"]
+  projectDirectory?: string
+  taskID?: string | null
+  reference?: string
+  attemptID?: string
+  path?: string
+}) {
+  const openTask = () => {
+    if (!props.projectDirectory || !props.taskID) return
+    props.openers?.openTask(props.session, {
+      projectDirectory: props.projectDirectory,
+      taskID: props.taskID,
+    })
+  }
+  const openReview = () =>
+    openTrajectoryReview({
+      open: props.openers?.openReview,
+      session: props.session,
+      projectDirectory: props.projectDirectory,
+      taskID: props.taskID ?? undefined,
+      attemptID: props.attemptID,
+      reference: props.reference,
+      path: props.path,
+    })
+  return (
+    <>
+      <Show when={props.openers?.openTask && props.projectDirectory && props.taskID}>
+        <props.ui.Button
+          variant="ghost"
+          size="small"
+          class="lazers-trajectory-open-task"
+          onClick={openTask}
+        >
+          Open task
+        </props.ui.Button>
+      </Show>
+      <Show when={props.openers?.openReview && props.projectDirectory && props.taskID}>
+        <props.ui.Button
+          variant="ghost"
+          size="small"
+          class="lazers-trajectory-open-review"
+          onClick={openReview}
+        >
+          {changesLabels.open}
+        </props.ui.Button>
+      </Show>
+    </>
+  )
+}
+
+function projectDirectoryOf(value: { project: string } | undefined) {
+  return value?.project
+}
+
+function taskIDOf(value: { taskID?: string | null } | undefined) {
+  return value?.taskID
+}
+
+function eventReviewPath(event: ReturnType<typeof selectedEventFor>) {
+  return event?.fileTargets?.paths[0]
 }
 
 function PanelView(
@@ -720,6 +789,7 @@ function PanelView(
   )
   // A memo, so saving the zoom preference (which re-notifies `selectedAttempt`) cannot reset it.
   const selectedAttemptID = createMemo(() => selectedAttempt()?.id)
+  const selectedReviewPath = createMemo(() => eventReviewPath(selectedEvent()))
   createEffect(
     on(
       selectedAttemptID,
@@ -1667,21 +1737,16 @@ function PanelView(
                     </span>
                   </Show>
                   <span class="lazers-trajectory-spacer" />
-                  <Show when={props.openers && currentData()?.taskID && current()}>
-                    <Ui.Button
-                      variant="ghost"
-                      size="small"
-                      class="lazers-trajectory-open-task"
-                      onClick={() =>
-                        props.openers!.openTask(props.session, {
-                          projectDirectory: current()!.project,
-                          taskID: currentData()!.taskID!,
-                        })
-                      }
-                    >
-                      Open task
-                    </Ui.Button>
-                  </Show>
+                  <TrajectoryOpenActions
+                    ui={Ui}
+                    openers={props.openers}
+                    session={props.session}
+                    projectDirectory={projectDirectoryOf(current())}
+                    taskID={taskIDOf(currentData())}
+                    reference={reference()}
+                    attemptID={selectedAttemptID()}
+                    path={selectedReviewPath()}
+                  />
                   <Show when={report()}>
                     <ScopeMenu />
                   </Show>

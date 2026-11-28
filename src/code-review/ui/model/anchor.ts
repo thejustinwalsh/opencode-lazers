@@ -30,6 +30,7 @@ export type ReviewRequest = {
   attemptID?: string
   baseAttemptID?: string
   headAttemptID?: string
+  baseComparisonID?: string
   planID?: string
 }
 
@@ -61,6 +62,7 @@ export function reviewHref(target: ReviewTarget): string {
   if (target.request.attemptID) query.set("a", target.request.attemptID)
   if (target.request.baseAttemptID) query.set("ba", target.request.baseAttemptID)
   if (target.request.headAttemptID) query.set("ha", target.request.headAttemptID)
+  if (target.request.baseComparisonID) query.set("bc", target.request.baseComparisonID)
   if (target.request.planID) query.set("pl", target.request.planID)
   if (target.comparisonID) query.set("c", target.comparisonID)
   if (target.path) query.set("p", target.path)
@@ -76,12 +78,26 @@ export function parseReviewLink(href: string): ReviewTarget | undefined {
     string,
     string?,
   ]
+  const parsedLocation = parseReviewLocation(location)
+  if (!parsedLocation) return undefined
+  const query = new URLSearchParams(search)
+  const request = parseReviewRequest(query)
+  if (!request) return undefined
+  const target: ReviewTarget = { ...parsedLocation, request }
+  applyReviewLocation(query, target)
+  return target
+}
+
+function parseReviewLocation(location: string) {
   const parts = location.split("/")
   if (parts.length !== 2) return undefined
   const projectID = decodeProjectID(parts[0]!)
   const reference = parts[1]!
   if (!projectID || !TaskReferenceSchema.safeParse(reference).success) return undefined
-  const query = new URLSearchParams(search)
+  return { projectID, reference }
+}
+
+function parseReviewRequest(query: URLSearchParams): ReviewRequest | undefined {
   const mode = query.get("m") as CodeReviewMode | null
   if (!mode || !MODES.has(mode)) return undefined
   const id = (key: string) => {
@@ -92,18 +108,40 @@ export function parseReviewLink(href: string): ReviewTarget | undefined {
   const attemptID = id("a")
   const baseAttemptID = id("ba")
   const headAttemptID = id("ha")
+  const baseComparisonID = query.get("bc")
   const planID = id("pl")
   if (attemptID) request.attemptID = attemptID
   if (baseAttemptID) request.baseAttemptID = baseAttemptID
   if (headAttemptID) request.headAttemptID = headAttemptID
+  if (baseComparisonID && /^[0-9a-f]{64}$/.test(baseComparisonID))
+    request.baseComparisonID = baseComparisonID
   if (planID) request.planID = planID
-  const target: ReviewTarget = { projectID, reference, request }
+  return request
+}
+
+function applyReviewLocation(query: URLSearchParams, target: ReviewTarget) {
+  applyComparisonID(query, target)
+  applyPath(query, target)
+  applySide(query, target)
+  applyLineRange(query, target)
+}
+
+function applyComparisonID(query: URLSearchParams, target: ReviewTarget) {
   const comparisonID = query.get("c")
   if (comparisonID && /^[0-9a-f]{64}$/.test(comparisonID)) target.comparisonID = comparisonID
+}
+
+function applyPath(query: URLSearchParams, target: ReviewTarget) {
   const path = query.get("p")
   if (path) target.path = path
+}
+
+function applySide(query: URLSearchParams, target: ReviewTarget) {
   const side = query.get("s")
   if (side && SIDES.has(side)) target.side = side as ReviewTarget["side"]
+}
+
+function applyLineRange(query: URLSearchParams, target: ReviewTarget) {
   const lines = /^(\d+)-(\d+)$/.exec(query.get("l") ?? "")
   if (lines) {
     const start = Number(lines[1])
@@ -113,7 +151,6 @@ export function parseReviewLink(href: string): ReviewTarget | undefined {
       target.endLine = end
     }
   }
-  return target
 }
 
 const SIDE_WORDS: Record<CodeReviewSourceIdentity["side"], string> = {

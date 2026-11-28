@@ -1,12 +1,14 @@
 import { createEffect, createRoot, on } from "solid-js"
 
-/** Resolves once `current()` reads `sessionID`, or when `signal` aborts first. */
+/** Resolves once `current()` reads the exact server/session, or when `signal` aborts first. */
 export function whenRouted(
-  current: () => string | undefined,
-  sessionID: string,
+  current: () => { server: string; id: string } | undefined,
+  target: { server: string; id: string },
   signal: AbortSignal,
 ): Promise<void> {
-  if (current() === sessionID || signal.aborted) return Promise.resolve()
+  const matches = (session: { server: string; id: string } | undefined) =>
+    session?.server === target.server && session.id === target.id
+  if (matches(current()) || signal.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     createRoot((dispose) => {
       const finish = () => {
@@ -15,7 +17,7 @@ export function whenRouted(
         resolve()
       }
       signal.addEventListener("abort", finish, { once: true })
-      createEffect(on(current, (id) => id === sessionID && finish()))
+      createEffect(on(current, (session) => matches(session) && finish()))
     })
   })
 }

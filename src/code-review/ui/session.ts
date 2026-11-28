@@ -6,6 +6,8 @@ import { headSides, joinFiles, readable, sourceIdentity } from "./model/files.ts
 import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
+import { mapBounded } from "./loading/bounded.ts"
+import { sameSourceIdentity } from "./adapters/identity.ts"
 import {
   CONTEXT_LINES,
   lineCounts,
@@ -15,7 +17,7 @@ import {
 } from "./renderer/structural.ts"
 import type { ChangedRegion, FileTexts } from "./renderer/structural.ts"
 import type { ReviewItem } from "./renderer/code-view.tsx"
-import type { ReviewTransport } from "./transport.ts"
+import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 
 export type FileView =
   | { phase: "waiting" }
@@ -31,6 +33,8 @@ export type FileView =
     }
   /** Binary, symlink, submodule or withheld content: listed, not drawn. */
   | { phase: "opaque" }
+  /** An exact pinned inventory/source lookup failed; no absence or replacement is inferred. */
+  | { phase: "unavailable"; reason: string }
   | { phase: "failed"; error: string }
 
 /** Files mounted beside the viewport whose text loads before the reader reaches them. */
@@ -124,6 +128,7 @@ export class ReviewSession {
   private readonly views = new Map<string, ReturnType<typeof createSignal<FileView>>>()
   private readonly texts = new Map<string, FileTexts>()
   private readonly loads = new Map<string, AbortController>()
+  private readonly pendingLoads = new Map<string, Promise<unknown>>()
   private readonly controller = new AbortController()
   private versions = new Map<string, number>()
   /** Called with a rebuilt item so the view can update one file in place. */
@@ -151,6 +156,7 @@ export class ReviewSession {
     this.controller.abort()
     for (const load of this.loads.values()) load.abort()
     this.loads.clear()
+    this.pendingLoads.clear()
   }
 
   view(path: string): FileView {
@@ -182,49 +188,72 @@ export class ReviewSession {
    */
   async load() {
     const signal = this.controller.signal
+    const loadController = new AbortController()
+    const readSignal = AbortSignal.any([signal, loadController.signal])
     const comparisonID = this.comparison.identity.comparisonID
     const base = new Map<string, FileRow>()
     const heads = new Map<CodeReviewSide, Map<string, FileRow>>()
+    const unavailableBase = new Set<string>()
     const publish = () => {
-      const files = joinFiles(this.comparison, base, heads)
+      const files = joinFiles(this.comparison, base, heads, unavailableBase)
       batch(() => {
         this.setFiles(files)
         this.setItems(files.map((file) => this.placeholderItem(file)))
       })
     }
     try {
-      const page = (target: Map<string, FileRow>) => (rows: FileRow[]) => {
-        for (const row of rows) if (typeof row.path === "string") target.set(row.path, row)
-        publish()
+      const page = (target: Map<string, FileRow>, side: CodeReviewSide) => (rows: FileRow[]) => {
+        for (const row of rows) {
+          if (
+            row.comparison_id !== comparisonID ||
+            row.side !== side ||
+            typeof row.path !== "string" ||
+            row.path.length === 0
+          )
+            throw new Error("The file inventory returned a row outside the selected comparison.")
+          target.set(row.path, row)
+        }
       }
       const layers = headSides(this.comparison)
       await Promise.all(
         layers.map((side) => {
           const rows = new Map<string, FileRow>()
           heads.set(side, rows)
-          return this.transport.files({ comparisonID, side, changedOnly: true }, page(rows), signal)
+          return this.transport.files(
+            { comparisonID, side, changedOnly: true },
+            page(rows, side),
+            readSignal,
+          )
         }),
       )
       if (this.comparison.identity.mode === "live") {
         const wanted = new Set([...heads.values()].flatMap((rows) => [...rows.keys()]))
-        await this.transport.files(
-          { comparisonID, side: "base", changedOnly: false },
-          (rows) => {
-            for (const row of rows)
-              if (typeof row.path === "string" && wanted.has(row.path)) base.set(row.path, row)
-            publish()
-          },
-          signal,
-        )
+        await mapBounded([...wanted], 4, readSignal, async (path, _index, readSignal) => {
+          let result: Awaited<ReturnType<ReviewTransport["fileAt"]>>
+          try {
+            result = await this.transport.fileAt({ comparisonID, side: "base", path }, readSignal)
+          } catch {
+            readSignal.throwIfAborted()
+            unavailableBase.add(path)
+            return
+          }
+          if (result.status === "unavailable") unavailableBase.add(path)
+          else {
+            base.set(path, result.row)
+            unavailableBase.delete(path)
+          }
+        })
       } else
         await this.transport.files(
           { comparisonID, side: "base", changedOnly: true },
-          page(base),
-          signal,
+          page(base, "base"),
+          readSignal,
         )
+      readSignal.throwIfAborted()
       publish()
       this.setComplete(true)
     } catch (error) {
+      loadController.abort(error)
       if (!signal.aborted) this.setError(error instanceof Error ? error.message : String(error))
     }
   }
@@ -270,6 +299,7 @@ export class ReviewSession {
       if (!wanted.has(path)) {
         load.abort()
         this.loads.delete(path)
+        this.pendingLoads.delete(path)
         if (this.view(path).phase === "loading") this.viewSignal(path)[1]({ phase: "waiting" })
       }
     for (const path of wanted) {
@@ -281,88 +311,175 @@ export class ReviewSession {
   /** Loads one file now, wherever it is (a jump from the file list or a link). */
   ensure(path: string) {
     if (this.view(path).phase === "waiting") return this.loadFile(path)
+    if (this.view(path).phase === "loading")
+      return this.pendingLoads.get(path) ?? this.loadFile(path)
     return Promise.resolve()
   }
 
   retry(path: string) {
+    this.loads.get(path)?.abort()
+    this.loads.delete(path)
+    this.pendingLoads.delete(path)
     this.viewSignal(path)[1]({ phase: "waiting" })
     return this.loadFile(path)
   }
 
-  private async loadFile(path: string) {
+  private loadFile(path: string) {
+    const pending = this.pendingLoads.get(path)
+    if (pending) return pending
+    const next = this.readFile(path).finally(() => {
+      if (this.pendingLoads.get(path) === next) this.pendingLoads.delete(path)
+    })
+    this.pendingLoads.set(path, next)
+    return next
+  }
+
+  private async readFile(path: string) {
     const file = this.file(path)
     if (!file || this.controller.signal.aborted) return
     const setView = this.viewSignal(path)[1]
+    if (this.unavailableFile(file, setView)) return
     if (!readable(file)) return setView({ phase: "opaque" })
+    return this.readReadableFile(path, file, setView)
+  }
+
+  private unavailableFile(file: ReviewFile, setView: (view: FileView) => void) {
+    if (file.status !== "unavailable") return false
+    setView({
+      phase: "unavailable",
+      reason:
+        "The pinned Live base inventory could not be verified; this path is not treated as absent.",
+    })
+    return true
+  }
+
+  private async readReadableFile(
+    path: string,
+    file: ReviewFile,
+    setView: (view: FileView) => void,
+  ) {
     const load = new AbortController()
     this.loads.set(path, load)
     const signal = AbortSignal.any([this.controller.signal, load.signal])
     setView({ phase: "loading" })
     try {
-      const read = (side: ReviewFile["base"]): Promise<SourceText | null> =>
-        side
-          ? readSourceText(this.transport, sourceIdentity(this.comparison, path, side), signal)
-          : Promise.resolve(null)
-      const [base, head] = await Promise.all([read(file.base), read(file.head)])
-      if (base?.kind === "opaque" || head?.kind === "opaque") {
-        setView({ phase: "opaque" })
-        return
-      }
-      const texts: FileTexts = {
-        base: base?.kind === "text" ? base.text : null,
-        head: head?.kind === "text" ? head.text : null,
-      }
-      const analysis = await this.transport
-        .analysis?.(
-          {
-            comparison: this.comparison,
-            file,
-            base: file.base ? sourceIdentity(this.comparison, path, file.base) : null,
-            head: file.head ? sourceIdentity(this.comparison, path, file.head) : null,
-          },
-          signal,
-        )
-        .catch(() => undefined)
+      const texts = await this.loadFileTexts(path, file, signal, setView)
+      if (!texts) return
+      const analysis = await this.readAnalysis(path, file, signal)
       signal.throwIfAborted()
-      // The engine's own result, structural or its degraded line alignment; never another comparison's.
-      const engineDiff =
-        analysis &&
-        analysis.comparisonID === this.comparison.identity.comparisonID &&
-        analysis.path === path
-          ? analysis.diff
-          : undefined
-      const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
-      const fileDiff = engineDiff
-        ? toPierreDiff(engineDiff, texts)
-        : toLineDiff(path, undefined, texts)
-      this.texts.set(path, texts)
-      const item: ReviewItem = {
-        id: path,
-        type: "diff",
-        fileDiff,
-        version: this.nextVersion(path),
-      }
-      this.built.set(path, item)
-      const counts = lineCounts(fileDiff)
-      batch(() => {
-        setView({
-          phase: "ready",
-          engine: structural ? "structural" : "line",
-          ...counts,
-          regions: pierreRegions(fileDiff),
-          ...(engineDiff?.degraded ? { degraded: engineDiff.degraded } : {}),
-        })
-        const fallback = new Set(this.fallback())
-        if (structural) fallback.delete(path)
-        else fallback.add(path)
-        this.setFallback(fallback)
-      })
-      this.onItem?.(item)
+      const matching = this.matchAnalysis(path, file, analysis)
+      this.publishReadyFile(path, texts, matching, setView)
     } catch (error) {
-      if (signal.aborted) return
+      const cancelled = signal.aborted
+      load.abort(error)
+      if (cancelled) return
       setView({ phase: "failed", error: error instanceof Error ? error.message : String(error) })
     } finally {
       if (this.loads.get(path) === load) this.loads.delete(path)
     }
   }
+
+  private async loadFileTexts(
+    path: string,
+    file: ReviewFile,
+    signal: AbortSignal,
+    setView: (view: FileView) => void,
+  ): Promise<FileTexts | undefined> {
+    const sources = await this.readSources(path, file, signal)
+    if (sources.base?.kind === "opaque" || sources.head?.kind === "opaque") {
+      setView({ phase: "opaque" })
+      return undefined
+    }
+    return {
+      base: sources.base?.kind === "text" ? sources.base.text : null,
+      head: sources.head?.kind === "text" ? sources.head.text : null,
+    }
+  }
+
+  private readSources(path: string, file: ReviewFile, signal: AbortSignal) {
+    const read = (side: ReviewFile["base"]): Promise<SourceText | null> =>
+      side
+        ? readSourceText(this.transport, sourceIdentity(this.comparison, path, side), signal)
+        : Promise.resolve(null)
+    return Promise.all([read(file.base), read(file.head)]).then(([base, head]) => ({ base, head }))
+  }
+
+  private readAnalysis(path: string, file: ReviewFile, signal: AbortSignal) {
+    return (
+      this.transport.analysis?.(
+        {
+          comparison: this.comparison,
+          file,
+          base: file.base ? sourceIdentity(this.comparison, path, file.base) : null,
+          head: file.head ? sourceIdentity(this.comparison, path, file.head) : null,
+        },
+        signal,
+      ) ?? Promise.resolve(undefined)
+    ).catch(() => undefined)
+  }
+
+  private matchAnalysis(
+    path: string,
+    file: ReviewFile,
+    analysis: FileAnalysis | undefined,
+  ): FileAnalysis | undefined {
+    const base = file.base ? sourceIdentity(this.comparison, path, file.base) : null
+    const head = file.head ? sourceIdentity(this.comparison, path, file.head) : null
+    return analysis &&
+      analysis.comparisonID === this.comparison.identity.comparisonID &&
+      analysis.path === path &&
+      sameSourceIdentity(analysis.baseSource, base) &&
+      sameSourceIdentity(analysis.headSource, head)
+      ? analysis
+      : undefined
+  }
+
+  private publishReadyFile(
+    path: string,
+    texts: FileTexts,
+    matching: FileAnalysis | undefined,
+    setView: (view: FileView) => void,
+  ) {
+    const engineDiff = matching?.status === "ready" ? matching.diff : undefined
+    const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
+    const fileDiff = engineDiff
+      ? toPierreDiff(engineDiff, texts)
+      : toLineDiff(path, undefined, texts)
+    this.texts.set(path, texts)
+    const item: ReviewItem = {
+      id: path,
+      type: "diff",
+      fileDiff,
+      version: this.nextVersion(path),
+    }
+    this.built.set(path, item)
+    const counts = lineCounts(fileDiff)
+    batch(() => {
+      setView({
+        phase: "ready",
+        engine: structural ? "structural" : "line",
+        ...counts,
+        regions: pierreRegions(fileDiff),
+        ...(degradedReason(engineDiff?.degraded, matching)
+          ? { degraded: degradedReason(engineDiff?.degraded, matching) }
+          : {}),
+      })
+      const fallback = new Set(this.fallback())
+      if (structural) fallback.delete(path)
+      else fallback.add(path)
+      this.setFallback(fallback)
+    })
+    this.onItem?.(item)
+  }
+}
+
+function degradedReason(
+  engineFailure: string | undefined,
+  matching: FileAnalysis | undefined,
+): string | undefined {
+  if (engineFailure) return engineFailure
+  if (matching?.status === "unavailable")
+    return `Structural source unavailable: ${matching.reason ?? "unknown reason"}`
+  if (!matching) return "Structural result unavailable or mismatched; showing a line diff."
+  return undefined
 }

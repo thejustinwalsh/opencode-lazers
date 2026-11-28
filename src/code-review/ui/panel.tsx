@@ -14,15 +14,15 @@ import {
   untrack,
 } from "solid-js"
 import type { JSX } from "solid-js"
-import type { CodeReviewComparison, CodeReviewHistory, CodeReviewMode } from "../contract.ts"
+import type { CodeReviewComparison, CodeReviewMode } from "../contract.ts"
 import { resolvePanelProject } from "../../panel-project.ts"
 import { DetailsPane } from "../../details-pane.tsx"
 import { storedState } from "../../details-pane.ts"
 import { Disclosure, Identifiers } from "../../details/index.ts"
 import { createPanelStatus, PanelStatus } from "../../panel-status.tsx"
-import { composerParts, lineSpan, reviewHref } from "./model/anchor.ts"
+import { lineSpan } from "./model/anchor.ts"
 import type { DiscussIntent, ReviewAnchor, ReviewRequest } from "./model/anchor.ts"
-import { sourceIdentity, splitPath } from "./model/files.ts"
+import { effectiveReviewStatus, sourceIdentity, splitPath } from "./model/files.ts"
 import type { ReviewFile } from "./model/files.ts"
 import { excerptOf } from "./model/source-text.ts"
 import { fromLineSelection, fromTextSelection } from "./model/selection.ts"
@@ -32,14 +32,27 @@ import type { ReviewCodeViewHandle } from "./renderer/code-view.tsx"
 import { acquireHighlighter } from "./renderer/highlighter.ts"
 import { ReviewSession } from "./session.ts"
 import type { FileView } from "./session.ts"
-import { discussWithArchitect } from "./discuss.ts"
-import { whenRouted } from "./routing.ts"
+import { discussReviewSelection, reviewDiscussHost } from "./adapters/discussion.ts"
 import { initialReviewView, reviewStores } from "./state.ts"
-import { resolveRequest } from "./model/request.ts"
+import { selectedResolveRequest } from "./model/request.ts"
 import type { Revision } from "./model/request.ts"
+import {
+  sinceBaseChoices,
+  sinceBaseRequest,
+  sinceBaseValue,
+  sinceHeadChoices,
+} from "./model/since-options.ts"
+import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { IntegrationTarget, ReviewTransport } from "./transport.ts"
+import { createRetainedChoices } from "./loading/retained-choices.ts"
+import { reviewPinState } from "./adapters/navigation.ts"
+import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
+import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
+import { applyReviewTarget } from "./loading/navigation.ts"
+import { comparisonMatchesRequest } from "./adapters/comparison-request.ts"
+import { ReviewControls } from "./components/review-controls.tsx"
 
 export type ReviewContext = SetupContext<{ stores: typeof reviewStores }>
 
@@ -54,14 +67,6 @@ export type ReviewOpeners = {
 /** Width at which the base and head panes sit side by side. */
 const SPLIT_WIDTH = 720
 
-const MODE_LABELS: Record<CodeReviewMode, string> = {
-  task: "Task",
-  attempt: "Attempt",
-  since: "Since review",
-  live: "Live",
-  plan: "Plan",
-}
-
 /** Why a mode has nothing to resolve, in the reader's words. */
 function missingReason(mode: CodeReviewMode) {
   if (mode === "plan") return "This task is not in a plan."
@@ -74,6 +79,7 @@ const STATUS_GLYPH: Record<ReviewFile["status"], { glyph: string; word: string }
   deleted: { glyph: "−", word: "Deleted" },
   modified: { glyph: "•", word: "Modified" },
   conflicted: { glyph: "!", word: "Conflicted" },
+  unavailable: { glyph: "?", word: "Unavailable" },
   unchanged: { glyph: "", word: "Unchanged" },
 }
 
@@ -158,6 +164,7 @@ export function ReviewPanel(
         rpcReviewTransport({
           client: value.client as unknown as Parameters<typeof rpcReviewTransport>[0]["client"],
           sessionID: value.session,
+          projectID: value.projectID,
           projectDirectory: value.project,
           signal: controller.signal,
         }),
@@ -183,34 +190,41 @@ export function ReviewPanel(
     },
     ({ t, id }, signal) => t.task(id, signal),
   )
-  const history = createLatest(
+  const latestTaskComparison = createLatest(
     () => {
       const t = transport()
       const id = taskID()
       return t && id ? { t, id, retry: retries() } : undefined
     },
-    async ({ t, id }, signal) => {
-      const revisions: Revision[] = []
-      let cursor: CodeReviewHistory["nextCursor"] = null
-      do {
-        const page: CodeReviewHistory = await t.history(id, cursor, signal)
-        revisions.push(...page.revisions)
-        cursor = page.nextCursor
-      } while (cursor)
-      return revisions
-    },
+    async ({ t, id, retry }, signal) => ({
+      key: `${id}\u0000${retry}`,
+      comparison: await t.resolve({ taskID: id, mode: "task" }, signal),
+    }),
   )
-  const revisions = () => history.latest ?? []
+  const choices = createRetainedChoices({
+    transport,
+    taskID: () => taskID() ?? "",
+    refresh: () => retries(),
+  })
+  const history = choices.history
+  const revisions = choices.revisions
+  const latestRetainedAttemptID = () => {
+    const id = taskID()
+    const latest = latestTaskComparison.latest
+    return latest?.key === `${id}\u0000${retries()}` && latest.comparison.identity.taskID === id
+      ? latest.comparison.identity.attemptID
+      : null
+  }
   const request = createMemo(
-    () => {
-      const id = taskID()
-      if (!id) return undefined
-      const mode = chosen().mode
-      // Attempt-based modes wait for the history; the others resolve at once.
-      if ((mode === "attempt" || mode === "since") && !history.latest) return undefined
-      if (mode === "plan" && !task.latest && !chosen().planID) return undefined
-      return resolveRequest(id, chosen(), task.latest, revisions()) ?? null
-    },
+    () =>
+      selectedResolveRequest({
+        taskID: taskID() ?? undefined,
+        request: chosen(),
+        task: task.latest,
+        revisions: revisions(),
+        latestRetainedAttemptID: latestRetainedAttemptID(),
+        latestComparisonLoading: latestTaskComparison.loading,
+      }),
     undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   )
@@ -218,10 +232,72 @@ export function ReviewPanel(
     () => {
       const t = transport()
       const input = request()
-      return t && input ? { t, input, key: JSON.stringify(input), retry: retries() } : undefined
+      return t && input && input.mode !== "task"
+        ? { t, input, key: JSON.stringify(input), retry: retries() }
+        : undefined
     },
-    ({ t, input }, signal) => t.resolve(input, signal),
+    async ({ t, input, key, retry }, signal) => ({
+      key: `${key}\u0000${retry}`,
+      comparison: await t.resolve(input, signal),
+    }),
   )
+  const latestTaskResult = () => {
+    const id = taskID()
+    const latest = latestTaskComparison.latest
+    return id && latest?.key === `${id}\u0000${retries()}` ? latest.comparison : undefined
+  }
+  const selectedComparisonResult = () => {
+    const input = request()
+    if (!input) return undefined
+    if (input.mode === "task") return latestTaskResult()
+    const latest = comparison.latest
+    return latest?.key === `${JSON.stringify(input)}\u0000${retries()}`
+      ? latest.comparison
+      : undefined
+  }
+  const selectedComparison = () => {
+    const input = request()
+    const resolved = selectedComparisonResult()
+    return input &&
+      resolved &&
+      resolved.identity.projectID === current()?.projectID &&
+      comparisonMatchesRequest(resolved, input, revisions(), choices.baselines())
+      ? resolved
+      : undefined
+  }
+  const comparisonMismatch = () => {
+    const input = request()
+    const resolved = selectedComparisonResult()
+    return Boolean(
+      input &&
+      resolved &&
+      (resolved.identity.projectID !== current()?.projectID ||
+        !comparisonMatchesRequest(resolved, input, revisions(), choices.baselines())),
+    )
+  }
+  const comparisonLoading = () =>
+    request()?.mode === "task" ? latestTaskComparison.loading : comparison.loading
+  const comparisonError = () =>
+    request()?.mode === "task" ? latestTaskComparison.error : comparison.error
+  const targetIsOutdated = () => {
+    const target = view().target
+    const resolved = selectedComparisonResult()
+    const currentRequest = request()
+    return (
+      reviewPinState({
+        pinnedTarget: Boolean(target?.pinned || target?.comparisonID),
+        ...(target?.comparisonID ? { pinnedComparisonID: target.comparisonID } : {}),
+        requestReady: currentRequest !== undefined,
+        loading: comparisonLoading(),
+        ...(resolved ? { resolved } : {}),
+        requestMatches: Boolean(
+          resolved &&
+          currentRequest &&
+          comparisonMatchesRequest(resolved, currentRequest, revisions(), choices.baselines()),
+        ),
+      }) === "outdated"
+    )
+  }
   const lineage = createLatest(
     () => {
       const t = transport()
@@ -236,9 +312,14 @@ export function ReviewPanel(
   createKeyed(
     () => {
       const t = transport()
-      const resolved = comparison.latest
+      const resolved = selectedComparison()
       const id = taskID()
-      return t && resolved && resolved.available && resolved.identity.taskID === id
+      return t &&
+        !comparisonLoading() &&
+        !targetIsOutdated() &&
+        resolved &&
+        resolved.available &&
+        resolved.identity.taskID === id
         ? { t, resolved, key: `${resolved.identity.comparisonID}\u0000${retries()}` }
         : undefined
     },
@@ -257,11 +338,20 @@ export function ReviewPanel(
 
   // Renderer: highlight workers live while the panel is mounted.
   const highlighter = acquireHighlighter()
-  onCleanup(() => highlighter.release())
+  const [highlightState, setHighlightState] = createSignal(highlighter.state())
+  const stopHighlightState = highlighter.subscribe(setHighlightState)
+  onCleanup(() => {
+    stopHighlightState()
+    highlighter.release()
+  })
   const [handle, setHandle] = createSignal<ReviewCodeViewHandle>()
   const [width, setWidth] = createSignal(0)
-  const observer = new ResizeObserver(([entry]) => setWidth(entry?.contentRect.width ?? 0))
-  onCleanup(() => observer.disconnect())
+  const resize = createDeferredMeasurement(requestAnimationFrame, cancelAnimationFrame, setWidth)
+  const observer = new ResizeObserver(([entry]) => resize.measure(entry?.contentRect.width ?? 0))
+  onCleanup(() => {
+    observer.disconnect()
+    resize.dispose()
+  })
   const split = () => {
     const layout = view().layout ?? "auto"
     return layout === "split" || (layout === "auto" && width() >= SPLIT_WIDTH)
@@ -323,84 +413,82 @@ export function ReviewPanel(
   })
 
   const reference = () => task.latest?.reference || view().reference || ""
-  const title = () => task.latest?.title || comparison.latest?.taskTitle || ""
+  const title = () => task.latest?.title || selectedComparison()?.taskTitle || ""
   const [notice, setNotice] = createSignal("")
+  const [markingReviewed, setMarkingReviewed] = createSignal(false)
+  const markReviewed = async () => {
+    const t = transport()
+    const ownerTaskID = taskID()
+    const resolved = selectedComparison()
+    if (!t || !ownerTaskID || !resolved?.available || markingReviewed()) return
+    setMarkingReviewed(true)
+    try {
+      await markReviewedForTask({
+        transport: t,
+        comparison: resolved,
+        taskID: ownerTaskID,
+        signal: ctx.signal,
+        currentTaskID: () => taskID(),
+        currentTransport: () => transport(),
+        addBaseline: choices.addBaseline,
+        onSuccess: () =>
+          setNotice("This comparison is marked as reviewed. This does not approve the task."),
+        onError: (error) =>
+          setNotice(
+            `Could not mark this comparison reviewed: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+      })
+    } finally {
+      setMarkingReviewed(false)
+    }
+  }
   const discuss = async (intent: DiscussIntent) => {
-    const pinned = anchor()
-    const value = current()
     const s = session()
-    if (!pinned || !value || !s) return
-    const href = reviewHref({
-      projectID: value.projectID,
-      reference: reference() || s.comparison.taskReference,
+    if (!s) return
+    await discussReviewSelection({
+      host: reviewDiscussHost(ctx),
+      anchor: anchor(),
+      session: s,
+      projectID: current()?.projectID,
       request: view().request,
-      comparisonID: s.comparison.identity.comparisonID,
-      path: pinned.source.path,
-      side: pinned.source.side,
-      startLine: pinned.startLine,
-      endLine: pinned.endLine,
-    })
-    const parts = composerParts({
-      anchor: pinned,
-      intent,
-      reference: reference() || s.comparison.taskReference,
+      reference: reference(),
       title: title(),
       origin: ctx.id,
-      href,
-      id: crypto.randomUUID(),
+      server: props.session.server.id,
+      architectSessionID: task.latest?.architectSessionID ?? null,
+      intent,
+      notify: setNotice,
     })
-    const result = await discussWithArchitect(
-      {
-        currentSessionID: () => ctx.sessions.current()?.id,
-        screen: () => ctx.screen.current(),
-        openSession: (session) => ctx.tabs.open(session, { focus: true }),
-        routed: (sessionID, signal) =>
-          whenRouted(() => ctx.sessions.current()?.id, sessionID, signal),
-        signal: ctx.signal,
-      },
-      {
-        server: props.session.server.id,
-        architectSessionID: task.latest?.architectSessionID ?? null,
-        ...parts,
-      },
-    )
-    setNotice(
-      result === "no-architect"
-        ? "This task has no Architect conversation to discuss it in."
-        : result === "cancelled"
-          ? "The Architect conversation did not open."
-          : "",
-    )
   }
 
   // A navigation (from Tasks, a link, a composer chip): show its file and lines once loaded.
+  let navigationEpoch = 0
   createEffect(() => {
     const s = session()
     const h = handle()
     const target = view().target
-    if (!s || !h || !target || !s.complete()) return
-    untrack(() => {
-      save({ target: null })
-      if (!target.path || !s.file(target.path)) return
-      const path = target.path
-      void s.ensure(path).then(() => {
-        if (target.startLine) {
-          const side = target.side === "base" ? "deletions" : "additions"
-          const range = {
-            start: target.startLine,
-            end: target.endLine ?? target.startLine,
-            side,
-          } as const
-          h.select({ id: path, range })
-          h.scrollTo({ type: "range", id: path, range, align: "center" })
-          select({
-            path,
-            side: target.side === "base" ? "base" : "head",
-            startLine: range.start,
-            endLine: range.end,
-          })
-        } else h.scrollTo({ type: "item", id: path, align: "start" })
-      })
+    if (
+      !s ||
+      !h ||
+      !target ||
+      !s.complete() ||
+      comparisonLoading() ||
+      targetIsOutdated() ||
+      (target.comparisonID && selectedComparison()?.identity.comparisonID !== target.comparisonID)
+    )
+      return
+    const epoch = ++navigationEpoch
+    onCleanup(() => {
+      if (navigationEpoch === epoch) navigationEpoch++
+    })
+    void applyReviewTarget({
+      session: s,
+      handle: h,
+      target,
+      isCurrent: () => navigationEpoch === epoch && session() === s && handle() === h,
+      clearTarget: () => untrack(() => save({ target: null })),
+      notify: setNotice,
+      select,
     })
   })
   // Returning to a comparison restores the file the reader had at the top.
@@ -464,7 +552,15 @@ export function ReviewPanel(
 
   const hasContent = () => Boolean(session()?.files().length)
   const statusError = () => {
-    const errors = [task.error, history.error, comparison.error, session()?.error()].filter(Boolean)
+    const errors = [
+      task.error,
+      history.error,
+      choices.reviewed.error,
+      choices.historyMoreError(),
+      choices.baselineMoreError(),
+      comparisonError(),
+      session()?.error(),
+    ].filter(Boolean)
     return errors.length ? String((errors[0] as Error)?.message ?? errors[0]) : undefined
   }
   const status = createPanelStatus(() => ({
@@ -472,28 +568,67 @@ export function ReviewPanel(
     hasContent: hasContent(),
     loading:
       Boolean(taskID()) &&
-      (location.loading || task.loading || comparison.loading || !(session()?.complete() ?? false)),
+      (location.loading ||
+        task.loading ||
+        history.loading ||
+        comparisonLoading() ||
+        !(session()?.complete() ?? false)),
     ...(statusError() ? { error: statusError() } : {}),
   }))
   const retry = () => setRetries((count) => count + 1)
 
-  const modeOptions = createMemo(() => {
-    const artifacts = revisions().filter((revision) => revision.artifactRevision).length
-    return (Object.keys(MODE_LABELS) as CodeReviewMode[])
-      .filter(
-        (mode) =>
-          mode === "task" ||
-          mode === "live" ||
-          (mode === "attempt" && artifacts > 0) ||
-          (mode === "since" && artifacts > 1) ||
-          (mode === "plan" && Boolean(task.latest?.planID)),
-      )
-      .map((mode) => ({ value: mode, label: MODE_LABELS[mode] }))
-  })
-  const attemptOptions = () =>
-    revisions()
+  function attemptOptions() {
+    const options = revisions()
       .filter((revision) => revision.artifactRevision)
       .map((revision) => ({ value: revision.attemptID, label: attemptLabel(revision) }))
+    const latest = latestRetainedAttemptID()
+    const selected = chosen().attemptID ?? chosen().headAttemptID
+    const additions = [latest, selected]
+      .filter((id): id is string => Boolean(id) && !options.some((option) => option.value === id))
+      .map((id) => ({
+        value: id,
+        label: id === latest ? "Newest retained attempt" : "Previously selected attempt",
+      }))
+    return [...additions, ...options]
+  }
+  const currentSinceBaseValue = () => sinceBaseValue(view().request)
+  const sinceBaseOptions = () =>
+    sinceBaseChoices({
+      request: view().request,
+      baselines: choices.baselines(),
+      revisions: revisions(),
+      attempts: attemptOptions(),
+      implicitHeadAttemptID: latestRetainedAttemptID(),
+    })
+  const sinceHeadOptions = () =>
+    sinceHeadChoices({
+      request: view().request,
+      baselines: choices.baselines(),
+      revisions: revisions(),
+      attempts: attemptOptions(),
+    })
+
+  const modeOptions = createMemo(() => {
+    return reviewModeOptions({
+      artifactCount: revisions().filter((revision) => revision.artifactRevision).length,
+      attemptCount: attemptOptions().length,
+      reviewedCount: choices.baselines().length,
+      hasMoreHistory: choices.historyHasMore(),
+      hasMoreReviewed: choices.baselinesHasMore(),
+      hasLatestRetained: Boolean(latestRetainedAttemptID()),
+      hasPlan: Boolean(task.latest?.planID),
+    })
+  })
+  const chooseSinceBase = (value: string) => {
+    const next = sinceBaseRequest({
+      value,
+      request: chosen(),
+      baselines: choices.baselines(),
+      revisions: revisions(),
+      implicitHeadAttemptID: latestRetainedAttemptID(),
+    })
+    if (next) setRequest(next)
+  }
   const setRequest = (next: ReviewRequest) => batch(() => save({ request: next, topPath: "" }))
 
   const fileHeader = (path: string) => {
@@ -502,15 +637,16 @@ export function ReviewPanel(
     const file = () => s.file(path)
     const state = () => s.view(path)
     const name = () => splitPath(path)
+    const status = () => effectiveReviewStatus(file()?.status, state().phase === "unavailable")
     return (
       <div class="lz-review-file-header" data-lz-review-header={path}>
         <span
           class="lz-review-status"
-          data-status={file()?.status}
-          title={STATUS_GLYPH[file()?.status ?? "modified"].word}
-          aria-label={STATUS_GLYPH[file()?.status ?? "modified"].word}
+          data-status={status()}
+          title={STATUS_GLYPH[status()].word}
+          aria-label={STATUS_GLYPH[status()].word}
         >
-          {STATUS_GLYPH[file()?.status ?? "modified"].glyph}
+          {STATUS_GLYPH[status()].glyph}
         </span>
         <span class="lz-review-file-name" title={path}>
           {name().name}
@@ -526,7 +662,10 @@ export function ReviewPanel(
             >
               <span
                 class="lz-review-engine"
-                title="Line diff: Difftastic's structural comparison is not available for this file yet."
+                title={
+                  (state() as Extract<FileView, { phase: "ready" }>).degraded ??
+                  "Line diff: Difftastic's structural comparison is not available for this file."
+                }
                 aria-label="Line diff"
               >
                 ≈
@@ -629,42 +768,29 @@ export function ReviewPanel(
         </div>
         <Show when={taskID()}>
           <div class="lz-review-controls">
-            <Ui.Select
-              label="Comparison"
-              class="lz-review-mode"
-              options={modeOptions()}
-              value={view().request.mode}
-              onChange={(mode) => setRequest({ mode })}
+            <ReviewControls
+              ui={Ui}
+              mode={view().request.mode}
+              request={view().request}
+              modeOptions={modeOptions()}
+              attemptOptions={attemptOptions()}
+              sinceBaseOptions={sinceBaseOptions()}
+              sinceHeadOptions={sinceHeadOptions()}
+              currentSinceBaseValue={currentSinceBaseValue()}
+              latestAttemptID={latestRetainedAttemptID()}
+              historyHasMore={choices.historyHasMore()}
+              historyMoreLoading={choices.historyMoreLoading()}
+              baselinesHasMore={choices.baselinesHasMore()}
+              baselineMoreLoading={choices.baselineMoreLoading()}
+              comparisonAvailable={Boolean(selectedComparison()?.available)}
+              outdated={targetIsOutdated()}
+              markingReviewed={markingReviewed()}
+              setRequest={setRequest}
+              chooseSinceBase={chooseSinceBase}
+              loadMoreAttempts={() => void choices.loadMoreAttempts()}
+              loadMoreBaselines={() => void choices.loadMoreBaselines()}
+              markReviewed={() => void markReviewed()}
             />
-            <Show when={view().request.mode === "attempt"}>
-              <Ui.Select
-                label="Attempt"
-                options={attemptOptions()}
-                value={comparison.latest?.identity.attemptID ?? view().request.attemptID}
-                onChange={(attemptID) => setRequest({ mode: "attempt", attemptID })}
-              />
-            </Show>
-            <Show when={view().request.mode === "since"}>
-              <Ui.Select
-                label="Reviewed attempt"
-                options={attemptOptions()}
-                value={request()?.baseAttemptID}
-                onChange={(baseAttemptID) =>
-                  setRequest({ ...view().request, mode: "since", baseAttemptID })
-                }
-              />
-              <span class="lz-review-arrow" aria-hidden="true">
-                →
-              </span>
-              <Ui.Select
-                label="Newer attempt"
-                options={attemptOptions()}
-                value={request()?.headAttemptID}
-                onChange={(headAttemptID) =>
-                  setRequest({ ...view().request, mode: "since", headAttemptID })
-                }
-              />
-            </Show>
             <span class="lz-review-spacer" />
             <Ui.Tooltip value="Previous change" keys={["K"]}>
               <Ui.IconButton
@@ -704,6 +830,37 @@ export function ReviewPanel(
             </Ui.Button>
           </div>
         </Match>
+        <Match when={targetIsOutdated()}>
+          <div class="lz-review-empty" role="status">
+            <p>
+              This pinned review comparison is unavailable or outdated. No newer comparison was
+              opened at the pinned path or lines.
+            </p>
+            <Ui.Button
+              size="small"
+              variant="neutral"
+              onClick={() => {
+                save({ target: null })
+                setNotice(
+                  "The pinned location was not applied. Showing the selected comparison instead.",
+                )
+              }}
+            >
+              Continue to selected comparison
+            </Ui.Button>
+          </div>
+        </Match>
+        <Match when={comparisonMismatch()}>
+          <div class="lz-review-empty" role="alert">
+            <p>
+              The server returned a comparison that does not match this project and selection.
+              Nothing from it was opened.
+            </p>
+            <Ui.Button variant="neutral" size="small" onClick={retry}>
+              Retry comparison
+            </Ui.Button>
+          </div>
+        </Match>
         <Match when={request() === null}>
           <div class="lz-review-empty">
             <p>{missingReason(view().request.mode)}</p>
@@ -718,14 +875,13 @@ export function ReviewPanel(
             </Show>
           </div>
         </Match>
-        <Match
-          when={comparison.latest && !comparison.latest.available ? comparison.latest : undefined}
-        >
-          {(unavailable) => (
-            <div class="lz-review-empty">
-              <p>{unavailable().unavailableReason ?? "This comparison has no source to show."}</p>
-            </div>
-          )}
+        <Match when={selectedComparisonResult() && !selectedComparisonResult()!.available}>
+          <div class="lz-review-empty">
+            <p>
+              {selectedComparisonResult()?.unavailableReason ??
+                "This comparison has no source to show."}
+            </p>
+          </div>
         </Match>
         <Match when={true}>
           <DetailsPane
@@ -763,6 +919,23 @@ export function ReviewPanel(
             }
             top={
               <div class="lz-review-top" data-panel-dimmed={status.dimmed()}>
+                <Show when={notice()}>
+                  <p class="lz-review-notice" role="status">
+                    {notice()}
+                  </p>
+                </Show>
+                <Show when={highlightState().degraded}>
+                  <p class="lz-review-notice" role="status">
+                    Syntax highlighting is degraded; the review remains readable.
+                    <button
+                      type="button"
+                      class="lz-review-link"
+                      onClick={() => highlighter.retry()}
+                    >
+                      Retry highlighting
+                    </button>
+                  </p>
+                </Show>
                 <PanelStatus ui={Ui} status={status} onRetry={retry} skeleton="rows" />
                 <Show when={session()} keyed>
                   {(current) => {
@@ -785,7 +958,7 @@ export function ReviewPanel(
                             mono={ctx.appearance.font("mono")}
                             split={split()}
                             wrap={view().wrap ?? false}
-                            pool={highlighter.pool}
+                            pool={highlightState().pool}
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
                             onRendered={onRendered}
@@ -802,11 +975,6 @@ export function ReviewPanel(
             <Show when={anchor()}>
               {(pinned) => (
                 <div class="lz-review-detail">
-                  <Show when={notice()}>
-                    <p class="lz-review-notice" role="status">
-                      {notice()}
-                    </p>
-                  </Show>
                   <Ui.Code content={pinned().excerpt} class="lz-review-excerpt" />
                   <Disclosure label="Identifiers">
                     <Identifiers

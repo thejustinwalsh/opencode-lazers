@@ -25,6 +25,7 @@ import type { RadarScopeChoice, RadarViewChoice } from "./radar-header.tsx"
 import { connectionChip } from "./monitor-model.ts"
 import { Callout, Disclosure, Identifiers, StatRow } from "../details/index.ts"
 import { humanize, transitionName, translateRuntimeWords } from "../trajectory-panel/event-names.ts"
+import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
 
 const View = Schema.Struct({
   scope: Schema.Literals(["session", "project"]),
@@ -847,6 +848,7 @@ export type RadarNavigation = {
     session: PanelProps["session"],
     target: { taskID: string; reference: string; projectID: string; projectDirectory: string },
   ) => void
+  openReview?: (session: PanelProps["session"], target: ReviewOpenRequest) => void
 }
 
 function RadarLiveMonitorPanel(
@@ -1018,6 +1020,19 @@ function RadarLiveMonitorPanel(
                   props.navigation.openTrajectory!(props.session, {
                     ...target,
                     reference: reference ?? `Task ${taskID.slice(0, 8)}`,
+                  })
+              }
+            : undefined
+        }
+        onOpenReview={
+          props.navigation.openReview
+            ? (taskID, attemptID, path) => {
+                const target = taskTarget(taskID)
+                if (target)
+                  props.navigation.openReview!(props.session, {
+                    ...target,
+                    request: { mode: "attempt", attemptID },
+                    ...(path ? { path } : {}),
                   })
               }
             : undefined

@@ -3,12 +3,14 @@ import type {
   CodeReviewComparison,
   CodeReviewHistory,
   CodeReviewMode,
+  CodeReviewReviewedBaseline,
+  CodeReviewReviewedPage,
   CodeReviewSide,
   CodeReviewSourceIdentity,
   CodeReviewSourceShape,
+  CodeReviewStructuralResult,
   CodeReviewSourceWindow,
 } from "../contract.ts"
-import type { StructuralDiff } from "../structural/contract.ts"
 import { Streams } from "../../streams/contract.ts"
 import { readFrame } from "../../streams/frame.ts"
 import { base64ToBytes, readWindow, rpcStreamsTransport } from "../../streams/gui.ts"
@@ -17,6 +19,11 @@ import { streamColumns } from "../../streams/source.ts"
 import { codeReviewFilesRef } from "../../streams/sources/code-review-ref.ts"
 import { taskDetailRef } from "../../streams/sources/tasks-ref.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
+import { readExactInventoryRow, type ExactInventoryRow } from "./loading/keyed-inventory.ts"
+import { structuralAnalysisSource } from "./adapters/structural.ts"
+import type { StructuralAnalysis } from "./adapters/structural.ts"
+import { checkedReviewedBaseline, checkedReviewedPage } from "./adapters/reviewed.ts"
+import { checkedComparison } from "./adapters/comparison.ts"
 
 export type ResolveRequest = {
   taskID: string
@@ -25,6 +32,7 @@ export type ResolveRequest = {
   attemptID?: string
   baseAttemptID?: string
   headAttemptID?: string
+  baseComparisonID?: string
 }
 
 /** What Review shows about the task besides its code. */
@@ -38,11 +46,10 @@ export type ReviewTask = {
 }
 
 /**
- * Structural analysis of one file of a comparison. The server's consumer operation is not
- * published yet; until a transport supplies it, Review shows a conventional line diff for every
- * file. A result names the comparison it belongs to so a late answer never lands on a newer one.
+ * Structural analysis of one file of a comparison, returned by the integrated structural RPC.
+ * A result names the comparison and exact pinned sources so a late answer cannot land elsewhere.
  */
-export type FileAnalysis = { comparisonID: string; path: string; diff: StructuralDiff }
+export type FileAnalysis = StructuralAnalysis
 export type AnalysisSource = (
   request: {
     comparison: CodeReviewComparison
@@ -55,8 +62,8 @@ export type AnalysisSource = (
 
 /**
  * Where a task's work lands: one shared feature branch or pull request for a plan, and the commits
- * the task actually contributed there. Supplied by the integration-lineage operation once it is
- * published; Review never assumes `main` or treats a worker artifact as the landed commits.
+ * the task actually contributed there. Supplied by the integration-lineage operation; Review
+ * never assumes `main` or treats a worker artifact as the landed commits.
  */
 export type IntegrationTarget = {
   branch: string
@@ -91,6 +98,20 @@ export interface ReviewTransport {
     signal: AbortSignal,
   ): Promise<void>
   task(taskID: string, signal: AbortSignal): Promise<ReviewTask | undefined>
+  reviewed(
+    taskID: string,
+    cursor: CodeReviewReviewedPage["nextCursor"],
+    signal: AbortSignal,
+  ): Promise<CodeReviewReviewedPage>
+  markReviewed(
+    comparison: CodeReviewComparison,
+    requestID: string,
+    signal: AbortSignal,
+  ): Promise<CodeReviewReviewedBaseline>
+  fileAt(
+    request: { comparisonID: string; side: CodeReviewSide; path: string },
+    signal: AbortSignal,
+  ): Promise<ExactInventoryRow>
   analysis?: AnalysisSource
   lineage?: LineageSource
 }
@@ -105,6 +126,9 @@ type ReviewRpc = {
   history(input: unknown, options: CallOptions): Promise<CodeReviewHistory>
   shape(input: unknown, options: CallOptions): Promise<CodeReviewSourceShape>
   source(input: unknown, options: CallOptions): Promise<CodeReviewSourceWindow>
+  structural(input: unknown, options: CallOptions): Promise<CodeReviewStructuralResult>
+  reviewed(input: unknown, options: CallOptions): Promise<CodeReviewReviewedPage>
+  markReviewed(input: unknown, options: CallOptions): Promise<CodeReviewReviewedBaseline>
 }
 
 /** Reads every page of one source through a stream: open, slide by a page, close. */
@@ -147,6 +171,7 @@ export async function readAllPages<F>(
 export function rpcReviewTransport(input: {
   client: RpcClient
   sessionID: string
+  projectID: string
   projectDirectory: string
   signal: AbortSignal
 }): ReviewTransport {
@@ -164,17 +189,31 @@ export function rpcReviewTransport(input: {
     )
   const scope = { kind: "session" as const, sessionID: input.sessionID }
   return {
-    resolve: (request, signal) =>
-      review().resolve({ sessionID: input.sessionID, ...request }, options(signal)),
-    history: (taskID, cursor, signal) =>
-      review().history(
+    async resolve(request, signal) {
+      const comparison = await review().resolve(
+        { sessionID: input.sessionID, ...request },
+        options(signal),
+      )
+      signal.throwIfAborted()
+      return checkedComparison(comparison, request, input.projectID)
+    },
+    async history(taskID, cursor, signal) {
+      const page = await review().history(
         { sessionID: input.sessionID, taskID, ...(cursor ? { cursor } : {}) },
         options(signal),
-      ),
+      )
+      signal.throwIfAborted()
+      if (page.taskID !== taskID)
+        throw new Error("The server returned attempt history for a different task.")
+      return page
+    },
     shape: (source, signal) =>
       review().shape({ sessionID: input.sessionID, source }, options(signal)),
     source: (source, startLine, endLine, signal) =>
       review().source({ sessionID: input.sessionID, source, startLine, endLine }, options(signal)),
+    analysis: structuralAnalysisSource((request, signal) =>
+      review().structural({ sessionID: input.sessionID, ...request }, options(signal)),
+    ),
     files: (request, onPage, signal) =>
       readAllPages(
         streams(signal),
@@ -207,5 +246,28 @@ export function rpcReviewTransport(input: {
           typeof row.architect_session_id === "string" ? row.architect_session_id : null,
       }
     },
+    async reviewed(taskID, cursor, signal) {
+      const page = await review().reviewed(
+        { sessionID: input.sessionID, taskID, ...(cursor ? { cursor } : {}) },
+        options(signal),
+      )
+      const checked = checkedReviewedPage(page, taskID)
+      if (!checked)
+        throw new Error("The server returned reviewed comparisons for a different task.")
+      return checked
+    },
+    async markReviewed(comparison, requestID, signal) {
+      const baseline = await review().markReviewed(
+        {
+          sessionID: input.sessionID,
+          comparisonID: comparison.identity.comparisonID,
+          requestID,
+        },
+        options(signal),
+      )
+      return checkedReviewedBaseline(baseline, comparison)
+    },
+    fileAt: (request, signal) =>
+      readExactInventoryRow(streams(signal), { ...request, sessionID: input.sessionID }, signal),
   }
 }

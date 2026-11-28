@@ -41,6 +41,7 @@ import { CallsDisclosure } from "./history-list.tsx"
 import type { HistorySource } from "./history-list.tsx"
 import { RadarHeader } from "./radar-header.tsx"
 import type { RadarScopeChoice, RadarViewChoice } from "./radar-header.tsx"
+import { changesLabels } from "../code-review/ui/labels.ts"
 import {
   callRow,
   clockCompact,
@@ -97,6 +98,7 @@ type Props = {
   onOpenWorker?: (sessionID: string) => void
   onOpenTask?: (taskID: string) => void
   onOpenTrajectory?: (taskID: string, reference?: string) => void
+  onOpenReview?: (taskID: string, attemptID: string, path?: string) => void
   /** The task lifecycle statechart, kept behind the ⋯ menu. */
   onOpenLifecycle?: () => void
   /** Idle sessions are hidden by default; the choice is stored with the view state. */
@@ -571,6 +573,20 @@ export function RadarMonitorView(props: Props) {
           }
         >
           Trajectory
+        </button>
+      </Show>
+      <Show when={local.session.assignment && props.onOpenReview}>
+        <button
+          type="button"
+          class="lazers-radar-text-button"
+          onClick={() =>
+            props.onOpenReview!(
+              local.session.assignment!.taskID,
+              local.session.assignment!.attemptID,
+            )
+          }
+        >
+          {changesLabels.open}
         </button>
       </Show>
     </div>
@@ -1270,8 +1286,32 @@ export function RadarMonitorView(props: Props) {
                       <For each={sessionFiles()}>
                         {(path) => (
                           <li>
-                            <Ui.Icon name="file-document" size="small" />
-                            <Mono>{path}</Mono>
+                            <Show
+                              when={session().assignment && props.onOpenReview}
+                              fallback={
+                                <>
+                                  <Ui.Icon name="file-document" size="small" />
+                                  <Mono>{path}</Mono>
+                                </>
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="lazers-radar-file-review"
+                                aria-label={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
+                                title={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
+                                onClick={() =>
+                                  props.onOpenReview!(
+                                    session().assignment!.taskID,
+                                    session().assignment!.attemptID,
+                                    path,
+                                  )
+                                }
+                              >
+                                <Ui.Icon name="file-document" size="small" />
+                                <Mono>{path}</Mono>
+                              </button>
+                            </Show>
                           </li>
                         )}
                       </For>
