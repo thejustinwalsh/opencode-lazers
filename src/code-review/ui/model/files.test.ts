@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import type { CodeReviewComparison, CodeReviewSide } from "../../contract.ts"
-import { headSides, joinFiles, readable, sideOf, sourceIdentity, splitPath } from "./files.ts"
+import {
+  effectiveReviewStatus,
+  headSides,
+  joinFiles,
+  readable,
+  sideOf,
+  sourceIdentity,
+  splitPath,
+} from "./files.ts"
 import type { FileRow } from "./files.ts"
 
 const oid = (n: number) => n.toString(16).padStart(40, "0")
@@ -148,6 +156,23 @@ describe("live mode", () => {
     const files = joinFiles(cmp, map(row("a.ts", "base", 8, "unchanged")), heads)
     expect(files[0]!.hunks).toEqual([])
   })
+
+  test("an unavailable base is not inferred absent when the head inventory has a deletion", () => {
+    const files = joinFiles(
+      cmp,
+      new Map(),
+      new Map([["unstaged", map(row("gone.ts", "unstaged", null, "deleted"))]]),
+      new Set(["gone.ts"]),
+    )
+    expect(files).toHaveLength(1)
+    expect(files[0]).toMatchObject({
+      path: "gone.ts",
+      status: "unavailable",
+      baseUnavailable: true,
+      base: null,
+      head: null,
+    })
+  })
 })
 
 describe("sideOf", () => {
@@ -188,6 +213,10 @@ describe("sourceIdentity", () => {
 })
 
 describe("readable and splitPath", () => {
+  test("surfaces a failed pinned source as unavailable, not as its inventory status", () => {
+    expect(effectiveReviewStatus("modified", true)).toBe("unavailable")
+    expect(effectiveReviewStatus("modified", false)).toBe("modified")
+  })
   const side = (kind: string) =>
     ({ side: "head" as const, revision: oid(1), kind, size: 1 }) as never
   const file = (base: string | null, head: string | null) =>

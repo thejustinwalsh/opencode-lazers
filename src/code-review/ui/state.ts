@@ -9,6 +9,7 @@ const Request = Schema.Struct({
   attemptID: Schema.optionalKey(Schema.String),
   baseAttemptID: Schema.optionalKey(Schema.String),
   headAttemptID: Schema.optionalKey(Schema.String),
+  baseComparisonID: Schema.optionalKey(Schema.String),
   planID: Schema.optionalKey(Schema.String),
 })
 
@@ -20,6 +21,8 @@ const Target = Schema.Struct({
   startLine: Schema.optionalKey(Schema.Number),
   endLine: Schema.optionalKey(Schema.Number),
   comparisonID: Schema.optionalKey(Schema.String),
+  /** A source link is immutable context; unbound in-app path hints may follow a selected attempt. */
+  pinned: Schema.optionalKey(Schema.Boolean),
 })
 
 const View = Schema.Struct({
@@ -60,6 +63,8 @@ export type ReviewOpenRequest = {
   startLine?: number
   endLine?: number
   comparisonID?: string
+  /** Mark imported review links as immutable, including older links without a comparison id. */
+  pinned?: boolean
 }
 
 /** The view after a navigation: the task and comparison change; layout preferences stay. */
@@ -73,6 +78,7 @@ export function navigate(view: ReviewView, open: ReviewOpenRequest): ReviewView 
     ...(open.startLine ? { startLine: open.startLine } : {}),
     ...(open.endLine ? { endLine: open.endLine } : {}),
     ...(open.comparisonID ? { comparisonID: open.comparisonID } : {}),
+    ...(open.pinned || open.comparisonID ? { pinned: true } : {}),
   }
   const { reference: _reference, topPath: _topPath, ...kept } = view
   const next: ReviewView = {

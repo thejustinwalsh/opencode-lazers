@@ -141,6 +141,7 @@ export function setupReviewPanel(ctx: ReviewContext, openers: ReviewOpeners): Re
           ...(target.startLine ? { startLine: target.startLine } : {}),
           ...(target.endLine ? { endLine: target.endLine } : {}),
           ...(target.comparisonID ? { comparisonID: target.comparisonID } : {}),
+          pinned: true,
         })
       })()
     },

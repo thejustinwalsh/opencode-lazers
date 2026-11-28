@@ -62,6 +62,10 @@ export const ALLOWED: Record<string, string> = {
   "CodeReview.resolve":
     "command: pin one task comparison (resolve/capture), answered by its identity; files are streamed",
   "CodeReview.history": "one keyset page of a task's attempt revisions for the comparison pickers",
+  "CodeReview.structural":
+    "one file's structural analysis for the selected comparison and exact pinned sources",
+  "CodeReview.reviewed": "one keyset page of reviewed baselines for the comparison picker",
+  "CodeReview.markReviewed": "write: record that the user reviewed this exact comparison",
   "CodeReview.shape": "one pinned source's kind and line count, read before its windows",
   "CodeReview.source":
     "one bounded window (≤500 lines) of a pinned source near the viewport; not a list read",

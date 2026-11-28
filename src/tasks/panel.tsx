@@ -32,6 +32,7 @@ import {
 } from "solid-js"
 import type { Accessor, JSX } from "solid-js"
 import type { TaskProposal } from "../task.ts"
+import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
 import { Tasks } from "./contract.ts"
 import { Streams } from "../streams/contract.ts"
 import { TASK_ROW_HEIGHT } from "./panel-layout.ts"
@@ -193,10 +194,15 @@ export type TaskRadarRequest = {
   workerSessionID?: string
 }
 export type TaskRadarOpener = (session: PanelProps["session"], target: TaskRadarRequest) => void
-/** Opens the semantic review of a task's code changes. */
+/** Opens Review on a task's retained code changes. */
 export type TaskReviewOpener = (
   session: PanelProps["session"],
-  target: { projectDirectory: string; taskID: string; reference?: string },
+  target: {
+    projectDirectory: string
+    taskID: string
+    reference?: string
+    request?: ReviewRequest
+  },
 ) => void
 
 export function verificationTimingSummary(check: TaskProposal["verification"][number]): string {
@@ -1363,6 +1369,7 @@ function TaskPanel(
                   props.openReview?.(props.session, {
                     projectDirectory: value.project,
                     taskID: task.id,
+                    request: { mode: "attempt" },
                     ...(selectedDetail()?.reference
                       ? { reference: selectedDetail()!.reference }
                       : {}),

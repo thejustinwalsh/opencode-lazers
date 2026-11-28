@@ -6,24 +6,23 @@ import { getOrCreateWorkerPoolSingleton, terminateWorkerPoolSingleton } from "@p
 import type { WorkerPoolManager } from "@pierre/diffs/worker"
 import workerSource from "@pierre/diffs/worker/worker-portable.js?raw"
 import { HOST_SYNTAX_THEME, registerHostSyntaxTheme } from "./theme.ts"
+import { createHighlighterRecovery } from "../loading/highlighter-recovery.ts"
 
 let url: string | undefined
-let pool: WorkerPoolManager | undefined
-let users = 0
-
-/** The shared pool, created on first use; release it with the function this returns. */
-export function acquireHighlighter(): { pool: WorkerPoolManager | undefined; release(): void } {
-  registerHostSyntaxTheme()
-  users++
-  if (!pool && typeof Worker === "function" && typeof Blob === "function") {
+const recovery = createHighlighterRecovery<WorkerPoolManager>(
+  (onFailure) => {
+    if (typeof Worker !== "function" || typeof Blob !== "function") return undefined
     try {
       url ??= URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }))
       const source = url
-      pool = getOrCreateWorkerPoolSingleton({
+      return getOrCreateWorkerPoolSingleton({
         poolOptions: {
           workerFactory: () =>
             new Worker(source, { type: "module", name: "lazers-review-highlight" }),
-          onWorkerError: (event) => event.preventDefault(),
+          onWorkerError: (event) => {
+            event.preventDefault()
+            queueMicrotask(onFailure)
+          },
         },
         highlighterOptions: {
           theme: { dark: HOST_SYNTAX_THEME, light: HOST_SYNTAX_THEME },
@@ -32,20 +31,20 @@ export function acquireHighlighter(): { pool: WorkerPoolManager | undefined; rel
         },
       })
     } catch {
-      pool = undefined
-    }
-  }
-  let released = false
-  return {
-    pool,
-    release() {
-      if (released) return
-      released = true
-      if (--users > 0) return
-      terminateWorkerPoolSingleton()
-      pool = undefined
       if (url) URL.revokeObjectURL(url)
       url = undefined
-    },
-  }
+      return undefined
+    }
+  },
+  () => {
+    terminateWorkerPoolSingleton()
+    if (url) URL.revokeObjectURL(url)
+    url = undefined
+  },
+)
+
+/** The shared pool, with a readable main-thread fallback and retry after worker failure. */
+export function acquireHighlighter() {
+  registerHostSyntaxTheme()
+  return recovery.acquire()
 }

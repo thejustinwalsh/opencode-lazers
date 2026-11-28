@@ -9,14 +9,21 @@ function transport(text: string | null, kind = "text") {
   const calls: [number, number][] = []
   return {
     calls,
-    shape: async () => ({
+    shape: async (source: CodeReviewSourceIdentity) => ({
+      source,
       exists: text !== null,
       kind,
       lineCount: text === null ? null : lines.length,
     }),
-    source: async (_s: unknown, start: number, end: number) => {
+    source: async (source: CodeReviewSourceIdentity, start: number, end: number) => {
       calls.push([start, end])
-      return { text: lines.slice(start - 1, end).join("") }
+      return {
+        source,
+        startLine: start,
+        endLine: end,
+        lineCount: lines.length,
+        text: lines.slice(start - 1, end).join(""),
+      }
     },
   } as never as Parameters<typeof readSourceText>[0] & { calls: [number, number][] }
 }
@@ -39,14 +46,14 @@ describe("readSourceText", () => {
       expect(out).toEqual({ kind: "text", text, lineCount: 1201 })
     })
 
-  test("binary and absent are opaque", async () => {
+  test("binary is opaque and an unverified missing source is unavailable", async () => {
     const signal = new AbortController().signal
     expect(await readSourceText(transport("x\n", "binary"), source, signal)).toEqual({
       kind: "opaque",
     })
-    expect(await readSourceText(transport(null, "absent"), source, signal)).toEqual({
-      kind: "opaque",
-    })
+    await expect(readSourceText(transport(null, "absent"), source, signal)).rejects.toThrow(
+      "no replacement or absence was inferred",
+    )
   })
 
   test("zero lines is empty text with no source calls", async () => {
@@ -60,10 +67,10 @@ describe("readSourceText", () => {
     const controller = new AbortController()
     const reason = new Error("stop")
     const t = {
-      shape: async (_s: unknown, signal: AbortSignal) => {
+      shape: async (source: CodeReviewSourceIdentity, signal: AbortSignal) => {
         controller.abort(reason)
         signal.throwIfAborted()
-        return { exists: true, kind: "text", lineCount: 1 }
+        return { source, exists: true, kind: "text", lineCount: 1 }
       },
       source: async () => ({ text: "x" }),
     } as never as Parameters<typeof readSourceText>[0]

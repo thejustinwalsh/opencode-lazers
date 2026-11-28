@@ -1,8 +1,11 @@
 import type { CodeReviewSourceIdentity } from "../../contract.ts"
 import type { ReviewTransport } from "../transport.ts"
+import { sameSourceIdentity } from "../adapters/identity.ts"
+import { mapBounded } from "../loading/bounded.ts"
 
 /** The server's largest source window. */
 export const SOURCE_WINDOW_LINES = 500
+const SOURCE_WINDOW_CONCURRENCY = 3
 
 export type SourceText =
   | { kind: "text"; text: string; lineCount: number }
@@ -23,17 +26,35 @@ export async function readSourceText(
   signal: AbortSignal,
 ): Promise<SourceText> {
   const shape = await transport.shape(source, signal)
-  if (!shape.exists || shape.kind !== "text" || shape.lineCount === null) return { kind: "opaque" }
+  if (!sameSourceIdentity(shape.source, source))
+    throw new Error("The pinned source shape did not match the requested source.")
+  if (!shape.exists)
+    throw new Error(
+      "The pinned source object is unavailable; no replacement or absence was inferred.",
+    )
+  if (shape.kind !== "text") return { kind: "opaque" }
+  if (shape.lineCount === null)
+    throw new Error("The pinned text source has no verified line count.")
   const lineCount = shape.lineCount
   if (lineCount === 0) return { kind: "text", text: "", lineCount }
   const starts: number[] = []
   for (let start = 1; start <= lineCount; start += SOURCE_WINDOW_LINES) starts.push(start)
-  const parts = await Promise.all(
-    starts.map((start) =>
-      transport
-        .source(source, start, Math.min(lineCount, start + SOURCE_WINDOW_LINES - 1), signal)
-        .then((window) => window.text),
-    ),
+  const parts = await mapBounded(
+    starts,
+    SOURCE_WINDOW_CONCURRENCY,
+    signal,
+    async (start, _index, readSignal) => {
+      const end = Math.min(lineCount, start + SOURCE_WINDOW_LINES - 1)
+      const window = await transport.source(source, start, end, readSignal)
+      if (
+        !sameSourceIdentity(window.source, source) ||
+        window.startLine !== start ||
+        window.endLine !== end ||
+        window.lineCount !== lineCount
+      )
+        throw new Error("The pinned source window did not match the requested source range.")
+      return window.text
+    },
   )
   return { kind: "text", text: parts.join(""), lineCount }
 }

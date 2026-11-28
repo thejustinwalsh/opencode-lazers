@@ -12,11 +12,11 @@ const quote = {
 } as unknown as ComposerQuote
 const note = { type: "note", commentID: "n1", subject: "pinned" } as unknown as ComposerNote
 
-function setup(initial: string | undefined, quotable = true) {
+function setup(initial: { server: string; id: string } | undefined, quotable = true) {
   let current = initial
   const waiters: (() => void)[] = []
-  const setCurrent = (id: string) => {
-    current = id
+  const setCurrent = (server: string, id: string) => {
+    current = { server, id }
     for (const wake of waiters.splice(0)) wake()
   }
   const log: unknown[][] = []
@@ -29,12 +29,15 @@ function setup(initial: string | undefined, quotable = true) {
     insert: () => log.push(["insert"]),
   }
   const host = {
-    currentSessionID: () => current,
+    currentSession: () => current,
     screen: () => ({ composer }),
     openSession: (s: unknown) => log.push(["open", s]),
-    routed: (id: string, signal: AbortSignal) =>
+    routed: (target: { server: string; id: string }, signal: AbortSignal) =>
       new Promise<void>((resolve) => {
-        const check = () => (current === id || signal.aborted ? resolve() : waiters.push(check))
+        const check = () =>
+          (current?.server === target.server && current.id === target.id) || signal.aborted
+            ? resolve()
+            : waiters.push(check)
         signal.addEventListener("abort", () => resolve(), { once: true })
         check()
       }),
@@ -52,7 +55,7 @@ const input = (architectSessionID: string | null) => ({
 
 describe("discussWithArchitect", () => {
   test("already routed attaches note then quote and focuses quote", async () => {
-    const { host, log } = setup("arch")
+    const { host, log } = setup({ server: "srv", id: "arch" })
     expect(await discussWithArchitect(host, input("arch"))).toBe("attached")
     expect(log).toEqual([
       ["attach", note],
@@ -62,24 +65,24 @@ describe("discussWithArchitect", () => {
   })
 
   test("worker routed opens Architect and attaches after the signal changes", async () => {
-    const { host, log, setCurrent } = setup("worker")
+    const { host, log, setCurrent } = setup({ server: "srv", id: "worker" })
     const pending = discussWithArchitect(host, input("arch"))
     await Promise.resolve()
     expect(log).toEqual([["open", { server: "srv", id: "arch" }]])
-    setCurrent("arch")
+    setCurrent("srv", "arch")
     expect(await pending).toBe("attached")
     expect(log.map((e) => e[0])).toEqual(["open", "attach", "attach", "focus"])
     expect(log.some((e) => e[0] === "setText" || e[0] === "insert")).toBe(false)
   })
 
   test("no architect", async () => {
-    const { host, log } = setup("worker")
+    const { host, log } = setup({ server: "srv", id: "worker" })
     expect(await discussWithArchitect(host, input(null))).toBe("no-architect")
     expect(log).toEqual([])
   })
 
   test("cancelled when the host aborts before routing", async () => {
-    const { host, log, controller } = setup("worker")
+    const { host, log, controller } = setup({ server: "srv", id: "worker" })
     const pending = discussWithArchitect(host, input("arch"))
     await Promise.resolve()
     controller.abort()
@@ -88,7 +91,7 @@ describe("discussWithArchitect", () => {
   })
 
   test("non-quotable composer gets one note with quoted lines", async () => {
-    const { host, log } = setup("arch", false)
+    const { host, log } = setup({ server: "srv", id: "arch" }, false)
     expect(await discussWithArchitect(host, input("arch"))).toBe("attached")
     const attaches = log.filter((e) => e[0] === "attach")
     expect(attaches).toHaveLength(1)
@@ -96,5 +99,14 @@ describe("discussWithArchitect", () => {
     expect(attached.subject).toContain("pinned")
     expect(attached.subject).toContain("> a\n> b")
     expect(log.some((e) => e[0] === "setText" || e[0] === "insert")).toBe(false)
+  })
+
+  test("matching session IDs on another server still route to the exact Architect", async () => {
+    const { host, log, setCurrent } = setup({ server: "worker-server", id: "arch" })
+    const pending = discussWithArchitect(host, input("arch"))
+    await Promise.resolve()
+    expect(log).toEqual([["open", { server: "srv", id: "arch" }]])
+    setCurrent("srv", "arch")
+    expect(await pending).toBe("attached")
   })
 })

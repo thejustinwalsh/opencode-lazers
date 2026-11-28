@@ -168,8 +168,8 @@ export default Plugin.define({
     setupTaskPanel(ctx, openTaskTrajectory, undefined, openReview)
     setupPlanningPanel(ctx)
     setupModelsPanel(ctx, openTaskTrajectory)
-    setupTrajectoryPanel(ctx, { openTask })
-    setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask })
+    setupTrajectoryPanel(ctx, { openTask, openReview })
+    setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
     const Ui = ctx.ui
     const pageLede =
       "Architect, tasks and panels work without local inference. Everything below is optional."

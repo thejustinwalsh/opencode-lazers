@@ -64,7 +64,8 @@ const structural = (path: string): StructuralDiff => ({
 })
 
 type Fake = ReturnType<typeof fake>
-function fake(options: { analysis?: (path: string) => FileAnalysis | undefined } = {}) {
+type FakeAnalysis = Pick<FileAnalysis, "comparisonID" | "path" | "diff"> & Partial<FileAnalysis>
+function fake(options: { analysis?: (path: string) => FakeAnalysis | undefined } = {}) {
   const calls = {
     shape: [] as string[],
     source: [] as string[],
@@ -79,8 +80,22 @@ function fake(options: { analysis?: (path: string) => FileAnalysis | undefined }
     resolve: async () => comparison,
     history: async () => ({ taskID: "", revisions: [], nextCursor: null }) as never,
     task: async () => undefined,
+    reviewed: async () => ({ taskID: "", baselines: [], nextCursor: null }),
+    markReviewed: async () => ({}) as never,
+    async fileAt(request) {
+      return {
+        status: "present",
+        row: {
+          ...row(request.path, request.side, 10),
+          comparison_id: request.comparisonID,
+        },
+      }
+    },
     async files(request, onPage) {
-      const rows = PATHS.map((p, i) => row(p, request.side, i + 10))
+      const rows = PATHS.map((p, i) => ({
+        ...row(p, request.side, i + 10),
+        comparison_id: request.comparisonID,
+      }))
       onPage(rows.slice(0, 3))
       await Promise.resolve()
       onPage(rows.slice(3))
@@ -94,16 +109,43 @@ function fake(options: { analysis?: (path: string) => FileAnalysis | undefined }
           void state.gate!.then(resolve)
         })
       signal.throwIfAborted()
-      return { exists: true, kind: "text", lineCount: 2 } as never
+      return { source, exists: true, kind: "text", lineCount: 2 } as never
     },
     async source(source, startLine, endLine) {
       calls.source.push(`${source.side}:${source.path}`)
       if (state.failSource) throw new Error("read failed")
       const lines = textOf(source.side).split(/(?<=\n)/)
-      return { text: lines.slice(startLine - 1, endLine).join("") } as never
+      return {
+        source,
+        startLine,
+        endLine,
+        lineCount: lines.length,
+        text: lines.slice(startLine - 1, endLine).join(""),
+      } as never
     },
     ...(options.analysis
-      ? { analysis: async (request: { file: ReviewFile }) => options.analysis!(request.file.path) }
+      ? {
+          analysis: async (request: {
+            comparison: CodeReviewComparison
+            file: ReviewFile
+            base: import("../contract.ts").CodeReviewSourceIdentity | null
+            head: import("../contract.ts").CodeReviewSourceIdentity | null
+          }) => {
+            const value = options.analysis!(request.file.path)
+            return value
+              ? {
+                  comparisonID: value.comparisonID,
+                  sourceID: value.sourceID ?? "a".repeat(64),
+                  path: value.path,
+                  baseSource: request.base,
+                  headSource: request.head,
+                  status: "ready" as const,
+                  reason: null,
+                  diff: value.diff,
+                }
+              : undefined
+          },
+        }
       : {}),
   }
   return { transport, calls, state }
@@ -175,8 +217,7 @@ describe("analysis", () => {
     const { session } = open(f)
     await session.load()
     await session.ensure("f1.ts")
-    const view = session.view("f1.ts")
-    expect(view).toMatchObject({ phase: "ready", engine: "line" })
+    expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "line" })
     expect(session.fallback().has("f1.ts")).toBe(true)
   })
 
@@ -245,6 +286,23 @@ describe("dispose and failure", () => {
     f.state.failSource = false
     await session.retry("f1.ts")
     expect(session.view("f1.ts").phase).toBe("ready")
+  })
+
+  test("ensure waits for an in-flight file load", async () => {
+    const f = fake()
+    let release!: () => void
+    f.state.gate = new Promise<void>((resolve) => (release = resolve))
+    const { session } = open(f)
+    await session.load()
+    session.near(["f1.ts"])
+    await until(() => session.view("f1.ts").phase === "loading")
+    let ensured = false
+    const pending = session.ensure("f1.ts").then(() => (ensured = true))
+    await Promise.resolve()
+    expect(ensured).toBe(false)
+    release()
+    await pending
+    expect(ensured).toBe(true)
   })
 })
 

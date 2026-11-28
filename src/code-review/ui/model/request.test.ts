@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { resolveRequest } from "./request.ts"
+import { resolveRequest, selectedResolveRequest } from "./request.ts"
 import type { Revision } from "./request.ts"
 
 const task = "00000000-0000-4000-8000-000000000001"
@@ -13,8 +13,8 @@ const revision = (n: number, artifact: boolean): Revision => ({
   artifactRevision: artifact ? String(n).repeat(40) : null,
   startedAt: n,
 })
-// History is newest first; attempt 3 recorded no artifact.
-const history = [revision(3, false), revision(2, true), revision(1, true)]
+// History is chronological; newest attempt 3 has no artifact.
+const history = [revision(1, true), revision(2, true), revision(3, false)]
 
 describe("resolveRequest", () => {
   test("task and live need no history", () => {
@@ -35,29 +35,79 @@ describe("resolveRequest", () => {
     })
     expect(resolveRequest(task, { mode: "plan" }, { planID: null }, [])).toBeUndefined()
   })
-  test("attempt defaults to the newest attempt with recorded work", () => {
+  test("attempt defaults to the server's newest retained artifact, not the newest attempt", () => {
     expect(resolveRequest(task, { mode: "attempt" }, undefined, history)?.attemptID).toBe(
       history[1]!.attemptID,
     )
     expect(
-      resolveRequest(
-        task,
-        { mode: "attempt", attemptID: history[2]!.attemptID },
-        undefined,
-        history,
-      )?.attemptID,
-    ).toBe(history[2]!.attemptID)
+      resolveRequest(task, { mode: "attempt" }, undefined, [history[0]!], history[1]!.attemptID)
+        ?.attemptID,
+    ).toBe(history[1]!.attemptID)
     expect(
       resolveRequest(task, { mode: "attempt" }, undefined, [revision(1, false)]),
     ).toBeUndefined()
+    expect(resolveRequest(task, { mode: "attempt" }, undefined, history, null)).toBeUndefined()
+    const laterArtifact = revision(4, true)
+    expect(
+      resolveRequest(task, { mode: "attempt" }, undefined, history, laterArtifact.attemptID),
+    ).toMatchObject({ attemptID: laterArtifact.attemptID })
   })
-  test("since compares the attempt before the chosen head", () => {
-    expect(resolveRequest(task, { mode: "since" }, undefined, history)).toEqual({
+  test("since preserves explicit baseline and head selections", () => {
+    expect(
+      resolveRequest(
+        task,
+        {
+          mode: "since",
+          baseAttemptID: history[0]!.attemptID,
+          headAttemptID: history[1]!.attemptID,
+        },
+        undefined,
+        history,
+      ),
+    ).toEqual({
       taskID: task,
       mode: "since",
-      baseAttemptID: history[2]!.attemptID,
+      baseAttemptID: history[0]!.attemptID,
       headAttemptID: history[1]!.attemptID,
     })
-    expect(resolveRequest(task, { mode: "since" }, undefined, [revision(1, true)])).toBeUndefined()
+    expect(
+      resolveRequest(
+        task,
+        { mode: "since", baseComparisonID: "a".repeat(64), headAttemptID: history[1]!.attemptID },
+        undefined,
+        [],
+      ),
+    ).toEqual({
+      taskID: task,
+      mode: "since",
+      baseComparisonID: "a".repeat(64),
+      headAttemptID: history[1]!.attemptID,
+    })
+    expect(resolveRequest(task, { mode: "since" }, undefined, history, null)).toBeUndefined()
+  })
+})
+
+describe("selectedResolveRequest", () => {
+  test("waits for the newest retained selection, then reports a missing comparison", () => {
+    const request = { mode: "attempt" as const }
+    expect(
+      selectedResolveRequest({
+        taskID: "task",
+        request,
+        task: undefined,
+        revisions: [],
+        latestComparisonLoading: true,
+      }),
+    ).toBeUndefined()
+    expect(
+      selectedResolveRequest({
+        taskID: "task",
+        request,
+        task: undefined,
+        revisions: [],
+        latestRetainedAttemptID: null,
+        latestComparisonLoading: false,
+      }),
+    ).toBeNull()
   })
 })
