@@ -35,11 +35,11 @@ Architect/driver-owned after integration; no live acceptance is claimed here.
 
 | Live observation field              | Status                                              |
 | ----------------------------------- | --------------------------------------------------- |
-| Host and OpenCode version           | Pending Architect/driver observation                |
-| Integrated commit                   | Pending integration                                 |
-| Observation timestamps              | Pending Architect/driver observation                |
-| Exact running sessions / successors | Pending Architect/driver observation                |
-| Remaining live coverage gap         | Not measured; fake-host tests are not live evidence |
+| Host and OpenCode version           | Regular Desktop/service; exact version not re-read in this observation |
+| Integrated commit                   | Repair merged as `0335dce6`; canonical bundles activated; exact loaded bundle hash not reported |
+| Observation timestamps              | Root's post-reload observation on 2026-11-28; exact wall-clock timestamp not supplied |
+| Exact running sessions / successors | Architect `ses_a672c34667cb401ea7ff07f96087fb80`; reviewer `ses_ddb9730c1ffe4jdDBKEAsq6r3e` |
+| Remaining live coverage gap         | No missing-row gap observed for these two active sessions; broader session inventory not exhaustively verified |
 
 ## Architect review and integration
 
@@ -70,3 +70,26 @@ This evidence does not erase the failed runs.
 Regular Desktop activation and exact current-worker/materialized-row/Flow
 observation remain root-owned and unperformed at integration. Preserve that
 distinction when filling the live-observation table above.
+
+## Subsequent regular Desktop observation
+
+Root built both canonical bundles and reloaded the regular service in **873 ms**.
+Desktop automatically replaced the GUI. Read-only native/SQLite comparison
+showed both exact active sessions above materialized in `host_session_state`
+with `busy=1` and empty dirty queues; before reload, queued worker/Architect
+reads had failed with `NoCapabilityProviderError`.
+
+Root personally observed Monitor showing the Architect running
+`gpt-6.1-sol high`, and **General · Review pinned symbol producer** running
+`gpt-6-luna max` with actual shell activity. LZ-289 remained visible as a
+retained verifying attempt after its foreground implementation finished; that
+is not a claim that its implementor was still generating.
+
+Flow showed **51 flows / 2 min**, with Sol 11 / Luna 9 and Files 16 / Shell 5 /
+Search 6 / LAZERS 4, displaying current sessions and tools instead of
+“Nothing is flowing”.
+
+Reload **canceled several in-flight native read/grep interactions**. Both active
+sessions resumed and made successful calls afterward. This validates recovery
+for the observed sessions and events, not zero interruption or exhaustive
+coverage of every retained session.
