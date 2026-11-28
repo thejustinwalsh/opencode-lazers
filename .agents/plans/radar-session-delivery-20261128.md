@@ -90,6 +90,22 @@ failure or revive the disproved continuous-churn claim. Root will observe actual
 mode and current workers/events in the integrated regular Desktop. No live
 settings, services, production data or source were changed by the driver.
 
+### Regular-service mode observation and landing priority
+
+The subsequent read-only `diagnostics/heap.jsonl` observation at
+`2026-11-28T22:33:39.869Z`, PID 2924, reports all four event-type hubs in
+`every-copy` mode, with listener counts 2, 2, 5 and 5. The isolated opt-in
+pair-mode failure is therefore not an observed cause of the current production
+missing rows. The old→fixed default fixture restores both rows and subsequent
+events.
+
+Land the bounded captured-provider repair and exercise current native workers
+and Flow in the regular Desktop. Keep a shared legacy membership correction
+grouped if ready and verified; otherwise document its exact opt-in mode/version
+limitation without making it a separate blocker or expanding this repair.
+Production Desktop row/activity restoration still requires post-integration
+observation; the fixture and mode diagnostic do not establish that outcome.
+
 ### Boundaries and source findings
 
 - `src/host-sessions/native.ts` reads native get/list and pending facts;
