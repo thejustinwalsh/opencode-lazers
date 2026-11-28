@@ -66,6 +66,41 @@ Native worker/check worktrees still use the canonical repository's existing
 native worktree parent and returned authoritative paths. A logical child of a
 plan home does not justify moving that parent or making the user base disposable.
 
+### Concurrent feature homes and legacy trunk
+
+Distinct physical feature-base worktrees with independent branch/targets are
+eligible concurrently, including matching relative edit paths and shared-mode
+execution. Keep one repository core, settings authority and scheduler, with the
+configured **total** delegated capacity of three across all branches and native
+helpers. Do not allocate another scheduler or capacity pool per PR.
+
+Use one plan-home/target-aware conflict decision throughout admission and
+resumption. Execution identity must work on PR-less feature branches and remain
+stable when PR metadata is later attached. PR numbers/URLs are not resource
+identity; neither are unvalidated raw directory strings or an arbitrary current
+session. The same physical shared checkout remains single-writer, including
+path aliases. Preserve existing overlapping-scope and dependency rules within
+the same target and useful disjoint isolated-worker parallelism. Serialize
+integration to one branch, not all branches. Explicit cross-plan dependencies
+remain effective; equal relative paths on unrelated targets create no dependency.
+
+Apply that same decision to:
+
+- candidate selection and durable attempt/adoption reservations;
+- fresh dispatch, prompt preparation/admission, continuation, retained repair,
+  startup recovery and priority among competing unsent preparations;
+- scope amendments and descendant-adoption preparation, atomic reservation and
+  execution revalidation;
+- Tasks eligibility, blockers, queue-review explanations, reservation digests
+  and refresh/invalidation when homes or reservations change;
+- integration and cleanup/resource ownership, without changing XState workflow
+  authority or permitting one plan to retire another's resources.
+
+A selector-only partition is incomplete: later project-wide checks can still
+deny execution, and the separate Tasks projection can disagree with admission.
+Keep existing legacy no-home plans in their established trunk domain; do not
+weaken their single-checkout protection or delete existing scheduling assertions.
+
 ### Native PR association and progressing plan comparisons
 
 Research the actual host and connected integration for an existing native
@@ -139,6 +174,10 @@ Relocated in the checkout before tasking:
 | `src/runner/integration/record.ts`; `src/runner/worktree-cleanup.ts` | Existing target/lineage/proof/cleanup consumers need the per-plan binding, not a parallel authority. |
 | `src/code-review/comparisons/selection.ts:194-213,361-383` | `planComparison()` requires `plan.artifact` and returns `body.baseCommit → plan.artifact`, not a progressing actual PR branch range. |
 | `src/code-review/integrations/contract.ts:5-28`; `src/code-review/integrations/rpc.ts` | Existing target/PR association and pinned landed-comparison contracts are reuse points, not separate task/session PR stores. |
+| `src/runner/scheduling-selection.ts:3-12,34-83`; `plan-step.ts:491-538,616-630` | Reservations/candidates lack home identity; project-wide shared/scope filtering and queue reasons need the common conflict decision. |
+| `src/runner/dispatch.ts:496-535`; `src/runner/commands-scope.ts:80-87` | Prompt/resume and scope-amendment checks independently compare project-wide writers/adoptions. |
+| `src/runner/adoption-preparation.ts:285-295`; `adoption-execution.ts:158-179`; `store.ts:4713-4737` | Adoption has both preparation/revalidation and atomic reservation checks; changing the selector alone leaves these blocked. |
+| `src/runner/store.ts:3688-3700`; `src/tasks/schedule/refresh.ts:105-136`; `status.ts:84-108` | Runtime and Tasks separately construct reservations and test conflicts; include identity in derived facts/digests and keep blockers consistent. |
 
 Operator-reported baseline: `bun test --timeout 120000
 src/runner/integration/target.test.ts` passed six tests/116 assertions. Those
@@ -169,6 +208,26 @@ unmerged marker. Repeat after another landing and evidenced PR base/head
 change; old pinned links still reopen their original sources. Exercise native
 association reuse when available and a supported, explicitly documented
 unavailable/fallback case when it is not.
+
+Extend these owned fixtures through actual public admission and dispatch with
+feature-home plans A/B and a legacy trunk plan, not only the pure selector.
+Matching relative A/B scopes may run together; a shared A checkout does not
+reserve B or the entire repository. A shared physical checkout/path alias and
+same-target overlapping scopes still serialize; disjoint trunk work retains
+today's policy. Include an unpublished feature branch and attach PR metadata
+later without changing execution identity. Fill the total project capacity
+with workers/helpers across branches and show that a fourth cannot start.
+
+Hold, finish, recover, amend scope, adopt and clean A while B/trunk remain
+correctly routed and eligible; exercise prompt admission after selection and
+after restart, not merely reservation creation. Compare actual admission with
+Task eligibility/blocker reasons. Preserve exact source/landing lineage and
+user-owned bases. Keep legacy scheduling/continuation/integration/cleanup
+assertions and run `bun test src/runner/scheduling-selection.test.ts
+src/runner/runtime-scope.test.ts src/runner/adopted-descendant.test.ts
+src/runner/runtime-continuation.test.ts src/runner/runtime-dependencies.test.ts
+src/runner/runtime-cleanup.test.ts src/runner/scheduler-coordinator.test.ts
+src/tasks/schedule/` alongside the authored native plan-home suite.
 
 Run `bun run verify`, focused new plan-workspace/public-entrypoint tests,
 existing target/proof/dependency/cleanup/continuation regressions and

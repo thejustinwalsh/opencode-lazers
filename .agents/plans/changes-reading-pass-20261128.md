@@ -25,6 +25,16 @@ Serialize UI writers in this order; preserve current workers. All native
 implementation/review uses OpenAI Luna Max within the project limit of three.
 External Opus remains reserved for Settings UI.
 
+LZ-297 and LZ-289 are isolated and have no dependency on each other. Their
+presentation versus symbol-producer scopes are disjoint, so they may execute
+concurrently after the baseline integrates, subject to total capacity and real
+reservations from other writers. LZ-289 still shares registry/schema/usage paths
+with the current discussion producer; preserve those same-target conflict rules
+rather than inventing a dependency on presentation or overriding reservations.
+LZ-296 extends conflict domains for independent feature homes while preserving
+this legacy trunk scheduling policy. A task's current blocker is an observed
+runtime fact, not a blanket serial-workflow rule.
+
 ## Reading presentation
 
 Tracked by **LZ-297**. Runtime task/plan records own dispatch state and receipts.

@@ -14,6 +14,15 @@ scheduling. Persist that binding through dispatch, checks, integration and
 Architect restart/recovery; preserve user-owned bases during child cleanup.
 Branch-ref lineage tests alone do not prove this workflow.
 
+LZ-296 includes concurrent plan-home conflict domains: independent physical
+feature worktrees/branches may execute matching relative paths together,
+including before publishing a PR. One repository-wide capacity pool still caps
+all delegated workers/helpers at three. The same physical shared checkout and
+same-target conflicting scopes remain serialized; disjoint trunk parallelism
+and explicit dependencies are preserved. Reuse the conflict decision across
+selection, prompt/recovery, scope/adoption and Tasks blocker projections, not
+only the selector. Integration serializes per branch, not across unrelated PRs.
+
 Research/reuse an actual native or connected-integration PR association before
 selecting a fallback. Changes and review tools resolve task → plan/base session
 → existing target without independent PR fields on every task/session. Full
