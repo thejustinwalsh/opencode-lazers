@@ -74,6 +74,8 @@ import { projectsDefaultsOf } from "./projects/overview-store.ts"
 import { taskDatabasePath } from "./storage.ts"
 import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
 import { registerCodeReviewIntegrations } from "./code-review/integrations/rpc.ts"
+import { registerCodeReviewDiscussions } from "./code-review/discussions/rpc.ts"
+import { registerReadReviewTool } from "./code-review/discussions/read-tool.ts"
 
 /**
  * Per-location adapter. OpenCode boots this once per location, so it only registers
@@ -270,6 +272,12 @@ export default Plugin.define({
         Effect.gen(function* () {
           yield* registerCodeReview(ctx, repository, runtime.store, projectID).pipe(Effect.orDie)
           yield* registerCodeReviewIntegrations(ctx, repository, runtime.store, projectID).pipe(
+            Effect.orDie,
+          )
+          yield* registerCodeReviewDiscussions(ctx, repository, runtime.store, projectID).pipe(
+            Effect.orDie,
+          )
+          yield* registerReadReviewTool(ctx, repository, runtime.store, projectID).pipe(
             Effect.orDie,
           )
         }),

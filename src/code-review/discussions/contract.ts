@@ -21,9 +21,18 @@ export type CodeReviewRange = z.infer<typeof CodeReviewRangeSchema>
 export const CodeReviewSymbolIdentitySchema = z.strictObject({
   id: z.string().min(1).max(512),
   name: z.string().min(1).max(512),
+  qualifiedName: z.string().min(1).max(2_048).optional(),
   kind: z.string().min(1).max(128),
   startLine: z.int().positive(),
   endLine: z.int().positive(),
+  /** Exact full symbol range from a pinned symbol producer, when available. */
+  range: CodeReviewRangeSchema.optional(),
+  /** Exact declaration text hash; normalized content hashes are not relocation evidence. */
+  textHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  producerVersion: z.string().min(1).max(256).optional(),
 })
 export type CodeReviewSymbolIdentity = z.infer<typeof CodeReviewSymbolIdentitySchema>
 
@@ -115,77 +124,89 @@ export const CodeReviewAnchorLocationSchema = z.discriminatedUnion("status", [
 ])
 export type CodeReviewAnchorLocation = z.infer<typeof CodeReviewAnchorLocationSchema>
 
-const CodeReviewNavigationSchema = z.strictObject({
+export const CodeReviewNavigationSchema = z.strictObject({
   threadID: z.string().uuid(),
   correctionTaskID: z.string().uuid().nullable(),
   updatedAt: z.int().nonnegative(),
 })
 
-const CodeReviewThreadUpdateSchema = z.discriminatedUnion("status", [
+export const CodeReviewThreadUpdateSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("updated"), thread: CodeReviewThreadSchema }),
   z.strictObject({ status: z.literal("conflict"), current: CodeReviewThreadSchema }),
 ])
+
+export const CodeReviewCreateThreadInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  source: CodeReviewSourceIdentitySchema,
+  range: CodeReviewRangeSchema,
+  symbol: CodeReviewSymbolIdentitySchema.optional(),
+  comment: z.string().min(1).max(100_000).optional(),
+  requestID: z.string().min(1).max(256),
+})
+export const CodeReviewGetThreadInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+})
+export const CodeReviewAppendCommentInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+  body: z.string().min(1).max(100_000),
+  requestID: z.string().min(1).max(256),
+})
+export const CodeReviewSetThreadStateInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+  state: z.enum(["open", "resolved"]),
+  expectedRevision: z.int().positive(),
+  requestID: z.string().min(1).max(256),
+})
+export const CodeReviewPrepareDraftInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+  intent: z.enum(["ask", "request-fix"]),
+})
+export const CodeReviewLocateThreadInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+  targetComparisonID: z.string().regex(/^[0-9a-f]{64}$/),
+})
+export const CodeReviewLinkCorrectionInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  threadID: z.string().uuid(),
+  correctionTaskID: z.string().uuid(),
+  requestID: z.string().min(1).max(256),
+})
 
 export const CodeReviewDiscussions = Rpc.define({
   id: "lazers.codeReviewDiscussions",
   events: {},
   methods: {
     createThread: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        source: CodeReviewSourceIdentitySchema,
-        range: CodeReviewRangeSchema,
-        comment: z.string().min(1).max(100_000).optional(),
-        requestID: z.string().min(1).max(256),
-      }),
+      input: CodeReviewCreateThreadInputSchema,
       output: CodeReviewThreadSchema,
     },
     getThread: {
-      input: z.strictObject({ sessionID: z.string().min(1).max(256), threadID: z.string().uuid() }),
+      input: CodeReviewGetThreadInputSchema,
       output: CodeReviewThreadSchema,
     },
     appendComment: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        threadID: z.string().uuid(),
-        body: z.string().min(1).max(100_000),
-        requestID: z.string().min(1).max(256),
-      }),
+      input: CodeReviewAppendCommentInputSchema,
       output: CodeReviewCommentSchema,
     },
     setThreadState: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        threadID: z.string().uuid(),
-        state: z.enum(["open", "resolved"]),
-        expectedRevision: z.int().positive(),
-        requestID: z.string().min(1).max(256),
-      }),
+      input: CodeReviewSetThreadStateInputSchema,
       output: CodeReviewThreadUpdateSchema,
     },
     prepareDraft: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        threadID: z.string().uuid(),
-        intent: z.enum(["ask", "request-fix"]),
-      }),
+      input: CodeReviewPrepareDraftInputSchema,
       output: CodeReviewDraftSchema,
     },
     locateThread: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        threadID: z.string().uuid(),
-        targetComparisonID: z.string().regex(/^[0-9a-f]{64}$/),
-      }),
+      input: CodeReviewLocateThreadInputSchema,
       output: CodeReviewAnchorLocationSchema,
     },
     linkCorrection: {
-      input: z.strictObject({
-        sessionID: z.string().min(1).max(256),
-        threadID: z.string().uuid(),
-        correctionTaskID: z.string().uuid(),
-        requestID: z.string().min(1).max(256),
-      }),
+      input: CodeReviewLinkCorrectionInputSchema,
       output: CodeReviewNavigationSchema,
     },
   },

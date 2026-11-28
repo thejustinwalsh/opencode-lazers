@@ -204,6 +204,15 @@ export const schemaModules = {
       "code_review_integration_comparisons",
     ],
   },
+  "code-review-discussions": {
+    generation: 1,
+    source: "src/code-review/discussions/store.ts",
+    tables: [
+      "code_review_discussion_threads",
+      "code_review_discussion_comments",
+      "code_review_discussion_requests",
+    ],
+  },
   "model-sources": {
     generation: 2,
     source: "src/models/source-store.ts",

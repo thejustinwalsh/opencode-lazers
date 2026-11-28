@@ -1,0 +1,13 @@
+{
+  "samePath": {
+    "source": "alpha\nconst target = 42\nomega\n",
+    "moved": "header\nalpha\nconst target = 42\nomega\nfooter\n",
+    "changed": "header\nalpha\nconst target = 43\nomega\nfooter\n",
+    "ambiguous": "alpha\nconst target = 42\nomega\nmiddle\nalpha\nconst target = 42\nomega\n"
+  },
+  "rename": {
+    "oldPath": "src/old.ts",
+    "newPath": "src/new.ts",
+    "source": "export const moved = 42\n"
+  }
+}

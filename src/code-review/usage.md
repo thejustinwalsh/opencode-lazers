@@ -119,7 +119,43 @@ comparison even after its worker workspace is removed. `history` is keyset-paged
 `nextCursor`; source windows are limited to 500 lines.
 
 The attempt-pair `since` form remains supported. `CodeReviewDiscussions` and
-`CodeReviewIntegrations` publish the agreed RPC schemas for their independent implementations;
-their handlers are not registered by this structural-review bridge. Discussion references carry a
-validated relative task-route `href`; integration records keep the target's base branch separate
-from the worker's source branch and expose shared-batch membership explicitly.
+`CodeReviewIntegrations` publish RPC schemas for their independent stores; the plugin registers
+both handlers alongside this comparison API. Discussion anchors are created from a validated source
+identity and server-derived excerpt. Their original source, coordinates and comments remain pinned
+when a later comparison relocates unchanged content; moved locations never replace the stored
+anchor.
+
+Use the discussion streams for bounded thread and comment history, then call the RPC for mutations:
+
+```ts
+import { CodeReviewDiscussions } from "./discussions/contract.ts"
+import {
+  codeReviewCommentsRef,
+  codeReviewThreadsRef,
+} from "../streams/sources/code-review-discussions-ref.ts"
+
+const discussions = client.rpc(CodeReviewDiscussions)
+const threads = await readWindow(streams, codeReviewThreadsRef, {
+  filter: { scope: { kind: "session", sessionID }, taskID },
+  order: "newest",
+  window: 50,
+})
+const thread = threads[0]
+if (thread) {
+  const comments = await readWindow(streams, codeReviewCommentsRef, {
+    filter: { scope: { kind: "session", sessionID }, threadID: thread.thread_id },
+    order: "created",
+    window: 50,
+  })
+  // The server validates the pinned source and derives the excerpt; callers submit no quote.
+}
+```
+
+`createThread` and `appendComment` are request-idempotent. `setThreadState` uses an expected
+revision; correction linking only points to an existing same-goal relation. `prepareDraft` returns a
+typed current-Architect destination or unavailability plus a source quote and issued task-route
+reference; it never creates a session or sends a prompt. `lz-read-review` exposes the same redacted
+anchor, comments, task context and only actual matching integration comparisons. Discussion state
+does not gate task dispatch, acceptance or integration. Discussion references carry a validated
+relative task-route `href`; integration records keep the target's base branch separate from the
+worker's source branch and expose shared-batch membership explicitly.
