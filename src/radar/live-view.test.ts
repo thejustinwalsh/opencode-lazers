@@ -3,6 +3,7 @@ import recorded from "../../test/fixtures/panel-streams/radar-flow.json"
 import { createFlowModel } from "./flow-model.ts"
 import { assembleLive, type RadarLive, type StreamRow } from "./live-view.ts"
 import { flowPhase, sessionActivity, sessionCallLines, sessionModel } from "./monitor-model.ts"
+import { quietSentences } from "./flow-model.ts"
 
 /**
  * Parity on a recorded fixture (`test/fixtures/panel-streams/radar-flow.json`, written by the old
@@ -128,6 +129,47 @@ test("a worker whose stored phases are not read yet is marked loading, never emp
   const live = fromStreams([SESSION])
   expect(live.sessions[0]?.phasesLoading).toBe(true)
   expect(fromStreams().sessions[0]?.phasesLoading).toBeUndefined()
+})
+
+test("missing assignments are reported as incomplete without fabricating session rows", () => {
+  const assignment = (recorded.streams.assignments as StreamRow[])[0]!
+  const live = assembleLive({
+    scope: { kind: "project", sessionID: "ses-owner" },
+    projectDirectory: recorded.project,
+    now: NOW,
+    includeUnmanagedSessions: false,
+    sessions: [],
+    assignments: [assignment],
+    calls: new Map(),
+    nativeCalls: new Map(),
+    steps: new Map(),
+    phasesLoading: new Set([String(assignment.session_id)]),
+  })
+  expect(live.sessions).toEqual([])
+  expect(live.activityCoverage).toMatchObject({
+    complete: false,
+    missingSessions: 1,
+    unreadTranscripts: 1,
+    pendingStreams: 0,
+    truncatedStreams: 0,
+  })
+  expect(quietSentences(live)).toMatchObject({
+    heading: "Session activity is syncing",
+    line: "Recent work may be missing while the stored session view catches up.",
+  })
+  const finished = assembleLive({
+    scope: { kind: "project", sessionID: "ses-owner" },
+    projectDirectory: recorded.project,
+    now: NOW,
+    includeUnmanagedSessions: false,
+    sessions: [],
+    assignments: [{ ...assignment, state: "succeeded" }],
+    calls: new Map(),
+    nativeCalls: new Map(),
+    steps: new Map(),
+    phasesLoading: new Set(),
+  })
+  expect(finished.activityCoverage?.missingSessions).toBe(0)
 })
 
 /**

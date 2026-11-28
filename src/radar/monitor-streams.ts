@@ -5,6 +5,7 @@ import { liveHistoryRef } from "../streams/sources/live-history-ref.ts"
 import { radarFlowRefs } from "../streams/sources/radar-flow-ref.ts"
 import { radarRefs, type RadarScope } from "../streams/sources/radar-ref.ts"
 import { assembleLive, type RadarLive, type StreamRow } from "./live-view.ts"
+import { monitorActivity } from "./monitor-activity.ts"
 
 /**
  * The Monitor's reads, all streams over stored rows: no live read, no response cap, no event
@@ -187,11 +188,18 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     ...own().map((item) => item.stream),
   ]
 
+  const activityStreams = () => [
+    sessions,
+    assignments,
+    transcripts,
+    ...perSession().flatMap((item) => [item.native, item.calls, item.steps]),
+    ...own().map((item) => item.stream),
+  ]
+
   return createMemo((): RadarMonitorData => {
     const online = source.online()
-    const failure = streams()
-      .find((stream) => stream?.error())
-      ?.error()
+    const activeStreams = streams()
+    const failure = activeStreams.find((stream) => stream?.error())?.error()
     const loaded = sessions.loaded() && assignments.loaded()
     const connection = online ? "connected" : "disconnected"
     if (!loaded)
@@ -204,16 +212,7 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
         connection,
         selectedSessionID: null,
       }
-    const read = new Map(
-      transcripts.items().map((row) => {
-        const value = asRow(row)
-        return [String(value.session_id), String(value.read_state)] as const
-      }),
-    )
-    // Not read in full yet, or the transcripts stream itself has not answered: still loading.
-    const phasesLoading = new Set(
-      listed().filter((id) => !transcripts.loaded() || (read.get(id) ?? "not-read") === "not-read"),
-    )
+    const activity = monitorActivity(transcripts, listed(), activityStreams())
     const calls = new Map<string, readonly StreamRow[]>()
     const nativeCalls = new Map<string, readonly StreamRow[]>()
     const steps = new Map<string, readonly StreamRow[]>()
@@ -242,7 +241,7 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
         calls,
         nativeCalls,
         steps,
-        phasesLoading,
+        ...activity,
       }),
       asOf: now,
       loading: false,

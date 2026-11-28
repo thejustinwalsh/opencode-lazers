@@ -1,10 +1,11 @@
 import { coalescedDrain, leaseFold, type QueueEntry } from "../core/async-fold.ts"
-import { joinNativeEvents } from "../core/event-hub.ts"
 import { LruMap, SESSION_MEMO_ENTRIES } from "../core/process-shared.ts"
 import { parkQueueEntry, QueueRetryTimer } from "../core/queue-retry.ts"
 import { databaseChanges } from "../database-events.ts"
 import { startProjection, type ProjectionLease } from "../projections/owner.ts"
 import { TaskRepository } from "../storage.ts"
+import { acquireFoldProvider, bindFoldSource } from "./lifetime/fold-provider.ts"
+import { QueueRecovery, recoverFoldQueue } from "./lifetime/queue-recovery.ts"
 import {
   ensureHostSessionStateSchema,
   HOST_SESSION_QUEUE,
@@ -127,6 +128,7 @@ export class HostSessionFold {
   private resyncing: Promise<void> | undefined
   private resyncAgain = false
   private readonly retry: QueueRetryTimer
+  private readonly recovery: QueueRecovery
   private unsubscribe: (() => void) | undefined
   /** When the newest read of each session began: an event created before it is already read. */
   private readonly readAt = new LruMap<string, number>(SESSION_MEMO_ENTRIES)
@@ -146,7 +148,7 @@ export class HostSessionFold {
   constructor(
     private readonly repository: TaskRepository,
     private readonly projectID: string,
-    private readonly source: HostSessionSource,
+    private source: HostSessionSource,
     private readonly options: HostSessionFoldOptions = {},
   ) {
     this.range = hostSessionRefRange(repository.projectDirectory)
@@ -154,6 +156,7 @@ export class HostSessionFold {
     this.retry = new QueueRetryTimer(repository, HOST_SESSION_QUEUE, this.range, this.now, () => {
       void this.drain()
     })
+    this.recovery = new QueueRecovery(repository, HOST_SESSION_QUEUE, this.range, this.now)
     this.loop = coalescedDrain({
       closed: () => this.closed,
       due: () => this.due(),
@@ -161,6 +164,18 @@ export class HostSessionFold {
       schedule: () => this.retry.schedule(),
       onError: options.onError,
     })
+  }
+
+  bindSource(source: HostSessionSource): void {
+    this.source = source
+  }
+
+  /** A new live provider is a recovery boundary for work parked by its predecessor. */
+  recoverQueued(): void {
+    if (this.closed) return
+    this.recovery.begin()
+    this.retry.clear()
+    void this.drain()
   }
 
   private get project() {
@@ -282,7 +297,7 @@ export class HostSessionFold {
 
   private due(): QueueEntry[] {
     const [low, high] = this.range
-    return this.repository.read((db) =>
+    const due = this.repository.read((db) =>
       db
         .query<QueueEntry, [string, string, number, number]>(
           `SELECT ref,attempts FROM ${HOST_SESSION_QUEUE}
@@ -290,6 +305,7 @@ export class HostSessionFold {
         )
         .all(low, high, this.now(), DRAIN_BATCH),
     )
+    return this.recovery.fill(due, DRAIN_BATCH)
   }
 
   private async readOne({ ref, attempts }: QueueEntry) {
@@ -352,7 +368,7 @@ export class HostSessionFold {
   }
 }
 
-type EventContext = Parameters<typeof joinNativeEvents>[0]
+type EventContext = NonNullable<Parameters<typeof acquireFoldProvider>[1]["events"]>
 
 export type HostSessionFoldLease = { readonly fold: HostSessionFold; release(): void }
 
@@ -370,41 +386,55 @@ export function startHostSessionFold(
   source: HostSessionSource,
   options: HostSessionFoldOptions & { events?: EventContext; location?: string } = {},
 ): HostSessionFoldLease {
-  return leaseFold(registryKey, JSON.stringify([path, projectDirectory]), () => {
-    const repository = new TaskRepository(path, projectDirectory)
-    const fold = new HostSessionFold(repository, projectID, source, options)
-    let seed: ProjectionLease | undefined
-    try {
-      fold.start()
-      seed = startProjection(path, projectDirectory, hostSessionSeedProjection, {
-        scope: projectDirectory,
-        ...(options.onError ? { onError: options.onError } : {}),
-      })
-    } catch (error) {
-      fold.close()
-      repository.close()
-      throw error
-    }
-    const leave = options.events
-      ? joinNativeEvents(
-          options.events,
-          HOST_SESSION_EVENT_TYPES,
-          {
-            attached: () => void fold.resync(),
-            event: (event) => fold.hint(event),
-          },
-          options.location,
-        )
-      : undefined
-    const taken = seed
-    return {
-      fold,
-      stop() {
-        leave?.()
-        taken.release()
+  const id = JSON.stringify([path, projectDirectory])
+  const provider = acquireFoldProvider(`host-sessions:${id}`, {
+    source,
+    ...(options.events ? { events: options.events } : {}),
+    ...(options.location ? { location: options.location } : {}),
+  })
+  let lease: { fold: HostSessionFold; release(): void } | undefined
+  try {
+    lease = leaseFold(registryKey, id, () => {
+      const repository = new TaskRepository(path, projectDirectory)
+      const fold = new HostSessionFold(repository, projectID, provider.source, options)
+      let seed: ProjectionLease | undefined
+      try {
+        fold.start()
+        seed = startProjection(path, projectDirectory, hostSessionSeedProjection, {
+          scope: projectDirectory,
+          ...(options.onError ? { onError: options.onError } : {}),
+        })
+      } catch (error) {
         fold.close()
         repository.close()
+        throw error
+      }
+      return {
+        fold,
+        stop() {
+          seed?.release()
+          fold.close()
+          repository.close()
+        },
+      }
+    })
+    bindFoldSource(lease.fold, provider.source)
+    recoverFoldQueue(lease.fold, HOST_SESSION_QUEUE)
+    provider.bindEvents(HOST_SESSION_EVENT_TYPES, {
+      attached: () => void lease?.fold.resync(),
+      event: (event) => lease?.fold.hint(event),
+    })
+    const taken = lease
+    return {
+      fold: taken.fold,
+      release() {
+        provider.release()
+        taken.release()
       },
     }
-  })
+  } catch (error) {
+    provider.release()
+    lease?.release()
+    throw error
+  }
 }

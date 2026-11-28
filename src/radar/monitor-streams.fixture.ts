@@ -7,6 +7,7 @@ import type { StreamsTransport } from "../streams/gui.ts"
 import { liveHistoryRef } from "../streams/sources/live-history-ref.ts"
 import { radarFlowRefs } from "../streams/sources/radar-flow-ref.ts"
 import { radarRefs } from "../streams/sources/radar-ref.ts"
+import { quietSentences } from "./flow-model.ts"
 
 const until = async (condition: () => boolean) => {
   for (let i = 0; i < 400 && !condition(); i++) await new Promise((r) => setTimeout(r, 5))
@@ -63,6 +64,18 @@ const assignment = {
   reference: "LZ-1",
   title: "worker",
 }
+const missingAssignment = {
+  ...assignment,
+  id: "attempt-missing",
+  session_id: "ses-missing",
+}
+
+function rowsFor(source: string, sessionID?: string) {
+  if (source === radarRefs.sessions.name) return sessionID === "ses-missing" ? [] : [worker]
+  if (source === radarRefs.assignments.name) return [assignment, missingAssignment]
+  return []
+}
+
 // The project's session window answers after the assignments: the worker is outside it at first.
 let release!: () => void
 const windowGate = new Promise<void>((resolve) => (release = resolve))
@@ -72,10 +85,8 @@ const transport: StreamsTransport = {
     const filter = input.filter as { sessionID?: string }
     if (input.source === radarRefs.sessions.name) {
       if (filter.sessionID === undefined) await windowGate
-      return frame(columns, [worker])
     }
-    if (input.source === radarRefs.assignments.name) return frame(columns, [assignment])
-    return frame(columns, [])
+    return frame(columns, rowsFor(input.source, filter.sessionID))
   },
   slide: async () => frame({ id: "int" }, []),
   seek: async () => frame({ id: "int" }, []),
@@ -109,6 +120,8 @@ mock.module("solid-js", () => browser)
     sessions.map((session) => session.sessionID),
     ["ses-worker"],
   )
+  assert.equal(monitor.data().live!.activityCoverage?.missingSessions, 1)
+  assert.match(quietSentences(monitor.data().live!).line, /Recent work may be missing/)
   monitor.dispose()
 }
 console.log("one worker row")
