@@ -16,11 +16,11 @@ current LZ-289 and LZ-297, showing the Architect and an old worker instead.
 
 Architect read-only native and SQLite checks confirmed:
 
-| Session | Native state / location | Stored projection |
-| --- | --- | --- |
-| `ses_21da90ab8b864bc7890b371a12998d8b` (LZ-297) | Running, same canonical project, native attempt worktree | No `host_session_state` row |
-| `ses_8dd3dbffba0143c285bfa2f620de7dc2` (LZ-289) | Running, same canonical project, native attempt worktree | No row |
-| `ses_ddc324e96ffesAk1hXnOFnQOAR` (retrospective General reviewer) | Running, same project, canonical directory | No row |
+| Session                                                           | Native state / location                                  | Stored projection           |
+| ----------------------------------------------------------------- | -------------------------------------------------------- | --------------------------- |
+| `ses_21da90ab8b864bc7890b371a12998d8b` (LZ-297)                   | Running, same canonical project, native attempt worktree | No `host_session_state` row |
+| `ses_8dd3dbffba0143c285bfa2f620de7dc2` (LZ-289)                   | Running, same canonical project, native attempt worktree | No row                      |
+| `ses_ddc324e96ffesAk1hXnOFnQOAR` (retrospective General reviewer) | Running, same project, canonical directory               | No row                      |
 
 The three exact `host_session_dirty` entries existed with retry attempts
 3, 5 and 7 and error **“No live LAZERS location can provide native
