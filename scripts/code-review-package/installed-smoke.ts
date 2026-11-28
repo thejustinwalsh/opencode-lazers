@@ -10,6 +10,11 @@ import {
   createStructuralDiffService,
   DIFFTASTIC_VERSION,
 } from "opencode-lazers/code-review/structural"
+import {
+  deriveChangedSections,
+  parseSymbolSource,
+  SYMBOL_PRODUCER_VERSION,
+} from "opencode-lazers/code-review/symbols"
 
 export const installedSmokePath = fileURLToPath(import.meta.url)
 
@@ -32,6 +37,78 @@ async function checkStructural(): Promise<void> {
   requireAnalysis(result.diff.engine === "difftastic", "structural")
   requireAnalysis(result.diff.status === "changed", "structural")
   requireAnalysis(result.diff.degraded === undefined, "structural")
+}
+
+async function checkSymbols(): Promise<void> {
+  const fixtures = [
+    {
+      path: "src/value.ts",
+      source: "export function value(input: number): number { return input + 1 }\n",
+      name: "value",
+    },
+    {
+      path: "src/view.tsx",
+      source: "export function View() { return <main /> }\n",
+      name: "View",
+    },
+    {
+      path: "src/value.js",
+      source: "export function value(input) { return input + 1 }\n",
+      name: "value",
+    },
+    {
+      path: "src/value.rs",
+      source: "pub fn value(input: i32) -> i32 { input + 1 }\n",
+      name: "value",
+    },
+    {
+      path: "src/value.py",
+      source: "def value(input: int) -> int:\n    return input + 1\n",
+      name: "value",
+    },
+  ] as const
+  const parsed = await Promise.all(
+    fixtures.map(async (fixture, index) => ({
+      fixture,
+      result: await parseSymbolSource(
+        fixture.path,
+        fixture.source,
+        (index + 1).toString(16).padStart(64, "0"),
+        new AbortController().signal,
+      ),
+    })),
+  )
+  requireAnalysis(SYMBOL_PRODUCER_VERSION.includes("web-tree-sitter@0.27.1"), "symbols")
+  for (const { fixture, result } of parsed) {
+    requireAnalysis(result.state === "parsed", `${fixture.path} symbols`)
+    requireAnalysis(
+      result.facts.some((fact) => fact.symbol.name === fixture.name),
+      `${fixture.path} declaration`,
+    )
+  }
+
+  const base = "export function value(input: number): number { return input + 1 }\n"
+  const head = "export function value(input: number): number { return input + 2 }\n"
+  const diff = await createStructuralDiffService().compare({
+    identity: { comparisonID: "installed-symbol-sections", sourceID: "fixture-v1" },
+    request: { path: "src/value.ts", base, head },
+  })
+  requireAnalysis(diff !== undefined && diff.diff.engine === "difftastic", "symbol sections diff")
+  const [baseIndex, headIndex] = await Promise.all([
+    parseSymbolSource("src/value.ts", base, "1".repeat(64), new AbortController().signal),
+    parseSymbolSource("src/value.ts", head, "2".repeat(64), new AbortController().signal),
+  ])
+  const sections = deriveChangedSections({
+    sectionsID: "3".repeat(64),
+    producerVersion: SYMBOL_PRODUCER_VERSION,
+    diff: diff.diff,
+    base: { path: "src/value.ts", text: base, facts: baseIndex.facts },
+    head: { path: "src/value.ts", text: head, facts: headIndex.facts },
+  })
+  requireAnalysis(
+    sections.some((section) => section.kind === "symbol" && section.change === "body"),
+    "symbol body section",
+  )
 }
 
 async function checkCccc(): Promise<void> {
@@ -180,6 +257,7 @@ async function checkGitleaks(): Promise<void> {
 
 export async function runInstalledSmoke(): Promise<void> {
   await checkStructural()
+  await checkSymbols()
   await checkCccc()
   await checkJscpd()
   await checkGitleaks()

@@ -1,49 +1,43 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
 import { StructuralDiffSchema } from "./structural/contract.ts"
+import {
+  CODE_REVIEW_CONTRACT_VERSION,
+  CodeReviewModeSchema,
+  CodeReviewRelativePathSchema,
+  CodeReviewRevisionSchema,
+  CodeReviewSideSchema,
+  CodeReviewSourceIdentitySchema,
+  type CodeReviewMode,
+} from "./source-contract.ts"
+import {
+  CodeReviewSectionsInputSchema,
+  CodeReviewSectionPageSchema,
+  CodeReviewSymbolsInputSchema,
+  CodeReviewSymbolPageSchema,
+} from "./symbols/contract.ts"
 
-export const CODE_REVIEW_CONTRACT_VERSION = 1
-
-export type CodeReviewMode = "task" | "attempt" | "since" | "live" | "plan"
-const CODE_REVIEW_MODES = [
-  "task",
-  "attempt",
-  "since",
-  "live",
-  "plan",
-] as const satisfies readonly CodeReviewMode[]
-const CodeReviewModeSchema = z.enum(CODE_REVIEW_MODES)
-
-const CodeReviewSideSchema = z.enum(["base", "head", "staged", "unstaged", "untracked"])
-export type CodeReviewSide = z.infer<typeof CodeReviewSideSchema>
-
-const Revision = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64}|sha256:[0-9a-f]{64})$/)
-const RelativePath = z
-  .string()
-  .min(1)
-  .max(4096)
-  .refine(
-    (path) =>
-      !path.startsWith("/") &&
-      !path.includes("\\") &&
-      !path.includes("\0") &&
-      path.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
-    "Source paths must be normalized project-relative paths",
-  )
-
-export const CodeReviewSourceIdentitySchema = z.strictObject({
-  version: z.literal(CODE_REVIEW_CONTRACT_VERSION),
-  projectID: z.string().min(1).max(256),
-  taskID: z.uuid(),
-  planID: z.uuid().nullable(),
-  attemptID: z.uuid().nullable(),
-  comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
-  mode: CodeReviewModeSchema,
-  side: CodeReviewSideSchema,
-  path: RelativePath,
-  revision: Revision,
-})
-export type CodeReviewSourceIdentity = z.infer<typeof CodeReviewSourceIdentitySchema>
+export {
+  CODE_REVIEW_CONTRACT_VERSION,
+  CodeReviewSourceIdentitySchema,
+  type CodeReviewMode,
+  type CodeReviewSide,
+  type CodeReviewSourceIdentity,
+} from "./source-contract.ts"
+export {
+  CodeReviewSectionSchema,
+  CodeReviewSectionPageSchema,
+  CodeReviewSectionsInputSchema,
+  CodeReviewSymbolSchema,
+  CodeReviewSymbolsInputSchema,
+  CodeReviewSymbolPageSchema,
+  type CodeReviewSection,
+  type CodeReviewSectionPage,
+  type CodeReviewSectionsInput,
+  type CodeReviewSymbol,
+  type CodeReviewSymbolsInput,
+  type CodeReviewSymbolPage,
+} from "./symbols/contract.ts"
 
 const CodeReviewHunkSchema = z.strictObject({
   baseStart: z.int().nonnegative(),
@@ -86,8 +80,8 @@ const CodeReviewComparisonIdentitySchema = z.strictObject({
   planID: z.uuid().nullable(),
   attemptID: z.uuid().nullable(),
   mode: CodeReviewModeSchema,
-  baseRevision: Revision.nullable(),
-  headRevision: Revision.nullable(),
+  baseRevision: CodeReviewRevisionSchema.nullable(),
+  headRevision: CodeReviewRevisionSchema.nullable(),
   snapshotID: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -180,8 +174,8 @@ const CodeReviewHistorySchema = z.strictObject({
       attemptID: z.uuid(),
       attemptNumber: z.int().positive(),
       state: z.string().min(1),
-      baseRevision: Revision,
-      artifactRevision: Revision.nullable(),
+      baseRevision: CodeReviewRevisionSchema,
+      artifactRevision: CodeReviewRevisionSchema.nullable(),
       startedAt: z.int().nonnegative(),
     }),
   ),
@@ -228,8 +222,8 @@ export type CodeReviewSourceWindowInput = z.infer<typeof CodeReviewSourceWindowI
 export const CodeReviewStructuralInputSchema = z.strictObject({
   sessionID: z.string().min(1).max(256),
   comparisonID: z.string().regex(/^[0-9a-f]{64}$/),
-  path: RelativePath,
-  previousPath: RelativePath.optional(),
+  path: CodeReviewRelativePathSchema,
+  previousPath: CodeReviewRelativePathSchema.optional(),
   baseSide: CodeReviewSideSchema.optional(),
   headSide: CodeReviewSideSchema.optional(),
 })
@@ -318,6 +312,14 @@ export const CodeReview = Rpc.define({
     reviewed: {
       input: CodeReviewReviewedInputSchema,
       output: CodeReviewReviewedPageSchema,
+    },
+    symbols: {
+      input: CodeReviewSymbolsInputSchema,
+      output: CodeReviewSymbolPageSchema,
+    },
+    sections: {
+      input: CodeReviewSectionsInputSchema,
+      output: CodeReviewSectionPageSchema,
     },
   },
 })

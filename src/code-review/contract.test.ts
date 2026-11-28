@@ -3,6 +3,8 @@ import {
   CodeReview,
   CodeReviewResolveInputSchema,
   CodeReviewSourceIdentitySchema,
+  CodeReviewSymbolsInputSchema,
+  CodeReviewSectionsInputSchema,
   CodeReviewStructuralInputSchema,
   CODE_REVIEW_CONTRACT_VERSION,
 } from "./contract.ts"
@@ -106,6 +108,44 @@ test("reviewed since inputs and structural selections are pinned and strict", ()
   ).toBe(false)
 })
 
+test("symbol and section operations accept only pinned, normalized, bounded requests", () => {
+  expect(
+    CodeReviewSymbolsInputSchema.parse({
+      sessionID: "ses-1",
+      source: identity,
+      limit: 25,
+    }),
+  ).toMatchObject({ sessionID: "ses-1", source: identity, limit: 25 })
+  expect(
+    CodeReviewSymbolsInputSchema.safeParse({
+      sessionID: "ses-1",
+      source: { ...identity, path: "../outside.ts" },
+    }).success,
+  ).toBe(false)
+  expect(
+    CodeReviewSymbolsInputSchema.safeParse({
+      sessionID: "ses-1",
+      source: identity,
+      limit: 101,
+    }).success,
+  ).toBe(false)
+  expect(
+    CodeReviewSectionsInputSchema.parse({
+      sessionID: "ses-1",
+      comparisonID: "a".repeat(64),
+      path: "src/current.ts",
+      previousPath: "src/previous.ts",
+    }),
+  ).toMatchObject({ path: "src/current.ts", previousPath: "src/previous.ts" })
+  expect(
+    CodeReviewSectionsInputSchema.safeParse({
+      sessionID: "ses-1",
+      comparisonID: "a".repeat(64),
+      path: "src/../secret.ts",
+    }).success,
+  ).toBe(false)
+})
+
 test("shared review consumer RPC contracts publish the agreed operation names", () => {
   expect(CodeReview.id).toBe("lazers.codeReview")
   expect(Object.keys(CodeReview.methods)).toEqual([
@@ -116,6 +156,8 @@ test("shared review consumer RPC contracts publish the agreed operation names", 
     "structural",
     "markReviewed",
     "reviewed",
+    "symbols",
+    "sections",
   ])
   expect(CodeReviewDiscussions.id).toBe("lazers.codeReviewDiscussions")
   expect(Object.keys(CodeReviewDiscussions.methods)).toEqual([
