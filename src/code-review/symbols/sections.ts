@@ -26,19 +26,25 @@ function marksOf(diff: StructuralDiff, side: Side, text: string | null): Mark[] 
   const lines = text?.split("\n") ?? []
   const marks: Mark[] = []
   for (const row of diff.hunks.flat()) {
-    const value = row[side]
-    if (!value) continue
-    if (value.tokens.length > 0) {
-      for (const token of value.tokens)
-        marks.push({ line: value.line, start: token.start, end: token.end })
-    } else if (!row.base || !row.head) {
-      const line = lines[value.line - 1] ?? ""
-      const start = line.length - line.trimStart().length
-      const end = line.trimEnd().length
-      if (end > start) marks.push({ line: value.line, start, end })
-    }
+    marks.push(...rowMarks(row, side, lines))
   }
   return marks
+}
+
+function rowMarks(
+  row: StructuralDiff["hunks"][number][number],
+  side: Side,
+  lines: readonly string[],
+): Mark[] {
+  const value = row[side]
+  if (!value) return []
+  if (value.tokens.length > 0)
+    return value.tokens.map((token) => ({ line: value.line, start: token.start, end: token.end }))
+  if (row.base && row.head) return []
+  const line = lines[value.line - 1] ?? ""
+  const start = line.length - line.trimStart().length
+  const end = line.trimEnd().length
+  return end > start ? [{ line: value.line, start, end }] : []
 }
 
 function ownerByMark(
@@ -132,36 +138,65 @@ function sectionFor(input: {
   deletions: number
 }) {
   const { base, head } = input
-  const identity = fingerprint({
-    producerVersion: input.producerVersion,
-    base: base
-      ? { id: base.symbol.id, path: input.basePath, textHash: base.symbol.textHash }
-      : null,
-    head: head
-      ? { id: head.symbol.id, path: input.headPath, textHash: head.symbol.textHash }
-      : null,
-  })
+  const identity = symbolIdentity(input)
+  const selected = head?.symbol ?? base?.symbol
+  const baseSide = symbolSide(base, input.basePath)
+  const headSide = symbolSide(head, input.headPath)
   return CodeReviewSectionSchema.parse({
     kind: "symbol",
     id: fingerprint({ sectionsID: input.sectionsID, identity }),
-    name: head?.symbol.name ?? base?.symbol.name ?? "<redacted-name>",
-    symbolKind: head?.symbol.kind ?? base?.symbol.kind ?? "function",
+    name: selected?.name ?? "<redacted-name>",
+    symbolKind: selected?.kind ?? "function",
     change: input.change,
     identity,
-    basePath: base ? input.basePath : null,
-    headPath: head ? input.headPath : null,
-    baseRange: base?.symbol.range ?? null,
-    headRange: head?.symbol.range ?? null,
-    baseSymbol: evidence(base?.symbol),
-    headSymbol: evidence(head?.symbol),
-    identical:
-      base !== undefined &&
-      head !== undefined &&
-      base.symbol.contentHash === head.symbol.contentHash &&
-      base.symbol.textHash === head.symbol.textHash,
+    basePath: baseSide.path,
+    headPath: headSide.path,
+    baseRange: baseSide.range,
+    headRange: headSide.range,
+    baseSymbol: baseSide.symbol,
+    headSymbol: headSide.symbol,
+    identical: identicalSymbols(base, head),
     additions: input.additions,
     deletions: input.deletions,
   })
+}
+
+function symbolIdentity(input: {
+  producerVersion: string
+  basePath: string | null
+  headPath: string | null
+  base?: InternalSymbolFact
+  head?: InternalSymbolFact
+}): string {
+  return fingerprint({
+    producerVersion: input.producerVersion,
+    base: sideIdentity(input.base, input.basePath),
+    head: sideIdentity(input.head, input.headPath),
+  })
+}
+
+function sideIdentity(fact: InternalSymbolFact | undefined, path: string | null) {
+  return fact ? { id: fact.symbol.id, path, textHash: fact.symbol.textHash } : null
+}
+
+function symbolSide(fact: InternalSymbolFact | undefined, path: string | null) {
+  return {
+    path: fact ? path : null,
+    range: fact?.symbol.range ?? null,
+    symbol: evidence(fact?.symbol),
+  }
+}
+
+function identicalSymbols(
+  base: InternalSymbolFact | undefined,
+  head: InternalSymbolFact | undefined,
+): boolean {
+  return (
+    base !== undefined &&
+    head !== undefined &&
+    base.symbol.contentHash === head.symbol.contentHash &&
+    base.symbol.textHash === head.symbol.textHash
+  )
 }
 
 type PairContext = {
@@ -209,21 +244,66 @@ function pairOne(
 function matchOccurrences(
   bases: readonly InternalSymbolFact[],
   heads: readonly InternalSymbolFact[],
+  pairedParent: boolean,
 ): ExactPairs {
-  const remainingBases = [...bases]
-  const remainingHeads: InternalSymbolFact[] = []
-  const exact: [InternalSymbolFact, InternalSymbolFact][] = []
-  for (const head of heads) {
-    const index = remainingBases.findIndex(
-      (base) =>
-        base.symbol.kind === head.symbol.kind &&
-        base.symbol.qualifiedName === head.symbol.qualifiedName &&
-        base.occurrence === head.occurrence,
-    )
-    if (index < 0) remainingHeads.push(head)
-    else exact.push([remainingBases.splice(index, 1)[0]!, head])
+  const identity = { exact: [], remainingBases: [...bases], remainingHeads: [...heads] }
+  const byContent = pairByKey(identity, pairedParent, (fact) => fact.ownHash)
+  const bySignature = pairByKey(byContent, pairedParent, (fact) => fact.signatureHash)
+  const byOccurrence = pairByOccurrence(bySignature, pairedParent)
+  const order = new Map(heads.map((head, index) => [head, index]))
+  byOccurrence.exact.sort(([, left], [, right]) => order.get(left)! - order.get(right)!)
+  return byOccurrence
+}
+
+function sameDeclaration(
+  base: InternalSymbolFact,
+  head: InternalSymbolFact,
+  pairedParent: boolean,
+): boolean {
+  if (base.symbol.kind !== head.symbol.kind) return false
+  return pairedParent
+    ? base.symbol.name === head.symbol.name
+    : base.symbol.qualifiedName === head.symbol.qualifiedName
+}
+
+function pairByKey(
+  matched: ExactPairs,
+  pairedParent: boolean,
+  keyOf: (fact: InternalSymbolFact) => string | null,
+): ExactPairs {
+  const result: ExactPairs = {
+    exact: [...matched.exact],
+    remainingBases: [...matched.remainingBases],
+    remainingHeads: [...matched.remainingHeads],
   }
-  return { exact, remainingBases, remainingHeads }
+  for (const head of [...result.remainingHeads]) {
+    const key = keyOf(head)
+    if (key === null) continue
+    const index = result.remainingBases.findIndex(
+      (base) => sameDeclaration(base, head, pairedParent) && keyOf(base) === key,
+    )
+    if (index === -1) continue
+    result.exact.push([result.remainingBases.splice(index, 1)[0]!, head])
+    result.remainingHeads.splice(result.remainingHeads.indexOf(head), 1)
+  }
+  return result
+}
+
+function pairByOccurrence(matched: ExactPairs, pairedParent: boolean): ExactPairs {
+  const result: ExactPairs = {
+    exact: [...matched.exact],
+    remainingBases: [...matched.remainingBases],
+    remainingHeads: [...matched.remainingHeads],
+  }
+  for (const head of [...result.remainingHeads]) {
+    const index = result.remainingBases.findIndex(
+      (base) => sameDeclaration(base, head, pairedParent) && base.occurrence === head.occurrence,
+    )
+    if (index === -1) continue
+    result.exact.push([result.remainingBases.splice(index, 1)[0]!, head])
+    result.remainingHeads.splice(result.remainingHeads.indexOf(head), 1)
+  }
+  return result
 }
 
 function processExactPairs(
@@ -318,7 +398,11 @@ function visitPairs(
   parentBase?: InternalSymbolFact,
   parentHead?: InternalSymbolFact,
 ) {
-  const matched = matchOccurrences(bases, heads)
+  const matched = matchOccurrences(
+    bases,
+    heads,
+    parentBase !== undefined && parentHead !== undefined,
+  )
   processExactPairs(context, bases, matched.exact, parentBase, parentHead)
   processRenames(context, matched)
   processUnmatched(context, matched)
@@ -444,14 +528,8 @@ export function deriveChangedSections(input: {
     headOutside: headOwned.outside,
   })
   return [...symbols, ...outside].sort((left, right) => {
-    const leftRange =
-      left.kind === "symbol"
-        ? (left.headRange ?? left.baseRange)
-        : (left.headRange ?? left.baseRange)
-    const rightRange =
-      right.kind === "symbol"
-        ? (right.headRange ?? right.baseRange)
-        : (right.headRange ?? right.baseRange)
+    const leftRange = left.headRange ?? left.baseRange
+    const rightRange = right.headRange ?? right.baseRange
     return (
       (leftRange?.startLine ?? 0) - (rightRange?.startLine ?? 0) || left.id.localeCompare(right.id)
     )

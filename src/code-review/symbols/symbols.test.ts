@@ -99,14 +99,18 @@ test("unsupported, malformed, oversized, and cancelled source do not claim parse
 
 test("symbol facts redact credential text before leaving the parser worker", async () => {
   const credential = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+  const bareToken = "plain-secret-value-without-a-provider-prefix"
   const result = await parseSymbolSource(
     "src/secrets.ts",
-    `export function read(token = "${credential}") { return token }\n`,
+    `export function read(token: string = "${bareToken}", password = "${credential}") { return token }\n`,
     "5".repeat(64),
     new AbortController().signal,
   )
   expect(result.state).toBe("parsed")
-  expect(JSON.stringify(result.facts)).not.toContain(credential)
+  const facts = JSON.stringify(result.facts)
+  expect(facts).not.toContain(credential)
+  expect(facts).not.toContain(bareToken)
+  expect(result.facts[0]?.symbol.signature).toContain("<redacted>")
 })
 
 test("symbol ranges use UTF-16 columns after multibyte source text", async () => {
@@ -240,6 +244,76 @@ test("duplicate overloads pair by occurrence and retain the changed signature ra
       headRange: { startLine: 2 },
     },
   ])
+})
+
+test("overload insertion pairs existing declarations by content before occurrence", async () => {
+  const base = [
+    "export function choose(value: string): string",
+    "export function choose(value: number): number",
+    "export function choose(value: any): any { return value }",
+    "",
+  ].join("\n")
+  const head = [
+    "export function choose(value: boolean): boolean",
+    "export function choose(value: string): string",
+    "export function choose(value: number): number",
+    "export function choose(value: any): any { return value }",
+    "",
+  ].join("\n")
+  const [baseIndex, headIndex, diff] = await Promise.all([
+    parseSymbolSource("src/overloads.ts", base, "1".repeat(64), new AbortController().signal),
+    parseSymbolSource("src/overloads.ts", head, "2".repeat(64), new AbortController().signal),
+    createStructuralDiffService().compare({
+      identity: { comparisonID: "overload-insert", sourceID: "overload-source" },
+      request: { path: "src/overloads.ts", base, head },
+    }),
+  ])
+  expect(diff?.diff.engine).toBe("difftastic")
+
+  const sections = deriveChangedSections({
+    sectionsID: "3".repeat(64),
+    producerVersion: SYMBOL_PRODUCER_VERSION,
+    diff: diff!.diff,
+    base: { path: "src/overloads.ts", text: base, facts: baseIndex.facts },
+    head: { path: "src/overloads.ts", text: head, facts: headIndex.facts },
+  })
+  const symbols = sections.filter((section) => section.kind === "symbol")
+  expect(symbols).toHaveLength(1)
+  expect(symbols[0]).toMatchObject({
+    kind: "symbol",
+    name: "choose",
+    change: "new",
+    baseRange: null,
+    headRange: { startLine: 1 },
+  })
+})
+
+test("same-local children pair under a renamed parent", async () => {
+  const base = ["export class Before {", "  value() { return 1 }", "}", ""].join("\n")
+  const head = ["export class After {", "  value() { return 1 }", "}", ""].join("\n")
+  const [baseIndex, headIndex, diff] = await Promise.all([
+    parseSymbolSource("src/renamed-parent.ts", base, "4".repeat(64), new AbortController().signal),
+    parseSymbolSource("src/renamed-parent.ts", head, "5".repeat(64), new AbortController().signal),
+    createStructuralDiffService().compare({
+      identity: { comparisonID: "renamed-parent", sourceID: "renamed-parent-source" },
+      request: { path: "src/renamed-parent.ts", base, head },
+    }),
+  ])
+  expect(diff?.diff.engine).toBe("difftastic")
+
+  const sections = deriveChangedSections({
+    sectionsID: "6".repeat(64),
+    producerVersion: SYMBOL_PRODUCER_VERSION,
+    diff: diff!.diff,
+    base: { path: "src/renamed-parent.ts", text: base, facts: baseIndex.facts },
+    head: { path: "src/renamed-parent.ts", text: head, facts: headIndex.facts },
+  })
+  expect(sections.filter((section) => section.kind === "symbol")).toMatchObject([
+    { kind: "symbol", name: "After", change: "renamed" },
+  ])
+  expect(sections.some((section) => section.kind === "symbol" && section.name === "value")).toBe(
+    false,
+  )
 })
 
 test("section classification keeps changed declarations, outside lines, and exact text evidence", async () => {
@@ -379,6 +453,56 @@ test("JavaScript quote-style changes are formatting with distinct exact-text has
     diff: diff!.diff,
     base: { path: "src/label.js", text: base, facts: baseIndex.facts },
     head: { path: "src/label.js", text: head, facts: headIndex.facts },
+  })
+  expect(
+    sections.some(
+      (section) =>
+        section.kind === "symbol" && section.name === "label" && section.change === "format",
+    ),
+  ).toBe(true)
+})
+
+test("Python quote-style changes normalize syntax but retain exact-text hashes", async () => {
+  const base = 'def label(): return "candle"\n'
+  const head = "def label(): return 'candle'\n"
+  const [baseIndex, headIndex, diff] = await Promise.all([
+    parseSymbolSource("src/label.py", base, "7".repeat(64), new AbortController().signal),
+    parseSymbolSource("src/label.py", head, "8".repeat(64), new AbortController().signal),
+    createStructuralDiffService().compare({
+      identity: { comparisonID: "python-quote-style", sourceID: "python-quote-source" },
+      request: { path: "src/label.py", base, head },
+    }),
+  ])
+  const baseSymbol = baseIndex.facts.find((fact) => fact.symbol.name === "label")?.symbol
+  const headSymbol = headIndex.facts.find((fact) => fact.symbol.name === "label")?.symbol
+  expect(baseSymbol?.contentHash).toBe(headSymbol?.contentHash)
+  expect(baseSymbol?.textHash).not.toBe(headSymbol?.textHash)
+  expect(baseIndex.facts[0]?.ownHash).toBe(headIndex.facts[0]?.ownHash)
+  expect(baseIndex.facts[0]?.ownTextHash).not.toBe(headIndex.facts[0]?.ownTextHash)
+
+  const variantHashes = await Promise.all(
+    [
+      'def label(): return "flame"\n',
+      'def label(): return "can\\ndle"\n',
+      'def label(): return r"candle"\n',
+    ].map(async (source, index) => {
+      const result = await parseSymbolSource(
+        "src/label.py",
+        source,
+        (index + 10).toString(16).repeat(64).slice(0, 64),
+        new AbortController().signal,
+      )
+      return result.facts.find((fact) => fact.symbol.name === "label")?.symbol.contentHash
+    }),
+  )
+  expect(variantHashes.every((hash) => hash !== baseSymbol?.contentHash)).toBe(true)
+
+  const sections = deriveChangedSections({
+    sectionsID: "9".repeat(64),
+    producerVersion: SYMBOL_PRODUCER_VERSION,
+    diff: diff!.diff,
+    base: { path: "src/label.py", text: base, facts: baseIndex.facts },
+    head: { path: "src/label.py", text: head, facts: headIndex.facts },
   })
   expect(
     sections.some(

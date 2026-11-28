@@ -40,10 +40,8 @@ function methodMember(member: Node, nameNode: Node, owner: string): Declaration 
 }
 
 function functionField(member: Node, nameNode: Node, owner: string): Declaration | undefined {
-  if (member.type !== "public_field_definition" && member.type !== "field_definition")
-    return undefined
-  const value = member.childForFieldName("value")
-  if (!value || !FUNCTION_VALUES.has(value.type)) return undefined
+  const value = functionFieldValue(member)
+  if (!value) return undefined
   const body = value.childForFieldName("body")
   const name = text(nameNode)
   const children: Declaration[] = []
@@ -58,6 +56,14 @@ function functionField(member: Node, nameNode: Node, owner: string): Declaration
     ...(body ? { signatureEnd: lastBefore(value, body) } : {}),
     children,
   }
+}
+
+const FIELD_TYPES = new Set(["public_field_definition", "field_definition"])
+
+function functionFieldValue(member: Node): Node | null {
+  if (!FIELD_TYPES.has(member.type)) return null
+  const value = member.childForFieldName("value")
+  return value && FUNCTION_VALUES.has(value.type) ? value : null
 }
 
 function methodDeclaration(member: Node, owner: string): Declaration | undefined {
@@ -120,33 +126,64 @@ function typeDeclaration(node: Node, outer: Node, prefix: string, nameNode: Node
   }
 }
 
+function variableName(declarator: Node): Node | undefined {
+  const name = declarator.childForFieldName("name")
+  return name?.type === "identifier" ? name : undefined
+}
+
+function variableKind(value: Node | null): CodeReviewSymbol["kind"] {
+  return value && FUNCTION_VALUES.has(value.type) ? "function" : "const"
+}
+
+function variableChildren(body: Node | null, prefix: string, name: string): Declaration[] {
+  const children: Declaration[] = []
+  if (body) statements(body, `${prefix}${name}.`, children)
+  return children
+}
+
+function variableSignature(value: Node | null, body: Node | null) {
+  return value && body ? { signatureEnd: lastBefore(value, body) } : {}
+}
+
+function variableTarget(outer: Node, declarators: readonly Node[], declarator: Node): Node {
+  return declarators.length === 1 ? outer : declarator
+}
+
+function variableFor(
+  outer: Node,
+  prefix: string,
+  declarators: readonly Node[],
+  declarator: Node,
+): Declaration | undefined {
+  const nameNode = variableName(declarator)
+  if (!nameNode) return undefined
+  const value = declarator.childForFieldName("value")
+  const body = value?.childForFieldName("body") ?? null
+  const name = text(nameNode)
+  const target = variableTarget(outer, declarators, declarator)
+  return {
+    name,
+    qualifiedName: prefix + name,
+    kind: variableKind(value),
+    node: target,
+    rangeStart: target,
+    nameNode,
+    ...variableSignature(value, body),
+    children: variableChildren(body, prefix, name),
+  }
+}
+
 function variableDeclaration(
   outer: Node,
   prefix: string,
   declarators: readonly Node[],
 ): Declaration[] {
-  return declarators.flatMap((declarator) => {
-    const nameNode = declarator.childForFieldName("name")
-    if (!nameNode || nameNode.type !== "identifier") return []
-    const value = declarator.childForFieldName("value")
-    const body = value?.childForFieldName("body")
-    const name = text(nameNode)
-    const children: Declaration[] = []
-    if (body) statements(body, `${prefix}${name}.`, children)
-    const target = declarators.length === 1 ? outer : declarator
-    return [
-      {
-        name,
-        qualifiedName: prefix + name,
-        kind: value && FUNCTION_VALUES.has(value.type) ? "function" : "const",
-        node: target,
-        rangeStart: target,
-        nameNode,
-        ...(value && body ? { signatureEnd: lastBefore(value, body) } : {}),
-        children,
-      },
-    ]
-  })
+  const declarations: Declaration[] = []
+  for (const declarator of declarators) {
+    const declaration = variableFor(outer, prefix, declarators, declarator)
+    if (declaration) declarations.push(declaration)
+  }
+  return declarations
 }
 
 function moduleDeclaration(node: Node, outer: Node, prefix: string, nameNode: Node): Declaration {
@@ -166,29 +203,47 @@ function moduleDeclaration(node: Node, outer: Node, prefix: string, nameNode: No
   }
 }
 
+const NESTED_DECLARATION_TYPES = new Set(["ambient_declaration", "expression_statement"])
+
+function isNestedDeclaration(node: Node, inner: Node | undefined): inner is Node {
+  return (
+    inner !== undefined && (node.type === "ambient_declaration" || inner.type === "internal_module")
+  )
+}
+
 function nestedDeclaration(node: Node, outer: Node, prefix: string, out: Declaration[]) {
-  if (node.type !== "ambient_declaration" && node.type !== "expression_statement") return
+  if (!NESTED_DECLARATION_TYPES.has(node.type)) return
   const inner = named(node)[0]
-  if (inner && (node.type === "ambient_declaration" || inner.type === "internal_module"))
-    declaration(inner, outer, prefix, out)
+  if (isNestedDeclaration(node, inner)) declaration(inner, outer, prefix, out)
+}
+
+type NamedDeclarationBuilder = (node: Node, outer: Node, prefix: string, name: Node) => Declaration
+
+const NAMED_DECLARATION_BUILDERS = new Map<string, NamedDeclarationBuilder>([
+  ...[...FUNCTION_TYPES].map((type): [string, NamedDeclarationBuilder] => [
+    type,
+    functionDeclaration,
+  ]),
+  ...[...CLASS_TYPES].map((type): [string, NamedDeclarationBuilder] => [type, classDeclaration]),
+  ...[...TYPE_TYPES].map((type): [string, NamedDeclarationBuilder] => [type, typeDeclaration]),
+  ...[...MODULE_TYPES].map((type): [string, NamedDeclarationBuilder] => [type, moduleDeclaration]),
+])
+
+function namedDeclaration(node: Node, outer: Node, prefix: string, out: Declaration[]): boolean {
+  const builder = NAMED_DECLARATION_BUILDERS.get(node.type)
+  const nameNode = node.childForFieldName("name")
+  if (!builder || !nameNode) return false
+  out.push(builder(node, outer, prefix, nameNode))
+  return true
 }
 
 function declaration(node: Node, outer: Node, prefix: string, out: Declaration[]): void {
-  const nameNode = node.childForFieldName("name")
-  if (FUNCTION_TYPES.has(node.type) && nameNode) {
-    out.push(functionDeclaration(node, outer, prefix, nameNode))
-  } else if (CLASS_TYPES.has(node.type) && nameNode) {
-    out.push(classDeclaration(node, outer, prefix, nameNode))
-  } else if (TYPE_TYPES.has(node.type) && nameNode) {
-    out.push(typeDeclaration(node, outer, prefix, nameNode))
-  } else if (VARIABLE_TYPES.has(node.type)) {
+  if (VARIABLE_TYPES.has(node.type)) {
     const declarators = named(node).filter((child) => child.type === "variable_declarator")
     out.push(...variableDeclaration(outer, prefix, declarators))
-  } else if (MODULE_TYPES.has(node.type) && nameNode) {
-    out.push(moduleDeclaration(node, outer, prefix, nameNode))
-  } else {
-    nestedDeclaration(node, outer, prefix, out)
+    return
   }
+  if (!namedDeclaration(node, outer, prefix, out)) nestedDeclaration(node, outer, prefix, out)
 }
 
 function defaultKind(value: Node): CodeReviewSymbol["kind"] {
@@ -197,49 +252,76 @@ function defaultKind(value: Node): CodeReviewSymbol["kind"] {
   return "export"
 }
 
+function defaultChildren(kind: CodeReviewSymbol["kind"], body: Node | null, prefix: string) {
+  if (kind === "class") return methodsOfClass(body, `${prefix}default`)
+  if (kind === "function" && body) return nestedDeclarations(body, `${prefix}default`)
+  return []
+}
+
+function defaultSignature(kind: CodeReviewSymbol["kind"], value: Node, body: Node | null) {
+  return body && (kind === "function" || kind === "class")
+    ? { signatureEnd: lastBefore(value, body) }
+    : {}
+}
+
 function defaultExport(node: Node, prefix: string, value: Node): Declaration {
   const kind = defaultKind(value)
   const body = value.childForFieldName("body")
-  const children =
-    kind === "class"
-      ? methodsOfClass(body, `${prefix}default`)
-      : kind === "function" && body
-        ? nestedDeclarations(body, `${prefix}default`)
-        : []
   return {
     name: "default",
     qualifiedName: `${prefix}default`,
     kind,
     node,
     rangeStart: node,
-    ...(body && (kind === "function" || kind === "class")
-      ? { signatureEnd: lastBefore(value, body) }
-      : {}),
-    children,
+    ...defaultSignature(kind, value, body),
+    children: defaultChildren(kind, body, prefix),
   }
 }
 
-function exportClause(node: Node, prefix: string, source?: Node): Declaration[] {
+function exportTarget(node: Node, specifiers: readonly Node[], specifier: Node): Node {
+  return specifiers.length === 1 ? node : specifier
+}
+
+function exportContent(
+  node: Node,
+  target: Node,
+  source: Node | undefined,
+): Pick<Declaration, "contentNodes"> {
+  return source && target.id !== node.id ? { contentNodes: [target, source] } : {}
+}
+
+function exportSpecifier(
+  node: Node,
+  prefix: string,
+  source: Node | undefined,
+  specifiers: readonly Node[],
+  specifier: Node,
+): Declaration | undefined {
+  const nameNode = specifier.childForFieldName("alias") ?? specifier.childForFieldName("name")
+  if (!nameNode) return undefined
+  const target = exportTarget(node, specifiers, specifier)
+  return {
+    name: text(nameNode),
+    qualifiedName: prefix + text(nameNode),
+    kind: "export",
+    node: target,
+    rangeStart: target,
+    ...exportContent(node, target, source),
+    nameNode,
+    children: [],
+  }
+}
+
+function exportClause(node: Node, prefix: string, source?: Node): Declaration[] | undefined {
   const clause = named(node).find((child) => child.type === "export_clause")
-  if (!clause) return []
+  if (!clause) return undefined
   const specifiers = named(clause).filter((child) => child.type === "export_specifier")
-  return specifiers.flatMap((specifier) => {
-    const nameNode = specifier.childForFieldName("alias") ?? specifier.childForFieldName("name")
-    if (!nameNode) return []
-    const target = specifiers.length === 1 ? node : specifier
-    return [
-      {
-        name: text(nameNode),
-        qualifiedName: prefix + text(nameNode),
-        kind: "export" as const,
-        node: target,
-        rangeStart: target,
-        ...(source && target.id !== node.id ? { contentNodes: [target, source] } : {}),
-        nameNode,
-        children: [],
-      },
-    ]
-  })
+  const declarations: Declaration[] = []
+  for (const specifier of specifiers) {
+    const declaration = exportSpecifier(node, prefix, source, specifiers, specifier)
+    if (declaration) declarations.push(declaration)
+  }
+  return declarations
 }
 
 function reExport(node: Node, prefix: string, source: Node): Declaration | undefined {
@@ -259,25 +341,30 @@ function reExport(node: Node, prefix: string, source: Node): Declaration | undef
   }
 }
 
-function exported(node: Node, prefix: string, out: Declaration[]): void {
+function declarationOrValueExport(node: Node, prefix: string): Declaration[] | undefined {
   const declarationNode = node.childForFieldName("declaration")
   if (declarationNode) {
+    const out: Declaration[] = []
     declaration(declarationNode, node, prefix, out)
-    return
+    return out
   }
   const value = node.childForFieldName("value")
-  if (value) {
-    out.push(defaultExport(node, prefix, value))
-    return
-  }
+  return value ? [defaultExport(node, prefix, value)] : undefined
+}
+
+function clauseOrSourceExport(node: Node, prefix: string): Declaration[] {
   const source = node.childForFieldName("source")
   const clause = exportClause(node, prefix, source ?? undefined)
-  if (clause.length > 0) {
-    out.push(...clause)
-    return
-  }
-  const sourceExport = source ? reExport(node, prefix, source) : undefined
-  if (sourceExport) out.push(sourceExport)
+  return clause && clause.length > 0 ? clause : sourceExport(node, prefix, source ?? undefined)
+}
+
+function sourceExport(node: Node, prefix: string, source: Node | undefined): Declaration[] {
+  const declaration = source ? reExport(node, prefix, source) : undefined
+  return declaration ? [declaration] : []
+}
+
+function exported(node: Node, prefix: string, out: Declaration[]): void {
+  out.push(...(declarationOrValueExport(node, prefix) ?? clauseOrSourceExport(node, prefix)))
 }
 
 function nestedStatementBlocks(statement: Node, prefix: string, out: Declaration[]) {

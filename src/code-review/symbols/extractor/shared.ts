@@ -20,12 +20,12 @@ export const compact = (node: Node | null | undefined): string => text(node).rep
 export const isComment = (node: Node): boolean =>
   node.type === "comment" || node.type.endsWith("_comment")
 
+function signaturePart(child: Node | null): child is Node {
+  return child !== null && child.type !== "=>" && child.type !== "=" && !isComment(child)
+}
+
 export function lastBefore(node: Node, body: Node): Node {
-  let last: Node | undefined
-  for (const child of node.children) {
-    if (!child) continue
-    if (child.id === body.id) break
-    if (child.type !== "=>" && child.type !== "=" && !isComment(child)) last = child
-  }
-  return last ?? node
+  const boundary = node.children.findIndex((child) => child?.id === body.id)
+  const candidates = boundary < 0 ? node.children : node.children.slice(0, boundary)
+  return candidates.findLast(signaturePart) ?? node
 }

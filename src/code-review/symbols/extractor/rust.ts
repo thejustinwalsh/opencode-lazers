@@ -1,4 +1,5 @@
 import type { Node } from "web-tree-sitter"
+import type { CodeReviewSymbol } from "../contract.ts"
 import { compact, isComment, lastBefore, named, text } from "./shared.ts"
 import type { Declaration } from "./shared.ts"
 
@@ -46,11 +47,15 @@ function functionItem(item: Node, nameNode: Node, prefix: string, owner?: string
   }
 }
 
+function implQualifiedName(type: string, trait: string): string {
+  return trait ? `<${type} as ${trait}>` : type
+}
+
 function implItem(item: Node, prefix: string): Declaration | undefined {
   const type = compact(item.childForFieldName("type"))
   if (!type) return undefined
   const trait = compact(item.childForFieldName("trait"))
-  const name = trait ? `<${type} as ${trait}>` : type
+  const name = implQualifiedName(type, trait)
   const qualifiedName = prefix + name
   const children: Declaration[] = []
   const body = item.childForFieldName("body")
@@ -90,12 +95,8 @@ function namedItem(
 ): Declaration | undefined {
   const name = text(nameNode)
   const qualifiedName = qualify(name, prefix, owner)
-  if (
-    ["struct_item", "enum_item", "union_item", "type_item", "associated_type"].includes(item.type)
-  )
-    return { ...base(item), name, qualifiedName, kind: "type", nameNode }
-  if (item.type === "const_item" || item.type === "static_item")
-    return { ...base(item), name, qualifiedName, kind: "const", nameNode }
+  const kind = NAMED_ITEM_KINDS.get(item.type)
+  if (kind) return { ...base(item), name, qualifiedName, kind, nameNode }
   if (item.type !== "mod_item") return undefined
   const children: Declaration[] = []
   const body = item.childForFieldName("body")
@@ -103,13 +104,57 @@ function namedItem(
   return { ...base(item), name, qualifiedName, kind: "module", nameNode, children }
 }
 
-function itemDeclaration(item: Node, prefix: string, owner?: string): Declaration | undefined {
+const NAMED_ITEM_KINDS = new Map<string, CodeReviewSymbol["kind"]>([
+  ...["struct_item", "enum_item", "union_item", "type_item", "associated_type"].map(
+    (type): [string, CodeReviewSymbol["kind"]] => [type, "type"],
+  ),
+  ["const_item", "const"],
+  ["static_item", "const"],
+])
+
+function namedItemDeclaration(
+  item: Node,
+  prefix: string,
+  owner: string | undefined,
+): Declaration | undefined {
   const nameNode = item.childForFieldName("name")
-  if ((item.type === "function_item" || item.type === "function_signature_item") && nameNode)
-    return functionItem(item, nameNode, prefix, owner)
-  if (item.type === "impl_item") return implItem(item, prefix)
-  if (item.type === "trait_item" && nameNode) return traitItem(item, nameNode, prefix)
   return nameNode ? namedItem(item, nameNode, prefix, owner) : undefined
+}
+
+function traitItemDeclaration(item: Node, prefix: string): Declaration | undefined {
+  const nameNode = item.childForFieldName("name")
+  return nameNode ? traitItem(item, nameNode, prefix) : undefined
+}
+
+function functionItemDeclaration(
+  item: Node,
+  prefix: string,
+  owner: string | undefined,
+): Declaration | undefined {
+  const nameNode = item.childForFieldName("name")
+  return nameNode ? functionItem(item, nameNode, prefix, owner) : undefined
+}
+
+const ITEM_HANDLERS = new Map<
+  string,
+  (item: Node, prefix: string, owner: string | undefined) => Declaration | undefined
+>([
+  ["function_item", functionItemDeclaration],
+  ["function_signature_item", functionItemDeclaration],
+  ["impl_item", (item, prefix) => implItem(item, prefix)],
+  ["trait_item", traitItemDeclaration],
+  ...[...NAMED_ITEM_KINDS.keys(), "mod_item"].map(
+    (
+      type,
+    ): [
+      string,
+      (item: Node, prefix: string, owner: string | undefined) => Declaration | undefined,
+    ] => [type, namedItemDeclaration],
+  ),
+])
+
+function itemDeclaration(item: Node, prefix: string, owner?: string): Declaration | undefined {
+  return ITEM_HANDLERS.get(item.type)?.(item, prefix, owner)
 }
 
 function items(container: Node, prefix: string, owner: string | undefined, out: Declaration[]) {

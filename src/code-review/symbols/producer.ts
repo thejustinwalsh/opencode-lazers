@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer"
+import { z } from "zod"
 import { fingerprint } from "../../identity.ts"
 import {
   CodeReviewSectionPageSchema,
@@ -23,6 +24,11 @@ import type { CodeReviewSection } from "./contract.ts"
 
 const DEFAULT_PAGE_SIZE = 50
 const MAX_SOURCE_BYTES = 2_000_000
+const CursorSchema = z.object({
+  version: z.literal(1),
+  identity: z.string().min(1),
+  offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+})
 
 type ParseState = "parsed" | "syntax-error" | "no-grammar" | "unavailable"
 type ParsedSource = {
@@ -85,22 +91,15 @@ function encodeCursor(identity: string, offset: number): string {
 function decodeCursor(cursor: string | undefined, identity: string, kind: CursorIdentity): number {
   if (cursor === undefined) return 0
   if (!/^[A-Za-z0-9_-]{1,2048}$/.test(cursor)) throw new Error(`Invalid ${kind} cursor`)
+  const value = parseCursor(cursor, kind)
+  if (value.identity !== identity)
+    throw new Error(`${kind} cursor does not belong to this pinned result`)
+  return value.offset
+}
+
+function parseCursor(cursor: string, kind: CursorIdentity): z.infer<typeof CursorSchema> {
   try {
-    const value: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"))
-    if (
-      typeof value !== "object" ||
-      value === null ||
-      !("version" in value) ||
-      value.version !== 1 ||
-      !("identity" in value) ||
-      value.identity !== identity ||
-      !("offset" in value) ||
-      typeof value.offset !== "number" ||
-      !Number.isSafeInteger(value.offset) ||
-      value.offset < 0
-    )
-      throw new Error()
-    return value.offset
+    return CursorSchema.parse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")))
   } catch {
     throw new Error(`${kind} cursor does not belong to this pinned result`)
   }
@@ -199,11 +198,29 @@ export class CodeReviewSymbolProducer {
       return emptySectionBuild("fallback")
     const texts = await this.readSectionTexts(structural, signal)
     if (!texts) return emptySectionBuild("unavailable")
+    return this.buildIndexedSections(structural, texts, signal)
+  }
+
+  private async buildIndexedSections(
+    structural: StructuralResult,
+    texts: SectionTexts,
+    signal: AbortSignal,
+  ): Promise<SectionBuild> {
     const [base, head] = await this.indexSectionSides(structural, texts, signal)
     const state = sectionState(base, head)
     if (state !== "ready")
       return { state, baseIndexID: base.indexID, headIndexID: head.indexID, sections: [] }
 
+    return this.classifiedSections(structural, texts, base, head)
+  }
+
+  private classifiedSections(
+    structural: StructuralResult,
+    texts: SectionTexts,
+    base: ParsedSource,
+    head: ParsedSource,
+  ): SectionBuild {
+    const state = "ready" as const
     const sectionsID = this.sectionsID(structural, base.indexID, head.indexID, state)
     const sections = deriveChangedSections({
       sectionsID,
@@ -332,40 +349,52 @@ export class CodeReviewSymbolProducer {
     signal.throwIfAborted()
     const indexID = symbolIndexID(source)
     const cached = this.store.indexMetadata(indexID)
-    if (cached) {
-      if (
-        cached.source_json !== JSON.stringify(source) ||
-        cached.producer_version !== SYMBOL_PRODUCER_VERSION
-      )
-        throw new Error("Pinned symbol index belongs to another source")
-      return {
-        indexID,
-        state: cached.state,
-        facts: includeFacts ? this.store.indexFacts(indexID) : [],
-      }
-    }
-    if (!grammarForPath(source.path)) {
-      this.store.writeIndex({
-        indexID,
-        source,
-        producerVersion: SYMBOL_PRODUCER_VERSION,
-        state: "no-grammar",
-        facts: [],
-      })
-      return { indexID, state: "no-grammar", facts: [] }
-    }
+    const restored = this.restoreIndex(cached, source, indexID, includeFacts)
+    if (restored) return restored
+    if (!grammarForPath(source.path)) return this.storeNoGrammar(source, indexID)
+    return this.indexUncachedSource(source, indexID, signal, providedText, includeFacts)
+  }
 
-    let sourceText = providedText
-    if (sourceText === undefined) {
-      try {
-        sourceText = await this.resolver.structuralSourceText(source, signal)
-      } catch {
-        signal.throwIfAborted()
-        return { indexID, state: "unavailable", facts: [] }
-      }
+  private restoreIndex(
+    cached: ReturnType<CodeReviewSymbolStore["indexMetadata"]>,
+    source: CodeReviewSourceIdentity,
+    indexID: string,
+    includeFacts: boolean,
+  ): ParsedSource | undefined {
+    if (!cached) return undefined
+    if (
+      cached.source_json !== JSON.stringify(source) ||
+      cached.producer_version !== SYMBOL_PRODUCER_VERSION
+    )
+      throw new Error("Pinned symbol index belongs to another source")
+    return {
+      indexID,
+      state: cached.state,
+      facts: includeFacts ? this.store.indexFacts(indexID) : [],
     }
-    if (sourceText === null) return { indexID, state: "unavailable", facts: [] }
-    const parsed = await parseSymbolSource(source.path, sourceText, indexID, signal)
+  }
+
+  private storeNoGrammar(source: CodeReviewSourceIdentity, indexID: string): ParsedSource {
+    this.store.writeIndex({
+      indexID,
+      source,
+      producerVersion: SYMBOL_PRODUCER_VERSION,
+      state: "no-grammar",
+      facts: [],
+    })
+    return { indexID, state: "no-grammar", facts: [] }
+  }
+
+  private async indexUncachedSource(
+    source: CodeReviewSourceIdentity,
+    indexID: string,
+    signal: AbortSignal,
+    providedText: string | null | undefined,
+    includeFacts: boolean,
+  ): Promise<ParsedSource> {
+    const loaded = await this.loadSourceText(source, signal, providedText)
+    if (!loaded.ok || loaded.text === null) return { indexID, state: "unavailable", facts: [] }
+    const parsed = await parseSymbolSource(source.path, loaded.text, indexID, signal)
     signal.throwIfAborted()
     if (parsed.state !== "unavailable")
       this.store.writeIndex({
@@ -379,6 +408,20 @@ export class CodeReviewSymbolProducer {
       indexID,
       state: parsed.state,
       facts: includeFacts ? parsed.facts : [],
+    }
+  }
+
+  private async loadSourceText(
+    source: CodeReviewSourceIdentity,
+    signal: AbortSignal,
+    providedText: string | null | undefined,
+  ): Promise<{ ok: true; text: string | null } | { ok: false }> {
+    if (providedText !== undefined) return { ok: true, text: providedText }
+    try {
+      return { ok: true, text: await this.resolver.structuralSourceText(source, signal) }
+    } catch {
+      signal.throwIfAborted()
+      return { ok: false }
     }
   }
 

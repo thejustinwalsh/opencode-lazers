@@ -11,12 +11,16 @@ import type { InternalSymbolFact } from "./worker-protocol.ts"
 
 const MAX_SYMBOLS = 10_000
 
+const declarationExtractors: Record<string, (root: Node) => Declaration[]> = {
+  typescript: extractTypeScriptDeclarations,
+  tsx: extractTypeScriptDeclarations,
+  javascript: extractTypeScriptDeclarations,
+  rust: extractRustDeclarations,
+  python: extractPythonDeclarations,
+}
+
 function declarationsFor(root: Node, grammar: string): Declaration[] {
-  if (grammar === "typescript" || grammar === "tsx" || grammar === "javascript")
-    return extractTypeScriptDeclarations(root)
-  if (grammar === "rust") return extractRustDeclarations(root)
-  if (grammar === "python") return extractPythonDeclarations(root)
-  return []
+  return declarationExtractors[grammar]?.(root) ?? []
 }
 
 export function extractSymbols(
@@ -28,66 +32,95 @@ export function extractSymbols(
   const declarations = declarationsFor(root, grammar)
   const output: InternalSymbolFact[] = []
   const parentIDs = new Map<Declaration, string>()
-  const foldQuotes = grammar === "typescript" || grammar === "tsx" || grammar === "javascript"
+  const foldQuotes =
+    grammar === "typescript" ||
+    grammar === "tsx" ||
+    grammar === "javascript" ||
+    grammar === "python"
+
+  const symbolFor = (
+    declaration: Declaration,
+    parent: Declaration | undefined,
+    ordinal: number,
+  ): CodeReviewSymbol => {
+    const name = safeSymbolName(declaration.name)
+    const qualifiedName = safeQualifiedName(declaration.qualifiedName)
+    return {
+      id: fingerprint({ indexID, ordinal, kind: declaration.kind, qualifiedName }),
+      name,
+      qualifiedName,
+      kind: declaration.kind,
+      range: rangeOf(declaration.rangeStart, declaration.node),
+      signature: safeSignature(signatureText(source, declaration)),
+      parent: parentIDFor(parent, parentIDs),
+      contentHash: sha(normalizedContent(declaration, new Set(), undefined, foldQuotes)),
+      textHash: sha(source.slice(declaration.rangeStart.startIndex, declaration.node.endIndex)),
+    }
+  }
 
   const visit = (items: readonly Declaration[], parent: Declaration | undefined) => {
     const occurrences = new Map<string, number>()
     for (const declaration of items) {
-      if (output.length >= MAX_SYMBOLS) throw new Error("symbol capacity exceeded")
-      const rawName = safeSymbolName(declaration.name)
-      const rawQualifiedName = safeQualifiedName(declaration.qualifiedName)
-      const group = `${declaration.kind}\0${rawQualifiedName}`
-      const occurrence = occurrences.get(group) ?? 0
-      occurrences.set(group, occurrence + 1)
-      const ordinal = output.length
-      const id = fingerprint({
-        indexID,
-        ordinal,
-        kind: declaration.kind,
-        qualifiedName: rawQualifiedName,
-      })
-      const publicParent = parent ? (parentIDs.get(parent) ?? null) : null
-      const symbol: CodeReviewSymbol = {
-        id,
-        name: rawName,
-        qualifiedName: rawQualifiedName,
-        kind: declaration.kind,
-        range: rangeOf(declaration.rangeStart, declaration.node),
-        signature: safeSignature(
-          declaration.signatureEnd
-            ? source.slice(declaration.rangeStart.startIndex, declaration.signatureEnd.endIndex)
-            : null,
-        ),
-        parent: publicParent,
-        contentHash: sha(normalizedContent(declaration, new Set(), undefined, foldQuotes)),
-        textHash: sha(source.slice(declaration.rangeStart.startIndex, declaration.node.endIndex)),
-      }
-      const excluded = new Set(
-        declaration.children.flatMap((child) => [
-          child.node.id,
-          child.rangeStart.id,
-          ...(child.contentNodes ?? []).map((node) => node.id),
-        ]),
-      )
-      const ownNormalized = normalizedContent(declaration, excluded, undefined, foldQuotes)
-      const shapeNormalized = normalizedContent(
-        declaration,
-        excluded,
-        declaration.nameNode,
-        foldQuotes,
-      )
-      output.push({
-        symbol,
-        occurrence,
-        ownHash: sha(ownNormalized),
-        shapeHash: sha(shapeNormalized),
-        signatureHash: signatureHash(declaration, foldQuotes),
-        ownTextHash: sha(ownText(source, declaration)),
-      })
-      parentIDs.set(declaration, id)
+      assertSymbolCapacity(output)
+      const occurrence = recordOccurrence(occurrences, declaration)
+      const symbol = symbolFor(declaration, parent, output.length)
+      output.push(factFor(source, declaration, symbol, occurrence, foldQuotes))
+      parentIDs.set(declaration, symbol.id)
       visit(declaration.children, declaration)
     }
   }
   visit(declarations, undefined)
   return output
+}
+
+function assertSymbolCapacity(output: readonly InternalSymbolFact[]) {
+  if (output.length >= MAX_SYMBOLS) throw new Error("symbol capacity exceeded")
+}
+
+function recordOccurrence(occurrences: Map<string, number>, declaration: Declaration): number {
+  const group = `${declaration.kind}\0${safeQualifiedName(declaration.qualifiedName)}`
+  const occurrence = occurrences.get(group) ?? 0
+  occurrences.set(group, occurrence + 1)
+  return occurrence
+}
+
+function parentIDFor(
+  parent: Declaration | undefined,
+  parentIDs: ReadonlyMap<Declaration, string>,
+): string | null {
+  return parent ? (parentIDs.get(parent) ?? null) : null
+}
+
+function signatureText(source: string, declaration: Declaration): string | null {
+  return declaration.signatureEnd
+    ? source.slice(declaration.rangeStart.startIndex, declaration.signatureEnd.endIndex)
+    : null
+}
+
+function excludedChildNodes(declaration: Declaration): Set<number> {
+  return new Set(
+    declaration.children.flatMap((child) => [
+      child.node.id,
+      child.rangeStart.id,
+      ...(child.contentNodes ?? []).map((node) => node.id),
+    ]),
+  )
+}
+
+function factFor(
+  source: string,
+  declaration: Declaration,
+  symbol: CodeReviewSymbol,
+  occurrence: number,
+  foldQuotes: boolean,
+): InternalSymbolFact {
+  const excluded = excludedChildNodes(declaration)
+  return {
+    symbol,
+    occurrence,
+    ownHash: sha(normalizedContent(declaration, excluded, undefined, foldQuotes)),
+    shapeHash: sha(normalizedContent(declaration, excluded, declaration.nameNode, foldQuotes)),
+    signatureHash: signatureHash(declaration, foldQuotes),
+    ownTextHash: sha(ownText(source, declaration)),
+  }
 }

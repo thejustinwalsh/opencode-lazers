@@ -32,13 +32,13 @@ validation; no new workflow authority or normal-state regression was found.
 The native Luna Max runner checked the composed candidate and committed only
 mechanical plan-table formatting afterward:
 
-| Check                                               | Observed result                                                 |
-| --------------------------------------------------- | --------------------------------------------------------------- |
-| `bun run verify`                                    | Passed; 1,493 files typechecked; non-failing lint warnings      |
-| UI, navigation, source-stream and frame regressions | 171 passed, 0 failed; 682 assertions across 33 files            |
-| `bun run build:gui`                                 | Passed, including bundle verification; Vite deprecation warning |
-| `bun run build:server`                              | Passed                                                          |
-| `git diff --check`                                  | Passed                                                          |
+| Check | Observed result |
+| --- | --- |
+| `bun run verify` | Passed; 1,493 files typechecked; non-failing lint warnings |
+| UI, navigation, source-stream and frame regressions | 171 passed, 0 failed; 682 assertions across 33 files |
+| `bun run build:gui` | Passed, including bundle verification; Vite deprecation warning |
+| `bun run build:server` | Passed |
+| `git diff --check` | Passed |
 
 The test command included `src/code-review/ui/`, task links, Radar navigation and
 live-view tests, Trajectory navigation tests, Radar/Trajectory source-stream
@@ -58,7 +58,7 @@ After integration:
 
 - LZ-297 entered a running Luna Max attempt alongside LZ-286.
 - LZ-289 had no attempt and reported `Waiting for checkout or write scope:
-LZ-286`. Its shared registry/schema/usage reservations are a real legacy
+  LZ-286`. Its shared registry/schema/usage reservations are a real legacy
   same-target conflict. It has no dependency on LZ-297.
 - Current project capacity remained three; no settings were changed.
 - Canonical-location native forms and permission-request lists were empty.

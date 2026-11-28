@@ -44,71 +44,94 @@ async function checkSymbols(): Promise<void> {
     {
       path: "src/value.ts",
       source: "export function value(input: number): number { return input + 1 }\n",
+      head: "export function value(input: number): number { return input + 2 }\n",
       name: "value",
     },
     {
       path: "src/view.tsx",
       source: "export function View() { return <main /> }\n",
+      head: "export function View() { return <section /> }\n",
       name: "View",
     },
     {
       path: "src/value.js",
       source: "export function value(input) { return input + 1 }\n",
+      head: "export function value(input) { return input + 2 }\n",
       name: "value",
     },
     {
       path: "src/value.rs",
       source: "pub fn value(input: i32) -> i32 { input + 1 }\n",
+      head: "pub fn value(input: i32) -> i32 { input + 2 }\n",
       name: "value",
     },
     {
       path: "src/value.py",
       source: "def value(input: int) -> int:\n    return input + 1\n",
+      head: "def value(input: int) -> int:\n    return input + 2\n",
       name: "value",
     },
   ] as const
+  const structural = createStructuralDiffService()
   const parsed = await Promise.all(
-    fixtures.map(async (fixture, index) => ({
-      fixture,
-      result: await parseSymbolSource(
-        fixture.path,
-        fixture.source,
-        (index + 1).toString(16).padStart(64, "0"),
-        new AbortController().signal,
-      ),
-    })),
+    fixtures.map((fixture, index) => probeSymbols(fixture, index, structural)),
   )
   requireAnalysis(SYMBOL_PRODUCER_VERSION.includes("web-tree-sitter@0.27.1"), "symbols")
-  for (const { fixture, result } of parsed) {
+  for (const { fixture, baseIndex, sections, diff } of parsed) {
+    const result = baseIndex
     requireAnalysis(result.state === "parsed", `${fixture.path} symbols`)
     requireAnalysis(
       result.facts.some((fact) => fact.symbol.name === fixture.name),
       `${fixture.path} declaration`,
     )
+    requireAnalysis(diff.engine === "difftastic", `${fixture.path} sections diff`)
+    const changed = sections.find(
+      (section) => section.kind === "symbol" && section.name === fixture.name,
+    )
+    requireAnalysis(
+      changed?.kind === "symbol" &&
+        changed.change === "body" &&
+        changed.basePath === fixture.path &&
+        changed.headPath === fixture.path &&
+        changed.baseRange !== null &&
+        changed.headRange !== null,
+      `${fixture.path} changed symbol section`,
+    )
   }
+}
 
-  const base = "export function value(input: number): number { return input + 1 }\n"
-  const head = "export function value(input: number): number { return input + 2 }\n"
-  const diff = await createStructuralDiffService().compare({
-    identity: { comparisonID: "installed-symbol-sections", sourceID: "fixture-v1" },
-    request: { path: "src/value.ts", base, head },
-  })
-  requireAnalysis(diff !== undefined && diff.diff.engine === "difftastic", "symbol sections diff")
-  const [baseIndex, headIndex] = await Promise.all([
-    parseSymbolSource("src/value.ts", base, "1".repeat(64), new AbortController().signal),
-    parseSymbolSource("src/value.ts", head, "2".repeat(64), new AbortController().signal),
+async function probeSymbols(
+  fixture: {
+    path: string
+    source: string
+    head: string
+    name: string
+  },
+  index: number,
+  structural: ReturnType<typeof createStructuralDiffService>,
+) {
+  const baseIdentity = (index * 2 + 1).toString(16).padStart(64, "0")
+  const headIdentity = (index * 2 + 2).toString(16).padStart(64, "0")
+  const [baseIndex, headIndex, diff] = await Promise.all([
+    parseSymbolSource(fixture.path, fixture.source, baseIdentity, new AbortController().signal),
+    parseSymbolSource(fixture.path, fixture.head, headIdentity, new AbortController().signal),
+    structural.compare({
+      identity: {
+        comparisonID: `installed-symbol-${index}`,
+        sourceID: `fixture-${index}`,
+      },
+      request: { path: fixture.path, base: fixture.source, head: fixture.head },
+    }),
   ])
+  requireAnalysis(diff !== undefined && diff.diff.engine === "difftastic", "symbol sections diff")
   const sections = deriveChangedSections({
-    sectionsID: "3".repeat(64),
+    sectionsID: (index + 20).toString(16).repeat(64).slice(0, 64),
     producerVersion: SYMBOL_PRODUCER_VERSION,
     diff: diff.diff,
-    base: { path: "src/value.ts", text: base, facts: baseIndex.facts },
-    head: { path: "src/value.ts", text: head, facts: headIndex.facts },
+    base: { path: fixture.path, text: fixture.source, facts: baseIndex.facts },
+    head: { path: fixture.path, text: fixture.head, facts: headIndex.facts },
   })
-  requireAnalysis(
-    sections.some((section) => section.kind === "symbol" && section.change === "body"),
-    "symbol body section",
-  )
+  return { fixture, baseIndex, headIndex, sections, diff: diff.diff }
 }
 
 async function checkCccc(): Promise<void> {
