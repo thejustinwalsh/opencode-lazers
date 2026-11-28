@@ -11,6 +11,8 @@ import type {
 import type { WorkerPoolManager } from "@pierre/diffs/worker"
 import { createEffect, createRoot, on, onCleanup, onMount, untrack } from "solid-js"
 import type { JSX } from "solid-js"
+import { captureReadingAnchor, restoreReadingAnchor } from "../reading/anchor.ts"
+import type { ReadingAnchor, ReadingViewport } from "../reading/anchor.ts"
 import { FALLBACK_ATTRIBUTE, HOST_SYNTAX_THEME, bridgeStyle, reviewShadowCSS } from "./theme.ts"
 
 export type ReviewItem = CodeViewDiffItem<undefined>
@@ -91,6 +93,27 @@ export function ReviewCodeView(props: {
       if (rendered.element.hasAttribute(FALLBACK_ATTRIBUTE) !== fallback)
         rendered.element.toggleAttribute(FALLBACK_ATTRIBUTE, fallback)
     }
+  }
+  const readingViewport = (): ReadingViewport | undefined => {
+    if (!view) return undefined
+    return {
+      renderedIDs: () => view?.getRenderedItems().map((item) => item.id) ?? [],
+      topOf: (id) => view?.getTopForItem(id),
+      scrollTop: () => view?.getScrollTop() ?? 0,
+      selection: () => view?.getSelectedLines() ?? null,
+      scrollTo: (target) => view?.scrollTo(target),
+      select: (selection) =>
+        selection ? view?.setSelectedLines(selection) : view?.clearSelectedLines(),
+    }
+  }
+  const captureAnchor = () => {
+    const viewport = readingViewport()
+    return viewport ? captureReadingAnchor(viewport) : undefined
+  }
+  const restoreAnchor = (anchor: ReadingAnchor | undefined, items: readonly ReviewItem[]) => {
+    const viewport = readingViewport()
+    if (anchor && viewport)
+      restoreReadingAnchor(viewport, anchor, new Set(items.map((item) => item.id)))
   }
   const nameHunkControls = () => {
     const visit = (root: ParentNode) => {
@@ -192,9 +215,11 @@ export function ReviewCodeView(props: {
       () => props.items,
       (items) => {
         if (!view) return
+        const anchor = captureAnchor()
         dropHeaders(new Set(items.map((item) => item.id)))
         view.setItems(items)
         view.render(true)
+        restoreAnchor(anchor, items)
       },
       { defer: true },
     ),
@@ -204,8 +229,7 @@ export function ReviewCodeView(props: {
       () => props.pool,
       (pool, previous) => {
         if (!view || !host || pool === previous) return
-        const position = view.getScrollTop()
-        const selection = view.getSelectedLines()
+        const anchor = captureAnchor()
         off()
         view.cleanUp()
         view = new CodeView<undefined, undefined>(options(), pool)
@@ -213,8 +237,10 @@ export function ReviewCodeView(props: {
         view.setItems(untrack(() => props.items))
         view.render(true)
         off = view.subscribeToScroll((top) => props.onScroll?.(top))
-        if (selection) view.setSelectedLines(selection)
-        if (position > 0) view.scrollTo({ type: "position", position })
+        restoreAnchor(
+          anchor,
+          untrack(() => props.items),
+        )
       },
       { defer: true },
     ),
@@ -225,10 +251,10 @@ export function ReviewCodeView(props: {
       () => [props.mode, props.split, props.wrap] as const,
       () => {
         if (!view) return
-        const selection = view.getSelectedLines()
+        const anchor = captureAnchor()
         view.setOptions(options())
         view.render(true)
-        if (selection) view.setSelectedLines(selection)
+        restoreAnchor(anchor, props.items)
       },
       { defer: true },
     ),

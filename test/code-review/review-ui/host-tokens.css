@@ -75,3 +75,41 @@
   --syntax-variable: var(--text-strong);
   --syntax-warning: #f5b238;
 }
+
+/* Same-mode theme switch: the rendered shadows inherit a distinct host palette without redraw. */
+:root[data-mode="dark"][data-palette="midnight"] {
+  --background-base: #0c1723;
+  --background-weak: #142333;
+  --text-base: #d5e8ff;
+  --text-strong: #f7fbff;
+  --text-weak: #9aafc6;
+  --text-weaker: #6b829a;
+  --border-weak-base: #2a3b4d;
+  --border-interactive-focus: #8ab4ff;
+  --text-interactive-base: #a6c8ff;
+  --icon-diff-add-base: #94d6a7;
+  --icon-diff-delete-base: #ff8f89;
+  --icon-diff-modified-base: #ffc477;
+  --surface-base-hover: #d5e8ff14;
+  --text-diff-add-base: #94d6a7;
+  --text-diff-delete-base: #ff8f89;
+  --icon-warning-base: #ffc477;
+  --syntax-comment: #9aafc6;
+  --syntax-constant: #91d9e8;
+  --syntax-critical: #ff8f89;
+  --syntax-diff-add: #94d6a7;
+  --syntax-diff-delete: #ff8f89;
+  --syntax-info: #91d9e8;
+  --syntax-keyword: #9eb7ff;
+  --syntax-object: #f7fbff;
+  --syntax-operator: #cadbff;
+  --syntax-primitive: #ffc477;
+  --syntax-property: #f1a7d5;
+  --syntax-punctuation: #cadbff;
+  --syntax-regexp: #c2b5ff;
+  --syntax-string: #83dbc9;
+  --syntax-success: #94d6a7;
+  --syntax-type: #c6db91;
+  --syntax-variable: #d5e8ff;
+  --syntax-warning: #ffc477;
+}

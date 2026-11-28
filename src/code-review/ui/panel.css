@@ -127,6 +127,7 @@
   list-style: none;
   overflow-y: auto;
   min-height: 0;
+  container-type: inline-size;
 }
 .lz-review-file-row {
   display: flex;
@@ -197,6 +198,28 @@
   direction: rtl;
   text-align: left;
   color: var(--text-weaker);
+}
+.lz-review-rationale {
+  flex: 0 1 54px;
+  min-width: 0;
+  max-width: 54px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-weaker);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+}
+@container (max-width: 320px) {
+  .lz-review-file-row .lz-review-file-folder,
+  .lz-review-rationale {
+    display: none;
+  }
+  .lz-review-file-row .lz-review-file-name {
+    flex: 1;
+    max-width: none;
+  }
 }
 .lz-review-file-note {
   flex: none;

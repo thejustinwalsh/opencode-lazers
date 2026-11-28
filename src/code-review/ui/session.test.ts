@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { createRoot } from "solid-js"
 import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
 import type { StructuralDiff } from "../structural/contract.ts"
+import { DIFFTASTIC_VERSION } from "../structural/contract.ts"
 import { estimatedRows, placeholderDiff, ReviewSession } from "./session.ts"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
+import { reviewFingerprint, structuralSourceReference } from "./adapters/identity.ts"
 
 const oid = (n: number) => n.toString(16).padStart(40, "0")
 const CMP = "a".repeat(64)
@@ -132,10 +134,16 @@ function fake(options: { analysis?: (path: string) => FakeAnalysis | undefined }
             head: import("../contract.ts").CodeReviewSourceIdentity | null
           }) => {
             const value = options.analysis!(request.file.path)
+            const sourceID = await reviewFingerprint({
+              comparison: request.comparison.identity,
+              engineVersion: DIFFTASTIC_VERSION,
+              base: structuralSourceReference(request.file.baseInventory, request.base),
+              head: structuralSourceReference(request.file.headInventory, request.head),
+            })
             return value
               ? {
                   comparisonID: value.comparisonID,
-                  sourceID: value.sourceID ?? "a".repeat(64),
+                  sourceID: value.sourceID ?? sourceID ?? "a".repeat(64),
                   path: value.path,
                   baseSource: request.base,
                   headSource: request.head,
@@ -178,6 +186,22 @@ describe("load", () => {
 })
 
 describe("near", () => {
+  test("defers near reads until every side of the paged inventory is known", async () => {
+    const f = fake()
+    const { session } = open(f)
+    const loading = session.load()
+    session.near(["f1.ts"])
+    const ensure = session.ensure("f1.ts")
+    await until(() => session.files().length === 3)
+    expect(f.calls.shape).toEqual([])
+    await loading
+    await ensure
+    await until(() =>
+      ["f1.ts", "f2.ts", "f3.ts"].every((path) => session.view(path).phase === "ready"),
+    )
+    expect(session.items().map((item) => item.id)).toEqual(session.files().map((file) => file.path))
+  })
+
   test("loads the file and the next two only", async () => {
     const f = fake()
     const { session } = open(f)
@@ -228,6 +252,84 @@ describe("analysis", () => {
     await session.ensure("f1.ts")
     expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
     expect(session.fallback().has("f1.ts")).toBe(false)
+  })
+
+  test("a delayed structural fingerprint cannot publish after the file load is replaced", async () => {
+    const f = fake({ analysis: (path) => ({ comparisonID: CMP, path, diff: structural(path) }) })
+    const sideReads = new Map<CodeReviewSide, number>()
+    const transport: ReviewTransport = {
+      ...f.transport,
+      async source(source, startLine, endLine, signal) {
+        signal.throwIfAborted()
+        const generation = (sideReads.get(source.side) ?? 0) + 1
+        sideReads.set(source.side, generation)
+        const prefix = source.side === "base" ? "base" : "head"
+        return {
+          source,
+          startLine,
+          endLine,
+          lineCount: 2,
+          text: `${prefix}-${generation}\nsecond\n`,
+        } as never
+      },
+    }
+    const { session } = open({ ...f, transport })
+    await session.load()
+    const publishedVersions: number[] = []
+    session.onItem = (item) => publishedVersions.push(item.version ?? -1)
+
+    const subtle = globalThis.crypto.subtle
+    const originalDigest = subtle.digest.bind(subtle)
+    const digestDescriptor = Object.getOwnPropertyDescriptor(subtle, "digest")
+    let digestCalls = 0
+    let fingerprintStarted!: () => void
+    const started = new Promise<void>((resolve) => (fingerprintStarted = resolve))
+    let releaseFingerprint!: () => void
+    const fingerprintGate = new Promise<void>((resolve) => (releaseFingerprint = resolve))
+    Object.defineProperty(subtle, "digest", {
+      configurable: true,
+      writable: true,
+      value: async (algorithm: AlgorithmIdentifier, data: BufferSource) => {
+        digestCalls++
+        if (digestCalls === 2) {
+          fingerprintStarted()
+          await fingerprintGate
+        }
+        return originalDigest(algorithm, data)
+      },
+    })
+
+    const staleLoad = session.ensure("f1.ts")
+    try {
+      await started
+      expect(session.view("f1.ts").phase).toBe("loading")
+      const replacement = session.retry("f1.ts")
+      await replacement
+      expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
+      expect(session.textsOf("f1.ts")).toEqual({
+        base: "base-2\nsecond\n",
+        head: "head-2\nsecond\n",
+      })
+      expect(publishedVersions).toEqual([1])
+
+      releaseFingerprint()
+      await staleLoad
+      expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
+      expect(session.textsOf("f1.ts")).toEqual({
+        base: "base-2\nsecond\n",
+        head: "head-2\nsecond\n",
+      })
+      expect(publishedVersions).toEqual([1])
+    } finally {
+      releaseFingerprint()
+      try {
+        await staleLoad
+      } finally {
+        if (digestDescriptor) Object.defineProperty(subtle, "digest", digestDescriptor)
+        else Reflect.deleteProperty(subtle, "digest")
+        session.dispose()
+      }
+    }
   })
 
   test("no analysis source is a line diff", async () => {

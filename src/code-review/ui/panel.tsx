@@ -53,6 +53,9 @@ import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
 import { applyReviewTarget } from "./loading/navigation.ts"
 import { comparisonMatchesRequest } from "./adapters/comparison-request.ts"
 import { ReviewControls } from "./components/review-controls.tsx"
+import { readingImportance } from "./reading/importance.ts"
+import { createChangeTraversal } from "./reading/change-traversal.ts"
+import { ReadingFileRow } from "./reading/file-row.tsx"
 
 export type ReviewContext = SetupContext<{ stores: typeof reviewStores }>
 
@@ -364,8 +367,14 @@ export function ReviewPanel(
   })
 
   // Selection: a gutter selection from Pierre, or text selected in the code.
+  const traversal = createChangeTraversal()
   const [selection, setSelection] = createSignal<CodeSelection>()
-  createEffect(on(session, () => setSelection(undefined)))
+  createEffect(
+    on(session, () => {
+      traversal.reset()
+      setSelection(undefined)
+    }),
+  )
   const onPointerUp = () => {
     const h = handle()
     const container = h?.container()
@@ -383,6 +392,7 @@ export function ReviewPanel(
     return undefined
   }
   const select = (next: CodeSelection | undefined) => {
+    traversal.reset()
     setSelection(next)
     if (next && !(view().open ?? false)) save({ open: true })
   }
@@ -503,13 +513,16 @@ export function ReviewPanel(
       h.scrollTo({ type: "item", id: top, align: "start" })
   })
   let lastTop = ""
+  const topPathOf = (h: ReviewCodeViewHandle, ids = h.renderedIDs()) =>
+    ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0] ?? ""
   const onRendered = (ids: string[]) => {
     session()?.near(ids)
     const h = handle()
     if (!h) return
-    const top = ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0]
+    const top = topPathOf(h, ids)
     if (top && top !== lastTop) {
       lastTop = top
+      traversal.reset()
       save({ topPath: top })
     }
   }
@@ -519,33 +532,23 @@ export function ReviewPanel(
     const s = session()
     const h = handle()
     if (!s || !h) return
-    const files = s.files()
-    const start = Math.max(
-      0,
-      files.findIndex((file) => file.path === (lastTop || files[0]?.path)),
-    )
-    for (let offset = 0; offset < files.length; offset++) {
-      const index = start + direction * offset
-      const file = files[index]
-      if (!file) break
-      const state = s.view(file.path)
-      if (state.phase !== "ready" || state.regions.length === 0) continue
-      const region = direction === 1 ? state.regions[0]! : state.regions.at(-1)!
-      if (offset === 0 && files.length > 1) continue
-      h.scrollTo({
-        type: "line",
-        id: file.path,
-        lineNumber: region.line,
-        side: region.side,
-        align: "start",
-      })
-      return
-    }
+    const picked = selection()
+    const topPath = topPathOf(h) || lastTop
+    void traversal.step({
+      session: s,
+      handle: h,
+      topPath,
+      selection: picked,
+      direction,
+      isCurrent: () =>
+        session() === s && handle() === h && topPathOf(h) === topPath && selection() === picked,
+    })
   }
   const jumpTo = (path: string) => {
     const s = session()
     const h = handle()
     if (!s || !h) return
+    traversal.reset()
     void s.ensure(path)
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
@@ -637,9 +640,17 @@ export function ReviewPanel(
     const file = () => s.file(path)
     const state = () => s.view(path)
     const name = () => splitPath(path)
+    const importance = () => {
+      const current = file()
+      return current ? readingImportance(current) : undefined
+    }
     const status = () => effectiveReviewStatus(file()?.status, state().phase === "unavailable")
     return (
-      <div class="lz-review-file-header" data-lz-review-header={path}>
+      <div
+        class="lz-review-file-header"
+        data-lz-review-header={path}
+        data-reading-importance={importance()?.label}
+      >
         <span
           class="lz-review-status"
           data-status={status()}
@@ -648,7 +659,11 @@ export function ReviewPanel(
         >
           {STATUS_GLYPH[status()].glyph}
         </span>
-        <span class="lz-review-file-name" title={path}>
+        <span
+          class="lz-review-file-name"
+          title={`${path} — ${importance()?.rationale ?? "Changed file"}`}
+          aria-description={importance()?.rationale}
+        >
           {name().name}
         </span>
         <span class="lz-review-file-folder">{name().folder}</span>
@@ -1032,23 +1047,11 @@ export function ReviewPanel(
             <For each={files()}>
               {(file) => (
                 <li>
-                  <button
-                    type="button"
-                    class="lz-review-file-row"
-                    title={file.path}
-                    onClick={() => listProps.onPick(file.path)}
-                  >
-                    <span
-                      class="lz-review-status"
-                      data-status={file.status}
-                      aria-label={STATUS_GLYPH[file.status].word}
-                    >
-                      {STATUS_GLYPH[file.status].glyph}
-                    </span>
-                    <span class="lz-review-file-name">{splitPath(file.path).name}</span>
-                    <span class="lz-review-file-folder">{splitPath(file.path).folder}</span>
-                    <Counts view={listProps.session.view(file.path)} />
-                  </button>
+                  <ReadingFileRow
+                    file={file}
+                    session={listProps.session}
+                    onPick={listProps.onPick}
+                  />
                 </li>
               )}
             </For>
