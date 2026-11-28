@@ -1,5 +1,4 @@
 import { coalescedDrain, leaseFold, type QueueEntry } from "../core/async-fold.ts"
-import { joinNativeEvents } from "../core/event-hub.ts"
 import type { HostMessageClient } from "../core/host-messages.ts"
 import { HOST_MESSAGE_PAGE_SIZE } from "../core/host-messages.ts"
 import { hostPage } from "../core/host-page.ts"
@@ -8,6 +7,8 @@ import { parkQueueEntry, QueueRetryTimer } from "../core/queue-retry.ts"
 import { databaseChanges } from "../database-events.ts"
 import { startProjection, type ProjectionLease } from "../projections/owner.ts"
 import { TaskRepository } from "../storage.ts"
+import { acquireFoldProvider, bindFoldSource } from "../host-sessions/lifetime/fold-provider.ts"
+import { QueueRecovery, recoverFoldQueue } from "../host-sessions/lifetime/queue-recovery.ts"
 import {
   ensureTranscriptMetaSchema,
   isAttemptSession,
@@ -121,6 +122,7 @@ export class TranscriptMetaFold {
   private closed = false
   private readonly loop: ReturnType<typeof coalescedDrain>
   private readonly retry: QueueRetryTimer
+  private readonly recovery: QueueRecovery
   private unsubscribe: (() => void) | undefined
   /** When the newest read of each session began: an event created before it is already read. */
   private readonly readAt = new LruMap<string, number>(SESSION_MEMO_ENTRIES)
@@ -138,7 +140,7 @@ export class TranscriptMetaFold {
 
   constructor(
     private readonly repository: TaskRepository,
-    private readonly client: HostMessageClient,
+    private client: HostMessageClient,
     private readonly options: TranscriptMetaFoldOptions = {},
   ) {
     this.range = transcriptRefRange(repository.projectDirectory)
@@ -154,6 +156,7 @@ export class TranscriptMetaFold {
         void this.drain()
       },
     )
+    this.recovery = new QueueRecovery(repository, TRANSCRIPT_META_QUEUE, this.range, this.now)
     this.loop = coalescedDrain({
       closed: () => this.closed,
       due: () => this.due(),
@@ -161,6 +164,18 @@ export class TranscriptMetaFold {
       schedule: () => this.retry.schedule(),
       onError: options.onError,
     })
+  }
+
+  bindSource(client: HostMessageClient): void {
+    this.client = client
+  }
+
+  /** A new live provider is a recovery boundary for transcript pages parked by its predecessor. */
+  recoverQueued(): void {
+    if (this.closed) return
+    this.recovery.begin()
+    this.retry.clear()
+    void this.drain()
   }
 
   private get project() {
@@ -268,7 +283,7 @@ export class TranscriptMetaFold {
    */
   private due(): QueueEntry[] {
     const [low, high] = this.range
-    return this.repository.read((db) =>
+    const due = this.repository.read((db) =>
       db
         .query<QueueEntry, [string, string, string, string, number, number]>(
           `SELECT q.ref,q.attempts FROM ${TRANSCRIPT_META_QUEUE} q
@@ -279,6 +294,7 @@ export class TranscriptMetaFold {
         )
         .all(this.project, low, low, high, this.now(), DRAIN_BATCH),
     )
+    return this.recovery.fill(due, DRAIN_BATCH)
   }
 
   /** Leave the queue unless a hint arrived during the read (it reset the entry for the next). */
@@ -389,7 +405,7 @@ export class TranscriptMetaFold {
   }
 }
 
-type EventContext = Parameters<typeof joinNativeEvents>[0]
+type EventContext = NonNullable<Parameters<typeof acquireFoldProvider>[1]["events"]>
 
 export type TranscriptMetaFoldLease = { readonly fold: TranscriptMetaFold; release(): void }
 
@@ -406,38 +422,55 @@ export function startTranscriptMetaFold(
   client: HostMessageClient,
   options: TranscriptMetaFoldOptions & { events?: EventContext; location?: string } = {},
 ): TranscriptMetaFoldLease {
-  return leaseFold(registryKey, JSON.stringify([path, projectDirectory]), () => {
-    const repository = new TaskRepository(path, projectDirectory)
-    const fold = new TranscriptMetaFold(repository, client, options)
-    let seed: ProjectionLease | undefined
-    try {
-      fold.start()
-      seed = startProjection(path, projectDirectory, transcriptMetaSeedProjection, {
-        scope: projectDirectory,
-        ...(options.onError ? { onError: options.onError } : {}),
-      })
-    } catch (error) {
-      fold.close()
-      repository.close()
-      throw error
-    }
-    const leave = options.events
-      ? joinNativeEvents(
-          options.events,
-          HINT_EVENT_TYPES,
-          { attached: () => fold.resync(), event: (event) => fold.hint(event) },
-          options.location,
-        )
-      : undefined
-    const taken = seed
-    return {
-      fold,
-      stop() {
-        leave?.()
-        taken.release()
+  const id = JSON.stringify([path, projectDirectory])
+  const provider = acquireFoldProvider(`transcript-meta:${id}`, {
+    source: client,
+    ...(options.events ? { events: options.events } : {}),
+    ...(options.location ? { location: options.location } : {}),
+  })
+  let lease: { fold: TranscriptMetaFold; release(): void } | undefined
+  try {
+    lease = leaseFold(registryKey, id, () => {
+      const repository = new TaskRepository(path, projectDirectory)
+      const fold = new TranscriptMetaFold(repository, provider.source, options)
+      let seed: ProjectionLease | undefined
+      try {
+        fold.start()
+        seed = startProjection(path, projectDirectory, transcriptMetaSeedProjection, {
+          scope: projectDirectory,
+          ...(options.onError ? { onError: options.onError } : {}),
+        })
+      } catch (error) {
         fold.close()
         repository.close()
+        throw error
+      }
+      return {
+        fold,
+        stop() {
+          seed?.release()
+          fold.close()
+          repository.close()
+        },
+      }
+    })
+    bindFoldSource(lease.fold, provider.source)
+    recoverFoldQueue(lease.fold, TRANSCRIPT_META_QUEUE)
+    provider.bindEvents(HINT_EVENT_TYPES, {
+      attached: () => lease?.fold.resync(),
+      event: (event) => lease?.fold.hint(event),
+    })
+    const taken = lease
+    return {
+      fold: taken.fold,
+      release() {
+        provider.release()
+        taken.release()
       },
     }
-  })
+  } catch (error) {
+    provider.release()
+    lease?.release()
+    throw error
+  }
 }

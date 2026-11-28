@@ -79,6 +79,7 @@ function live(parts: {
   flow?: LiveFlow[]
   routes?: RadarLive["routes"]
   workload?: RadarLive["workload"]
+  activityCoverage?: RadarLive["activityCoverage"]
 }): RadarLive {
   return {
     sessions: parts.sessions,
@@ -88,6 +89,7 @@ function live(parts: {
     scope: { kind: "project" },
     scheduler: { status: "scheduled", participants: 1 },
     ...(parts.workload ? { workload: parts.workload } : {}),
+    ...(parts.activityCoverage ? { activityCoverage: parts.activityCoverage } : {}),
   } as unknown as RadarLive
 }
 
@@ -292,6 +294,91 @@ test("a quiet read says so, with clauses only where data exists", () => {
     state: "Architect is idle · 6 tasks are queued.",
   })
   expect(quietSentences(live({ sessions: [session("lz-1")] })).state).toBe("")
+})
+
+test("running assignments without recent events are not described as proved inactivity", () => {
+  const response = live({ sessions: [architect, session("lz-running")] })
+  expect(createFlowModel(response, NOW).quiet).toBe(true)
+  expect(quietSentences(response)).toEqual({
+    heading: "Work is active",
+    line: "No recent model or tool event is recorded; activity may still be arriving.",
+    state: "",
+  })
+})
+
+test("missing session and failed activity coverage never become a no-activity assertion", () => {
+  const missing = live({
+    sessions: [architect],
+    activityCoverage: {
+      complete: false,
+      missingSessions: 1,
+      unreadTranscripts: 1,
+      unavailableTranscripts: 0,
+      pendingStreams: 0,
+      truncatedStreams: 0,
+      failedReads: false,
+    },
+  })
+  expect(quietSentences(missing)).toMatchObject({
+    heading: "Session activity is syncing",
+    line: "Recent work may be missing while the stored session view catches up.",
+  })
+  const failed = live({
+    sessions: [architect],
+    activityCoverage: {
+      complete: false,
+      missingSessions: 0,
+      unreadTranscripts: 0,
+      unavailableTranscripts: 1,
+      pendingStreams: 0,
+      truncatedStreams: 0,
+      failedReads: true,
+    },
+  })
+  expect(quietSentences(failed)).toMatchObject({
+    heading: "Session activity unavailable",
+    line: "Recent work may be missing while activity is unavailable.",
+  })
+})
+
+test("unfinished stored activity streams are not described as a quiet read", () => {
+  const response = live({
+    sessions: [architect],
+    activityCoverage: {
+      complete: false,
+      missingSessions: 0,
+      unreadTranscripts: 0,
+      unavailableTranscripts: 0,
+      pendingStreams: 2,
+      truncatedStreams: 0,
+      failedReads: false,
+    },
+  })
+  expect(quietSentences(response)).toEqual({
+    heading: "Reading session activity",
+    line: "Stored tool and model-step activity is still loading; Flow fills in as it arrives.",
+    state: "",
+  })
+})
+
+test("bounded activity windows are not described as complete inactivity", () => {
+  const response = live({
+    sessions: [architect],
+    activityCoverage: {
+      complete: false,
+      missingSessions: 0,
+      unreadTranscripts: 0,
+      unavailableTranscripts: 0,
+      pendingStreams: 0,
+      truncatedStreams: 1,
+      failedReads: false,
+    },
+  })
+  expect(quietSentences(response)).toEqual({
+    heading: "Activity window is partial",
+    line: "Some stored session activity is outside the current window; Flow cannot confirm inactivity.",
+    state: "",
+  })
 })
 
 test("a worker whose model steps are still being read is not shown as quiet and final", () => {
