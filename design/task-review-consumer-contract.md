@@ -13,8 +13,9 @@ until their native handlers land; they are not alternative UI endpoints.
   native OpenCode **Review** remains untouched.
 - Native Luna Max workers own server contracts, RPC, comparison/analysis reads,
   integration lineage, discussion storage and streams.
-- Keep one active Changes UI writer within the project limit of three delegated
-  agents; external Opus remains reserved for Settings UI.
+- Keep one active Changes UI writer within configured applicable delegated
+  ceilings; the current project choice remains three until changed. External
+  Opus remains reserved for Settings UI.
   Architect composes additive shared registrations; workers do not chase moving
   branches or replace one another.
 - Oaink is read-only reference. Use `DESIGN.md`, `design/task-code-review.md`,
