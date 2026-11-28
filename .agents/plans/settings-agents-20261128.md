@@ -10,12 +10,12 @@ agent bases; `AGENTS.md` is complementary, not a substitute. Preserve native
 permissions, request settings, model/effort selections and ordinary tools.
 Setup stays optional. No approval or activation-confirmation step is added.
 
-| Feature                         | Producer        | Consumer                                                           |
-| ------------------------------- | --------------- | ------------------------------------------------------------------ |
-| Truthful project checks/setup   | Native Luna Max | Reserved external Opus Settings UI                                 |
-| Per-agent project supplements   | Native Luna Max | Reserved external Opus Settings UI                                 |
-| Native custom scheduled workers | Native Luna Max | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
-| Global/project/branch-root capacity | LZ-299 after LZ-296 | Reserved external Opus LZ-295 |
+| Feature                             | Producer            | Consumer                                                           |
+| ----------------------------------- | ------------------- | ------------------------------------------------------------------ |
+| Truthful project checks/setup       | Native Luna Max     | Reserved external Opus Settings UI                                 |
+| Per-agent project supplements       | Native Luna Max     | Reserved external Opus Settings UI                                 |
+| Native custom scheduled workers     | Native Luna Max     | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
+| Global/project/branch-root capacity | LZ-299 after LZ-296 | Reserved external Opus LZ-295                                      |
 
 The three backend features are sequenced because they share project identity and
 agent/route contracts. One UI task owns the coherent Settings experience, rather
@@ -104,7 +104,7 @@ Deliver:
    save/conflict/error behavior.
 3. Native custom worker discovery/source navigation and links into existing
    Models assignments and trajectory, using the producer's supported eligibility
-    and identity rather than hardcoded built-in-only lists.
+   and identity rather than hardcoded built-in-only lists.
 4. Tunable global, project and stable branch-root concurrency, using the
    [hierarchical capacity contract](delegated-capacity-settings-20261128.md).
    Show inherited versus explicit root values, effective bounds and

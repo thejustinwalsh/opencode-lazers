@@ -182,23 +182,23 @@ LZ-290; serialize UI writers and preserve LZ-291's current repair.
 
 Relocated in the checkout before tasking:
 
-| Source | Missing boundary |
-| --- | --- |
-| `src/runner/schema.ts:71-118` | Plan has base commit/mode, no durable base-worktree binding. |
-| `src/runner/runtime.ts:754-755` | Runtime directory is repository identity's project directory. |
-| `src/runner/dispatch.ts:99-108,350-377` | Shared independent dispatch uses canonical HEAD/directory; isolated roots use input base commit. |
-| `src/runner/integration/task-prerequisites.ts:19-77` | Managed dependencies already prove the selected target; reuse this authority. |
-| `src/runner/architect-ownership.ts:89-120,168-179` | Fresh continuation defaults to and validates canonical directory. |
-| `src/planning/tasking.ts:117-150`; `src/runner/tools.ts:12-40` | Stored-plan and direct submission entrypoints must carry the actual creator workspace. |
-| `src/tools.ts:96-109` | Task workspace provenance is recorded, but does not bind plan routing. |
-| `src/runner/native.ts:736-745`; `src/runner/workspace-location.ts:4-11` | Existing native child-worktree creation/root policy should remain. |
-| `src/runner/integration/record.ts`; `src/runner/worktree-cleanup.ts` | Existing target/lineage/proof/cleanup consumers need the per-plan binding, not a parallel authority. |
-| `src/code-review/comparisons/selection.ts:194-213,361-383` | `planComparison()` requires `plan.artifact` and returns `body.baseCommit → plan.artifact`, not a progressing actual PR branch range. |
-| `src/code-review/integrations/contract.ts:5-28`; `src/code-review/integrations/rpc.ts` | Existing target/PR association and pinned landed-comparison contracts are reuse points, not separate task/session PR stores. |
-| `src/runner/scheduling-selection.ts:3-12,34-83`; `plan-step.ts:491-538,616-630` | Reservations/candidates lack home identity; project-wide shared/scope filtering and queue reasons need the common conflict decision. |
-| `src/runner/dispatch.ts:496-535`; `src/runner/commands-scope.ts:80-87` | Prompt/resume and scope-amendment checks independently compare project-wide writers/adoptions. |
-| `src/runner/adoption-preparation.ts:285-295`; `adoption-execution.ts:158-179`; `store.ts:4713-4737` | Adoption has both preparation/revalidation and atomic reservation checks; changing the selector alone leaves these blocked. |
-| `src/runner/store.ts:3688-3700`; `src/tasks/schedule/refresh.ts:105-136`; `status.ts:84-108` | Runtime and Tasks separately construct reservations and test conflicts; include identity in derived facts/digests and keep blockers consistent. |
+| Source                                                                                              | Missing boundary                                                                                                                                |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/runner/schema.ts:71-118`                                                                       | Plan has base commit/mode, no durable base-worktree binding.                                                                                    |
+| `src/runner/runtime.ts:754-755`                                                                     | Runtime directory is repository identity's project directory.                                                                                   |
+| `src/runner/dispatch.ts:99-108,350-377`                                                             | Shared independent dispatch uses canonical HEAD/directory; isolated roots use input base commit.                                                |
+| `src/runner/integration/task-prerequisites.ts:19-77`                                                | Managed dependencies already prove the selected target; reuse this authority.                                                                   |
+| `src/runner/architect-ownership.ts:89-120,168-179`                                                  | Fresh continuation defaults to and validates canonical directory.                                                                               |
+| `src/planning/tasking.ts:117-150`; `src/runner/tools.ts:12-40`                                      | Stored-plan and direct submission entrypoints must carry the actual creator workspace.                                                          |
+| `src/tools.ts:96-109`                                                                               | Task workspace provenance is recorded, but does not bind plan routing.                                                                          |
+| `src/runner/native.ts:736-745`; `src/runner/workspace-location.ts:4-11`                             | Existing native child-worktree creation/root policy should remain.                                                                              |
+| `src/runner/integration/record.ts`; `src/runner/worktree-cleanup.ts`                                | Existing target/lineage/proof/cleanup consumers need the per-plan binding, not a parallel authority.                                            |
+| `src/code-review/comparisons/selection.ts:194-213,361-383`                                          | `planComparison()` requires `plan.artifact` and returns `body.baseCommit → plan.artifact`, not a progressing actual PR branch range.            |
+| `src/code-review/integrations/contract.ts:5-28`; `src/code-review/integrations/rpc.ts`              | Existing target/PR association and pinned landed-comparison contracts are reuse points, not separate task/session PR stores.                    |
+| `src/runner/scheduling-selection.ts:3-12,34-83`; `plan-step.ts:491-538,616-630`                     | Reservations/candidates lack home identity; project-wide shared/scope filtering and queue reasons need the common conflict decision.            |
+| `src/runner/dispatch.ts:496-535`; `src/runner/commands-scope.ts:80-87`                              | Prompt/resume and scope-amendment checks independently compare project-wide writers/adoptions.                                                  |
+| `src/runner/adoption-preparation.ts:285-295`; `adoption-execution.ts:158-179`; `store.ts:4713-4737` | Adoption has both preparation/revalidation and atomic reservation checks; changing the selector alone leaves these blocked.                     |
+| `src/runner/store.ts:3688-3700`; `src/tasks/schedule/refresh.ts:105-136`; `status.ts:84-108`        | Runtime and Tasks separately construct reservations and test conflicts; include identity in derived facts/digests and keep blockers consistent. |
 
 Operator-reported baseline: `bun test --timeout 120000
 src/runner/integration/target.test.ts` passed six tests/116 assertions. Those
