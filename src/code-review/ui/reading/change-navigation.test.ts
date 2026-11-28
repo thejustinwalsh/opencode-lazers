@@ -4,6 +4,75 @@ import type { ReviewFile } from "../model/files.ts"
 import type { ReviewCodeViewHandle } from "../renderer/code-view.tsx"
 import type { FileView, ReviewSession } from "../session.ts"
 import { createChangeTraversal } from "./change-traversal.ts"
+import { updateReadingNeighborhood } from "./neighborhood.ts"
+
+function delayedTargetSession(files: ReviewFile[], targetPath: string, outsidePath?: string) {
+  const phases = new Map<string, FileView>(
+    files.map((file) => [file.path, { phase: file.path === targetPath ? "waiting" : "opaque" }]),
+  )
+  const loads = new Map<string, AbortController>()
+  const pendingLoads = new Map<string, Promise<unknown>>()
+  const targetController = new AbortController()
+  let releaseFingerprint!: () => void
+  const fingerprint = new Promise<void>((resolve) => (releaseFingerprint = resolve))
+  let markFingerprintStarted!: () => void
+  const fingerprintStarted = new Promise<void>((resolve) => (markFingerprintStarted = resolve))
+  let targetLoad: Promise<void> | undefined
+
+  if (outsidePath) {
+    const outsideController = new AbortController()
+    loads.set(outsidePath, outsideController)
+    pendingLoads.set(outsidePath, new Promise(() => {}))
+    phases.set(outsidePath, { phase: "loading" })
+  }
+
+  const session = {
+    files: () => files,
+    ensure(path: string) {
+      if (path !== targetPath) return Promise.resolve()
+      if (!targetLoad) {
+        phases.set(path, { phase: "loading" })
+        loads.set(path, targetController)
+        targetLoad = fingerprint.then(() => {
+          phases.set(path, {
+            phase: "ready",
+            engine: "line",
+            added: 1,
+            removed: 0,
+            regions: [{ side: "additions", line: 4, endLine: 4 }],
+          })
+        })
+        pendingLoads.set(path, targetLoad)
+        markFingerprintStarted()
+      }
+      return targetLoad
+    },
+    view(path: string) {
+      return phases.get(path) ?? { phase: "opaque" as const }
+    },
+  } as unknown as ReviewSession
+  const near = (ids: string[]) =>
+    updateReadingNeighborhood({
+      complete: true,
+      ids,
+      files,
+      loads,
+      pendingLoads,
+      view: (path) => ({ phase: session.view(path).phase }),
+      setWaiting: (path) => phases.set(path, { phase: "waiting" }),
+      load: () => Promise.resolve(),
+    })
+
+  return {
+    session,
+    loads,
+    pendingLoads,
+    targetController,
+    fingerprintStarted,
+    releaseFingerprint,
+    near,
+  }
+}
 
 describe("bounded change traversal", () => {
   test("continues after a bounded scan instead of eagerly reading the whole comparison", async () => {
@@ -62,5 +131,77 @@ describe("bounded change traversal", () => {
       id: "src/file-20.ts",
       lineNumber: 8,
     })
+  })
+
+  test("reset fences a delayed target that stays inside the new reading neighborhood", async () => {
+    const files = [
+      "src/a-earlier.ts",
+      "src/b-target.ts",
+      "src/c-current.ts",
+      "src/d-outside.ts",
+    ].map((path) => ({ path })) as ReviewFile[]
+    const fixture = delayedTargetSession(files, "src/b-target.ts", "src/d-outside.ts")
+    const targets: CodeViewScrollTarget[] = []
+    const handle = {
+      scrollTo(target: CodeViewScrollTarget) {
+        targets.push(target)
+      },
+    } as ReviewCodeViewHandle
+    const input = {
+      session: fixture.session,
+      handle,
+      topPath: "src/c-current.ts",
+      selection: undefined,
+      direction: -1 as const,
+      // Like the old panel predicate: the comparison and renderer remain mounted.
+      isCurrent: () => true,
+    }
+    const traversal = createChangeTraversal()
+    const pending = traversal.step(input)
+    await fixture.fingerprintStarted
+
+    input.topPath = "src/a-earlier.ts"
+    fixture.near(["src/a-earlier.ts"])
+    traversal.reset()
+    expect(fixture.loads.get("src/b-target.ts")).toBe(fixture.targetController)
+    expect(fixture.targetController.signal.aborted).toBe(false)
+    expect(fixture.pendingLoads.has("src/b-target.ts")).toBe(true)
+    expect(fixture.loads.get("src/d-outside.ts")).toBeUndefined()
+
+    fixture.releaseFingerprint()
+    await pending
+    expect(targets).toEqual([])
+  })
+
+  test("a newer competing step supersedes an older pending target", async () => {
+    const files = ["src/a-earlier.ts", "src/b-target.ts", "src/c-current.ts"].map((path) => ({
+      path,
+    })) as ReviewFile[]
+    const fixture = delayedTargetSession(files, "src/b-target.ts")
+    const targets: CodeViewScrollTarget[] = []
+    const handle = {
+      scrollTo(target: CodeViewScrollTarget) {
+        targets.push(target)
+      },
+    } as ReviewCodeViewHandle
+    const traversal = createChangeTraversal()
+    const current = {
+      session: fixture.session,
+      handle,
+      topPath: "src/c-current.ts",
+      selection: undefined,
+      direction: -1 as const,
+      isCurrent: () => true,
+    }
+    const earlier = { ...current, topPath: "src/a-earlier.ts", direction: 1 as const }
+
+    const first = traversal.step(current)
+    await fixture.fingerprintStarted
+    const second = traversal.step(earlier)
+    fixture.releaseFingerprint()
+    await Promise.all([first, second])
+
+    expect(targets).toHaveLength(1)
+    expect(targets[0]).toMatchObject({ type: "line", id: "src/b-target.ts", lineNumber: 4 })
   })
 })

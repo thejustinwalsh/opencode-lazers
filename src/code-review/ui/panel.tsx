@@ -367,8 +367,14 @@ export function ReviewPanel(
   })
 
   // Selection: a gutter selection from Pierre, or text selected in the code.
+  const traversal = createChangeTraversal()
   const [selection, setSelection] = createSignal<CodeSelection>()
-  createEffect(on(session, () => setSelection(undefined)))
+  createEffect(
+    on(session, () => {
+      traversal.reset()
+      setSelection(undefined)
+    }),
+  )
   const onPointerUp = () => {
     const h = handle()
     const container = h?.container()
@@ -386,6 +392,7 @@ export function ReviewPanel(
     return undefined
   }
   const select = (next: CodeSelection | undefined) => {
+    traversal.reset()
     setSelection(next)
     if (next && !(view().open ?? false)) save({ open: true })
   }
@@ -506,12 +513,13 @@ export function ReviewPanel(
       h.scrollTo({ type: "item", id: top, align: "start" })
   })
   let lastTop = ""
-  const traversal = createChangeTraversal()
+  const topPathOf = (h: ReviewCodeViewHandle, ids = h.renderedIDs()) =>
+    ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0] ?? ""
   const onRendered = (ids: string[]) => {
     session()?.near(ids)
     const h = handle()
     if (!h) return
-    const top = ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0]
+    const top = topPathOf(h, ids)
     if (top && top !== lastTop) {
       lastTop = top
       traversal.reset()
@@ -525,13 +533,15 @@ export function ReviewPanel(
     const h = handle()
     if (!s || !h) return
     const picked = selection()
+    const topPath = topPathOf(h) || lastTop
     void traversal.step({
       session: s,
       handle: h,
-      topPath: lastTop,
+      topPath,
       selection: picked,
       direction,
-      isCurrent: () => session() === s && handle() === h,
+      isCurrent: () =>
+        session() === s && handle() === h && topPathOf(h) === topPath && selection() === picked,
     })
   }
   const jumpTo = (path: string) => {

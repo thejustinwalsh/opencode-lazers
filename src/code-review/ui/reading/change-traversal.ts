@@ -22,8 +22,10 @@ type TraversalCursor = {
 
 export function createChangeTraversal() {
   let cursor: TraversalCursor | undefined
+  let revision = 0
 
   const reset = () => {
+    revision++
     cursor = undefined
   }
 
@@ -31,6 +33,8 @@ export function createChangeTraversal() {
     const currentPath = input.selection?.path ?? (input.topPath || input.session.files()[0]?.path)
     if (!currentPath) return
 
+    const request = ++revision
+    const isCurrent = () => request === revision && input.isCurrent()
     const afterPath = continuationPath(cursor, input, currentPath)
     const result = await navigateReviewChange({
       session: input.session,
@@ -38,11 +42,11 @@ export function createChangeTraversal() {
       currentPath,
       selection: input.selection,
       direction: input.direction,
-      isCurrent: input.isCurrent,
+      isCurrent,
       ...(afterPath ? { afterPath } : {}),
     })
-    if (!input.isCurrent()) return
-    cursor = nextCursor(input, currentPath, result)
+    if (request !== revision) return
+    cursor = input.isCurrent() ? nextCursor(input, currentPath, result) : undefined
   }
 
   return { reset, step }

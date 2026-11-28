@@ -11,8 +11,7 @@ export type ChangeNavigationResult = {
   more: boolean
 }
 
-/** Move through loaded or near-loaded file changes using the session's rendered order. */
-export async function navigateReviewChange(input: {
+type NavigationInput = {
   session: ReviewSession
   handle: ReviewCodeViewHandle
   currentPath: string | undefined
@@ -20,27 +19,37 @@ export async function navigateReviewChange(input: {
   direction: 1 | -1
   afterPath?: string
   isCurrent(): boolean
-}): Promise<ChangeNavigationResult> {
-  const { session, handle, currentPath, selection, direction } = input
-  if (!input.afterPath && selection && currentPath && selection.path === currentPath) {
-    const state = session.view(currentPath)
-    if (state.phase === "ready") {
-      const sameFile = state.regions.find((region) =>
-        direction === 1 ? region.line > selection.endLine : region.endLine < selection.startLine,
-      )
-      if (sameFile) {
-        handle.scrollTo({
-          type: "line",
-          id: currentPath,
-          lineNumber: sameFile.line,
-          side: sameFile.side,
-          align: "start",
-        })
-        return { more: false, targetPath: currentPath }
-      }
-    }
-  }
+}
 
+/** Move through loaded or near-loaded file changes using the session's rendered order. */
+export async function navigateReviewChange(
+  input: NavigationInput,
+): Promise<ChangeNavigationResult> {
+  if (!input.isCurrent()) return { more: false }
+  return navigateWithinFile(input) ?? navigateAcrossFiles(input)
+}
+
+function navigateWithinFile(input: NavigationInput): ChangeNavigationResult | undefined {
+  const { session, handle, currentPath, selection, direction, afterPath } = input
+  if (afterPath || !selection || !currentPath || selection.path !== currentPath) return undefined
+  const state = session.view(currentPath)
+  if (state.phase !== "ready") return undefined
+  const region = state.regions.find((item) =>
+    direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine,
+  )
+  if (!region) return undefined
+  handle.scrollTo({
+    type: "line",
+    id: currentPath,
+    lineNumber: region.line,
+    side: region.side,
+    align: "start",
+  })
+  return { more: false, targetPath: currentPath }
+}
+
+async function navigateAcrossFiles(input: NavigationInput): Promise<ChangeNavigationResult> {
+  const { session, handle, currentPath, direction } = input
   const candidates = changeCandidates(session.files(), currentPath, direction, input.afterPath)
   const bounded = candidates.slice(0, CANDIDATES_PER_STEP)
   for (const file of bounded) {
