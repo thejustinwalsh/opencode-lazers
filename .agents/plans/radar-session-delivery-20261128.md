@@ -49,6 +49,25 @@ instances were untouched. The reported existing fold baseline is 9 passing
 tests / 47 assertions, which does not cover this cross-generation lease case.
 Architect read the reproduction; no separate Architect test pass is claimed.
 
+### Corrected legacy-event measurement
+
+The driver's separate temporary-fixture repro,
+`.cache/driver/repro-radar-legacy-event-handover.ts`, imports old-main and
+in-progress fixed-worker fold modules in one process. The candidate restores
+`ses-new-worker` with the same fold and one live replacement provider.
+Replacement reads/listeners/opened subscriptions change from `2/2/2` to
+`4/2/3`, then stay identical at both 2.2 and 4.3 seconds. This demonstrates
+one stale reattach and two resync calls, **not sustained once-per-second
+resync or continuous CPU churn**.
+
+The old `leave` membership captured by the legacy lease stop callback and any
+pair-mode standby interaction remain proportional lifecycle review questions,
+not demonstrated default-mode data failure. Test deployed old→fixed handover
+separately from two fixed generations; correct only demonstrated failures.
+Prioritize the original captured-provider recovery and regular Desktop
+verification. Keep fallback text concise (for example, “Syncing activity”);
+stored-row and projection details belong in diagnostics.
+
 ### Boundaries and source findings
 
 - `src/host-sessions/native.ts` reads native get/list and pending facts;
