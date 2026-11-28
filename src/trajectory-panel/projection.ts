@@ -139,6 +139,7 @@ const Report = z
         planID: z.string(),
         number: z.number().int().positive(),
         state: z.string(),
+        artifact: z.string().optional(),
         /** Present when the attempt is the Architect finishing the task itself. */
         takeover: z
           .object({ agent: z.literal("architect") })

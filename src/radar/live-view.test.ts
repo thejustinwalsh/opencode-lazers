@@ -19,7 +19,10 @@ const oldLive: RadarLive = {
   observedAt: NOW,
 }
 
-function fromStreams(phasesLoading: string[] = []): RadarLive {
+function fromStreams(
+  phasesLoading: string[] = [],
+  assignments = recorded.streams.assignments as StreamRow[],
+): RadarLive {
   const streams = recorded.streams
   return assembleLive({
     scope: recorded.scope as { kind: "project"; sessionID: string },
@@ -27,13 +30,25 @@ function fromStreams(phasesLoading: string[] = []): RadarLive {
     now: NOW,
     includeUnmanagedSessions: false,
     sessions: streams.sessions as StreamRow[],
-    assignments: streams.assignments as StreamRow[],
+    assignments,
     calls: new Map([[SESSION, streams.calls as StreamRow[]]]),
     nativeCalls: new Map([[SESSION, streams.nativeCalls as StreamRow[]]]),
     steps: new Map([[SESSION, streams.steps as StreamRow[]]]),
     phasesLoading: new Set(phasesLoading),
   })
 }
+
+test("assignment rows preserve their authoritative state and retained artifact", () => {
+  const stored = (recorded.streams.assignments as StreamRow[])[0]!
+  const live = fromStreams([], [{ ...stored, state: "verifying", artifact: "retained/artifact" }])
+  const worker = live.sessions.find((session) => session.sessionID === stored.session_id)
+
+  expect(worker?.assignment).toMatchObject({
+    attemptID: stored.id,
+    state: "verifying",
+    artifact: "retained/artifact",
+  })
+})
 
 /** Ids name rows of their read (hashes before, row keys now): compare everything else. */
 const withoutIDs = <T extends object>(items: readonly T[]) =>

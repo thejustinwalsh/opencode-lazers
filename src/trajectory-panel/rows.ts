@@ -188,6 +188,7 @@ export function attemptFromRow(row: Raw, concern: ConcernSignal): TrajectoryAtte
     planID: String(row.plan_id),
     number: Number(row.number),
     state,
+    ...(text(row.artifact) ? { artifact: String(row.artifact) } : {}),
     ...(row.takeover ? { takeover: { agent: "architect" as const } } : {}),
     ...(concern ? { concern } : {}),
     sessionID: text(row.session_id) ?? "",

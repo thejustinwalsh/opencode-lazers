@@ -259,7 +259,8 @@ export const trajectoryEventsSource = defineSource({
 
 const ATTEMPTS = `(SELECT a.id AS id, a.project_directory AS project_directory, a.plan_id AS plan_id,
     a.task_id AS task_id, a.number AS number, a.state AS state, a.session_id AS session_id,
-    a.started_at AS started_at, a.tool_count AS tool_count, a.token_count AS token_count,
+    a.started_at AS started_at, a.artifact AS artifact, a.tool_count AS tool_count,
+    a.token_count AS token_count,
     a.retry_count AS retry_count, json_extract(a.policy,'$.model') AS model,
     json_extract(a.policy,'$.takeover') IS NOT NULL AS takeover,
     (SELECT MAX(e.at) FROM task_events e

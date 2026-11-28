@@ -26,6 +26,7 @@ import { connectionChip } from "./monitor-model.ts"
 import { Callout, Disclosure, Identifiers, StatRow } from "../details/index.ts"
 import { humanize, transitionName, translateRuntimeWords } from "../trajectory-panel/event-names.ts"
 import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
+import { openRadarReview } from "./review-navigation.ts"
 
 const View = Schema.Struct({
   scope: Schema.Literals(["session", "project"]),
@@ -1026,13 +1027,17 @@ function RadarLiveMonitorPanel(
         }
         onOpenReview={
           props.navigation.openReview
-            ? (taskID, attemptID, path) => {
+            ? ({ taskID, attemptID, status, artifact, path }) => {
                 const target = taskTarget(taskID)
                 if (target)
-                  props.navigation.openReview!(props.session, {
+                  openRadarReview({
+                    open: props.navigation.openReview,
+                    session: props.session,
                     ...target,
-                    request: { mode: "attempt", attemptID },
-                    ...(path ? { path } : {}),
+                    attemptID,
+                    status,
+                    artifact,
+                    path,
                   })
               }
             : undefined

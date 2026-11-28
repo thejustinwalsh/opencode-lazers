@@ -35,6 +35,7 @@ export type LiveAssignment = {
   taskID: string
   attemptID: string
   state: "preparing" | "running" | "verifying"
+  artifact?: string
   startedAt: number
   attemptNumber?: number
   taskTitle?: string
@@ -165,6 +166,7 @@ function assignmentOf(row: StreamRow): LiveAssignment | null {
     attemptID: String(row.id),
     state: state as LiveAssignment["state"],
     startedAt: num(row.started_at) ?? 0,
+    ...assignmentArtifact(row),
     ...(number !== null && number > 0 ? { attemptNumber: number } : {}),
     ...(str(row.title) ? { taskTitle: String(row.title) } : {}),
     ...(str(row.reference) ? { taskReference: String(row.reference) } : {}),
@@ -179,6 +181,11 @@ function assignmentOf(row: StreamRow): LiveAssignment | null {
         }
       : {}),
   }
+}
+
+function assignmentArtifact(row: StreamRow): Pick<LiveAssignment, "artifact"> {
+  const artifact = str(row.artifact)
+  return artifact ? { artifact } : {}
 }
 
 type Routes = { list: LiveRoute[]; byKey: Map<string, LiveRoute> }

@@ -98,7 +98,13 @@ type Props = {
   onOpenWorker?: (sessionID: string) => void
   onOpenTask?: (taskID: string) => void
   onOpenTrajectory?: (taskID: string, reference?: string) => void
-  onOpenReview?: (taskID: string, attemptID: string, path?: string) => void
+  onOpenReview?: (target: {
+    taskID: string
+    attemptID: string
+    status: string
+    artifact?: string
+    path?: string
+  }) => void
   /** The task lifecycle statechart, kept behind the ⋯ menu. */
   onOpenLifecycle?: () => void
   /** Idle sessions are hidden by default; the choice is stored with the view state. */
@@ -580,10 +586,12 @@ export function RadarMonitorView(props: Props) {
           type="button"
           class="lazers-radar-text-button"
           onClick={() =>
-            props.onOpenReview!(
-              local.session.assignment!.taskID,
-              local.session.assignment!.attemptID,
-            )
+            props.onOpenReview!({
+              taskID: local.session.assignment!.taskID,
+              attemptID: local.session.assignment!.attemptID,
+              status: local.session.assignment!.state,
+              artifact: local.session.assignment!.artifact,
+            })
           }
         >
           {changesLabels.open}
@@ -1301,11 +1309,13 @@ export function RadarMonitorView(props: Props) {
                                 aria-label={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
                                 title={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
                                 onClick={() =>
-                                  props.onOpenReview!(
-                                    session().assignment!.taskID,
-                                    session().assignment!.attemptID,
+                                  props.onOpenReview!({
+                                    taskID: session().assignment!.taskID,
+                                    attemptID: session().assignment!.attemptID,
+                                    status: session().assignment!.state,
+                                    artifact: session().assignment!.artifact,
                                     path,
-                                  )
+                                  })
                                 }
                               >
                                 <Ui.Icon name="file-document" size="small" />
