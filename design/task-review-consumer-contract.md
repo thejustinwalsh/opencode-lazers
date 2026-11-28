@@ -8,7 +8,8 @@ until their native handlers land; they are not alternative UI endpoints.
 
 - External Opus owns `src/code-review/ui/**`, the Solid/imperative Pierre adapter,
   GUI entry, navigation and styles, and UI dependencies in `package.json`,
-  `bun.lock` and the vendored renderer. The product label is **Review**.
+  `bun.lock` and the vendored renderer. The product label is **Changes**; native
+  OpenCode **Review** remains untouched.
 - Native Luna Max workers own server contracts, RPC, comparison/analysis reads,
   integration lineage, discussion storage and streams.
 - Keep one external UI lane within the project limit of three delegated lanes.
@@ -21,7 +22,7 @@ until their native handlers land; they are not alternative UI endpoints.
 integration-authority audit ─┐
                             ├─ shared target + actual lineage ─ discussions
 structural consumer bridge ─┘                                  + draft references
-external Opus UI ─────────────────────────────────────────────── assembled Review
+external Opus UI ─────────────────────────────────────────────── assembled Changes
 ```
 
 The audit informs the target feature, not the independent structural bridge.

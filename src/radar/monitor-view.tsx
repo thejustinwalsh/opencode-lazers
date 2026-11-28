@@ -41,6 +41,7 @@ import { CallsDisclosure } from "./history-list.tsx"
 import type { HistorySource } from "./history-list.tsx"
 import { RadarHeader } from "./radar-header.tsx"
 import type { RadarScopeChoice, RadarViewChoice } from "./radar-header.tsx"
+import { changesLabels } from "../code-review/ui/labels.ts"
 import {
   callRow,
   clockCompact,
@@ -585,7 +586,7 @@ export function RadarMonitorView(props: Props) {
             )
           }
         >
-          Review changes
+          {changesLabels.open}
         </button>
       </Show>
     </div>
@@ -1297,7 +1298,8 @@ export function RadarMonitorView(props: Props) {
                               <button
                                 type="button"
                                 class="lazers-radar-file-review"
-                                title={`Review ${path} in the selected attempt`}
+                                aria-label={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
+                                title={`Open ${path} in ${changesLabels.panel} for the selected attempt`}
                                 onClick={() =>
                                   props.onOpenReview!(
                                     session().assignment!.taskID,

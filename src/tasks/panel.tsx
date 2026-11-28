@@ -33,6 +33,7 @@ import {
 import type { Accessor, JSX } from "solid-js"
 import type { TaskProposal } from "../task.ts"
 import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
+import { changesLabels } from "../code-review/ui/labels.ts"
 import { Tasks } from "./contract.ts"
 import { Streams } from "../streams/contract.ts"
 import { TASK_ROW_HEIGHT } from "./panel-layout.ts"
@@ -1360,7 +1361,7 @@ function TaskPanel(
       ...(props.openReview && (selectedDetail()?.attempts?.length ?? 0) > 0
         ? [
             {
-              label: "Review changes",
+              label: changesLabels.open,
               icon: "review" as const,
               onSelect: () => {
                 const task = selectedTask()

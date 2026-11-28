@@ -12,6 +12,7 @@ import { lazy } from "solid-js"
 import type { ReviewContext, ReviewOpeners } from "./panel.tsx"
 import { navigate, initialReviewView } from "./state.ts"
 import type { ReviewOpenRequest } from "./state.ts"
+import { changesLabels } from "./labels.ts"
 import css from "./panel.css?inline"
 
 /** Opens Review on a task in a session, at a comparison, file and lines when given. */
@@ -42,12 +43,12 @@ export function setupReviewPanel(ctx: ReviewContext, openers: ReviewOpeners): Re
   }
   const tab = {
     id: REVIEW_PANEL_ID,
-    title: "Review",
+    title: changesLabels.panel,
     closable: "hover" as const,
     label: () => (
       <div class="flex min-w-0 items-center gap-1.5">
         <Ui.Icon name="review" size="small" class="shrink-0" />
-        <span class="truncate">Review</span>
+        <span class="truncate">{changesLabels.panel}</span>
       </div>
     ),
   }
@@ -66,7 +67,7 @@ export function setupReviewPanel(ctx: ReviewContext, openers: ReviewOpeners): Re
   })
   ctx.add(Command, {
     id: "review.open",
-    title: "Open task review",
+    title: changesLabels.command,
     section: "session",
     slash: { name: "lz-review" },
     run: open,
@@ -75,7 +76,7 @@ export function setupReviewPanel(ctx: ReviewContext, openers: ReviewOpeners): Re
   ctx.add(MenuItem, {
     id: "review.open",
     menu: "session.panel",
-    title: "Review",
+    title: changesLabels.panel,
     icon: "review",
     order: 45,
     run: open,

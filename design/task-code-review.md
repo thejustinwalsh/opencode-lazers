@@ -6,9 +6,9 @@ LAZERS baseline: `fb60d25b`. Oaink is available at `/Users/tjw/Developer/oaink`,
 
 ## Recommended scope
 
-Add a task-specific **Review** surface inside OpenCode. The first deliverable includes Difftastic running as WebAssembly, Oaink's structural rendering behavior, and selection-to-chat. A conventional line viewer alone does not satisfy this scope.
+Add a task-specific **Changes** surface inside OpenCode. The first deliverable includes Difftastic running as WebAssembly, Oaink's structural rendering behavior, and selection-to-chat. A conventional line viewer alone does not satisfy this scope.
 
-Open Review from a task, a changed-file event in Trajectory, or a running worker in Radar. Keep the task, attempt, comparison and selected source together. Architect remains responsible for worker steering and integration through existing runtime actions. Review does not add a mandatory human approval, semantic score, or scheduler hold.
+Open Changes from a task, a changed-file event in Trajectory, or a running worker in Radar. Keep the task, attempt, comparison and selected source together. Architect remains responsible for worker steering and integration through existing runtime actions. Review does not add a mandatory human approval, semantic score, or scheduler hold.
 
 ## What Oaink actually implements
 
@@ -41,7 +41,7 @@ The required work workflow collects a selected set of tasks into one feature bra
 
 Persist the target/base/PR association with the task group and retain each attempt's authoritative native workspace path after cleanup. Record the observed target range before/after integration and the landed commits associated with each task. Preserve source artifact/base identity separately: merge, squash and cherry-pick can change commit identity. A batch integration may share a range across tasks; record that relationship instead of claiming exclusive authorship from file attribution. Existing history stays readable; missing legacy metadata does not invalidate accepted work.
 
-Review must show source-attempt changes and the actual integrated changes, including conflict resolutions, with navigation to the shared PR. Preserve the source needed to reopen historical comparisons after worker worktree/branch cleanup and PR history changes. Name the panel **Review**, or **Semantic review** only when the native navigation conflicts; source provenance is not product branding.
+Review must show source-attempt changes and the actual integrated changes, including conflict resolutions, with navigation to the shared PR. Preserve the source needed to reopen historical comparisons after worker worktree/branch cleanup and PR history changes. Name the LAZERS panel **Changes** and leave native OpenCode **Review** untouched; source provenance is not product branding.
 
 [VerificationReview.taskChainBase()](../src/runner/verification-review.ts) already follows repair/resume ancestry. A repair's immediate base includes earlier task work, so that base alone would omit part of the feature. A retry from a different baseline starts a new chain. Reuse this rule in review queries rather than introducing another definition.
 
@@ -65,7 +65,7 @@ Tool/file activity and net changes answer different questions. Trajectory suppli
 
 Proposed interaction:
 
-1. Open `LZ-276 → Review`. Choose Task, an attempt, Since review, or Plan.
+1. Open `LZ-276 → Changes`. Choose Task, an attempt, Since review, or Plan.
 2. Select a symbol or code range. Choose **Ask Architect** or **Request fix**.
 3. Open the Architect conversation with a native attachment and an editable draft. Preserve any existing draft. The user sends it.
 4. Architect reads the pinned source, task intent, existing findings and checks. It answers, steers the current worker through existing advice/recovery, or creates linked correction work when the change is already integrated.

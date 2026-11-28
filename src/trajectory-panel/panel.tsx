@@ -106,6 +106,7 @@ import type { Viewport } from "./viewport.ts"
 import css from "./panel.css?inline"
 import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
 import { openTrajectoryReview } from "./review-navigation.ts"
+import { changesLabels } from "../code-review/ui/labels.ts"
 
 const SelectionKind = Schema.Literals(["", "attempt", "check", "event"])
 const TaskTarget = Schema.Struct({
@@ -257,7 +258,7 @@ function TrajectoryOpenActions(props: {
           class="lazers-trajectory-open-review"
           onClick={openReview}
         >
-          Review changes
+          {changesLabels.open}
         </props.ui.Button>
       </Show>
     </>
