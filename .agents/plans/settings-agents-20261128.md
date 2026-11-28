@@ -9,10 +9,10 @@ agent bases; `AGENTS.md` is complementary, not a substitute. Preserve native
 permissions, request settings, model/effort selections and ordinary tools.
 Setup stays optional. No approval or activation-confirmation step is added.
 
-| Feature | Producer | Consumer |
-| --- | --- | --- |
-| Truthful project checks/setup | Native Luna Max | Reserved external Opus Settings UI |
-| Per-agent project supplements | Native Luna Max | Reserved external Opus Settings UI |
+| Feature                         | Producer        | Consumer                                                           |
+| ------------------------------- | --------------- | ------------------------------------------------------------------ |
+| Truthful project checks/setup   | Native Luna Max | Reserved external Opus Settings UI                                 |
+| Per-agent project supplements   | Native Luna Max | Reserved external Opus Settings UI                                 |
 | Native custom scheduled workers | Native Luna Max | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
 
 The three backend features are sequenced because they share project identity and
