@@ -217,6 +217,11 @@ const planningRunMachine = defineLifecycle("lazers-planning-run", "starting", {
   failed: [],
   cancelled: [],
 })
+/** Review discussions remain local annotations; resolving one has no task-workflow effect. */
+const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussion", "open", {
+  open: ["resolved"],
+  resolved: ["open"],
+})
 
 const workspaceMachine = defineLifecycle("runner-verification-workspace", "unallocated", {
   unallocated: ["reserved", "owned", "uncertain", "removed"],
@@ -275,6 +280,7 @@ export const lifecycleMachines = {
   takeover: takeoverMachine,
   planning: planningMachine,
   planningRun: planningRunMachine,
+  discussion: codeReviewDiscussionMachine,
   capacity: capacityMachine,
   identityKeys: identityKeysMachine,
   projection: projectionMachine,
