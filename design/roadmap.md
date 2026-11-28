@@ -5,7 +5,7 @@ changes with clear intent, efficient execution and little manual intervention.
 
 ## Integration-target continuation — 2026-11-28
 
-The priority [Radar session-delivery repair](../.agents/plans/radar-session-delivery-20261128.md)
+The priority [Radar session-delivery repair LZ-300](../.agents/plans/radar-session-delivery-20261128.md)
 restores missing live worker/helper projections through the existing fold and
 capability-provider lifecycle. Native sessions are running in the correct
 project, but queued reads fail with “No live LAZERS location can provide native

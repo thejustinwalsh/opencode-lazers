@@ -1,5 +1,8 @@
 # Restore live Radar session delivery
 
+Tracked by **LZ-300**, priority-one native OpenAI Luna Max, with no unrelated
+prerequisite. Runtime owns capacity admission; current workers are not preempted.
+
 ## Live host-session projection and Radar recovery
 
 Repair the existing native session → host-session fold → stored streams →
