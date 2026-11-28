@@ -34,6 +34,21 @@ No DB writes, settings changes or worker restarts were used for this diagnosis.
 The driver also observed completed patch/execute calls, not only stale task
 state labels.
 
+The driver's isolated reproduction,
+`.cache/driver/repro-radar-source-lifetime.ts`, uses the actual `acquireCore` and
+`startHostSessionFold` with `makeFixture` temporary SQLite. Two generation
+handles share the same fold; releasing the creator leaves one live provider on
+the new core. Resyncing the surviving fold yields:
+
+```json
+{"sameFold":true,"liveNewProviders":1,"errors":["Error: No live LAZERS location can provide native capabilities"],"rows":[]}
+```
+
+The fixture closes/removes itself; production data, sources, workers and
+instances were untouched. The reported existing fold baseline is 9 passing
+tests / 47 assertions, which does not cover this cross-generation lease case.
+Architect read the reproduction; no separate Architect test pass is claimed.
+
 ### Boundaries and source findings
 
 - `src/host-sessions/native.ts` reads native get/list and pending facts;
@@ -48,11 +63,14 @@ state labels.
 - `core/registry.ts:46-82` creates a capability hub per core key and unregisters
   providers as that core's leases release. `core/capabilities.ts:55-63` throws
   the exact observed error when that hub has no provider.
-- This supports a concrete reload/overlapping-generation reproduction:
-  a shared fold may retain an old core's source after that core loses its last
-  provider, even though another core/location is live. Reproduce and verify
-  before choosing the repair; do not assume project-ID mismatch or patch
-  native rows by hand.
+- The isolated reproduction confirms the shared fold retains the creator's
+  source after that core loses its last provider while another core is live.
+  Turn it into a permanent discriminating regression before fixing the lifetime;
+  do not assume project-ID mismatch or patch native rows by hand.
+- `src/transcript-meta/fold.ts:403-442` uses the same first-lease capture for its
+  message client and event context. Cover source/client **and event** capability
+  handover for both existing consumers; changing only a host `get` callback
+  leaves future event/reattach delivery exposed.
 - `radar/monitor-streams.ts` keys per-session call reads from stored sessions
   and assignments; `live-view.ts:395-488` only assembles stored session rows.
   Missing rows can therefore hide actual assignments and their activity.
@@ -75,9 +93,12 @@ foreign sessions and honor moves/archive/delete, out-of-order hints, stale
 reads, transient native errors, cancellation and final resource release.
 Preserve bounded cursor/queue reads and idle-no-work behavior.
 
-Audit sibling host-backed fold consumers only for the same captured-provider
-lifetime cause; group a necessary shared fix rather than adding symptom-specific
-inventories or timers.
+Repair the shared captured-provider cause for host-session and transcript-meta
+folds together. Live source/client and event capability membership must follow
+lease acquisition/release without preserving a disposed context. Keep one
+writer for each existing fold, stop it only after its final lease, and retain
+queued work/cursors across a provider handover. Audit any other sibling only
+for this same cause, not unrelated enrichment or another inventory/timer.
 
 Radar must consume restored rows and actual current model/tool events. During
 incomplete or failed delivery it must not turn missing facts into a confident
@@ -90,8 +111,13 @@ does not satisfy this repair.
 
 Add a discriminating native-adapter/core/fold regression with:
 
-- Two overlapping generations/locations for one project sharing the fold;
-  release the first creator's provider while the second stays live.
+- The supplied two-generation reproduction, promoted from the driver's scratch
+  script into permanent tests: same fold identity, first creator released,
+  second provider live, then actual rows recovered.
+- Both host-session and transcript-meta source/client **and event** handover:
+  sessions/messages created after the old lease releases, detach/reattach,
+  attach resync and final-release cleanup. No duplicate writers, leaked retired
+  context/event memberships, cursor reset or new polling.
 - Managed sessions in two actual native/Git worktree roots and a canonical
   unmanaged helper, including sessions created after initial seed completion.
 - Hints/resync/queue retry after the stale provider loses capabilities; exact
