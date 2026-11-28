@@ -19,8 +19,9 @@ existing tasks. The final product label is **Changes**. Native OpenCode Review,
 
 All local times are **America/Detroit** (EST, UTC−5). Each Unix range is
 half-open `[start,end)`, directly abuts the next, and has its own elapsed
-duration. Worker coverage below means the union of native assistant-message
-`created`→`completed` spans, not model compute or exclusive labor.
+duration. Worker coverage below means observed assistant-message spans
+(including tool execution): the union of native `created`→`completed` spans,
+not inference-only model time or exclusive labor.
 
 | Unix milliseconds | Detroit | Duration | Observed work and outcome |
 | --- | --- | ---: | --- |
