@@ -23,18 +23,18 @@ duration. Worker coverage below means observed assistant-message spans
 (including tool execution): the union of native `created`→`completed` spans,
 not inference-only model time or exclusive labor.
 
-| Unix milliseconds | Detroit | Duration | Observed work and outcome |
-| --- | --- | ---: | --- |
-| `[1795886549880,1795894110366)` | 12:22:29.880–14:28:30.366 | 02:06:00.486 | Initial UI implementation. **Assistant-message span coverage: 02:05:36.177** across 505 messages; 729 tool parts, 18 failed. `b0100a343` committed at 14:28:03, changing 61 files. |
-| `[1795894110366,1795894264355)` | 14:28:30.366–14:31:04.355 | 00:02:33.989 | Attempt-level verification and acceptance. `quality`, UI tests, GUI/server builds, and Fallow audit all passed. |
-| `[1795894264355,1795894925672)` | 14:31:04.355–14:42:05.672 | 00:11:01.317 | Plan checks ran 14:31:04.470–14:32:32.638 and passed. No worker assistant-message spans are recorded in this band; the remaining 00:09:33.149 has no task-scoped coordinator measurement. At 14:42:05, Architect review reopened the accepted artifact for two choice/ownership defects. |
-| `[1795894925672,1795896108184)` | 14:42:05.672–15:01:48.184 | 00:19:42.512 | First repair: prevent a `Since` self-pair and reject late `markReviewed` results after task changes. **Assistant-message span coverage: 00:19:39.620** across 41 messages and 74 tool parts; no failed tool parts. `08f9f2843` committed at 15:01:30. |
-| `[1795896108184,1795896398687)` | 15:01:48.184–15:06:38.687 | 00:04:50.503 | Attempt checks and acceptance, then plan checks through 15:06:13.967; all passed. The **Changes** naming decision had been recorded as a scope amendment at 14:44:27 during the preceding repair. The next worker input arrived at 15:06:38.687. |
-| `[1795896398687,1795896826232)` | 15:06:38.687–15:13:46.232 | 00:07:07.545 | Apply the authorized product-name change to labels, actions, design guidance, and tests. **Assistant-message span coverage: 00:07:04.984** across 18 messages and 57 tool parts; one failed tool part. `63af9bfb3` committed at 15:13:17. |
-| `[1795896826232,1795897526034)` | 15:13:46.232–15:25:26.034 | 00:11:39.802 | Attempt checks and acceptance, then plan checks through 15:18:42.724; all passed. The remaining 00:06:43.310 has no task-scoped coordinator measurement. Independent review then found an active-attempt navigation case. |
-| `[1795897526034,1795898602317)` | 15:25:26.034–15:43:22.317 | 00:17:56.283 | Route running/verifying attempts without artifacts to **Live**, preserving exact attempt, path, project, and session context in Radar and Trajectory. **Assistant-message span coverage: 00:17:53.299** across 60 messages and 164 tool parts; no failed tool parts. `df944f3e3` committed at 15:42:50. |
+| Unix milliseconds               | Detroit                   |     Duration | Observed work and outcome                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------- | ------------------------- | -----------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[1795886549880,1795894110366)` | 12:22:29.880–14:28:30.366 | 02:06:00.486 | Initial UI implementation. **Assistant-message span coverage: 02:05:36.177** across 505 messages; 729 tool parts, 18 failed. `b0100a343` committed at 14:28:03, changing 61 files.                                                                                                                                                                             |
+| `[1795894110366,1795894264355)` | 14:28:30.366–14:31:04.355 | 00:02:33.989 | Attempt-level verification and acceptance. `quality`, UI tests, GUI/server builds, and Fallow audit all passed.                                                                                                                                                                                                                                                |
+| `[1795894264355,1795894925672)` | 14:31:04.355–14:42:05.672 | 00:11:01.317 | Plan checks ran 14:31:04.470–14:32:32.638 and passed. No worker assistant-message spans are recorded in this band; the remaining 00:09:33.149 has no task-scoped coordinator measurement. At 14:42:05, Architect review reopened the accepted artifact for two choice/ownership defects.                                                                       |
+| `[1795894925672,1795896108184)` | 14:42:05.672–15:01:48.184 | 00:19:42.512 | First repair: prevent a `Since` self-pair and reject late `markReviewed` results after task changes. **Assistant-message span coverage: 00:19:39.620** across 41 messages and 74 tool parts; no failed tool parts. `08f9f2843` committed at 15:01:30.                                                                                                          |
+| `[1795896108184,1795896398687)` | 15:01:48.184–15:06:38.687 | 00:04:50.503 | Attempt checks and acceptance, then plan checks through 15:06:13.967; all passed. The **Changes** naming decision had been recorded as a scope amendment at 14:44:27 during the preceding repair. The next worker input arrived at 15:06:38.687.                                                                                                               |
+| `[1795896398687,1795896826232)` | 15:06:38.687–15:13:46.232 | 00:07:07.545 | Apply the authorized product-name change to labels, actions, design guidance, and tests. **Assistant-message span coverage: 00:07:04.984** across 18 messages and 57 tool parts; one failed tool part. `63af9bfb3` committed at 15:13:17.                                                                                                                      |
+| `[1795896826232,1795897526034)` | 15:13:46.232–15:25:26.034 | 00:11:39.802 | Attempt checks and acceptance, then plan checks through 15:18:42.724; all passed. The remaining 00:06:43.310 has no task-scoped coordinator measurement. Independent review then found an active-attempt navigation case.                                                                                                                                      |
+| `[1795897526034,1795898602317)` | 15:25:26.034–15:43:22.317 | 00:17:56.283 | Route running/verifying attempts without artifacts to **Live**, preserving exact attempt, path, project, and session context in Radar and Trajectory. **Assistant-message span coverage: 00:17:53.299** across 60 messages and 164 tool parts; no failed tool parts. `df944f3e3` committed at 15:42:50.                                                        |
 | `[1795898602317,1795898880507)` | 15:43:22.317–15:48:00.507 | 00:04:38.190 | Worker stopped; the runtime requested a scope decision at 15:43:22.583. The four exact stream-field paths were recorded as authorized at 15:44:54.965. Final attempt checks ran 15:45:24.689–15:47:55.680 and passed; the artifact was accepted at 15:48:00. `8e1186222` composed the Live-navigation change at 15:46:42; `1d013624f` was created at 15:47:54. |
-| `[1795898880507,1795898997411)` | 15:48:00.507–15:49:57.411 | 00:01:56.904 | Final plan-level checks passed through 15:49:28.514; runtime integration was recorded at 15:49:57.411. |
+| `[1795898880507,1795898997411)` | 15:48:00.507–15:49:57.411 | 00:01:56.904 | Final plan-level checks passed through 15:49:28.514; runtime integration was recorded at 15:49:57.411.                                                                                                                                                                                                                                                         |
 
 The worker's native session (`ses_9e66923716ea458c92572ebd26280e1c`) contains
 624 assistant messages on `openai/gpt-6-luna/max`. The union of their
@@ -55,12 +55,12 @@ rows likewise do not establish native inactivity.
 
 ## Defects, scope changes, and repairs
 
-| Event | Evidence and disposition |
-| --- | --- |
-| Initial implementation | `b0100a343` added the existing-RPC structural consumer, keyed/bounded loading, source and revision handling, renderer recovery, and navigation. Its 61-file / 3,939-addition first pass had substantial review surface. |
-| Retained-choice defects | Architect’s task advice `review291-delivered-choice-races-20261128-v1` at 14:42 identified that `Since` choices could resolve the saved view as its own latest head, and that an asynchronous `markReviewed` response could update another task after a switch. Both were repaired and tested in `08f9f2843`; these were implementation defects. |
-| Product naming | Initial advice required **Review**. The later explicit user decision changed the product label to **Changes** at 14:44:27; it did not rename native OpenCode Review. The worker applied it in `63af9bfb3`. This was an authorized scope change, not a worker defect. |
-| Active navigation | Independent review found that an active worker with no artifact could be sent to an unavailable artifact comparison. `df944f3e3` routes that state to **Live** and preserves the native attempt context. The integration review found no remaining blocking issue. |
+| Event                   | Evidence and disposition                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial implementation  | `b0100a343` added the existing-RPC structural consumer, keyed/bounded loading, source and revision handling, renderer recovery, and navigation. Its 61-file / 3,939-addition first pass had substantial review surface.                                                                                                                                                      |
+| Retained-choice defects | Architect’s task advice `review291-delivered-choice-races-20261128-v1` at 14:42 identified that `Since` choices could resolve the saved view as its own latest head, and that an asynchronous `markReviewed` response could update another task after a switch. Both were repaired and tested in `08f9f2843`; these were implementation defects.                             |
+| Product naming          | Initial advice required **Review**. The later explicit user decision changed the product label to **Changes** at 14:44:27; it did not rename native OpenCode Review. The worker applied it in `63af9bfb3`. This was an authorized scope change, not a worker defect.                                                                                                         |
+| Active navigation       | Independent review found that an active worker with no artifact could be sent to an unavailable artifact comparison. `df944f3e3` routes that state to **Live** and preserves the native attempt context. The integration review found no remaining blocking issue.                                                                                                           |
 | Protected stream fields | The final repair touched `src/streams/sources/radar-ref.ts`, `radar.ts`, `trajectory-ref.ts`, and `trajectory.ts` to expose the existing artifact field. The task log records the scope decision after the worker commit and before final acceptance; the integration review records those exact paths as reviewed and authorized. The event ordering is not backdated here. |
 
 Architect task advice revisions also include the initial label/scope note
@@ -103,18 +103,18 @@ model calls. The table lists the ten longest recorded tool-call spans and check
 receipts. Durations are individual intervals and are not added to the
 assistant-span coverage above.
 
-| Exact call/check ID | Phase | Tool / model or runner check | Detroit interval | Duration | Outcome |
-| --- | --- | --- | --- | ---: | --- |
-| `call_1990835758a44e9589d57a465d5e443c` | Initial | `shell` / `openai/gpt-6-luna/max` | 13:39:32.473–13:41:32.491 | 00:02:00.018 | Succeeded |
-| `call_fdee3bf3007d446cacbe20a565952dee` | Initial | `execute` / `openai/gpt-6-luna/max` | 14:25:16.281–14:26:58.037 | 00:01:41.756 | Succeeded |
-| `call_644d68921f304951a133acefd7c4ed55` | Initial | `execute` / `openai/gpt-6-luna/max` | 14:19:43.532–14:21:13.686 | 00:01:30.154 | Succeeded |
-| `call_379651dac5a54fd887fad1762bf2e3a2` | Initial | `execute` / `openai/gpt-6-luna/max` | 14:22:52.872–14:24:21.964 | 00:01:29.092 | Succeeded |
+| Exact call/check ID                     | Phase          | Tool / model or runner check        | Detroit interval          |     Duration | Outcome   |
+| --------------------------------------- | -------------- | ----------------------------------- | ------------------------- | -----------: | --------- |
+| `call_1990835758a44e9589d57a465d5e443c` | Initial        | `shell` / `openai/gpt-6-luna/max`   | 13:39:32.473–13:41:32.491 | 00:02:00.018 | Succeeded |
+| `call_fdee3bf3007d446cacbe20a565952dee` | Initial        | `execute` / `openai/gpt-6-luna/max` | 14:25:16.281–14:26:58.037 | 00:01:41.756 | Succeeded |
+| `call_644d68921f304951a133acefd7c4ed55` | Initial        | `execute` / `openai/gpt-6-luna/max` | 14:19:43.532–14:21:13.686 | 00:01:30.154 | Succeeded |
+| `call_379651dac5a54fd887fad1762bf2e3a2` | Initial        | `execute` / `openai/gpt-6-luna/max` | 14:22:52.872–14:24:21.964 | 00:01:29.092 | Succeeded |
 | `call_f8f92fa5ea7c4384a18da778348524bb` | Changes naming | `execute` / `openai/gpt-6-luna/max` | 15:11:04.292–15:12:33.269 | 00:01:28.977 | Succeeded |
-| `call_4e33128e5e514fc7af5bc1ea5917c62a` | Choice repair | `execute` / `openai/gpt-6-luna/max` | 14:56:28.692–14:57:57.442 | 00:01:28.750 | Succeeded |
-| `fallow-audit` / attempt | Initial | Runner check / no model route | 14:29:15.692–14:30:30.966 | 00:01:15.274 | Passed |
-| `fallow-audit` / attempt | Changes naming | Runner check / no model route | 15:15:55.236–15:17:09.716 | 00:01:14.480 | Passed |
-| `fallow-audit` / plan | Changes naming | Runner check / no model route | 15:17:29.234–15:18:42.724 | 00:01:13.490 | Passed |
-| `fallow-audit` / plan | Initial | Runner check / no model route | 14:31:19.497–14:32:32.638 | 00:01:13.141 | Passed |
+| `call_4e33128e5e514fc7af5bc1ea5917c62a` | Choice repair  | `execute` / `openai/gpt-6-luna/max` | 14:56:28.692–14:57:57.442 | 00:01:28.750 | Succeeded |
+| `fallow-audit` / attempt                | Initial        | Runner check / no model route       | 14:29:15.692–14:30:30.966 | 00:01:15.274 | Passed    |
+| `fallow-audit` / attempt                | Changes naming | Runner check / no model route       | 15:15:55.236–15:17:09.716 | 00:01:14.480 | Passed    |
+| `fallow-audit` / plan                   | Changes naming | Runner check / no model route       | 15:17:29.234–15:18:42.724 | 00:01:13.490 | Passed    |
+| `fallow-audit` / plan                   | Initial        | Runner check / no model route       | 14:31:19.497–14:32:32.638 | 00:01:13.141 | Passed    |
 
 The task-scoped tool rows record **19 failed parts**: 11 `patch` calls whose
 expected source context was missing (10 during initial implementation, one
@@ -145,13 +145,13 @@ failed calls.
 The 624 native assistant messages reported these per-message fields on the same
 model route:
 
-| Native field | Summed value |
-| --- | ---: |
-| `input` | 1,745,666 |
-| `output` | 124,346 |
-| `reasoning` | 243,287 |
-| `cache.read` | 93,000,832 |
-| `cache.write` | 0 |
+| Native field  | Summed value |
+| ------------- | -----------: |
+| `input`       |    1,745,666 |
+| `output`      |      124,346 |
+| `reasoning`   |      243,287 |
+| `cache.read`  |   93,000,832 |
+| `cache.write` |            0 |
 
 The native token type names these fields but does not establish whether
 `reasoning` is disjoint from `output`, or how `input` relates to cache counts.

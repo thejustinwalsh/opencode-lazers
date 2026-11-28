@@ -41,7 +41,12 @@ handles share the same fold; releasing the creator leaves one live provider on
 the new core. Resyncing the surviving fold yields:
 
 ```json
-{"sameFold":true,"liveNewProviders":1,"errors":["Error: No live LAZERS location can provide native capabilities"],"rows":[]}
+{
+  "sameFold": true,
+  "liveNewProviders": 1,
+  "errors": ["Error: No live LAZERS location can provide native capabilities"],
+  "rows": []
+}
 ```
 
 The fixture closes/removes itself; production data, sources, workers and
@@ -74,10 +79,10 @@ The same temporary repro was extended to count actual source subscriptions,
 change the source row's `updatedAt` from 2 to 3 after 4.3 seconds, emit
 `session.usage.updated` through the replacement queue, and await fold settlement.
 
-| One-shot mode | Old/new source subscriptions | Stored `host_updated_at` | Result |
-| --- | --- | --- | --- |
-| Default `every-copy` | 1 / 1 | 3, expected 3 | Replacement event delivered |
-| Opt-in `LAZERS_NATIVE_EVENT_PAIR=1` (`two-locations`) | 1 / 0 | 2, expected 3 | Replacement event lost |
+| One-shot mode                                         | Old/new source subscriptions | Stored `host_updated_at` | Result                      |
+| ----------------------------------------------------- | ---------------------------- | ------------------------ | --------------------------- |
+| Default `every-copy`                                  | 1 / 1                        | 3, expected 3            | Replacement event delivered |
+| Opt-in `LAZERS_NATIVE_EVENT_PAIR=1` (`two-locations`) | 1 / 0                        | 2, expected 3            | Replacement event lost      |
 
 Both modes restore the initial row through resync. The pair-mode result proves
 the dead same-location legacy member can retain subscription position and block
