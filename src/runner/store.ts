@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
 import { ensureTaskScheduleSchema } from "../tasks/schedule/schema.ts"
@@ -3737,6 +3738,11 @@ export class RunnerStore {
     } catch {
       return this.repository.projectDirectory
     }
+  }
+  /** Where Git reads for the plan run: its home, or the project checkout once that is removed. */
+  planGitDirectory(planID: string): string {
+    const home = this.planWorkspaceDirectory(planID)
+    return existsSync(home) ? home : this.repository.projectDirectory
   }
   planWorkspaceKey(planID: string): string {
     const plan = this.plan(planID)

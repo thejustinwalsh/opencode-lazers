@@ -6,6 +6,7 @@ import { fingerprint } from "../identity.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { cleanupRevisionStamp } from "../observability/cleanup-revision.ts"
 import { gitAsync, registeredWorktreePaths } from "./artifacts.ts"
+import { planIs } from "./identity-read.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import type { WorktreeLocationRetirement } from "./host.ts"
 import { PlanInput } from "./schema.ts"
@@ -67,7 +68,7 @@ function integrationTargetPayload(
     db
       .query<{ payload: string }, [string]>(
         `SELECT payload FROM runner_transitions
-         WHERE plan_id=? AND task_id IS NULL AND event='INTEGRATION_RECORDED'
+         WHERE ${planIs(db, "runner_transitions")} AND task_id IS NULL AND event='INTEGRATION_RECORDED'
          ORDER BY id DESC LIMIT 1`,
       )
       .get(planID),
@@ -310,7 +311,7 @@ export class WorktreeCleanup {
     try {
       const proof = await proofForArtifact(
         (run) => this.runtime.store.repository.read(run),
-        this.runtime.store.planWorkspaceDirectory(attempt.plan_id),
+        this.runtime.store.planGitDirectory(attempt.plan_id),
         {
           artifact: attempt.artifact,
           attemptID: attempt.id,
@@ -355,7 +356,7 @@ export class WorktreeCleanup {
           .get(workspace)?.base_commit,
     )
     const target = this.recordedIntegrationTarget(planID)
-    const directory = this.runtime.store.planWorkspaceDirectory(planID)
+    const directory = this.runtime.store.planGitDirectory(planID)
     const result = await headContained(directory, head, target?.head ?? "HEAD", base)
     if (result.status === "contained") return
     throw new Error(

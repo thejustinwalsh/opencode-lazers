@@ -1,43 +1,27 @@
 import type { StoredIntegrationTarget } from "../../code-review/integrations/target-store.ts"
-import { gitAsync } from "../artifacts.ts"
-import { resolveLocalTargetHead } from "../integration/target-ref.ts"
-import type { PlanWorkspaceObservation } from "./binding.ts"
+import { containedTargetHead } from "../integration/target-ref.ts"
 
 export type PlanFinishSource =
-  | { status: "ready"; base: string }
-  | { status: "different-targets" }
-  | { status: "target-unavailable"; reason: string }
+  { status: "ready"; base: string } | { status: "target-unavailable"; reason: string }
 
-/** Select and freshly prove the source used to combine accepted task artifacts. */
+/**
+ * The source the accepted task artifacts are combined on: the one selected target's current head,
+ * otherwise the plan's submitted base. Tasks that land on different targets are still combined, on
+ * the base they share.
+ */
 export async function resolvePlanFinishSource(input: {
-  home: PlanWorkspaceObservation
+  directory: string
   projectID: string
-  sourceMode: "home-head" | "explicit-baseline" | undefined
   baseCommit: string
   targets: readonly StoredIntegrationTarget[]
 }): Promise<PlanFinishSource> {
-  const distinctTargets = [
-    ...new Map(input.targets.map((target) => [target.target.id, target])).values(),
-  ]
-  if (distinctTargets.length > 1) return { status: "different-targets" }
-  const selectedTarget = distinctTargets[0]
-  if (!selectedTarget)
-    return {
-      status: "ready",
-      base: input.sourceMode === "explicit-baseline" ? input.baseCommit : input.home.head,
-    }
-
+  const distinct = [...new Map(input.targets.map((item) => [item.target.id, item.target])).values()]
+  const [target] = distinct
+  if (!target || distinct.length > 1) return { status: "ready", base: input.baseCommit }
   try {
-    if (selectedTarget.target.projectID !== input.projectID)
+    if (target.projectID !== input.projectID)
       throw new Error("The selected integration target belongs to another project.")
-    const base = await resolveLocalTargetHead(input.home.directory, selectedTarget.target.branch)
-    await gitAsync(input.home.directory, [
-      "merge-base",
-      "--is-ancestor",
-      selectedTarget.target.baseRevision,
-      base,
-    ])
-    return { status: "ready", base }
+    return { status: "ready", base: await containedTargetHead(input.directory, target) }
   } catch (error) {
     return {
       status: "target-unavailable",

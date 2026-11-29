@@ -14,6 +14,7 @@ import type { SchedulingReservation } from "./scheduling-selection.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import {
   dispatchSelectedRunnerCandidates,
+  type AdmissionTurn,
   type RunnerDispatchResult,
 } from "./capacity/runner-dispatch.ts"
 import type { AttemptAdvance } from "./attempt-advance.ts"
@@ -625,8 +626,8 @@ export class PlanStep {
       await this.delegatedAgentCapacity.cancelRunnerQueue(plan.id, [
         ...new Set([...selected.map((node) => node.task_id), ...activeTaskIDs]),
       ])
-      await dispatchSelectedRunnerCandidates(selected, (node) =>
-        this.dispatchCandidate(plan!, node, fence, admissionRequests.get(node.task_id)!),
+      await dispatchSelectedRunnerCandidates(selected, (node, turn) =>
+        this.dispatchCandidate(plan!, node, fence, admissionRequests.get(node.task_id)!, turn),
       )
       return
     }
@@ -681,10 +682,11 @@ export class PlanStep {
     node: NodeRow,
     fence: number,
     admissionRequestID: string,
+    turn?: AdmissionTurn,
   ): Promise<RunnerDispatchResult> {
     try {
       return await this.timed("step:dispatch", () =>
-        this.dispatch(plan, node, fence, admissionRequestID),
+        this.dispatch(plan, node, fence, admissionRequestID, turn),
       )
     } catch (error) {
       const current = this.store.plan(plan.id)

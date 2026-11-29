@@ -29,6 +29,11 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
     actions: ["run", "reconcile", "cancel"],
   },
   {
+    name: "integration-target",
+    match: /^Plan integration target unavailable/,
+    actions: ["integration-target", "reconcile", "cancel"],
+  },
+  {
     name: "retained-repair",
     match: /^Retained (repair|worker)/,
     actions: ["retained-repair", "reconcile", "cancel"],

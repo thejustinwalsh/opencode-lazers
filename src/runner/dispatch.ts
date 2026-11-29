@@ -24,6 +24,7 @@ import { projectTaskPrerequisiteIntegrationRows } from "./integration/task-prere
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { schedulingConflict } from "./scheduling-selection.ts"
 import { resolveDispatchSource } from "./plan-workspace/dispatch-source.ts"
+import type { AdmissionTurn } from "./capacity/runner-dispatch.ts"
 
 import type { RuntimeCore } from "./runtime-core.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
@@ -155,6 +156,7 @@ export class Dispatch {
       target.baseline,
       this.artifactEvidence,
       target.target.target.id,
+      this.directory,
     )
   }
 
@@ -190,6 +192,8 @@ export class Dispatch {
       gitAsync,
       input.candidateBaseline,
       this.artifactEvidence,
+      undefined,
+      this.directory,
     )
   }
 
@@ -301,6 +305,8 @@ export class Dispatch {
       gitAsync,
       candidateBaseline,
       this.artifactEvidence,
+      undefined,
+      this.directory,
     )
   }
 
@@ -313,11 +319,15 @@ export class Dispatch {
     input: PlanInput,
     previousBase: string | undefined,
   ) {
-    const home = await this.core.observePlanWorkspace(plan.body, plan.id)
     if (JSON.parse(plan.body).workspaceMode === undefined && attempts.length)
       input.workspaceMode = this.store.isPlanHomeWorkspace(plan.id, attempts.at(-1)!.workspace)
         ? "shared"
         : "isolated"
+    // Only a shared attempt runs in the plan home, so only it needs that checkout as recorded.
+    const home =
+      input.workspaceMode === "shared"
+        ? await this.core.observePlanWorkspace(plan.body, plan.id)
+        : undefined
     const selectedTarget = new CodeReviewIntegrationTargetStore(
       this.store.repository,
     ).targetForTask(taskID)
@@ -385,7 +395,13 @@ export class Dispatch {
     })
   }
 
-  async dispatch(plan: PlanRow, node: NodeRow, fence: number, admissionRequestID: string) {
+  async dispatch(
+    plan: PlanRow,
+    node: NodeRow,
+    fence: number,
+    admissionRequestID: string,
+    turn?: AdmissionTurn,
+  ) {
     // Work queued before the project had a config (or before this rule) must not dead-end: the
     // plan's Architect gets the same actionable refusal through the hold path, and the tick
     // releases the hold once a config exists.
@@ -489,6 +505,7 @@ export class Dispatch {
       costEstimate: { status: "unavailable", currency: "USD", kind: "equivalent-api" },
     }
     let attempt!: AttemptRow
+    await turn?.ready
     const admitted = this.store.fencedAtomic(this.owner, fence, (db) => {
       const current = this.store.plan(plan.id)
       const currentNode = this.store
@@ -532,6 +549,7 @@ export class Dispatch {
       attempt = this.store.attempts(plan.id).find((a) => a.id === id)!
       return "admitted" as const
     })
+    turn?.done()
     if (admitted !== "admitted") {
       if (admitted === "stale")
         await this.delegatedAgentCapacity.cancelRunnerRequest(admissionRequestID)

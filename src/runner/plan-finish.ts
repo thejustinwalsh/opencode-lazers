@@ -25,7 +25,6 @@ import type { VerificationReview } from "./verification-review.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { resolvePlanFinishSource } from "./plan-workspace/finish-source.ts"
-import type { PlanWorkspaceObservation } from "./plan-workspace/binding.ts"
 
 /** What `PlanFinish` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type PlanFinishDeps = {
@@ -106,19 +105,9 @@ export class PlanFinish {
     return this.core.dataDirectory
   }
 
-  private async observeFinishHome(plan: PlanRow): Promise<PlanWorkspaceObservation | undefined> {
-    try {
-      return await this.core.observePlanWorkspace(plan.body, plan.id)
-    } catch (error) {
-      this.hold(plan, `Plan workspace unavailable: ${errorText(error)}`)
-      return undefined
-    }
-  }
-
   private async finishTargetBase(
     plan: PlanRow,
     input: ReturnType<typeof PlanInput.parse>,
-    home: PlanWorkspaceObservation,
   ): Promise<string | undefined> {
     const targetStore = new CodeReviewIntegrationTargetStore(this.store.repository)
     const targets = input.integrationOrder.flatMap((taskID) => {
@@ -126,16 +115,11 @@ export class PlanFinish {
       return target ? [target] : []
     })
     const source = await resolvePlanFinishSource({
-      home,
+      directory: this.directory,
       projectID: this.core.projectID,
-      sourceMode: input.home?.sourceMode,
       baseCommit: input.baseCommit,
       targets,
     })
-    if (source.status === "different-targets") {
-      this.hold(plan, "Plan tasks select different integration targets; reconcile the plan target.")
-      return undefined
-    }
     if (source.status === "target-unavailable") {
       this.hold(plan, `Plan integration target unavailable: ${source.reason}`)
       return undefined
@@ -148,15 +132,12 @@ export class PlanFinish {
     input: ReturnType<typeof PlanInput.parse>,
   ): Promise<
     | {
-        home: PlanWorkspaceObservation
         nodes: NodeRow[]
         branches: string[]
         combinedBase: string
       }
     | undefined
   > {
-    const home = await this.observeFinishHome(plan)
-    if (!home) return undefined
     const nodes = this.store.nodes(plan.id)
     const branches = input.integrationOrder.flatMap((taskID) => {
       const node = nodes.find((candidate) => candidate.task_id === taskID)
@@ -166,9 +147,9 @@ export class PlanFinish {
       this.hold(plan, "An accepted task artifact is missing from the integration order")
       return undefined
     }
-    const combinedBase = await this.finishTargetBase(plan, input, home)
+    const combinedBase = await this.finishTargetBase(plan, input)
     if (!combinedBase) return undefined
-    return { home, nodes, branches, combinedBase }
+    return { nodes, branches, combinedBase }
   }
 
   private async startFinish(plan: PlanRow) {
@@ -185,15 +166,8 @@ export class PlanFinish {
   async finish(plan: PlanRow, fence: number) {
     const start = await this.startFinish(plan)
     if (!start) return
-    const {
-      verificationPlanVersion,
-      sourceGeneration,
-      input,
-      home,
-      nodes,
-      branches,
-      combinedBase,
-    } = start
+    const { verificationPlanVersion, sourceGeneration, input, nodes, branches, combinedBase } =
+      start
     const reconcileTransition = this.store.latestTransition<Record<string, unknown>>(
       plan.id,
       null,
@@ -226,8 +200,8 @@ export class PlanFinish {
     const acceptedInputsCurrent = () => acceptedNodesCurrent()
     try {
       artifact = await canonicalCombinedArtifact(
-        home.directory,
-        await combineArtifacts(home.directory, combinedBase, branches),
+        this.directory,
+        await combineArtifacts(this.directory, combinedBase, branches),
         [],
       )
     } catch (error) {
@@ -243,8 +217,11 @@ export class PlanFinish {
             attempts.at(-1) && this.store.isPlanHomeWorkspace(plan.id, attempts.at(-1)!.workspace),
           )
         : input.workspaceMode === "shared"
-    let workspace = home.directory
-    if (!shared || !(await artifactUnchanged(home.directory, artifact))) {
+    // A shared home verifies in place only while it holds exactly this artifact; otherwise the
+    // checks run in their own worktree and the user's checkout is left alone.
+    const home = this.core.planWorkspaceDirectory(plan.body)
+    let workspace = home
+    if (!shared || !existsSync(home) || !(await artifactUnchanged(home, artifact))) {
       const existing = this.store
         .effects(plan.id)
         .find(

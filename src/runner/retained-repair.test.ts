@@ -1088,7 +1088,7 @@ test("source-landed artifacts and an actually dispatched dependent cannot reopen
   expect(dependent.prompts).toHaveLength(2)
 })
 
-test("dispatched cross-plan dependents and effective scope reservations reject unchanged", async () => {
+test("dispatched cross-plan dependents reject unchanged and a scope reservation queues the repair", async () => {
   const crossPlan = fixture()
   await accept(crossPlan)
   addActivePlanAttempt(crossPlan, { afterPlans: [crossPlan.planID] })
@@ -1105,15 +1105,18 @@ test("dispatched cross-plan dependents and effective scope reservations reject u
   const reservation = fixture()
   await accept(reservation)
   addActivePlanAttempt(reservation, { writeScope: ["result-0.txt"] })
-  const beforeReservation = reservation.store.plan(reservation.planID)
-  await expect(
-    reservation.runtime.command(retainedRepairCommand(reservation), "owner"),
-  ).rejects.toThrow("conflicting reservation")
-  expect(reservation.store.plan(reservation.planID)).toEqual(beforeReservation)
-  expect(reservation.prompts).toHaveLength(1)
+  const attempt = reservation.store.attempts(reservation.planID)[0]!
   expect(
-    reservation.store.latestRetainedRepair(reservation.planID, reservation.tasks[0]!.id),
-  ).toBeUndefined()
+    await reservation.runtime.command(retainedRepairCommand(reservation), "owner"),
+  ).toMatchObject({ status: "retained-repair-requested", attemptID: attempt.id })
+  await reservation.runtime.tick()
+  // The repair waits for the reservation: its worker receives nothing and is not replaced.
+  expect(reservation.prompts).toHaveLength(1)
+  expect(reservation.store.attempts(reservation.planID)).toHaveLength(1)
+  expect(reservation.store.attempts(reservation.planID)[0]).toMatchObject({
+    id: attempt.id,
+    state: "preparing",
+  })
 })
 
 test("a failed retained repair holds the same attempt for decision without automatic replacement", async () => {
