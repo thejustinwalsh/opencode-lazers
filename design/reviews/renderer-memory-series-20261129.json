@@ -1,0 +1,200 @@
+{
+  "sourceCommit": "7999c3fbb",
+  "scope": "Regular Desktop 2.4.1; renderer heap snapshots, not whole-process or GPU footprint",
+  "model": {
+    "repository": "LiquidAI/d1-omni-600M",
+    "revision": "02b55d7076f15129e59ab3f94783f32c4b088674",
+    "runtimeRevision": "625c05e0834753302aef41a122e7121f6c6e3276"
+  },
+  "phases": [
+    {
+      "phase": "s0-warm",
+      "requestedAtUnixMs": 1795930630904,
+      "readyObservedAtUnixMs": 1795930675524,
+      "snapshot": "leak-s0-warm-20261129.heapsnapshot",
+      "snapshotSelfBytes": 542645032,
+      "arrayBufferBytes": 269168955,
+      "pluginSourceBytes": 181265708,
+      "pluginSourceStrings": 5,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s1-after-18",
+      "requestedAtUnixMs": 1795930756868,
+      "readyObservedAtUnixMs": 1795930815398,
+      "snapshot": "leak-s1-after18-20261129.heapsnapshot",
+      "snapshotSelfBytes": 544940432,
+      "arrayBufferBytes": 269168507,
+      "pluginSourceBytes": 181265708,
+      "pluginSourceStrings": 5,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s2-after-36",
+      "requestedAtUnixMs": 1795930909688,
+      "readyObservedAtUnixMs": 1795931090977,
+      "snapshot": "leak-s2-after36-20261129.heapsnapshot",
+      "snapshotSelfBytes": 546305767,
+      "arrayBufferBytes": 269171403,
+      "pluginSourceBytes": 181265708,
+      "pluginSourceStrings": 5,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s3-two-gui-replacements-rewarmed",
+      "requestedAtUnixMs": 1795931408040,
+      "readyObservedAtUnixMs": 1795931455736,
+      "snapshot": "leak-s3-gui-replaced-20261129.heapsnapshot",
+      "snapshotSelfBytes": 722250888,
+      "arrayBufferBytes": 269455347,
+      "pluginSourceBytes": 326279196,
+      "pluginSourceStrings": 9,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s4-fresh-inspector-same-residency",
+      "requestedAtUnixMs": 1795931629844,
+      "readyObservedAtUnixMs": 1795931689935,
+      "snapshot": "leak-s4-fresh-inspector-20261129.heapsnapshot",
+      "snapshotSelfBytes": 709228041,
+      "arrayBufferBytes": 269457163,
+      "pluginSourceBytes": 326279196,
+      "pluginSourceStrings": 9,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s5-more-equivalent-replacements-rewarmed",
+      "requestedAtUnixMs": 1795932176573,
+      "readyObservedAtUnixMs": 1795932345535,
+      "snapshot": "leak-s5-repeated-reloads-20261129.heapsnapshot",
+      "snapshotSelfBytes": 963960386,
+      "arrayBufferBytes": 269887055,
+      "pluginSourceBytes": 543798800,
+      "pluginSourceStrings": 15,
+      "d1EmbeddingTables": 1
+    },
+    {
+      "phase": "s6-canonical-window-reload-d1-rewarmed",
+      "requestedAtUnixMs": 1795932832803,
+      "readyObservedAtUnixMs": 1795932937691,
+      "snapshot": "leak-s6-window-reset-20261129.heapsnapshot",
+      "snapshotSelfBytes": 424904018,
+      "arrayBufferBytes": 269030167,
+      "pluginSourceBytes": 72506348,
+      "pluginSourceStrings": 2,
+      "d1EmbeddingTables": 1
+    }
+  ],
+  "fixedInputReplay": {
+    "requests": 36,
+    "tokensPerRequest": 83,
+    "question": "names_code",
+    "sameWeights": true
+  },
+  "guiReplacement": {
+    "generatedFileWrites": 4,
+    "additionalTypegpuWarnings": 5,
+    "semanticChanges": "Generated-file comments and canonical rebuilds only",
+    "canonicalBundleRestored": true
+  },
+  "moduleOnlyProbe": {
+    "engine": "Node v26.9.0",
+    "setupExecuted": false,
+    "gpuExecuted": false,
+    "hostFacades": true,
+    "samples": [
+      {
+        "mode": "actual",
+        "stage": 0,
+        "at": 1795932800727,
+        "heapUsed": 4755624
+      },
+      {
+        "mode": "actual",
+        "stage": 1,
+        "at": 1795932801338,
+        "heapUsed": 76249560,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": 2,
+        "at": 1795932801609,
+        "heapUsed": 121023216,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": 3,
+        "at": 1795932801891,
+        "heapUsed": 121058392,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": 4,
+        "at": 1795932802084,
+        "heapUsed": 121078424,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": 5,
+        "at": 1795932802268,
+        "heapUsed": 121120856,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": 6,
+        "at": 1795932802459,
+        "heapUsed": 121127288,
+        "hasEntry": true
+      },
+      {
+        "mode": "actual",
+        "stage": "no-entry",
+        "at": 1795932802477,
+        "heapUsed": 121144128
+      }
+    ]
+  },
+  "rawSnapshotsDirectory": "/Users/tjw/Documents/ChatGPT/opencode-lazers/.cache/driver",
+  "privacy": "Raw snapshots and source strings remain private and are excluded from release assets.",
+  "repairCheck": {
+    "sourceCommit": "d480475f4",
+    "serviceActivatedAtUnixMs": 1795934898046,
+    "windowReload": false,
+    "request": {
+      "inputTokens": 83,
+      "outputTokens": 0,
+      "elapsedMs": 4332.952542,
+      "answer": 0.31278198261323054
+    },
+    "phases": [
+      {
+        "phase": "repaired-loaded",
+        "requestedAtUnixMs": 1795934960532,
+        "readyObservedAtUnixMs": 1795934989687,
+        "snapshot": "leak-s7-repaired-loaded-20261129.heapsnapshot",
+        "snapshotSelfBytes": 686110676,
+        "arrayBufferBytes": 269459419,
+        "pluginSourceBytes": 290037904,
+        "pluginSourceStrings": 8,
+        "d1EmbeddingTables": 1
+      },
+      {
+        "phase": "repaired-unloaded",
+        "requestedAtUnixMs": 1795935083782,
+        "readyObservedAtUnixMs": 1795935117385,
+        "snapshot": "leak-s8-repaired-unloaded-20261129.heapsnapshot",
+        "snapshotSelfBytes": 405139836,
+        "arrayBufferBytes": 576059,
+        "pluginSourceBytes": 290037904,
+        "pluginSourceStrings": 8,
+        "d1EmbeddingTables": 0
+      }
+    ],
+    "scope": "Regular Desktop load and explicit unload; host source-retention patch not installed"
+  }
+}

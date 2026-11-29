@@ -1,69 +1,132 @@
-# Regular Desktop renderer memory — 2026-11-29
+# Renderer memory and lifecycle corrections — 2026-11-29
 
-The long-lived renderer still has a memory failure. D1 also deliberately retains a CPU embedding table. Neither observation proves a new ruNNtime regression.
+LAZERS lifecycle corrections are implemented for GUI subscriptions, Changes
+readers, inference, audio controls, keyboard bindings and the settings-read
+cache. A separate OpenCode host observer leak is reproduced with a tested
+source patch. That host patch is not installed; do not claim that the whole
+Desktop retention failure is closed.
 
-## Crash and restart
+No production automatic window reload was found in `src/` or `scripts/`.
+Window reloads require a user request. They are not memory recovery.
 
-The regular Desktop renderer exited with signal 5 at `2026-11-29T04:56:50Z`. The OpenCode service and native workers continued. The driver exported logs and relaunched the regular Desktop without creating another profile or changing model settings.
+## Controlled renderer measurements
 
-`src/webgpu/runtime.ts`'s `heap()` reads `performance.memory.usedJSHeapSize` and `jsHeapSizeLimit`. Its inference trace for request `c7a8728f-3def-4f16-9096-25e39b03350f` recorded:
+[The aggregate](renderer-memory-series-20261129.json) records seven heap
+snapshots from the regular OpenCode 2.4.1 Desktop at source `7999c3fbb`. Every
+phase has the same pinned D1 model and one 268,435,456-byte CPU embedding table.
+Native workers continued. These are sums of heap-snapshot node self sizes,
+including native backing stores, not physical GPU memory or process RSS.
 
-| Field            |         Bytes |
-| ---------------- | ------------: |
-| `jsHeapBytes`    | 4,731,711,031 |
-| `heapLimitBytes` | 4,395,630,592 |
+| Phase                               | Snapshot self bytes | ArrayBuffer bytes | GUI source bytes | Source strings |
+| ----------------------------------- | ------------------: | ----------------: | ---------------: | -------------: |
+| Warm D1                             |         542,645,032 |       269,168,955 |      181,265,708 |              5 |
+| After 18 repeated questions         |         544,940,432 |       269,168,507 |      181,265,708 |              5 |
+| After 36 repeated questions         |         546,305,767 |       269,171,403 |      181,265,708 |              5 |
+| Equivalent GUI replacements         |         722,250,888 |       269,455,347 |      326,279,196 |              9 |
+| Fresh inspector session             |         709,228,041 |       269,457,163 |      326,279,196 |              9 |
+| More equivalent GUI replacements    |         963,960,386 |       269,887,055 |      543,798,800 |             15 |
+| Earlier manual window-reset control |         424,904,018 |       269,030,167 |       72,506,348 |              2 |
 
-These are renderer heap counters, not GPU residency or total process memory. The crash coincides with heap pressure; the OS crash stack does not identify a retaining object or establish the complete cause.
+Thirty-six D1 questions added 3,660,735 snapshot bytes and 2,448 ArrayBuffer
+bytes. Equivalent GUI replacements added retired source generations rather
+than model copies. Closing and reopening DevTools did not release those
+sources. The earlier manual window reset released 539,056,368 snapshot bytes;
+it is a diagnostic control, not a product fix or an automatic action.
 
-Private diagnostic artifacts remain outside tracked source:
+## Implemented LAZERS corrections
 
-- `/Users/tjw/Downloads/opencode-debug-20261129T045811.zip`
-- `/Users/tjw/Library/Logs/DiagnosticReports/OpenCode Helper (Renderer)-2026-11-28-235721.ips`
-- `.cache/driver/d1-fresh-load-20261129.heapprofile`
-- `.cache/driver/d1-repeat-20261129.heapprofile`
-- `.cache/driver/d1-retainers-20261129.heapsnapshot`
+- `rpcStreamsTransport()` aborts its event subscription when its last listener
+  leaves. Its retry wait ends on abort. Immediate resubscription gets a new
+  controller; completion of the old iterator cannot clear the new one.
+- `ReviewSession.dispose()` removes its parent listener, aborts work and clears
+  source texts, built diffs, views, versions, row signals and `onItem`. Its parent
+  callback uses a `WeakRef` because the parent does not own a closed reader.
+  Solid cleanup disposes the reader; an already-aborted parent prevents startup.
+- `createInferenceRuntime()` calls the existing idempotent `dispose()` on Solid
+  owner cleanup as well as context abort. Disposal stops its timer, removes its
+  parent listener and clears transcript callbacks. `ExclusiveModels` and the
+  lease/disposal handshake retain strong ownership until GPU cleanup completes.
+- `registerDictation()`, `registerReadAloud()` and `modifierTracker()` stop their
+  operations and remove listeners on Solid owner cleanup. Keyboard disposal
+  clears handler arrays and removes the tracker entry, even before context abort.
+- `readFeatureSettings()` weakly keys object, function and unregistered-symbol
+  authorities. Fixed primitive authorities retain shared polling behavior.
+  Existing ephemeral strong-key entries migrate without changing stored settings.
 
-Do not publish heap snapshots: they contain live application data.
+The new regressions failed before their corresponding corrections. The cache
+collection probe retained 20 of 20 discarded authorities before the correction
+and zero afterward. The shared-read test still coalesces 54 concurrent polls.
+The affected suite passes 69 tests / 383 assertions across 13 files. It includes
+real-frame stream remounts, the 31-file registered Changes renderer lifecycle,
+owner-only audio cancellation, and inference loss/disposal fault injection.
+`bun run verify` passes with existing lint warnings and no errors.
 
-## Fresh regular Desktop observations
+### Regular Desktop load and disposal
 
-A fresh local D1 question completed in 4,551 ms, including load. The subsequent single-question comparison completed all 72 requests across four models, including 18 local D1 requests. After diagnostic garbage collection, DevTools showed 277 MB for the main renderer. A later repeated-input run completed 18 more D1 requests in 12,746 ms total. The later snapshot showed approximately 517 MB.
+The canonical bundles were rebuilt and the existing service reloaded through
+`client.location.reload()` in 1,807 ms. Both existing worker session IDs stayed
+active. No window reload occurred. The real pinned D1 request completed in
+4,333 ms with 83 input tokens and the same `names_code` answer as the earlier
+series (`0.31278198261323054`).
 
-These are different residency/time points with native integrations and GUI updates continuing. Their difference does not establish per-request leakage. Neither run reproduced the old renderer's 4.73 GB heap. Fresh-run success does not qualify long-lived stability.
+The driver used the existing **Unload from GPU** action, without changing the
+15-minute keep-alive preference, then captured a fresh heap:
 
-## Proven CPU allocation
+| State                 | Snapshot self bytes | ArrayBuffer bytes | D1 CPU tables | GUI source bytes |
+| --------------------- | ------------------: | ----------------: | ------------: | ---------------: |
+| D1 loaded             |         686,110,676 |       269,459,419 |             1 |      290,037,904 |
+| After explicit unload |         405,139,836 |           576,059 |             0 |      290,037,904 |
 
-The later heap snapshot contains one `system / JSArrayBufferData` allocation of **268,435,456 bytes (256 MiB)**. Its incoming reference chain is:
+Disposal released 280,970,840 snapshot bytes, including the entire D1 embedding
+table. The identical source retention before and after model unload separates
+that host leak from model residency. These snapshots still do not measure
+physical GPU memory. During profiling the indicator briefly showed a timeout
+and returned to Available without a driver reload. DevTools is closed; the
+model is unloaded and loads on the next request. Radar still shows both workers.
+
+## OpenCode host correction
+
+The strong retainer path is:
 
 ```text
-D1 model.encoder
-  → Trunk.embed_tokens
-  → Embedding.weight
-  → CpuParameter._data
-  → Float32Array
-  → ArrayBuffer
-  → backing_store (268,435,456 bytes)
+native session signal.observers → observer.fn → input.owner.context
+  → plugin context → windowEntry → setup → compiled GUI source
 ```
 
-The snapshot's minified classes are `qO` (model), `lCe` (trunk), `sD` (embedding) and `WE` (CPU parameter). The properties above establish identity without relying on class-name guesses.
+The observer maps to `createSessionStore()`'s `createRenderEffect()` in the
+installed host source. `PluginHost` calls `prepare()` outside the plugin root;
+`store.dispose()` stops opened stores but leaves the observer attached. A probe
+using the actual extracted host module retains 20 disposed owners and executes
+20 stale observers. Giving that watcher an explicit root and stopping it in
+`dispose()` reduces both counts to zero.
 
-The exact installed ruNNtime pin, `625c05e0834753302aef41a122e7121f6c6e3276`, declares in `packages/runntime/src/zoo/d1/model.ts`:
+[The host patch and reproduction](../contributions/opencode-session-store-lifetime/README.md)
+are durable. OpenCode v2.4.2 contains the same affected host code. This correction
+must land in OpenCode; LAZERS does not mutate private host owners or patch the
+installed signed archive. Its activation and a post-fix Desktop heap series
+remain pending. The whole Desktop leak is not closed by the LAZERS unit tests.
 
-```ts
-vocab: 65536,
-hidden: 1024,
-// Trunk
-readonly embed_tokens = new nn.Embedding(D1.vocab, D1.hidden, { device: 'cpu' });
-```
+## D1 residency and prior crash
 
-`packages/runntime/src/core/nn/layers.ts`'s `Embedding` creates a `CpuParameter` for that option. `Embedding.gather()` reads its CPU table; `Embedding.forward()` uploads only selected token rows. Therefore this is a CPU-resident weight table, **not a redundant full CPU copy of an uploaded GPU table**. Its FP32 size is `65536 × 1024 × 4 = 268435456` bytes.
+The actual pinned model is `LiquidAI/d1-omni-600M`, revision
+`02b55d7076f15129e59ab3f94783f32c4b088674`, through ruNNtime
+`625c05e0834753302aef41a122e7121f6c6e3276`.
+`Trunk.embed_tokens` in `packages/runntime/src/zoo/d1/model.ts` uses
+`new nn.Embedding(D1.vocab, D1.hidden, { device: 'cpu' })`. Its 65,536 × 1,024
+FP32 table occupies 268,435,456 bytes. `Embedding.forward()` uploads selected
+rows; this is not a duplicate full CPU copy of a GPU table. The snapshot chain
+is `model.encoder → embed_tokens → weight → CpuParameter._data → Float32Array`.
+[The November 15 report](runntime-desktop-memory-20261115.md) already records
+this allocation. Moving it is a separate model implementation change, not the
+fix for retired GUI generations.
 
-`git blame` attributes this declaration to `4e887c81` from November 5. [The November 15 measurement](runntime-desktop-memory-20261115.md) already records the same 268,435,456-byte CPU table. [The Q8 conversion notes](../../contributions/runntime/d1-q8/README.md) state that the token embedding remains floating point. This CPU residency is existing behavior, not a newly introduced regression. Eliminating resident CPU weights remains incomplete for D1.
+The old regular renderer exited with signal 5 at `2026-11-29T04:56:50Z` after
+several days. `src/webgpu/runtime.ts`'s `heap()` recorded
+`jsHeapBytes: 4731711031`, `heapLimitBytes: 4395630592` and renderer lag of
+2,186 ms. Those counters indicate heap pressure, not total GPU residency; the
+OS stack does not establish the final allocation that caused the crash.
 
-The snapshot also contains four approximately 36.24 MB plugin-source strings. This proves source retention at that instant, not an unbounded reload leak or the cause of the earlier crash. Allocation sampling attributes roughly 7 MB to tokenizer JSON parsing and approximately 4 MB to token maps during the later capture; samples are not a complete heap accounting.
-
-## Remaining diagnosis
-
-The D1 table explains 268 MB, not the complete 4.73 GB pre-crash heap. Determine retained growth across repeated requests and GUI generation replacement with residency recorded at every sample. Check unload by object reachability and GPU disposal, rather than treating a low post-restart heap as a fix. No production memory correction landed in this observation.
-
-A GPU-resident embedding would move this table out of the JS heap but still consume unified memory. A disk-backed row reader could reduce resident weight bytes; Omni already uses that pattern. Neither correction alone explains or closes the long-lived renderer failure.
+Private artifacts stay outside tracked source: the debug export at
+`/Users/tjw/Downloads/opencode-debug-20261129T045811.zip`, the OS renderer crash
+report, and the seven `.cache/driver/leak-s*-20261129.heapsnapshot` files.
+Do not publish heap snapshots or include them in release assets.
