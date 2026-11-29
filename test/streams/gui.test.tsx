@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { createStreamsService, type StreamsService } from "../../src/streams/rpc.ts"
 import type { ChangedEvent, StreamsTransport } from "../../src/streams/gui.ts"
 import type { StreamFrame } from "../../src/streams/contract.ts"
+import { STREAM_LEASE_MS } from "../../src/streams/contract.ts"
 import { seedItems, testPool, type SeededDatabase } from "../../src/streams/test-harness.ts"
 import type { ReaderPool } from "../../src/streams/pool.ts"
 
@@ -212,6 +213,79 @@ async function recoveryHarness(anchor: "head" | "tail" = "head") {
     },
   }
 }
+
+test("an initially unavailable RPC reopens on resync without duplicating an in-flight retry", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const service = createStreamsService({ pool, changed: () => {} })
+  const wired = wire(service)
+  const retry = Promise.withResolvers<void>()
+  let opens = 0
+  const transport: StreamsTransport = {
+    ...wired.transport,
+    open: async (input) => {
+      opens++
+      if (opens === 1) throw new Error("RPC is unavailable: lazers.streams")
+      await retry.promise
+      return wired.transport.open(input)
+    },
+  }
+  const api = mount(root as never, transport, {
+    filter: {},
+    order: "id",
+    window: 60,
+    anchor: "tail",
+  })
+  try {
+    await until(() => Boolean(api.stream().error()))
+    expect(api.stream().error()?.message).toContain("RPC is unavailable")
+    wired.emit("resync")
+    wired.emit("resync")
+    await tick()
+    expect(opens).toBe(2)
+    retry.resolve()
+    await until(() => api.stream().loaded())
+    expect(api.stream().loaded()).toBe(true)
+    expect(api.stream().error()).toBeUndefined()
+    expect(Number(api.stream().items().at(-1)?.id)).toBe(500)
+    expect(service.size).toBe(1)
+  } finally {
+    retry.resolve()
+    api.dispose()
+    service.dispose()
+    root.remove()
+  }
+})
+
+test("the existing lease check recovers an initial open when no resync arrives", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const service = createStreamsService({ pool, changed: () => {} })
+  const wired = wire(service)
+  let opens = 0
+  const transport: StreamsTransport = {
+    ...wired.transport,
+    open: async (input) => {
+      if (++opens === 1) throw new Error("RPC is unavailable: lazers.streams")
+      return wired.transport.open(input)
+    },
+  }
+  const api = mount(root as never, transport, { filter: {}, order: "id", window: 60 })
+  try {
+    await until(() => Boolean(api.stream().error()))
+    expect(opens).toBe(1)
+    await Bun.sleep(STREAM_LEASE_MS / 3)
+    await until(() => api.stream().loaded())
+    expect(opens).toBe(2)
+    expect(api.stream().loaded()).toBe(true)
+    expect(api.stream().error()).toBeUndefined()
+    expect(Number(api.stream().items()[0]?.id)).toBe(1)
+  } finally {
+    api.dispose()
+    service.dispose()
+    root.remove()
+  }
+})
 
 test("a lost GUI stream resumes its current window rather than its opening position", async () => {
   const h = await recoveryHarness()

@@ -92,6 +92,7 @@ export function createStream<F, C extends Columns>(
       applied: number
       anchor: StreamAnchorInput
       opened: boolean
+      failed: boolean
       retired: boolean
     }
     let current: Opening | undefined
@@ -107,6 +108,7 @@ export function createStream<F, C extends Columns>(
     const apply = (opening: Opening, frame: StreamFrame) => {
       if (!currentOpening(opening) || frame.seq <= opening.applied) return
       opening.applied = frame.seq
+      opening.failed = false
       if (frame.anchor) opening.anchor = frame.anchor
       const bytes = base64ToBytes(frame.data)
       const decoded = readFrame(bytes.buffer, bytes.byteOffset, columns)
@@ -133,6 +135,7 @@ export function createStream<F, C extends Columns>(
           retire(opening)
           return
         }
+        opening.failed = true
         if (failureType(failure) === "unknown_stream" && opening.opened) start(opening.anchor)
         else
           setError(
@@ -150,6 +153,7 @@ export function createStream<F, C extends Columns>(
         applied: -1,
         anchor,
         opened: false,
+        failed: false,
         retired: false,
       }
       current = opening
@@ -182,6 +186,10 @@ export function createStream<F, C extends Columns>(
     }
     const off = transport.onChanged((event) => {
       const opening = current
+      if (event === "resync" && opening?.failed && !opening.opened) {
+        start(opening.anchor)
+        return
+      }
       if (
         opening?.opened &&
         (event === "resync" || (event.stream === opening.stream && event.seq > opening.applied))
@@ -190,7 +198,11 @@ export function createStream<F, C extends Columns>(
     })
     const lease = setInterval(() => {
       const opening = current
-      if (!opening?.opened) return
+      if (!opening) return
+      if (!opening.opened) {
+        if (opening.failed) start(opening.anchor)
+        return
+      }
       transport.touch(opening.stream).then(
         (reply) => {
           if (currentOpening(opening) && !reply.alive) start(opening.anchor)

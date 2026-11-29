@@ -42,7 +42,7 @@ No active revision returns `"no-profile"`, a null revision/date, and zero counts
 schema-invalid active payload returns `"invalid-unreadable"` and preserves its revision and proof
 evidence.
 
-Positive selected-project call, exercised through the registered `lz.streams` handler and a real
+Positive selected-project call, exercised through the registered `lazers.streams` handler and a real
 reader pool in [`test/projects-settings/setup-summary.test.ts`](../../test/projects-settings/setup-summary.test.ts):
 
 ```ts
@@ -59,7 +59,7 @@ proof output tails, or revision history.
 ## Errors and on-demand detail
 
 A successful row with `state: "no-profile"` is different from a stream failure. A missing/unreadable
-transport or source yields the registered `lz.streams` error `stream_failed`; an unknown stream ID
+transport or source yields the registered `lazers.streams` error `stream_failed`; an unknown stream ID
 on later operations yields `unknown_stream`. The GUI `createStream` keeps transport failures in
 `GuiStream.error()` and `loaded()` state. Do not convert either failure or a zero-row response into
 `"no-profile"`.
