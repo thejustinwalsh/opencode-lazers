@@ -44,6 +44,11 @@ import { activeProfileForKey, activateRevision, profileRevisions } from "./profi
 import type { ProfileRevisionRow } from "./profile-store.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
 import type { ProjectsDefaults } from "./overview-store.ts"
+import {
+  readProjectAgentSupplement,
+  writeProjectAgentSupplement,
+} from "./agent-instructions/store.ts"
+import { projectAgentInstructionView } from "./agent-instructions/view.ts"
 
 type Controls = TaskRepository
 
@@ -348,6 +353,40 @@ export function projectsOperations(
         options.wake?.()
       return outcome
     },
+    agentInstructionSupplement(key: string, agentID: string) {
+      if (!projectExists(repository, key))
+        return refuse("PROJECT_MISSING", "That project is not registered.")
+      try {
+        return {
+          ok: true as const,
+          supplement: readProjectAgentSupplement(repository, key, agentID),
+        }
+      } catch (error) {
+        return refuse("SETTING_INVALID", error instanceof Error ? error.message : String(error))
+      }
+    },
+    setAgentInstructionSupplement(input: {
+      key: string
+      agentID: string
+      expectedRevision: number
+      instructions: string | null
+    }) {
+      if (!projectExists(repository, input.key))
+        return refuse("PROJECT_MISSING", "That project is not registered.")
+      try {
+        return {
+          ok: true as const,
+          result: writeProjectAgentSupplement(repository, {
+            projectKey: input.key,
+            agentID: input.agentID,
+            expectedRevision: input.expectedRevision,
+            instructions: input.instructions,
+          }),
+        }
+      } catch (error) {
+        return refuse("SETTING_INVALID", error instanceof Error ? error.message : String(error))
+      }
+    },
     capacityStatus(
       scope: CapacityScope,
     ): { ok: true; status: CapacityStatusView } | Extract<ProjectsOutcome, { ok: false }> {
@@ -407,7 +446,7 @@ export function projectsOperations(
 }
 
 export function registerProjects(
-  ctx: Pick<Plugin.Context, "rpc" | "permission" | "session">,
+  ctx: Pick<Plugin.Context, "rpc" | "permission" | "session" | "agent">,
   repository: Controls,
   options: Parameters<typeof projectsOperations>[1] & {
     /** This location's OpenCode project id, for the caller's session check. */
@@ -446,6 +485,38 @@ export function registerProjects(
         }),
       )
     })
+  const assertAgentInstructionPermission = (
+    sessionID: string,
+    action: "lz-project-agent-instructions-read" | "lz-project-agent-instructions-write",
+    key: string,
+  ) =>
+    Effect.promise(async () => {
+      const session = await Effect.runPromise(
+        ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+      )
+      if (session.id !== sessionID || session.projectID !== options.projectID || !session.agent)
+        throw new Error(
+          "Project agent instructions require a live session in this OpenCode project.",
+        )
+      if (projectKeyOfDirectory(repository, repository.projectDirectory) !== key)
+        throw new Error(
+          "Open the selected project's native location to edit its agent instructions.",
+        )
+      const project = projects(repository).find((candidate) => candidate.key === key)
+      if (!project) throw new Error("That project is not registered.")
+      return Effect.runPromise(
+        ctx.permission.assert({
+          sessionID: Session.ID.make(sessionID),
+          agent: Agent.ID.make(session.agent),
+          action,
+          resources: project.paths.length ? project.paths : [repository.projectDirectory],
+        }),
+      )
+    })
+  const currentAgent = (agentID: string) =>
+    Effect.runPromise(ctx.agent.get({ agentID: Agent.ID.make(agentID) }))
+      .then((agent) => agent.data)
+      .catch(() => null)
   return timedRpc(ctx.rpc).register(Projects, {
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
     startSetup: (input) => Effect.promise(() => operations.startSetup(input.sessionID)),
@@ -461,6 +532,62 @@ export function registerProjects(
       Effect.sync(() => operations.setPause(input.scope, input.paused, input.reason ?? "")),
     setSetting: (input) =>
       Effect.sync(() => operations.setSetting(input.scope, input.name, input.value)),
+    agentInstructions: (input) =>
+      assertAgentInstructionPermission(
+        input.sessionID,
+        "lz-project-agent-instructions-read",
+        input.key,
+      ).pipe(
+        Effect.flatMap(() =>
+          Effect.promise(async () => {
+            const agent = await currentAgent(input.agentID)
+            if (!agent)
+              return {
+                ok: false as const,
+                refusal: "AGENT_NOT_FOUND" as const,
+                message: `OpenCode has no agent named ${input.agentID}.`,
+              }
+            const state = operations.agentInstructionSupplement(input.key, input.agentID)
+            return state.ok
+              ? {
+                  ok: true as const,
+                  view: projectAgentInstructionView(input.key, agent, state.supplement),
+                }
+              : state
+          }),
+        ),
+      ),
+    setAgentInstructions: (input) =>
+      assertAgentInstructionPermission(
+        input.sessionID,
+        "lz-project-agent-instructions-write",
+        input.key,
+      ).pipe(
+        Effect.flatMap(() =>
+          Effect.promise(async () => {
+            const agent = await currentAgent(input.agentID)
+            if (!agent)
+              return {
+                ok: false as const,
+                refusal: "AGENT_NOT_FOUND" as const,
+                message: `OpenCode has no agent named ${input.agentID}.`,
+              }
+            const updated = operations.setAgentInstructionSupplement(input)
+            if (!updated.ok) return updated
+            if (!updated.result.ok)
+              return {
+                ok: false as const,
+                refusal: "REVISION_CONFLICT" as const,
+                message: "Project agent instructions changed since this view was loaded.",
+                current: projectAgentInstructionView(input.key, agent, updated.result.current),
+              }
+            return {
+              ok: true as const,
+              view: projectAgentInstructionView(input.key, agent, updated.result.supplement),
+            }
+          }),
+        ),
+      ),
     capacityStatus: (input) =>
       assertCapacityPermission(input.sessionID, "lz-project-capacity-read", input.scope).pipe(
         Effect.flatMap(() => Effect.sync(() => operations.capacityStatus(input.scope))),

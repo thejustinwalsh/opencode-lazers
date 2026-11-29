@@ -1,12 +1,15 @@
 import { timedHooks } from "../diagnostics/stall-probe.ts"
-import auditSource from "../auditor.md" with { type: "text" }
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Predicate } from "effect"
-import source from "../implementor.md" with { type: "text" }
+import {
+  PACKAGED_AGENT_INSTRUCTIONS,
+  type PackagedAgentID,
+} from "../agents/packaged-instructions.ts"
+import { composePackagedAgentSystem } from "../agents/system-composition.ts"
 import type { RunnerStore } from "./store.ts"
 import { applyAgentRoute } from "../models/agent-route-apply.ts"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
@@ -303,8 +306,11 @@ export function registerWorker(
               : "Runtime-managed task implementation"
           agent.mode = "subagent"
           agent.hidden = true
-          agent.system = [source.trim(), ...(id === "auditor" ? [auditSource.trim()] : [])].join(
-            "\n\n",
+          const packagedID = id as PackagedAgentID
+          agent.system = composePackagedAgentSystem(
+            packagedID,
+            PACKAGED_AGENT_INSTRUCTIONS[packagedID],
+            agent.system,
           )
           applyWorkerModel(id, agent, routes)
           // Preserve native defaults and configured rules before our delegation denials.
@@ -337,8 +343,7 @@ export function registerWorker(
                     later.effect === rule.effect,
                 ),
           )
-          // Preserve the model/effort selected in native OpenCode configuration.
-          delete agent.steps
+          // Preserve native request settings, model/effort, steps and ordinary tools.
         }),
       ),
     )

@@ -206,3 +206,79 @@ as current; reconnect by reopening the same source and scope filter.
   later writes arrive as `changed { stream, seq }`, and `read` returns the current frame. Reopen
   the same source/filter after a lost stream and reapply the new frame; there is no per-scope
   revision field or replayed event log.
+
+## Project agent-instruction supplements
+
+The canonical project's `lazers_settings` rows are the sole durable authority. A supplement is
+keyed by registered project key and native agent ID; it is not written into OpenCode's agent
+configuration and does not change packaged instructions or the native agent definition.
+
+### Registered RPC contract
+
+Both methods are on `lz.projects` and require a live `sessionID` from this OpenCode project, the
+selected registered project `key`, and an `agentID`:
+
+```ts
+agentInstructions({
+  sessionID: string,
+  key: string,
+  agentID: string,
+})
+// -> { ok: true, view: ProjectAgentInstructionView }
+//  | { ok: false, refusal, message }
+
+setAgentInstructions({
+  sessionID: string,
+  key: string,
+  agentID: string,
+  expectedRevision: number,
+  instructions: string | null,
+})
+// -> { ok: true, view: ProjectAgentInstructionView }
+//  | { ok: false, refusal, message, current?: ProjectAgentInstructionView }
+```
+
+`agentInstructions` checks `lz-project-agent-instructions-read`; writes check
+`lz-project-agent-instructions-write`. Both checks target the registered checkouts of the selected
+project. The caller must be in that project's native location, and missing agents return
+`AGENT_NOT_FOUND`. A denied permission or foreign session is an RPC failure, not a refusal payload.
+
+`ProjectAgentInstructionView` is exported from `src/projects/contract.ts`:
+
+```ts
+{
+  projectKey: string
+  agentID: string
+  revision: number
+  packagedBase: string | null
+  nativeSystem: string | null
+  nativeProvenance: {
+    kind: "none" | "agent-registry"
+    description: string
+  }
+  supplement: string | null
+  effectiveInstructions: string
+}
+```
+
+`nativeSystem` is the effective text returned by the native agent registry. OpenCode does not expose
+the source file or config layer for that text. The view omits request headers, request body,
+permissions, model settings, and other agent configuration. `effectiveInstructions` joins the
+packaged base, native system text, and saved supplement without writing the joined result back to
+OpenCode.
+
+### Revision and prompt semantics
+
+- `expectedRevision` is a per-project, per-agent compare-and-set value. A stale write returns
+  `REVISION_CONFLICT` and includes the current view; it does not overwrite the current row.
+- Empty or whitespace-only text clears the supplement. A changed save or clear advances revision;
+  an unchanged save keeps it. The maximum stored supplement is 20,000 characters.
+- Before each prompt, the plugin reads the session's canonical project key and agent ID, then
+  replaces one stable keyed session instruction entry. A worker in a runtime-managed worktree uses
+  its canonical project's settings, not the worktree path. A changed supplement is visible on the
+  next prompt; clearing removes only this keyed entry.
+- The entry is refreshed at prompt admission, so an OpenCode reload does not append duplicate
+  copies or freeze an older supplement in the worker's session. Native system text and the
+  `lazers:packaged-agent:<id>` section remain separate and are preserved.
+- Another project or agent has an independent revision and value. A project key from another
+  location cannot be read or written through the current location's RPC.

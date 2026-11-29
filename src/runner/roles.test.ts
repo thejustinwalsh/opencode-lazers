@@ -16,7 +16,17 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     resource: "/authorized/runntime/packages/runntime/src/zoo/**",
     effect: "ask",
   }
-  const agent = { model, permissions: [customRule] as unknown[] }
+  const agent = {
+    model,
+    system: "Native Implementor instructions.",
+    request: {
+      settings: { timeout: 123 },
+      headers: { "x-native": "preserve" },
+      body: { keep: true },
+    },
+    steps: 7,
+    permissions: [customRule] as unknown[],
+  }
   const auditor = { permissions: [externalRule] as unknown[], model: undefined as unknown }
   let contextHook: ((context: never) => Effect.Effect<void>) | undefined
   let executeHook: ((call: never) => Effect.Effect<void>) | undefined
@@ -82,6 +92,13 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(auditor).toHaveProperty("system", expect.stringContaining("lz-fallow-report"))
   expect(auditor).toHaveProperty("system", expect.stringContaining(workerInstructions.trim()))
   expect(agent.model).toEqual(model)
+  expect(agent.system).toContain("Native Implementor instructions.")
+  expect(agent.request).toEqual({
+    settings: { timeout: 123 },
+    headers: { "x-native": "preserve" },
+    body: { keep: true },
+  })
+  expect(agent.steps).toBe(7)
   expect(agent.permissions).toContainEqual({ action: "*", resource: "*", effect: "allow" })
   expect(agent.permissions).toContainEqual({ action: "read", resource: "*.env", effect: "ask" })
   expect(agent.permissions).toContainEqual(customRule)
@@ -123,7 +140,11 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   await Effect.runPromise(Effect.scoped(registerWorker(ctx, store)))
   expect(agent.permissions).toEqual(permissionsBeforeReplay)
   expect(auditor.permissions).toEqual(auditorPermissionsBeforeReplay)
-  expect(agent).toHaveProperty("system", workerInstructions.trim())
+  expect(agent.system).toContain(workerInstructions.trim())
+  expect(agent.system).toContain("Native Implementor instructions.")
+  expect(
+    agent.system!.match(/<!-- lazers:packaged-agent:lazers-implementor:start -->/g),
+  ).toHaveLength(1)
   expect(agent.permissions).not.toContainEqual({
     action: "lz-worker-catalog",
     resource: "*",

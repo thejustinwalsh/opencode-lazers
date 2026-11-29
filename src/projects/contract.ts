@@ -79,6 +79,8 @@ const Refusal = z.enum([
   "SETTING_INVALID",
   "PROFILE_INVALID",
   "PROJECT_NOT_LOADED",
+  "AGENT_NOT_FOUND",
+  "REVISION_CONFLICT",
 ])
 const Outcome = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(true) }),
@@ -189,6 +191,30 @@ export type ProjectsOutcome = z.infer<typeof Outcome>
 export type ProjectScope = z.infer<typeof Scope>
 export type CapacityScope = z.infer<typeof CapacityScope>
 export type CapacityStatusView = z.infer<typeof CapacityStatus>
+const ProjectAgentInstructionViewSchema = z.strictObject({
+  projectKey: z.string(),
+  agentID: z.string(),
+  revision: z.int().nonnegative(),
+  packagedBase: z.string().nullable(),
+  nativeSystem: z.string().nullable(),
+  nativeProvenance: z.strictObject({
+    kind: z.enum(["none", "agent-registry"]),
+    description: z.string(),
+  }),
+  supplement: z.string().nullable(),
+  effectiveInstructions: z.string(),
+})
+const ProjectAgentInstructionOutcome = z.discriminatedUnion("ok", [
+  z.strictObject({ ok: z.literal(true), view: ProjectAgentInstructionViewSchema }),
+  z.strictObject({
+    ok: z.literal(false),
+    refusal: Refusal,
+    message: z.string(),
+    current: ProjectAgentInstructionViewSchema.optional(),
+  }),
+])
+export type ProjectAgentInstructionView = z.infer<typeof ProjectAgentInstructionViewSchema>
+export type ProjectAgentInstructionOutcome = z.infer<typeof ProjectAgentInstructionOutcome>
 
 /**
  * Owner controls for the project registry: codes, dispatch pause and per-project limits. The
@@ -243,6 +269,32 @@ export const Projects = Rpc.define({
         value: z.json(),
       }),
       output: Outcome,
+    },
+    agentInstructions: {
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        key: z.string().min(1),
+        agentID: z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
+      }),
+      output: ProjectAgentInstructionOutcome,
+    },
+    setAgentInstructions: {
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        key: z.string().min(1),
+        agentID: z
+          .string()
+          .min(1)
+          .max(128)
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
+        expectedRevision: z.int().nonnegative(),
+        instructions: z.string().max(20_000).nullable(),
+      }),
+      output: ProjectAgentInstructionOutcome,
     },
     capacityStatus: {
       input: z.strictObject({ sessionID: z.string().min(1).max(200), scope: CapacityScope }),

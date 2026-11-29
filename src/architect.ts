@@ -2,6 +2,8 @@ import { Agent } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Schema } from "effect"
 import source from "./architect.md" with { type: "text" }
+import { PACKAGED_AGENT_INSTRUCTIONS } from "./agents/packaged-instructions.ts"
+import { composePackagedAgentSystem } from "./agents/system-composition.ts"
 import { applyAgentRoute } from "./models/agent-route-apply.ts"
 import type { AgentRouteReader } from "./models/agent-route-apply.ts"
 
@@ -16,7 +18,7 @@ export const architect = Schema.decodeUnknownSync(Agent.Info)({
   ...Agent.Info.default(Agent.ID.make("architect")),
   ...metadata,
   id: "architect",
-  system: sections[2]!.trim(),
+  system: PACKAGED_AGENT_INSTRUCTIONS.architect,
 })
 
 /**
@@ -31,7 +33,15 @@ export function registerArchitect(
   return ctx.agent.transform((editor) => {
     // In OpenCode 2.2.5, update creates missing IDs. No repository file is needed.
     editor.update(architect.id, (agent) => {
-      Object.assign(agent, structuredClone(architect))
+      agent.name = architect.name
+      agent.description = architect.description
+      agent.mode = architect.mode
+      agent.hidden = architect.hidden
+      agent.system = composePackagedAgentSystem(
+        "architect",
+        PACKAGED_AGENT_INSTRUCTIONS.architect,
+        agent.system,
+      )
       const set = routes?.("architect")
       if (set) applyAgentRoute(agent, set.route)
     })

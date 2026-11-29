@@ -34,7 +34,7 @@ import { projectKeyFor, registerProject } from "../project-key.ts"
 import { spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { ProgressRecorder } from "../progress/recorder.ts"
-import { nativeHost } from "../runner/native.ts"
+import { nativeHost, type NativeInboxDependencies } from "../runner/native.ts"
 import { TaskRuntime } from "../runner/runtime.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
@@ -90,6 +90,8 @@ export type LazersCoreInfo = {
   options: Plugin.Context["options"]
   /** Loaded-code stamp; defaults to this module graph's generation. Tests inject one. */
   generation?: string
+  /** In-memory embedded-host binding; normal plugin operation uses native service discovery. */
+  nativeInboxDependencies?: NativeInboxDependencies
 }
 
 function canonical(path: string) {
@@ -233,7 +235,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   )
   const progress = new ProgressRecorder(runnerStore, projectID)
   built("progress")
-  const nativeRunnerHost = nativeHost(host, repository)
+  const nativeRunnerHost = nativeHost(host, repository, info.nativeInboxDependencies)
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
