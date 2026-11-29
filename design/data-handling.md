@@ -87,15 +87,22 @@ the project's LAZERS core (`core/registry.ts`, `acquireCore`), which is already 
 project per process and generation-keyed. Module scope and per-plugin-copy instances
 hold nothing that grows.
 
-- Every plugin copy holds a host event subscription, and one hub fans each event out to the
-  project cores once (`core/event-hub.ts`). A pair of subscriptions from two locations exists
-  behind `LAZERS_NATIVE_EVENT_PAIR=1`, off by default: an event that reaches only locations
-  outside the pair is invisible to it, so the pair cannot detect that loss itself. In the
-  default mode the hub records the evidence: per first-seen event, whether every subscribed
-  location delivered it (`fullyDelivered`) or some did not (`partiallyDelivered`, with a
-  byte-budgeted sample of type, delivering and subscribed locations), reported by the heap
-  sampler. A pair is safe only if `partiallyDelivered` stays 0 over a long session with many
-  copies.
+- Every plugin copy joins one process-wide fan-out per event-type set
+  (`core/event-hub.ts`): exactly one live native type-filtered subscription
+  carries each type set, and every joined listener hears each event through it
+  regardless of location. A failed or ended stream tells every listener of a
+  possible miss (`failed`/`ended`, so authoritative reads resynchronize; every
+  attach resynchronizes too), then the newest provider whose own stream never
+  died takes over at once. A provider whose stream already died is tried again
+  only by the hub's one paced retry (1 s), which visits members in turn from
+  the one that last died, so failing or flapping providers settle at one
+  attempt per pause instead of hot-looping, whatever they carried before
+  dying, and an older provider that recovers is reached while a newer one
+  keeps failing. The last leave retires the hub and cancels its retry. Bounded id de-duplication
+  (`core/native-events/event-ids.ts`, 4 MiB, oldest evicted) drops redeliveries
+  without ever refusing work, and `nativeEventSubscriptions()` reports the
+  actual topology (listeners, the one subscription and its owner, delivery
+  counters, retained ids).
 - A cache has one byte budget per process, a measurement beside its constant, and
   evicts least recently used entries. It never refuses work.
 - Worker threads are per process (or per database), not per location, and receive ids

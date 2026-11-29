@@ -97,9 +97,9 @@ export default Plugin.define({
         context: () => ({
           locations: probe.locations,
           cores: coreSnapshot().length,
-          // Per event-type set: live subscriptions and mode, first-seen vs duplicate deliveries,
-          // how many distinct locations delivered each retained event, and `singleSourceEvents`
-          // (nonzero means a stream is location-scoped and the hub fell back to every copy).
+          // Per event-type set: listeners, the one live subscription and its owner location,
+          // opened/handovers/gaps, first-seen vs duplicate vs unidentified deliveries and
+          // retained id count/bytes.
           events: nativeEventSubscriptions(),
         }),
       })
