@@ -1,4 +1,4 @@
-import { drainScheduleHook, enrollScheduleConnection } from "./tasks/schedule/hook.ts"
+import { drainScheduleHook } from "./tasks/schedule/hook.ts"
 import { drainProjections } from "./projections/hook.ts"
 import { taskReferenceFor } from "./task-reference.ts"
 import { Database, SQLiteError } from "bun:sqlite"
@@ -6,7 +6,6 @@ import { timeStorage } from "./diagnostics/storage-timing.ts"
 import { schemaModules } from "./database-schema.ts"
 import { installTaskAdviceSchema } from "./tasks/advice.ts"
 import { installObservedRevisionsSchema } from "./tasks/observed-revisions.ts"
-import { managedUsageSchemaModule } from "./managed-usage/schema.ts"
 import { installRepoMapSchema } from "./context/repo-map-store.ts"
 import { installPlanningSchema } from "./planning/store.ts"
 import { mkdirSync, realpathSync, statSync } from "node:fs"
@@ -357,7 +356,14 @@ type SharedEntry = {
   readonly dev: number
   readonly ino: number
   readonly once: Set<string>
+  transactionFrames?: TransactionFrame[]
+  installationDepth?: number
   refs: number
+}
+
+type TransactionFrame = {
+  callbacks: Array<() => void>
+  onceKeys: Set<string>
 }
 
 /** A refcounted handle on a process-wide database connection. */
@@ -365,6 +371,14 @@ export type SharedConnection = {
   readonly db: Database
   /** Run `init` once per physical connection (schema installs, hooks); idempotent across handles. */
   once(name: string, init: (db: Database) => void): void
+  /** Run a write transaction and publish `afterCommit` work only after its outer commit. */
+  transaction<T>(run: (db: Database) => T): T
+  /** Run an outer installation transaction without draining projections before its commit. */
+  installation<T>(run: (db: Database) => T): T
+  /** Defer activation until the outermost transaction commits; rollback discards it. */
+  afterCommit(effect: () => void): void
+  /** Whether this connection is currently installing schema. */
+  readonly installing: boolean
   /** Release this handle; the last release closes the connection. Safe to call twice. */
   release(): void
 }
@@ -384,6 +398,67 @@ export function sharedConnectionCount(): number {
 
 function connectionKey(path: string, mode: "write" | "readonly"): string {
   return `${mode}:${join(realpathSync(dirname(path)), basename(path))}`
+}
+
+function frames(entry: SharedEntry): TransactionFrame[] {
+  return (entry.transactionFrames ??= [])
+}
+
+function leaveTransactionFrame(
+  entry: SharedEntry,
+  frame: TransactionFrame,
+  installing: boolean,
+): void {
+  const stack = frames(entry)
+  const index = stack.lastIndexOf(frame)
+  if (index >= 0) stack.splice(index, 1)
+  if (installing) entry.installationDepth = Math.max(0, (entry.installationDepth ?? 1) - 1)
+}
+
+function mergeTransactionFrame(parent: TransactionFrame, frame: TransactionFrame): void {
+  parent.callbacks.push(...frame.callbacks)
+  for (const key of frame.onceKeys) parent.onceKeys.add(key)
+}
+
+function publishAfterCommit(callbacks: Array<() => void>): void {
+  let failed = false
+  let failure: unknown
+  for (const callback of callbacks) {
+    try {
+      callback()
+    } catch (error) {
+      failed = true
+      failure ??= error
+    }
+  }
+  if (failed) throw failure
+}
+
+function connectionTransaction<T>(
+  entry: SharedEntry,
+  run: (db: Database) => T,
+  installing: boolean,
+) {
+  const stack = frames(entry)
+  const frame: TransactionFrame = { callbacks: [], onceKeys: new Set() }
+  stack.push(frame)
+  if (installing) entry.installationDepth = (entry.installationDepth ?? 0) + 1
+  let result: T
+  try {
+    result = entry.db.transaction(() => run(entry.db)).immediate()
+  } catch (error) {
+    leaveTransactionFrame(entry, frame, installing)
+    throw error
+  }
+  leaveTransactionFrame(entry, frame, installing)
+  const parent = stack.at(-1)
+  if (parent) {
+    mergeTransactionFrame(parent, frame)
+  } else {
+    for (const key of frame.onceKeys) entry.once.add(key)
+    publishAfterCommit(frame.callbacks)
+  }
+  return result
 }
 
 function openBase(path: string): Database {
@@ -442,7 +517,17 @@ export function acquireSharedConnection(
     const db =
       mode === "write" ? openBase(path) : new Database(path, { readonly: true, strict: true })
     const stat = statSync(path)
-    entry = { key, mode, db, dev: stat.dev, ino: stat.ino, once: new Set(), refs: 0 }
+    entry = {
+      key,
+      mode,
+      db,
+      dev: stat.dev,
+      ino: stat.ino,
+      once: new Set(),
+      transactionFrames: [],
+      installationDepth: 0,
+      refs: 0,
+    }
     registry.set(key, entry)
   }
   const owned = entry
@@ -451,9 +536,25 @@ export function acquireSharedConnection(
   return {
     db: owned.db,
     once(name, init) {
-      if (owned.once.has(name)) return
+      if (owned.once.has(name) || frames(owned).some((frame) => frame.onceKeys.has(name))) return
       init(owned.db)
-      owned.once.add(name)
+      const frame = frames(owned).at(-1)
+      if (frame) frame.onceKeys.add(name)
+      else owned.once.add(name)
+    },
+    transaction(run) {
+      return connectionTransaction(owned, run, false)
+    },
+    installation(run) {
+      return connectionTransaction(owned, run, true)
+    },
+    afterCommit(effect) {
+      const frame = frames(owned).at(-1)
+      if (frame) frame.callbacks.push(effect)
+      else effect()
+    },
+    get installing() {
+      return (owned.installationDepth ?? 0) > 0
     },
     release() {
       if (released) return
@@ -508,51 +609,74 @@ export class TaskRepository {
   private shared: SharedConnection | undefined
   private readonly listeners = new Set<() => void>()
 
+  private get connection(): SharedConnection {
+    return this.shared ?? this.open()
+  }
+
   private get db(): Database {
-    if (!this.shared) this.shared = this.open()
-    return this.shared.db
+    return this.connection.db
   }
 
   constructor(
     readonly path: string,
     readonly projectDirectory: string,
+    options: { deferSchemaInstallation?: boolean } = {},
   ) {
-    this.shared = this.open()
+    this.shared = this.open(options)
   }
 
   /** Acquire the process-wide connection and install schema once per connection. */
-  private open(): SharedConnection {
+  private open(options: { deferSchemaInstallation?: boolean } = {}): SharedConnection {
     const shared = acquireSharedConnection(this.path)
     // Schema installers call back into this repository, so it must see the handle.
     this.shared = shared
     try {
-      shared.once(`tasks@${schemaModules.tasks.generation}`, migrateTasks)
-      // Keyed by generation like the schema it follows, so a reload that raises it runs again.
-      shared.once(`tasks-fingerprints@${schemaModules.tasks.generation}`, () =>
-        this.backfillContentFingerprints(),
-      )
-      shared.once("task-advice-and-projects", () => {
-        installTaskAdviceSchema(this)
-        installProjectSchema(this)
-      })
-      // The connection and its `once` keys outlive a plugin reload (they hang off globalThis), so
-      // a schema added later needs its own key or a reloaded service never installs it. The key
-      // carries the declared generation for the same reason: a reload that raises a module's
-      // generation must run its upgrade (found live on 2026-11-20: the profile and planning
-      // upgrades were skipped after a reload because their keys had already run).
-      const at = (module: keyof typeof schemaModules) =>
-        `${module}@${schemaModules[module].generation}`
-      shared.once(at("task-observations"), () => installObservedRevisionsSchema(this))
-      shared.once(at("project-controls"), () => installProjectControlsSchema(this))
-      shared.once(at("project-profile"), () => installProfileSchema(this))
-      shared.once(at("repo-map"), () => installRepoMapSchema(this))
-      shared.once(at("planning"), () => installPlanningSchema(this))
+      if (!options.deferSchemaInstallation) this.installRequiredBaseSchemas()
       return shared
     } catch (error) {
       this.shared = undefined
       shared.release()
       throw error
     }
+  }
+
+  /**
+   * Install the storage-owned base modules. Startup can defer this call and include it in the
+   * all-module installation transaction; direct repository users keep the compatible eager path.
+   */
+  installRequiredBaseSchemas(): void {
+    const shared = this.shared
+    if (!shared) throw new Error("Task repository is closed")
+    shared.once(`tasks@${schemaModules.tasks.generation}`, migrateTasks)
+    shared.once(`tasks-fingerprints@${schemaModules.tasks.generation}`, () =>
+      shared.afterCommit(() => this.backfillContentFingerprints()),
+    )
+    const at = (module: keyof typeof schemaModules) =>
+      `${module}@${schemaModules[module].generation}`
+    shared.once(at("task-advice"), () => installTaskAdviceSchema(this))
+    shared.once(at("projects"), () => installProjectSchema(this))
+    shared.once(at("task-observations"), () => installObservedRevisionsSchema(this))
+    shared.once(at("project-controls"), () => installProjectControlsSchema(this))
+    shared.once(at("project-profile"), () => installProfileSchema(this))
+    shared.once(at("repo-map"), () => installRepoMapSchema(this))
+    shared.once(at("planning"), () => installPlanningSchema(this))
+  }
+
+  /** The process-wide write handle; extension installers use it only to join schema transactions. */
+  get sharedConnection(): SharedConnection {
+    const shared = this.shared
+    if (!shared) throw new Error("Task repository is closed")
+    return shared
+  }
+
+  /** One transaction for required schema/data migrations; activations run only after commit. */
+  installationTransaction<T>(run: (db: Database) => T): T {
+    return this.sharedConnection.installation(run)
+  }
+
+  /** Defer projection, hook, or worker activation until the outer installation transaction commits. */
+  afterCommit(effect: () => void): void {
+    this.sharedConnection.afterCommit(effect)
   }
 
   /**
@@ -563,16 +687,16 @@ export class TaskRepository {
    * Callers that can await should migrate to `atomicAsync`; pure reads use `read`.
    */
   atomic<T>(run: (db: Database) => T): T {
-    const db = this.db
+    const shared = this.connection
     return timeStorage("atomic", () =>
-      db
-        .transaction(() => {
-          const result = run(db)
+      shared.transaction((db) => {
+        const result = run(db)
+        if (!shared.installing) {
           drainScheduleHook(db)
           drainProjections(db)
-          return result
-        })
-        .immediate(),
+        }
+        return result
+      }),
     )
   }
 
@@ -588,15 +712,15 @@ export class TaskRepository {
     options: { deadlineMs?: number } = {},
   ): Promise<T> {
     return this.retryBusy(() => {
-      const db = this.db
-      return db
-        .transaction(() => {
-          const result = run(db)
+      const shared = this.connection
+      return shared.transaction((db) => {
+        const result = run(db)
+        if (!shared.installing) {
           drainScheduleHook(db)
           drainProjections(db)
-          return result
-        })
-        .immediate()
+        }
+        return result
+      })
     }, options)
   }
 
@@ -709,10 +833,7 @@ export class TaskRepository {
         .all()
         .map((row) => [row.module, row.generation]),
     )
-    const declarations = Object.entries({
-      ...schemaModules,
-      "managed-usage": managedUsageSchemaModule,
-    })
+    const declarations = Object.entries(schemaModules)
     const declared = new Set<string>(declarations.flatMap(([, entry]) => [...entry.tables]))
     return {
       undeclaredTables: [...actual].filter((table) => !declared.has(table)),

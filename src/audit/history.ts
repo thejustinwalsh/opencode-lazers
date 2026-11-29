@@ -311,49 +311,54 @@ function insertFindings(
  * report is a compressed file beside it (`audit-raw.ts`); the readable `<run>.json` is a
  * replaceable export built from those files.
  */
+function installAuditSchema(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_runs (
+      id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, task_id TEXT,
+      attempt_id TEXT, session_id TEXT NOT NULL, request_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL, payload TEXT NOT NULL,
+      UNIQUE(project_directory,session_id,request_id)
+    );
+    CREATE INDEX IF NOT EXISTS audit_runs_task ON audit_runs(project_directory,task_id,started_at);
+    CREATE INDEX IF NOT EXISTS audit_runs_attempt ON audit_runs(project_directory,attempt_id,started_at);
+    CREATE TABLE IF NOT EXISTS audit_sections (
+      run_id TEXT NOT NULL REFERENCES audit_runs(id), analysis TEXT NOT NULL,
+      payload TEXT NOT NULL, summary TEXT, error TEXT, captured_at INTEGER NOT NULL,
+      finding_count INTEGER NOT NULL, raw_file INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(run_id,analysis)
+    );
+    CREATE TABLE IF NOT EXISTS audit_decisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, project_directory TEXT NOT NULL,
+      run_id TEXT NOT NULL REFERENCES audit_runs(id), finding_id TEXT NOT NULL,
+      session_id TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
+      created_at INTEGER NOT NULL, UNIQUE(project_directory,session_id,request_id)
+    );
+    CREATE INDEX IF NOT EXISTS audit_decisions_finding ON audit_decisions(run_id,finding_id,id);
+    CREATE TABLE IF NOT EXISTS audit_findings (
+      run_id TEXT NOT NULL REFERENCES audit_runs(id), analysis TEXT NOT NULL,
+      ordinal INTEGER NOT NULL, finding_id TEXT NOT NULL, section_at INTEGER NOT NULL,
+      category TEXT NOT NULL, path TEXT, line INTEGER, details TEXT NOT NULL,
+      PRIMARY KEY(run_id,analysis,ordinal)
+    );
+    CREATE INDEX IF NOT EXISTS audit_findings_id ON audit_findings(run_id,finding_id);
+  `)
+  // Generation 1 kept the whole report in `payload`; `raw_file` says it now lives in a file.
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(audit_sections)").all()
+  if (!columns.some((column) => column.name === "raw_file"))
+    db.exec("ALTER TABLE audit_sections ADD COLUMN raw_file INTEGER NOT NULL DEFAULT 0")
+  // The schedule projection queues a task when its audit runs change.
+  installScheduleTriggers(db)
+}
+
+/** Install audit schema and its triggers without constructing an AuditHistory service. */
+export function installAuditHistorySchema(repository: TaskRepository): void {
+  const module = schemaModules.audit
+  repository.installSchema("audit", module.generation, module.tables, installAuditSchema)
+}
+
 export class AuditHistory {
   constructor(readonly repository: TaskRepository) {
-    // The generation, not a startup scan, decides whether an upgrade runs, so it happens once per
-    // database after a restart or a plugin reload, and the data moves later in pages (`compact`).
-    const module = schemaModules.audit
-    repository.installSchema("audit", module.generation, module.tables, (db) => {
-      db.exec(`
-      CREATE TABLE IF NOT EXISTS audit_runs (
-        id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, task_id TEXT,
-        attempt_id TEXT, session_id TEXT NOT NULL, request_id TEXT NOT NULL,
-        started_at INTEGER NOT NULL, payload TEXT NOT NULL,
-        UNIQUE(project_directory,session_id,request_id)
-      );
-      CREATE INDEX IF NOT EXISTS audit_runs_task ON audit_runs(project_directory,task_id,started_at);
-      CREATE INDEX IF NOT EXISTS audit_runs_attempt ON audit_runs(project_directory,attempt_id,started_at);
-      CREATE TABLE IF NOT EXISTS audit_sections (
-        run_id TEXT NOT NULL REFERENCES audit_runs(id), analysis TEXT NOT NULL,
-        payload TEXT NOT NULL, summary TEXT, error TEXT, captured_at INTEGER NOT NULL,
-        finding_count INTEGER NOT NULL, raw_file INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(run_id,analysis)
-      );
-      CREATE TABLE IF NOT EXISTS audit_decisions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, project_directory TEXT NOT NULL,
-        run_id TEXT NOT NULL REFERENCES audit_runs(id), finding_id TEXT NOT NULL,
-        session_id TEXT NOT NULL, request_id TEXT NOT NULL, payload TEXT NOT NULL,
-        created_at INTEGER NOT NULL, UNIQUE(project_directory,session_id,request_id)
-      );
-      CREATE INDEX IF NOT EXISTS audit_decisions_finding ON audit_decisions(run_id,finding_id,id);
-      CREATE TABLE IF NOT EXISTS audit_findings (
-        run_id TEXT NOT NULL REFERENCES audit_runs(id), analysis TEXT NOT NULL,
-        ordinal INTEGER NOT NULL, finding_id TEXT NOT NULL, section_at INTEGER NOT NULL,
-        category TEXT NOT NULL, path TEXT, line INTEGER, details TEXT NOT NULL,
-        PRIMARY KEY(run_id,analysis,ordinal)
-      );
-      CREATE INDEX IF NOT EXISTS audit_findings_id ON audit_findings(run_id,finding_id);
-    `)
-      // Generation 1 kept the whole report in `payload`; `raw_file` says it now lives in a file.
-      const columns = db.query<{ name: string }, []>("PRAGMA table_info(audit_sections)").all()
-      if (!columns.some((column) => column.name === "raw_file"))
-        db.exec("ALTER TABLE audit_sections ADD COLUMN raw_file INTEGER NOT NULL DEFAULT 0")
-      // The schedule projection queues a task when its audit runs change.
-      installScheduleTriggers(db)
-    })
+    installAuditHistorySchema(repository)
   }
   /** True until a `compact` call finds nothing left to move; sections stored now never need it. */
   private pendingCompaction = true
