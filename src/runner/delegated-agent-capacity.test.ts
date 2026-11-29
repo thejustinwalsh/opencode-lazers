@@ -175,6 +175,25 @@ test("with no limit set every request is admitted at once, as before capacity ex
   })
 })
 
+test("with no limit set a later request does not wait behind an older queued request", async () => {
+  // Concurrent dispatch admits selected tasks in any order; with every ceiling unset none waits.
+  const f = fixture()
+  setProjectSetting(f.repository, "github.com/example/project", "limit", undefined)
+  const older = submitCandidate(f.store, f.repository, f.projectDirectory, 1)
+  const later = submitCandidate(f.store, f.repository, f.projectDirectory, 2)
+  const olderRequest = await f.capacity.ensureRunnerQueued({ ...older, attemptNumber: 1 })
+  const laterRequest = await f.capacity.ensureRunnerQueued({ ...later, attemptNumber: 1 })
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, laterRequest, later)).toBe("string")
+  const helper = await f.capacity.ensureNativeQueued({
+    parentSessionID: "parent",
+    toolCallID: "behind-unadmitted-runner",
+    agent: "research",
+    description: "helper",
+  })
+  await f.capacity.waitForNative(helper, AbortSignal.timeout(1_000))
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, olderRequest, older)).toBe("string")
+})
+
 test("a changed limit applies to the next admission without touching admitted work", async () => {
   const f = fixture()
   await setLimit(f.capacity, f.repository, 1)

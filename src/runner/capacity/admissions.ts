@@ -129,15 +129,39 @@ function requestHasCapacity(
   )
 }
 
-/** First request in the shared priority order whose global, project and root scopes have room. */
-function nextEligibleAdmission(db: Database) {
-  const globalLimit = globalSettingsIn(db).globalSlots
-  if (globalLimit !== null && activeGlobalCount(db) >= globalLimit) return undefined
+type QueuedRequest = { id: string; project_key: string; root_key: string | null }
 
-  const projects = new Map<string, ScopeUsage>()
-  const roots = new Map<string, ScopeUsage>()
+type UsageCache = { projects: Map<string, ScopeUsage>; roots: Map<string, ScopeUsage> }
+
+/** Whether admitting `earlier` would consume a limited scope that `request` also needs. */
+function competesForLimitedScope(
+  db: Database,
+  earlier: QueuedRequest,
+  request: QueuedRequest,
+  cache: UsageCache,
+) {
+  if (earlier.project_key !== request.project_key) return false
+  if (projectUsage(db, request.project_key, cache.projects).limit !== null) return true
+  return (
+    request.root_key !== null &&
+    earlier.root_key === request.root_key &&
+    rootUsage(db, request.project_key, request.root_key, cache.roots).limit !== null
+  )
+}
+
+/**
+ * A queued request is admitted when its global, project and root scopes have room and no earlier
+ * eligible request in the shared priority order competes for one of its limited scopes. With every
+ * applicable ceiling unset nothing competes, so the request is admitted at once, as before capacity.
+ */
+function admissionTurn(db: Database, request: QueuedRequest) {
+  const globalLimit = globalSettingsIn(db).globalSlots
+  if (globalLimit !== null && activeGlobalCount(db) >= globalLimit) return false
+  const cache: UsageCache = { projects: new Map(), roots: new Map() }
+  if (!requestHasCapacity(db, request, cache.projects, cache.roots)) return false
+
   const queued = db
-    .query<{ id: string; project_key: string; root_key: string | null }, []>(
+    .query<QueuedRequest, []>(
       `SELECT id,project_key,root_key FROM delegated_agent_admissions
        WHERE state='queued'
        ORDER BY
@@ -148,9 +172,15 @@ function nextEligibleAdmission(db: Database) {
     )
     .iterate()
 
-  for (const request of queued) {
-    if (requestHasCapacity(db, request, projects, roots)) return request.id
+  for (const earlier of queued) {
+    if (earlier.id === request.id) return true
+    if (
+      (globalLimit !== null || competesForLimitedScope(db, earlier, request, cache)) &&
+      requestHasCapacity(db, earlier, cache.projects, cache.roots)
+    )
+      return false
   }
+  return false
 }
 
 export function tryAdmitQueued(
@@ -165,14 +195,17 @@ export function tryAdmitQueued(
   },
 ) {
   const request = db
-    .query<{ state: CapacityAdmissionState }, [string, string, CapacityAdmissionKind]>(
-      "SELECT state FROM delegated_agent_admissions WHERE id=? AND project_key=? AND kind=?",
+    .query<
+      QueuedRequest & { state: CapacityAdmissionState },
+      [string, string, CapacityAdmissionKind]
+    >(
+      "SELECT id,project_key,root_key,state FROM delegated_agent_admissions WHERE id=? AND project_key=? AND kind=?",
     )
     .get(input.requestID, input.projectKey, input.kind)
   if (!request) return "unavailable" as const
   if (request.state === "admitted") return "already-admitted" as const
   if (request.state !== "queued") return "waiting" as const
-  if (nextEligibleAdmission(db) !== input.requestID) return "waiting" as const
+  if (!admissionTurn(db, request)) return "waiting" as const
 
   const setAttempt = input.attemptID ? "attempt_id=?," : ""
   const values = [

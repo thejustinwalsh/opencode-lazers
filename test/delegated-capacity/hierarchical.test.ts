@@ -393,3 +393,32 @@ test("restart reconciliation releases dead queued owners but retains bound execu
     ),
   ).toBe("admitted")
 })
+
+test("an unadmitted queue head competes only for the limited scopes it shares", async () => {
+  const f = await fixture()
+  const rootA = join(f.directory, "compete-home-a")
+  const rootB = join(f.directory, "compete-home-b")
+  mkdirSync(rootA)
+  mkdirSync(rootB)
+  f.operations.setCapacitySetting({ kind: "project", key: f.alpha.key }, "limit", 2)
+  const head = candidate(f.alpha, rootA, 40)
+  const unrelated = candidate(f.beta, rootB, 41)
+  await f.alpha.capacity.ensureRunnerQueued({ ...head, attemptNumber: 1 })
+  await f.beta.capacity.ensureRunnerQueued({ ...unrelated, attemptNumber: 1 })
+  // Without a global ceiling the other project's limit is not shared: beta does not wait.
+  expect(attempt(f.beta, { ...unrelated, attemptNumber: 1 })).toMatchObject({
+    sessionID: expect.any(String),
+  })
+
+  // A shared global ceiling keeps the shared priority order: the older eligible head goes first.
+  f.operations.setCapacitySetting({ kind: "global" }, "globalSlots", 3)
+  const later = candidate(f.beta, rootB, 42)
+  await f.beta.capacity.ensureRunnerQueued({ ...later, attemptNumber: 1 })
+  expect(attempt(f.beta, { ...later, attemptNumber: 1 })).toBe(false)
+  expect(attempt(f.alpha, { ...head, attemptNumber: 1 })).toMatchObject({
+    sessionID: expect.any(String),
+  })
+  expect(attempt(f.beta, { ...later, attemptNumber: 1 })).toMatchObject({
+    sessionID: expect.any(String),
+  })
+})
