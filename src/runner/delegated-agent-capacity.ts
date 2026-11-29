@@ -6,6 +6,7 @@ import { registerLifecycleTransitions } from "./lifecycle-machines.ts"
 import {
   ACTIVE_ATTEMPT_STATES,
   activeCount,
+  capacityWakeSignature,
   nextAdmissionQueueOrder,
   queuedAdmissionCount,
   tryAdmitQueued,
@@ -556,6 +557,12 @@ export class DelegatedAgentCapacity {
         reason: reasonFor(status),
       }
     })
+  }
+
+  /** Changes only when admission states, active attempts or capacity ceilings change. */
+  wakeSignature() {
+    if (this.repository.isClosed) return undefined
+    return this.repository.read(capacityWakeSignature)
   }
 
   async ensureRunnerQueued(candidate: RunnerCandidate) {

@@ -193,6 +193,21 @@ function workerToolBefore(
   })
 }
 
+/** A scheduler pass rewrites unchanged rows; only a changed signature can admit queued work. */
+function wakeOnCapacityChange(
+  path: string,
+  capacity: DelegatedAgentCapacity,
+  wakeScheduler: () => void,
+) {
+  let signature = capacity.wakeSignature()
+  return delegatedCapacityEvents.subscribe(path, () => {
+    const next = capacity.wakeSignature()
+    if (next === undefined || next === signature) return
+    signature = next
+    wakeScheduler()
+  })
+}
+
 function unboundNativeToolCompleted(call: NativeToolResult, message: string) {
   return call.status === "completed"
     ? Predicate.isObject(call.input) && call.input.background !== true
@@ -349,7 +364,7 @@ export function registerWorker(
       : undefined
     if (capacity && wakeScheduler)
       yield* Effect.acquireRelease(
-        Effect.sync(() => delegatedCapacityEvents.subscribe(store.repository.path, wakeScheduler)),
+        Effect.sync(() => wakeOnCapacityChange(store.repository.path, capacity, wakeScheduler)),
         (unsubscribe) => Effect.sync(unsubscribe),
       )
     if (capacity)

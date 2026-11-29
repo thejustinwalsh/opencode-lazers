@@ -225,3 +225,25 @@ export function tryAdmitQueued(
     .run(...values).changes
   return changed === 1 ? ("admitted" as const) : ("waiting" as const)
 }
+
+/**
+ * What a capacity waiter can act on: admission states, active attempts and configured ceilings.
+ * A pass that rewrites unchanged rows leaves it equal, so it does not wake another pass.
+ */
+export function capacityWakeSignature(db: Database) {
+  const states = db
+    .query<Record<CapacityAdmissionState, number | null>, []>(
+      `SELECT SUM(state='queued') AS queued,SUM(state='admitted') AS admitted,
+              SUM(state='released') AS released,SUM(state='cancelled') AS cancelled
+       FROM delegated_agent_admissions`,
+    )
+    .get()
+  const ceilings = db
+    .query<{ scope: string; name: string; value: string }, []>(
+      `SELECT scope,name,value FROM lazers_settings
+       WHERE name IN ('globalSlots','rootSlots','limit') OR name LIKE 'rootLimit:%'
+       ORDER BY scope,name`,
+    )
+    .all()
+  return JSON.stringify([states, activeGlobalCount(db), ceilings])
+}

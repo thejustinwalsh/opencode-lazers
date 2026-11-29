@@ -242,6 +242,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
   let beforeHook: ((call: never) => Effect.Effect<void>) | undefined
   let afterHook: ((call: never) => Effect.Effect<void>) | undefined
   const capacity = {
+    wakeSignature: () => "unchanged",
     admittedNativeExecutions: async () => [],
     nativeExecution: async (sessionID: string) => ({
       id: "native-admission",
