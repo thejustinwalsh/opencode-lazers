@@ -1,6 +1,6 @@
 # Native instruction inheritance evidence
 
-## Observed
+## Earlier embedded experiment
 
 - The embedded `@opencode/sdk` package used by this checkout is `2.3.0`
   (`node_modules/@opencode/sdk/package.json`). The system CLI reports
@@ -13,6 +13,28 @@
 - The experiment configured embedded app metadata from the pinned SDK package version so LAZERS
   could evaluate its host-version gate. That configured metadata is not independent evidence of the
   native binary version.
+
+## Takeover verification
+
+The existing attempt was taken over through `lz-request-handoff`; its worker
+reported quiescence and preserved the feature at `956abba60`. The checkout was
+clean. No replacement implementation worker was created.
+
+An independent runner subsequently observed:
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `bun run verify` | 0 | Formatting and lint autofixes ran; typecheck passed. |
+| `git diff --check` | 0 | Clean. |
+| `bun test --timeout 120000 src/agents/ src/architect.test.ts src/runner/roles.test.ts src/projects/agent-instructions/ src/projects/settings.test.ts src/projects/rpc.test.ts` | 0 | 40 passed, 0 failed; 262 assertions across 7 files. |
+| `bun run build:server` | 0 | Built successfully. |
+
+These checks establish source-level behavior, not real native-worker inheritance.
+The regular service's public `/api/info` currently reports OpenCode **2.4.2**.
+The native acceptance probe will use the smallest ordinary real-product path
+with owned project settings; a large embedded fake-provider fixture is not a
+product requirement. Root owns the main checkout's SDK-pin alignment and service
+activation. The worker checkout's dependency changes remain preserved separately.
 
 ## Not established
 
