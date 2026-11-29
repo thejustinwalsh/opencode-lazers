@@ -131,6 +131,7 @@ export class ReviewSession {
   private readonly texts = new Map<string, FileTexts>()
   private readonly loads = new Map<string, AbortController>()
   private readonly pendingLoads = new Map<string, Promise<unknown>>()
+  private readonly explicitOwners = new Map<string, number>()
   private readonly controller = new AbortController()
   private readonly releaseParent: () => void
   private versions = new Map<string, number>()
@@ -336,6 +337,7 @@ export class ReviewSession {
       files: this.files(),
       loads: this.loads,
       pendingLoads: this.pendingLoads,
+      explicitOwners: this.explicitOwners,
       view: (path) => this.view(path),
       setWaiting: (path) => this.viewSignal(path)[1]({ phase: "waiting" }),
       load: (path) => this.loadFile(path),
@@ -343,15 +345,33 @@ export class ReviewSession {
   }
 
   /** Loads one file now, wherever it is (a jump from the file list or a link). */
-  ensure(path: string): Promise<unknown> {
+  async ensure(path: string, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted || this.signal.aborted) return
     if (!this.complete()) {
-      if (!this.inventoryStarted || this.signal.aborted) return Promise.resolve()
-      return this.inventorySettled.then(() => (this.complete() ? this.ensure(path) : undefined))
+      if (!this.inventoryStarted) return
+      await this.inventorySettled
+      if (!this.complete() || signal?.aborted) return
     }
-    if (this.view(path).phase === "waiting") return this.loadFile(path)
-    if (this.view(path).phase === "loading")
-      return this.pendingLoads.get(path) ?? this.loadFile(path)
-    return Promise.resolve()
+    if (this.view(path).phase !== "waiting" && this.view(path).phase !== "loading") return
+    this.explicitOwners.set(path, (this.explicitOwners.get(path) ?? 0) + 1)
+    try {
+      const pending = this.loadFile(path)
+      if (!signal) return await pending
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          signal.removeEventListener("abort", done)
+          resolve()
+        }
+        signal.addEventListener("abort", done, { once: true })
+        if (signal.aborted) done()
+        void pending.then(done, done)
+      })
+    } finally {
+      const remaining = (this.explicitOwners.get(path) ?? 1) - 1
+      if (remaining) this.explicitOwners.set(path, remaining)
+      else this.explicitOwners.delete(path)
+      this.near(this.visibleIDs)
+    }
   }
 
   retry(path: string) {
@@ -423,6 +443,7 @@ export class ReviewSession {
   ) {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
+    this.publishReadyFile(path, texts, undefined, undefined, setView)
     const analysis = await this.readAnalysis(path, file, signal)
     if (!this.ownsLoad(path, load, signal)) return undefined
     const matching = await this.matchAnalysis(path, file, analysis)

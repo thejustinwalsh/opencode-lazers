@@ -218,14 +218,9 @@ export function ReviewCodeView(props: {
       scrollTo: (target) => view?.scrollTo(target),
       updateItem: (item) => {
         if (!view) return
-        const anchor = captureAnchor()
         view.updateItem(item)
         // An item on screen draws now, so a reader's scroll before the next frame is not undone.
         if (view.getRenderedItems().some((rendered) => rendered.id === item.id)) view.render(true)
-        restoreAnchor(
-          anchor,
-          untrack(() => props.items),
-        )
       },
       select: (selection) =>
         selection ? view?.setSelectedLines(selection) : view?.clearSelectedLines(),
@@ -251,11 +246,9 @@ export function ReviewCodeView(props: {
       () => props.items,
       (items) => {
         if (!view) return
-        const anchor = captureAnchor()
         dropHeaders(new Set(items.map((item) => item.id)))
         view.setItems(items)
         view.render(true)
-        restoreAnchor(anchor, items)
       },
       { defer: true },
     ),
@@ -311,10 +304,8 @@ export function ReviewCodeView(props: {
       () => [props.mode, props.split, props.wrap] as const,
       () => {
         if (!view) return
-        const anchor = captureAnchor()
         view.setOptions(options())
         view.render(true)
-        restoreAnchor(anchor, props.items)
       },
       { defer: true },
     ),
