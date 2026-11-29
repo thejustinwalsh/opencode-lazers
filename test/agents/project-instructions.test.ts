@@ -43,8 +43,8 @@ test("prompt admission refreshes one canonical-project keyed entry and clear pre
   let hook: PromptHook | undefined
   const ctx = {
     session: {
-      hook: (_name: string, callback: PromptHook) => {
-        hook = callback
+      hook: (name: string, callback: PromptHook) => {
+        if (name === "prompt") hook = callback
         return Effect.void
       },
       get: ({ sessionID }: { sessionID: Session.ID }) =>
@@ -154,8 +154,8 @@ test.each(["host read", "stored row"] as const)(
     let hook: PromptHook | undefined
     const ctx = {
       session: {
-        hook: (_name: string, callback: PromptHook) => {
-          hook = callback
+        hook: (name: string, callback: PromptHook) => {
+          if (name === "prompt") hook = callback
           return Effect.void
         },
         get: () =>

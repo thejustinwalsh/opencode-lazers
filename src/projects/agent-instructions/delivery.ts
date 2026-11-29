@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
+import { projectCurrentSupplement } from "../../agents/supplement-request.ts"
 import { processShared } from "../../core/process-shared.ts"
 import { registerProject, sameProject } from "../../project-key.ts"
 import { privacyStats, safeError } from "../../trajectory/privacy.ts"
@@ -58,28 +59,37 @@ export function registerProjectAgentInstructionDelivery(
   repository: TaskRepository,
   projectID: string,
 ) {
-  return ctx.session.hook("prompt", (prompt) =>
+  async function currentForSession(sessionID: Session.ID, agentID?: string) {
+    const info = await Effect.runPromise(ctx.session.get({ sessionID }))
+    let projectKey = projectKeyOfDirectory(repository, repository.projectDirectory)
+    if (!projectKey)
+      projectKey = (
+        await registerProject(repository, {
+          directory: repository.projectDirectory,
+          opencodeProjectID: projectID,
+        })
+      ).key
+    if (!belongsToProject(info, repository, projectID, projectKey)) return
+    const agent = agentID ?? info.agent
+    if (!agent) return
+    const supplement = readProjectAgentSupplement(repository, projectKey, agent)
+    return {
+      supplement,
+      value:
+        supplement.instructions === null
+          ? null
+          : supplementText(agent, supplement.revision, supplement.instructions),
+    }
+  }
+  const promptRegistration = ctx.session.hook("prompt", (prompt) =>
     Effect.promise(() =>
       queueForSession(String(prompt.sessionID), async () => {
         const sessionID = Session.ID.make(String(prompt.sessionID))
-        const info = await Effect.runPromise(ctx.session.get({ sessionID }))
-        let projectKey = projectKeyOfDirectory(repository, repository.projectDirectory)
-        if (!projectKey) {
-          projectKey = (
-            await registerProject(repository, {
-              directory: repository.projectDirectory,
-              opencodeProjectID: projectID,
-            })
-          ).key
-        }
-        if (!belongsToProject(info, repository, projectID, projectKey)) return
-
-        const agentID = info.agent
-        if (!agentID) return
-        const supplement = readProjectAgentSupplement(repository, projectKey, agentID)
+        const current = await currentForSession(sessionID)
+        if (!current) return
         const entries = await Effect.runPromise(ctx.session.instructions.entry.list({ sessionID }))
         const existing = entries.find((entry) => entry.key === projectAgentSupplementInstructionKey)
-        if (supplement.instructions === null) {
+        if (current.value === null) {
           if (existing)
             await Effect.runPromise(
               ctx.session.instructions.entry.remove({
@@ -89,7 +99,7 @@ export function registerProjectAgentInstructionDelivery(
             )
           return
         }
-        const value = supplementText(agentID, supplement.revision, supplement.instructions)
+        const value = current.value
         if (existing?.value === value) return
         await Effect.runPromise(
           ctx.session.instructions.entry.put({
@@ -106,4 +116,26 @@ export function registerProjectAgentInstructionDelivery(
       }),
     ),
   )
+  return Effect.gen(function* () {
+    yield* promptRegistration
+    for (const kind of ["context", "generate", "compaction"] as const)
+      yield* ctx.session.hook(kind, (request) =>
+        Effect.promise(async () => {
+          try {
+            const current = await currentForSession(request.sessionID, request.agent)
+            if (!current) return
+            projectCurrentSupplement(
+              request.system,
+              `api/${projectAgentSupplementInstructionKey}`,
+              current.value,
+            )
+          } catch (error) {
+            console.warn(
+              "[lazers] Project agent instructions could not be projected; continuing request",
+              safeError(error, privacyStats()),
+            )
+          }
+        }),
+      )
+  })
 }

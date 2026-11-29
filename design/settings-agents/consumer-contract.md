@@ -287,6 +287,13 @@ The composition guarantee concerns the actual model input, not a wrapper in ever
 - The entry is refreshed at prompt admission, so an OpenCode reload does not append duplicate
   copies or freeze an older supplement in the worker's session. Native system text and the
   `lazers:packaged-agent:<id>` section remain separate and are preserved.
+- OpenCode preserves a compacted instruction baseline until its next epoch. Request composition
+  therefore also reads canonical settings at `context`, `generate`, and `compaction`, removes
+  only the provenance-identified `api/lazers-project-agent-supplement` baseline source, and adds
+  one current request-local supplement (or none after clear). Other source text, native metadata
+  and cache hints remain intact. Native chronological update/removal messages remain history;
+  they are not additional active keyed entries and are not erased or rewritten. Evidence counts
+  distinguish the current system prefix from those historical messages.
 - Another project or agent has an independent revision and value. A project key from another
   location cannot be read or written through the current location's RPC.
 - Delivery errors are reported without failing prompt admission. Managed workers retain the
