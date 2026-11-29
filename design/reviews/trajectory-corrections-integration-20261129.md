@@ -3,12 +3,12 @@
 Four Opus implementers addressed the findings in
 [the trajectory audit](trajectory-self-improvement-audit-20261129.md).
 
-| Correction | Integrated behavior | Commit |
-| --- | --- | --- |
-| Retry context | `VerificationReview.retryDecision` binds the retry to the preceding attempt. `repairFailureBrief` carries its reason and failed checks; a newer resume retains precedence. | `f29884bbb` |
-| Check reporting | Implementor distinguishes declared commands from variants and names external setup. Architect investigates unresolved failures and asks the native question when no clear path remains. Recovery runbooks reserve cancellation for unwanted or superseded work. | `f29884bbb` |
-| Warning-only audits | `needsRepair` distinguishes warnings from errors or a failed audit verdict. Warnings reach acceptance and accompany repairs caused by actual check failures. Old receipts remain unchanged. | `f29884bbb` |
-| Failure before recapture | `candidateUndecided` keeps checks on their recorded candidate. `captureFailedWorkspace` preserves later work for repair without replacing the failed result. Failed combined checks retain their workspace. Snapshot messages no longer claim verification. | `8a10abe9` |
+| Correction               | Integrated behavior                                                                                                                                                                                                                                             | Commit      |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Retry context            | `VerificationReview.retryDecision` binds the retry to the preceding attempt. `repairFailureBrief` carries its reason and failed checks; a newer resume retains precedence.                                                                                      | `f29884bbb` |
+| Check reporting          | Implementor distinguishes declared commands from variants and names external setup. Architect investigates unresolved failures and asks the native question when no clear path remains. Recovery runbooks reserve cancellation for unwanted or superseded work. | `f29884bbb` |
+| Warning-only audits      | `needsRepair` distinguishes warnings from errors or a failed audit verdict. Warnings reach acceptance and accompany repairs caused by actual check failures. Old receipts remain unchanged.                                                                     | `f29884bbb` |
+| Failure before recapture | `candidateUndecided` keeps checks on their recorded candidate. `captureFailedWorkspace` preserves later work for repair without replacing the failed result. Failed combined checks retain their workspace. Snapshot messages no longer claim verification.     | `8a10abe9`  |
 
 The first snapshot proposal inferred file ownership from timestamps. Its replacement added a two-pass acceptance policy. Both proposals were removed before integration. The integrated correction adds neither policy nor candidate lifecycle events.
 
