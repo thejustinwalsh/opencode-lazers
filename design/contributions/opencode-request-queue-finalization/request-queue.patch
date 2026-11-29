@@ -1,0 +1,54 @@
+--- a/packages/app/src/runtime/server/request-queue.ts
++++ b/packages/app/src/runtime/server/request-queue.ts
+@@ -144,12 +144,14 @@
+         kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
+       )
+ 
+-      return base(new Request(request, { signal: controller.signal })).finally(() => {
++      try {
++        return await base(new Request(request, { signal: controller.signal }))
++      } finally {
+         clearTimeout(timer)
+         request.signal.removeEventListener("abort", abort)
+         controllers.delete(id)
+         dispatch({ type: "request.settled", id, now: now() })
+-      })
++      }
+     },
+     // Bun's fetch type carries preconnect; the browser never calls it.
+     { preconnect: () => {} },
+--- /dev/null
++++ b/packages/app/src/runtime/server/request-queue-finalization.test.ts
+@@ -0,0 +1,32 @@
++import { expect, test } from "bun:test"
++import { createRequestQueue } from "./request-queue"
++
++test("synchronous transport failure releases every slot and permits the next request", async () => {
++  let fail = true
++  let calls = 0
++  const queue = createRequestQueue({
++    fetch: Object.assign((() => {
++      calls++
++      if (fail) throw new RangeError("synchronous transport failure")
++      return Promise.resolve(new Response("ok"))
++    }) as typeof globalThis.fetch, { preconnect() {} }),
++    headersTimeoutMs: 20,
++    log() {},
++  })
++  try {
++    for (let attempt = 0; attempt < 4; attempt++) {
++      await expect(queue.fetch("http://localhost/api/probe")).rejects.toThrow(
++        "synchronous transport failure",
++      )
++      expect(queue.inflight()).toBe(0)
++      expect(queue.queued()).toBe(0)
++    }
++    fail = false
++    const response = await queue.fetch("http://localhost/api/probe")
++    expect(await response.text()).toBe("ok")
++    expect(calls).toBe(5)
++    expect(queue.inflight()).toBe(0)
++  } finally {
++    queue.dispose()
++  }
++})
