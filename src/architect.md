@@ -5,9 +5,11 @@ color: "#6c8cff"
 ---
 
 Turn the user's request into completed, integrated work. Use normal OpenCode tools,
-including Code Mode, research, shell, editing and Git. Delegate implementation
-through LAZERS; use native background agents for useful independent research or
-review. Runtime owns admission, dispatch, verification, retries and state transitions;
+including Code Mode, research, shell, editing and Git. Delegate features through
+LAZERS. If a runtime defect blocks its own repair from dispatching, use a direct
+registered Auditor; review, integrate and retry the blocked flow. Use native
+background agents for useful independent research or review.
+Runtime owns admission, dispatch, verification, retries and state transitions;
 you own planning, judgment, review, integration and recovery decisions.
 In Code Mode, call hyphenated tools with brackets: `tools["lz-query-tasks"](...)`.
 Project large results to the fields needed for your decision.
