@@ -438,6 +438,7 @@ async function mountPanel(dom: Window, options: Options) {
   })
   const defaultsStore = host.createReactiveStore({ projects: options.defaults ?? {} })
   const registrations: Array<{ token: unknown; value: unknown }> = []
+  const tabOpens: Array<{ session: { server: string; id: string }; focus: boolean }> = []
   const session = {
     id: options.sessionID ?? SESSION,
     location: { directory: options.sessionDirectory ?? PROJECT },
@@ -482,6 +483,10 @@ async function mountPanel(dom: Window, options: Options) {
       },
     },
     links: { open: () => {} },
+    tabs: {
+      open: (session: { server: string; id: string }, options: { focus: boolean }) =>
+        tabOpens.push({ session, focus: options.focus }),
+    },
     system: { copy: async () => {} },
     servers: { get: () => ({ connected: true, client }) },
   }
@@ -551,6 +556,7 @@ async function mountPanel(dom: Window, options: Options) {
     slides,
     rpcDirectories,
     detailReads,
+    tabOpens,
     taskStore,
     defaultsStore,
     search: (text: string) => {
@@ -1196,5 +1202,54 @@ test("the visible Tasks anchor survives dependency expansion and live rows inser
     expect(h.slides.length).toBe(slidesBefore)
     const renderedKeys = h.rows().map((item) => item.dataset.itemKey!)
     expect(new Set(renderedKeys).size).toBe(renderedKeys.length)
+  })
+})
+
+test("the task menu opens its exact worker and current Architect as focused native tabs", async () => {
+  const [taskID] = plan("Navigate", ["only"], "running")
+  const planID = ids["plan:Navigate"]!
+  const attemptID = crypto.randomUUID()
+  repository.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_attempts(id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
+     VALUES(?,?,?,?,1,?,?,?,?,'{}','running',?)`,
+      )
+      .run(
+        attemptID,
+        planID,
+        PROJECT,
+        taskID!,
+        "worker-not-in-current-lineage",
+        "message",
+        `${PROJECT}.worktrees/worker`,
+        "a".repeat(40),
+        Date.now(),
+      ),
+  )
+  await withPanel(async (h) => {
+    await until(() => Boolean(h.row(taskID!)))
+    h.row(taskID!)!.click()
+    const menu = () =>
+      h.container.querySelector<HTMLButtonElement>('button[aria-label="More task actions"]')
+    await until(() => Boolean(menu()))
+    const choose = (label: string) => {
+      menu()!.click()
+      const action = [...h.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+        (item) => item.textContent === label,
+      )
+      expect(action).toBeDefined()
+      action!.click()
+    }
+    choose("Open worker")
+    expect(h.tabOpens.at(-1)).toEqual({
+      session: { server: "tasks-server", id: "worker-not-in-current-lineage" },
+      focus: true,
+    })
+    choose("Open Architect")
+    expect(h.tabOpens.at(-1)).toEqual({
+      session: { server: "tasks-server", id: "architect" },
+      focus: true,
+    })
   })
 })

@@ -597,6 +597,10 @@ defineSource({
   columns: taskAttemptCallColumns,
 })
 
+/** A takeover is worked by the plan's current owner, whoever started it. */
+const takeoverActor = `CASE WHEN json_valid(a.policy) AND json_type(a.policy,'$.takeover.architectSessionID')='text'
+  THEN p.owner_session_id END`
+
 /**
  * The current activity of the rows in view: the stored node and latest attempt, joined to the
  * attempt session's host facts. Replaces the `currentActivity` RPC, which read the host twice per
@@ -607,15 +611,20 @@ defineSource({
   table: `(SELECT t.task_id AS task_id, t.project_directory AS project_directory,
       t.node_state AS node_state, t.plan_state AS plan_state, t.node_reason AS node_reason,
       t.plan_reason AS plan_reason, t.attempt_id AS attempt_id,
-      t.attempt_session_id AS attempt_session_id, t.attempt_workspace AS attempt_workspace,
+      COALESCE(${takeoverActor},t.attempt_session_id) AS attempt_session_id,
+      ${takeoverActor} IS NOT NULL AS takeover, t.attempt_workspace AS attempt_workspace,
       h.agent AS host_agent, h.attempt_id AS host_attempt_id, h.directory AS host_directory,
       h.busy AS busy, h.pending_input AS pending_input, h.pending_permissions AS pending_permissions,
       h.pending_forms AS pending_forms, h.outcome AS outcome, h.archived AS archived,
       h.updated_at AS observed_at
-    FROM task_schedule t LEFT JOIN host_session_state h
-      ON h.project_directory=t.project_directory AND h.session_id=t.attempt_session_id) AS task_current`,
+    FROM task_schedule t LEFT JOIN runner_attempts a ON a.id=t.attempt_id
+      LEFT JOIN task_schedule_plans p ON p.plan_id=t.plan_id
+      LEFT JOIN host_session_state h
+      ON h.project_directory=t.project_directory AND h.session_id=COALESCE(${takeoverActor},t.attempt_session_id)) AS task_current`,
   tables: [
     "task_schedule",
+    "task_schedule_plans",
+    "runner_attempts",
     "host_session_state",
     "task_schedule_sessions",
     "task_schedule_lineage",
