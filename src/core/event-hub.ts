@@ -25,11 +25,13 @@ import { createBoundedEventIds, EVENT_ID_BUDGET_BYTES } from "./native-events/ev
  *   distinct events), so it is delivered whenever the live stream carries it.
  * - A failed or ended stream is a gap: every listener is told (`failed`/`ended`)
  *   so authoritative reads resynchronize (each attach also resynchronizes), then
- *   a surviving provider subscribes at once. A clean owner leave hands over in
- *   the same call, so no gap is reported for it: the new attach resynchronizes.
- *   With no surviving provider the hub retries the remaining member after a
- *   1 s pause (hot-loop guard); a synchronous subscribe failure hands over the
- *   same way. The last leave retires the hub.
+ *   the newest member whose own stream never died subscribes at once. A context
+ *   whose stream already died is tried again only by the hub's one paced retry
+ *   (1 s, hot-loop guard), so immediate attempts are bounded by the members that
+ *   ever joined, whatever a dying stream carried first. A synchronous subscribe
+ *   failure is a failed stream. A clean owner leave hands over in the same call,
+ *   so no gap is reported for it: the new attach resynchronizes. The last leave
+ *   retires the hub and cancels its retry.
  *
  * The registry lives on globalThis because every plugin copy loads its own
  * module instance. The key is versioned (`v4`): a deployed older generation
@@ -57,6 +59,8 @@ type Member = {
   ctx: EventStreamContext
   listener: NativeEventListener
   fiber?: { interruptUnsafe(): void }
+  /** This member's own stream failed or ended: only the paced retry tries it again. */
+  died?: true
 }
 
 type Hub = {
@@ -65,14 +69,8 @@ type Hub = {
   members: Map<symbol, Member>
   /** The member whose host stream is live (at most one). */
   owner: symbol | undefined
-  /**
-   * Whether the live subscription carried an event since it attached. A stream
-   * that dies without carrying anything is never evidence of a healthy path,
-   * so handing over (or retrying) waits out the pause below instead of
-   * reattaching at once: persistently failing providers settle at one attempt
-   * per pause, never a hot loop.
-   */
-  deliveredSinceAttach: boolean
+  /** The one pending paced retry; any attach or the final leave cancels it. */
+  retry: { interruptUnsafe(): void } | undefined
   seen: ReturnType<typeof createBoundedEventIds>
   counts: {
     /** Subscriptions opened (attach events), across all copies. */
@@ -98,6 +96,8 @@ const hubs = () => (host[hubsKey] ??= new Map<string, Hub>())
 
 const each = (hub: Hub, call: (listener: NativeEventListener) => void) => {
   for (const member of [...hub.members.values()]) {
+    // A listener may leave during an earlier listener's callback.
+    if (!hub.members.has(member.id)) continue
     try {
       call(member.listener)
     } catch {
@@ -113,20 +113,19 @@ const eventID = (event: unknown) => {
 }
 
 /** Newest standby first: a live generation takes over a retired one. */
-function newest(hub: Hub, exclude?: symbol): Member | undefined {
+function newest(hub: Hub, accept: (member: Member) => boolean = () => true) {
   const members = [...hub.members.values()]
   for (let index = members.length - 1; index >= 0; index--) {
     const member = members[index]!
-    if (member.id !== exclude) return member
+    if (accept(member)) return member
   }
   return undefined
 }
 
-function deliver(hub: Hub, _member: Member, event: unknown) {
+function deliver(hub: Hub, event: unknown) {
   const id = eventID(event)
   if (id === undefined) {
     hub.counts.unidentified++
-    hub.deliveredSinceAttach = true
     each(hub, (listener) => listener.event(event))
     return
   }
@@ -135,7 +134,6 @@ function deliver(hub: Hub, _member: Member, event: unknown) {
     return
   }
   hub.counts.firstSeen++
-  hub.deliveredSinceAttach = true
   each(hub, (listener) => listener.event(event))
 }
 
@@ -144,29 +142,27 @@ function finish(hub: Hub, member: Member, reason: "failed" | "ended") {
   // A voluntary leave already moved ownership: the retired stream reports nothing.
   if (hub.owner !== member.id) return
   hub.owner = undefined
+  member.died = true
   hub.counts.gaps++
   each(hub, (listener) => listener.gap?.(reason))
-  // Never hand back to the stream that just died: with nobody else it would
-  // reattach (and fail) at once and the pause below would stay unreachable.
-  const survivor = newest(hub, member.id)
-  if (survivor && hub.deliveredSinceAttach) {
-    // Fast path: the dead stream was carrying events, so the failure looks
-    // transient and a different survivor takes over at once.
-    attach(hub, survivor)
-    return
-  }
-  // Slow path: nothing was carried (or nobody survives). Wait out a pause so
-  // persistently failing providers settle at one attempt per pause. A member
-  // that joins meanwhile subscribes at once; this retry then stands down, and
-  // a survivor that left meanwhile is replaced with whoever remains.
-  const target = survivor ?? member
-  void Effect.runFork(
+  // A gap callback may already have joined (and attached) a member, or left the last one.
+  if (hub.owner !== undefined || hub.members.size === 0) return
+  // Never hand straight back to a context whose stream died: two such contexts
+  // would ping-pong at full speed whatever each carried before dying.
+  const fresh = newest(hub, (candidate) => !candidate.died)
+  if (fresh) attach(hub, fresh)
+  else pace(hub)
+}
+
+/** The hub's single paced retry: one attempt per pause while every member's stream died. */
+function pace(hub: Hub) {
+  hub.retry = Effect.runFork(
     Effect.sleep(1_000).pipe(
       Effect.andThen(
         Effect.sync(() => {
-          if (hub.owner !== undefined) return
-          const current = hub.members.get(target.id) ?? newest(hub)
-          if (current) attach(hub, current)
+          hub.retry = undefined
+          const next = newest(hub)
+          if (hub.owner === undefined && next) attach(hub, next)
         }),
       ),
     ),
@@ -176,7 +172,7 @@ function finish(hub: Hub, member: Member, reason: "failed" | "ended") {
 function run(hub: Hub, member: Member) {
   const loop = Effect.try(() => member.ctx.event.subscribe({ types: hub.types as never[] })).pipe(
     Effect.flatMap((stream) =>
-      Stream.runForEach(stream, (event) => Effect.sync(() => deliver(hub, member, event))),
+      Stream.runForEach(stream, (event) => Effect.sync(() => deliver(hub, event))),
     ),
     Effect.match({
       // This copy's stream is gone: whatever only it carried may be missed.
@@ -189,6 +185,8 @@ function run(hub: Hub, member: Member) {
   // free of host reads, and a membership that leaves before the tick starts no
   // subscription and triggers no resync. A leave in between still wins, because
   // it clears the ownership this fiber would otherwise assume.
+  // A listener that retires this owner during the announcement interrupts this
+  // very fiber (leave), so the subscribe below never starts.
   member.fiber = Effect.runFork(
     Effect.sleep(0).pipe(
       Effect.andThen(Effect.sync(() => each(hub, (listener) => listener.attached?.()))),
@@ -198,8 +196,9 @@ function run(hub: Hub, member: Member) {
 }
 
 function attach(hub: Hub, member: Member) {
+  hub.retry?.interruptUnsafe()
+  hub.retry = undefined
   hub.owner = member.id
-  hub.deliveredSinceAttach = false
   hub.counts.opened++
   if (hub.counts.opened > 1) hub.counts.handovers++
   run(hub, member)
@@ -227,7 +226,7 @@ export function joinNativeEvents(
       types,
       members: new Map(),
       owner: undefined,
-      deliveredSinceAttach: false,
+      retry: undefined,
       seen: createBoundedEventIds(options.maxBytes ?? EVENT_ID_BUDGET_BYTES),
       counts: {
         opened: 0,
@@ -270,6 +269,8 @@ export function joinNativeEvents(
     }
     if (joined.members.size === 0) {
       joined.owner = undefined
+      joined.retry?.interruptUnsafe()
+      joined.retry = undefined
       if (all.get(key) === joined) all.delete(key)
     }
   }

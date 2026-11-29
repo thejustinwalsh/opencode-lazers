@@ -239,7 +239,7 @@ test("a lone ended stream does not hot-loop: bounded attempts, retry after the p
   expect(subscribes).toBe(1)
   await Effect.runPromise(Queue.end(queue))
   await Bun.sleep(50)
-  // The dead stream carried nothing: no immediate reattach.
+  // The only context's stream died: no immediate reattach.
   expect(subscribes).toBe(1)
   expect(gaps).toEqual(["ended"])
   await Bun.sleep(1_300)
@@ -379,9 +379,13 @@ test("a synchronous subscribe failure hands over to a surviving provider", async
     "/new",
   )
   await tick(100)
-  // The dead owner fails at once; nothing was carried, so the surviving
-  // provider takes over after the anti-hot-loop pause.
-  expect(attempts).toBeGreaterThanOrEqual(1)
+  // The dead owner fails at once; the surviving provider never died, so it
+  // takes over immediately.
+  expect(attempts).toBe(1)
+  expect(nativeEventSubscriptions().find((hub) => hub.types === types.join("|"))).toMatchObject({
+    subscriptions: 1,
+    ownerLocation: "/new",
+  })
   for (let waited = 0; waited < 100 && heardLive.length === 0; waited++) {
     await Effect.runPromise(Queue.offer(working, { id: "evt_live", location: "/new" }))
     await tick(50)

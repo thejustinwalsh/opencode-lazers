@@ -92,10 +92,11 @@ hold nothing that grows.
   carries each type set, and every joined listener hears each event through it
   regardless of location. A failed or ended stream tells every listener of a
   possible miss (`failed`/`ended`, so authoritative reads resynchronize; every
-  attach resynchronizes too), then a surviving provider takes over at once —
-  or after a 1 s pause when nothing was carried or nobody survives, so
-  persistently failing providers settle at one attempt per pause instead of
-  hot-looping. The last leave retires the hub. Bounded id de-duplication
+  attach resynchronizes too), then the newest provider whose own stream never
+  died takes over at once. A provider whose stream already died is tried again
+  only by the hub's one paced retry (1 s), so failing or flapping providers
+  settle at one attempt per pause instead of hot-looping, whatever they carried
+  before dying. The last leave retires the hub and cancels its retry. Bounded id de-duplication
   (`core/native-events/event-ids.ts`, 4 MiB, oldest evicted) drops redeliveries
   without ever refusing work, and `nativeEventSubscriptions()` reports the
   actual topology (listeners, the one subscription and its owner, delivery
