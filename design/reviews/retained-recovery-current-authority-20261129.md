@@ -9,12 +9,12 @@ replacement worker, reload or publication.
 The owner's explicit decision on 2026-11-29 governs both direct continuation and
 recovery of stranded retained attempts:
 
-| Fact | Required behavior |
-| --- | --- |
-| Cancellation without a new command | Stop dispatch; prompt nothing; retain cancellation history. |
-| Fresh explicit owner resume after settled cancellation | Evaluate current authority and the exact retained worker binding. Cancellation history alone is not a veto. |
-| Multiple linked reservations never delivered to the worker | Prove their lineage and non-delivery; their count alone is not a veto. |
-| Foreign, stale, changed, active or uncertain assignment | Refuse with the concrete current fact that prevents continuation. |
+| Fact                                                       | Required behavior                                                                                           |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Cancellation without a new command                         | Stop dispatch; prompt nothing; retain cancellation history.                                                 |
+| Fresh explicit owner resume after settled cancellation     | Evaluate current authority and the exact retained worker binding. Cancellation history alone is not a veto. |
+| Multiple linked reservations never delivered to the worker | Prove their lineage and non-delivery; their count alone is not a veto.                                      |
+| Foreign, stale, changed, active or uncertain assignment    | Refuse with the concrete current fact that prevents continuation.                                           |
 
 Preserve the exact attempt, session, workspace, native input and configured route.
 The repair's original author remains historical attribution; the current owner
@@ -26,10 +26,10 @@ requirement.
 
 Independent owned-fixture probes against `57e82cd5f` observed:
 
-| Input to explicit resume | Observed unsafe behavior |
-| --- | --- |
-| Additional clean commit moving HEAD | One prompt saw changed HEAD; plan eventually accepted. |
-| Dirty `repair-notes.txt` | One prompt saw the dirty checkout; plan subsequently blocked. |
+| Input to explicit resume                              | Observed unsafe behavior                                                                             |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Additional clean commit moving HEAD                   | One prompt saw changed HEAD; plan eventually accepted.                                               |
+| Dirty `repair-notes.txt`                              | One prompt saw the dirty checkout; plan subsequently blocked.                                        |
 | Artifact capture failed under an owned Git index lock | No new check effects (4 before and after); after unlocking, resume prompted and eventually accepted. |
 
 Each probe kept one exact attempt, session, workspace and policy. Temporary tests

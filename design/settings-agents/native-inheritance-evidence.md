@@ -48,6 +48,13 @@ focused run reported **46 passed, 1 failed, 291 assertions**: the unchanged
 pre-core upgrade composition. Merge the reviewed main baseline and rerun the
 affected checks; this failure is not waived or a passed native probe.
 
+The takeover checkout then merged reviewed main in `a0480de45`, preserving the
+feature and prototype-removal commits without rewriting history or touching
+Root's active files. The same expanded command subsequently passed:
+**47 passed, 0 failed, 295 assertions across 9 files**. `bun run verify`,
+`bun run build:server` and `git diff --check` each exited 0. This closes that
+composition failure, not the native acceptance gap.
+
 ### Real-product probe procedure
 
 1. Root activates the reviewed candidate on the regular 2.4.2 service. Do not
