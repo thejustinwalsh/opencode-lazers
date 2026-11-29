@@ -1,6 +1,6 @@
 import { Command, ComposerPill, Style } from "@opencode/plugin/gui"
 import type { Plugin } from "@opencode/plugin/gui"
-import { createEffect, createSignal } from "solid-js"
+import { createEffect, createSignal, onCleanup } from "solid-js"
 import { audioFilePCM16, MAX_AUDIO_SECONDS } from "./audio.ts"
 import type { InferenceRuntime } from "./runtime.ts"
 import { monitorAudioOwnership } from "./audio-ownership.ts"
@@ -320,6 +320,11 @@ export function registerDictation(ctx: Parameters<Plugin.Setup>[0], runtime: Inf
     if (operation) cancel()
   })
   ctx.signal.addEventListener("abort", cancel, { once: true })
+  onCleanup(() => {
+    ctx.signal.removeEventListener("abort", cancel)
+    cancel()
+  })
+  if (ctx.signal.aborted) cancel()
   const microphone =
     "data:image/svg+xml," +
     encodeURIComponent(

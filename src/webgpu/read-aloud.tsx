@@ -1,6 +1,6 @@
 import { Command, ComposerPill, Style } from "@opencode/plugin/gui"
 import type { Plugin } from "@opencode/plugin/gui"
-import { createEffect, createSignal } from "solid-js"
+import { createEffect, createSignal, onCleanup } from "solid-js"
 import type { InferenceRuntime } from "./runtime.ts"
 import { createSpeechEventCoordinator, type SpeechEvent } from "./speech-events.ts"
 import { latestCompletedResponse, speechSegments } from "./speech.ts"
@@ -381,16 +381,18 @@ export function registerReadAloud(ctx: Parameters<Plugin.Setup>[0], runtime: Inf
     syncAutoEvents()
   })
 
-  ctx.signal.addEventListener(
-    "abort",
-    () => {
-      cancelPreflight()
-      stop()
-      stopEvents()
-      closeAutomaticAudio()
-    },
-    { once: true },
-  )
+  const disposeAudio = () => {
+    cancelPreflight()
+    stop()
+    stopEvents()
+    closeAutomaticAudio()
+  }
+  ctx.signal.addEventListener("abort", disposeAudio, { once: true })
+  onCleanup(() => {
+    ctx.signal.removeEventListener("abort", disposeAudio)
+    disposeAudio()
+  })
+  if (ctx.signal.aborted) disposeAudio()
   ctx.add(ComposerPill, {
     id: "read-aloud",
     order: 21,

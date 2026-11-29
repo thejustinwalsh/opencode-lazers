@@ -359,6 +359,52 @@ describe("onItem and versions", () => {
 })
 
 describe("dispose and failure", () => {
+  test("dispose releases source text, diffs, callbacks and the parent abort listener", async () => {
+    const parent = new AbortController()
+    const listeners = new Set<EventListenerOrEventListenerObject>()
+    const add = parent.signal.addEventListener.bind(parent.signal)
+    const remove = parent.signal.removeEventListener.bind(parent.signal)
+    parent.signal.addEventListener = (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: AddEventListenerOptions | boolean,
+    ) => {
+      if (type === "abort" && listener) listeners.add(listener)
+      add(type, listener, options)
+    }
+    parent.signal.removeEventListener = (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: EventListenerOptions | boolean,
+    ) => {
+      if (type === "abort" && listener) listeners.delete(listener)
+      remove(type, listener, options)
+    }
+    const { session } = open(fake(), parent)
+    await session.load()
+    await session.ensure("f1.ts")
+    expect(session.textsOf("f1.ts")).toBeDefined()
+    expect(session.items().length).toBeGreaterThan(0)
+    session.onItem = () => {}
+    session.dispose()
+    expect(listeners.size).toBe(0)
+    expect(session.textsOf("f1.ts")).toBeUndefined()
+    expect(session.files()).toEqual([])
+    expect(session.items()).toEqual([])
+    expect(session.fallback().size).toBe(0)
+    expect(session.onItem).toBeUndefined()
+    session.dispose()
+  })
+
+  test("an already aborted parent cannot start inventory reads", async () => {
+    const parent = new AbortController()
+    parent.abort()
+    const { session } = open(fake(), parent)
+    expect(session.signal.aborted).toBe(true)
+    await session.load()
+    expect(session.files()).toEqual([])
+  })
+
   test("dispose aborts in-flight reads", async () => {
     const f = fake()
     f.state.gate = new Promise<void>(() => {})

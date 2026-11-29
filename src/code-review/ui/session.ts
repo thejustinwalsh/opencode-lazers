@@ -1,5 +1,5 @@
 import type { FileDiffMetadata } from "@pierre/diffs"
-import { batch, createSignal } from "solid-js"
+import { batch, createSignal, getOwner, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
 import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
 import { headSides, joinFiles, readable, sourceIdentity } from "./model/files.ts"
@@ -129,6 +129,7 @@ export class ReviewSession {
   private readonly loads = new Map<string, AbortController>()
   private readonly pendingLoads = new Map<string, Promise<unknown>>()
   private readonly controller = new AbortController()
+  private readonly releaseParent: () => void
   private versions = new Map<string, number>()
   private visibleIDs: readonly string[] = []
   private inventoryStarted = false
@@ -146,12 +147,18 @@ export class ReviewSession {
     this.inventorySettled = new Promise((resolve) => {
       this.resolveInventorySettled = resolve
     })
-    signal.addEventListener("abort", () => this.dispose(), { once: true })
     ;[this.files, this.setFiles] = createSignal<readonly ReviewFile[]>([])
     ;[this.complete, this.setComplete] = createSignal(false)
     ;[this.error, this.setError] = createSignal<string | undefined>()
     ;[this.items, this.setItems] = createSignal<readonly ReviewItem[]>([])
     ;[this.fallback, this.setFallback] = createSignal<ReadonlySet<string>>(new Set())
+    // The parent's lifetime may exceed this comparison's. It does not own a closed reader.
+    const weak = new WeakRef(this)
+    const abort = () => weak.deref()?.dispose()
+    this.releaseParent = () => signal.removeEventListener("abort", abort)
+    if (getOwner()) onCleanup(abort)
+    if (signal.aborted) this.dispose()
+    else signal.addEventListener("abort", abort, { once: true })
   }
 
   get signal() {
@@ -159,14 +166,30 @@ export class ReviewSession {
   }
 
   dispose() {
+    if (this.signal.aborted) return
+    this.releaseParent()
     this.controller.abort()
     this.resolveInventorySettled()
     for (const load of this.loads.values()) load.abort()
     this.loads.clear()
     this.pendingLoads.clear()
+    this.onItem = undefined
+    this.visibleIDs = []
+    this.texts.clear()
+    this.built.clear()
+    this.versions.clear()
+    this.views.clear()
+    batch(() => {
+      this.setFiles([])
+      this.setItems([])
+      this.setFallback(new Set())
+      this.setComplete(false)
+      this.setError(undefined)
+    })
   }
 
   view(path: string): FileView {
+    if (this.signal.aborted) return { phase: "waiting" }
     return this.viewSignal(path)[0]()
   }
 
@@ -194,6 +217,7 @@ export class ReviewSession {
    * whole base inventory and kept only for those paths.
    */
   async load() {
+    if (this.signal.aborted) return
     this.inventoryStarted = true
     const signal = this.controller.signal
     const loadController = new AbortController()
@@ -298,6 +322,7 @@ export class ReviewSession {
    * keep what they loaded; an unfinished load of one that left is abandoned.
    */
   near(ids: readonly string[]) {
+    if (this.signal.aborted) return
     this.visibleIDs = [...ids]
     updateReadingNeighborhood({
       complete: this.complete(),
@@ -324,6 +349,7 @@ export class ReviewSession {
   }
 
   retry(path: string) {
+    if (this.signal.aborted) return Promise.resolve()
     this.loads.get(path)?.abort()
     this.loads.delete(path)
     this.pendingLoads.delete(path)

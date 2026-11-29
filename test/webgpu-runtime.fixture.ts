@@ -788,6 +788,8 @@ try {
 
   const finalGate = Promise.withResolvers<void>()
   cleanupGate = finalGate.promise
+  releaseRoot()
+  assert.equal(rendererTimer, undefined, "Solid owner disposal stops the renderer timer")
   const disposing = runtime.dispose()
   controller.abort()
   assert.equal(

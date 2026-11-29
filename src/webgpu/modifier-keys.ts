@@ -1,3 +1,5 @@
+import { getOwner, onCleanup } from "solid-js"
+
 type KeyHandler = (event: KeyboardEvent) => void
 
 export type ModifierTracker = {
@@ -22,18 +24,40 @@ export function modifierTracker(owner: { readonly signal: AbortSignal }): Modifi
   const existing = trackers.get(owner.signal)
   if (existing) return existing
   let shift = false
+  let ended = false
   const down: KeyHandler[] = []
   const up: KeyHandler[] = []
   const blur: Array<() => void> = []
   const tracker: ModifierTracker = {
     shift: () => shift,
-    onKeyDown: (handler) => void down.push(handler),
-    onKeyUp: (handler) => void up.push(handler),
-    onBlur: (handler) => void blur.push(handler),
+    onKeyDown: (handler) => {
+      if (!ended) down.push(handler)
+    },
+    onKeyUp: (handler) => {
+      if (!ended) up.push(handler)
+    },
+    onBlur: (handler) => {
+      if (!ended) blur.push(handler)
+    },
   }
   trackers.set(owner.signal, tracker)
+  const bindings = new AbortController()
+  const end = () => {
+    if (ended) return
+    ended = true
+    bindings.abort()
+    shift = false
+    down.length = 0
+    up.length = 0
+    blur.length = 0
+    trackers.delete(owner.signal)
+    owner.signal.removeEventListener("abort", end)
+  }
+  owner.signal.addEventListener("abort", end, { once: true })
+  if (getOwner()) onCleanup(end)
+  if (owner.signal.aborted) end()
   if (typeof window === "undefined") return tracker
-  const options = { signal: owner.signal }
+  const options = { signal: bindings.signal }
   const reset = () => {
     shift = false
   }

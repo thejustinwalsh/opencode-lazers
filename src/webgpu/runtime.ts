@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from "solid-js"
+import { createEffect, createSignal, onCleanup } from "solid-js"
 import type { Plugin } from "@opencode/plugin/gui"
 import { ModelFiles } from "./ipc.ts"
 import {
@@ -1429,6 +1429,8 @@ export function createInferenceRuntime(
   const dispose = (): Promise<void> => {
     if (disposal) return disposal
     disposed = true
+    ctx.signal.removeEventListener("abort", end)
+    transcripts.clear()
     stopTimer()
     updateGeneration(generationID, (entry) => {
       entry.state = "disposing"
@@ -1448,13 +1450,13 @@ export function createInferenceRuntime(
     })
     return disposal
   }
-  ctx.signal.addEventListener(
-    "abort",
-    () => {
-      void dispose()
-    },
-    { once: true },
-  )
+  const end = () => void dispose()
+  ctx.signal.addEventListener("abort", end, { once: true })
+  onCleanup(() => {
+    ctx.signal.removeEventListener("abort", end)
+    end()
+  })
+  if (ctx.signal.aborted) end()
   let wasEnabled = false
   let previous: Features | undefined
   createEffect(() => {

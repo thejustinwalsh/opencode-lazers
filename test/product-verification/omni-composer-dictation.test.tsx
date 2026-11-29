@@ -234,6 +234,20 @@ test("composer-click fixture dictation preserves a draft, inserts streamed words
     expect(draft).toBe(`Fresh retry draft: ${transcript}`)
     expect(inserted).toEqual(["The quick brown ", "fox jumps over the lazy dog."])
     expect(getUserMediaCalls).toBe(0)
+
+    transcriptionMode = "deferred"
+    finishPendingTranscription = undefined
+    control()?.run?.()
+    await waitFor(() => finishPendingTranscription !== undefined)
+    dispose()
+    expect(abort.signal.aborted).toBe(false)
+    expect(pendingSignal?.aborted).toBe(true)
+    lateText?.("Must not reach the closed composer")
+    finishPendingTranscription?.()
+    await waitFor(
+      () => observations.filter((event) => event.kind === "dictation-cancelled").length === 2,
+    )
+    expect(draft).toBe(`Fresh retry draft: ${transcript}`)
   } finally {
     abort.abort()
     dispose()

@@ -312,6 +312,25 @@ test("registered speaker replays the last completed reply during new work and St
   }
 })
 
+test("disposing the Solid owner stops playback without waiting for the plugin signal", async () => {
+  const original = globalThis.AudioContext
+  globalThis.AudioContext = FakeAudioContext as unknown as typeof AudioContext
+  const harness = setup()
+  try {
+    const speaker = required(harness.pills.get("read-aloud"))
+    required(speaker.show({ session: harness.session, screen: {} })).run?.()
+    await audioStarted.promise
+    harness.dispose()
+    expect(harness.abort.signal.aborted).toBe(false)
+    expect(harness.calls[0]?.signal.aborted).toBe(true)
+    expect(sourceStops).toBe(1)
+  } finally {
+    harness.abort.abort()
+    harness.dispose()
+    globalThis.AudioContext = original
+  }
+})
+
 test("speech playback rejects silent, non-finite, empty, or wrong-rate audio buffers", () => {
   const buffer = {
     sampleRate: 24_000,
