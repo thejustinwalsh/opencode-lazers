@@ -34,9 +34,20 @@ function navigateWithinFile(input: NavigationInput): ChangeNavigationResult | un
   if (afterPath || !selection || !currentPath || selection.path !== currentPath) return undefined
   const state = session.view(currentPath)
   if (state.phase !== "ready") return undefined
-  const region = state.regions.find((item) =>
-    direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine,
+  const side = selection.side === "base" ? "deletions" : "additions"
+  const regions = direction === 1 ? state.regions : [...state.regions].reverse()
+  const current = state.regions.findIndex(
+    (item) =>
+      item.side === side && item.line <= selection.endLine && item.endLine >= selection.startLine,
   )
+  const region =
+    current >= 0
+      ? state.regions[current + direction]
+      : regions.find(
+          (item) =>
+            item.side === side &&
+            (direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine),
+        )
   if (!region) return undefined
   handle.scrollTo({
     type: "line",
