@@ -1,6 +1,51 @@
 import { expect, test } from "bun:test"
 import { rpcStreamsTransport, type ChangedEvent, type StreamsRpc } from "./gui.ts"
 
+test("the last listener releases its subscription, and a new listener opens a fresh one", async () => {
+  const parent = new AbortController()
+  const signals: AbortSignal[] = []
+  const finishes: number[] = []
+  const rpc = {
+    events: {
+      subscribe: (_name: string, { signal }: { signal: AbortSignal }) => {
+        signals.push(signal)
+        const index = signals.length
+        return (async function* () {
+          try {
+            yield { data: { stream: "s", seq: index } }
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) resolve()
+              else signal.addEventListener("abort", () => resolve(), { once: true })
+            })
+          } finally {
+            finishes.push(index)
+          }
+        })()
+      },
+    },
+  } as unknown as StreamsRpc
+  const transport = rpcStreamsTransport(() => rpc, parent.signal)
+  const seen: ChangedEvent[] = []
+  const off = transport.onChanged((event) => seen.push(event))
+  await Bun.sleep(10)
+  off()
+  expect(signals[0]?.aborted).toBe(true)
+  const offAgain = transport.onChanged((event) => seen.push(event))
+  await Bun.sleep(10)
+  expect(signals).toHaveLength(2)
+  expect(seen).toEqual([{ stream: "s", seq: 1 }, "resync", { stream: "s", seq: 2 }])
+  expect(finishes).toEqual([1])
+  expect(parent.signal.aborted).toBe(false)
+  offAgain()
+  await Bun.sleep(10)
+  expect(finishes).toEqual([1, 2])
+  parent.abort()
+  transport.onChanged(() => {
+    throw new Error("A closed transport must not notify a new listener")
+  })
+  expect(signals).toHaveLength(2)
+})
+
 test("the RPC transport forwards events, and resyncs only after a lost subscription", async () => {
   let subscriptions = 0
   const calls: unknown[] = []

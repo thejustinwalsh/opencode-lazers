@@ -266,27 +266,45 @@ export function rpcStreamsTransport(
   const call = (extra: { signal: AbortSignal } = { signal }): CallOptions =>
     options.location ? { ...extra, location: options.location } : extra
   const listeners = new Set<(event: ChangedEvent) => void>()
-  let listening = false
+  let subscription: AbortController | undefined
   let subscribedBefore = false
   const emit = (event: ChangedEvent) => {
     for (const listener of [...listeners]) listener(event)
   }
-  const listen = async () => {
-    listening = true
-    while (!signal.aborted && listeners.size > 0) {
-      try {
-        const source = rpc().events.subscribe("changed", { signal })
-        // A stream opened before the first subscription needs no resync; after a loss every one does.
-        if (subscribedBefore) emit("resync")
-        subscribedBefore = true
-        for await (const event of source) emit(event.data)
-      } catch {
-        // Resubscribe below; the first frame after it resyncs every stream.
+  const listen = async (controller: AbortController) => {
+    const lifetime = AbortSignal.any([signal, controller.signal])
+    const ended = () => listeners.clear()
+    signal.addEventListener("abort", ended, { once: true })
+    try {
+      while (!lifetime.aborted && listeners.size > 0) {
+        try {
+          const source = rpc().events.subscribe("changed", { signal: lifetime })
+          // A stream opened before the first subscription needs no resync; after a loss every one does.
+          if (subscribedBefore) emit("resync")
+          subscribedBefore = true
+          for await (const event of source) {
+            if (lifetime.aborted) break
+            emit(event.data)
+          }
+        } catch {
+          // Resubscribe below; the first frame after it resyncs every stream.
+        }
+        if (lifetime.aborted) break
+        await new Promise<void>((resolve) => {
+          const finish = () => {
+            clearTimeout(timer)
+            lifetime.removeEventListener("abort", finish)
+            resolve()
+          }
+          const timer = setTimeout(finish, options.resubscribeMs ?? 1_000)
+          lifetime.addEventListener("abort", finish, { once: true })
+          if (lifetime.aborted) finish()
+        })
       }
-      if (signal.aborted) break
-      await new Promise((resolve) => setTimeout(resolve, options.resubscribeMs ?? 1_000))
+    } finally {
+      signal.removeEventListener("abort", ended)
+      if (subscription === controller) subscription = undefined
     }
-    listening = false
   }
   return {
     open: async (input) => {
@@ -300,9 +318,16 @@ export function rpcStreamsTransport(
     close: async (stream) =>
       void (await rpc().close({ stream }, call({ signal: AbortSignal.timeout(5_000) }))),
     onChanged(listener) {
+      if (signal.aborted) return () => {}
       listeners.add(listener)
-      if (!listening) void listen()
-      return () => void listeners.delete(listener)
+      if (!subscription || subscription.signal.aborted) {
+        subscription = new AbortController()
+        void listen(subscription)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (listeners.size === 0) subscription?.abort()
+      }
     },
   }
 }
