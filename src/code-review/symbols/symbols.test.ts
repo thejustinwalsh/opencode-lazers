@@ -113,6 +113,42 @@ test("symbol facts redact credential text before leaving the parser worker", asy
   expect(result.facts[0]?.symbol.signature).toContain("<redacted>")
 })
 
+test("typed camel and snake access-token defaults are redacted before worker IPC", async () => {
+  const fixtures = [
+    {
+      name: "camel",
+      canary: "typed-accessToken-canary-value",
+      source:
+        'export function camel(accessToken: string = "typed-accessToken-canary-value") { return true }\n',
+    },
+    {
+      name: "snake",
+      canary: "typed-access_token-canary-value",
+      source:
+        'export function snake(access_token: string = "typed-access_token-canary-value") { return true }\n',
+    },
+  ] as const
+  const results = await Promise.all(
+    fixtures.map((fixture, index) =>
+      parseSymbolSource(
+        "src/access-token.ts",
+        fixture.source,
+        (index + 20).toString(16).padStart(64, "0"),
+        new AbortController().signal,
+      ),
+    ),
+  )
+
+  for (const [index, fixture] of fixtures.entries()) {
+    const result = results[index]!
+    expect(result.state).toBe("parsed")
+    expect(JSON.stringify(result.facts)).not.toContain(fixture.canary)
+    expect(
+      result.facts.find((fact) => fact.symbol.name === fixture.name)?.symbol.signature,
+    ).toContain("<redacted>")
+  }
+})
+
 test("symbol ranges use UTF-16 columns after multibyte source text", async () => {
   const source = 'const candle = "🕯"; export function measure() { return "💀" }\n'
   const result = await parseSymbolSource(

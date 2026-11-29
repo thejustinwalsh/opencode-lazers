@@ -1,8 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { Buffer } from "node:buffer"
-import { rmSync } from "node:fs"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { CodeReviewSymbolProducer } from "./producer.ts"
-import { makeCodeReviewFixture, type CodeReviewFixtureResources } from "../analysis/test-fixture.ts"
+import {
+  git,
+  makeCodeReviewFixture,
+  type CodeReviewFixtureResources,
+} from "../analysis/test-fixture.ts"
 
 const roots: string[] = []
 const repositories: CodeReviewFixtureResources["repositories"] = []
@@ -88,4 +93,64 @@ test("symbols and sections resolve only pinned comparison sources and retain der
   await expect(producer.symbols({ source, cursor: foreignCursor }, signal)).rejects.toThrow(
     "does not belong to this pinned result",
   )
+})
+
+test("typed access-token defaults stay redacted in persisted and public symbol facts", async () => {
+  const fixture = makeCodeReviewFixture({ roots, repositories })
+  const canaries = ["typed-accessToken-canary-value", "typed-access_token-canary-value"]
+  const sourceText = [
+    `export function camel(accessToken: string = "${canaries[0]}") { return true }`,
+    `export function snake(access_token: string = "${canaries[1]}") { return true }`,
+    "",
+  ].join("\n")
+  writeFileSync(join(fixture.projectDirectory, "src/a.ts"), sourceText)
+  git(fixture.projectDirectory, "add", "src/a.ts")
+  git(fixture.projectDirectory, "commit", "-m", "typed access-token defaults")
+  const artifact = git(fixture.projectDirectory, "rev-parse", "HEAD")
+  fixture.repository.atomic((db) => {
+    db.query("UPDATE runner_attempts SET artifact=? WHERE id=?").run(
+      artifact,
+      fixture.secondAttemptID,
+    )
+    db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+      artifact,
+      fixture.planID,
+      fixture.taskID,
+    )
+    db.query("UPDATE runner_plans SET artifact=? WHERE id=?").run(artifact, fixture.planID)
+  })
+
+  const signal = new AbortController().signal
+  const comparison = await fixture.resolver.resolve(
+    {
+      taskID: fixture.taskID,
+      mode: "attempt",
+      attemptID: fixture.secondAttemptID,
+    } as never,
+    signal,
+  )
+  const source = fixture.resolver.sourceIdentity(comparison, "head", "src/a.ts")
+  const producer = new CodeReviewSymbolProducer(fixture.resolver)
+  const page = await producer.symbols({ source }, signal)
+  expect(page.state).toBe("parsed")
+  expect(page.symbols).toHaveLength(2)
+  for (const canary of canaries) {
+    expect(JSON.stringify(page.symbols)).not.toContain(canary)
+    expect(JSON.stringify(producer.store.indexFacts(page.indexID))).not.toContain(canary)
+  }
+  expect(page.symbols.map((symbol) => symbol.signature)).toEqual([
+    "export function camel(<redacted>)",
+    "export function snake(<redacted>)",
+  ])
+
+  const storedRows = fixture.repository.read((db) =>
+    db
+      .query<{ symbol_json: string }, [string, string]>(
+        `SELECT symbol_json FROM code_review_symbol_facts
+         WHERE project_directory=? AND index_id=? ORDER BY ordinal`,
+      )
+      .all(fixture.projectDirectory, page.indexID),
+  )
+  expect(JSON.stringify(storedRows)).not.toContain(canaries[0]!)
+  expect(JSON.stringify(storedRows)).not.toContain(canaries[1]!)
 })
