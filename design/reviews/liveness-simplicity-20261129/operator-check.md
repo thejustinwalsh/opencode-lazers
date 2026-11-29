@@ -24,3 +24,24 @@ The native Architect read the report and requested the second pass. Existing
 LZ-299 owns the capacity findings. LZ-296, LZ-304 and LZ-305 retain their related
 work. The separate scope-control repair reached `7eacd5560` in its owned worktree;
 that candidate is not part of this review's `642384d7c` baseline.
+
+## Additional operator finding: queued Auditor routing
+
+This is a later operator finding, not a claim made by the Opus report.
+It reproduces on `90db79ec0` with the existing runtime fixture:
+
+1. Admit an Auditor plan without an explicit worker-model override.
+2. Change the host's current native Auditor model before dispatch.
+3. Dispatch. The new attempt records the admission-time model instead.
+
+`dispatch.ts` reads `host.workerModel(workerAgent(input.workerAgent))`, but
+excludes Auditor plans from `resolveTaskDispatchRoute()` and then selects
+`plan.model`. The fresh native route is unused. The
+[probe](auditor-route.probe.ts) expected `current-auditor` and observed
+`admitted-auditor`; its assertion failed. All fixture data was temporary.
+
+Architect received the reproduction for the existing native-agent/review routing
+work. Pending dispatch should use current user settings while preserving explicit
+overrides and already-running routes. This observation does not establish that
+LZ-302's recorded model was unauthorized; its original plan may contain an
+intentional selection. No running route or production record was changed.
