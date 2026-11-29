@@ -25,6 +25,13 @@ Compress only proven inactivity, not long active operations with sparse endpoint
 history or recording gaps. Keep Unix timestamps and one shared axis for rendering, hits and zoom.
 This corrects current streams, not cancelled historical acquisition architectures.
 
+## Keyed worker context
+
+Keep initial/current scope guidance in one owned native entry, including reconciliation of old
+suffixed keys after upgrade. Avoid repeated full task/map material in ordinary continuations without
+editing native history or user instructions. Preserve original task/source access and existing
+cache-stable request projection; missing guidance remains retrievable, not a new admission gate.
+
 ## Memory and CPU qualification
 
 Measure the integrated resource fixes in the regular product: service reload/thread lifetime,
@@ -32,6 +39,18 @@ session storage reopen, stream reconnect, renderer source retention, GPU/service
 invalidation-to-render cost. Record unsupported host capabilities and uninstalled contributions
 honestly. Do not erase required D1 CPU embeddings or claim memory closure from unit tests.
 No further window reload is authorized; use supported existing controls or report the exact limit.
+Repair demonstrated plugin regressions and repeat the affected measurements; a profiling-only
+report does not complete this outcome.
+
+## Auditor test quality
+
+Complete `design/auditor-tooling.md` step 3: bundled WASM mutation generation/instrumentation,
+scoped filesystem shims and disposable native audit worktrees, running the project's configured
+normal test suites through existing verification. Passing baseline first; preserve setup/mocks,
+restore between trials, record complete/incomplete outcomes and cleanup after cancellation.
+Expose measured coverage, static reach and mutation kill/weak-test evidence separately in durable
+audit reads. Existing static weakened-test parsing and health are not this feature. No invented
+in-process test runner, packaged native analyzer binary or score-based task gate.
 
 ## Ranked source retrieval
 
