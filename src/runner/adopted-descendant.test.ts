@@ -1339,8 +1339,6 @@ test("owner-session loss after verification is replaced by a fresh Architect and
     f.sessions.set(input.id, {
       ...structuredClone(f.sessions.get("owner")!),
       id: input.id,
-      directory: input.directory,
-      ...(input.parentID ? { parentID: input.parentID } : {}),
       archived: false,
       metadata: {
         lazersContinuation: true,

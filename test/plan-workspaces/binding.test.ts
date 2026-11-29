@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { CodeReviewIntegrationTargetStore } from "../../src/code-review/integrations/target-store.ts"
@@ -128,6 +128,17 @@ test("creator validation rejects foreign or dead sessions and never recreates a 
   rmSync(home, { recursive: true, force: true })
   await expect(observePlanWorkspace(root, captured.binding)).rejects.toThrow("will not recreate")
   expect(existsDirectory(home)).toBe(false)
+})
+
+test("a legacy plan without a home keeps the canonical directory as recorded, including a symlinked spelling", async () => {
+  const { root } = nativeWorktreeFixture()
+  const alias = `${root}-alias`
+  symlinkSync(root, alias)
+  remove.push(alias)
+  const observed = await observePlanWorkspace(alias, undefined)
+  expect(observed.directory).toBe(alias)
+  expect(observed.branch).toBe("main")
+  expect(observed.head).toBe(git(root, ["rev-parse", "HEAD"]))
 })
 
 function existsDirectory(path: string): boolean {

@@ -124,13 +124,14 @@ export function reservationFingerprint(set: readonly Reservation[]): string {
   return JSON.stringify(
     set.map(
       (entry) =>
+        // The `[task, shared, scopes]` prefix is the stored layout readers parse; home facts follow.
         [
-          entry.planID ?? null,
           entry.taskID,
-          entry.attemptID ?? null,
           entry.shared,
-          entry.workspaceKey ?? null,
           [...entry.scopes].sort(),
+          entry.planID ?? null,
+          entry.attemptID ?? null,
+          entry.workspaceKey ?? null,
         ] as const,
     ),
   )

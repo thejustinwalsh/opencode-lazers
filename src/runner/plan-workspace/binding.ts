@@ -101,7 +101,9 @@ export async function observePlanWorkspace(
 ): Promise<PlanWorkspaceObservation> {
   if (!binding) {
     try {
-      const directory = await checkoutRoot(canonicalDirectory, git)
+      // Legacy plans keep the canonical project directory as recorded, so continuations, sessions
+      // and attempt paths saved under a symlinked spelling still match after the upgrade.
+      const directory = canonicalDirectory
       const branch = (await git(directory, ["branch", "--show-current"])) || null
       const head = await git(directory, ["rev-parse", "--verify", "HEAD^{commit}"])
       if (!COMMIT_ID.test(head)) throw new Error("HEAD is not a commit")
