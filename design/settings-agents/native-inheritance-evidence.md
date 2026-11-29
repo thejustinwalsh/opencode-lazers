@@ -27,6 +27,40 @@ Sanitized probe records remain under the owned temporary directory
 `lz293-native.WK9oHR`, including `RESULT-ACTIVATED.md`. Actual managed-worker inheritance,
 repeat/reload deduplication, update, clear and cross-project isolation remain unproved.
 
+### Corrected request probe: invalidated by activation drift
+
+Candidate `051cdb666` subsequently ran on the regular 2.4.2 service, initially with verified
+server SHA-256 `0dd7d32b4081ec5cd675774edc965c266abf274e882d0d8bd398792a4929d3cd`.
+Both owned projects passed single-plugin, registered-RPC, native-route and policy preflight.
+A saved its supplement by CAS at revision 1; B remained unset at revision 0.
+
+Actual fixture Architects submitted these ordinary isolated plans:
+
+| Fixture | Existing task                          | Existing plan                          |
+| ------- | -------------------------------------- | -------------------------------------- |
+| A       | `d918ca8b-137e-405c-b914-dccd8d62312b` | `5ca24f1c-059b-4a43-93b7-6174a161e714` |
+| B       | `71c8f57f-7337-43dd-a998-e77aa08c45db` | `9e57b1c2-71ac-4747-a053-d3b67d6c147a` |
+
+Three runtime-created attempts produced 21 primary request observations on the exact
+`openai/gpt-6-luna#max` route. Native and own-project AGENTS canaries appeared once; the other
+project's AGENTS canary was absent. However, the active server artifact changed before every
+worker's first request to main-only SHA-256
+`e729d624aeed8eaf862e2369c1333495c0092d5a158a9f017334cb592596f27a`.
+The supplement RPCs then returned `rpc.method_not_found`; the bundle lacked both the supplement
+RPC and request-composition implementation. Missing packaged/supplement request captures therefore
+cannot be attributed to the validated candidate or counted as its acceptance.
+
+Verification inference stopped. Both fixture plans were cancelled through normal controls;
+surviving owned sessions are idle with clear inboxes, forms and permissions. Two clean, unmerged
+fixture worktrees remain preserved. A's CAS clear could not complete while its RPC was absent;
+restore it through the registered RPC after feature-bearing activation, not a manual database edit.
+`RESULT-051-DRIFT.md` in the same owned evidence directory records identities and sanitized captures.
+
+Root will perform the separately user-requested Desktop reload before the next activation.
+After Root confirms completion, Architect owns the existing plugin source through the next native
+probe result; competing main-only builds, artifact replacements and reloads are excluded for that
+window. Reuse the existing fixture tasks and useful work. Until then, do not restage or infer.
+
 ## Earlier embedded experiment
 
 - The embedded `@opencode/sdk` package used by this checkout is `2.3.0`
