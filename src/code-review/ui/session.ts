@@ -7,6 +7,7 @@ import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
 import { mapBounded } from "./loading/bounded.ts"
+import { waitUntilSettled } from "./loading/wait-until-settled.ts"
 import { updateReadingNeighborhood } from "./reading/neighborhood.ts"
 import { orderReviewFiles } from "./reading/importance.ts"
 import { matchingStructuralAnalysis } from "./reading/analysis.ts"
@@ -33,7 +34,7 @@ export type FileView =
       added: number
       removed: number
       regions: ChangedRegion[]
-      sectionState: "ready" | "fallback" | "unavailable"
+      sectionState: "ready" | "fallback" | "unavailable" | "loading"
       degraded?: string
     }
   /** Binary, symlink, submodule or withheld content: listed, not drawn. */
@@ -349,23 +350,13 @@ export class ReviewSession {
     if (signal?.aborted || this.signal.aborted) return
     if (!this.complete()) {
       if (!this.inventoryStarted) return
-      await this.inventorySettled
+      await waitUntilSettled(this.inventorySettled, signal)
       if (!this.complete() || signal?.aborted) return
     }
     if (this.view(path).phase !== "waiting" && this.view(path).phase !== "loading") return
     this.explicitOwners.set(path, (this.explicitOwners.get(path) ?? 0) + 1)
     try {
-      const pending = this.loadFile(path)
-      if (!signal) return await pending
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          signal.removeEventListener("abort", done)
-          resolve()
-        }
-        signal.addEventListener("abort", done, { once: true })
-        if (signal.aborted) done()
-        void pending.then(done, done)
-      })
+      await waitUntilSettled(this.loadFile(path), signal)
     } finally {
       const remaining = (this.explicitOwners.get(path) ?? 1) - 1
       if (remaining) this.explicitOwners.set(path, remaining)
@@ -428,6 +419,7 @@ export class ReviewSession {
     } catch (error) {
       if (!this.ownsLoad(path, load, signal)) return
       load.abort(error)
+      if (this.texts.has(path) && this.view(path).phase === "ready") return
       setView({ phase: "failed", error: error instanceof Error ? error.message : String(error) })
     } finally {
       if (this.loads.get(path) === load) this.loads.delete(path)
@@ -443,7 +435,7 @@ export class ReviewSession {
   ) {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
-    this.publishReadyFile(path, texts, undefined, undefined, setView)
+    this.publishReadyFile(path, texts, undefined, undefined, setView, true)
     const analysis = await this.readAnalysis(path, file, signal)
     if (!this.ownsLoad(path, load, signal)) return undefined
     const matching = await this.matchAnalysis(path, file, analysis)
@@ -541,6 +533,7 @@ export class ReviewSession {
     matching: FileAnalysis | undefined,
     sections: LoadedSections | undefined,
     setView: (view: FileView) => void,
+    loadingMetadata = false,
   ) {
     const file = this.file(path)
     const projection = readyFileProjection({
@@ -559,7 +552,11 @@ export class ReviewSession {
     )
     this.built.set(path, item)
     batch(() => {
-      setView(projection.view)
+      setView(
+        loadingMetadata
+          ? { ...projection.view, sectionState: "loading", degraded: undefined }
+          : projection.view,
+      )
       this.setFallback(withFallbackPath(this.fallback(), path, projection.structural))
     })
     this.onItem?.(item)
@@ -610,7 +607,7 @@ function readyFileView(
   engineFailure: string | undefined,
   matching: FileAnalysis | undefined,
   structural: boolean,
-): FileView {
+): Extract<FileView, { phase: "ready" }> {
   const degraded = degradedReason(engineFailure, matching)
   return {
     phase: "ready",

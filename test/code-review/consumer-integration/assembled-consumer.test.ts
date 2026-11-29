@@ -132,7 +132,9 @@ test("registered consumers connect actual target ranges, symbols, sections, disc
     phase: "ready",
     sectionState: "ready",
   })
-  const item = projectedItems.find((candidate) => candidate.id === "src/a.ts")
+  const projections = projectedItems.filter((candidate) => candidate.id === "src/a.ts")
+  expect(projections[0]?.annotations).toHaveLength(0)
+  const item = projections.at(-1)
   expect(item?.annotations).toHaveLength(2)
   const symbolAnnotations = item!
     .annotations!.map((entry) => entry.metadata)

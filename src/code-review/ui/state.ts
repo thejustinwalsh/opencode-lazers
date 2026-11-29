@@ -37,6 +37,16 @@ const View = Schema.Struct({
   discussionThreadID: Schema.optional(Schema.String),
   /** The file at the top of the code when the reader left. */
   topPath: Schema.optional(Schema.String),
+  reading: Schema.optional(
+    Schema.Struct({
+      comparisonID: Schema.String,
+      requestKey: Schema.String,
+      itemID: Schema.String,
+      line: Schema.Number,
+      side: Schema.Literals(["additions", "deletions"]),
+      offset: Schema.Number,
+    }),
+  ),
   /** Paired panes: by width, always, or never. */
   layout: Schema.optional(Schema.Literals(["auto", "split", "unified"])),
   wrap: Schema.optional(Schema.Boolean),
@@ -85,7 +95,7 @@ export function navigate(view: ReviewView, open: ReviewOpenRequest): ReviewView 
     ...(open.comparisonID ? { comparisonID: open.comparisonID } : {}),
     ...(open.pinned || open.comparisonID ? { pinned: true } : {}),
   }
-  const { reference: _reference, topPath: _topPath, ...kept } = view
+  const { reference: _reference, topPath: _topPath, reading: _reading, ...kept } = view
   const next: ReviewView = {
     ...(sameTask ? view : kept),
     taskID: open.taskID,

@@ -13,6 +13,7 @@ import { createEffect, createRoot, on, onCleanup, onMount, untrack } from "solid
 import type { JSX } from "solid-js"
 import { captureReadingAnchor, restoreReadingAnchor } from "../reading/anchor.ts"
 import type { ReadingAnchor, ReadingViewport } from "../reading/anchor.ts"
+import { visibleLine, type VisibleLine } from "../reading/visible-line.ts"
 import { FALLBACK_ATTRIBUTE, HOST_SYNTAX_THEME, bridgeStyle, reviewShadowCSS } from "./theme.ts"
 import type { ReviewSectionAnnotation } from "../sections/annotations.ts"
 import { sectionAnnotationLabel } from "../sections/annotations.ts"
@@ -40,6 +41,7 @@ export interface ReviewCodeViewHandle {
   container(): HTMLElement | undefined
   topOf(id: string): number | undefined
   scrollTop(): number
+  visibleLine(): VisibleLine | undefined
 }
 
 export function ReviewCodeView(props: {
@@ -59,6 +61,7 @@ export function ReviewCodeView(props: {
   /** After Pierre drew: which files are mounted now. */
   onRendered(ids: string[]): void
   onScroll?(scrollTop: number): void
+  onUserInput?(): void
   ref(handle: ReviewCodeViewHandle | undefined): void
   class?: string
   label: string
@@ -66,7 +69,18 @@ export function ReviewCodeView(props: {
   let host: HTMLDivElement | undefined
   let view: CodeView<ReviewSectionAnnotation, undefined> | undefined
   let off = () => {}
+  let pendingTarget: CodeViewScrollTarget | undefined
+  let targetFrame = 0
+  const scrollTo = (target: CodeViewScrollTarget) => {
+    pendingTarget = target
+    view?.scrollTo(target)
+    cancelAnimationFrame(targetFrame)
+    targetFrame = requestAnimationFrame(() => {
+      pendingTarget = undefined
+    })
+  }
   const headers = new Map<string, { element: HTMLElement; dispose(): void; key: unknown }>()
+  const currentItems = new Map<string, ReviewItem>()
 
   const headerFor = (id: string) => {
     let entry = headers.get(id)
@@ -103,6 +117,11 @@ export function ReviewCodeView(props: {
       const fallback = props.fallback.has(rendered.id)
       if (rendered.element.hasAttribute(FALLBACK_ATTRIBUTE) !== fallback)
         rendered.element.toggleAttribute(FALLBACK_ATTRIBUTE, fallback)
+      const item = currentItems.get(rendered.id)
+      rendered.element.toggleAttribute(
+        "data-lz-review-placeholder",
+        String(item?.fileDiff.cacheKey ?? "").startsWith("lz-review-placeholder:"),
+      )
     }
   }
   const readingViewport = (): ReadingViewport | undefined => {
@@ -112,7 +131,7 @@ export function ReviewCodeView(props: {
       topOf: (id) => view?.getTopForItem(id),
       scrollTop: () => view?.getScrollTop() ?? 0,
       selection: () => view?.getSelectedLines() ?? null,
-      scrollTo: (target) => view?.scrollTo(target),
+      scrollTo,
       select: (selection) =>
         selection ? view?.setSelectedLines(selection) : view?.clearSelectedLines(),
     }
@@ -211,13 +230,15 @@ export function ReviewCodeView(props: {
     if (!host) return
     view = new CodeView<ReviewSectionAnnotation, undefined>(options(), props.pool)
     view.setup(host)
+    for (const item of props.items) currentItems.set(item.id, item)
     view.setItems(untrack(() => props.items))
     view.render(true)
     off = view.subscribeToScroll((top) => props.onScroll?.(top))
     props.ref({
-      scrollTo: (target) => view?.scrollTo(target),
+      scrollTo,
       updateItem: (item) => {
         if (!view) return
+        currentItems.set(item.id, item)
         view.updateItem(item)
         // An item on screen draws now, so a reader's scroll before the next frame is not undone.
         if (view.getRenderedItems().some((rendered) => rendered.id === item.id)) view.render(true)
@@ -229,9 +250,11 @@ export function ReviewCodeView(props: {
       container: () => view?.getContainerElement() ?? host,
       topOf: (id) => view?.getTopForItem(id),
       scrollTop: () => view?.getScrollTop() ?? 0,
+      visibleLine: () => (host && view ? visibleLine(host, view.getRenderedItems()) : undefined),
     })
     onCleanup(() => {
       off()
+      cancelAnimationFrame(targetFrame)
       off = () => {}
       props.ref(undefined)
       view?.cleanUp()
@@ -246,6 +269,8 @@ export function ReviewCodeView(props: {
       () => props.items,
       (items) => {
         if (!view) return
+        currentItems.clear()
+        for (const item of items) currentItems.set(item.id, item)
         dropHeaders(new Set(items.map((item) => item.id)))
         view.setItems(items)
         view.render(true)
@@ -258,7 +283,6 @@ export function ReviewCodeView(props: {
       () => props.headerKey,
       (key, previous) => {
         if (!view || key === previous) return
-        const anchor = captureAnchor()
         // `options()` builds fresh callbacks, so Pierre sees changed options and redraws every
         // mounted file, which asks `headerFor` again; a plain render skips unchanged files and
         // would leave a disposed root mounted.
@@ -269,10 +293,6 @@ export function ReviewCodeView(props: {
             entry.dispose()
             headers.delete(id)
           }
-        restoreAnchor(
-          anchor,
-          untrack(() => props.items),
-        )
       },
       { defer: true },
     ),
@@ -283,17 +303,31 @@ export function ReviewCodeView(props: {
       (pool, previous) => {
         if (!view || !host || pool === previous) return
         const anchor = captureAnchor()
+        const line = host && visibleLine(host, view.getRenderedItems())
+        const pending = pendingTarget
         off()
         view.cleanUp()
         view = new CodeView<ReviewSectionAnnotation, undefined>(options(), pool)
         view.setup(host)
-        view.setItems(untrack(() => props.items))
+        view.setItems(untrack(() => props.items.map((item) => currentItems.get(item.id) ?? item)))
         view.render(true)
         off = view.subscribeToScroll((top) => props.onScroll?.(top))
-        restoreAnchor(
-          anchor,
-          untrack(() => props.items),
-        )
+        if (anchor?.selection) view.setSelectedLines(anchor.selection)
+        if (pending) scrollTo(pending)
+        else if (line)
+          scrollTo({
+            type: "line",
+            id: line.itemID,
+            lineNumber: line.line,
+            side: line.side,
+            align: "start",
+            offset: line.offset - FILE_HEADER_HEIGHT,
+          })
+        else
+          restoreAnchor(
+            anchor,
+            untrack(() => props.items),
+          )
       },
       { defer: true },
     ),
@@ -319,6 +353,22 @@ export function ReviewCodeView(props: {
       role="region"
       aria-label={props.label}
       tabIndex={0}
+      onWheel={() => {
+        pendingTarget = undefined
+        props.onUserInput?.()
+      }}
+      onPointerDown={() => {
+        pendingTarget = undefined
+        props.onUserInput?.()
+      }}
+      onKeyDown={(event) => {
+        if (
+          ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)
+        ) {
+          pendingTarget = undefined
+          props.onUserInput?.()
+        }
+      }}
       style={bridgeStyle(props.mode, props.mono)}
     />
   )

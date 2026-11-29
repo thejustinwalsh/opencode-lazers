@@ -26,7 +26,7 @@ import { effectiveReviewStatus, splitPath } from "./model/files.ts"
 import type { ReviewFile } from "./model/files.ts"
 import { fromLineSelection, fromTextSelection } from "./model/selection.ts"
 import type { CodeSelection } from "./model/selection.ts"
-import { ReviewCodeView } from "./renderer/code-view.tsx"
+import { FILE_HEADER_HEIGHT, ReviewCodeView } from "./renderer/code-view.tsx"
 import type { ReviewCodeViewHandle } from "./renderer/code-view.tsx"
 import { acquireHighlighter } from "./renderer/highlighter.ts"
 import { ReviewSession } from "./session.ts"
@@ -102,7 +102,7 @@ function Counts(props: { view: FileView }) {
     <Show when={props.view.phase === "ready" ? props.view : undefined}>
       {(ready) => (
         <span class="lz-review-counts">
-          <Show when={ready().sectionState !== "ready"}>
+          <Show when={ready().sectionState !== "ready" && ready().sectionState !== "loading"}>
             <span
               class="lz-review-file-note"
               title="Structural sections are unavailable; the source remains readable as a line diff."
@@ -661,20 +661,55 @@ export function ReviewPanel(
       select,
     })
   })
-  // Returning to a comparison restores the file the reader had at the top.
-  let restored = ""
+  // Restore only the exact comparison and request; a missing file or side opens normally.
+  let restored: ReviewSession | undefined
+  let restoring = false
   createEffect(() => {
     const s = session()
     const h = handle()
-    const top = untrack(() => view().topPath)
-    if (!s || !h || !s.complete() || restored === s.comparison.identity.comparisonID) return
-    restored = s.comparison.identity.comparisonID
-    if (top && s.file(top) && !untrack(() => view().target))
-      h.scrollTo({ type: "item", id: top, align: "start" })
+    const saved = untrack(() => view().reading)
+    if (!s || !h || !s.complete() || restored === s) return
+    restored = s
+    if (
+      !saved ||
+      saved.comparisonID !== s.comparison.identity.comparisonID ||
+      saved.requestKey !== JSON.stringify(untrack(() => view().request)) ||
+      untrack(() => view().target)
+    )
+      return
+    const file = s.file(saved.itemID)
+    if (!file || !(saved.side === "deletions" ? file.base : file.head)) return
+    const epoch = navigationEpoch
+    restoring = true
+    void s.ensure(saved.itemID).then(() => {
+      restoring = false
+      if (session() !== s || handle() !== h || navigationEpoch !== epoch) return
+      if (s.view(saved.itemID).phase !== "ready") return
+      h.scrollTo({
+        type: "line",
+        id: saved.itemID,
+        lineNumber: saved.line,
+        side: saved.side,
+        align: "start",
+        offset: saved.offset - FILE_HEADER_HEIGHT,
+      })
+    })
   })
   let lastTop = ""
   const topPathOf = (h: ReviewCodeViewHandle, ids = h.renderedIDs()) =>
-    ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0] ?? ""
+    ids.filter((id) => (h.topOf(id) ?? Infinity) <= h.scrollTop() + 1).at(-1) ?? ids[0] ?? ""
+  const saveReading = () => {
+    const s = session()
+    const line = handle()?.visibleLine()
+    if (!s || !line || restoring || untrack(() => view().target)) return
+    save({
+      reading: {
+        ...line,
+        comparisonID: s.comparison.identity.comparisonID,
+        requestKey: JSON.stringify(untrack(() => view().request)),
+      },
+    })
+  }
   const onRendered = (ids: string[]) => {
     session()?.near(ids)
     const h = handle()
@@ -708,6 +743,7 @@ export function ReviewPanel(
     const s = session()
     const h = handle()
     if (!s || !h) return
+    navigationEpoch++
     traversal.reset()
     void s.ensure(path)
     h.scrollTo({ type: "item", id: path, align: "start" })
@@ -870,6 +906,11 @@ export function ReviewPanel(
         </span>
         <span class="lz-review-file-folder">{name().folder}</span>
         <Switch>
+          <Match when={state().phase === "waiting" || state().phase === "loading"}>
+            <span class="lz-review-file-note" role="status">
+              {state().phase === "loading" ? "Loading source" : "Waiting to load source"}
+            </span>
+          </Match>
           <Match when={state().phase === "ready"}>
             <Show
               when={
@@ -1230,6 +1271,11 @@ export function ReviewPanel(
                               })
                             }}
                             onRendered={onRendered}
+                            onScroll={saveReading}
+                            onUserInput={() => {
+                              navigationEpoch++
+                              traversal.reset()
+                            }}
                             ref={setHandle}
                           />
                         </div>
