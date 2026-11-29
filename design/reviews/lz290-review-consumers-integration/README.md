@@ -48,5 +48,8 @@ These are unproven here; Desktop, CSP and composer behavior belong to the driver
 
 ## Final state
 
+[Regular Desktop and registered-RPC observations](desktop.md) record the driver's
+integrated consumer walkthrough and the remaining qualification cases.
+
 HEAD `ae7330c33` (`fix(review): recover lapsed discussion page streams and close in-flight opens`)
 on top of `9a5cec85a`. Tree clean except this report, which is committed with it.
