@@ -81,6 +81,21 @@ renewal and upgrade. 250 pass in 37 files on a clean copy; `bun run verify` and 
 written by v0.2.1 with one stored decision upgrades through the startup path and reopens unchanged. Production data
 was not touched; it upgrades at the next activation, after which an older plugin copy cannot install this module.
 
+### Queue review across owners
+
+Confirmed in `requestQueueReview`: it asked only the first listed plan's owner, and treated the project's waits as one
+unit. A busy or asking owner held every other owner's review, and so could any running check or worker.
+
+- Each current owner is asked about its own plans' waits, in one notice, in the existing priority order. The same
+  outbox, cadence, pause and busy/question/permission rules apply per owner.
+- An owner whose session cannot be read holds only its own waits; the tick still reports the error.
+- Another owner's worker or check holds a review only where a wait depends on it, directly or through other waiting plans.
+
+6 of 7 new tests fail before (the pause control passes) and all pass after; 199 pass in 16 files on a clean copy, and
+`bun run verify` and the server build exit 0. Idle reads per tick stay inside the existing test's bound (69). This also
+lifts part of M7: an owner's takeover no longer waits for another owner's worker. A prerequisite held by one owner is
+still reviewed by the waiting owner too. Not exercised live.
+
 ## Verdict
 
 Do not reload yet. B1, B2 and B3 can stop work, change what is accepted, or start a worker in a broken
