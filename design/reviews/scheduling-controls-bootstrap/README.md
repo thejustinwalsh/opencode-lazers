@@ -42,15 +42,15 @@ Rules (`src/runner/scope-narrowing/`):
 - **Current work must stay covered.** For each active attempt, the committed diff from its base plus staged, unstaged and untracked paths must classify as `in-scope` or `expected-new` under the narrowed strict model. Otherwise the command is refused with up to 20 paths and statuses, and nothing is touched.
 - **Recorded state.** `SCOPE_AMENDED` gains these fields; no schema migration:
   - `baseline`: replacement patterns counted as authored. They are not amended, so naming a protected path releases nothing; patterns that were already amended stay amended.
-  - `narrowing: { reservation, effectIDs }`.
-  - Later additive amendments carry both forward, so original scope never comes back.
+  - `narrowing: { reservation, effectIDs }`. `reservation` is the effective reservation just before the mutation; `effectIDs` is historical evidence only.
+  - Later additive amendments carry `baseline` forward and re-base `narrowing.reservation` on the effective reservation before them, so original scope never comes back.
 - **Strict classification.** A narrowed `ScopeModel` has `strict: true`, so only edit and create authorize a change. There are no implied allowed-new or companion files, so classification matches the narrowed reservation. Out-of-scope edits hold at verification.
-- **Reservation release waits for delivery.**
-  - `heldReservation` keeps the previous reservation (taken before the command) until every narrowing `scope-instruction` effect reaches `completed`.
-  - Intended, uncertain or failed delivery keeps it held.
-  - Delivery uses the existing keyed effect, reconciliation and restart path to the exact attempt session.
-  - The command wakes the scheduler.
-- **The Tasks list agrees.** `refresh.ts` uses the same pure functions (`amendedEditScope`, `heldReservation`, `effectsCompleted`). The schedule trigger now also queues `reservations` on `EFFECT_COMPLETED` of kind `scope-instruction`; triggers reconcile on load.
+- **Reservation release waits for delivery to live writers.**
+  - `heldReservation` adds `narrowing.reservation` while `narrowingDelivered` is false. That is, while any live attempt (`preparing`, `running`, `verifying`) has a newest `scope-instruction` effect that is not `completed` with `nativeEntryConfirmed`.
+  - Intended, uncertain, skipped or failed delivery keeps the reservation held. Ended attempts owe nothing.
+  - Delivery uses one keyed native entry per attempt, upserted, through the existing effect, reconciliation and restart path.
+  - Narrowing (`scope-narrowed`) and renewal (`scope-instruction-renewed`) wake the scheduler.
+- **The Tasks list agrees.** `refresh.ts` uses the same functions (`amendedEditScope`, `heldReservation`, `narrowingDelivered`). The schedule trigger also queues `reservations` on `EFFECT_COMPLETED` of kind `scope-instruction`, and attempt state changes already queue them; triggers reconcile on load.
 - **Task reread.** `taskInstructions` shows the narrowed write scope, replacing the original, with strict wording.
 - **Compatibility.** `scopeAdditions` and `scopeRemovals` are unchanged. Removals still cannot drop the original scope, or the baseline after a narrowing.
 
