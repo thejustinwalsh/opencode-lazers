@@ -24,6 +24,23 @@ export type SchedulingSelection = {
   holds: Map<string, SchedulingCandidateHold>
 }
 
+/** An existing attempt's place in admission order: when it started, and its id as a tiebreak. */
+export type AttemptOrder = { attemptID: string; startedAt: number }
+
+/**
+ * An attempt that is still preparing and has no admitted prompt does not hold its reservation
+ * against an earlier existing attempt: the earlier one is admitted first and the later one waits
+ * for it. Running, verifying or prompted writers always hold. The runtime admission check and the
+ * read-only Tasks projection share this rule, so two queued overlapping attempts (for example two
+ * retained repairs) are ordered instead of each reporting the other as its blocker.
+ */
+export function unsentAttemptYields(other: AttemptOrder, attempt: AttemptOrder): boolean {
+  return (
+    other.startedAt > attempt.startedAt ||
+    (other.startedAt === attempt.startedAt && other.attemptID > attempt.attemptID)
+  )
+}
+
 /** Resource/scope conflicts are local to one physical plan-home identity. */
 export function schedulingConflict(
   candidate: Pick<SchedulingCandidate, "scopes" | "workspaceKey"> & { shared: boolean },
