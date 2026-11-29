@@ -47,11 +47,18 @@ Reproduce with:
 bun scripts/planning-report.ts --system-one-study --repetitions 2 --json
 ```
 
-The first execution, started `2026-11-29T22:45:38.143Z`, saw all three enabled Go decision
-routes in the native catalog, but the first `generate.decisions` request for each route returned
-`ModelNotFoundError` (`Model not found: opencode-go/<model>`). The command recorded those routes
-as unsupported for the remaining attempts in that process. Local D1 answered all 30 scheduled
-cases (18 correct and useful); no Go result was substituted.
+The first execution, started `2026-11-29T22:45:38.143Z`, saw these enabled Go decision routes in
+the native catalog:
+
+| Exact route                       | First native result                                                       |
+| --------------------------------- | ------------------------------------------------------------------------- |
+| `opencode-go/gemini-decision-1`   | `ModelNotFoundError` — `Model not found: opencode-go/gemini-decision-1`   |
+| `opencode-go/gpt-6-luna-decision` | `ModelNotFoundError` — `Model not found: opencode-go/gpt-6-luna-decision` |
+| `opencode-go/jev-1.14`            | `ModelNotFoundError` — `Model not found: opencode-go/jev-1.14`            |
+
+Each route's refusal made it unsupported for its remaining scheduled attempts in that process;
+the command did not issue replacement requests or synthesize answers. Local D1 answered all 30
+scheduled cases (18 correct and useful); no Go result was substituted.
 
 A separate execution, started `2026-11-29T22:47:38.378Z`, used the same corpus and route
 selection. All 30 requests succeeded for each of Gemini Decision 1, GPT-6 Luna Decision, Jev
