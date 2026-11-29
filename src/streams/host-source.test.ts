@@ -154,6 +154,51 @@ test("seek to a key places it at the center or the start; a missing key rejects"
   stream.close()
 })
 
+test("a host key near the head fills the window and reverses without changing its size", async () => {
+  const stream = openHostStream(source(fresh(100)), {
+    filter: {},
+    window: 10,
+    anchor: { key: [3] },
+    runtime: undefined as never,
+  })
+  try {
+    await stream.ready()
+    expect(ids(stream)).toEqual(range(1, 10))
+    expect(stream.anchor).toBe("head")
+    expect([stream.before, stream.after]).toEqual([0, "more"])
+    await stream.slide(3)
+    expect(ids(stream)).toEqual(range(4, 13))
+    expect(stream.anchor).toEqual({ key: [4], place: "start" })
+    await stream.slide(-3)
+    expect(ids(stream)).toEqual(range(1, 10))
+    expect(stream.anchor).toBe("head")
+  } finally {
+    stream.close()
+  }
+})
+
+test("refresh tops up a short tail window from its earlier edge", async () => {
+  const state = fresh(100)
+  const stream = openHostStream(source(state), {
+    filter: {},
+    window: 10,
+    anchor: { key: [99], place: "start" },
+    runtime: undefined as never,
+  })
+  try {
+    await stream.ready()
+    expect(ids(stream)).toEqual(range(91, 100))
+    const revision = stream.revision
+    state.ids.pop()
+    hint(state)
+    await until(() => stream.revision > revision)
+    expect(ids(stream)).toEqual(range(90, 99))
+    expect([stream.before, stream.after]).toEqual(["more", 0])
+  } finally {
+    stream.close()
+  }
+})
+
 test("a hint after new rows updates the window; an unchanged window emits nothing", async () => {
   const state = fresh(5)
   const stream = openHostStream(source(state), {

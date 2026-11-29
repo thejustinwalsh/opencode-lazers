@@ -25,6 +25,8 @@ export type Stream<C extends Columns> = {
   readonly before: number | "more"
   readonly after: number | "more"
   readonly revision: number
+  /** Where the current window can be reopened, preserving head/tail following when applicable. */
+  readonly anchor: Anchor
   /** Resolves with the first frame. */
   ready(): Promise<void>
   /** Resolves when the frame that answers the move has arrived. */
@@ -92,6 +94,7 @@ export function openStream<F, C extends Columns>(
   let failure: Error | undefined
   let closed = false
   let shared: SharedState | undefined
+  let anchor: Anchor = options.anchor ?? "head"
   let firstFrame: { resolve(): void; reject(error: Error): void } | undefined
   const first = new Promise<void>((resolve, reject) => {
     firstFrame = { resolve, reject }
@@ -181,6 +184,7 @@ export function openStream<F, C extends Columns>(
         case "failed":
           return fail(new Error(message.message))
         case "frame":
+          anchor = message.anchor
           if (message.op !== undefined) acks.push({ op: message.op, sequence: message.sequence })
           if (transport === "shared") return flush()
           {
@@ -239,6 +243,9 @@ export function openStream<F, C extends Columns>(
     },
     get revision() {
       return current?.header.revision ?? 0
+    },
+    get anchor() {
+      return anchor
     },
     ready: () => first,
     slide: (delta) => move({ type: "slide", delta }),

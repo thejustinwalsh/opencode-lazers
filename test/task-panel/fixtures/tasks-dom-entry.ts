@@ -1,4 +1,6 @@
-import { createComponent, createSignal } from "solid-js"
+import { createComponent, createRoot, createSignal } from "solid-js"
+import { createTaskList } from "../../../src/tasks/panel-streams.ts"
+import type { StreamsTransport } from "../../../src/streams/gui.ts"
 import { render } from "solid-js/web"
 import { LinkHandler, Panel } from "@opencode/plugin/gui"
 import type { Panel as PanelContribution } from "@opencode/plugin/gui"
@@ -17,6 +19,29 @@ export {
 export { LinkHandler }
 /** The bundle's own Solid signal, for reactive host fixtures (a session whose fields update). */
 export { createSignal }
+
+/** Resize the actual Tasks window independently of the browser layout shim. */
+export function taskListHarness(
+  transport: StreamsTransport,
+  project: string,
+  sessionID: string,
+  startAt: string,
+) {
+  return createRoot((dispose) => {
+    const [fit, setFit] = createSignal(20)
+    const list = createTaskList({
+      transport,
+      project,
+      scope: { kind: "session", sessionID },
+      search: () => "",
+      state: () => "open",
+      fit,
+      expanded: () => new Set<string>(),
+      startAt,
+    })
+    return { list, setFit, dispose }
+  })
+}
 
 export function taskPanelRegistration(registrations: Array<{ token: unknown; value: unknown }>) {
   return registrations.find(

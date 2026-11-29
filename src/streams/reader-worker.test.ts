@@ -90,6 +90,31 @@ test("seek(key) centres the window on the key and clamps at both ends", async ()
   h.stream.close()
 })
 
+test("a start-key window near an end stays full and reversible for both sort directions", async () => {
+  for (const tier of ["shared", "transfer", "copy"] as const) {
+    for (const order of ["id", "newest"] as const) {
+      const ordered = order === "id" ? range(1, 10_000) : range(1, 10_000).reverse()
+      const h = openHarness(pool, itemSource, {
+        filter: {},
+        order,
+        anchor: { key: [ordered.at(-3)!], place: "start" },
+        window: 100,
+        tier,
+      })
+      try {
+        const tail = await h.next()
+        expect(tail.ids).toEqual(ordered.slice(-100))
+        expect(tail.header.before).toBe(9_900)
+        expect(tail.header.after).toBe(0)
+        expect((await h.slide(-25)).ids).toEqual(ordered.slice(-125, -25))
+        expect((await h.slide(25)).ids).toEqual(ordered.slice(-100))
+      } finally {
+        h.stream.close()
+      }
+    }
+  }
+})
+
 test("windows follow SQL OFFSET truth for every order, with ties and nulls, across random slides", async () => {
   const query = (order: string, group: string | undefined) => {
     const where = group ? "WHERE grp = ?" : ""
