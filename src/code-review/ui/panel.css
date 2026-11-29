@@ -59,7 +59,10 @@
   color: var(--text-strong);
   font-weight: 500;
 }
-.lz-review-controls {
+.lz-review-controls,
+.lz-review-discussion-heading,
+.lz-review-correction,
+.lz-review-discussion-drafts {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -307,4 +310,104 @@
 .lz-review-excerpt {
   max-height: 240px;
   overflow: auto;
+}
+.lz-review-discussions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  border-top: 1px solid var(--border-weak);
+  padding-top: 8px;
+}
+.lz-review-discussion-list,
+.lz-review-discussion,
+.lz-review-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.lz-review-discussion-list {
+  max-height: 144px;
+  overflow: auto;
+}
+.lz-review-discussion-thread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-base);
+  text-align: left;
+  cursor: pointer;
+}
+.lz-review-discussion-thread[data-selected="true"] {
+  border-color: var(--border-interactive-focus);
+  background: var(--surface-raised-base);
+}
+.lz-review-discussion-thread > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lz-review-discussion-heading {
+  justify-content: space-between;
+}
+.lz-review-discussion-anchor,
+.lz-review-comment p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.lz-review-comments {
+  max-height: 260px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--border-weak);
+  border-radius: 4px;
+}
+.lz-review-comment {
+  min-width: 0;
+}
+.lz-review-comment small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--text-weak);
+}
+.lz-review-comment-label,
+.lz-review-correction label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-weak);
+  font-size: 11px;
+}
+.lz-review-comment-label textarea,
+.lz-review-correction input {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--border-weak);
+  border-radius: 4px;
+  background: var(--background-base);
+  color: var(--text-base);
+  font: inherit;
+  font-size: 12px;
+}
+.lz-review-comment-label textarea {
+  resize: vertical;
+}
+.lz-review-discussions button:focus-visible,
+.lz-review-discussions input:focus-visible,
+.lz-review-discussions textarea:focus-visible {
+  outline: 1px solid var(--border-interactive-focus);
+  outline-offset: 1px;
 }

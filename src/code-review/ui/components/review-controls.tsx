@@ -15,6 +15,11 @@ export function ReviewControls(props: {
   attemptOptions: AttemptChoice[]
   sinceBaseOptions: SinceChoice[]
   sinceHeadOptions: AttemptChoice[]
+  sinceHeadValue: string
+  integrationOptions: AttemptChoice[]
+  integrationID?: string
+  integrationsHaveMore: boolean
+  integrationsMoreLoading: boolean
   currentSinceBaseValue: string
   latestAttemptID?: string | null
   historyHasMore: boolean
@@ -26,6 +31,9 @@ export function ReviewControls(props: {
   markingReviewed: boolean
   setRequest(request: ReviewRequest): void
   chooseSinceBase(value: string): void
+  chooseSinceHead(value: string): void
+  chooseIntegration(value: string): void
+  loadMoreIntegrations(): void
   loadMoreAttempts(): void
   loadMoreBaselines(): void
   markReviewed(): void
@@ -58,13 +66,31 @@ export function ReviewControls(props: {
           →
         </span>
         <Ui.Select
-          label="Newer attempt"
+          label="Newer revision"
           options={props.sinceHeadOptions}
-          value={props.request.headAttemptID}
-          onChange={(headAttemptID) =>
-            props.setRequest({ ...props.request, mode: "since", headAttemptID })
-          }
+          value={props.sinceHeadValue}
+          onChange={props.chooseSinceHead}
         />
+      </Show>
+      <Show when={props.integrationOptions.length > 0}>
+        <>
+          <Ui.Select
+            label="Actual integration"
+            options={props.integrationOptions}
+            value={props.integrationID ?? ""}
+            onChange={props.chooseIntegration}
+          />
+          <Show when={props.integrationsHaveMore}>
+            <Ui.Button
+              size="small"
+              variant="ghost"
+              disabled={props.integrationsMoreLoading}
+              onClick={props.loadMoreIntegrations}
+            >
+              {props.integrationsMoreLoading ? "Loading integrations…" : "More integrations"}
+            </Ui.Button>
+          </Show>
+        </>
       </Show>
       <Show when={isAttemptHistoryMode(props.mode) && props.historyHasMore}>
         <Ui.Button

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { ComposerNote, ComposerQuote } from "@opencode/plugin/gui"
-import type { DiscussHost } from "./discuss.ts"
+import type { DiscussHost } from "./draft-routing.ts"
 
-import { discussWithArchitect } from "./discuss.ts"
+import { discussWithArchitect } from "./draft-routing.ts"
 
 const quote = {
   type: "quote",
@@ -73,6 +73,35 @@ describe("discussWithArchitect", () => {
     expect(await pending).toBe("attached")
     expect(log.map((e) => e[0])).toEqual(["open", "attach", "attach", "focus"])
     expect(log.some((e) => e[0] === "setText" || e[0] === "insert")).toBe(false)
+  })
+
+  test("appends review attachments without replacing existing text or attachments", async () => {
+    const existingNote = { type: "note", commentID: "existing-note" }
+    const existingQuote = { type: "quote", commentID: "existing-quote" }
+    const existingText = "draft already written"
+    const { host, log } = setup({ server: "srv", id: "arch" })
+    const composer = (
+      host.screen() as unknown as {
+        composer: {
+          attach(part: unknown): void
+          text?: string
+          parts?: unknown[]
+        }
+      }
+    ).composer
+    composer.text = existingText
+    composer.parts = [existingNote, existingQuote]
+    const attach = composer.attach
+    composer.attach = (part) => {
+      composer.parts!.push(part)
+      attach(part)
+    }
+
+    expect(await discussWithArchitect(host, input("arch"))).toBe("attached")
+
+    expect(composer.text).toBe(existingText)
+    expect(composer.parts).toEqual([existingNote, existingQuote, note, quote])
+    expect(log.some((entry) => entry[0] === "setText" || entry[0] === "insert")).toBe(false)
   })
 
   test("no architect", async () => {

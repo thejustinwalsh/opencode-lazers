@@ -17,7 +17,7 @@ export function selectedResolveRequest(input: {
   if (!taskID) return undefined
   const defaultRequestPending =
     (request.mode === "attempt" && !request.attemptID) ||
-    (request.mode === "since" && !request.headAttemptID)
+    (request.mode === "since" && !request.headAttemptID && !request.headComparisonID)
   if (defaultRequestPending && latestComparisonLoading) return undefined
   if (request.mode === "plan" && !task && !request.planID) return undefined
   return resolveRequest(taskID, request, task, revisions, latestRetainedAttemptID) ?? null
@@ -31,6 +31,8 @@ export function resolveRequest(
   revisions: readonly Revision[],
   latestRetainedAttemptID?: string | null,
 ): ResolveRequest | undefined {
+  if (request.comparisonID)
+    return { taskID, mode: request.mode, comparisonID: request.comparisonID }
   const artifacts = revisions.filter((revision) => revision.artifactRevision)
   const defaultAttemptID =
     latestRetainedAttemptID === undefined
@@ -63,6 +65,13 @@ function sinceRequest(
   request: ReviewRequest,
   defaultAttemptID?: string,
 ): ResolveRequest | undefined {
+  if (request.baseComparisonID && request.headComparisonID)
+    return {
+      taskID,
+      mode: "since",
+      baseComparisonID: request.baseComparisonID,
+      headComparisonID: request.headComparisonID,
+    }
   const headAttemptID = request.headAttemptID ?? defaultAttemptID
   if (!headAttemptID) return undefined
   if (request.baseComparisonID)

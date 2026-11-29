@@ -111,43 +111,122 @@ export const CodeReviewComparisonSchema = z.strictObject({
 })
 export type CodeReviewComparison = z.infer<typeof CodeReviewComparisonSchema>
 
-export const CodeReviewResolveInputSchema = z
-  .strictObject({
-    sessionID: z.string().min(1).max(256),
-    taskID: z.uuid(),
-    mode: CodeReviewModeSchema,
-    planID: z.uuid().optional(),
-    attemptID: z.uuid().optional(),
-    baseAttemptID: z.uuid().optional(),
-    headAttemptID: z.uuid().optional(),
-    baseComparisonID: z
-      .string()
-      .regex(/^[0-9a-f]{64}$/)
-      .optional(),
-  })
-  .superRefine((input, ctx) => {
-    const require = (condition: boolean, field: string) => {
-      if (!condition)
-        ctx.addIssue({
-          code: "custom",
-          path: [field],
-          message: `${field} is required for ${input.mode} comparisons`,
-        })
-    }
-    if (input.mode === "attempt") require(input.attemptID !== undefined, "attemptID")
-    if (input.mode === "since") {
-      require(input.baseAttemptID !== undefined ||
-        input.baseComparisonID !== undefined, "baseAttemptID or baseComparisonID")
-      require(input.headAttemptID !== undefined, "headAttemptID")
-      if (input.baseAttemptID !== undefined && input.baseComparisonID !== undefined)
-        ctx.addIssue({
-          code: "custom",
-          path: ["baseComparisonID"],
-          message: "Provide one since-review baseline form",
-        })
-    }
-    if (input.mode === "plan") require(input.planID !== undefined, "planID")
-  })
+const CodeReviewResolveInputShape = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  taskID: z.uuid(),
+  mode: CodeReviewModeSchema,
+  planID: z.uuid().optional(),
+  attemptID: z.uuid().optional(),
+  baseAttemptID: z.uuid().optional(),
+  headAttemptID: z.uuid().optional(),
+  baseComparisonID: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  headComparisonID: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** Reopen one exact comparison already retained by this project. */
+  comparisonID: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+})
+type CodeReviewResolveInputShape = z.infer<typeof CodeReviewResolveInputShape>
+
+export const CodeReviewResolveInputSchema = CodeReviewResolveInputShape.superRefine(
+  validateCodeReviewResolveInput,
+)
+
+function validateCodeReviewResolveInput(input: CodeReviewResolveInputShape, ctx: z.RefinementCtx) {
+  if (input.headComparisonID !== undefined && input.mode !== "since")
+    resolveIssue(ctx, "headComparisonID", "headComparisonID is only valid for since comparisons")
+  if (input.comparisonID !== undefined) {
+    validateExactComparisonInput(input, ctx)
+    return
+  }
+  validateModeInput(input, ctx)
+}
+
+function validateExactComparisonInput(input: CodeReviewResolveInputShape, ctx: z.RefinementCtx) {
+  const hasOtherSelection =
+    input.planID !== undefined ||
+    input.attemptID !== undefined ||
+    input.baseAttemptID !== undefined ||
+    input.headAttemptID !== undefined ||
+    input.baseComparisonID !== undefined ||
+    input.headComparisonID !== undefined
+  if (hasOtherSelection)
+    resolveIssue(
+      ctx,
+      "comparisonID",
+      "An exact comparison cannot be combined with another selection",
+    )
+}
+
+function validateModeInput(input: CodeReviewResolveInputShape, ctx: z.RefinementCtx) {
+  if (input.mode === "attempt" && input.attemptID === undefined)
+    resolveIssue(ctx, "attemptID", "attemptID is required for attempt comparisons")
+  if (input.mode === "since") validateSinceInput(input, ctx)
+  if (input.mode === "plan" && input.planID === undefined)
+    resolveIssue(ctx, "planID", "planID is required for plan comparisons")
+}
+
+function validateSinceInput(input: CodeReviewResolveInputShape, ctx: z.RefinementCtx) {
+  if (!hasSinceSelection(input))
+    resolveIssue(
+      ctx,
+      "baseComparisonID",
+      "Since review needs an attempt pair with headAttemptID, a comparison baseline and attempt, or a comparison pair",
+    )
+  if (hasMultipleSinceBaselines(input))
+    resolveIssue(ctx, "baseComparisonID", "Provide one since-review baseline form")
+  if (hasInvalidComparisonHead(input))
+    resolveIssue(ctx, "headComparisonID", "A head comparison requires a comparison baseline")
+}
+
+function hasSinceSelection(input: CodeReviewResolveInputShape) {
+  return attemptSincePair(input) || reviewedAttemptPair(input) || comparisonSincePair(input)
+}
+
+function attemptSincePair(input: CodeReviewResolveInputShape) {
+  return input.baseAttemptID !== undefined && input.headAttemptID !== undefined
+}
+
+function reviewedAttemptPair(input: CodeReviewResolveInputShape) {
+  return (
+    input.baseComparisonID !== undefined &&
+    input.headAttemptID !== undefined &&
+    input.headComparisonID === undefined
+  )
+}
+
+function comparisonSincePair(input: CodeReviewResolveInputShape) {
+  return (
+    input.baseComparisonID !== undefined &&
+    input.headComparisonID !== undefined &&
+    input.headAttemptID === undefined &&
+    input.baseAttemptID === undefined
+  )
+}
+
+function hasMultipleSinceBaselines(input: CodeReviewResolveInputShape) {
+  return input.baseAttemptID !== undefined && input.baseComparisonID !== undefined
+}
+
+function hasInvalidComparisonHead(input: CodeReviewResolveInputShape) {
+  return (
+    input.headComparisonID !== undefined &&
+    (input.baseComparisonID === undefined ||
+      input.baseAttemptID !== undefined ||
+      input.headAttemptID !== undefined)
+  )
+}
+
+function resolveIssue(ctx: z.RefinementCtx, field: string, message: string) {
+  ctx.addIssue({ code: "custom", path: [field], message })
+}
 export type CodeReviewResolveInput = Omit<z.infer<typeof CodeReviewResolveInputSchema>, "mode"> & {
   mode: CodeReviewMode
 }

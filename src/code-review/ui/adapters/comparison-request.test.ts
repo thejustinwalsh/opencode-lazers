@@ -64,4 +64,40 @@ describe("comparison request identity", () => {
       ),
     ).toBe(true)
   })
+
+  test("matches both retained comparison revisions or one exact comparison id", () => {
+    const base = {
+      comparisonID: "base-comparison",
+      identity: { headRevision: "base-revision" },
+    } as unknown as CodeReviewReviewedBaseline
+    const head = {
+      comparisonID: "head-comparison",
+      identity: { headRevision: "head-revision" },
+    } as unknown as CodeReviewReviewedBaseline
+    expect(
+      comparisonMatchesRequest(
+        {
+          identity: {
+            ...comparison.identity,
+            baseRevision: "base-revision",
+            headRevision: "head-revision",
+          },
+        } as CodeReviewComparison,
+        {
+          taskID: "task",
+          mode: "since",
+          baseComparisonID: "base-comparison",
+          headComparisonID: "head-comparison",
+        },
+        [],
+        [base, head],
+      ),
+    ).toBe(true)
+    expect(
+      comparisonMatchesRequest(
+        { identity: { ...comparison.identity, comparisonID: "exact" } } as CodeReviewComparison,
+        { taskID: "task", mode: "task", comparisonID: "exact" },
+      ),
+    ).toBe(true)
+  })
 })

@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { CodeReviewReviewedBaseline } from "../../contract.ts"
 import type { Revision } from "./request.ts"
-import { sinceBaseChoices, sinceBaseRequest, sinceHeadChoices } from "./since-options.ts"
+import {
+  sinceBaseChoices,
+  sinceBaseRequest,
+  sinceHeadChoices,
+  sinceHeadRequest,
+  sinceHeadValue,
+} from "./since-options.ts"
 
 const attempt = (id: string, number: number): Revision =>
   ({
@@ -139,5 +145,51 @@ describe("since comparison choices", () => {
         implicitHeadAttemptID: null,
       }),
     ).toBeUndefined()
+  })
+
+  test("selects an explicit retained comparison pair without changing attempt selection semantics", () => {
+    const second = {
+      ...baseline,
+      comparisonID: "b".repeat(64),
+      reviewedAt: 2,
+    } as unknown as CodeReviewReviewedBaseline
+    const request = {
+      mode: "since" as const,
+      baseComparisonID: baseline.comparisonID,
+      headComparisonID: second.comparisonID,
+    }
+    expect(sinceHeadValue(request)).toBe(`comparison:${second.comparisonID}`)
+    expect(
+      sinceBaseChoices({
+        request,
+        baselines: [baseline, second],
+        revisions: [],
+        attempts: [],
+      }).map((choice) => choice.value),
+    ).toEqual([`comparison:${baseline.comparisonID}`])
+    expect(
+      sinceHeadChoices({
+        request,
+        baselines: [baseline, second],
+        revisions: [],
+        attempts: [],
+      }).map((choice) => choice.value),
+    ).toEqual([`comparison:${second.comparisonID}`])
+    expect(sinceHeadRequest(`comparison:${second.comparisonID}`, { mode: "since" })).toEqual({
+      mode: "since",
+      headComparisonID: second.comparisonID,
+    })
+    expect(
+      sinceBaseRequest({
+        value: `comparison:${baseline.comparisonID}`,
+        request: { mode: "since", headComparisonID: second.comparisonID },
+        baselines: [baseline, second],
+        revisions: [],
+      }),
+    ).toEqual({
+      mode: "since",
+      baseComparisonID: baseline.comparisonID,
+      headComparisonID: second.comparisonID,
+    })
   })
 })

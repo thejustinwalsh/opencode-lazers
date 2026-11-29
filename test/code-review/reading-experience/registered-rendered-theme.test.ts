@@ -5,6 +5,7 @@ import type { CodeReviewFixtureResources } from "../../../src/code-review/analys
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
+import type { ReviewSectionAnnotation } from "../../../src/code-review/ui/sections/annotations.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
@@ -142,7 +143,7 @@ describe("registered reading experience in Pierre shadow roots", () => {
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       itemMetrics: { lineHeight: 18, diffHeaderHeight: 32, hunkSeparatorHeight: 22, spacing: 0 },
     })
-    const view = new CodeView(options("dark"))
+    const view = new CodeView<ReviewSectionAnnotation, undefined>(options("dark"))
     const host = dom.document.createElement("div")
     host.style.height = "700px"
     for (const [name, value] of Object.entries(theme.bridgeStyle("dark", "monospace")))
