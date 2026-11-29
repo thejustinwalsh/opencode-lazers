@@ -50,26 +50,54 @@
   outline-offset: 1px;
   border-radius: 3px;
 }
-.lz-review-title {
-  flex: 1;
+.lz-review-title,
+.lz-review-plan-target-summary,
+.lz-review-target,
+.lz-review-file-folder,
+.lz-review-rationale {
   min-width: 0;
+}
+.lz-review-title,
+.lz-review-plan-target-summary,
+.lz-review-target,
+.lz-review-file-name,
+.lz-review-file-folder,
+.lz-review-rationale,
+.lz-review-selection-title,
+.lz-review-discussion-thread > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.lz-review-title,
+.lz-review-plan-target-summary {
+  flex: 1;
+}
+.lz-review-title {
   color: var(--text-strong);
   font-weight: 500;
 }
 .lz-review-controls,
 .lz-review-discussion-heading,
 .lz-review-correction,
-.lz-review-discussion-drafts {
+.lz-review-discussion-drafts,
+.lz-review-plan-target {
   display: flex;
   align-items: center;
-  gap: 6px;
   min-width: 0;
+}
+.lz-review-controls,
+.lz-review-discussion-heading,
+.lz-review-correction,
+.lz-review-discussion-drafts {
+  gap: 6px;
   flex-wrap: wrap;
 }
 .lz-review-arrow {
+  color: var(--text-weak);
+}
+.lz-review-since-notice {
+  flex-basis: 100%;
   color: var(--text-weak);
 }
 .lz-review-spacer {
@@ -78,8 +106,13 @@
 .lz-review-target {
   color: var(--text-weak);
   font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+.lz-review-plan-target {
+  gap: 8px;
+}
+.lz-review-plan-refresh,
+.lz-review-plan-pull {
+  flex: none;
   white-space: nowrap;
 }
 .lz-review-split {
@@ -187,28 +220,17 @@
 .lz-review-file-name {
   flex: none;
   max-width: 60%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-strong);
 }
 .lz-review-file-folder {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   direction: rtl;
   text-align: left;
   color: var(--text-weaker);
 }
 .lz-review-rationale {
   flex: 0 1 54px;
-  min-width: 0;
   max-width: 54px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-weaker);
   font-size: 10px;
   letter-spacing: 0.02em;
@@ -286,9 +308,6 @@
 }
 
 .lz-review-selection-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 12px;
 }
 .lz-review-actions {
@@ -349,11 +368,6 @@
 .lz-review-discussion-thread[data-selected="true"] {
   border-color: var(--border-interactive-focus);
   background: var(--surface-raised-base);
-}
-.lz-review-discussion-thread > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .lz-review-discussion-heading {
   justify-content: space-between;
