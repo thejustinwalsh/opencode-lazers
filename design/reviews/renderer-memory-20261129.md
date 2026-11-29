@@ -61,6 +61,26 @@ real-frame stream remounts, the 31-file registered Changes renderer lifecycle,
 owner-only audio cancellation, and inference loss/disposal fault injection.
 `bun run verify` passes with existing lint warnings and no errors.
 
+### Completed-operation listeners
+
+Three further counterexamples retained callbacks on a still-live caller signal:
+
+| Operation                                   | Before correction                                                                                 | Corrected ownership                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `PlanningReviews.sleep()`                   | A completed review left 27 abort listeners in the reproduction. Each finished poll added another. | Both timer completion and cancellation remove the listener and clear the timer.                    |
+| `DesktopInferenceRelay.watchEvents()`       | Three event subscriptions observed 0, 1 and 2 inherited abort listeners.                          | Each retry wait removes its listener before reconnecting; the three counts are now 0, 0 and 0.     |
+| `ProjectIndex.taskContext()` → `compress()` | A successful source read left one abort listener after its worker ended.                          | The existing worker teardown also removes the caller listener on success, failure or cancellation. |
+
+The regressions use real `AbortSignal` objects and `getEventListeners()`, not
+synthetic counters. The source regression exercises Repomix compression in its
+actual worker twice under the same surviving signal. The planning and relay
+regressions also exercise the public operation rather than private wait methods.
+All three failed before their corrections. No window reload, new execution
+deadline, model eviction policy or weak GPU ownership was introduced.
+The composed regression run passes 71 tests / 345 assertions across 11 files,
+including stream transport, Changes reader, settings cache and inference runtime
+lifetime tests. `bun run verify` and both product bundles pass.
+
 ### Regular Desktop load and disposal
 
 The canonical bundles were rebuilt and the existing service reloaded through
@@ -83,6 +103,30 @@ that host leak from model residency. These snapshots still do not measure
 physical GPU memory. During profiling the indicator briefly showed a timeout
 and returned to Available without a driver reload. DevTools is closed; the
 model is unloaded and loads on the next request. Radar still shows both workers.
+
+### Repeated regular-Desktop panel switches
+
+At source `f83618092`, the operator switched Radar → Changes → Radar four
+times over LZ-285's real 31-file retained comparison. Every Changes visit showed
+Attempt / Newest retained attempt and 31 files; Radar continued to show two
+running tasks and the registered Auditor. No window reload or model load occurred.
+
+| State                          | Snapshot self bytes | ArrayBuffer bytes | GUI source bytes | Source strings |
+| ------------------------------ | ------------------: | ----------------: | ---------------: | -------------: |
+| Before switching               |       1,125,386,551 |         2,305,831 |      942,652,380 |             26 |
+| After switching, back on Radar |       1,131,455,953 |         2,187,527 |      942,652,380 |             26 |
+
+The 6,069,402-byte increase includes compiled instructions/bytecode and DevTools
+network resources; ArrayBuffer storage decreased by 118,304 bytes. These four
+cycles do not prove the absence of a smaller panel leak. The dominant retained
+allocation is compiled GUI source, not weights. Three sampled source strings
+still have the native observer → `input.owner` → plugin context → `windowEntry`
+retainer path described below. That host correction remains necessary.
+
+The operator saved the two raw snapshots privately, cleared the DevTools profiles
+and closed DevTools. A transient local-inference timeout during snapshot capture
+returned to Unloaded without intervention. The regular Desktop remains on Radar;
+native worker work was preserved. Aggregate measurements are in the linked JSON.
 
 ## OpenCode host correction
 

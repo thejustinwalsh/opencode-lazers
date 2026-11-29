@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -285,6 +286,24 @@ test("an abort interrupts the children and records both agents cancelled", async
   ])
   expect(f.interrupts).toHaveLength(2)
   expect(f.store.planning("p1")!.state).toBe("questions-open")
+})
+
+test("completed review polls release their abort listeners before the caller ends", async () => {
+  const f = fixture(() => "slow")
+  const reviews = f.make()
+  const review = await f.start(reviews, "grounding")
+  const controller = new AbortController()
+  const pending = reviews.run(review.id, controller.signal)
+  try {
+    await Bun.sleep(40)
+    f.finish()
+    await pending
+    expect(controller.signal.aborted).toBe(false)
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0)
+  } finally {
+    controller.abort()
+    await pending
+  }
 })
 
 test("a revision stored during the review leaves its findings at the reviewed revision, stale", async () => {

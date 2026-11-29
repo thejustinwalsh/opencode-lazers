@@ -86,11 +86,14 @@ async function compress(
   files: { path: string; content: string }[],
   signal?: AbortSignal,
 ): Promise<Compressed> {
+  signal?.throwIfAborted()
   const worker = new Worker(workerURL("./processor", import.meta.url))
+  let abort: (() => void) | undefined
   try {
     return await new Promise<Compressed>((resolve, reject) => {
-      const abort = () => reject(signal?.reason ?? new Error("Aborted"))
+      abort = () => reject(signal?.reason ?? new Error("Aborted"))
       signal?.addEventListener("abort", abort, { once: true })
+      if (signal?.aborted) return abort()
       worker.once("error", reject)
       worker.once("message", (data: { ok: boolean; error?: string } & Compressed) =>
         data.ok ? resolve(data) : reject(new Error(data.error)),
@@ -104,6 +107,7 @@ async function compress(
       })
     })
   } finally {
+    if (abort) signal?.removeEventListener("abort", abort)
     void worker.terminate()
   }
 }

@@ -196,5 +196,39 @@
       }
     ],
     "scope": "Regular Desktop load and explicit unload; host source-retention patch not installed"
+  },
+  "tabSwitchObservation": {
+    "sourceCommit": "f83618092",
+    "date": "2026-11-29",
+    "windowReload": false,
+    "hostPatchInstalled": false,
+    "modelState": "unloaded",
+    "operation": "Four Radar to Changes to Radar cycles over the real 31-file retained comparison; same final Radar view",
+    "phases": [
+      {
+        "phase": "before",
+        "snapshot": "leak-s9-current-20261129.heapsnapshot",
+        "snapshotSelfBytes": 1125386551,
+        "arrayBufferBytes": 2305831,
+        "pluginSourceBytes": 942652380,
+        "pluginSourceStrings": 26,
+        "snapshotSavedAtUnixMs": 1795938702987
+      },
+      {
+        "phase": "after",
+        "snapshot": "leak-s10-tab-cycles-20261129.heapsnapshot",
+        "snapshotSelfBytes": 1131455953,
+        "arrayBufferBytes": 2187527,
+        "pluginSourceBytes": 942652380,
+        "pluginSourceStrings": 26,
+        "snapshotSavedAtUnixMs": 1795938874765
+      }
+    ],
+    "snapshotSelfBytesDelta": 6069402,
+    "arrayBufferBytesDelta": -118304,
+    "sourceRetainerObservation": "Three sampled source strings retain the same native observer -> input.owner -> plugin context -> windowEntry path as createSessionStore; source-string bytes do not change during these cycles.",
+    "limits": "Compilation, evolving native messages and DevTools network-resource retention also change. Four switches do not prove absence of a smaller panel leak. Snapshot self bytes are not process RSS or physical GPU memory.",
+    "cleanup": "Both raw snapshots were saved privately; profiles cleared from DevTools; DevTools closed; regular Desktop left on Radar with native workers active.",
+    "tabSwitches": 8
   }
 }

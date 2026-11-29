@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent, Location } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
@@ -96,6 +97,24 @@ async function setup(deniedAction?: string, repositoryWorker?: RepositorySnapsho
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>
+
+test("source compression releases the caller's abort listener after each read", async () => {
+  const f = await setup()
+  const controller = new AbortController()
+  const proposal = {
+    ...validProposal(),
+    context: [{ reference: "src/feature.ts", revision: null }],
+  }
+  for (let read = 0; read < 2; read++) {
+    const context = await f.index.taskContext(
+      { sessionID: "reader", agent: "architect", signal: controller.signal },
+      proposal,
+    )
+    expect(context.entries.map((entry) => entry.path)).toEqual(["src/feature.ts"])
+    expect(controller.signal.aborted).toBe(false)
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0)
+  }
+})
 
 async function submit(f: Fixture, key = "one-fetch", reference = "README.md:1") {
   const task = await Effect.runPromise(
