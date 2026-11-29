@@ -341,6 +341,7 @@ export class TaskRuntime {
     this.effectReconciliation = new EffectReconciliation(this.core, {
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
+      hold: (...args) => this.journal.hold(...args),
       receipt: (...args) => this.journal.receipt(...args),
       checkActivity: (...args) => this.checkActivities.checkActivity(...args),
       resumeStartupRecovery: (...args) => this.startupSettlement.resumeStartupRecovery(...args),
@@ -510,6 +511,7 @@ export class TaskRuntime {
     })
     this.commandsControl = new CommandsControl(this.core, {
       hold: (...args) => this.journal.hold(...args),
+      outcome: (...args) => this.journal.outcome(...args),
       resolveTaskDispatchRoute: (...args) => this.dispatchModule.resolveTaskDispatchRoute(...args),
       assertNoDispatchedDependents: (...args) =>
         this.retainedRepairPreparation.assertNoDispatchedDependents(...args),

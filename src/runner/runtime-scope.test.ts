@@ -141,6 +141,8 @@ test("failed and lost scope-update replies recover keyed delivery without worker
       await drive(reopened, 2)
       expect(f.store.effects(planID).at(-1)!.state).toBe("completed")
       expect(f.events.filter((event) => event.startsWith("instruction:"))).toHaveLength(1)
+      // The hold named this effect, so it ends when the effect settles.
+      expect(f.store.plan(planID)!).toMatchObject({ state: "running", reason: null })
       await reopened.command(
         {
           requestID: "resume-after-receipt",

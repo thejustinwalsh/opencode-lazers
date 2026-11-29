@@ -75,7 +75,11 @@ test("lost host response reconciles a real accepted prompt without creating anot
     "completed",
   )
   expect(f.events.filter((e) => e.startsWith("prompt:"))).toHaveLength(1)
-  expect(f.store.plan(f.receipt.planID)?.state).toBe("blocked")
+  // The prompt it was held on was accepted, so the hold ends with it; no command is needed.
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
+  await drive(f.runtime, 1)
+  expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
+  expect(f.events.filter((e) => e.startsWith("prompt:"))).toHaveLength(1)
 })
 
 test("lost prompt response after a committed worker turn reconciles through verification", async () => {

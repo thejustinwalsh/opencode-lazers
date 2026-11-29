@@ -4,6 +4,7 @@ import { isStartupWorktreeCandidate } from "./startup-recovery.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
 import { errorText, messageID, isRerunnableEffect } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
+import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { protectedPaths } from "./scope.ts"
@@ -21,6 +22,7 @@ import type { RuntimeCore } from "./runtime-core.ts"
 export type EffectReconciliationDeps = {
   supersedeEffect: RuntimeJournal["supersedeEffect"]
   uncertain: RuntimeJournal["uncertain"]
+  hold: RuntimeJournal["hold"]
   receipt: RuntimeJournal["receipt"]
   checkActivity: CheckActivities["checkActivity"]
   resumeStartupRecovery: (
@@ -41,6 +43,7 @@ export type EffectReconciliationDeps = {
 export class EffectReconciliation {
   private readonly supersedeEffect: EffectReconciliationDeps["supersedeEffect"]
   private readonly uncertain: EffectReconciliationDeps["uncertain"]
+  private readonly hold: EffectReconciliationDeps["hold"]
   private readonly receipt: EffectReconciliationDeps["receipt"]
   private readonly checkActivity: EffectReconciliationDeps["checkActivity"]
   private readonly resumeStartupRecovery: EffectReconciliationDeps["resumeStartupRecovery"]
@@ -52,6 +55,7 @@ export class EffectReconciliation {
   ) {
     this.supersedeEffect = (...args) => deps.supersedeEffect(...args)
     this.uncertain = (...args) => deps.uncertain(...args)
+    this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
     this.checkActivity = (...args) => deps.checkActivity(...args)
     this.resumeStartupRecovery = (...args) => deps.resumeStartupRecovery(...args)
@@ -82,6 +86,11 @@ export class EffectReconciliation {
     const payload = JSON.parse(effect.payload)
     try {
       if (await this.reconcileEffectByKind(effect, payload, fence)) return
+      if (this.attemptStopped(effect)) {
+        // A cancelled or failed attempt sends nothing more; a takeover or retry replaced it.
+        this.supersedeEffect(effect, "Its attempt no longer executes", fence)
+        return
+      }
       if (isRerunnableEffect(effect.kind)) {
         // A check reads its candidate: without a settled receipt it simply runs again.
         this.forgetCheckActivity(effect, { effectID: effect.id, payload: effect.payload })
@@ -95,12 +104,35 @@ export class EffectReconciliation {
           "No conclusive host/artifact receipt; effect was not repeated",
           fence,
         )
+      else this.holdRunning(effect)
     } catch (error) {
       if (isRerunnableEffect(effect.kind)) {
         this.supersedeEffect(effect, `The check re-runs: ${errorText(error)}`, fence)
         this.requestRetick()
       } else if (effect.state !== "uncertain") this.uncertain(effect, error, fence)
+      else this.holdRunning(effect)
     }
+  }
+  private attemptStopped(effect: EffectRow): boolean {
+    const attempt = this.store
+      .attempts(effect.plan_id)
+      .find((item) => item.id === effect.attempt_id)
+    return Boolean(
+      attempt &&
+      DISPATCH_EFFECT_KINDS.includes(effect.kind) &&
+      ["cancelled", "failed", "exhausted"].includes(attempt.state),
+    )
+  }
+  /** A plan set running again over an effect that still cannot settle is held, never silent. */
+  private holdRunning(effect: EffectRow) {
+    const plan = this.store.plan(effect.plan_id)
+    const current = this.store.effects(effect.plan_id).find((item) => item.id === effect.id)
+    if (plan?.state !== "running" || current?.state !== "uncertain") return
+    const recorded = JSON.parse(current.receipt ?? "{}") as { error?: unknown }
+    this.hold(
+      plan,
+      `Recovery uncertain for ${effect.kind} ${effect.id}: ${typeof recorded.error === "string" ? recorded.error : "No conclusive host/artifact receipt; effect was not repeated"}`,
+    )
   }
   /** True when the effect's kind settled it; false leaves the generic no-receipt handling to run. */
   async reconcileEffectByKind(effect: EffectRow, payload: any, fence: number): Promise<boolean> {
@@ -136,6 +168,19 @@ export class EffectReconciliation {
       update.projectID !== this.projectID
     )
       throw new Error("Scope instruction no longer matches its owned attempt")
+    if (isTakeoverAttempt(attempt.policy)) {
+      this.receipt(
+        effect,
+        {
+          skipped: true,
+          reason: "The Architect works this attempt; there is no native worker to instruct",
+          sessionID: update.sessionID,
+          key: update.key,
+        },
+        fence,
+      )
+      return true
+    }
     // One native entry carries the attempt's whole scope; a newer instruction replaces this one,
     // so this older text is never written over it. Settled as skipped, not as delivered.
     const newest = this.store
@@ -365,6 +410,9 @@ export class EffectReconciliation {
     )
   }
 }
+
+/** What starts one attempt's worker; moot once that attempt has stopped. */
+const DISPATCH_EFFECT_KINDS = ["worktree", "worktree-recovery", "session", "prompt"]
 
 const WORKTREE_EFFECT_KINDS = [
   "worktree",
