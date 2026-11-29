@@ -9,14 +9,19 @@ export function nativeAgentSystem(agentID: PackagedAgentID, system: string | und
   let result = system
   const start = startMarker(agentID)
   const end = endMarker(agentID)
+  let searchAt = 0
   while (true) {
-    const startAt = result.indexOf(start)
+    const startAt = result.indexOf(start, searchAt)
     if (startAt < 0) break
     const endAt = result.indexOf(end, startAt + start.length)
-    result =
-      endAt < 0
-        ? result.slice(0, startAt)
-        : `${result.slice(0, startAt)}${result.slice(endAt + end.length)}`
+    if (endAt < 0) break
+    const nestedStart = result.indexOf(start, startAt + start.length)
+    if (nestedStart >= 0 && nestedStart < endAt) {
+      searchAt = nestedStart
+      continue
+    }
+    result = `${result.slice(0, startAt)}${result.slice(endAt + end.length)}`
+    searchAt = startAt
   }
   // An older in-memory registration used the unmarked base alone.
   const legacyBase = PACKAGED_AGENT_INSTRUCTIONS[agentID]

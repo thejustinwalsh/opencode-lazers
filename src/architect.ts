@@ -33,6 +33,8 @@ export function registerArchitect(
   return ctx.agent.transform((editor) => {
     // In OpenCode 2.2.5, update creates missing IDs. No repository file is needed.
     editor.update(architect.id, (agent) => {
+      // Apply authored metadata, not Agent.Info's default request or permissions.
+      Object.assign(agent, metadata)
       agent.name = architect.name
       agent.description = architect.description
       agent.mode = architect.mode

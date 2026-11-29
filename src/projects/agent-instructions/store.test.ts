@@ -88,17 +88,27 @@ test("unchanged saves keep their revision and invalid supplements are rejected",
   expect(() =>
     writeProjectAgentSupplement(repo, {
       projectKey: "project-a",
-      agentID: "../architect",
-      expectedRevision: 0,
-      instructions: "invalid agent id",
-    }),
-  ).toThrow()
-  expect(() =>
-    writeProjectAgentSupplement(repo, {
-      projectKey: "project-a",
       agentID: "architect",
       expectedRevision: -1,
       instructions: "invalid revision",
     }),
   ).toThrow()
+})
+
+test("supplements preserve native agent IDs and text without invented size limits", () => {
+  const repo = repository()
+  const agentID = `native/${"a".repeat(129)}-☃`
+  const instructions = "x".repeat(20_001)
+  expect(
+    writeProjectAgentSupplement(repo, {
+      projectKey: "project-a",
+      agentID,
+      expectedRevision: 0,
+      instructions,
+    }),
+  ).toEqual({ ok: true, supplement: { revision: 1, instructions } })
+  expect(readProjectAgentSupplement(repo, "project-a", agentID)).toEqual({
+    revision: 1,
+    instructions,
+  })
 })

@@ -272,7 +272,8 @@ OpenCode.
 - `expectedRevision` is a per-project, per-agent compare-and-set value. A stale write returns
   `REVISION_CONFLICT` and includes the current view; it does not overwrite the current row.
 - Empty or whitespace-only text clears the supplement. A changed save or clear advances revision;
-  an unchanged save keeps it. The maximum stored supplement is 20,000 characters.
+  an unchanged save keeps it. Agent IDs follow the native registry; no additional ID or supplement
+  size cap is imposed here.
 - Before each prompt, the plugin reads the session's canonical project key and agent ID, then
   replaces one stable keyed session instruction entry. A worker in a runtime-managed worktree uses
   its canonical project's settings, not the worktree path. A changed supplement is visible on the
@@ -282,3 +283,5 @@ OpenCode.
   `lazers:packaged-agent:<id>` section remain separate and are preserved.
 - Another project or agent has an independent revision and value. A project key from another
   location cannot be read or written through the current location's RPC.
+- Delivery errors are reported without failing prompt admission. Managed workers retain the
+  existing uncapped execution policy; native request settings and routes remain preserved.

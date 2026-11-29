@@ -98,7 +98,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     headers: { "x-native": "preserve" },
     body: { keep: true },
   })
-  expect(agent.steps).toBe(7)
+  expect(agent.steps).toBeUndefined()
   expect(agent.permissions).toContainEqual({ action: "*", resource: "*", effect: "allow" })
   expect(agent.permissions).toContainEqual({ action: "read", resource: "*.env", effect: "ask" })
   expect(agent.permissions).toContainEqual(customRule)

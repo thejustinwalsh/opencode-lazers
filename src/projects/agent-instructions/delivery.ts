@@ -3,6 +3,7 @@ import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { processShared } from "../../core/process-shared.ts"
 import { registerProject, sameProject } from "../../project-key.ts"
+import { privacyStats, safeError } from "../../trajectory/privacy.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { projectKeyOfDirectory } from "../settings.ts"
 import { readProjectAgentSupplement } from "./store.ts"
@@ -96,6 +97,11 @@ export function registerProjectAgentInstructionDelivery(
             key: projectAgentSupplementInstructionKey,
             value,
           }),
+        )
+      }).catch((error: unknown) => {
+        console.warn(
+          "[lazers] Project agent instructions could not be refreshed; continuing prompt",
+          safeError(error, privacyStats()),
         )
       }),
     ),

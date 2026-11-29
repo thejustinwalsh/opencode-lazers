@@ -1,17 +1,17 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { registerProject, resetProjectAliasCache } from "../../project-key.ts"
-import { TaskRepository } from "../../storage.ts"
-import { writeProjectAgentSupplement } from "./store.ts"
+import { registerProject, resetProjectAliasCache } from "../../src/project-key.ts"
+import { TaskRepository } from "../../src/storage.ts"
+import { writeProjectAgentSupplement } from "../../src/projects/agent-instructions/store.ts"
 import {
   projectAgentSupplementInstructionKey,
   registerProjectAgentInstructionDelivery,
-} from "./delivery.ts"
+} from "../../src/projects/agent-instructions/delivery.ts"
 
 type PromptHook = (prompt: { sessionID: Session.ID }) => Effect.Effect<void>
 
@@ -130,3 +130,61 @@ test("prompt admission refreshes one canonical-project keyed entry and clear pre
   await Effect.runPromise(admitted({ sessionID: foreignID }))
   expect(entries.get(String(foreignID))).toEqual(new Map())
 })
+
+test.each(["host read", "stored row"] as const)(
+  "%s failure is reported without blocking this or the next prompt",
+  async (failure) => {
+    const directory = mkdtempSync(join(tmpdir(), "lazers-agent-delivery-failure-"))
+    const repository = new TaskRepository(join(directory, "tasks.sqlite"), directory)
+    cleanups.push(() => {
+      repository.close()
+      rmSync(directory, { recursive: true, force: true })
+    })
+    const { key } = await registerProject(repository, {
+      directory,
+      opencodeProjectID: "project-a",
+    })
+    if (failure === "stored row")
+      repository.atomic((db) =>
+        db
+          .query("INSERT INTO lazers_settings(scope,name,value,updated_at) VALUES(?,?,?,?)")
+          .run(key, "agentInstructions:architect", "unreadable", Date.now()),
+      )
+    let failHost = failure === "host read"
+    let hook: PromptHook | undefined
+    const ctx = {
+      session: {
+        hook: (_name: string, callback: PromptHook) => {
+          hook = callback
+          return Effect.void
+        },
+        get: () =>
+          Effect.sync(() => {
+            if (failHost) throw new Error("Host session read failed")
+            return {
+              projectID: "project-a",
+              agent: "architect",
+              location: { directory },
+            }
+          }),
+        instructions: { entry: { list: () => Effect.succeed([]) } },
+      },
+    } as unknown as Pick<Plugin.Context, "session">
+    const warning = spyOn(console, "warn").mockImplementation(() => {})
+    cleanups.push(() => warning.mockRestore())
+    await Effect.runPromise(
+      Effect.scoped(registerProjectAgentInstructionDelivery(ctx, repository, "project-a")),
+    )
+    if (!hook) throw new Error("Prompt hook was not registered")
+    await Effect.runPromise(hook({ sessionID: Session.ID.make("ses_delivery_failure") }))
+    expect(warning).toHaveBeenCalledTimes(1)
+    failHost = false
+    repository.atomic((db) =>
+      db
+        .query("DELETE FROM lazers_settings WHERE scope=? AND name=?")
+        .run(key, "agentInstructions:architect"),
+    )
+    await Effect.runPromise(hook({ sessionID: Session.ID.make("ses_delivery_failure") }))
+    expect(warning).toHaveBeenCalledTimes(1)
+  },
+)

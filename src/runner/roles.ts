@@ -343,7 +343,9 @@ export function registerWorker(
                     later.effect === rule.effect,
                 ),
           )
-          // Preserve native request settings, model/effort, steps and ordinary tools.
+          // Managed workers retain the existing uncapped execution policy.
+          delete agent.steps
+          // Preserve native request settings, model/effort and ordinary tools.
         }),
       ),
     )

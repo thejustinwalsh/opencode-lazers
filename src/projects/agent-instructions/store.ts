@@ -1,12 +1,9 @@
 import type { TaskRepository } from "../../storage.ts"
 import { z } from "zod"
 
-const AgentID = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
-const Instructions = z.string().max(20_000)
+// Native Agent.ID is a branded string; registration is checked by the RPC owner.
+const AgentID = z.string()
+const Instructions = z.string()
 const StoredSupplement = z.strictObject({
   revision: z.int().positive(),
   instructions: Instructions.nullable(),

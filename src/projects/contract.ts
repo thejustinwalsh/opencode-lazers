@@ -274,11 +274,7 @@ export const Projects = Rpc.define({
       input: z.strictObject({
         sessionID: z.string().min(1).max(200),
         key: z.string().min(1),
-        agentID: z
-          .string()
-          .min(1)
-          .max(128)
-          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
+        agentID: z.string(),
       }),
       output: ProjectAgentInstructionOutcome,
     },
@@ -286,13 +282,9 @@ export const Projects = Rpc.define({
       input: z.strictObject({
         sessionID: z.string().min(1).max(200),
         key: z.string().min(1),
-        agentID: z
-          .string()
-          .min(1)
-          .max(128)
-          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/),
+        agentID: z.string(),
         expectedRevision: z.int().nonnegative(),
-        instructions: z.string().max(20_000).nullable(),
+        instructions: z.string().nullable(),
       }),
       output: ProjectAgentInstructionOutcome,
     },

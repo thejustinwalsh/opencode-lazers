@@ -33,6 +33,7 @@ test("the packaged definition registers a missing primary agent and isolates tra
   const first = agents.get("architect")!
   expect(first.mode).toBe("primary")
   expect(first.hidden).toBe(false)
+  expect(first.color).toBe("#6c8cff")
   expect(first.system).toBeTruthy()
   expect(first.steps).toBeUndefined()
   expect(first.model).toBeUndefined()
@@ -105,4 +106,5 @@ test("Architect registration composes the packaged base without resetting native
   expect(agent.request.headers).toEqual({ "x-native": "preserved" })
   expect(agent.request.body.native).toEqual({ keep: true })
   expect(agent.model).toMatchObject({ providerID: "custom", id: "chosen", variant: "deep" })
+  expect(agent.color).toBe(architect.color)
 })
