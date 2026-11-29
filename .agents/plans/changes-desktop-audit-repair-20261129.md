@@ -48,3 +48,50 @@ Root `dist`, change its plugin configuration, reload the service or Desktop, or 
 window during that probe. Isolated audit/check work may proceed without such activation.
 Coordinate any shared implementation paths through existing runtime scopes. Keep unrelated
 roadmap work and the already integrated LZ-306 result intact.
+
+## Reviewed corrections
+
+Audit: [LZ-307 source audit](../../design/reviews/changes-desktop-source-audit-20261129/README.md),
+integrated at `2a22c312`. Independent probe runs reproduced the pending-jump overwrite,
+reading-offset drift, explicit-load cancellation and wrong previous-change selection.
+The probes use stubbed geometry; they do not establish Desktop layout correctness.
+
+### Reading position and navigation
+
+Use Pierre's own layout anchoring for in-place updates instead of restoring stale pixels.
+Keep explicit file/range/change navigation authoritative through concurrent updates and pool
+replacement; let newer navigation or user scrolling supersede it. Unify the current-file
+calculation with the saved reading anchor, restore the actual reading position on remount,
+and visit the nearest previous change with side-aware ordering.
+
+Prefer the existing adapter's public API; no vendor fork change is planned. A proven public-API
+gap should be reported for scope review, not patched with private-field access.
+
+### Load ownership and honest progressive content
+
+Separate explicitly requested loads from speculative neighborhood loads. Neighborhood cancellation
+must not cancel a current explicit request. Dispose, comparison changes and newer navigation must
+still prevent stale publication. Waiting/loading must never impersonate numbered source.
+Publish verified source text before optional analysis/sections finish, then enrich it without
+losing the reader.
+
+Retain the existing full-inventory/Live base-resolution barrier in this correction: a partial
+inventory must not turn an unresolved base into an absent file. Expose loading honestly rather
+than changing that source-identity contract. Preserve bounded prefetch and source-window reads.
+
+### Concise comparison scope
+
+Name the actual pinned comparison range and mode, including the plan-home fallback when no
+registered target exists. Keep integration choices short and distinguishable; omit missing
+optional metadata and expose complete provenance outside clipped option text. Scope information
+must fit narrow panes without inventing target metadata or changing comparison/file-count rules.
+
+### Combined validation
+
+Keep regressions with their owning feature. Compose all three changes, run quality/policy checks,
+the reading/renderer/session/loading and scope/consumer suites, and the GUI build in isolation.
+After coordinated activation, validate cold/warm source, rapid file jumps with concurrent loads,
+next/previous changes, expansion, passive updates, comparison switches/remounts, details/list
+toggle and 360/420 px scope presentation in regular Desktop. Record visible text and actual
+scroll/line positions. No additional Desktop window reload is authorized; coordinate the supported
+GUI update and any service reload with Root's committed tool-recovery repair and LZ-293.
