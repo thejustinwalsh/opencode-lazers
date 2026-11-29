@@ -44,3 +44,10 @@ Reviewed without change:
 | `git diff --check`                                                                                                                                    | clean                                                        |
 
 The pre-fix composed candidate passed native and public (32/0) but failed scope-narrowing (11/2).
+
+## Analyzer
+
+The `lz-fallow-report` inspection runs `997298c4` (before, on `f42607483`) and `9cfe2a96` (after,
+on `2631fd346`) gave dead code 23 → 23, duplication 4 → 4 and health 4849 → 4850 findings.
+`lz-fallow-audit` against `90db79ec0` passed with no findings introduced by this review; every
+listed complexity item is attributed as inherited. The analyzer was not used as a gate.
