@@ -55,6 +55,44 @@ function meanProbabilityDelta(
   )
 }
 
+type AnswerPair = {
+  attempt: AnsweredAttempt
+  baseline: AnsweredAttempt
+}
+
+function localAnswersByCase(attempts: readonly SystemOneStudyAttempt[]) {
+  const local = new Map(
+    attempts
+      .filter(
+        (attempt): attempt is AnsweredAttempt =>
+          attempt.route.kind === "local-d1" &&
+          attempt.outcome === "answered" &&
+          Boolean(attempt.answer),
+      )
+      .map((attempt) => [`${attempt.caseID}\u0000${attempt.repetition}`, attempt]),
+  )
+  return local
+}
+
+function answerPairs(
+  attempts: readonly SystemOneStudyAttempt[],
+  route: SystemOneStudyRoute,
+): AnswerPair[] {
+  const local = localAnswersByCase(attempts)
+  const key = routeKey(route)
+  return attempts
+    .filter(
+      (attempt): attempt is AnsweredAttempt =>
+        routeKey(attempt.route) === key &&
+        attempt.outcome === "answered" &&
+        Boolean(attempt.answer),
+    )
+    .flatMap((attempt) => {
+      const baseline = local.get(`${attempt.caseID}\u0000${attempt.repetition}`)
+      return baseline ? [{ attempt, baseline }] : []
+    })
+}
+
 function agreementWithLocal(
   attempts: readonly SystemOneStudyAttempt[],
   route: SystemOneStudyRoute,
@@ -67,61 +105,59 @@ function agreementWithLocal(
       probabilityComparisons: 0,
       meanAbsoluteProbabilityDelta: null,
     }
-  const local = new Map(
-    attempts
-      .filter((attempt) => attempt.route.kind === "local-d1" && attempt.outcome === "answered")
-      .map((attempt) => [`${attempt.caseID}\u0000${attempt.repetition}`, attempt]),
-  )
-  let compared = 0
-  let sameLabel = 0
-  let probabilityComparisons = 0
-  let probabilityDelta = 0
-  for (const attempt of attempts) {
-    if (
-      routeKey(attempt.route) !== routeKey(route) ||
-      attempt.outcome !== "answered" ||
-      !attempt.answer
-    )
-      continue
-    const baseline = local.get(`${attempt.caseID}\u0000${attempt.repetition}`)
-    if (!baseline?.answer) continue
-    compared++
-    if (attempt.answer.label === baseline.answer.label) sameLabel++
+  const pairs = answerPairs(attempts, route)
+  const probabilityDeltas = pairs.flatMap(({ attempt, baseline }) => {
     const delta = meanProbabilityDelta(probabilitiesFor(attempt)!, probabilitiesFor(baseline)!)
-    if (delta === null) continue
-    probabilityComparisons++
-    probabilityDelta += delta
-  }
+    return delta === null ? [] : [delta]
+  })
   return {
-    compared,
-    sameLabel,
-    labelAgreement: compared ? sameLabel / compared : null,
-    probabilityComparisons,
-    meanAbsoluteProbabilityDelta: probabilityComparisons
-      ? probabilityDelta / probabilityComparisons
+    compared: pairs.length,
+    sameLabel: pairs.filter(
+      ({ attempt, baseline }) => attempt.answer.label === baseline.answer.label,
+    ).length,
+    labelAgreement: pairs.length
+      ? pairs.filter(({ attempt, baseline }) => attempt.answer.label === baseline.answer.label)
+          .length / pairs.length
+      : null,
+    probabilityComparisons: probabilityDeltas.length,
+    meanAbsoluteProbabilityDelta: probabilityDeltas.length
+      ? probabilityDeltas.reduce((sum, delta) => sum + delta, 0) / probabilityDeltas.length
       : null,
   }
 }
 
-function repeatStability(attempts: readonly SystemOneStudyAttempt[], route: SystemOneStudyRoute) {
-  const byCase = new Map<string, SystemOneStudyAttempt[]>()
-  for (const attempt of attempts) {
-    if (routeKey(attempt.route) !== routeKey(route) || attempt.outcome !== "answered") continue
+function answeredByCase(attempts: readonly SystemOneStudyAttempt[], route: SystemOneStudyRoute) {
+  const byCase = new Map<string, AnsweredAttempt[]>()
+  for (const attempt of attempts.filter(
+    (item): item is AnsweredAttempt =>
+      routeKey(item.route) === routeKey(route) &&
+      item.outcome === "answered" &&
+      Boolean(item.answer),
+  )) {
     const rows = byCase.get(attempt.caseID) ?? []
     rows.push(attempt)
     byCase.set(attempt.caseID, rows)
   }
-  let compared = 0
-  let same = 0
-  for (const rows of byCase.values()) {
-    compared += (rows.length * (rows.length - 1)) / 2
-    const labels = new Map<string, number>()
-    for (const row of rows) {
-      const label = row.answer!.label
-      labels.set(label, (labels.get(label) ?? 0) + 1)
-    }
-    for (const count of labels.values()) same += (count * (count - 1)) / 2
+  return byCase
+}
+
+function pairCount(count: number) {
+  return (count * (count - 1)) / 2
+}
+
+function sameLabelPairCount(rows: readonly AnsweredAttempt[]) {
+  const labels = new Map<string, number>()
+  for (const row of rows) {
+    const label = row.answer.label
+    labels.set(label, (labels.get(label) ?? 0) + 1)
   }
+  return [...labels.values()].reduce((sum, count) => sum + pairCount(count), 0)
+}
+
+function repeatStability(attempts: readonly SystemOneStudyAttempt[], route: SystemOneStudyRoute) {
+  const byCase = answeredByCase(attempts, route)
+  const compared = [...byCase.values()].reduce((sum, rows) => sum + pairCount(rows.length), 0)
+  const same = [...byCase.values()].reduce((sum, rows) => sum + sameLabelPairCount(rows), 0)
   return { compared, same, rate: compared ? same / compared : null }
 }
 
@@ -136,51 +172,88 @@ function answeredAttempts(attempts: readonly SystemOneStudyAttempt[]): AnsweredA
   )
 }
 
-function qualitySummary(
+type QualityCounts = {
+  correct: number
+  useful: number
+  labels: Record<string, number>
+  probabilitySums: Record<string, Record<string, number>>
+  probabilityCounts: Record<string, number>
+}
+
+function collectQualityCounts(
   answered: readonly AnsweredAttempt[],
   cases: readonly SystemOneStudyCase[],
-  expected: number,
-) {
+): QualityCounts {
   const caseByID = new Map(cases.map((testCase) => [testCase.id, testCase]))
   const labels: Record<string, number> = {}
   const probabilitySums: Record<string, Record<string, number>> = {}
   const probabilityCounts: Record<string, number> = {}
   let correct = 0
   let useful = 0
+
   for (const attempt of answered) {
     const testCase = caseByID.get(attempt.caseID)
     if (!testCase) continue
-    labels[attempt.answer.label] = (labels[attempt.answer.label] ?? 0) + 1
-    if (attempt.answer.label === testCase.oracle.expected) correct++
-    if (testCase.oracle.useful.includes(attempt.answer.label)) useful++
-    const sums = (probabilitySums[testCase.kind] ??= {})
-    for (const [label, probability] of Object.entries(attempt.answer.probabilities))
-      sums[label] = (sums[label] ?? 0) + probability
-    probabilityCounts[testCase.kind] = (probabilityCounts[testCase.kind] ?? 0) + 1
+    const label = attempt.answer.label
+    labels[label] = (labels[label] ?? 0) + 1
+    if (label === testCase.oracle.expected) correct++
+    if (testCase.oracle.useful.includes(label)) useful++
+    addProbabilityCount(probabilitySums, probabilityCounts, testCase.kind, attempt.answer)
   }
+  return { correct, useful, labels, probabilitySums, probabilityCounts }
+}
+
+function addProbabilityCount(
+  sumsByType: Record<string, Record<string, number>>,
+  countsByType: Record<string, number>,
+  kind: string,
+  answer: NonNullable<SystemOneStudyAttempt["answer"]>,
+) {
+  const sums = (sumsByType[kind] ??= {})
+  for (const [label, probability] of Object.entries(answer.probabilities))
+    sums[label] = (sums[label] ?? 0) + probability
+  countsByType[kind] = (countsByType[kind] ?? 0) + 1
+}
+
+function meanProbabilities(
+  sumsByType: Record<string, Record<string, number>>,
+  countsByType: Record<string, number>,
+) {
   const probabilityMeans = Object.fromEntries(
-    Object.entries(probabilitySums).map(([kind, sums]) => [
+    Object.entries(sumsByType).map(([kind, sums]) => [
       kind,
       Object.fromEntries(
-        Object.entries(sums).map(([label, value]) => [label, value / probabilityCounts[kind]!]),
+        Object.entries(sums).map(([label, value]) => [label, value / countsByType[kind]!]),
       ),
     ]),
   )
+  return probabilityMeans
+}
+
+function qualitySummary(
+  answered: readonly AnsweredAttempt[],
+  cases: readonly SystemOneStudyCase[],
+  expected: number,
+) {
+  const counts = collectQualityCounts(answered, cases)
   return {
     oracleCases: expected,
     correct: {
-      count: correct,
-      amongAnswered: answered.length ? correct / answered.length : null,
-      ofScheduled: expected ? correct / expected : null,
+      count: counts.correct,
+      amongAnswered: answered.length ? counts.correct / answered.length : null,
+      ofScheduled: expected ? counts.correct / expected : null,
     },
     useful: {
-      count: useful,
-      amongAnswered: answered.length ? useful / answered.length : null,
-      ofScheduled: expected ? useful / expected : null,
+      count: counts.useful,
+      amongAnswered: answered.length ? counts.useful / answered.length : null,
+      ofScheduled: expected ? counts.useful / expected : null,
     },
-    answerLabelDistribution: labels,
-    meanProbabilitiesByQuestionType: probabilityMeans,
-    probabilitySamplesByQuestionType: probabilityCounts,
+    answerLabelDistribution: counts.labels,
+    meanProbabilitiesByQuestionType: meanProbabilities(
+      counts.probabilitySums,
+      counts.probabilityCounts,
+    ),
+    probabilitySamplesByQuestionType: counts.probabilityCounts,
   }
 }
 

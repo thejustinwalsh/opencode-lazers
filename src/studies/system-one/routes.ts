@@ -32,20 +32,21 @@ function rejectRoute(
   unsupported.push({ providerID: model.providerID, modelID: model.id, reason })
 }
 
+function unsupportedModelReason(model: NativeDecisionCatalogModel) {
+  if (model.type !== "decision") {
+    return `catalog type is ${model.type ?? "unreported"}, not decision`
+  }
+  return model.enabled !== true ? "route is not enabled in the native catalog" : undefined
+}
+
 function addGoModelRoutes(
   model: NativeDecisionCatalogModel,
   routes: SystemOneStudyRoute[],
   unsupported: GoRouteSelection["unsupported"],
 ) {
   if (model.providerID !== "opencode-go") return
-  if (model.type !== "decision") {
-    rejectRoute(unsupported, model, `catalog type is ${model.type ?? "unreported"}, not decision`)
-    return
-  }
-  if (model.enabled !== true) {
-    rejectRoute(unsupported, model, "route is not enabled in the native catalog")
-    return
-  }
+  const reason = unsupportedModelReason(model)
+  if (reason) return rejectRoute(unsupported, model, reason)
   const variants = model.variants?.length ? model.variants : [undefined]
   for (const variant of variants) {
     routes.push({

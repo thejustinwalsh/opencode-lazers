@@ -199,6 +199,29 @@ function decodedAnswer(
   return scoreAnswer(name, question, answer)
 }
 
+function answerName(candidate: unknown) {
+  if (
+    !candidate ||
+    typeof candidate !== "object" ||
+    typeof (candidate as { name?: unknown }).name !== "string"
+  )
+    throw new MalformedExternalDecisionResponse("an answer has no string name")
+  return (candidate as { name: string }).name
+}
+
+function assertExpectedAnswerNames(
+  names: ReadonlyMap<string, ExternalAnswer>,
+  questions: Record<string, SystemOneQuestion>,
+) {
+  const expectedNames = Object.keys(questions)
+  if (
+    names.size !== expectedNames.length ||
+    expectedNames.some((name) => !names.has(name)) ||
+    [...names.keys()].some((name) => !Object.hasOwn(questions, name))
+  )
+    throw new MalformedExternalDecisionResponse("answer names do not match the request")
+}
+
 function namedAnswers(value: unknown, questions: Record<string, SystemOneQuestion>) {
   if (
     !value ||
@@ -208,24 +231,11 @@ function namedAnswers(value: unknown, questions: Record<string, SystemOneQuestio
     throw new MalformedExternalDecisionResponse("answers are not an array")
   const byName = new Map<string, ExternalAnswer>()
   for (const candidate of (value as { answers: unknown[] }).answers) {
-    if (
-      !candidate ||
-      typeof candidate !== "object" ||
-      typeof (candidate as { name?: unknown }).name !== "string"
-    )
-      throw new MalformedExternalDecisionResponse("an answer has no string name")
-    const answer = candidate as ExternalAnswer
-    if (byName.has(answer.name))
-      throw new MalformedExternalDecisionResponse(`duplicate answer ${answer.name}`)
-    byName.set(answer.name, answer)
+    const name = answerName(candidate)
+    if (byName.has(name)) throw new MalformedExternalDecisionResponse(`duplicate answer ${name}`)
+    byName.set(name, candidate as ExternalAnswer)
   }
-  const expectedNames = Object.keys(questions)
-  if (
-    byName.size !== expectedNames.length ||
-    expectedNames.some((name) => !byName.has(name)) ||
-    [...byName.keys()].some((name) => !Object.hasOwn(questions, name))
-  )
-    throw new MalformedExternalDecisionResponse("answer names do not match the request")
+  assertExpectedAnswerNames(byName, questions)
   return byName
 }
 
