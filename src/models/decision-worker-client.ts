@@ -64,6 +64,7 @@ export function createThreadedDecisionWorker(
   const failAll = (error: Error) => {
     for (const [id, entry] of pending) {
       pending.delete(id)
+      entry.controller.abort(error)
       entry.reject(error)
     }
   }
@@ -151,20 +152,34 @@ export function createThreadedDecisionWorker(
             : new Error("Model decision read aborted"),
         )
       }
+      // The caller's signal outlives the call; a settled call leaves nothing on it.
+      const settled = () => signal?.removeEventListener("abort", onAbort)
       pending.set(id, {
-        resolve: resolve as never,
-        reject,
+        resolve: (value) => {
+          settled()
+          resolve(value)
+        },
+        reject: (error) => {
+          settled()
+          reject(error)
+        },
         controller,
         ...(onPage ? { onPage } : {}),
       })
       signal?.addEventListener("abort", onAbort, { once: true })
-      target.postMessage({
-        type: "call",
-        id,
-        projectDirectory,
-        method,
-        input,
-      } satisfies WorkerRequest)
+      try {
+        target.postMessage({
+          type: "call",
+          id,
+          projectDirectory,
+          method,
+          input,
+        } satisfies WorkerRequest)
+      } catch (error) {
+        pending.delete(id)
+        settled()
+        reject(error)
+      }
     })
   }
 
