@@ -5,6 +5,7 @@ import {
   type HostMessageClient,
 } from "../core/host-messages.ts"
 import { joinNativeEvents } from "../core/event-hub.ts"
+import { hostSessionHint } from "../host-sessions/fold.ts"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Session } from "@opencode/schema/session"
@@ -45,6 +46,11 @@ const NATIVE_EVENT_TYPES = [
   "session.inbox.delivered",
   "session.inbox.cancelled",
   "session.inbox.delivery.changed",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
   "session.synthetic",
   "session.step.started",
   "session.step.streamed",
@@ -270,6 +276,20 @@ const SESSION_END_EVENTS = new Set([
   "session.execution.interrupted",
 ])
 
+/** State changes that require a fresh worker observation, including waits inside an active turn. */
+const WORKER_WAKE_EVENTS = new Set([
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.shell.ended",
+  "session.idle",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+])
+
 type HubMember = {
   id: symbol
   generationID: string
@@ -345,9 +365,8 @@ function joinHub(key: string, member: HubMember): () => void {
 
 async function dispatchNativeEvent(hub: EventHub, leader: HubMember, event: unknown) {
   const rawType = object(event)?.type
-  const rawSessionID = object(object(event)?.data)?.sessionID
   const type = typeof rawType === "string" ? rawType : undefined
-  const sessionID = typeof rawSessionID === "string" ? rawSessionID : undefined
+  const sessionID = hostSessionHint(event)?.sessionID
   for (const member of [...hub.members.values()]) {
     try {
       member.memberEvent(sessionID, type)
@@ -617,11 +636,8 @@ export function registerProgress(
         if (
           observing &&
           sessionID &&
-          (type === "session.execution.succeeded" ||
-            type === "session.execution.failed" ||
-            type === "session.execution.interrupted" ||
-            type === "session.shell.ended" ||
-            type === "session.idle") &&
+          type &&
+          WORKER_WAKE_EVENTS.has(type) &&
           recorder.assignmentForSession(sessionID)
         )
           workerIdle?.()

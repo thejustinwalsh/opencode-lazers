@@ -281,40 +281,50 @@ test("F-S3-1 the existing native stream invalidates source caches on activity an
   }
 })
 
-test.each(["session.idle", "session.execution.failed", "session.execution.interrupted"])(
-  "%s wakes reconciliation only for assigned workers",
-  async (type) => {
-    const fixture = makeFixture()
-    const recorder = new ProgressRecorder(fixture.store, "project")
-    const ctx = makeContext(fixture, { liveEvents: true })
-    const wakes: string[] = []
-    try {
-      await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            yield* registerProgress(
-              ctx.context,
-              recorder,
-              "project",
-              (id) => {
-                if (id) wakes.push(id)
-              },
-              () => {
-                wakes.push("scheduler")
-              },
-            )
-            yield* Effect.promise(() => ctx.emitEvent(executionEvent(type, "unassigned", 1)))
-            yield* Effect.promise(() => ctx.emitEvent(executionEvent(type, "ses-accepted", 2)))
-            yield* Effect.promise(() => waitForNativeState(async () => wakes.includes("scheduler")))
-            expect(wakes).toEqual(["unassigned", "ses-accepted", "scheduler"])
-          }),
-        ),
-      )
-    } finally {
-      fixture.close()
-    }
-  },
-)
+test.each([
+  "session.idle",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+  "permission.asked",
+  "permission.replied",
+])("%s wakes reconciliation only for assigned workers", async (type) => {
+  const fixture = makeFixture()
+  const recorder = new ProgressRecorder(fixture.store, "project")
+  const ctx = makeContext(fixture, { liveEvents: true })
+  const wakes: string[] = []
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* registerProgress(
+            ctx.context,
+            recorder,
+            "project",
+            (id) => {
+              if (id) wakes.push(id)
+            },
+            () => {
+              wakes.push("scheduler")
+            },
+          )
+          const event = (sessionID: string, seq: number) => ({
+            ...executionEvent(type, sessionID, seq),
+            data: type === "form.created" ? { form: { sessionID } } : { sessionID },
+          })
+          yield* Effect.promise(() => ctx.emitEvent(event("unassigned", 1)))
+          yield* Effect.promise(() => ctx.emitEvent(event("ses-accepted", 2)))
+          yield* Effect.promise(() => waitForNativeState(async () => wakes.includes("scheduler")))
+          expect(wakes).toEqual(["unassigned", "ses-accepted", "scheduler"])
+        }),
+      ),
+    )
+  } finally {
+    fixture.close()
+  }
+})
 
 test("registered execute.before records only an assigned bounded requested target", async () => {
   const fixture = makeFixture()
