@@ -68,8 +68,9 @@ Every project needs a config before work is submitted. `lz-fallow-audit`
 returns, for the working tree, the same typed package the runtime's
 `verify:fallow-audit` step produces when an attempt finishes (the runtime runs
 that step itself; no one has to call the tool). The Implementor may call it on its own working tree; it records no receipt or effect. Findings are feedback,
-never a rejection: errors are fix-these, warnings are consider-fixing, and
-findings already in the touched files are context.
+never a rejection: errors are fix-these and spend the one repair when it is
+available; warnings are consider-fixing and reach the Architect without sending
+the work back; findings already in the touched files are context.
 
 `lz-fallow-health` (view `score`) is the whole-repository health run an Auditor (or the
 Architect, for an Auditor task) asks for: one engine run of dead code,

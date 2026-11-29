@@ -662,11 +662,19 @@ export function buildPackage(report: EngineAudit, context: ClassifyContext): Fal
 
 export { notChecked }
 
-/** True when the worker should get the package: the audit warns or fails on what the change did. */
-export function needsRepair(pkg: FallowPackage | undefined): boolean {
+/** True when the audit warns or fails on what the change did: there is something to show. */
+export function reportsChange(pkg: FallowPackage | undefined): pkg is FallowPackage {
   return (
     pkg !== undefined && pkg.verdict !== "pass" && pkg.summary.errors + pkg.summary.warnings > 0
   )
+}
+
+/**
+ * True when the change alone is sent back: an error, or a verdict the engine failed (a duplication
+ * threshold fails the audit while its clone groups stay warnings). Warnings are reported only.
+ */
+export function needsRepair(pkg: FallowPackage | undefined): pkg is FallowPackage {
+  return reportsChange(pkg) && (pkg.summary.errors > 0 || pkg.verdict === "fail")
 }
 
 export const errorsOf = (pkg: FallowPackage) =>

@@ -1253,3 +1253,187 @@ test("retry without a newly selected baseline continues from the failed artifact
     .find((effect) => effect.kind === "graph-verify:combined")!
   expect(JSON.parse(combined.receipt!).check.artifact).toBe(retriedArtifact)
 })
+
+const failingRetryFixture = (options: Parameters<typeof fixture>[0] = {}) =>
+  fixture({
+    taskFiles: [{ name: "a", path: "a.txt" }],
+    checkCommand: "echo retry-check-defect >&2; exit 7",
+    ...options,
+  })
+
+function promptText(
+  f: ReturnType<typeof fixture>,
+  attempt: ReturnType<RunnerStore["attempts"]>[number],
+) {
+  const text = f.sessions
+    .get(attempt.session_id)
+    ?.messages.find((message) => message.id === attempt.message_id)?.text
+  if (text === undefined) throw new Error(`Attempt ${attempt.number} received no prompt`)
+  return text
+}
+
+const recoverTask = (
+  f: ReturnType<typeof fixture>,
+  action: "retry" | "resume",
+  attempt: ReturnType<RunnerStore["attempts"]>[number],
+  reason: string,
+) => ({
+  requestID: reason,
+  planID: f.receipt.planID,
+  action,
+  taskID: attempt.task_id,
+  attemptID: attempt.id,
+  reason,
+})
+
+async function failFirstAttempt(f: ReturnType<typeof fixture>) {
+  await runPlan(f)
+  await drive(f.runtime, 8)
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("blocked")
+  const attempts = f.store.attempts(f.receipt.planID)
+  expect(attempts).toHaveLength(1)
+  expect(attempts[0]!.state).toBe("failed")
+  return attempts[0]!
+}
+
+test("a retry prompt carries the Architect's reason and the preceding failed checks across reopen", async () => {
+  const f = failingRetryFixture()
+  const failed = await failFirstAttempt(f)
+  const command = recoverTask(f, "retry", failed, "Create the missing fixture first")
+  const receipt = await f.runtime.command(command, "owner")
+  expect(await f.runtime.command(command, "owner")).toEqual(receipt)
+
+  f.runtime.stop()
+  f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
+  const reopened = new TaskRuntime(f.store, f.host, "project", undefined, {
+    autoResumeInterrupted: false,
+  })
+  cleanup.push(() => reopened.stop())
+  await reopened.tick()
+
+  const attempts = f.store.attempts(f.receipt.planID)
+  expect(attempts).toHaveLength(2)
+  const text = promptText(f, attempts[1]!)
+  expect(text).toContain("Architect correction: Create the missing fixture first")
+  expect(text).toContain("The previous attempt failed verification")
+  expect(text).toContain("exit 7")
+  expect(text).toContain("retry-check-defect")
+  expect(promptText(f, failed)).not.toContain("Create the missing fixture first")
+})
+
+test("a retry from a selected baseline says which artifact the preceding checks failed on", async () => {
+  const f = failingRetryFixture({ shared: true })
+  const failed = await failFirstAttempt(f)
+  writeFileSync(join(f.root, "reviewer-fix.txt"), "approved\n")
+  git(f.root, ["add", "reviewer-fix.txt"])
+  git(f.root, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-m",
+    "Reviewer correction",
+  ])
+  const baseline = git(f.root, ["rev-parse", "HEAD"])
+  await f.runtime.command(
+    {
+      ...recoverTask(f, "retry", failed, "Continue from the reviewed baseline"),
+      workspaceMode: "shared",
+      baseCommit: baseline,
+    },
+    "owner",
+  )
+  await f.runtime.tick()
+  const retried = f.store.attempts(f.receipt.planID)[1]!
+  expect(retried.base_commit).toBe(baseline)
+  const text = promptText(f, retried)
+  expect(text).toContain("retry-check-defect")
+  expect(text).toContain(`checked ${failed.artifact}`)
+  expect(text).toContain(`starts from ${baseline}`)
+})
+
+test("each retry uses its own reason, and a resumed retry attempt uses its own failure", async () => {
+  const f = failingRetryFixture()
+  const first = await failFirstAttempt(f)
+  await f.runtime.command(recoverTask(f, "retry", first, "First retry reason"), "owner")
+  await drive(f.runtime, 8)
+  const second = f.store.attempts(f.receipt.planID)[1]!
+  expect(second.state).toBe("failed")
+  // A later input of the same attempt (a retained repair reserves one) must not repeat the retry.
+  const review = Reflect.get(f.runtime, "verificationReview") as {
+    repairFailureBrief(attempt: typeof second): string
+  }
+  expect(review.repairFailureBrief({ ...second, message_id: "later-input" })).toBe("")
+  await f.runtime.command(recoverTask(f, "resume", second, "Newer resume reason"), "owner")
+  await f.runtime.tick()
+  const resumed = f.store.attempts(f.receipt.planID)[1]!
+  const resumedText = promptText(f, resumed)
+  expect(resumedText).toContain("Architect correction: Newer resume reason")
+  expect(resumedText).toContain("This attempt failed verification")
+  expect(resumedText).not.toContain("First retry reason")
+  expect(resumedText).not.toContain("The previous attempt failed verification")
+
+  await drive(f.runtime, 8)
+  const again = f.store.attempts(f.receipt.planID)[1]!
+  expect(again.state).toBe("failed")
+  await f.runtime.command(recoverTask(f, "retry", again, "Second retry reason"), "owner")
+  await f.runtime.tick()
+  const third = f.store.attempts(f.receipt.planID)[2]!
+  const text = promptText(f, third)
+  expect(text).toContain("Architect correction: Second retry reason")
+  expect(text).not.toContain("First retry reason")
+  expect(text).not.toContain("Newer resume reason")
+})
+
+test("a retry withdrawn for a resume does not reach the attempt a later repair starts", async () => {
+  const f = failingRetryFixture()
+  const first = await failFirstAttempt(f)
+  await f.runtime.command(recoverTask(f, "retry", first, "Withdrawn retry reason"), "owner")
+  await f.runtime.command(
+    { requestID: "withdraw", planID: f.receipt.planID, action: "cancel" },
+    "owner",
+  )
+  await drive(f.runtime, 2)
+  await f.runtime.command(recoverTask(f, "resume", first, "Resume instead"), "owner")
+  await drive(f.runtime, 8)
+  const resumed = f.store.attempts(f.receipt.planID)[0]!
+  expect(resumed.state).toBe("failed")
+  expect(promptText(f, resumed)).toContain("Architect correction: Resume instead")
+  // A decision recorded after REPAIR leaves the next attempt without the repairAttempt mark.
+  f.store.move(f.receipt.planID, first.task_id, "RETRY", "Requeue without a retry command")
+  f.store.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL WHERE id=?",
+      )
+      .run(f.receipt.planID),
+  )
+  await f.runtime.tick()
+  const next = f.store.attempts(f.receipt.planID)[1]!
+  expect(promptText(f, next)).not.toContain("Withdrawn retry reason")
+})
+
+test("a retry prompt that was never sent keeps the brief when the same attempt is prompted again", async () => {
+  const f = failingRetryFixture()
+  const failed = await failFirstAttempt(f)
+  const original = f.host.prompt
+  f.host.prompt = async () => {
+    throw new Error("Worker prompt target is not the exact assigned session and route")
+  }
+  await f.runtime.command(recoverTask(f, "retry", failed, "Undelivered retry reason"), "owner")
+  await drive(f.runtime, 2)
+  const retried = f.store.attempts(f.receipt.planID)[1]!
+  expect(f.sessions.get(retried.session_id)!.messages).toHaveLength(0)
+  f.host.prompt = original
+  if (f.store.plan(f.receipt.planID)?.state === "blocked")
+    await f.runtime.command(recoverTask(f, "resume", retried, "Route is restored"), "owner")
+  await f.runtime.tick()
+  const prompted = f.store.attempts(f.receipt.planID)[1]!
+  expect(prompted.id).toBe(retried.id)
+  const text = promptText(f, prompted)
+  expect(text).toContain("Undelivered retry reason")
+  expect(text).toContain("Route is restored")
+  expect(text.indexOf("Undelivered retry reason")).toBeLessThan(text.indexOf("Route is restored"))
+  expect(text).toContain("retry-check-defect")
+})

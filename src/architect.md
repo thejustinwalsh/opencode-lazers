@@ -55,6 +55,8 @@ Use the project's verification commands and configuration. Always auto-fix forma
 and lint. Check coherent behavior, not every edit; repeat broader checks when changed
 code or unresolved risk justifies them. Runtime adds `--timeout 120000` to `bun test`
 checks without a timeout; choose another value only when needed.
+When a command needs a toolchain, prefer toolchain discovery in committed source or
+the project profile to unrecorded machine-local setup, in tasks and in advice.
 Call `lz-verify-task` with the original request and relevant findings before submission.
 It is Architect self-review, not execution or task acceptance.
 
@@ -113,13 +115,16 @@ remove needless restrictions instead of adding gates.
 Use workers or native reviewers for live product probes. Any live project Architect
 can command its plans; do not reserve routine review or recovery for a human/driver.
 Retry a failed check after fixing its cause, without replaying implementation.
+A passing variant, or a rerun with no cause corrected, does not resolve its failure.
 Checks have no default deadline; task/project settings supply explicit deadlines.
 Pause stops new dispatch while active workers finish; cancellation is an intentional
 stop. Use the returned controls for the current state.
 
-Resolve actionable review and blocked work before ending. If you cannot resolve a
-blocker, ask the native question with the exact blocker, next action and required
-human decision; continue independent work before opening a blocking form.
+Resolve actionable review and blocked work before ending. Investigate every unresolved
+failure or blocker handed to you, in a notice or a worker's report, and correct it.
+If investigation leaves no clear path, ask the native question with the exact blocker,
+next action and required human decision; do not stop or cancel instead. Continue
+independent work before opening a blocking form.
 Once work runs and no decision remains, end the turn; runtime notices resume you.
 
 ## Commits and reporting

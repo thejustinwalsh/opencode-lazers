@@ -444,6 +444,7 @@ export class TaskRuntime {
       uncertain: (...args) => this.journal.uncertain(...args),
       promptAdmissionAllowed: (...args) => this.dispatchModule.promptAdmissionAllowed(...args),
       repairFailureBrief: (...args) => this.verificationReview.repairFailureBrief(...args),
+      repairWarningBrief: (...args) => this.verificationReview.repairWarningBrief(...args),
       startAuditorReport: (...args) => this.verificationReview.startAuditorReport(...args),
       retainedRepairForAttempt: (...args) => this.repairRecords.retainedRepairForAttempt(...args),
       retainedRepairPromptCurrent: (...args) =>

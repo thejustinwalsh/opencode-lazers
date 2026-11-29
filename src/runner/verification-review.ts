@@ -34,7 +34,8 @@ import {
   unavailableFallowResult,
 } from "./fallow-check.ts"
 import type { FallowReviewResult } from "../audit/review.ts"
-import { needsRepair } from "../audit/audit-findings.ts"
+import { needsRepair, reportsChange } from "../audit/audit-findings.ts"
+import { renderRepair } from "../audit/fallow-render.ts"
 import { attributeFindingsToTasks, type PlanTaskDiff } from "../audit/task-attribution.ts"
 import { checkSucceeded, checkFailureReason } from "./checks.ts"
 import type { PlanRow } from "./store.ts"
@@ -226,8 +227,9 @@ export class VerificationReview {
   }
   /**
    * One decision for the authored checks and the Fallow review. Returns true when the attempt was
-   * settled (repair or fail). Findings alone repair while a repair attempt remains and are
-   * otherwise left to acceptance; they never fail an attempt or raise a hold.
+   * settled (repair or fail). Errors alone repair while a repair attempt remains; warnings ride
+   * only with a failing check. Whatever is left goes to the Architect with acceptance: Fallow
+   * never fails an attempt without a repair or raises a hold.
    */
   decideVerification(
     plan: PlanRow,
@@ -243,8 +245,11 @@ export class VerificationReview {
       })
     const reviewed = review?.package
     const reasons = failures.map(checkFailureReason)
-    const repairs = failures.length > 0 || this.repairAvailable(attempt)
-    if (reviewed && needsRepair(reviewed) && repairs) reasons.push(fallowReasonText(reviewed))
+    const reported =
+      failures.length > 0
+        ? reportsChange(reviewed)
+        : needsRepair(reviewed) && this.repairAvailable(attempt)
+    if (reviewed && reported) reasons.push(fallowReasonText(reviewed))
     // A divergence never spends the repair by itself: it rides only when checks or the audit already send the work back.
     if (scope.divergences.length && reasons.length)
       reasons.push(
@@ -663,7 +668,29 @@ export class VerificationReview {
       }
     return missing
   }
-  /** Supply the correction and failed checks for the exact resumed input or a repair attempt. */
+  /**
+   * The decision a manual retry started this attempt with. It is bound to the preceding attempt, a
+   * later resume of that attempt replaces it, and only the attempt's first delivered prompt has it.
+   */
+  private retryDecision(attempt: AttemptRow, preceding: AttemptRow | undefined) {
+    if (!preceding || JSON.parse(attempt.policy).repairAttempt) return undefined
+    const decision = this.store.activityEvents(attempt.plan_id, attempt.task_id, {
+      events: ["RETRY_REQUESTED", "ATTEMPT_RESUMED"],
+      payload: { attemptID: preceding.id },
+      newest: true,
+      limit: 1,
+    })[0]
+    if (decision?.event !== "RETRY_REQUESTED") return undefined
+    const delivered = this.store.read((db) =>
+      db
+        .query<{ one: number }, [string, string]>(
+          "SELECT 1 AS one FROM runner_effects WHERE plan_id=? AND attempt_id=? AND kind='prompt' AND state='completed' LIMIT 1",
+        )
+        .get(attempt.plan_id, attempt.id),
+    )
+    return delivered ? undefined : (JSON.parse(decision.payload) as { reason?: string })
+  }
+  /** The correction and failed checks for a resumed input, a manual retry or a repair attempt. */
   repairFailureBrief(attempt: AttemptRow): string {
     const resumed = this.store.latestTransition<{
       attemptID?: string
@@ -671,16 +698,23 @@ export class VerificationReview {
       reason?: string
     }>(attempt.plan_id, attempt.task_id, "ATTEMPT_RESUMED")
     const continuing = resumed?.attemptID === attempt.id && resumed.messageID === attempt.message_id
-    const previous = continuing
+    const preceding = this.store
+      .attempts(attempt.plan_id)
+      .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
+      .at(-1)
+    const retry = this.retryDecision(attempt, preceding)
+    // A retry attempt resumed before its first prompt arrived has only the preceding failure.
+    const ownFailure = continuing && !retry
+    const previous = ownFailure
       ? attempt
-      : JSON.parse(attempt.policy).repairAttempt
-        ? this.store
-            .attempts(attempt.plan_id)
-            .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
-            .at(-1)
+      : retry || JSON.parse(attempt.policy).repairAttempt
+        ? preceding
         : undefined
-    const correction =
-      continuing && resumed.reason ? `\n\nArchitect correction: ${resumed.reason}` : ""
+    // Oldest first: a resume is the newer decision.
+    const correction = [retry?.reason, continuing ? resumed.reason : undefined]
+      .filter(Boolean)
+      .map((reason) => `\n\nArchitect correction: ${reason}`)
+      .join("")
     if (!previous) return correction
     const fenced = (label: string, text: string) => {
       if (!text.trim()) return ""
@@ -713,7 +747,7 @@ export class VerificationReview {
       .filter((receipt) => !checkSucceeded(receipt))
       .map(
         (receipt) =>
-          `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${continuing ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
+          `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
       )
     const reported = this.store.latestTransition<ScopeReport>(
       attempt.plan_id,
@@ -725,8 +759,9 @@ export class VerificationReview {
       attempt.task_id,
       "SCOPE_SENT_BACK",
     )
+    // A retry's reason is the Architect's decision on that attempt; its scope may be amended since.
     const scope =
-      reported?.attemptID === previous.id
+      !retry && reported?.attemptID === previous.id
         ? [
             scopeRepairText(reported),
             sentBack?.attemptID === previous.id ? `Architect: ${sentBack.reason}` : "",
@@ -734,10 +769,46 @@ export class VerificationReview {
             .filter(Boolean)
             .join("\n\n")
         : ""
+    const rebased =
+      retry && previous.artifact && previous.artifact !== attempt.base_commit
+        ? ` Those results checked ${previous.artifact}; this attempt starts from ${attempt.base_commit}, so confirm which still fail.`
+        : ""
     const checks = sections.length
-      ? `\n\n${continuing ? "This attempt" : "The previous attempt"} failed verification. Fix every failing check:\n${sections.join("\n")}${continuing ? `\nCheck output: lz-inspect-plan with planID ${attempt.plan_id} and full=true.` : ""}`
+      ? `\n\n${ownFailure ? "This attempt" : "The previous attempt"} failed verification.${rebased} Fix every failing check:\n${sections.join("\n")}${ownFailure ? `\nCheck output: lz-inspect-plan with planID ${attempt.plan_id} and full=true.` : ""}`
       : ""
     return `${correction}${checks}${scope ? `\n\n${scope}` : ""}`
+  }
+  /**
+   * The previous attempt's audit warnings, for a repair another cause sent back. They are not a
+   * failing check, so `repairFailureBrief` does not list them. A receipt recorded as failing is
+   * already in that list; a continuing session was already given them.
+   */
+  repairWarningBrief(attempt: AttemptRow): string {
+    if (!JSON.parse(attempt.policy).repairAttempt) return ""
+    const resumed = this.store.latestTransition<{ attemptID?: string; messageID?: string }>(
+      attempt.plan_id,
+      attempt.task_id,
+      "ATTEMPT_RESUMED",
+    )
+    if (resumed?.attemptID === attempt.id && resumed.messageID === attempt.message_id) return ""
+    const previous = this.store
+      .attempts(attempt.plan_id)
+      .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
+      .at(-1)
+    if (!previous) return ""
+    const row = this.store.read((db) =>
+      db
+        .query<{ body: string }, [string, string]>(
+          "SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification' AND json_extract(body,'$.id')=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(previous.id, FALLOW_CHECK_ID),
+    )
+    if (!row) return ""
+    const receipt = JSON.parse(row.body) as RunnerCheckReceipt
+    const pkg = receipt.fallow?.package
+    return checkSucceeded(receipt) && reportsChange(pkg)
+      ? `\n\nThe previous attempt's audit did not fail. ${renderRepair(pkg)}`
+      : ""
   }
   failAttempt(
     plan: PlanRow,

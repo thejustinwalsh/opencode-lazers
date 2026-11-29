@@ -16,7 +16,8 @@ evidence with `lz-inspect-recovery`. You are the stronger model. Choose one:
   and finish it yourself with `lz-request-handoff {attemptID, reason}`; its result
   carries the procedure for finishing the task and submitting it.
 - **Split or re-plan**: submit the remaining work as new tasks, then cancel.
-- **Cancel**: `lz-plan-command cancel`.
+- **Cancel**: `lz-plan-command cancel`, for work that is no longer wanted.
+- **Ask**: the native question, when you have investigated and no clear path remains.
 
 Lean to takeover when the runner is not converging: repeated verify or repair
 cycles, a result reopened after acceptance, high spend without file progress.
