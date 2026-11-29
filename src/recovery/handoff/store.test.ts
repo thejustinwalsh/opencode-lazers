@@ -7,7 +7,9 @@ import { TaskRepository } from "../../storage.ts"
 import { RunnerStore } from "../../runner/store.ts"
 import { HandoffDraft, HandoffReviewOutcome } from "./schema.ts"
 import type { HandoffActor, HandoffReviewReservationInput } from "./schema.ts"
-import { HandoffStore } from "./store.ts"
+import { HandoffStore, installHandoffSchema } from "./store.ts"
+import { openConcerns } from "../detector.ts"
+import { installScheduleTriggers, installTaskScheduleSchema } from "../../tasks/schedule/schema.ts"
 
 const cleanup: (() => void)[] = []
 
@@ -744,4 +746,180 @@ test("disabled/unavailable review limitations and append-only Architect disposit
   expect((dispositionEvents[1]!.data as { answer: { status: string } }).answer.status).toBe(
     "unknown",
   )
+})
+
+const boundary = { fromSequence: 0, throughSequence: 4 }
+
+function recordConcern(f: ReturnType<typeof fixture>, concernID: string = crypto.randomUUID()) {
+  const receipt = f.handoffs().recordConcern(
+    {
+      requestID: crypto.randomUUID(),
+      concernID,
+      sourceAttemptID: f.attemptID,
+      ruleID: "verify-rounds-repeated",
+      reason: "Verification keeps failing",
+      evidenceBoundary: boundary,
+      evidence: [{ kind: "trajectory", reference: "attempt" }],
+    },
+    architect,
+  )
+  expect(receipt.status).toBe("recorded")
+  return concernID
+}
+
+const acknowledge = (concernID: string, requestID: string = crypto.randomUUID()) => ({
+  requestID,
+  dispositionID: crypto.randomUUID(),
+  concernID,
+  decision: "acknowledge" as const,
+  reason: requestID,
+  evidenceBoundary: boundary,
+})
+
+const decisions = (f: ReturnType<typeof fixture>, concernID: string, caller = architect) =>
+  f
+    .handoffs()
+    .readConcerns({ attemptID: f.attemptID }, caller)!
+    .concerns.find((item) => item.concern.concernID === concernID)!
+    .dispositions.map((item) => [item.requestID, item.version, item.recordedBy.sessionID])
+
+test("a later decision on the same concern version keeps the earlier ones, newest first", () => {
+  const f = fixture()
+  const concernID = recordConcern(f)
+  const first = {
+    ...acknowledge(concernID, "first"),
+    decision: "follow-up" as const,
+    followUp: { kind: "condition" as const, condition: "The next check" },
+  }
+  const second = acknowledge(concernID, "second")
+  const decide = (input: object) => f.handoffs().recordRecoveryDisposition(input, architect)
+  expect(decide(first).status).toBe("recorded")
+  expect(decide(second).status).toBe("recorded")
+  expect(decisions(f, concernID)).toEqual([
+    ["second", 1, architect.sessionID],
+    ["first", 1, architect.sessionID],
+  ])
+  // Replays of either return the recorded decision and add nothing, before and after a restart.
+  f.reopen()
+  expect(decide(first)).toMatchObject({ status: "replayed", record: { requestID: "first" } })
+  expect(decide(second)).toMatchObject({ status: "replayed", record: { requestID: "second" } })
+  expect(decide({ ...second, reason: "different" }).status).toBe("conflict")
+  expect(decide({ ...second, requestID: "third" }).status).toBe("conflict")
+  expect(decisions(f, concernID)).toHaveLength(2)
+  expect(f.repository().read((db) => openConcerns(db, f.projectDirectory))).toEqual([])
+})
+
+test("the current owner decides again on an old worker's concern after takeover and renewal", () => {
+  const f = fixture()
+  const concernID = recordConcern(f)
+  f.handoffs().recordRecoveryDisposition(acknowledge(concernID, "before takeover"), architect)
+  f.repository().atomic((db) => {
+    db.query(
+      `INSERT INTO runner_attempts
+       (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
+       VALUES(?,?,?,2,?,?,?,?,?,'running',?)`,
+    ).run(
+      crypto.randomUUID(),
+      f.planID,
+      f.task.id,
+      "lazers-takeover:one",
+      crypto.randomUUID(),
+      f.workspace,
+      "a".repeat(40),
+      JSON.stringify({ takeover: { architectSessionID: architect.sessionID } }),
+      Date.now(),
+    )
+  })
+  expect(
+    f.handoffs().recordRecoveryDisposition(acknowledge(concernID, "after takeover"), architect)
+      .status,
+  ).toBe("recorded")
+  const successor: HandoffActor = { ...architect, sessionID: "architect-successor" }
+  f.repository().atomic((db) =>
+    db.query("UPDATE runner_plans SET owner=? WHERE id=?").run(successor.sessionID, f.planID),
+  )
+  expect(() =>
+    f.handoffs().recordRecoveryDisposition(acknowledge(concernID, "former owner"), architect),
+  ).toThrow("not the current owner")
+  expect(
+    f.handoffs().recordRecoveryDisposition(acknowledge(concernID, "after renewal"), successor)
+      .status,
+  ).toBe("recorded")
+  expect(decisions(f, concernID, successor).map(([requestID]) => requestID)).toEqual([
+    "after renewal",
+    "after takeover",
+    "before takeover",
+  ])
+})
+
+test("the first generation's decisions are kept in order, with their triggers, and upgrade once", () => {
+  const f = fixture()
+  const concerns = ["b", "a", "c"].map(() => recordConcern(f))
+  for (const [index, concernID] of concerns.entries())
+    f.handoffs().recordRecoveryDisposition(acknowledge(concernID, `old-${index}`), architect)
+  const columns =
+    "project_directory,disposition_id,request_id,concern_id,version,attempt_id,payload,created_at"
+  const stored = () =>
+    f
+      .repository()
+      .read((db) =>
+        db.query(`SELECT ${columns} FROM recovery_concern_dispositions ORDER BY rowid`).all(),
+      )
+  const triggers = () =>
+    f
+      .repository()
+      .read((db) =>
+        db
+          .query(
+            "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='recovery_concern_dispositions' ORDER BY name",
+          )
+          .all(),
+      )
+  const rows = stored()
+  f.repository().atomic((db) => {
+    installTaskScheduleSchema(db)
+    // The table and module row as generation 1 stored them.
+    db.exec(`
+      ALTER TABLE recovery_concern_dispositions RENAME TO held;
+      DROP INDEX recovery_concern_dispositions_version;
+      CREATE TABLE recovery_concern_dispositions (
+        project_directory TEXT NOT NULL,
+        disposition_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        concern_id TEXT NOT NULL,
+        version INTEGER NOT NULL CHECK(version > 0),
+        attempt_id TEXT NOT NULL REFERENCES runner_attempts(id),
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(project_directory, disposition_id),
+        UNIQUE(project_directory, request_id),
+        UNIQUE(project_directory, concern_id, version),
+        FOREIGN KEY(project_directory, concern_id, version)
+          REFERENCES recovery_concern_versions(project_directory, concern_id, version)
+      );
+      INSERT INTO recovery_concern_dispositions(${columns})
+        SELECT ${columns} FROM held ORDER BY sequence;
+      DROP TABLE held;
+      UPDATE schema_modules SET generation=1 WHERE module='recovery-handoff';
+    `)
+    installScheduleTriggers(db)
+  })
+  const before = triggers()
+  expect(before).toHaveLength(1)
+  for (let open = 0; open < 2; open++) {
+    f.reopen()
+    expect(stored()).toEqual(rows)
+    expect(triggers()).toEqual(before)
+  }
+  f.repository().atomic(installHandoffSchema)
+  expect(stored()).toEqual(rows)
+  expect(
+    f.handoffs().recordRecoveryDisposition(acknowledge(concerns[0]!, "after upgrade"), architect)
+      .status,
+  ).toBe("recorded")
+  expect(decisions(f, concerns[0]!).map(([requestID]) => requestID)).toEqual([
+    "after upgrade",
+    "old-0",
+  ])
+  expect(f.repository().read((db) => db.query("PRAGMA foreign_key_check").all())).toEqual([])
 })

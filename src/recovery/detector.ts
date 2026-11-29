@@ -492,6 +492,9 @@ export class RecoveryDetector {
                  JOIN recovery_concern_dispositions d
                    ON d.project_directory=v.project_directory AND d.concern_id=v.concern_id
                   AND d.version=v.version
+                  AND d.sequence=(SELECT max(l.sequence) FROM recovery_concern_dispositions l
+                    WHERE l.project_directory=v.project_directory AND l.concern_id=v.concern_id
+                      AND l.version=v.version)
                 WHERE v.project_directory=? AND v.attempt_id=? AND v.concern_id>?
                   AND v.version=(SELECT max(n.version) FROM recovery_concern_versions n
                     WHERE n.project_directory=v.project_directory AND n.concern_id=v.concern_id)
@@ -663,7 +666,8 @@ export class RecoveryDetector {
       ? db
           .query<DispositionRow, [string, string, number]>(
             `SELECT payload FROM recovery_concern_dispositions
-              WHERE project_directory=? AND concern_id=? AND version=?`,
+              WHERE project_directory=? AND concern_id=? AND version=?
+              ORDER BY sequence DESC LIMIT 1`,
           )
           .get(this.deps.store.repository.projectDirectory, concernID, row.version)
       : null
