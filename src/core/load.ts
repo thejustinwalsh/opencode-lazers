@@ -1,45 +1,10 @@
-import { dirname, join } from "node:path"
-import { RepositorySnapshotStore } from "../context/repository-snapshots.ts"
-import { ManagedUsageStore } from "../managed-usage/store.ts"
-import { HandoffStore } from "../recovery/handoff/store.ts"
-import { ProgressRecorder } from "../progress/recorder.ts"
-import { RetentionService } from "../retention/service.ts"
-import { TaskRuntime } from "../runner/runtime.ts"
-import type { RunnerHost } from "../runner/host.ts"
-import { RunnerStore } from "../runner/store.ts"
 import { TaskRepository, taskDatabasePath, waitForWriteLock } from "../storage.ts"
+import { installRequiredDatabase } from "../storage/installation/required.ts"
 import { acquireLazersCore } from "./core.ts"
 import type { LazersCoreHandle, LazersCoreInfo } from "./core.ts"
 import type { Plugin } from "@opencode/plugin/effect"
-import { taskEventsProjection } from "../events/task-events-refresh.ts"
-import { nativeCallDisplayProjection } from "../progress/native-call-display.ts"
-import { ensureModelCandidatesSchema } from "../models/candidate-store.ts"
-import { ensureModelAssignmentViewSchema } from "../models/assignment-view.ts"
-import {
-  ensureProjectOverviewSchema,
-  projectOverviewProjection,
-  projectsDefaultsOf,
-  setProjectOverviewDefaults,
-} from "../projects/overview-store.ts"
+import { projectsDefaultsOf, setProjectOverviewDefaults } from "../projects/overview-store.ts"
 import { acquirePresence } from "../projects/presence.ts"
-import { ensureProjectionStateSchema, openProjectionState } from "../projections/lifecycle.ts"
-import type { ProjectionSpec } from "../projections/owner.ts"
-import { hostSessionSeedProjection } from "../host-sessions/state.ts"
-import { transcriptMetaSeedProjection } from "../transcript-meta/schema.ts"
-import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../trajectory/effort-store.ts"
-
-/** The database-wide projections the core starts; their state rows are opened here, under the wait. */
-const LOAD_PROJECTIONS: readonly ProjectionSpec[] = [
-  taskEventsProjection,
-  nativeCallDisplayProjection,
-  projectOverviewProjection,
-]
-/** The per-project seeds of the folds the core starts (host sessions, transcripts, effort). */
-const LOAD_PROJECT_SEEDS: readonly ProjectionSpec[] = [
-  hostSessionSeedProjection,
-  transcriptMetaSeedProjection,
-  taskEffortSeedProjection,
-]
 
 /**
  * Take the schema installs and upgrades that core construction would run, waiting for the write
@@ -55,31 +20,13 @@ export function prepareDatabase(
 ) {
   const path = taskDatabasePath(info.dataDirectory)
   return waitForWriteLock(() => {
-    const repository = new TaskRepository(path, info.projectDirectory)
+    const repository = new TaskRepository(path, info.projectDirectory, {
+      deferSchemaInstallation: true,
+    })
     try {
-      const store = new RunnerStore(repository)
-      const progress = new ProgressRecorder(store, info.projectID)
-      // The runtime's constructor installs the schemas of the stores it owns; it needs no host to do so.
-      const host = {} as RunnerHost
-      void new TaskRuntime(store, host, info.projectID, progress)
-      void new RetentionService({ repository, host })
-      new ManagedUsageStore(repository)
-      new HandoffStore(repository)
-      new RepositorySnapshotStore(join(dirname(path), "context", "repositories"), repository)
-      // The panel stores the core installs and the projections it starts.
-      ensureModelCandidatesSchema(repository)
-      ensureModelAssignmentViewSchema(repository)
-      ensureProjectOverviewSchema(repository)
-      // Host session state, transcript metadata and task effort, with their triggers.
-      ensureTaskEffortSchema(repository)
-      ensureProjectionStateSchema(repository)
-      repository.atomic((db) => {
-        for (const spec of LOAD_PROJECTIONS) openProjectionState(db, spec.name, spec.generation)
-        for (const spec of LOAD_PROJECT_SEEDS)
-          openProjectionState(db, spec.name, spec.generation, info.projectDirectory)
-      })
+      installRequiredDatabase(repository, info)
       // Process-wide records the core would write: this service's settings defaults and the
-      // project's presence. The core's own acquire then only counts a held presence.
+      // project's presence. Both follow the committed compatibility preflight.
       setProjectOverviewDefaults(repository, projectsDefaultsOf(info.options))
       const presence = acquirePresence(repository, info.projectDirectory)
       return {

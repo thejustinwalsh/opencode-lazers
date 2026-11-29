@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
+import { schemaModules } from "../database-schema.ts"
 import type { TaskRepository } from "../storage.ts"
 import { projectSettingsIn } from "../projects/settings.ts"
 import { registerLifecycleTransitions } from "./lifecycle-machines.ts"
@@ -21,6 +22,55 @@ import {
 import { ensureNativeAdmissionInTransaction } from "./capacity/native-queue.ts"
 import type { NativeQueueRequest } from "./capacity/native-queue.ts"
 import { planRootKeyIn } from "./capacity/scopes.ts"
+
+const MODULE = schemaModules["delegated-agent-capacity"]
+
+/** Install the durable admission table without starting project-scoped capacity backfill. */
+export function installDelegatedAgentCapacitySchema(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS delegated_agent_admissions (
+      id TEXT PRIMARY KEY,
+      project_key TEXT NOT NULL,
+      project_directory TEXT NOT NULL,
+      request_key TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL CHECK(kind IN ('runner','native')),
+      state TEXT NOT NULL CHECK(state IN ('queued','admitted','released','cancelled')),
+      agent TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      priority INTEGER NOT NULL DEFAULT 0,
+      plan_order INTEGER NOT NULL DEFAULT 2147483647,
+      task_order INTEGER NOT NULL DEFAULT 2147483647,
+      queue_order INTEGER NOT NULL UNIQUE,
+      plan_id TEXT,
+      task_id TEXT,
+      attempt_number INTEGER,
+      attempt_id TEXT,
+      parent_session_id TEXT,
+      tool_call_id TEXT,
+      session_id TEXT,
+      root_key TEXT,
+      process_id INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS delegated_agent_admissions_project_queue
+      ON delegated_agent_admissions(project_key,state,priority,queue_order);
+    CREATE INDEX IF NOT EXISTS delegated_agent_admissions_child
+      ON delegated_agent_admissions(project_key,session_id,state);
+    CREATE INDEX IF NOT EXISTS delegated_agent_admissions_plan
+      ON delegated_agent_admissions(project_key,plan_id,task_id,state);
+  `)
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(delegated_agent_admissions)")
+      .all()
+      .map((row) => row.name),
+  )
+  if (!columns.has("root_key"))
+    db.exec("ALTER TABLE delegated_agent_admissions ADD COLUMN root_key TEXT")
+  db.exec(`CREATE INDEX IF NOT EXISTS delegated_agent_admissions_root_queue
+    ON delegated_agent_admissions(project_key,root_key,state,priority,queue_order)`)
+}
 
 /**
  * The project's limit is the Projects section's `limit` (`src/projects/settings.ts`), read in the
@@ -197,53 +247,9 @@ export class DelegatedAgentCapacity {
     this.projectKeyPromise = Promise.resolve(projectKey)
     repository.installSchema(
       "delegated-agent-capacity",
-      2,
-      ["delegated_agent_admissions"],
-      (db) => {
-        db.exec(`
-          CREATE TABLE IF NOT EXISTS delegated_agent_admissions (
-            id TEXT PRIMARY KEY,
-            project_key TEXT NOT NULL,
-            project_directory TEXT NOT NULL,
-            request_key TEXT NOT NULL UNIQUE,
-            kind TEXT NOT NULL CHECK(kind IN ('runner','native')),
-            state TEXT NOT NULL CHECK(state IN ('queued','admitted','released','cancelled')),
-            agent TEXT NOT NULL,
-            description TEXT NOT NULL DEFAULT '',
-            priority INTEGER NOT NULL DEFAULT 0,
-            plan_order INTEGER NOT NULL DEFAULT 2147483647,
-            task_order INTEGER NOT NULL DEFAULT 2147483647,
-            queue_order INTEGER NOT NULL UNIQUE,
-            plan_id TEXT,
-            task_id TEXT,
-            attempt_number INTEGER,
-            attempt_id TEXT,
-            parent_session_id TEXT,
-            tool_call_id TEXT,
-            session_id TEXT,
-            root_key TEXT,
-            process_id INTEGER,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS delegated_agent_admissions_project_queue
-            ON delegated_agent_admissions(project_key,state,priority,queue_order);
-          CREATE INDEX IF NOT EXISTS delegated_agent_admissions_child
-            ON delegated_agent_admissions(project_key,session_id,state);
-          CREATE INDEX IF NOT EXISTS delegated_agent_admissions_plan
-            ON delegated_agent_admissions(project_key,plan_id,task_id,state);
-        `)
-        const columns = new Set(
-          db
-            .query<{ name: string }, []>("PRAGMA table_info(delegated_agent_admissions)")
-            .all()
-            .map((row) => row.name),
-        )
-        if (!columns.has("root_key"))
-          db.exec("ALTER TABLE delegated_agent_admissions ADD COLUMN root_key TEXT")
-        db.exec(`CREATE INDEX IF NOT EXISTS delegated_agent_admissions_root_queue
-        ON delegated_agent_admissions(project_key,root_key,state,priority,queue_order)`)
-      },
+      MODULE.generation,
+      MODULE.tables,
+      installDelegatedAgentCapacitySchema,
     )
     this.readyPromise = this.initialize()
   }

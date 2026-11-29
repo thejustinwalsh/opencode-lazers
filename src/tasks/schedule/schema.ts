@@ -472,6 +472,8 @@ export function ensureTaskScheduleSchema(repository: TaskRepository) {
   // Every load: a database whose stored triggers differ (an older naming, an older body) is
   // reconciled, so a changed trigger reaches it without a generation change.
   if (repository.read(scheduleTriggersDiffer)) repository.atomic(installScheduleTriggers)
-  repository.read((db) => enrollScheduleConnection(db))
-  registerScheduleDrain((db) => void drainTaskSchedule(db))
+  repository.afterCommit(() => {
+    repository.read((db) => enrollScheduleConnection(db))
+    registerScheduleDrain((db) => void drainTaskSchedule(db))
+  })
 }
