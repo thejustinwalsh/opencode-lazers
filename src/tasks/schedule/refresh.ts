@@ -1,6 +1,12 @@
 import type { Database } from "bun:sqlite"
 import { planPrioritySortSQL } from "../../runner/priority.ts"
 import { reservationPatterns } from "../../runner/scope.ts"
+import {
+  amendedEditScope,
+  heldReservation,
+  narrowingDelivered,
+  type ScopeAmendmentRecord,
+} from "../../runner/scope-narrowing/model.ts"
 import { PlanInput } from "../../runner/schema.ts"
 import type { DispatchPause } from "../../runner/schema.ts"
 import { outerPauseIn, outerPauseReason } from "../../projects/pause.ts"
@@ -136,7 +142,10 @@ function activeReservations(db: Database, ctx: RefreshContext, project: string):
   return set
 }
 
-/** `RunnerStore.effectiveReservationScope`: edit and create scope plus the newest amendment. */
+/**
+ * `RunnerStore.effectiveReservationScope`: edit and create scope with the newest amendment (a
+ * narrowing replaces the edit scope and holds the previous reservation until delivered).
+ */
 function reservationScope(db: Database, taskID: string): string[] {
   const row = db
     .query<{ write_scope: string | null; create_scope: string | null }, [string]>(
@@ -154,8 +163,12 @@ function reservationScope(db: Database, taskID: string): string[] {
        WHERE n.task_id=? AND t.event='SCOPE_AMENDED' ORDER BY t.id DESC LIMIT 1`,
     )
     .get(taskID)
-  const amended: string[] = amendment ? (JSON.parse(amendment.payload).writeScope ?? []) : []
-  return reservationPatterns([...new Set([...write, ...amended])], create)
+  const record: ScopeAmendmentRecord | undefined = amendment
+    ? JSON.parse(amendment.payload)
+    : undefined
+  return heldReservation(reservationPatterns(amendedEditScope(write, record), create), record, () =>
+    narrowingDelivered(db, taskID),
+  )
 }
 
 type StoredRow = Record<string, string | number | null>

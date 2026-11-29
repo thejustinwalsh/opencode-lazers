@@ -5,6 +5,9 @@ import type { CommandContext } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
 import { scopePatternsConflict } from "./artifacts.ts"
 import { classifyChanges } from "./scope.ts"
+import { proveNarrowing } from "./scope-narrowing/command.ts"
+import { narrowedInstruction } from "./scope-narrowing/instruction.ts"
+import { unconfirmedScopeAttempts } from "./scope-narrowing/model.ts"
 import type { WorkerInstruction } from "./host.ts"
 import type { PlanRow } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -46,15 +49,21 @@ export class CommandsScope {
     const { command, caller } = ctx
     if (
       !command.taskID ||
-      (!command.scopeAdditions?.length && !command.scopeRemovals?.length) ||
+      (!command.scopeAdditions?.length &&
+        !command.scopeRemovals?.length &&
+        !command.scopeReplacement?.length) ||
       !command.reason
     )
       throw new Error("Scope amendment requires task, changed paths and reason")
     const node = this.store.nodes(plan.id).find((item) => item.task_id === command.taskID)
     if (!node || terminal.has(plan.state) || ["accepted", "incorporated"].includes(node.state))
       throw new Error("Scope amendment requires unfinished work in this plan")
+    if (command.scopeReplacement)
+      return this.narrowScope(db, ctx, plan, node.task_id, command.scopeReplacement)
     const previous = this.store.effectiveWriteScope(node.task_id)
-    const original = this.store.repository.get(node.task_id)!.proposal.writeScope
+    const amendment = this.store.scopeAmendment(node.task_id)
+    const original =
+      amendment?.baseline ?? this.store.repository.get(node.task_id)!.proposal.writeScope
     const requestedRemovals = new Set(command.scopeRemovals ?? [])
     if (original.some((path) => requestedRemovals.has(path)))
       throw new Error("Scope amendment cannot remove original task scope")
@@ -86,64 +95,32 @@ export class CommandsScope {
         )
           throw new Error(`Scope amendment conflicts with active task ${other.task_id}`)
     }
+    // Until this update reaches the live writers, what they hold is the reservation in force now,
+    // which still includes a narrowing's original only while that narrowing is undelivered.
+    const reservationBefore = amendment?.narrowing
+      ? this.store.effectiveReservationScope(node.task_id)
+      : undefined
     this.store.record(plan.id, node.task_id, "SCOPE_AMENDED", {
       additions,
       ...(removals.length ? { removals } : {}),
       writeScope,
+      // A narrowing stays in force across later additions; its pending hold is re-based.
+      ...(amendment?.baseline ? { baseline: amendment.baseline } : {}),
+      ...(amendment?.narrowing && reservationBefore
+        ? { narrowing: { ...amendment.narrowing, reservation: reservationBefore } }
+        : {}),
       reason: command.reason,
       caller,
       taskRevision: this.store.repository.get(node.task_id)!.revision,
     })
-    const instructionUpdates: string[] = []
-    for (const attempt of this.store
-      .attempts(plan.id)
-      .filter(
-        (item) =>
-          item.task_id === node.task_id &&
-          (["running", "verifying"].includes(item.state) ||
-            (item.state === "preparing" &&
-              this.store
-                .effects(plan.id)
-                .some(
-                  (effect) =>
-                    effect.attempt_id === item.id &&
-                    effect.kind === "prompt" &&
-                    effect.state !== "failed",
-                ))),
-      )) {
-      const payload: WorkerInstruction = {
-        sessionID: attempt.session_id,
-        attemptID: attempt.id,
-        projectID: this.projectID,
-        directory: attempt.workspace,
-        key: `lazers-scope-${attempt.id}-${fingerprint(writeScope)}`,
-        text: `Architect-authorized additive execution scope for task ${node.task_id}, revision 1, attempt ${attempt.id}. The immutable specification is unchanged.\nAdded paths: ${JSON.stringify(additions)}\nAuthorized cumulative write scope: ${JSON.stringify(writeScope)}\nReason: ${command.reason}\nContinue in this same assigned workspace; preserve legitimate dependency/test changes. All original acceptance and verification requirements still apply. This is authorization, not evidence of acceptance.`,
-      }
-      const kind = "scope-instruction"
-      const id = fingerprint({
-        planID: plan.id,
-        taskID: node.task_id,
-        attemptID: attempt.id,
-        kind,
-        payload,
-      })
-      // Command authorization and native-update intent commit atomically.
-      // The fenced runtime owns delivery and recovery, including lost replies.
-      db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'intended',?,NULL,0)").run(
-        id,
-        plan.id,
-        node.task_id,
-        attempt.id,
-        kind,
-        JSON.stringify(payload),
-      )
-      this.store.record(plan.id, node.task_id, "EFFECT_INTENDED", {
-        effectID: id,
-        kind,
-        attemptID: attempt.id,
-      })
-      instructionUpdates.push(id)
-    }
+    const instructionUpdates = this.intendScopeInstructions(
+      db,
+      plan,
+      node.task_id,
+      writeScope,
+      (attemptID) =>
+        `Architect-authorized additive execution scope for task ${node.task_id}, revision 1, attempt ${attemptID}. The immutable specification is unchanged.\nAdded paths: ${JSON.stringify(additions)}\nAuthorized cumulative write scope: ${JSON.stringify(writeScope)}${amendment?.baseline ? "\nThis scope replaces the original write scope; nothing beside these paths and the expected create paths is implied." : ""}\nReason: ${command.reason}\nContinue in this same assigned workspace; preserve legitimate dependency/test changes. All original acceptance and verification requirements still apply. This is authorization, not evidence of acceptance.`,
+    )
     db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
     const continued = this.continueAfterDivergenceDecision(db, plan, node.task_id, caller)
     return {
@@ -153,6 +130,151 @@ export class CommandsScope {
       instructionUpdates,
       ...(continued ? { continued: true } : {}),
     }
+  }
+  /**
+   * `amend-scope` with `scopeReplacement`: the proven narrowing replaces the edit scope. The
+   * instruction to each active worker commits with it; until every one completed, the store keeps
+   * the previous reservation held, so the scheduler frees disjoint work only after delivery.
+   */
+  private narrowScope(
+    db: Database,
+    ctx: CommandContext,
+    plan: PlanRow,
+    taskID: string,
+    replacement: readonly string[],
+  ) {
+    const { command, caller } = ctx
+    const decision = proveNarrowing(this.store, ctx, plan, taskID, replacement)
+    if (!decision) return this.renewNarrowing(db, ctx, plan, taskID)
+    const { writeScope, removals, baseline, reservation } = decision
+    const effectIDs = this.intendScopeInstructions(db, plan, taskID, writeScope, (attemptID) =>
+      narrowedInstruction(taskID, attemptID, writeScope, removals, command.reason!),
+    )
+    this.store.record(plan.id, taskID, "SCOPE_AMENDED", {
+      additions: [],
+      removals,
+      writeScope,
+      baseline,
+      narrowing: { reservation, effectIDs },
+      reason: command.reason,
+      caller,
+      taskRevision: this.store.repository.get(taskID)!.revision,
+    })
+    db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+    return {
+      status: "scope-narrowed",
+      version: plan.version + 1,
+      writeScope,
+      removals,
+      instructionUpdates: effectIDs,
+    }
+  }
+  /**
+   * The same replacement again: a live writer whose newest scope instruction settled without
+   * native delivery (skipped while it was not executing, or failed) gets a fresh intent for the
+   * scope in force. Pending (intended, uncertain) delivery is left to its own reconciliation.
+   */
+  private renewNarrowing(db: Database, ctx: CommandContext, plan: PlanRow, taskID: string) {
+    const amendment = this.store.scopeAmendment(taskID)
+    const owed = new Set(
+      this.store
+        .read((reader) => unconfirmedScopeAttempts(reader, taskID))
+        .filter((attempt) => attempt.state === "completed" || attempt.state === "failed")
+        .map((attempt) => attempt.id),
+    )
+    if (!amendment?.baseline || !owed.size)
+      return { status: "scope-unchanged", version: plan.version }
+    const writeScope = this.store.effectiveWriteScope(taskID)
+    const instructionUpdates = this.intendScopeInstructions(
+      db,
+      plan,
+      taskID,
+      writeScope,
+      (attemptID) => narrowedInstruction(taskID, attemptID, writeScope, [], ctx.command.reason!),
+      owed,
+    )
+    this.store.record(plan.id, taskID, "SCOPE_INSTRUCTION_RENEWED", {
+      effectIDs: instructionUpdates,
+      writeScope,
+      reason: ctx.command.reason,
+      caller: ctx.caller,
+    })
+    db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+    return {
+      status: "scope-instruction-renewed",
+      version: plan.version + 1,
+      writeScope,
+      instructionUpdates,
+    }
+  }
+  /**
+   * Commits one keyed scope instruction per prompted active attempt of the task; the fenced
+   * runtime delivers it to the exact worker session and recovers lost replies.
+   */
+  private intendScopeInstructions(
+    db: Database,
+    plan: PlanRow,
+    taskID: string,
+    writeScope: readonly string[],
+    text: (attemptID: string) => string,
+    only?: ReadonlySet<string>,
+  ): string[] {
+    const effects = this.store.effects(plan.id)
+    const ids: string[] = []
+    for (const attempt of this.store
+      .attempts(plan.id)
+      .filter(
+        (item) =>
+          item.task_id === taskID &&
+          (!only || only.has(item.id)) &&
+          (["running", "verifying"].includes(item.state) ||
+            (item.state === "preparing" &&
+              effects.some(
+                (effect) =>
+                  effect.attempt_id === item.id &&
+                  effect.kind === "prompt" &&
+                  effect.state !== "failed",
+              ))),
+      )) {
+      const payload: WorkerInstruction = {
+        sessionID: attempt.session_id,
+        attemptID: attempt.id,
+        projectID: this.projectID,
+        directory: attempt.workspace,
+        // One native entry per attempt: each instruction upserts the whole scope in force, so an
+        // earlier wider entry cannot outlive a narrowing.
+        key: `lazers-scope-${attempt.id}`,
+        text: text(attempt.id),
+      }
+      const kind = "scope-instruction"
+      // The plan version names this command's operation: the same scope sent again by a later
+      // command is a new intent, while an exact request replay returns its recorded result.
+      const id = fingerprint({
+        planID: plan.id,
+        taskID,
+        attemptID: attempt.id,
+        kind,
+        payload,
+        planVersion: plan.version,
+      })
+      // Command authorization and native-update intent commit atomically.
+      // The fenced runtime owns delivery and recovery, including lost replies.
+      db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'intended',?,NULL,0)").run(
+        id,
+        plan.id,
+        taskID,
+        attempt.id,
+        kind,
+        JSON.stringify(payload),
+      )
+      this.store.record(plan.id, taskID, "EFFECT_INTENDED", {
+        effectID: id,
+        kind,
+        attemptID: attempt.id,
+      })
+      ids.push(id)
+    }
+    return ids
   }
   /** The undecided divergence this plan is held on for the task, if any. */
   divergenceHold(plan: PlanRow, taskID: string | undefined) {

@@ -297,11 +297,16 @@ export const SCHEDULE_TRIGGERS: readonly TriggerSpec[] = [
     table: "runner_transitions",
     event: "INSERT",
     // A recorded landing releases the successors of the task, which a plan refresh re-derives.
-    when: "NEW.event IN ('SCOPE_AMENDED','PREREQUISITE_OBSERVED','TASK_INTEGRATION_RECORDED')",
+    // A delivered scope instruction may release a narrowing's held reservation.
+    when: "NEW.event IN ('SCOPE_AMENDED','PREREQUISITE_OBSERVED','TASK_INTEGRATION_RECORDED') OR (NEW.event='EFFECT_COMPLETED' AND json_extract(NEW.payload,'$.kind')='scope-instruction')",
     queues: [
       ["task", "NEW.task_id", "NEW.task_id IS NOT NULL"],
       ["plan", "NEW.plan_id", "NEW.task_id IS NULL OR NEW.event='TASK_INTEGRATION_RECORDED'"],
-      ["reservations", projectOfPlan("NEW.plan_id"), "NEW.event='SCOPE_AMENDED'"],
+      [
+        "reservations",
+        projectOfPlan("NEW.plan_id"),
+        "NEW.event IN ('SCOPE_AMENDED','EFFECT_COMPLETED')",
+      ],
     ],
   },
   {

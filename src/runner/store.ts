@@ -46,6 +46,13 @@ import { TaskProposalSchema } from "../task.ts"
 import { RecoveryJournal } from "../recovery/journal.ts"
 import { git, scopePatternsConflict } from "./artifacts.ts"
 import { reservationPatterns, type ScopeModel } from "./scope.ts"
+import {
+  amendedEditScope,
+  authoredEditScope,
+  heldReservation,
+  narrowingDelivered,
+  type ScopeAmendmentRecord,
+} from "./scope-narrowing/model.ts"
 import { initialSnapshot, machineVersion, transition } from "./machine.ts"
 import { MAX_EXECUTION_PLAN_WAIT_REFERENCES, PlanInput, PlanSubmissionInput } from "./schema.ts"
 import type { DispatchPause, Execution, Finding, TaskState } from "./schema.ts"
@@ -3648,14 +3655,18 @@ export class RunnerStore {
     task?: { proposal: { writeScope: readonly string[] } },
   ): string[] {
     const writeScope = task ? task.proposal.writeScope : this.taskScopeFields(taskID).writeScope
-    const planID = this.planIDOfTask(taskID)
-    const amendment = planID
-      ? this.latestTransition<{ writeScope: string[] }>(planID, taskID, "SCOPE_AMENDED")
-      : undefined
-    return TaskProposalSchema.shape.writeScope.parse([
-      ...new Set([...writeScope, ...(amendment?.writeScope ?? [])]),
-    ])
+    return TaskProposalSchema.shape.writeScope.parse(
+      amendedEditScope(writeScope, this.scopeAmendment(taskID)),
+    )
   }
+  /** The task's newest cumulative scope amendment, if any. */
+  scopeAmendment(taskID: string): ScopeAmendmentRecord | undefined {
+    const planID = this.planIDOfTask(taskID)
+    return planID
+      ? this.latestTransition<ScopeAmendmentRecord>(planID, taskID, "SCOPE_AMENDED")
+      : undefined
+  }
+
   /**
    * The scope model in force: the task's edit/create/protected plus what Architect amendments added
    * (`amended`) or released (exact paths an amendment named that the task protected).
@@ -3668,8 +3679,11 @@ export class RunnerStore {
           protectedScope: task.proposal.protectedScope ?? [],
         }
       : this.taskScopeFields(taskID)
-    const edit = this.effectiveWriteScope(taskID, { proposal: { writeScope: fields.writeScope } })
-    const original = new Set(fields.writeScope)
+    const amendment = this.scopeAmendment(taskID)
+    const edit = TaskProposalSchema.shape.writeScope.parse(
+      amendedEditScope(fields.writeScope, amendment),
+    )
+    const original = new Set(authoredEditScope(fields.writeScope, amendment))
     const amended = edit.filter((pattern) => !original.has(pattern))
     const protectedScope = fields.protectedScope
     return {
@@ -3678,12 +3692,20 @@ export class RunnerStore {
       create: fields.createScope,
       protected: protectedScope,
       released: amended.filter((pattern) => !/[*?{}[\]!]/.test(pattern)),
+      ...(amendment?.baseline ? { strict: true } : {}),
     }
   }
-  /** Edit plus create: what the task reserves against concurrent work. */
+  /**
+   * Edit plus create: what the task reserves against concurrent work. After a narrowing, the
+   * previous reservation stays held until every live writer holds the current scope instruction.
+   */
   effectiveReservationScope(taskID: string): string[] {
     const scope = this.effectiveScope(taskID)
-    return reservationPatterns(scope.edit, scope.create)
+    return heldReservation(
+      reservationPatterns(scope.edit, scope.create),
+      this.scopeAmendment(taskID),
+      () => this.read((db) => narrowingDelivered(db, taskID)),
+    )
   }
   dispatchReservations() {
     return [

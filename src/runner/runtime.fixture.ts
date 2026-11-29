@@ -439,8 +439,11 @@ export function fixture(
     updateInstruction: async (input) => {
       const effect = allPlans(store)
         .flatMap((plan) => store.effects(plan.id))
-        .find(
-          (item) => item.kind === "scope-instruction" && JSON.parse(item.payload).key === input.key,
+        .findLast(
+          (item) =>
+            item.kind === "scope-instruction" &&
+            JSON.parse(item.payload).key === input.key &&
+            JSON.parse(item.payload).text === input.text,
         )
       expect(effect?.state).toMatch(/intended|uncertain/)
       const target = sessions.get(input.sessionID)
