@@ -377,7 +377,8 @@ test("a lost update reply holds the broad reservation until reconcile confirms t
 })
 
 test("a live writer whose instruction settled undelivered keeps the hold until the same replacement renews it", async () => {
-  const f = fixture(broad)
+  let wakes = 0
+  const f = fixture({ ...broad, wakeScheduler: () => void wakes++ })
   const planID = f.receipt.planID
   const [a, b] = f.tasks as [(typeof f.tasks)[0], (typeof f.tasks)[0]]
   await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
@@ -396,8 +397,11 @@ test("a live writer whose instruction settled undelivered keeps the hold until t
   expect(JSON.parse(skipped.receipt!)).toMatchObject({ skipped: true })
   setState("running")
   expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
+  const wakesBefore = wakes
   const renewed = await f.runtime.command(narrow(planID, a.id, ["src/a/**"], "renew"), "owner")
   expect(renewed).toMatchObject({ status: "scope-instruction-renewed", writeScope: ["src/a/**"] })
+  // A fresh renewal intent wakes the scheduler, as an amended delivery does.
+  expect(wakes).toBe(wakesBefore + 1)
   expect(f.store.effects(planID).find((item) => item.id === skipped.id)!.receipt).toBe(
     skipped.receipt,
   )

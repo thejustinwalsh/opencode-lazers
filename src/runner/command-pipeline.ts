@@ -660,6 +660,7 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
     case "amend-scope":
       return (
         status === "scope-narrowed" ||
+        status === "scope-instruction-renewed" ||
         (status === "scope-amended" &&
           Array.isArray(outcome?.instructionUpdates) &&
           outcome.instructionUpdates.length > 0)
