@@ -1,6 +1,58 @@
 # Native instruction inheritance evidence
 
-## Current real-service observations
+## Accepted native evidence: composed candidate 160f433b
+
+The regular OpenCode **2.4.2** service exercised candidate
+`160f433bacfeb17d91a7f91bf26924d5a01cdeea` with stable server SHA-256
+`e2026d762e1494ce65722a33f7557f5b8666b708a0dc3b5d0816d61664bdf221`.
+It composes the preserved packaged/native request correction, Root's native-base fixes,
+integrated LZ-306, and refusal-recovery commits `848aad3f` and `0a2dfa01`.
+The 32 server artifacts matched the isolated build. No competing bundle replaced it.
+
+The owned A/B projects first dispatched one authorized fresh native worker each. Initial
+packaged/native/AGENTS composition, unchanged CAS, repeated requests and cross-project isolation
+passed. A later update exposed OpenCode's compacted epoch baseline: the old supplement remained
+in the system prefix while the new value arrived as a native chronological update. The observer's
+earlier whole-request omission claim was too broad; the two channels must be counted separately.
+
+The correction projects only the provenance-identified owned source out of the epoch baseline and
+reads current canonical settings at context/generate/compaction boundaries. It preserves native
+history, all other source text, cache/provenance metadata, permissions and routes.
+
+| Native case                                  | Current A system   | Keyed entry after admission |
+| -------------------------------------------- | ------------------ | --------------------------- |
+| Set v1, unchanged CAS, repeat and compaction | v1 once            | One                         |
+| Update after compaction                      | v2 once, v1 absent | One, v2                     |
+| Clear                                        | Neither value      | Removed                     |
+| Re-set v2 and quiet server-only reload       | v2 once            | Same single value hash      |
+
+The final 25 real worker requests comprised **11 primary, 10 generate and 4 compaction**
+requests on exact `openai/gpt-6-luna#max`. Native system, packaged role and own-project AGENTS
+appeared once; B contained no A marker in either channel. Native registry and permission hashes
+stayed unchanged. Generate-before-prompt also read current canonical settings.
+
+Chronological native update messages remain history, including old v2 notices after clear.
+This proves current-system replacement/clear and keyed-entry deduplication, not erasure of
+historical prompt text or one total occurrence across the entire historical request.
+
+Final readback at **2026-11-29 21:13:09 UTC**: A null revision 12, B null revision 0;
+no owned keyed entries, forms, permissions or inbox backlog; owned sessions idle. Old clean
+unmerged commits/worktrees remain preserved. Fresh fixture changes were integrated normally
+and their ephemeral worktrees removed; no accepted task was reopened or replaced.
+
+Sanitized exact captures, request kinds, hashes and final readbacks are in the owned
+`lz293-native.WK9oHR/RESULT-160F-NATIVE.md`, `current-system-results.json`,
+`current-system-request-summary.json`, `current-system-final-state.json` and `capture.jsonl`.
+The same activation also proved ordinary Architect failed read → one **Next action:** →
+corrected native read, without a human question; Root independently observed that sequence.
+
+Source checks: the compacted-baseline regression first failed for all three missing request hooks.
+After correction, `bun run verify`, `git diff --check`, 53 focused tests / 963 assertions across
+10 files, and `bun run build:server` passed. Native evidence above is separate from those checks.
+No SDK harness/dependency, new fixture attempt, separate Desktop profile or operator window reload
+was introduced.
+
+## Historical real-service observations
 
 The composed candidate `46e37e7df` passed formatting/lint/type checks, the server build,
 and 51 focused tests / 306 assertions against OpenCode 2.4.2. Its 32 server artifacts were
