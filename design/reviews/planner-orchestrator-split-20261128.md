@@ -1,9 +1,11 @@
 # Planner / Architect separation: source and research assessment
 
-Status: proposal, not implemented or activated. This review does not change the
-running Architect, model mappings, task queue, or current product work.
+Status: shelved by the user. Keep Architect on a frontier model; use a different
+frontier model for Auditor's adversarial review and fixes. Retain the existing
+scheduler-led workflow. The separate cheap-coordinator / strong-Planner flow below
+is research only, not an implementation plan or backlog instruction.
 
-## Assessment
+## Assessment of the shelved option
 
 The split is viable. A native-agent configuration and concise delegation guidance
 can test the idea using existing draft/submission tools. A reliable first-class
@@ -11,7 +13,7 @@ Planner needs a moderate extension to authoring, interview continuity and model
 configuration. Replanning already-dispatched work is the larger part. It does not
 require a second scheduler, a new agent framework or rewriting worker execution.
 
-The proposed ownership split is:
+The explored ownership split was:
 
 ```mermaid
 flowchart TD
@@ -165,15 +167,16 @@ The five current plan reviewers may be selected or run by default according to
 configured policy is unchanged by this assessment. Measure their cost before
 adding a full reviewer suite to every strong-Planner handoff.
 
-## Recommended boundary
+## Current decision
 
-Use a first-class technical Planner with a configurable strong route and a lighter
-Architect for execution coordination. Reuse native sessions, PlanningBody,
-PlanTasker, task controls, mappings and lifecycle machinery. Preserve the existing
-review policy until an explicit choice changes it. Do not change active routes or
-move the current queue as part of this research assessment.
-
-Initial planning is a moderate authoring/configuration extension. Reliable
-post-dispatch plan evolution needs a deliberate retained-work/revision boundary;
-it is not a prompt-only change. Prove the narrower flow before claiming that the
-entire pipeline can run on a cheaper Architect without lost quality.
+Do not implement the split. Architect retains frontier-level planning, interview,
+orchestration and integration judgment. The user's intended Auditor uses a different
+frontier model for adversarial review and fixes, returning findings, actions, check
+results and remaining concerns for Architect's final judgment and tool calls.
+The current registered Auditor is `opencode-go/muse-spark-1.3-contributor`, and the
+existing workflow selects it for assigned audit/refactor tasks rather than requiring
+an Auditor session on every Implementor result. Its prompt does include code review
+and fixes. The desired model assignment and automatic review stage are not claimed
+as implemented by this assessment.
+The scheduler continues to own routine execution and state transitions. This
+assessment makes no measured token-savings claim for the retained setup.
