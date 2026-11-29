@@ -311,7 +311,7 @@ export class WorktreeCleanup {
     try {
       const proof = await proofForArtifact(
         (run) => this.runtime.store.repository.read(run),
-        this.runtime.store.planWorkspaceDirectory(attempt.plan_id),
+        this.runtime.store.planGitDirectory(attempt.plan_id),
         {
           artifact: attempt.artifact,
           attemptID: attempt.id,
@@ -356,7 +356,7 @@ export class WorktreeCleanup {
           .get(workspace)?.base_commit,
     )
     const target = this.recordedIntegrationTarget(planID)
-    const directory = this.runtime.store.planWorkspaceDirectory(planID)
+    const directory = this.runtime.store.planGitDirectory(planID)
     const result = await headContained(directory, head, target?.head ?? "HEAD", base)
     if (result.status === "contained") return
     throw new Error(

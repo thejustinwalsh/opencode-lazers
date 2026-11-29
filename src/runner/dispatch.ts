@@ -156,6 +156,7 @@ export class Dispatch {
       target.baseline,
       this.artifactEvidence,
       target.target.target.id,
+      this.directory,
     )
   }
 
@@ -191,6 +192,8 @@ export class Dispatch {
       gitAsync,
       input.candidateBaseline,
       this.artifactEvidence,
+      undefined,
+      this.directory,
     )
   }
 
@@ -302,6 +305,8 @@ export class Dispatch {
       gitAsync,
       candidateBaseline,
       this.artifactEvidence,
+      undefined,
+      this.directory,
     )
   }
 
@@ -314,11 +319,15 @@ export class Dispatch {
     input: PlanInput,
     previousBase: string | undefined,
   ) {
-    const home = await this.core.observePlanWorkspace(plan.body, plan.id)
     if (JSON.parse(plan.body).workspaceMode === undefined && attempts.length)
       input.workspaceMode = this.store.isPlanHomeWorkspace(plan.id, attempts.at(-1)!.workspace)
         ? "shared"
         : "isolated"
+    // Only a shared attempt runs in the plan home, so only it needs that checkout as recorded.
+    const home =
+      input.workspaceMode === "shared"
+        ? await this.core.observePlanWorkspace(plan.body, plan.id)
+        : undefined
     const selectedTarget = new CodeReviewIntegrationTargetStore(
       this.store.repository,
     ).targetForTask(taskID)

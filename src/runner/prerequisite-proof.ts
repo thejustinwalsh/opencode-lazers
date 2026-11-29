@@ -109,6 +109,8 @@ export async function evaluatePrerequisiteIntegration(
   candidateBaseline?: string,
   lookup?: ArtifactEvidenceLookup,
   onUnproven?: (reason: string) => void,
+  /** Rows belong to the project; `directory` is the checkout that proves them (a plan home). */
+  projectDirectory = directory,
 ): Promise<string | undefined> {
   if (
     !prerequisites.length ||
@@ -120,7 +122,7 @@ export async function evaluatePrerequisiteIntegration(
   for (const row of rows) {
     if (
       !prerequisites.includes(row.plan_id) ||
-      row.project_directory !== directory ||
+      row.project_directory !== projectDirectory ||
       !["cleaning", "cleanup-blocked", "integrated"].includes(row.state) ||
       !isCommitID(row.artifact) ||
       !Number.isSafeInteger(row.accepted_id) ||
@@ -190,6 +192,7 @@ export async function evaluateTaskPrerequisiteIntegration(
   candidateBaseline?: string,
   lookup?: ArtifactEvidenceLookup,
   targetID?: string,
+  projectDirectory = directory,
 ): Promise<IntegrationDecision> {
   if (!prerequisites.length || new Set(prerequisites).size !== prerequisites.length)
     return { status: "waiting", reason: "Task dependencies are incomplete." }
@@ -200,7 +203,7 @@ export async function evaluateTaskPrerequisiteIntegration(
   for (const row of rows) {
     if (
       !prerequisites.includes(row.task_id) ||
-      row.project_directory !== directory ||
+      row.project_directory !== projectDirectory ||
       row.node_state !== "accepted" ||
       !isCommitID(row.artifact) ||
       !Number.isSafeInteger(row.integration_id) ||

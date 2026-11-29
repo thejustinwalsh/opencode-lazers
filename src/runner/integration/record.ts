@@ -321,12 +321,9 @@ function planIntegrationHead(
       target.target.projectID !== input.projectID ||
       input.targetHead !== head ||
       !command.expectedTargetHead ||
-      command.expectedTargetHead !== head ||
-      target.observedHead !== head
+      command.expectedTargetHead !== head
     )
-      throw new Error(
-        "Plan cleanup can use a managed target only after its accepted task landings are recorded",
-      )
+      throw new Error("The target head changed after its integration proof; inspect and retry")
     return { head, target: target.target }
   }
   return {
@@ -447,6 +444,7 @@ function recordSelectedTarget(input: {
   projectID: string
   observed: {
     head: string
+    advanced: boolean
     baseBranchHead: string
   }
   targetStore: CodeReviewIntegrationTargetStore
@@ -463,6 +461,7 @@ function recordSelectedTarget(input: {
     baseRevision: command.targetBaseRevision!,
     expectedHead: command.expectedTargetHead!,
     currentHead: observed.head,
+    advanced: observed.advanced,
     ...(command.targetPullRequest !== undefined ? { pullRequest: command.targetPullRequest } : {}),
   })
   store.record(plan.id, null, "INTEGRATION_TARGET_RECORDED", {
@@ -488,6 +487,8 @@ export function recordIntegrationTarget(
   projectID: string,
   observed: {
     head: string
+    /** The recorded head of an existing target is an ancestor of `head`: it moved, not rewritten. */
+    advanced: boolean
     baseBranchHead: string
     baseRevision: string
     baseIsAncestor: boolean

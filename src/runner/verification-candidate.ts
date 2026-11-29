@@ -163,7 +163,6 @@ export class VerificationCandidate {
     const step = await this.preparationStep(attempt, proposal)
     if (!step) return "ready"
     warnOverlap()
-    const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
     if (
       this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) &&
       (await changedPaths(attempt.workspace)).length
@@ -493,7 +492,7 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
-      const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
+      const homeDirectory = this.store.planGitDirectory(plan.id)
       const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
       const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       const checkedCandidate = this.candidateAlreadyChecked(plan, attempt, proposal, head, repairID)
@@ -762,7 +761,7 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
-      const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
+      const homeDirectory = this.store.planGitDirectory(plan.id)
       const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       // Capture automatic fixes in the delivered source; cleanliness is not a pass/fail condition.
       if (await artifactUnchanged(attempt.workspace, artifact.commit)) return artifact

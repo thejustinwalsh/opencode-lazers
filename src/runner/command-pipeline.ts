@@ -83,19 +83,6 @@ export type CommandPipelineDeps = {
   wakeScheduler: ((delayMs?: number) => void) | undefined
 }
 
-const PLAN_WORKSPACE_COMMANDS = new Set<PlanCommand["action"]>([
-  "run",
-  "resume",
-  "retry",
-  "integrated",
-  "integration-target",
-  "verify-retained",
-  "adopt-descendant",
-  "amend-scope",
-  "reconcile",
-  "settle-startup",
-])
-
 /**
  * The command pipeline: admission, async preparation outside the transaction, the plan-moved retry,
  * and one `store.command` transaction that applies the action through its handler. Moved out of
@@ -279,17 +266,14 @@ export class CommandPipeline {
       }
     }
   }
-  private async observeCommandWorkspace(command: PlanCommand, plan: PlanRow): Promise<void> {
-    if (PLAN_WORKSPACE_COMMANDS.has(command.action))
-      await this.core.observePlanWorkspace(plan.body, plan.id)
-  }
   async runCommandOnce(command: PlanCommand, caller: string, admission: boolean): Promise<unknown> {
     const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
     const old = await this.admitCommandPlan(command, caller, admission)
     const baseVersion = old.version
-    await this.observeCommandWorkspace(command, old)
+    // Only moving an attempt into the shared home reads that home's checkout as its source.
+    if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)
     let continuedOwner: string | undefined
     const configuredWorker =
       command.action === "run" && !JSON.parse(old.body).workerModel
@@ -617,8 +601,12 @@ export class CommandPipeline {
       "--verify",
       `${baseRevision}^{commit}`,
     ])
+    const existing = new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
+      targetBranch,
+    )
     return recordIntegrationTarget(this.store, db, plan, command, this.core.projectID, {
       head,
+      advanced: existing ? obs.isAncestor(directory, existing.observedHead, head) : false,
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
       baseIsAncestor: obs.isAncestor(directory, baseRevision, head),
