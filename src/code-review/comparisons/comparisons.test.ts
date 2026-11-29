@@ -85,6 +85,51 @@ test("Task, Attempt, Since review and Plan comparisons resolve pinned revisions 
   expect(attempt.identity.baseRevision).toBe(f.first)
   expect(attempt.identity.headRevision).toBe(f.second)
 
+  const firstComparison = await f.resolver.resolve(
+    { taskID: f.taskID, mode: "attempt", attemptID: f.firstAttemptID } as never,
+    signal,
+  )
+  await expect(
+    f.resolver.resolve(
+      {
+        taskID: f.taskID,
+        mode: "since",
+        baseComparisonID: firstComparison.identity.comparisonID,
+        headComparisonID: attempt.identity.comparisonID,
+      } as never,
+      signal,
+    ),
+  ).rejects.toThrow("not a reviewed baseline")
+  f.resolver.markReviewed(
+    { comparisonID: firstComparison.identity.comparisonID, requestID: "review-first" },
+    signal,
+  )
+  f.resolver.markReviewed(
+    { comparisonID: attempt.identity.comparisonID, requestID: "review-second" },
+    signal,
+  )
+  const comparisonPair = await f.resolver.resolve(
+    {
+      taskID: f.taskID,
+      mode: "since",
+      baseComparisonID: firstComparison.identity.comparisonID,
+      headComparisonID: attempt.identity.comparisonID,
+    } as never,
+    signal,
+  )
+  expect(comparisonPair.identity.baseRevision).toBe(f.first)
+  expect(comparisonPair.identity.headRevision).toBe(f.second)
+  expect(
+    await f.resolver.resolve(
+      {
+        taskID: f.taskID,
+        mode: "task",
+        comparisonID: firstComparison.identity.comparisonID,
+      } as never,
+      signal,
+    ),
+  ).toMatchObject({ identity: firstComparison.identity })
+
   const since = await f.resolver.resolve(
     {
       taskID: f.taskID,

@@ -39,6 +39,7 @@ function delayedTargetSession(files: ReviewFile[], targetPath: string, outsidePa
             engine: "line",
             added: 1,
             removed: 0,
+            sectionState: "unavailable",
             regions: [{ side: "additions", line: 4, endLine: 4 }],
           })
         })
@@ -95,6 +96,7 @@ describe("bounded change traversal", () => {
               engine: "line",
               added: 1,
               removed: 0,
+              sectionState: "unavailable",
               regions: [{ side: "additions", line: 8, endLine: 8 }],
             }
           : { phase: "opaque" },

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "./target-store.ts"
 import { CodeReviewIntegrationSchema, type CodeReviewIntegration } from "./contract.ts"
+import { recordedIntegrationProgression } from "./recorded-progression.ts"
 
 export type IntegrationCursor = { createdAt: number; integrationID: string }
 
@@ -110,6 +111,32 @@ export class CodeReviewIntegrationStore {
     )
   }
 
+  integrationForComparison(
+    taskID: string,
+    comparisonID: string,
+  ): CodeReviewIntegration | undefined {
+    return this.repository.read((db) => {
+      const row = db
+        .query<{ integration_json: string }, [string, string, string]>(
+          `SELECT i.integration_json FROM code_review_integrations i
+           JOIN code_review_integration_comparisons c
+             ON c.project_directory=i.project_directory AND c.integration_id=i.integration_id
+           WHERE i.project_directory=? AND i.task_id=? AND c.comparison_id=? LIMIT 1`,
+        )
+        .get(this.repository.projectDirectory, taskID, comparisonID)
+      if (!row) return undefined
+      return this.withCurrentTarget(
+        db,
+        CodeReviewIntegrationSchema.parse(JSON.parse(row.integration_json)),
+      )
+    })
+  }
+
+  /** Prove a target range follows another from the ordered, exact ranges that were recorded. */
+  recordedProgression(from: CodeReviewIntegration, to: CodeReviewIntegration): boolean {
+    return recordedIntegrationProgression(this.repository, from, to)
+  }
+
   integrations(
     taskID: string,
     limit: number,
@@ -203,5 +230,5 @@ export class CodeReviewIntegrationStore {
 }
 
 function compareIntegration(left: CodeReviewIntegration, right: CodeReviewIntegration): number {
-  return left.createdAt - right.createdAt || left.id.localeCompare(right.id)
+  return left.createdAt - right.createdAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
 }

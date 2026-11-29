@@ -20,6 +20,8 @@ import {
 import type { ChangedRegion, FileTexts } from "./renderer/structural.ts"
 import type { ReviewItem } from "./renderer/code-view.tsx"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
+import { loadFileSections, type LoadedSections } from "./sections/loading.ts"
+import { sectionAnnotations } from "./sections/annotations.ts"
 
 export type FileView =
   | { phase: "waiting" }
@@ -31,6 +33,7 @@ export type FileView =
       added: number
       removed: number
       regions: ChangedRegion[]
+      sectionState: "ready" | "fallback" | "unavailable"
       degraded?: string
     }
   /** Binary, symlink, submodule or withheld content: listed, not drawn. */
@@ -370,20 +373,43 @@ export class ReviewSession {
     const signal = AbortSignal.any([this.controller.signal, load.signal])
     setView({ phase: "loading" })
     try {
-      const texts = await this.loadFileTexts(path, file, signal, setView)
-      if (!this.ownsLoad(path, load, signal)) return
-      if (!texts) return
-      const analysis = await this.readAnalysis(path, file, signal)
-      if (!this.ownsLoad(path, load, signal)) return
-      const matching = await this.matchAnalysis(path, file, analysis)
-      if (!this.ownsLoad(path, load, signal)) return
-      this.publishReadyFile(path, texts, matching, setView)
+      const ready = await this.readFileProjection(path, file, load, signal, setView)
+      if (ready && this.ownsLoad(path, load, signal))
+        this.publishReadyFile(path, ready.texts, ready.matching, ready.sections, setView)
     } catch (error) {
       if (!this.ownsLoad(path, load, signal)) return
       load.abort(error)
       setView({ phase: "failed", error: error instanceof Error ? error.message : String(error) })
     } finally {
       if (this.loads.get(path) === load) this.loads.delete(path)
+    }
+  }
+
+  private async readFileProjection(
+    path: string,
+    file: ReviewFile,
+    load: AbortController,
+    signal: AbortSignal,
+    setView: (view: FileView) => void,
+  ) {
+    const texts = await this.loadFileTexts(path, file, signal, setView)
+    if (!texts || !this.ownsLoad(path, load, signal)) return undefined
+    const analysis = await this.readAnalysis(path, file, signal)
+    if (!this.ownsLoad(path, load, signal)) return undefined
+    const matching = await this.matchAnalysis(path, file, analysis)
+    if (!this.ownsLoad(path, load, signal)) return undefined
+    const sections = await loadFileSections(this.transport, this.comparison, file, signal).catch(
+      () => {
+        signal.throwIfAborted()
+        return undefined
+      },
+    )
+    if (!this.ownsLoad(path, load, signal)) return undefined
+    return {
+      texts,
+      matching,
+      sections:
+        sections && matching && sections.sourceID !== matching.sourceID ? undefined : sections,
     }
   }
 
@@ -409,11 +435,18 @@ export class ReviewSession {
   }
 
   private readSources(path: string, file: ReviewFile, signal: AbortSignal) {
-    const read = (side: ReviewFile["base"]): Promise<SourceText | null> =>
+    const read = (side: ReviewFile["base"], sourcePath: string): Promise<SourceText | null> =>
       side
-        ? readSourceText(this.transport, sourceIdentity(this.comparison, path, side), signal)
+        ? readSourceText(
+            this.transport,
+            sourceIdentity(this.comparison, path, side, sourcePath || path),
+            signal,
+          )
         : Promise.resolve(null)
-    return Promise.all([read(file.base), read(file.head)]).then(([base, head]) => ({ base, head }))
+    return Promise.all([
+      read(file.base, file.baseInventory.path),
+      read(file.head, file.headInventory.path),
+    ]).then(([base, head]) => ({ base, head }))
   }
 
   private readAnalysis(path: string, file: ReviewFile, signal: AbortSignal) {
@@ -422,8 +455,12 @@ export class ReviewSession {
         {
           comparison: this.comparison,
           file,
-          base: file.base ? sourceIdentity(this.comparison, path, file.base) : null,
-          head: file.head ? sourceIdentity(this.comparison, path, file.head) : null,
+          base: file.base
+            ? sourceIdentity(this.comparison, path, file.base, file.baseInventory.path || path)
+            : null,
+          head: file.head
+            ? sourceIdentity(this.comparison, path, file.head, file.headInventory.path || path)
+            : null,
         },
         signal,
       ) ?? Promise.resolve(undefined)
@@ -431,8 +468,12 @@ export class ReviewSession {
   }
 
   private matchAnalysis(path: string, file: ReviewFile, analysis: FileAnalysis | undefined) {
-    const base = file.base ? sourceIdentity(this.comparison, path, file.base) : null
-    const head = file.head ? sourceIdentity(this.comparison, path, file.head) : null
+    const base = file.base
+      ? sourceIdentity(this.comparison, path, file.base, file.baseInventory.path || path)
+      : null
+    const head = file.head
+      ? sourceIdentity(this.comparison, path, file.head, file.headInventory.path || path)
+      : null
     return matchingStructuralAnalysis({
       comparison: this.comparison,
       file,
@@ -447,39 +488,94 @@ export class ReviewSession {
     path: string,
     texts: FileTexts,
     matching: FileAnalysis | undefined,
+    sections: LoadedSections | undefined,
     setView: (view: FileView) => void,
   ) {
-    const engineDiff = matching?.status === "ready" ? matching.diff : undefined
-    const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
-    const fileDiff = engineDiff
-      ? toPierreDiff(engineDiff, texts)
-      : toLineDiff(path, undefined, texts)
+    const file = this.file(path)
+    const projection = readyFileProjection({
+      headPath: file?.headInventory.path || path,
+      basePath: file?.baseInventory.path || path,
+      texts,
+      matching,
+      sections,
+    })
     this.texts.set(path, texts)
-    const item: ReviewItem = {
-      id: path,
-      type: "diff",
-      fileDiff,
-      version: this.nextVersion(path),
-    }
+    const item = createSectionAnnotatedItem(
+      path,
+      projection.fileDiff,
+      sections,
+      this.nextVersion(path),
+    )
     this.built.set(path, item)
-    const counts = lineCounts(fileDiff)
     batch(() => {
-      setView({
-        phase: "ready",
-        engine: structural ? "structural" : "line",
-        ...counts,
-        regions: pierreRegions(fileDiff),
-        ...(degradedReason(engineDiff?.degraded, matching)
-          ? { degraded: degradedReason(engineDiff?.degraded, matching) }
-          : {}),
-      })
-      const fallback = new Set(this.fallback())
-      if (structural) fallback.delete(path)
-      else fallback.add(path)
-      this.setFallback(fallback)
+      setView(projection.view)
+      this.setFallback(withFallbackPath(this.fallback(), path, projection.structural))
     })
     this.onItem?.(item)
   }
+}
+
+export function readyFileProjection(input: {
+  headPath: string
+  basePath: string
+  texts: FileTexts
+  matching: FileAnalysis | undefined
+  sections: LoadedSections | undefined
+}) {
+  const engineDiff = input.matching?.status === "ready" ? input.matching.diff : undefined
+  const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
+  const fileDiff = engineDiff
+    ? toPierreDiff(engineDiff, input.texts)
+    : toLineDiff(
+        input.headPath,
+        input.basePath !== input.headPath ? input.basePath : undefined,
+        input.texts,
+      )
+  return {
+    fileDiff,
+    structural,
+    view: readyFileView(fileDiff, input.sections, engineDiff?.degraded, input.matching, structural),
+  }
+}
+
+function createSectionAnnotatedItem(
+  path: string,
+  fileDiff: FileDiffMetadata,
+  sections: LoadedSections | undefined,
+  version: number,
+): ReviewItem {
+  return {
+    id: path,
+    type: "diff",
+    fileDiff,
+    annotations: sectionAnnotations(sections?.sections ?? [], path),
+    version,
+  }
+}
+
+function readyFileView(
+  fileDiff: FileDiffMetadata,
+  sections: LoadedSections | undefined,
+  engineFailure: string | undefined,
+  matching: FileAnalysis | undefined,
+  structural: boolean,
+): FileView {
+  const degraded = degradedReason(engineFailure, matching)
+  return {
+    phase: "ready",
+    engine: structural ? "structural" : "line",
+    ...lineCounts(fileDiff),
+    regions: pierreRegions(fileDiff),
+    sectionState: sections?.state ?? "unavailable",
+    ...(degraded ? { degraded } : {}),
+  }
+}
+
+function withFallbackPath(current: ReadonlySet<string>, path: string, structural: boolean) {
+  const next = new Set(current)
+  if (structural) next.delete(path)
+  else next.add(path)
+  return next
 }
 
 function degradedReason(

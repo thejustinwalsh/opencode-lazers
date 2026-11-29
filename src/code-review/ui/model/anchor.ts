@@ -1,7 +1,6 @@
 import type { ComposerNote, ComposerQuote } from "@opencode/plugin/gui"
+import type { CodeReviewRange } from "../../discussions/contract.ts"
 import type { CodeReviewMode, CodeReviewSourceIdentity } from "../../contract.ts"
-import { encodeProjectID, decodeProjectID } from "../../../tasks/links.ts"
-import { TaskReferenceSchema } from "../../../task.ts"
 
 /**
  * A selection pinned to the exact source it was made on: the comparison's identity and revisions,
@@ -16,6 +15,7 @@ export type ReviewAnchor = {
   snapshotID: string | null
   startLine: number
   endLine: number
+  range?: CodeReviewRange
   /** Character offsets on the first and last line when the reader selected text, not whole lines. */
   startChar?: number
   endChar?: number
@@ -31,126 +31,9 @@ export type ReviewRequest = {
   baseAttemptID?: string
   headAttemptID?: string
   baseComparisonID?: string
-  planID?: string
-}
-
-export type ReviewTarget = {
-  projectID: string
-  reference: string
-  request: ReviewRequest
-  /** The comparison the link was made on; a different resolved one means the source moved. */
+  headComparisonID?: string
   comparisonID?: string
-  path?: string
-  side?: CodeReviewSourceIdentity["side"]
-  startLine?: number
-  endLine?: number
-}
-
-const REVIEW_LINK_PREFIX = ".lazers/review/"
-const MODES = new Set<CodeReviewMode>(["task", "attempt", "since", "live", "plan"])
-const SIDES = new Set(["base", "head", "staged", "unstaged", "untracked"])
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-export function ownsReviewLink(href: string) {
-  return href.startsWith(REVIEW_LINK_PREFIX)
-}
-
-/** A plugin link that reopens the exact task, comparison, file and lines. */
-export function reviewHref(target: ReviewTarget): string {
-  const query = new URLSearchParams()
-  query.set("m", target.request.mode)
-  if (target.request.attemptID) query.set("a", target.request.attemptID)
-  if (target.request.baseAttemptID) query.set("ba", target.request.baseAttemptID)
-  if (target.request.headAttemptID) query.set("ha", target.request.headAttemptID)
-  if (target.request.baseComparisonID) query.set("bc", target.request.baseComparisonID)
-  if (target.request.planID) query.set("pl", target.request.planID)
-  if (target.comparisonID) query.set("c", target.comparisonID)
-  if (target.path) query.set("p", target.path)
-  if (target.side) query.set("s", target.side)
-  if (target.startLine) query.set("l", `${target.startLine}-${target.endLine ?? target.startLine}`)
-  const reference = TaskReferenceSchema.parse(target.reference)
-  return `${REVIEW_LINK_PREFIX}${encodeProjectID(target.projectID)}/${reference}?${query}`
-}
-
-export function parseReviewLink(href: string): ReviewTarget | undefined {
-  if (!ownsReviewLink(href)) return undefined
-  const [location, search = ""] = href.slice(REVIEW_LINK_PREFIX.length).split("?", 2) as [
-    string,
-    string?,
-  ]
-  const parsedLocation = parseReviewLocation(location)
-  if (!parsedLocation) return undefined
-  const query = new URLSearchParams(search)
-  const request = parseReviewRequest(query)
-  if (!request) return undefined
-  const target: ReviewTarget = { ...parsedLocation, request }
-  applyReviewLocation(query, target)
-  return target
-}
-
-function parseReviewLocation(location: string) {
-  const parts = location.split("/")
-  if (parts.length !== 2) return undefined
-  const projectID = decodeProjectID(parts[0]!)
-  const reference = parts[1]!
-  if (!projectID || !TaskReferenceSchema.safeParse(reference).success) return undefined
-  return { projectID, reference }
-}
-
-function parseReviewRequest(query: URLSearchParams): ReviewRequest | undefined {
-  const mode = query.get("m") as CodeReviewMode | null
-  if (!mode || !MODES.has(mode)) return undefined
-  const id = (key: string) => {
-    const value = query.get(key)
-    return value && uuid.test(value) ? value : undefined
-  }
-  const request: ReviewRequest = { mode }
-  const attemptID = id("a")
-  const baseAttemptID = id("ba")
-  const headAttemptID = id("ha")
-  const baseComparisonID = query.get("bc")
-  const planID = id("pl")
-  if (attemptID) request.attemptID = attemptID
-  if (baseAttemptID) request.baseAttemptID = baseAttemptID
-  if (headAttemptID) request.headAttemptID = headAttemptID
-  if (baseComparisonID && /^[0-9a-f]{64}$/.test(baseComparisonID))
-    request.baseComparisonID = baseComparisonID
-  if (planID) request.planID = planID
-  return request
-}
-
-function applyReviewLocation(query: URLSearchParams, target: ReviewTarget) {
-  applyComparisonID(query, target)
-  applyPath(query, target)
-  applySide(query, target)
-  applyLineRange(query, target)
-}
-
-function applyComparisonID(query: URLSearchParams, target: ReviewTarget) {
-  const comparisonID = query.get("c")
-  if (comparisonID && /^[0-9a-f]{64}$/.test(comparisonID)) target.comparisonID = comparisonID
-}
-
-function applyPath(query: URLSearchParams, target: ReviewTarget) {
-  const path = query.get("p")
-  if (path) target.path = path
-}
-
-function applySide(query: URLSearchParams, target: ReviewTarget) {
-  const side = query.get("s")
-  if (side && SIDES.has(side)) target.side = side as ReviewTarget["side"]
-}
-
-function applyLineRange(query: URLSearchParams, target: ReviewTarget) {
-  const lines = /^(\d+)-(\d+)$/.exec(query.get("l") ?? "")
-  if (lines) {
-    const start = Number(lines[1])
-    const end = Number(lines[2])
-    if (start > 0 && end >= start) {
-      target.startLine = start
-      target.endLine = end
-    }
-  }
+  planID?: string
 }
 
 const SIDE_WORDS: Record<CodeReviewSourceIdentity["side"], string> = {

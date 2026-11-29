@@ -10,6 +10,14 @@ import type {
   CodeReviewSourceShape,
   CodeReviewStructuralResult,
   CodeReviewSourceWindow,
+  CodeReviewSectionPage,
+  CodeReviewSymbolPage,
+  CodeReviewSectionsInput,
+} from "../contract.ts"
+import {
+  CodeReviewSectionPageSchema,
+  CodeReviewSourceIdentitySchema,
+  CodeReviewSymbolPageSchema,
 } from "../contract.ts"
 import { Streams } from "../../streams/contract.ts"
 import { readFrame } from "../../streams/frame.ts"
@@ -24,6 +32,10 @@ import { structuralAnalysisSource } from "./adapters/structural.ts"
 import type { StructuralAnalysis } from "./adapters/structural.ts"
 import { checkedReviewedBaseline, checkedReviewedPage } from "./adapters/reviewed.ts"
 import { checkedComparison } from "./adapters/comparison.ts"
+import { rpcIntegrationTransport } from "./integrations/transport.ts"
+import type { ReviewIntegrationsTransport } from "./integrations/transport.ts"
+import { rpcDiscussionTransport } from "./discussions/transport.ts"
+import type { ReviewDiscussionsTransport } from "./discussions/transport.ts"
 
 export type ResolveRequest = {
   taskID: string
@@ -33,6 +45,8 @@ export type ResolveRequest = {
   baseAttemptID?: string
   headAttemptID?: string
   baseComparisonID?: string
+  headComparisonID?: string
+  comparisonID?: string
 }
 
 /** What Review shows about the task besides its code. */
@@ -114,6 +128,21 @@ export interface ReviewTransport {
   ): Promise<ExactInventoryRow>
   analysis?: AnalysisSource
   lineage?: LineageSource
+  integrations?: ReviewIntegrationsTransport
+  discussions?: ReviewDiscussionsTransport
+  symbols?(
+    source: CodeReviewSourceIdentity,
+    cursor: string | null,
+    signal: AbortSignal,
+  ): Promise<CodeReviewSymbolPage>
+  sections?(
+    input: Pick<
+      CodeReviewSectionsInput,
+      "comparisonID" | "path" | "previousPath" | "baseSide" | "headSide"
+    >,
+    cursor: string | null,
+    signal: AbortSignal,
+  ): Promise<CodeReviewSectionPage>
 }
 
 /** Rows per database page of the file inventory. */
@@ -129,6 +158,8 @@ type ReviewRpc = {
   structural(input: unknown, options: CallOptions): Promise<CodeReviewStructuralResult>
   reviewed(input: unknown, options: CallOptions): Promise<CodeReviewReviewedPage>
   markReviewed(input: unknown, options: CallOptions): Promise<CodeReviewReviewedBaseline>
+  symbols(input: unknown, options: CallOptions): Promise<CodeReviewSymbolPage>
+  sections(input: unknown, options: CallOptions): Promise<CodeReviewSectionPage>
 }
 
 /** Reads every page of one source through a stream: open, slide by a page, close. */
@@ -188,7 +219,7 @@ export function rpcReviewTransport(input: {
       { location },
     )
   const scope = { kind: "session" as const, sessionID: input.sessionID }
-  return {
+  const result: ReviewTransport = {
     async resolve(request, signal) {
       const comparison = await review().resolve(
         { sessionID: input.sessionID, ...request },
@@ -269,5 +300,43 @@ export function rpcReviewTransport(input: {
     },
     fileAt: (request, signal) =>
       readExactInventoryRow(streams(signal), { ...request, sessionID: input.sessionID }, signal),
+    async symbols(source, cursor, signal) {
+      const checkedSource = CodeReviewSourceIdentitySchema.parse(source)
+      const page = CodeReviewSymbolPageSchema.parse(
+        await review().symbols(
+          {
+            sessionID: input.sessionID,
+            source: checkedSource,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          },
+          options(signal),
+        ),
+      )
+      signal.throwIfAborted()
+      if (JSON.stringify(page.source) !== JSON.stringify(checkedSource))
+        throw new Error("The server returned symbols for another pinned source.")
+      return page
+    },
+    async sections(request, cursor, signal) {
+      const page = CodeReviewSectionPageSchema.parse(
+        await review().sections(
+          {
+            sessionID: input.sessionID,
+            ...request,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          },
+          options(signal),
+        ),
+      )
+      signal.throwIfAborted()
+      if (page.comparison.comparisonID !== request.comparisonID)
+        throw new Error("The server returned sections for another comparison.")
+      return page
+    },
   }
+  result.integrations = rpcIntegrationTransport(input)
+  result.discussions = rpcDiscussionTransport(input)
+  return result
 }

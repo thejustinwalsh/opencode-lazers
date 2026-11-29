@@ -270,6 +270,7 @@ export function sourceIdentity(
   comparison: Pick<CodeReviewComparison, "identity">,
   path: string,
   source: SideSource,
+  sourcePath = path,
 ): CodeReviewSourceIdentity {
   const identity = comparison.identity
   return {
@@ -281,7 +282,7 @@ export function sourceIdentity(
     comparisonID: identity.comparisonID,
     mode: identity.mode,
     side: source.side,
-    path,
+    path: sourcePath,
     revision: source.revision,
   }
 }

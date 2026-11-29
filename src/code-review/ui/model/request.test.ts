@@ -84,6 +84,23 @@ describe("resolveRequest", () => {
       headAttemptID: history[1]!.attemptID,
     })
     expect(resolveRequest(task, { mode: "since" }, undefined, history, null)).toBeUndefined()
+    expect(
+      resolveRequest(
+        task,
+        {
+          mode: "since",
+          baseComparisonID: "a".repeat(64),
+          headComparisonID: "b".repeat(64),
+        },
+        undefined,
+        [],
+      ),
+    ).toEqual({
+      taskID: task,
+      mode: "since",
+      baseComparisonID: "a".repeat(64),
+      headComparisonID: "b".repeat(64),
+    })
   })
 })
 
@@ -109,5 +126,17 @@ describe("selectedResolveRequest", () => {
         latestComparisonLoading: false,
       }),
     ).toBeNull()
+  })
+
+  test("resolves an exact retained comparison independently of the current mode history", () => {
+    expect(
+      selectedResolveRequest({
+        taskID: task,
+        request: { mode: "task", comparisonID: "a".repeat(64) },
+        task: undefined,
+        revisions: [],
+        latestComparisonLoading: true,
+      }),
+    ).toEqual({ taskID: task, mode: "task", comparisonID: "a".repeat(64) })
   })
 })

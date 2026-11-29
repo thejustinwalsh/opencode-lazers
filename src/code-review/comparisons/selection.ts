@@ -14,6 +14,8 @@ import type { ComparisonBlob, ComparisonFile } from "./store.ts"
 import { captureLive } from "./live-capture.ts"
 import { gitFileEntry, liveFileRows } from "./inventory.ts"
 import type { CodeReviewBaselineStore } from "../analysis/baselines.ts"
+import { CodeReviewIntegrationStore } from "../integrations/store.ts"
+import { requireReviewedComparison, resolveSinceComparisonPair } from "./since-comparison-pair.ts"
 
 export type ReviewAttempt = Pick<
   AttemptRow,
@@ -51,25 +53,6 @@ type ResolvedPlan = {
   nodes: NodeRow[]
   taskFiles: Record<string, string[]>
   dependencies: { prerequisite: string; successor: string }[]
-}
-
-function requireReviewedComparison(
-  baselines: CodeReviewBaselineStore,
-  projectID: string,
-  taskID: string,
-  comparisonID: string,
-) {
-  const baseline = baselines.get(taskID, comparisonID)
-  if (!baseline) throw new Error("Since-review comparison is not a reviewed baseline for this task")
-  const comparison = baselines.store.comparison(comparisonID)
-  if (
-    !comparison ||
-    comparison.identity.projectID !== projectID ||
-    comparison.identity.taskID !== taskID ||
-    JSON.stringify(comparison.identity) !== JSON.stringify(baseline.identity)
-  )
-    throw new Error("Reviewed baseline source is unavailable in this project")
-  return baseline
 }
 
 async function assertBaselinePrecedesAttempt(
@@ -114,6 +97,13 @@ export class CodeReviewSelectionResolver {
       case "attempt":
         return Promise.resolve(this.attemptSelection(taskID, input.attemptID!))
       case "since":
+        if (input.baseComparisonID && input.headComparisonID)
+          return this.sinceComparisonPairSelection(
+            taskID,
+            input.baseComparisonID,
+            input.headComparisonID,
+            signal,
+          )
         if (input.baseComparisonID)
           return this.sinceComparisonSelection(
             taskID,
@@ -189,6 +179,30 @@ export class CodeReviewSelectionResolver {
       signal,
     )
     return this.committedSelection(selected.plan_id, selected.id, baseRevision, selected.artifact)
+  }
+
+  private async sinceComparisonPairSelection(
+    taskID: string,
+    baseComparisonID: string,
+    headComparisonID: string,
+    signal: AbortSignal,
+  ): Promise<ComparisonSelection> {
+    const pair = await resolveSinceComparisonPair({
+      baselines: this.baselines,
+      integrations: new CodeReviewIntegrationStore(this.repository),
+      projectDirectory: this.repository.projectDirectory,
+      projectID: this.projectID,
+      taskID,
+      baseComparisonID,
+      headComparisonID,
+      signal,
+    })
+    return this.committedSelection(
+      pair.planID,
+      pair.attemptID,
+      pair.baseRevision,
+      pair.headRevision,
+    )
   }
 
   private async planSelection(

@@ -3,8 +3,12 @@ import type { ReviewSession, FileView } from "../session.ts"
 import type { ReviewCodeViewHandle } from "../renderer/code-view.tsx"
 import type { CodeSelection } from "../model/selection.ts"
 
-type NavigationSession = Pick<ReviewSession, "comparison" | "file" | "view" | "ensure" | "signal">
+type NavigationSession = Pick<
+  ReviewSession,
+  "comparison" | "files" | "file" | "view" | "ensure" | "signal"
+>
 type NavigationHandle = Pick<ReviewCodeViewHandle, "select" | "scrollTo">
+type NavigationFile = NonNullable<ReturnType<ReviewSession["file"]>>
 
 export async function applyReviewTarget(input: {
   session: NavigationSession
@@ -23,7 +27,7 @@ export async function applyReviewTarget(input: {
 }
 
 type PreparedNavigation = {
-  path: string
+  itemID: string
   side: "base" | "head"
   startLine?: number
   endLine?: number
@@ -37,7 +41,7 @@ function prepareNavigation(
   if (!located) return undefined
   const { target } = input
   return {
-    path: located.path,
+    itemID: located.itemID,
     side: located.source.side === "base" ? "base" : "head",
     ...(target.startLine ? { startLine: target.startLine } : {}),
     ...(target.endLine ? { endLine: target.endLine } : {}),
@@ -59,13 +63,47 @@ function locateNavigationSource(input: Parameters<typeof applyReviewTarget>[0]) 
     input.clearTarget()
     return undefined
   }
-  const file = session.file(path)
+  const file = findNavigationFile(session.files(), path, target.side)
   if (!file || file.status === "unavailable")
     return rejectNavigation(input, "This path is not present in the selected comparison.")
-  const source = selectedSource(file, target.side)
-  if (!source || (target.side && source.side !== target.side))
+  const side = navigationSide(file, path, target.side)
+  const source = selectedSource(file, side)
+  const sourcePath = sourcePathForSide(file, side)
+  if (!source || sourcePath !== path)
     return rejectNavigation(input, "This source side is not present in the selected comparison.")
-  return { path, source }
+  return { itemID: file.path, source }
+}
+
+function findNavigationFile(
+  files: readonly NavigationFile[],
+  path: string,
+  side: ReviewNavigation["side"],
+) {
+  return files.find((file) => navigationFileMatches(file, path, side))
+}
+
+function navigationFileMatches(file: NavigationFile, path: string, side: ReviewNavigation["side"]) {
+  if (side === "base") return (file.baseInventory.path || file.path) === path
+  if (side) return (file.headInventory.path || file.path) === path
+  return (
+    file.path === path ||
+    (file.baseInventory.path || file.path) === path ||
+    (file.headInventory.path || file.path) === path
+  )
+}
+
+function navigationSide(
+  file: NavigationFile,
+  path: string,
+  side: ReviewNavigation["side"],
+): ReviewNavigation["side"] {
+  return side ?? ((file.headInventory.path || file.path) === path ? "head" : "base")
+}
+
+function sourcePathForSide(file: NavigationFile, side: ReviewNavigation["side"]) {
+  return side === "base"
+    ? file.baseInventory.path || file.path
+    : file.headInventory.path || file.path
 }
 
 function selectedSource(
@@ -88,9 +126,9 @@ async function loadNavigation(
   input: Parameters<typeof applyReviewTarget>[0],
   location: PreparedNavigation,
 ) {
-  await input.session.ensure(location.path)
+  await input.session.ensure(location.itemID)
   if (!input.isCurrent() || input.session.signal.aborted) return false
-  const reason = navigationFailure(input.session.view(location.path))
+  const reason = navigationFailure(input.session.view(location.itemID))
   if (reason) {
     rejectNavigation(input, reason)
     return false
@@ -103,7 +141,7 @@ function applyNavigation(
   location: PreparedNavigation,
 ) {
   if (!location.startLine) {
-    input.handle.scrollTo({ type: "item", id: location.path, align: "start" })
+    input.handle.scrollTo({ type: "item", id: location.itemID, align: "start" })
     input.clearTarget()
     return
   }
@@ -112,10 +150,10 @@ function applyNavigation(
     end: location.endLine ?? location.startLine,
     side: location.side === "base" ? "deletions" : "additions",
   } as const
-  input.handle.select({ id: location.path, range })
-  input.handle.scrollTo({ type: "range", id: location.path, range, align: "center" })
+  input.handle.select({ id: location.itemID, range })
+  input.handle.scrollTo({ type: "range", id: location.itemID, range, align: "center" })
   input.select({
-    path: location.path,
+    path: location.itemID,
     side: location.side,
     startLine: range.start,
     endLine: range.end,

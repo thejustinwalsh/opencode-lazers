@@ -1,8 +1,12 @@
 import { sameProject } from "../project-key.ts"
 import type { Link, LinkHandler, SessionRef } from "@opencode/plugin/gui"
 import { TaskReferenceSchema } from "../task.ts"
+import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
+import { parseLegacyReviewRoute, parseTaskReviewRoute } from "./review-links.ts"
+import type { TaskReviewLink } from "./review-links.ts"
 
 const taskLinkPrefix = ".lazers/tasks/"
+const legacyReviewPrefix = ".lazers/review/"
 
 const projectIDIsValid = (projectID: string) =>
   projectID.length >= 1 &&
@@ -35,7 +39,10 @@ export type TaskLinkTarget = {
   sessionDirectory: string
   projectDirectory: string
   taskID: string
+  review?: TaskLinkReview
 }
+
+export type TaskLinkReview = TaskReviewLink
 
 type TaskLinkTask = {
   id: string
@@ -46,7 +53,11 @@ type TaskLinkDetail =
   | { status: "found"; reference: string; task: TaskLinkTask }
   | { status: "not_found" | "revision_unavailable" }
 
-export type ParsedTaskLink = { reference: string; projectID: string }
+export type ParsedTaskLink = {
+  reference: string
+  projectID: string
+  review?: TaskLinkReview
+}
 
 export function taskMarkdownLink(reference: string, projectID: string): string {
   const parsedReference = TaskReferenceSchema.parse(reference)
@@ -55,17 +66,33 @@ export function taskMarkdownLink(reference: string, projectID: string): string {
 }
 
 export function parseTaskLink(href: string): ParsedTaskLink | undefined {
-  if (!href.startsWith(taskLinkPrefix)) return undefined
-  const parts = href.slice(taskLinkPrefix.length).split("/")
+  const prefix = href.startsWith(taskLinkPrefix)
+    ? taskLinkPrefix
+    : href.startsWith(legacyReviewPrefix)
+      ? legacyReviewPrefix
+      : undefined
+  if (!prefix) return undefined
+  const [route, query, extra] = href.slice(prefix.length).split("?")
+  if (extra !== undefined) return undefined
+  const parts = route!.split("/")
   if (parts.length !== 2) return undefined
   const [encodedProjectID, reference] = parts
   const projectID = decodeProjectID(encodedProjectID!)
   if (!projectID || !TaskReferenceSchema.safeParse(reference).success) return undefined
-  return { reference: reference!, projectID }
+  const parsed: ParsedTaskLink = { reference: reference!, projectID }
+  if (query !== undefined) {
+    const review =
+      prefix === taskLinkPrefix ? parseTaskReviewRoute(query) : parseLegacyReviewRoute(query)
+    if (!review) return undefined
+    parsed.review = review
+  } else if (prefix === legacyReviewPrefix) {
+    return undefined
+  }
+  return parsed
 }
 
 function ownsTaskLink(href: string) {
-  return href.startsWith(taskLinkPrefix)
+  return href.startsWith(taskLinkPrefix) || href.startsWith(legacyReviewPrefix)
 }
 
 export interface TaskLinkServices {
@@ -112,20 +139,7 @@ export function createTaskLinkHandler(services: TaskLinkServices): LinkHandler {
       if (!found) return undefined
       const { session, location, signal, project } = found
       const detail = await services.get(session, parsed.reference, signal)
-      if (
-        signal.aborted ||
-        detail.status !== "found" ||
-        detail.reference !== parsed.reference ||
-        !sameProject(detail.task.provenance.projectID, project.id) ||
-        detail.task.provenance.projectDirectory !== project.canonical
-      )
-        return undefined
-      return {
-        session,
-        sessionDirectory: location.directory,
-        projectDirectory: project.canonical,
-        taskID: detail.task.id,
-      }
+      return taskLinkTarget({ detail, parsed, session, location, signal, project })
     } catch {
       return undefined
     }
@@ -141,5 +155,31 @@ export function createTaskLinkHandler(services: TaskLinkServices): LinkHandler {
         if (target) services.open(target)
       })
     },
+  }
+}
+
+function taskLinkTarget(input: {
+  detail: TaskLinkDetail
+  parsed: ParsedTaskLink
+  session: SessionRef
+  location: NonNullable<SessionRef["location"]>
+  signal: AbortSignal
+  project: { id: string; canonical: string }
+}): TaskLinkTarget | undefined {
+  const { detail, parsed, session, location, signal, project } = input
+  if (
+    signal.aborted ||
+    detail.status !== "found" ||
+    detail.reference !== parsed.reference ||
+    !sameProject(detail.task.provenance.projectID, project.id) ||
+    detail.task.provenance.projectDirectory !== project.canonical
+  )
+    return undefined
+  return {
+    session,
+    sessionDirectory: location.directory,
+    projectDirectory: project.canonical,
+    taskID: detail.task.id,
+    ...(parsed.review ? { review: parsed.review } : {}),
   }
 }

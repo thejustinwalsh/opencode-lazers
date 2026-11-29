@@ -118,6 +118,17 @@ export class CodeReviewResolver {
     signal.throwIfAborted()
     const task = this.repository.get(input.taskID)
     if (!task) throw new Error("Task is unavailable in this project")
+    if (input.comparisonID) {
+      const comparison = this.store.comparison(input.comparisonID)
+      if (
+        !comparison ||
+        comparison.identity.projectID !== this.projectID ||
+        comparison.identity.taskID !== task.id
+      )
+        throw new Error("Exact comparison is unavailable for this task")
+      signal.throwIfAborted()
+      return CodeReviewComparisonSchema.parse(comparison)
+    }
     const selection = await this.selection.select(task.id, input, signal)
     const inventory = await this.inventoryFor(selection, signal)
     const comparison = this.comparisonFor(
