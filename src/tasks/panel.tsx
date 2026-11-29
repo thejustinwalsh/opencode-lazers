@@ -1025,7 +1025,9 @@ function TaskPanel(
               ...(activity?.unknownReason
                 ? [`activity observation ${activity.unknownReason}`]
                 : []),
-              ...(activity?.outcome ? [`worker outcome ${activity.outcome}`] : []),
+              ...(activity?.outcome && activity.foreground !== "active"
+                ? [`last completed turn ${activity.outcome}`]
+                : []),
             ]
           : []),
         ...(waiting() ? [`waiting${reasons.length ? `: ${reasons.join("; ")}` : ""}`] : []),
