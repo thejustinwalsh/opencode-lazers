@@ -186,6 +186,14 @@ class WorkerClient implements AnalysisExecutor<
     pending?.reject(reason)
   }
 
+  /** Ends the thread unless a request is running on it. */
+  async endIdle(): Promise<void> {
+    if (this.pending) return
+    const worker = this.worker
+    this.worker = undefined
+    await worker?.terminate()
+  }
+
   run(request: Omit<FallowWorkerRequest, "id">): Promise<FallowWorkerResponse> {
     return new Promise((resolve, reject) => {
       const id = this.nextID++
@@ -198,6 +206,25 @@ class WorkerClient implements AnalysisExecutor<
 
 const client = new WorkerClient()
 const scheduler = new AnalysisScheduler(client)
+
+let holders = 0
+let owned = false
+
+/**
+ * Hold this module copy's analysis worker. OpenCode evaluates a fresh copy per location boot, and
+ * a thread outlives the copy that started it, so the last release ends it. A request still running
+ * then is answered first; one that arrives later is answered by a worker that ends after it.
+ * Scripts that never hold it keep the worker until their process exits.
+ */
+export function acquireFallowAnalyzer(): () => Promise<void> {
+  owned = true
+  holders++
+  let released: Promise<void> | undefined
+  return () =>
+    (released ??= (async () => {
+      if (--holders === 0) await client.endIdle()
+    })())
+}
 
 let cacheEnabled = true
 
@@ -236,7 +263,7 @@ async function call(
   audit?: Pick<AuditScope, "base" | "baseRoot">,
 ): Promise<Record<string, unknown>> {
   const files = scope.files ? relativePaths(scope.root, scope.files) : undefined
-  const response = await scheduler.submit(
+  const submitted = scheduler.submit(
     {
       kind,
       root: scope.root,
@@ -255,6 +282,9 @@ async function call(
       timeoutMs: scope.timeoutMs ?? REQUEST_TIMEOUT_MS,
     },
   )
+  const response = await submitted.finally(() => {
+    if (owned && holders === 0) void client.endIdle()
+  })
   if ("error" in response) throw new AnalyzerError(response.error.code, response.error.message)
   if (response.fallback !== undefined) noteFallback(response.fallback)
   if (response.envelope) {
