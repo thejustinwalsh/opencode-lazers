@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { canonical } from "../../identity.ts"
 import { REVIEW_ROUNDS } from "../../review/progression.ts"
+import { schemaModules } from "../../database-schema.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { TaskSpecSchema } from "../../task.ts"
 import { RunnerStore } from "../../runner/store.ts"
@@ -357,6 +358,13 @@ const HANDOFF_SCHEMA = `
     ON recovery_control_events(project_directory, attempt_id, sequence DESC);
 `
 
+const HANDOFF_MODULE = schemaModules["recovery-handoff"]
+
+/** Install the durable handoff tables as part of the coordinated startup transaction. */
+export function installHandoffSchema(db: Database): void {
+  db.exec(HANDOFF_SCHEMA)
+}
+
 export class HandoffStore {
   readonly repository: TaskRepository
   private readonly now: () => string
@@ -366,7 +374,13 @@ export class HandoffStore {
     this.now = now
     // RunnerStore owns the runner tables this adapter joins for source ownership.
     new RunnerStore(repository)
-    // Only when an object is missing: a current database loads without the write lock.
+    repository.installSchema(
+      "recovery-handoff",
+      HANDOFF_MODULE.generation,
+      HANDOFF_MODULE.tables,
+      installHandoffSchema,
+    )
+    // Repair a missing object without rewriting a current module's durable records.
     // The schedule projection queues a task when its concerns change.
     if (repository.installMissing(HANDOFF_SCHEMA)) repository.atomic(installScheduleTriggers)
   }

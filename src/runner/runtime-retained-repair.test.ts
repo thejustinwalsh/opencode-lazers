@@ -194,7 +194,7 @@ test("an independent sibling verification hold does not invalidate a retained re
   )
   expect(
     await repairRecords.retainedRepairPromptCurrent(f.store.plan(planID)!, preparing, repair),
-  ).toBe(true)
+  ).toBe("current")
   expect(f.store.plan(planID)?.reason).toContain("Sibling verification")
   expect(f.store.latestTransition<{ reason: string }>(planID, null, "BLOCKED")?.reason).toContain(
     "Sibling verification",
@@ -256,6 +256,209 @@ test("retained repair waits for a project-capacity slot before reusing its worke
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(
     promptsBeforeRepair + 1,
   )
+})
+
+test("retained repair queues across a scope conflict and resumes the same worker after restart", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const blockerTask = f.createTask("blocker", "blocker.txt", ["a.txt", "blocker.txt"])
+  const blockerPlan = f.store.submit(
+    f.inputFor([blockerTask], { requestID: "retained-repair-scope-blocker" }),
+    "owner",
+  )
+  await runPlan(f, blockerPlan.planID, "run-retained-repair-scope-blocker")
+  await f.runtime.tick()
+  const blocker = f.store.attempts(blockerPlan.planID)[0]!
+  Object.assign(f.sessions.get(blocker.session_id)!, {
+    busy: true,
+    turn: { inputID: blocker.message_id, state: "pending" },
+  })
+  const prompts = f.events.filter((event) => event.startsWith("prompt:")).length
+  const sessions = f.events.filter((event) => event.startsWith("create:")).length
+  const request = {
+    requestID: "retained-repair-scope-queue",
+    planID,
+    action: "retained-repair" as const,
+    taskID: task.id,
+    attemptID: original.id,
+    artifact,
+    reason: "Resume this worker once the overlapping writer finishes.",
+  }
+  const receipt = await f.runtime.command(request, "owner")
+  expect(receipt).toMatchObject({ status: "retained-repair-requested", attemptID: original.id })
+  await f.runtime.tick()
+  expect(f.store.attempts(planID)[0]).toMatchObject({ id: original.id, state: "preparing" })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  await reopened.runtime.tick()
+  expect(reopened.store.attempts(planID)[0]?.state).toBe("preparing")
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+  expect(await reopened.runtime.command(request, "owner")).toEqual(receipt)
+
+  f.completeWorker(blocker.session_id)
+  await drive(reopened.runtime, 6)
+  expect(reopened.store.attempts(blockerPlan.planID)[0]?.state).toBe("accepted")
+  expect(reopened.store.attempts(planID)).toHaveLength(1)
+  expect(reopened.store.attempts(planID)[0]).toMatchObject({
+    id: original.id,
+    session_id: original.session_id,
+    workspace: original.workspace,
+    state: "accepted",
+    policy: original.policy,
+  })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts + 1)
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(sessions)
+})
+
+test("narrowing a queued retained repair's unused overlap delivers its instruction, then prompts beside the writer", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const blockerTask = f.createTask("blocker", "blocker.txt", ["repair-notes.txt", "blocker.txt"])
+  const blockerPlan = f.store.submit(
+    f.inputFor([blockerTask], { requestID: "retained-repair-narrow-blocker" }),
+    "owner",
+  )
+  await runPlan(f, blockerPlan.planID, "run-retained-repair-narrow-blocker")
+  await f.runtime.tick()
+  const blocker = f.store.attempts(blockerPlan.planID)[0]!
+  Object.assign(f.sessions.get(blocker.session_id)!, {
+    busy: true,
+    turn: { inputID: blocker.message_id, state: "pending" },
+  })
+  expect(
+    await f.runtime.command(
+      {
+        requestID: "retained-repair-narrow-queue",
+        planID,
+        action: "retained-repair",
+        taskID: task.id,
+        attemptID: original.id,
+        artifact,
+        reason: "Finish the remaining work in a.txt.",
+      },
+      "owner",
+    ),
+  ).toMatchObject({ status: "retained-repair-requested" })
+  await f.runtime.tick()
+  const queued = f.store.attempts(planID)[0]!
+  expect(queued).toMatchObject({ id: original.id, state: "preparing" })
+  expect(f.events).not.toContain(`prompt:${queued.message_id}`)
+
+  // Removing a path still covering committed work stays refused; the unused overlap narrows.
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "retained-repair-narrow-uncovered",
+        planID,
+        action: "amend-scope",
+        taskID: task.id,
+        scopeReplacement: ["repair-notes.txt"],
+        reason: "Drop the committed path.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("a.txt")
+  const narrowed = (await f.runtime.command(
+    {
+      requestID: "retained-repair-narrow-unused",
+      planID,
+      action: "amend-scope",
+      taskID: task.id,
+      scopeReplacement: ["a.txt"],
+      reason: "Release the unused overlap with the active writer.",
+    },
+    "owner",
+  )) as { status: string; instructionUpdates: string[] }
+  expect(narrowed).toMatchObject({ status: "scope-narrowed" })
+  expect(narrowed.instructionUpdates).toHaveLength(1)
+  await drive(f.runtime, 4)
+  expect(f.instructions.get(original.session_id)?.get(`lazers-scope-${original.id}`)).toContain(
+    '["a.txt"]',
+  )
+  expect(f.events).toContain(`prompt:${queued.message_id}`)
+  expect(f.store.attempts(blockerPlan.planID)[0]?.state).toBe("running")
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  expect(f.store.attempts(planID)[0]).toMatchObject({
+    id: original.id,
+    session_id: original.session_id,
+    workspace: original.workspace,
+  })
+})
+
+test("a retained repair that loses its reservation during prompt revalidation waits instead of holding", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const youngerTask = f.createTask("younger", "younger.txt", ["a.txt", "younger.txt"])
+  const youngerPlan = f.store.submit(
+    f.inputFor([youngerTask], { requestID: "retained-repair-younger-overlap" }),
+    "owner",
+  )
+  await runPlan(f, youngerPlan.planID, "run-retained-repair-younger-overlap")
+  await f.runtime.tick()
+  f.completeWorker(f.store.attempts(youngerPlan.planID)[0]!.session_id)
+  await drive(f.runtime, 8)
+  expect(f.store.plan(youngerPlan.planID)?.state).toBe("accepted")
+  const younger = f.store.attempts(youngerPlan.planID)[0]!
+  Object.assign(f.sessions.get(younger.session_id)!, {
+    busy: false,
+    pendingInput: false,
+    pendingPermissions: 0,
+    pendingForms: 0,
+    observationUnstable: false,
+  })
+  expect(
+    await f.runtime.command(
+      {
+        requestID: "retained-repair-younger-overlap-request",
+        planID: youngerPlan.planID,
+        action: "retained-repair",
+        taskID: youngerTask.id,
+        attemptID: younger.id,
+        artifact: younger.artifact!,
+        reason: "Repair the younger overlapping task.",
+      },
+      "owner",
+    ),
+  ).toMatchObject({ status: "retained-repair-requested" })
+  const prompts = () => f.events.filter((event) => event.startsWith("prompt:")).length
+  const before = prompts()
+  // The older overlapping repair is admitted while the younger one awaits its native worker.
+  let older: unknown
+  f.host.waitForSession = async (sessionID: string) => {
+    if (older || sessionID !== younger.session_id) return
+    older = await f.runtime.command(
+      {
+        requestID: "retained-repair-older-overlap-request",
+        planID,
+        action: "retained-repair",
+        taskID: task.id,
+        attemptID: original.id,
+        artifact,
+        reason: "Repair the older overlapping task.",
+      },
+      "owner",
+    )
+  }
+  await f.runtime.tick()
+  expect(older).toMatchObject({ status: "retained-repair-requested", attemptID: original.id })
+  expect(f.store.plan(youngerPlan.planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.store.attempts(youngerPlan.planID)[0]).toMatchObject({
+    id: younger.id,
+    state: "preparing",
+  })
+  const youngerRepairMessage = f.store.attempts(youngerPlan.planID)[0]!.message_id
+  expect(f.events).not.toContain(`prompt:${youngerRepairMessage}`)
+
+  await drive(f.runtime, 10)
+  expect(f.store.plan(planID)?.state).toBe("accepted")
+  expect(f.store.plan(youngerPlan.planID)?.state).toBe("accepted")
+  expect(f.store.attempts(youngerPlan.planID)).toHaveLength(1)
+  expect(f.store.attempts(youngerPlan.planID)[0]).toMatchObject({
+    id: younger.id,
+    session_id: younger.session_id,
+    workspace: younger.workspace,
+    state: "accepted",
+  })
+  expect(prompts()).toBe(before + 2)
 })
 
 test.each(["uncaptured-synthetic", "foreign-user", "running-shell"] as const)(

@@ -12,7 +12,6 @@ import { retainedVerificationProbeBasis } from "./retained-verification/probe.ts
 import { sameProject } from "../project-key.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
-import type { Dispatch } from "./dispatch.ts"
 import type { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
@@ -24,7 +23,6 @@ export type CommandsRetainedDeps = {
   assertNoDispatchedDependents: RetainedRepairPreparation["assertNoDispatchedDependents"]
   retainedRepairAttemptAccepted: RetainedRepairPreparation["retainedRepairAttemptAccepted"]
   retainedRepairRecoveryCurrent: RetainedRepairPreparation["retainedRepairRecoveryCurrent"]
-  preparationAllowed: Dispatch["preparationAllowed"]
   retainedAttemptModel: RetainedRepairRecords["retainedAttemptModel"]
   assertRetainedVerificationScopeAvailable: RetainedVerificationPreparation["assertRetainedVerificationScopeAvailable"]
   retainedRepairCandidateCurrent: RetainedVerificationPreparation["retainedRepairCandidateCurrent"]
@@ -44,7 +42,6 @@ export class CommandsRetained {
   private readonly assertNoDispatchedDependents: CommandsRetainedDeps["assertNoDispatchedDependents"]
   private readonly retainedRepairAttemptAccepted: CommandsRetainedDeps["retainedRepairAttemptAccepted"]
   private readonly retainedRepairRecoveryCurrent: CommandsRetainedDeps["retainedRepairRecoveryCurrent"]
-  private readonly preparationAllowed: CommandsRetainedDeps["preparationAllowed"]
   private readonly retainedAttemptModel: CommandsRetainedDeps["retainedAttemptModel"]
   private readonly assertRetainedVerificationScopeAvailable: CommandsRetainedDeps["assertRetainedVerificationScopeAvailable"]
   private readonly retainedRepairCandidateCurrent: CommandsRetainedDeps["retainedRepairCandidateCurrent"]
@@ -60,7 +57,6 @@ export class CommandsRetained {
     this.assertNoDispatchedDependents = (...args) => deps.assertNoDispatchedDependents(...args)
     this.retainedRepairAttemptAccepted = (...args) => deps.retainedRepairAttemptAccepted(...args)
     this.retainedRepairRecoveryCurrent = (...args) => deps.retainedRepairRecoveryCurrent(...args)
-    this.preparationAllowed = (...args) => deps.preparationAllowed(...args)
     this.retainedAttemptModel = (...args) => deps.retainedAttemptModel(...args)
     this.assertRetainedVerificationScopeAvailable = (...args) =>
       deps.assertRetainedVerificationScopeAvailable(...args)
@@ -150,7 +146,6 @@ export class CommandsRetained {
     if (
       !existsSync(attempt.workspace) ||
       obs.git(attempt.workspace, ["rev-parse", "HEAD"]) !== retainedRepair.artifact ||
-      !this.preparationAllowed(attempt) ||
       this.store
         .activeProjectAttempts()
         .some(

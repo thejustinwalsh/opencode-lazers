@@ -185,6 +185,7 @@ export const schemaModules = {
     tables: [
       "runner_retained_verifications",
       "runner_retained_verification_checks",
+      "runner_retained_verification_check_receipts",
       "runner_retained_verification_evidence",
       "runner_retained_verification_resources",
     ],
@@ -330,6 +331,22 @@ export const schemaModules = {
     generation: 2,
     source: "src/trajectory/effort-store.ts",
     tables: ["trajectory_task_effort", "trajectory_effort_dirty"],
+  },
+  "managed-usage": {
+    generation: 3,
+    source: "src/managed-usage/store.ts",
+    tables: [
+      "managed_usage_meta",
+      "managed_usage_boundaries",
+      "managed_usage_facts",
+      "managed_usage_fact_conflicts",
+      "managed_usage_capture_gaps",
+    ],
+  },
+  "context-repository-snapshots": {
+    generation: 1,
+    source: "src/context/repository-snapshots.ts",
+    tables: ["context_repo_snapshots"],
   },
   observability: {
     generation: 1,

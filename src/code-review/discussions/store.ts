@@ -24,9 +24,8 @@ export type DiscussionRequest = {
   payload: unknown
 }
 
-function installSchema(repository: TaskRepository): void {
-  repository.installSchema("code-review-discussions", MODULE.generation, MODULE.tables, (db) => {
-    db.exec(`
+export function installCodeReviewDiscussionSchema(db: Database): void {
+  db.exec(`
       CREATE TABLE IF NOT EXISTS code_review_discussion_threads (
         project_directory TEXT NOT NULL,
         thread_id TEXT NOT NULL,
@@ -70,7 +69,6 @@ function installSchema(repository: TaskRepository): void {
         PRIMARY KEY(project_directory,session_id,request_id)
       );
     `)
-  })
 }
 
 type ThreadRow = {
@@ -169,7 +167,12 @@ export class CodeReviewDiscussionStore {
     private readonly now: () => number = Date.now,
     private readonly uuid: () => string = () => crypto.randomUUID(),
   ) {
-    installSchema(repository)
+    repository.installSchema(
+      "code-review-discussions",
+      MODULE.generation,
+      MODULE.tables,
+      installCodeReviewDiscussionSchema,
+    )
   }
 
   /** A replay lookup lets callers return an existing write without rereading pinned source. */

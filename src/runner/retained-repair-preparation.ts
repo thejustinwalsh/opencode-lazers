@@ -808,8 +808,6 @@ export class RetainedRepairPreparation {
     const sourceHead = await gitAsync(home, ["rev-parse", "HEAD"])
     if (await commitIsAncestor(home, command.artifact, sourceHead))
       throw new Error("Source-landed task work cannot be repaired in its retained workspace")
-    if (!this.preparationAllowed(attempt))
-      throw new Error("A conflicting reservation prevents retained repair")
     if (
       this.store
         .activeProjectAttempts()

@@ -230,6 +230,7 @@ export class ReviewSession {
     const heads = new Map<CodeReviewSide, Map<string, FileRow>>()
     const unavailableBase = new Set<string>()
     const publish = () => {
+      readSignal.throwIfAborted()
       const files = orderReviewFiles(joinFiles(this.comparison, base, heads, unavailableBase))
       batch(() => {
         this.setFiles(files)
@@ -238,6 +239,7 @@ export class ReviewSession {
     }
     try {
       const page = (target: Map<string, FileRow>, side: CodeReviewSide) => (rows: FileRow[]) => {
+        readSignal.throwIfAborted()
         for (const row of rows) {
           if (
             row.comparison_id !== comparisonID ||
@@ -274,6 +276,7 @@ export class ReviewSession {
             publish()
             return
           }
+          readSignal.throwIfAborted()
           if (result.status === "unavailable") unavailableBase.add(path)
           else {
             base.set(path, result.row)
@@ -450,6 +453,7 @@ export class ReviewSession {
     setView: (view: FileView) => void,
   ): Promise<FileTexts | undefined> {
     const sources = await this.readSources(path, file, signal)
+    signal.throwIfAborted()
     if (sources.base?.kind === "opaque" || sources.head?.kind === "opaque") {
       setView({ phase: "opaque" })
       return undefined

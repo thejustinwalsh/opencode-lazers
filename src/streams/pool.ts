@@ -60,8 +60,8 @@ type Slot = {
 
 type Tracked = {
   id: number
-  request: OpenRequest
-  listener: (message: FromReader) => void
+  request: OpenRequest | undefined
+  listener: ((message: FromReader) => void) | undefined
   slot: Slot
   anchor: Anchor | undefined
   sequence: number
@@ -73,6 +73,15 @@ type Tracked = {
 const MAX_RESTARTS = 5
 const SHUTDOWN_GRACE_MS = 2_000
 const STATS_TIMEOUT_MS = 500
+
+/** A caller may keep its closed handle; it must not keep the caller's data or callbacks. */
+function retireStream(stream: Tracked): void {
+  stream.closed = true
+  stream.request = undefined
+  stream.listener = undefined
+  stream.anchor = undefined
+  stream.unanswered.length = 0
+}
 const registryKey = Symbol.for("lazers.streams.reader-pools.v2")
 type Entry = { key: string; pool: ReaderPool; refs: number; disconnect(): void }
 const host = globalThis as typeof globalThis & { [registryKey]?: Map<string, Entry> }
@@ -183,10 +192,11 @@ function createReaderPool(
         stream.unanswered = stream.unanswered.filter((entry) => entry.op > message.op!)
       if (message.buffer) owners.set(message.buffer, worker)
     }
-    stream.listener(message)
+    stream.listener?.(message)
   }
 
   const reopen = (stream: Tracked, worker: Worker) => {
+    if (!stream.request) return
     worker.postMessage({
       type: "open",
       stream: stream.id,
@@ -231,12 +241,15 @@ function createReaderPool(
         const stream = tracked.get(id)
         slot.streams.delete(id)
         tracked.delete(id)
-        if (stream && !stream.closed)
-          stream.listener({
+        if (stream && !stream.closed) {
+          const listener = stream.listener
+          retireStream(stream)
+          listener?.({
             type: "failed",
             stream: id,
             message: `Stream reader keeps failing: ${reason}`,
           })
+        }
       }
       return
     }
@@ -285,7 +298,7 @@ function createReaderPool(
         },
         close() {
           if (stream.closed) return
-          stream.closed = true
+          retireStream(stream)
           tracked.delete(stream.id)
           slot.streams.delete(stream.id)
           slot.worker?.postMessage({ type: "close", stream: stream.id } satisfies ToReader)
@@ -345,7 +358,7 @@ function createReaderPool(
       if (closed) return
       closed = true
       onClosed()
-      for (const stream of tracked.values()) stream.closed = true
+      for (const stream of tracked.values()) retireStream(stream)
       tracked.clear()
       await Promise.all(
         slots.map(async (slot) => {

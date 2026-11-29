@@ -573,7 +573,20 @@ export class RetainedRepairRecords {
     })
     return generations.length ? fingerprint({ planID, generations }) : undefined
   }
+  /**
+   * Revalidates the retained worker immediately before its repair prompt. `reserved` means only
+   * another writer's reservation now overlaps (it may have been admitted during the native reads):
+   * the repair waits for scope, as at queue time. `changed` means ownership or input moved.
+   */
   async retainedRepairPromptCurrent(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    repair: RetainedRepairRecord,
+  ): Promise<"current" | "changed" | "reserved"> {
+    if (!(await this.retainedRepairWorkerCurrent(plan, attempt, repair))) return "changed"
+    return this.preparationAllowed(attempt) ? "current" : "reserved"
+  }
+  private async retainedRepairWorkerCurrent(
     plan: PlanRow,
     attempt: AttemptRow,
     repair: RetainedRepairRecord,
@@ -635,6 +648,6 @@ export class RetainedRepairRecords {
       !current(currentPlan.owner)
     )
       return false
-    return this.preparationAllowed(attempt)
+    return true
   }
 }
