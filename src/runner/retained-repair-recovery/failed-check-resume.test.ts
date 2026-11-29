@@ -1,13 +1,21 @@
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git } from "../artifacts.ts"
-import { drive, reopenRuntime, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import {
+  acceptedAttemptFixture,
+  acceptedRetainedRepairFixture,
+  drive,
+  reopenRuntime,
+  useRuntimeFixtureCleanup,
+} from "../runtime.fixture.ts"
+import { reproduceUnpromptedRetainedRepairFenceFailure } from "./fixture.ts"
 import { retainedRepairVerificationFailure } from "./verification-failure-fixture.ts"
 
 useRuntimeFixtureCleanup()
 
-type State = Awaited<ReturnType<typeof retainedRepairVerificationFailure>>
+type FailedState = Awaited<ReturnType<typeof retainedRepairVerificationFailure>>
+type State = Pick<FailedState, "f" | "planID" | "task" | "original">
 
 const resume = (state: State, requestID: string, caller = "owner", runtime = state.f.runtime) =>
   runtime.command(
@@ -151,32 +159,164 @@ test("a candidate capture failure also leaves a resumable failed attempt", async
   await expectSameWorkerAccepted(state, before)
 })
 
+async function cancel(state: State, runtime = state.f.runtime, store = state.f.store) {
+  const before = counts(state)
+  await runtime.command(
+    { requestID: crypto.randomUUID(), planID: state.planID, action: "cancel", reason: "Pause." },
+    "owner",
+  )
+  await drive(runtime, 6)
+  expect(store.plan(state.planID)?.state).toBe("cancelled")
+  expect(store.latestTransition(state.planID, null, "CANCEL_REQUESTED")).toBeDefined()
+  expect(counts(state)).toEqual(before)
+  return before
+}
+
+test.each(["interrupted", "succeeded"] as const)(
+  "a retained repair cancelled after its %s turn resumes the same worker",
+  async (outcome) => {
+    const state = await acceptedRetainedRepairFixture()
+    if (outcome === "interrupted")
+      Object.assign(state.worker, {
+        outcome,
+        turn: { inputID: state.repair.messageID, state: "interrupted" },
+      })
+    const before = await cancel(state)
+    expect(state.f.store.attempts(state.planID)[0]?.state).toBe("cancelled")
+    expect(await resume(state, "resume-cancelled-turn")).toMatchObject({ status: "resuming" })
+    await expectSameWorkerAccepted(state, before)
+  },
+)
+
+test("a retained repair cancelled before its first prompt resumes the same worker", async () => {
+  const state = await acceptedAttemptFixture()
+  await state.f.runtime.command(
+    {
+      requestID: "repair-before-cancel",
+      planID: state.planID,
+      action: "retained-repair",
+      taskID: state.task.id,
+      attemptID: state.original.id,
+      artifact: state.artifact,
+      reason: "The accepted parser misses an edge case.",
+    },
+    "owner",
+  )
+  const before = await cancel(state)
+  expect(await resume(state, "resume-unprompted-cancel")).toMatchObject({ status: "resuming" })
+  await expectSameWorkerAccepted(state, before)
+})
+
+test("a resumed repair cancelled before its new prompt resumes again", async () => {
+  const state = await retainedRepairVerificationFailure()
+  state.breakCheck(false)
+  await resume(state, "resume-then-cancel")
+  const before = await cancel(state)
+  expect(await resume(state, "resume-after-unsent-reservation")).toMatchObject({
+    status: "resuming",
+  })
+  await expectSameWorkerAccepted(state, before)
+})
+
+test("a fenced unprompted repair resumes after a settled owner cancellation", async () => {
+  const state = await reproduceUnpromptedRetainedRepairFenceFailure()
+  const { runtime, store } = state.reopened
+  const before = await cancel(state, runtime, store)
+  expect(await resume(state, "resume-fenced-cancel", "owner", runtime)).toMatchObject({
+    status: "resuming",
+  })
+  await expectSameWorkerAccepted(state, before, runtime, store)
+})
+
+test("a repair stranded by an earlier generic resume continues", async () => {
+  const state = await retainedRepairVerificationFailure()
+  state.breakCheck(false)
+  // The earlier resume reserved an input without naming the native turn it continued from.
+  const preparation = Reflect.get(state.f.runtime, "continuationPreparation") as {
+    prepareResumeContinuation: unknown
+  }
+  const current = preparation.prepareResumeContinuation
+  preparation.prepareResumeContinuation = () => Promise.resolve({})
+  try {
+    await resume(state, "earlier-generic-resume")
+  } finally {
+    preparation.prepareResumeContinuation = current
+  }
+  await drive(state.f.runtime, 6)
+  expect(state.f.store.plan(state.planID)?.state).toBe("blocked")
+  expect(state.f.store.attempts(state.planID)[0]?.state).toBe("cancelled")
+  const before = counts(state)
+  expect(await resume(state, "resume-stranded")).toMatchObject({ status: "resuming" })
+  await expectSameWorkerAccepted(state, before)
+})
+
+test.each([false, true])(
+  "useful uncommitted work (staged: %p) survives the resume and is verified",
+  async (staged) => {
+    const state = await retainedRepairVerificationFailure()
+    const work = "useful uncommitted work\n"
+    writeFileSync(join(state.original.workspace, "repair-progress.txt"), work)
+    if (staged) git(state.original.workspace, ["add", "repair-progress.txt"])
+    state.breakCheck(false)
+    const before = counts(state)
+    expect(await resume(state, "resume-dirty")).toMatchObject({ status: "resuming" })
+    await expectSameWorkerAccepted(state, before)
+    const accepted = state.f.store.attempts(state.planID)[0]!.artifact!
+    expect(git(state.original.workspace, ["show", `${accepted}:repair-progress.txt`])).toBe(
+      work.trim(),
+    )
+    expect(readFileSync(join(state.original.workspace, "repair-progress.txt"), "utf8")).toBe(work)
+  },
+)
+
+test("a resume whose worktree is gone is refused before any reservation", async () => {
+  const state = await retainedRepairVerificationFailure()
+  const version = state.f.store.plan(state.planID)!.version
+  rmSync(state.original.workspace, { recursive: true })
+  await expect(resume(state, "resume-missing-worktree")).rejects.toThrow("worktree is gone")
+  expect(state.f.store.plan(state.planID)).toMatchObject({ state: "blocked", version })
+})
+
 test.each([
-  ["a foreign caller", (_state: State): string => "intruder"],
+  ["a foreign caller", (_state: FailedState): string => "intruder"],
   [
     "a busy worker",
-    (state: State): string => {
+    (state: FailedState): string => {
       Object.assign(state.worker, { busy: true })
       return "owner"
     },
   ],
   [
+    "a foreign assignment",
+    (state: FailedState): string => {
+      Object.assign(state.worker, { metadata: { lazersAttemptID: "another-attempt" } })
+      return "owner"
+    },
+  ],
+  [
+    "a running shell",
+    (state: FailedState): string => {
+      Object.assign(state.worker, { runningShells: 1 })
+      return "owner"
+    },
+  ],
+  [
     "a pending form",
-    (state: State): string => {
+    (state: FailedState): string => {
       Object.assign(state.worker, { pendingForms: 1 })
       return "owner"
     },
   ],
   [
     "a changed route",
-    (state: State): string => {
+    (state: FailedState): string => {
       Object.assign(state.worker, { model: { providerID: "openai", id: "other-model" } })
       return "owner"
     },
   ],
   [
     "a changed native input",
-    (state: State): string => {
+    (state: FailedState): string => {
       Object.assign(state.worker, { turn: { inputID: "msg_foreign", state: "completed" } })
       return "owner"
     },

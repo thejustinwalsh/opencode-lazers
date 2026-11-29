@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test"
-import type { RunnerTransitionRecord } from "../runtime-helpers.ts"
 import { DEFAULT_ARCHITECT_CACHE_WINDOW_MS } from "../architect-routing.ts"
-import {
-  currentRetainedRepairAuthorityMatches,
-  retainedRepairAuthorMatchesHistory,
-} from "./authority.ts"
+import { currentRetainedRepairAuthorityMatches } from "./authority.ts"
 import {
   TaskRuntime,
   drive,
@@ -18,56 +14,7 @@ import { reproduceUnpromptedRetainedRepairFenceFailure } from "./fixture.ts"
 
 useRuntimeFixtureCleanup()
 
-test("repair authorship follows durable ownership history while recovery requires the live owner", () => {
-  const repairTransition: RunnerTransitionRecord = {
-    id: 10,
-    task_id: "task",
-    event: "RETAINED_REPAIR_REQUESTED",
-    payload: JSON.stringify({ owner: "architect-a" }),
-  }
-  const history: RunnerTransitionRecord[] = [
-    repairTransition,
-    {
-      id: 12,
-      task_id: null,
-      event: "OWNER_CONTINUED",
-      payload: JSON.stringify({ from: "architect-a", to: "architect-b" }),
-    },
-    {
-      id: 14,
-      task_id: null,
-      event: "OWNER_CONTINUED",
-      payload: JSON.stringify({ from: "architect-b", to: "architect-c" }),
-    },
-  ]
-  expect(
-    retainedRepairAuthorMatchesHistory({
-      author: "architect-a",
-      currentOwnerID: "architect-c",
-      repairTransition,
-      history,
-    }),
-  ).toBe(true)
-  expect(
-    retainedRepairAuthorMatchesHistory({
-      author: "forged-author",
-      currentOwnerID: "architect-c",
-      repairTransition,
-      history,
-    }),
-  ).toBe(false)
-  expect(
-    retainedRepairAuthorMatchesHistory({
-      author: "architect-a",
-      currentOwnerID: "architect-c",
-      repairTransition: {
-        ...repairTransition,
-        payload: JSON.stringify({ owner: "architect-b" }),
-      },
-      history,
-    }),
-  ).toBe(false)
-
+test("a retained repair continuation requires the live plan owner", () => {
   const currentOwner = {
     id: "architect-c",
     agent: "architect",
@@ -205,9 +152,7 @@ test.each([1, 2])(
         adoptingArchitectID,
       )
       expect(recovered).toMatchObject({
-        status: "retained-repair-recovered",
-        attemptID: attempt.id,
-        taskID: task.id,
+        status: "resuming",
       })
       const resumed = reopened.store.attempts(planID)[0]!
       expect(resumed).toMatchObject({
@@ -236,13 +181,10 @@ test.each([1, 2])(
         messageID: resumed.message_id,
         terminalInputID: repair.nativeInputID,
         terminalOutcome: "succeeded",
-        retainedRepairRecovery: {
-          schema: "lazers-retained-repair-recovery/v2",
+        retainedRepairContinuation: {
+          schema: "lazers-retained-repair-continuation/v1",
           operationID: repair.operationID,
           owner: repair.owner,
-          recoveredBy: adoptingArchitectID,
-          reservedRepairMessageID: repair.messageID,
-          predecessorMessageID: repair.previousMessageID,
         },
         usageRetained: true,
       })

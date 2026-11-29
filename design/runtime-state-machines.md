@@ -316,6 +316,14 @@ capacity before the worker resumes. The queued repair survives restart and keeps
 its session, workspace and route. Exact assignment, native worktree ownership,
 artifact and current Architect checks still apply at admission.
 
+An explicit `resume` of a stopped retained repair (failed, cancelled, exhausted or held
+before its prompt) is one ordinary terminal continuation. Current facts decide: the live
+owner, the task, the exact attempt, session, workspace and route, an idle worker on an
+input delivered to that attempt, and the scope reservation. Past holds, cancellations,
+receipts, HEAD and checkout contents do not. The resume records the native input it
+continues from; prompt preparation reads that one receipt and the worker again. Normal
+verification checks whatever the worker produces.
+
 ## Hold audit
 
 Holds raise only for real, directly observable loss, with an advertised unblock.

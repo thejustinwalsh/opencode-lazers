@@ -1,10 +1,9 @@
 import type { Database } from "bun:sqlite"
-import { messageID } from "./runtime-helpers.ts"
-import type { CommandContext, RetainedRepairRecoverySeed } from "./runtime-helpers.ts"
+import type { CommandContext } from "./runtime-helpers.ts"
 import { sameModelSnapshot } from "./model-route.ts"
 import { existsSync, realpathSync } from "node:fs"
 import { PlanInput } from "./schema.ts"
-import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
+import type { PlanRow } from "./store.ts"
 import { appendRunnerEffectReceipt } from "./store.ts"
 import { samePhysicalWorkspace } from "./workspace-location.ts"
 import { createRetainedVerification } from "./retained-verification/store.ts"
@@ -22,7 +21,6 @@ import type { RuntimeCore } from "./runtime-core.ts"
 export type CommandsRetainedDeps = {
   assertNoDispatchedDependents: RetainedRepairPreparation["assertNoDispatchedDependents"]
   retainedRepairAttemptAccepted: RetainedRepairPreparation["retainedRepairAttemptAccepted"]
-  retainedRepairRecoveryCurrent: RetainedRepairPreparation["retainedRepairRecoveryCurrent"]
   retainedAttemptModel: RetainedRepairRecords["retainedAttemptModel"]
   assertRetainedVerificationScopeAvailable: RetainedVerificationPreparation["assertRetainedVerificationScopeAvailable"]
   retainedRepairCandidateCurrent: RetainedVerificationPreparation["retainedRepairCandidateCurrent"]
@@ -41,7 +39,6 @@ export type CommandsRetainedDeps = {
 export class CommandsRetained {
   private readonly assertNoDispatchedDependents: CommandsRetainedDeps["assertNoDispatchedDependents"]
   private readonly retainedRepairAttemptAccepted: CommandsRetainedDeps["retainedRepairAttemptAccepted"]
-  private readonly retainedRepairRecoveryCurrent: CommandsRetainedDeps["retainedRepairRecoveryCurrent"]
   private readonly retainedAttemptModel: CommandsRetainedDeps["retainedAttemptModel"]
   private readonly assertRetainedVerificationScopeAvailable: CommandsRetainedDeps["assertRetainedVerificationScopeAvailable"]
   private readonly retainedRepairCandidateCurrent: CommandsRetainedDeps["retainedRepairCandidateCurrent"]
@@ -56,7 +53,6 @@ export class CommandsRetained {
   ) {
     this.assertNoDispatchedDependents = (...args) => deps.assertNoDispatchedDependents(...args)
     this.retainedRepairAttemptAccepted = (...args) => deps.retainedRepairAttemptAccepted(...args)
-    this.retainedRepairRecoveryCurrent = (...args) => deps.retainedRepairRecoveryCurrent(...args)
     this.retainedAttemptModel = (...args) => deps.retainedAttemptModel(...args)
     this.assertRetainedVerificationScopeAvailable = (...args) =>
       deps.assertRetainedVerificationScopeAvailable(...args)
@@ -405,117 +401,6 @@ export class CommandsRetained {
       effectID: startupSettlement.effect.id,
       version: plan.version + 1,
       evidence: startupSettlement.evidence,
-    }
-  }
-  commandRecoverRetainedRepair(
-    db: Database,
-    ctx: CommandContext,
-    plan: PlanRow,
-    node: NodeRow | undefined,
-    attempt: AttemptRow | undefined,
-    retainedRepairRecovery: RetainedRepairRecoverySeed,
-  ) {
-    const { command, ownerSession } = ctx
-    const retry = command.action === "retry"
-    const recoveryTask = this.store.repository.get(retainedRepairRecovery.taskID)
-    const repairReservation = this.store.latestRetainedRepair<{
-      messageID?: unknown
-      previousMessageID?: unknown
-    }>(plan.id, retainedRepairRecovery.taskID)
-    const admittedRecoveryTask = PlanInput.parse(JSON.parse(plan.body)).nodes.find(
-      (candidate) => candidate.taskID === retainedRepairRecovery!.taskID,
-    )
-    if (
-      retry ||
-      !attempt ||
-      !node ||
-      retainedRepairRecovery.taskID !== command.taskID ||
-      retainedRepairRecovery.taskID !== attempt.task_id ||
-      retainedRepairRecovery.taskRevision !== admittedRecoveryTask?.revision ||
-      recoveryTask?.id !== retainedRepairRecovery.taskID ||
-      recoveryTask.revision !== retainedRepairRecovery.taskRevision ||
-      recoveryTask.provenance.projectID !== this.projectID ||
-      recoveryTask.provenance.projectDirectory !== this.directory ||
-      (retainedRepairRecovery.lineage.kind === "unprompted" &&
-        (typeof repairReservation?.messageID !== "string" ||
-          typeof repairReservation.previousMessageID !== "string" ||
-          repairReservation.messageID !== retainedRepairRecovery.repairMessageID ||
-          repairReservation.previousMessageID !== retainedRepairRecovery.predecessorMessageID)) ||
-      this.store.repository.taskDisposition(retainedRepairRecovery.taskID) !== undefined ||
-      command.taskID !== retainedRepairRecovery.taskID ||
-      command.attemptID !== retainedRepairRecovery.attemptID ||
-      !this.validArchitect(ownerSession) ||
-      ownerSession.id !== retainedRepairRecovery.owner ||
-      !this.retainedRepairRecoveryCurrent(plan, attempt, retainedRepairRecovery)
-    )
-      throw new Error("Retained repair recovery authorization changed before reservation")
-    const resumedMessageID = messageID()
-    this.delegatedAgentCapacity.requeueRunnerInTransaction(
-      db,
-      { planID: plan.id, taskID: attempt.task_id, attemptNumber: attempt.number },
-      attempt.id,
-    )
-    this.store.move(plan.id, attempt.task_id, "RESUME", command.reason)
-    const updatedAttempt = db
-      .query(
-        "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=? WHERE id=? AND state='cancelled' AND message_id=?",
-      )
-      .run(resumedMessageID, attempt.id, retainedRepairRecovery.failedMessageID).changes
-    const updatedPlan = db
-      .query(
-        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=? AND state='blocked' AND reason=? AND version=?",
-      )
-      .run(plan.id, plan.reason, retainedRepairRecovery.planVersion + 1).changes
-    if (updatedAttempt !== 1 || updatedPlan !== 1)
-      throw new Error("Retained repair recovery reservation changed during atomic admission")
-    this.store.record(plan.id, attempt.task_id, "ATTEMPT_RESUMED", {
-      attemptID: attempt.id,
-      reason: command.reason,
-      usageRetained: true,
-      budget: null,
-      previousMessageID: retainedRepairRecovery.failedMessageID,
-      messageID: resumedMessageID,
-      terminalInputID: retainedRepairRecovery.lineage.inputID,
-      terminalOutcome: retainedRepairRecovery.lineage.outcome,
-      ...(retainedRepairRecovery.lineage.kind === "interrupted"
-        ? { interruptedInputID: retainedRepairRecovery.lineage.inputID }
-        : {}),
-      retainedRepairRecovery:
-        retainedRepairRecovery.lineage.kind === "unprompted"
-          ? {
-              schema: "lazers-retained-repair-recovery/v2",
-              preAdmissionFenceFailure: true,
-              operationID: retainedRepairRecovery.operationID,
-              failedMessageID: retainedRepairRecovery.failedMessageID,
-              reservedRepairMessageID: repairReservation!.messageID,
-              predecessorMessageID: repairReservation!.previousMessageID,
-              nativeInputID: retainedRepairRecovery.lineage.inputID,
-              terminalOutcome: retainedRepairRecovery.lineage.outcome,
-              owner: retainedRepairRecovery.repairAuthor,
-              recoveredBy: retainedRepairRecovery.owner,
-              failedReservationTransitionID: retainedRepairRecovery.reservationTransitionID,
-              unpromptedMessageIDs: retainedRepairRecovery.unpromptedMessageIDs,
-              blockedTransitionID: retainedRepairRecovery.blockedTransitionID,
-              cancelledTransitionID: retainedRepairRecovery.cancelledTransitionID,
-            }
-          : {
-              schema: "lazers-retained-repair-recovery/v1",
-              operationID: retainedRepairRecovery.operationID,
-              failedMessageID: retainedRepairRecovery.failedMessageID,
-              interruptedInputID: retainedRepairRecovery.lineage.inputID,
-              owner: retainedRepairRecovery.repairAuthor,
-              recoveredBy: retainedRepairRecovery.owner,
-              failedResumeTransitionID: retainedRepairRecovery.resumedTransitionID,
-              blockedTransitionID: retainedRepairRecovery.blockedTransitionID,
-              cancelledTransitionID: retainedRepairRecovery.cancelledTransitionID,
-            },
-    })
-    return {
-      status: "retained-repair-recovered",
-      version: this.store.plan(plan.id)!.version,
-      taskID: attempt.task_id,
-      attemptID: attempt.id,
-      messageID: resumedMessageID,
     }
   }
 }
