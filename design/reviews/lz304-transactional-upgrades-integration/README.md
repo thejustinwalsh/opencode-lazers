@@ -4,7 +4,8 @@
   attempt `a5a3a986-a5d0-4c9e-be44-576535ad8585` (accepted).
 - Original candidate: `426724cd3565007c85e0b7a003ddc5f8f9a578b6`, a signed merge of main `23d77dac7` with
   source `1ac5ab764` (based on `d5138a19`).
-- Final candidate: the review commit that adds this report, on top of fix `2efc547c5`.
+- Final candidate: the report commit on top of the parent's main synchronization `85ef08bef`, which
+  includes fix `2efc547c5`.
 - Worktree: `opencode-lazers.worktrees/lz304-integration-review`. Nothing was merged into main or pushed,
   no live or private database was touched, and no listening server was started.
 
@@ -97,6 +98,23 @@ No other defects were shown. Observations I left alone:
 The retained-history and owner suites ran before the fix. The fix touches only `RunnerStore`
 construction, and both suites construct stores, so the owner run included the new test after the fix.
 I reran the startup, upgrade and composition suites after the fix.
+
+### Main synchronization `85ef08bef`
+
+Parent merged main `3db999a81` into this checkout as signed `85ef08befcb39cb55fab0d9d2f2f30c523eb67bd`. That
+merge brings in the installed dependency native-binary package check and memory-lifetime fixes for
+host-source, paged-stream, Review session and highlighter. I found no defect and changed no source.
+Checks on `85ef08bef`:
+
+| Command                                                                                                                                                                     | Result                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `bun test --timeout 120000 src/code-review/analysis/registered-rpc.test.ts src/code-review/integrations/ src/code-review/discussions/ src/code-review/symbols/`             | 45 pass (now after `2efc547c5`)                                   |
+| `bun test --timeout 120000 src/streams/ src/code-review/ui/paged-stream.test.ts src/code-review/ui/session.test.ts src/code-review/ui/loading/highlighter-recovery.test.ts` | 175 pass                                                          |
+| `bun test --timeout 120000 src/storage/installation/ test/upgrade/ src/core/load-busy.test.ts src/core/reload.test.ts src/runner/store-transition-activation.test.ts`       | 17 pass                                                           |
+| `bun run verify`                                                                                                                                                            | exit 0 (no type errors)                                           |
+| `git diff --check`                                                                                                                                                          | exit 0                                                            |
+| `bun run build:server`                                                                                                                                                      | exit 0                                                            |
+| `bun run build:gui`                                                                                                                                                         | built; the GUI bundle evaluates without a renderer process global |
 
 Audits (advisory): before `7b63b4a0-364b-4cc8-9fbc-fd036828d7f2`, after
 `76544074-3f26-4531-8681-cc5c134f7cdc`. `lz-fallow-audit` on the changed files reports pass and
