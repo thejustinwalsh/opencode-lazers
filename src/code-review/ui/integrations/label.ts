@@ -13,7 +13,9 @@ export function integrationLabel(integration: CodeReviewIntegration) {
     integration.targetBeforeRevision && integration.targetAfterRevision
       ? ` ${integration.targetBeforeRevision.slice(0, 7)}→${integration.targetAfterRevision.slice(0, 7)}`
       : ""
-  return `Landed ${compactID(integration.id)}${range}`
+  const pull = integration.target?.pullRequest?.number
+  const prefix = `Landed ${compactID(integration.id)}${pull ? ` PR #${pull}` : ""}`
+  return prefix.length + range.length <= 64 ? `${prefix}${range}` : prefix
 }
 
 export function integrationOptions(entries: readonly CodeReviewIntegration[], selected?: string) {
