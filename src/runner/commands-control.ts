@@ -191,7 +191,11 @@ export class CommandsControl {
       plan.artifact !== null ||
       this.store.latestTransition(plan.id, attempt.task_id, "TASK_INTEGRATION_RECORDED") ||
       this.store.repository.taskDisposition(attempt.task_id) ||
-      obs.isAncestor(this.directory, node.artifact, obs.git(this.directory, ["rev-parse", "HEAD"]))
+      obs.isAncestor(
+        this.store.planWorkspaceDirectory(plan.id),
+        node.artifact,
+        obs.git(this.store.planWorkspaceDirectory(plan.id), ["rev-parse", "HEAD"]),
+      )
     )
       throw new Error("Only an accepted, unintegrated takeover result held by its plan reopens")
     if (
@@ -286,8 +290,10 @@ export class CommandsControl {
     const model = selectedModel ? ModelPolicy.parse(selectedModel) : null
     try {
       if (
-        obs.git(this.directory, ["rev-parse", `${proposal.baseCommit}^{commit}`]) !==
-        proposal.baseCommit
+        obs.git(this.core.planWorkspaceDirectory(plan.body), [
+          "rev-parse",
+          `${proposal.baseCommit}^{commit}`,
+        ]) !== proposal.baseCommit
       )
         throw new Error("Base mismatch")
     } catch (error) {

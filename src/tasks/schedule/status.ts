@@ -1,5 +1,5 @@
 import { prerequisitePlanAction } from "../../runner/prerequisite-proof.ts"
-import { scopePatternsConflict } from "../../runner/artifacts.ts"
+import { schedulingConflict } from "../../runner/scheduling-selection.ts"
 import type { DispatchPause } from "../../runner/schema.ts"
 
 export type PlanWait = {
@@ -10,11 +10,18 @@ export type PlanWait = {
   reason: string | null
 }
 
-export type Reservation = { taskID: string; shared: boolean; scopes: readonly string[] }
+export type Reservation = {
+  planID?: string
+  taskID: string
+  attemptID?: string
+  shared: boolean
+  scopes: readonly string[]
+  workspaceKey?: string
+}
 
 export type StatusFacts = {
   node: { state: string; reason: string | null }
-  plan: { state: string; reason: string | null }
+  plan: { state: string; reason: string | null; workspaceKey?: string }
   /** A pending or held descendant adoption of this task. */
   adoption: { id: string; holdReason: string | null } | null
   /** Same-plan prerequisites not yet accepted and integrated. */
@@ -25,8 +32,11 @@ export type StatusFacts = {
   pause: DispatchPause | undefined
   /** `undefined` when the plan body does not parse: reservations are then not consulted. */
   planMode: "shared" | "isolated" | undefined
+  workspaceKey?: string
   scope: readonly string[]
   reservations: readonly Reservation[]
+  /** The candidate task's active attempt, if it is retaining a live reservation. */
+  ownAttemptID?: string
   reference(taskID: string): string
 }
 
@@ -36,6 +46,18 @@ export type EffectiveStatus = {
   /** Task ids of the reservations holding the task back; empty unless they decided the status. */
   blockers: string[]
   dispatchPause: DispatchPause | undefined
+}
+
+function reservationBlocksTask(facts: StatusFacts, entry: Reservation): boolean {
+  if (facts.ownAttemptID && entry.attemptID === facts.ownAttemptID) return false
+  return schedulingConflict(
+    {
+      shared: facts.planMode === "shared",
+      scopes: [...facts.scope],
+      workspaceKey: facts.workspaceKey ?? facts.plan.workspaceKey,
+    },
+    { ...entry, scopes: [...entry.scopes] },
+  )
 }
 
 /**
@@ -85,12 +107,7 @@ export function effectiveStatus(facts: StatusFacts): EffectiveStatus {
   const blockers = [
     ...new Set(
       facts.reservations
-        .filter(
-          (entry) =>
-            facts.planMode === "shared" ||
-            entry.shared ||
-            scopePatternsConflict([...entry.scopes], [...facts.scope]),
-        )
+        .filter((entry) => reservationBlocksTask(facts, entry))
         .map((entry) => entry.taskID),
     ),
   ]
@@ -105,6 +122,17 @@ export function effectiveStatus(facts: StatusFacts): EffectiveStatus {
 /** A digest of the active reservations in priority order; equal digests mean equal blockers and reasons. */
 export function reservationFingerprint(set: readonly Reservation[]): string {
   return JSON.stringify(
-    set.map((entry) => [entry.taskID, entry.shared, [...entry.scopes].sort()] as const),
+    set.map(
+      (entry) =>
+        // The `[task, shared, scopes]` prefix is the stored layout readers parse; home facts follow.
+        [
+          entry.taskID,
+          entry.shared,
+          [...entry.scopes].sort(),
+          entry.planID ?? null,
+          entry.attemptID ?? null,
+          entry.workspaceKey ?? null,
+        ] as const,
+    ),
   )
 }

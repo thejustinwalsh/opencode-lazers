@@ -7,7 +7,7 @@ import {
   type PrerequisiteIntegrationRow,
   type TaskPrerequisiteIntegrationRow,
 } from "./prerequisite-proof.ts"
-import { changedPaths, gitAsync, scopePatternsConflict } from "./artifacts.ts"
+import { changedPaths, gitAsync } from "./artifacts.ts"
 import { protectedPaths } from "./scope.ts"
 import { hasStoredFallowConfig } from "../audit/fallow-gate.ts"
 import { storedEvidence } from "./integration-proof.ts"
@@ -16,12 +16,14 @@ import type { HostSession } from "./host.ts"
 import { ModelPolicy, PlanInput } from "./schema.ts"
 import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { resolveDispatchRoute, type DispatchRouteDecision } from "../models/dispatch-resolution.ts"
-import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import {
   managedTaskPrerequisiteTarget,
   type ManagedTaskPrerequisiteTarget,
 } from "./integration/task-prerequisites.ts"
 import { projectTaskPrerequisiteIntegrationRows } from "./integration/task-prerequisite-rows.ts"
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import { schedulingConflict } from "./scheduling-selection.ts"
+import { resolveDispatchSource } from "./plan-workspace/dispatch-source.ts"
 
 import type { RuntimeCore } from "./runtime-core.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
@@ -30,6 +32,8 @@ import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import type { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import type { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { planIs } from "./identity-read.ts"
+
+type PlanReservation = { shared: boolean; scopes: string[]; workspaceKey: string }
 
 /** What dispatch reads from the coordinator and its sibling modules; each call is a lazy arrow. */
 export type DispatchDeps = {
@@ -139,10 +143,11 @@ export class Dispatch {
   private async managedTaskDependencyProof(
     prerequisites: readonly string[],
     target: Extract<ManagedTaskPrerequisiteTarget, { status: "ready" }>,
+    directory: string,
   ): Promise<IntegrationDecision> {
     const rows = projectTaskPrerequisiteIntegrationRows(this.store, prerequisites)
     return evaluateTaskPrerequisiteIntegration(
-      this.directory,
+      directory,
       target.target.target.branch,
       prerequisites,
       rows,
@@ -160,10 +165,10 @@ export class Dispatch {
     capturedRows?: readonly TaskPrerequisiteIntegrationRow[]
     capturedBranch?: string
   }): Promise<IntegrationDecision> {
+    const directory = this.store.planWorkspaceDirectory(input.plan.id)
     let branch: string
     try {
-      branch =
-        input.capturedBranch ?? (await gitAsync(this.directory, ["branch", "--show-current"]))
+      branch = input.capturedBranch ?? (await gitAsync(directory, ["branch", "--show-current"]))
     } catch {
       return { status: "unknown", reason: "The integrated source branch could not be read." }
     }
@@ -178,7 +183,7 @@ export class Dispatch {
         )
       : this.store.taskPrerequisiteIntegrationRows(input.plan.id, [...input.prerequisites])
     return evaluateTaskPrerequisiteIntegration(
-      this.directory,
+      directory,
       branch,
       input.prerequisites,
       rows,
@@ -202,17 +207,18 @@ export class Dispatch {
         status: "ready",
         baseline: candidateBaseline ?? input.baseCommit,
       }
+    const directory = this.store.planWorkspaceDirectory(plan.id)
     const target = await managedTaskPrerequisiteTarget({
       repository: this.store.repository,
       projectID: this.core.projectID,
-      directory: this.directory,
+      directory,
       prerequisiteTaskIDs: prerequisites,
       dependentTaskID: node.task_id,
       candidateBaseline,
     })
     const decision =
       target.status === "ready"
-        ? await this.managedTaskDependencyProof(prerequisites, target)
+        ? await this.managedTaskDependencyProof(prerequisites, target, directory)
         : target.status === "legacy"
           ? await this.legacyTaskDependencyProof({
               plan,
@@ -242,6 +248,7 @@ export class Dispatch {
   async integratedPrerequisiteBaseline(
     prerequisites: string[],
     candidateBaseline?: string,
+    directory = this.directory,
   ): Promise<string | undefined> {
     if (!prerequisites.length || new Set(prerequisites).size !== prerequisites.length)
       return undefined
@@ -288,13 +295,94 @@ export class Dispatch {
       return result
     })
     return evaluatePrerequisiteIntegration(
-      this.directory,
+      directory,
       prerequisites,
       rows,
       gitAsync,
       candidateBaseline,
       this.artifactEvidence,
     )
+  }
+
+  private async sourceForAttempt(
+    plan: PlanRow,
+    node: NodeRow,
+    attempts: AttemptRow[],
+    attemptID: string,
+    taskID: string,
+    input: PlanInput,
+    previousBase: string | undefined,
+  ) {
+    const home = await this.core.observePlanWorkspace(plan.body, plan.id)
+    if (JSON.parse(plan.body).workspaceMode === undefined && attempts.length)
+      input.workspaceMode = this.store.isPlanHomeWorkspace(plan.id, attempts.at(-1)!.workspace)
+        ? "shared"
+        : "isolated"
+    const selectedTarget = new CodeReviewIntegrationTargetStore(
+      this.store.repository,
+    ).targetForTask(taskID)
+    const source = await resolveDispatchSource({
+      input,
+      attemptID,
+      worktreeRoot: this.directory,
+      projectID: this.core.projectID,
+      home,
+      selectedTarget,
+      taskPrerequisites: this.taskDependencyIDs(input, node),
+      previousBase,
+      dependencySource: () => this.dependencySource(plan, input, node),
+      verifyTaskDependencies: (baseline) =>
+        this.taskDependencyIntegration(plan, input, node, baseline),
+    })
+    return { ...source, workspaceKey: this.store.planWorkspaceKey(plan.id) }
+  }
+
+  private planReservation(attempt: AttemptRow): PlanReservation {
+    return {
+      shared: this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
+      scopes: this.store.effectiveReservationScope(attempt.task_id),
+      workspaceKey: this.store.planWorkspaceKey(attempt.plan_id),
+    }
+  }
+
+  private hasConflictingAdoption(candidate: PlanReservation): boolean {
+    return this.store.activeAdoptions().some((adoption) =>
+      schedulingConflict(candidate, {
+        shared: false,
+        scopes: this.store.effectiveReservationScope(adoption.task_id),
+        workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+      }),
+    )
+  }
+
+  private hasPromptForAttempt(attempt: AttemptRow): boolean {
+    return this.store
+      .effects(attempt.plan_id)
+      .some(
+        (effect) =>
+          effect.attempt_id === attempt.id &&
+          effect.kind === "prompt" &&
+          JSON.parse(effect.payload).messageID === attempt.message_id &&
+          effect.state !== "failed",
+      )
+  }
+
+  private unsentAttemptYields(other: AttemptRow, attempt: AttemptRow): boolean {
+    return (
+      other.state === "preparing" &&
+      !this.hasPromptForAttempt(other) &&
+      (other.started_at > attempt.started_at ||
+        (other.started_at === attempt.started_at && other.id > attempt.id))
+    )
+  }
+
+  private hasConflictingProjectAttempt(candidate: PlanReservation, attempt: AttemptRow): boolean {
+    return this.store.activeProjectAttempts().some((other) => {
+      if (other.id === attempt.id || !["preparing", "running", "verifying"].includes(other.state))
+        return false
+      if (this.unsentAttemptYields(other, attempt)) return false
+      return schedulingConflict(candidate, this.planReservation(other))
+    })
   }
 
   async dispatch(plan: PlanRow, node: NodeRow, fence: number, admissionRequestID: string) {
@@ -318,8 +406,6 @@ export class Dispatch {
       return
     }
     const input = PlanInput.parse(JSON.parse(plan.body))
-    if (JSON.parse(plan.body).workspaceMode === undefined && attempts.length)
-      input.workspaceMode = attempts.at(-1)!.workspace === this.directory ? "shared" : "isolated"
     const persona = input.nodes.find((candidate) => candidate.taskID === task.id)?.persona
     const configuredImplementor = input.workerModel
       ? null
@@ -359,22 +445,15 @@ export class Dispatch {
         ? retryRequest.selectedBaseline
         : null
     const previousBase = selectedBaseline ?? attempts.at(-1)?.artifact ?? undefined
-    const taskPrerequisites = this.taskDependencyIDs(input, node)
-    const base =
-      previousBase ??
-      (input.workspaceMode === "shared" && !taskPrerequisites.length
-        ? await gitAsync(this.directory, ["rev-parse", "HEAD"])
-        : await this.dependencySource(plan, input, node))
-    if (taskPrerequisites.length) {
-      const proof = await this.taskDependencyIntegration(plan, input, node, base)
-      if (proof.status !== "ready") throw new Error(proof.reason)
-      if (proof.baseline !== base)
-        throw new Error("The prerequisite baseline changed before dispatch")
-    }
-    const workspace =
-      input.workspaceMode === "shared"
-        ? this.directory
-        : canonicalProjectWorktreePath(this.directory, id)
+    const { base, workspace, workspaceKey } = await this.sourceForAttempt(
+      plan,
+      node,
+      attempts,
+      id,
+      task.id,
+      input,
+      previousBase,
+    )
     const text = JSON.stringify({
       taskID: task.id,
       revision: task.revision,
@@ -425,14 +504,11 @@ export class Dispatch {
       )
         return "stale" as const
       if (
-        this.store
-          .activeAdoptions()
-          .some((adoption) =>
-            scopePatternsConflict(
-              this.store.effectiveReservationScope(task.id),
-              this.store.effectiveReservationScope(adoption.task_id),
-            ),
-          )
+        this.hasConflictingAdoption({
+          shared: input.workspaceMode === "shared",
+          scopes: this.store.effectiveReservationScope(task.id),
+          workspaceKey,
+        })
       )
         throw new Error("A pending descendant adoption reserves this task's scope")
       if (!this.delegatedAgentCapacity.admitRunnerInTransaction(db, admissionRequestID, id))
@@ -494,46 +570,11 @@ export class Dispatch {
   }
   /** Resumes must obey the same checkout/scope admission as fresh dispatch. */
   preparationAllowed(attempt: AttemptRow) {
-    const scope = this.store.effectiveReservationScope(attempt.task_id)
-    if (
-      this.store
-        .activeAdoptions()
-        .some(
-          (adoption) =>
-            attempt.workspace === this.directory ||
-            scopePatternsConflict(scope, this.store.effectiveReservationScope(adoption.task_id)),
-        )
+    const candidate = this.planReservation(attempt)
+    return (
+      !this.hasConflictingAdoption(candidate) &&
+      !this.hasConflictingProjectAttempt(candidate, attempt)
     )
-      return false
-    for (const other of this.store.activeProjectAttempts()) {
-      if (other.id === attempt.id || !["preparing", "running", "verifying"].includes(other.state))
-        continue
-      const promptIntended = this.store
-        .effects(other.plan_id)
-        .some(
-          (effect) =>
-            effect.attempt_id === other.id &&
-            effect.kind === "prompt" &&
-            JSON.parse(effect.payload).messageID === other.message_id &&
-            effect.state !== "failed",
-        )
-      // Stable priority prevents two unsent, conflicting reservations waiting
-      // on each other. A prompt that may already be admitted always wins.
-      if (
-        other.state === "preparing" &&
-        !promptIntended &&
-        (other.started_at > attempt.started_at ||
-          (other.started_at === attempt.started_at && other.id > attempt.id))
-      )
-        continue
-      if (
-        attempt.workspace === this.directory ||
-        other.workspace === this.directory ||
-        scopePatternsConflict(scope, this.store.effectiveReservationScope(other.task_id))
-      )
-        return false
-    }
-    return true
   }
 
   async promptAdmissionAllowed(planID: string, attempt: AttemptRow) {
@@ -678,7 +719,11 @@ export class Dispatch {
       if (protectedPaths(changed, this.store.effectiveScope(currentAttempt.task_id)).length)
         return false
       const eligible =
-        (await this.integratedPrerequisiteBaseline(prerequisites, baseline)) === baseline
+        (await this.integratedPrerequisiteBaseline(
+          prerequisites,
+          baseline,
+          this.store.planWorkspaceDirectory(planID),
+        )) === baseline
       return (
         eligible &&
         this.delegatedAgentCapacity.admitRunnerAttempt(

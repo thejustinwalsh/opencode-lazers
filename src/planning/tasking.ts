@@ -40,7 +40,7 @@ export type PlanTaskerDeps = {
   submitTask: (input: unknown, sessionID: string) => Promise<unknown>
   /** The shared submit-plan path (`lz-submit-plan`'s own function). */
   submitPlan: (input: unknown, sessionID: string) => Promise<unknown>
-  headCommit: () => Promise<string>
+  headCommit: (sessionID: string) => Promise<string>
   cancelReviews: (planningID: string, reason: string) => Promise<void>
   timeoutDefaults: VerificationTimeoutDefaults
   now?: () => number
@@ -114,7 +114,7 @@ export class PlanTasker {
     const revision = planning.revision
     const body = PlanningBody.parse(JSON.parse(store.revision(planning.id, revision)!.body))
     const already = new Set(store.tasked(planning.id).map((row) => row.draftId))
-    const baseCommit = input.baseCommit ?? (await this.deps.headCommit())
+    const baseCommit = input.baseCommit ?? (await this.deps.headCommit(caller.sessionID))
     const problems = this.preflight(planning.id, revision, body, baseCommit, already)
     if (Object.keys(problems.drafts).length || problems.plan.length)
       return { status: "invalid", ...problems }
@@ -195,7 +195,7 @@ export class PlanTasker {
     planningID: string,
     revision: number,
     body: PlanningBody,
-    baseCommit: string,
+    baseCommit: string | undefined,
     taskID: (draftID: string) => string,
     order: string[],
   ) {
@@ -205,7 +205,7 @@ export class PlanTasker {
       objective: body.plan.objective,
       ...(body.plan.priority !== undefined ? { priority: body.plan.priority } : {}),
       ...(body.plan.afterPlans ? { afterPlans: body.plan.afterPlans } : {}),
-      baseCommit,
+      ...(baseCommit !== undefined ? { baseCommit } : {}),
       workspaceMode: body.plan.workspaceMode,
       ...(body.plan.workerAgent ? { workerAgent: body.plan.workerAgent } : {}),
       ...(body.plan.workerModel ? { workerModel: body.plan.workerModel } : {}),

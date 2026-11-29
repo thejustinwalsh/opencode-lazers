@@ -6,9 +6,9 @@ import {
   combineArtifacts,
   gitAsync,
   reviewedScopeBase,
-  scopePatternsConflict,
   verificationEnvironmentIdentity,
 } from "./artifacts.ts"
+import { schedulingConflict } from "./scheduling-selection.ts"
 import { protectedPaths } from "./scope.ts"
 import { FINGERPRINT_V2_PREFIX, isFingerprintV2 } from "./identity-store.ts"
 import type { HostSession } from "./host.ts"
@@ -23,6 +23,7 @@ import { planJoin } from "./identity-read.ts"
 /** What `AdoptionPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 /** Integration events read per page when looking for the reviewed baseline. */
 const INTEGRATION_PAGE = 50
+type IntegrationBaselineRow = { id: number; artifact: unknown; head: unknown }
 
 export type AdoptionPreparationDeps = {
   backgroundBlockReason: WorkerObservation["backgroundBlockReason"]
@@ -135,71 +136,118 @@ export class AdoptionPreparation {
   }
   conflictingActiveAttempt(taskID: string): AttemptRow | undefined {
     const scope = this.store.effectiveReservationScope(taskID)
-    return this.store
-      .activeProjectAttempts()
-      .find(
-        (attempt) =>
-          ["preparing", "running", "verifying"].includes(attempt.state) &&
-          (attempt.workspace === this.directory ||
-            scopePatternsConflict(scope, this.store.effectiveReservationScope(attempt.task_id))),
+    const execution = this.store.execution(taskID)
+    if (!execution) return undefined
+    const workspaceKey = this.store.planWorkspaceKey(execution.planID)
+    return this.store.activeProjectAttempts().find((attempt) => {
+      if (!["preparing", "running", "verifying"].includes(attempt.state)) return false
+      const reservationKey = this.store.planWorkspaceKey(attempt.plan_id)
+      return schedulingConflict(
+        { shared: false, scopes: scope, workspaceKey },
+        {
+          shared: this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
+          scopes: this.store.effectiveReservationScope(attempt.task_id),
+          workspaceKey: reservationKey,
+        },
       )
+    })
   }
-  async reviewedAdoptionBaseline(targetBranch: string, oldArtifact: string, candidate: string) {
-    const firstParent = (await gitAsync(this.directory, ["rev-list", "--first-parent", candidate]))
-      .split(/\s+/)
-      .filter(Boolean)
-    const firstParentIndex = new Map(firstParent.map((commit, index) => [commit, index]))
-    // The newest recorded integration of this branch whose head is on the candidate's first-parent
-    // line and descends from both artifacts is the baseline. Events are read newest first, a page
-    // at a time, filtered by branch in SQL, and reading stops at the first one that qualifies.
-    const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+  async reviewedAdoptionBaseline(
+    targetBranch: string,
+    oldArtifact: string,
+    candidate: string,
+    planID?: string,
+  ) {
+    const directory = this.planWorkspaceDirectory(planID)
+    const firstParentIndex = await this.firstParentIndex(directory, candidate)
     let before = Number.MAX_SAFE_INTEGER
     for (;;) {
-      const page = this.store.read((db) =>
-        db
-          .query<
-            { id: number; artifact: unknown; head: unknown },
-            [string, string, string, number, number]
-          >(
-            `SELECT t.id,json_extract(t.payload,'$.artifact') AS artifact,
-               json_extract(t.payload,'$.head') AS head
-             FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
-             WHERE p.project_directory=?
-               AND t.event IN ('INTEGRATION_RECORDED','TASK_INTEGRATION_RECORDED')
-               AND json_valid(t.payload) AND json_extract(t.payload,'$.branch')=?
-               AND json_extract(t.payload,'$.head')<>? AND t.id<?
-             ORDER BY t.id DESC LIMIT ?`,
-          )
-          .all(this.directory, targetBranch, candidate, before, INTEGRATION_PAGE),
+      const page = this.integrationBaselinePage(targetBranch, candidate, before)
+      const baseline = await this.qualifyingIntegrationHead(
+        directory,
+        oldArtifact,
+        page,
+        firstParentIndex,
       )
-      for (const row of page) {
-        if (
-          typeof row.artifact !== "string" ||
-          typeof row.head !== "string" ||
-          !commit.test(row.artifact) ||
-          !commit.test(row.head) ||
-          !firstParentIndex.has(row.head)
-        )
-          continue
-        try {
-          await gitAsync(this.directory, ["merge-base", "--is-ancestor", oldArtifact, row.head])
-          await gitAsync(this.directory, ["merge-base", "--is-ancestor", row.artifact, row.head])
-        } catch {
-          continue
-        }
-        return row.head
-      }
+      if (baseline) return baseline
       if (page.length < INTEGRATION_PAGE) return oldArtifact
       before = page.at(-1)!.id
     }
   }
+  private async firstParentIndex(directory: string, candidate: string) {
+    const firstParent = (await gitAsync(directory, ["rev-list", "--first-parent", candidate]))
+      .split(/\s+/)
+      .filter(Boolean)
+    return new Map(firstParent.map((commit, index) => [commit, index]))
+  }
+  private integrationBaselinePage(
+    targetBranch: string,
+    candidate: string,
+    before: number,
+  ): IntegrationBaselineRow[] {
+    return this.store.read((db) =>
+      db
+        .query<IntegrationBaselineRow, [string, string, string, number, number]>(
+          `SELECT t.id,json_extract(t.payload,'$.artifact') AS artifact,
+             json_extract(t.payload,'$.head') AS head
+           FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
+           WHERE p.project_directory=?
+             AND t.event IN ('INTEGRATION_RECORDED','TASK_INTEGRATION_RECORDED')
+             AND json_valid(t.payload) AND json_extract(t.payload,'$.branch')=?
+             AND json_extract(t.payload,'$.head')<>? AND t.id<?
+           ORDER BY t.id DESC LIMIT ?`,
+        )
+        .all(this.directory, targetBranch, candidate, before, INTEGRATION_PAGE),
+    )
+  }
+  private async qualifyingIntegrationHead(
+    directory: string,
+    oldArtifact: string,
+    page: readonly IntegrationBaselineRow[],
+    firstParentIndex: ReadonlyMap<string, number>,
+  ): Promise<string | undefined> {
+    const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+    for (const row of page) {
+      if (
+        typeof row.artifact !== "string" ||
+        typeof row.head !== "string" ||
+        !commit.test(row.artifact) ||
+        !commit.test(row.head) ||
+        !firstParentIndex.has(row.head)
+      )
+        continue
+      if (await this.integrationDescendsFrom(directory, oldArtifact, row.artifact, row.head))
+        return row.head
+    }
+    return undefined
+  }
+  private async integrationDescendsFrom(
+    directory: string,
+    oldArtifact: string,
+    artifact: string,
+    head: string,
+  ): Promise<boolean> {
+    try {
+      await gitAsync(directory, ["merge-base", "--is-ancestor", oldArtifact, head])
+      await gitAsync(directory, ["merge-base", "--is-ancestor", artifact, head])
+      return true
+    } catch {
+      return false
+    }
+  }
   async adoptionArtifactScopeViolations(attempt: AttemptRow, artifact: string, branch: string) {
+    const directory = this.store.planWorkspaceDirectory(attempt.plan_id)
     // Worker scope belongs to its patch. The owner reviews the integrated branch
     // separately, and fresh checks qualify that exact descendant.
-    const reviewed = await this.reviewedAdoptionBaseline(branch, attempt.base_commit, artifact)
-    const base = await reviewedScopeBase(this.directory, attempt.base_commit, artifact, reviewed)
+    const reviewed = await this.reviewedAdoptionBaseline(
+      branch,
+      attempt.base_commit,
+      artifact,
+      attempt.plan_id,
+    )
+    const base = await reviewedScopeBase(directory, attempt.base_commit, artifact, reviewed)
     const paths = (
-      await gitAsync(this.directory, ["diff", "--name-only", "--no-renames", "-z", base, artifact])
+      await gitAsync(directory, ["diff", "--name-only", "--no-renames", "-z", base, artifact])
     )
       .split("\0")
       .filter(Boolean)
@@ -216,6 +264,27 @@ export class AdoptionPreparation {
       ["completed", "interrupted"].includes(worker.turn?.state ?? "unknown") &&
       !this.backgroundBlockReason(worker)
     )
+  }
+  private planWorkspaceDirectory(planID?: string): string {
+    return planID ? this.store.planWorkspaceDirectory(planID) : this.directory
+  }
+  private assertNoConflictingAdoptionReservation(planID: string, taskID: string): void {
+    if (this.conflictingActiveAttempt(taskID))
+      throw new Error("A conflicting worker prevents descendant adoption")
+    const scopes = this.store.effectiveReservationScope(taskID)
+    const workspaceKey = this.store.planWorkspaceKey(planID)
+    const conflictingAdoption = this.store.activeAdoptions().some((adoption) =>
+      schedulingConflict(
+        { shared: false, scopes, workspaceKey },
+        {
+          shared: false,
+          scopes: this.store.effectiveReservationScope(adoption.task_id),
+          workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+        },
+      ),
+    )
+    if (conflictingAdoption)
+      throw new Error("An active descendant reservation conflicts with this task scope")
   }
   async prepareAdoption(
     plan: PlanRow,
@@ -246,6 +315,7 @@ export class AdoptionPreparation {
       throw new Error("Uncertain effects must be resolved before descendant adoption")
 
     const input = PlanInput.parse(JSON.parse(plan.body))
+    const directory = this.core.planWorkspaceDirectory(plan.body)
     const node = this.store.nodes(plan.id).find((item) => item.task_id === command.taskID)
     const task = this.store.repository.get(command.taskID)
     const attempts = this.store
@@ -282,17 +352,7 @@ export class AdoptionPreparation {
     )
       throw new Error("All other plan tasks must be accepted before adopting a descendant")
 
-    if (this.conflictingActiveAttempt(command.taskID))
-      throw new Error("A conflicting worker prevents descendant adoption")
-    const scopes = this.store.effectiveReservationScope(command.taskID)
-    if (
-      this.store
-        .activeAdoptions()
-        .some((adoption) =>
-          scopePatternsConflict(scopes, this.store.effectiveReservationScope(adoption.task_id)),
-        )
-    )
-      throw new Error("An active descendant reservation conflicts with this task scope")
+    this.assertNoConflictingAdoptionReservation(plan.id, command.taskID)
 
     const worker = await this.host.session(latest.session_id, { messages: true })
     if (
@@ -308,20 +368,17 @@ export class AdoptionPreparation {
     if (!this.adoptionWorkerIdle(latest, worker))
       throw new Error("Latest worker activity or control state is not conclusively idle")
 
-    const branch = await gitAsync(this.directory, ["branch", "--show-current"])
-    const head = await gitAsync(this.directory, ["rev-parse", "HEAD"])
+    const branch = await gitAsync(directory, ["branch", "--show-current"])
+    const head = await gitAsync(directory, ["rev-parse", "HEAD"])
     if (branch !== command.targetBranch || command.descendantCommit !== head)
       throw new Error("Reviewed descendant must be the exact current HEAD of targetBranch")
     if (
-      (await gitAsync(this.directory, ["status", "--porcelain", "--untracked-files=all"])) ||
-      (await gitAsync(this.directory, ["ls-files", "-u", "-z"]))
+      (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"])) ||
+      (await gitAsync(directory, ["ls-files", "-u", "-z"]))
     )
       throw new Error("Dirty or unmerged candidate checkout cannot be adopted")
-    const oldArtifact = await gitAsync(this.directory, [
-      "rev-parse",
-      `${command.artifact}^{commit}`,
-    ])
-    const descendantCommit = await gitAsync(this.directory, [
+    const oldArtifact = await gitAsync(directory, ["rev-parse", `${command.artifact}^{commit}`])
+    const descendantCommit = await gitAsync(directory, [
       "rev-parse",
       `${command.descendantCommit}^{commit}`,
     ])
@@ -329,21 +386,19 @@ export class AdoptionPreparation {
       throw new Error("Adoption artifacts must be exact full commit identities")
     if (oldArtifact === descendantCommit)
       throw new Error("Reviewed candidate must be a strict descendant of the old artifact")
-    await gitAsync(this.directory, ["merge-base", "--is-ancestor", oldArtifact, descendantCommit])
+    await gitAsync(directory, ["merge-base", "--is-ancestor", oldArtifact, descendantCommit])
     const reviewedBaseline = await this.reviewedAdoptionBaseline(
       branch,
       oldArtifact,
       descendantCommit,
+      plan.id,
     )
     const violations = await this.adoptionArtifactScopeViolations(latest, oldArtifact, branch)
     if (violations.length)
       throw new Error(
         `Worker artifact contains changes outside the task's authorized scope: ${violations.slice(0, 20).join(", ")}`,
       )
-    const candidateTree = await gitAsync(this.directory, [
-      "rev-parse",
-      `${descendantCommit}^{tree}`,
-    ])
+    const candidateTree = await gitAsync(directory, ["rev-parse", `${descendantCommit}^{tree}`])
     const branches = input.integrationOrder.map((taskID) => {
       if (taskID === command.taskID) return descendantCommit
       const other = this.store.nodes(plan.id).find((candidate) => candidate.task_id === taskID)
@@ -351,7 +406,7 @@ export class AdoptionPreparation {
         throw new Error("Combined adoption requires every other task's accepted artifact")
       return other.artifact
     })
-    const combinedArtifact = await combineArtifacts(this.directory, input.baseCommit, branches)
+    const combinedArtifact = await combineArtifacts(directory, input.baseCommit, branches)
     const seed = {
       taskID: task.id,
       taskRevision: task.revision,

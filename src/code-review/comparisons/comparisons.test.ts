@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Database } from "bun:sqlite"
 import { Effect, Scope } from "effect"
@@ -9,6 +9,7 @@ import { registerStreams } from "../../streams/rpc.ts"
 import { TaskRepository } from "../../storage.ts"
 import { RunnerStore } from "../../runner/store.ts"
 import { CodeReviewResolver } from "./resolver.ts"
+import { CodeReviewIntegrationTargetStore } from "../integrations/target-store.ts"
 import { codeReviewFilesSource } from "../../streams/sources/code-review.ts"
 import { codeReviewFilesRef } from "../../streams/sources/code-review-ref.ts"
 import { registerCodeReview } from "./rpc.ts"
@@ -157,6 +158,83 @@ test("Task, Attempt, Since review and Plan comparisons resolve pinned revisions 
       signal,
     ),
   ).rejects.toThrow("must not follow")
+})
+
+test("progressing plan comparison pins the selected PR range, not an unlanded combined artifact", async () => {
+  const f = makeCodeReviewFixture({ roots, repositories })
+  const home = join(f.projectDirectory, "..", "feature-home")
+  git(f.projectDirectory, "worktree", "add", "-b", "feature/pr", home, f.base)
+  writeFileSync(join(home, "landed.ts"), "export const landed = true\n")
+  git(home, "add", "landed.ts")
+  git(home, "commit", "-m", "land task A")
+  const landedHead = git(home, "rev-parse", "HEAD")
+  writeFileSync(join(home, "architect-resolution.ts"), "export const resolution = true\n")
+  git(home, "add", "architect-resolution.ts")
+  git(home, "commit", "-m", "Architect resolution")
+  const targetHead = git(home, "rev-parse", "HEAD")
+
+  writeFileSync(join(f.workerWorkspace, "worker-only.ts"), "export const pending = true\n")
+  git(f.workerWorkspace, "add", "worker-only.ts")
+  git(f.workerWorkspace, "commit", "-m", "unlanded task B")
+  const workerArtifact = git(f.workerWorkspace, "rev-parse", "HEAD")
+  f.repository.atomic((db) =>
+    db.query("UPDATE runner_plans SET artifact=? WHERE id=?").run(workerArtifact, f.planID),
+  )
+  f.repository.atomic((db) => {
+    db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+      landedHead,
+      f.planID,
+      f.taskID,
+    )
+    db.query(
+      "UPDATE runner_attempts SET artifact=? WHERE plan_id=? AND task_id=? AND number=2",
+    ).run(landedHead, f.planID, f.taskID)
+  })
+  const plan = f.runner.plan(f.planID)!
+  const body = JSON.parse(plan.body)
+  body.home = {
+    directory: realpathSync(home),
+    branch: "feature/pr",
+    sourceHead: f.base,
+    sourceMode: "home-head",
+    creatorSessionID: "owner",
+  }
+  f.repository.atomic((db) =>
+    db.query("UPDATE runner_plans SET body=? WHERE id=?").run(JSON.stringify(body), f.planID),
+  )
+  const targets = new CodeReviewIntegrationTargetStore(f.repository)
+  f.repository.atomic((db) =>
+    targets.createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: [f.taskID],
+      branch: "feature/pr",
+      baseBranch: "main",
+      baseRevision: f.base,
+      expectedHead: targetHead,
+      currentHead: targetHead,
+      pullRequest: {
+        id: "github:project#42",
+        number: 42,
+        url: "https://github.com/example/project/pull/42",
+        title: "Feature PR",
+      },
+    }),
+  )
+
+  const result = await f.resolver.resolve(
+    { taskID: f.taskID, mode: "plan", planID: f.planID } as never,
+    new AbortController().signal,
+  )
+  expect(plan.artifact).toBe(workerArtifact)
+  expect(result.identity.baseRevision).toBe(f.base)
+  expect(result.identity.headRevision).toBe(targetHead)
+  expect(result.identity.headRevision).not.toBe(workerArtifact)
+  expect(
+    f.resolver.store.file(result.identity.comparisonID, "head", "architect-resolution.ts"),
+  ).not.toBeUndefined()
+  expect(
+    f.resolver.store.file(result.identity.comparisonID, "head", "worker-only.ts"),
+  ).toBeUndefined()
 })
 
 test("Live shape preserves binary and symlink metadata after the workspace is removed", async () => {

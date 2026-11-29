@@ -17,9 +17,9 @@ import {
   combinedArtifactsMatch,
   gitAsync,
   runDeclaredCheck,
-  scopePatternsConflict,
   verificationEnvironmentIdentity,
 } from "./artifacts.ts"
+import { schedulingConflict } from "./scheduling-selection.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { checkSucceeded } from "./checks.ts"
 import { verificationCheckWithDefaults } from "./verification-timeout.ts"
@@ -125,6 +125,7 @@ export class AdoptionExecution {
     if (!this.runtime.validArchitect(owner))
       throw new Error("Descendant adoption needs a live Architect of this project")
     const input = PlanInput.parse(JSON.parse(plan.body))
+    const directory = this.runtime.store.planWorkspaceDirectory(plan.id)
     const task = this.runtime.store.repository.get(adoption.task_id)
     const node = this.runtime.store
       .nodes(plan.id)
@@ -170,9 +171,17 @@ export class AdoptionExecution {
     const competing = this.runtime.store.activeAdoptions().filter((item) => item.id !== adoption.id)
     if (
       competing.some((item) =>
-        scopePatternsConflict(
-          this.runtime.store.effectiveReservationScope(adoption.task_id),
-          this.runtime.store.effectiveReservationScope(item.task_id),
+        schedulingConflict(
+          {
+            shared: false,
+            scopes: this.runtime.store.effectiveReservationScope(adoption.task_id),
+            workspaceKey: this.runtime.store.planWorkspaceKey(adoption.plan_id),
+          },
+          {
+            shared: false,
+            scopes: this.runtime.store.effectiveReservationScope(item.task_id),
+            workspaceKey: this.runtime.store.planWorkspaceKey(item.plan_id),
+          },
         ),
       )
     )
@@ -209,40 +218,37 @@ export class AdoptionExecution {
         adoption.input_fingerprint
     )
       throw new Error("Task, plan, or authorized scope changed during adoption verification")
-    const branch = await gitAsync(this.runtime.directory, ["branch", "--show-current"])
-    const head = await gitAsync(this.runtime.directory, ["rev-parse", "HEAD"])
+    const branch = await gitAsync(directory, ["branch", "--show-current"])
+    const head = await gitAsync(directory, ["rev-parse", "HEAD"])
     if (branch !== adoption.target_branch || head !== adoption.landing_head)
       throw new Error("Reviewed landing branch or HEAD changed during adoption")
     if (
-      (await gitAsync(this.runtime.directory, [
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-      ])) ||
-      (await gitAsync(this.runtime.directory, ["ls-files", "-u", "-z"]))
+      (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"])) ||
+      (await gitAsync(directory, ["ls-files", "-u", "-z"]))
     )
       throw new Error("Dirty or unmerged candidate checkout cannot publish adoption")
-    const candidate = await gitAsync(this.runtime.directory, [
+    const candidate = await gitAsync(directory, [
       "rev-parse",
       `${adoption.descendant_commit}^{commit}`,
     ])
-    const oldArtifact = await gitAsync(this.runtime.directory, [
+    const oldArtifact = await gitAsync(directory, [
       "rev-parse",
       `${adoption.old_artifact}^{commit}`,
     ])
     if (
       candidate !== adoption.descendant_commit ||
       oldArtifact !== adoption.old_artifact ||
-      (await gitAsync(this.runtime.directory, ["rev-parse", `${candidate}^{tree}`])) !==
+      (await gitAsync(directory, ["rev-parse", `${candidate}^{tree}`])) !==
         adoption.candidate_tree ||
-      (await gitAsync(this.runtime.directory, ["write-tree"])) !== adoption.candidate_tree
+      (await gitAsync(directory, ["write-tree"])) !== adoption.candidate_tree
     )
       throw new Error("Candidate or index no longer matches the reviewed adoption inputs")
-    await gitAsync(this.runtime.directory, ["merge-base", "--is-ancestor", oldArtifact, candidate])
+    await gitAsync(directory, ["merge-base", "--is-ancestor", oldArtifact, candidate])
     const reviewedBaseline = await this.runtime.reviewedAdoptionBaseline(
       adoption.target_branch,
       oldArtifact,
       candidate,
+      plan.id,
     )
     if (reviewedBaseline !== adoption.reviewed_baseline)
       throw new Error("Reviewed adoption baseline changed during adoption")
@@ -262,18 +268,10 @@ export class AdoptionExecution {
         throw new Error("Combined adoption requires every other accepted artifact")
       return other.artifact
     })
-    const combinedArtifact = await combineArtifacts(
-      this.runtime.directory,
-      input.baseCommit,
-      branches,
-    )
+    const combinedArtifact = await combineArtifacts(directory, input.baseCommit, branches)
     if (
       !adoption.combined_artifact ||
-      !(await combinedArtifactsMatch(
-        this.runtime.directory,
-        combinedArtifact,
-        adoption.combined_artifact,
-      ))
+      !(await combinedArtifactsMatch(directory, combinedArtifact, adoption.combined_artifact))
     )
       throw new Error("Combined artifact inputs changed during adoption")
     return { plan, input, task, node, attempt }
@@ -401,12 +399,7 @@ export class AdoptionExecution {
     }
     try {
       const actual = await this.runtime.host.worktree({ directory: workspace, base })
-      if (
-        actual === this.runtime.directory ||
-        (await gitAsync(actual, ["rev-parse", "HEAD"])) !== base ||
-        (await gitAsync(actual, ["status", "--porcelain", "--untracked-files=all"])) ||
-        (await gitAsync(actual, ["ls-files", "-u", "-z"]))
-      )
+      if (await this.adoptionWorktreeIsUnsafe(plan, actual, base))
         throw new Error("Adoption worktree is not a clean exact-candidate checkout")
       this.runtime.receipt(effect, { workspace: actual, base }, fence)
       this.runtime.store.setAdoptionWorkspace(adoption.id, phase, actual, {
@@ -431,6 +424,20 @@ export class AdoptionExecution {
       )
       return undefined
     }
+  }
+
+  private async adoptionWorktreeIsUnsafe(
+    plan: PlanRow,
+    workspace: string,
+    base: string,
+  ): Promise<boolean> {
+    return (
+      workspace === this.runtime.directory ||
+      this.runtime.store.isPlanHomeWorkspace(plan.id, workspace) ||
+      (await gitAsync(workspace, ["rev-parse", "HEAD"])) !== base ||
+      Boolean(await gitAsync(workspace, ["status", "--porcelain", "--untracked-files=all"])) ||
+      Boolean(await gitAsync(workspace, ["ls-files", "-u", "-z"]))
+    )
   }
 
   adoptionCheckReceiptMatches(
@@ -810,10 +817,11 @@ export class AdoptionExecution {
     }
     // Sampled concurrently outside the fenced transaction; the transaction
     // re-validates plan, adoption, node and attempt state before publishing.
+    const homeDirectory = this.runtime.store.planWorkspaceDirectory(plan.id)
     const [publicationStatus, publicationBranch, publicationHead] = await Promise.all([
-      gitAsync(this.runtime.directory, ["status", "--porcelain", "--untracked-files=all"]),
-      gitAsync(this.runtime.directory, ["branch", "--show-current"]),
-      gitAsync(this.runtime.directory, ["rev-parse", "HEAD"]),
+      gitAsync(homeDirectory, ["status", "--porcelain", "--untracked-files=all"]),
+      gitAsync(homeDirectory, ["branch", "--show-current"]),
+      gitAsync(homeDirectory, ["rev-parse", "HEAD"]),
     ])
     this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
       const current = this.runtime.store.adoption(adoption!.id)

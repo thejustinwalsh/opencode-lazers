@@ -3,6 +3,7 @@ import { z } from "zod"
 import { WorkerAgent } from "./worker-agent.ts"
 import { FALLOW_CHECK_IDS, TaskProposalSchema, dropLegacyHumanEvidence } from "../task.ts"
 import { TaskPersonaSchema } from "../personas/schema.ts"
+import { PlanWorkspaceBindingSchema } from "./plan-workspace/binding.ts"
 
 export const WorkerPersona = TaskPersonaSchema
 export type WorkerPersona = z.infer<typeof WorkerPersona>
@@ -92,7 +93,10 @@ const StrictPlanInput = z
       .describe(
         "Block every task in this plan until these same-project plans are integrated, then use that baseline. Use only when the entire plan needs their implemented behavior/API; use task dependencies for narrower prerequisites. Roadmap order or shared registration files alone are not prerequisites.",
       ),
-    baseCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
+    baseCommit: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
     workspaceMode: z.enum(["shared", "isolated"]).default("shared"),
     workerAgent: WorkerAgent.optional().describe(
       "Runtime worker role. Use auditor for audit/refactor requests; Architect reviews its result before integration.",
@@ -171,14 +175,18 @@ const StrictPlanInput = z
       if (!ids.has(disposition.taskID)) fail("dispositions", "Source task must belong to this plan")
     }
   })
-/** New plan submissions: retired `kind: "human"` evidence is rejected. */
+/** New plan submissions: baseCommit defaults to the validated creator workspace's HEAD. */
 export const PlanSubmissionInput = StrictPlanInput
 /**
  * Stored plan bodies and revisions: retired `kind: "human"` acceptance evidence
  * is read and dropped, so it never gates and never makes a plan unreadable.
  */
-export const PlanInput = z.preprocess(dropLegacyHumanEvidence, StrictPlanInput)
-export type PlanInput = z.infer<typeof StrictPlanInput>
+const SavedPlanInput = StrictPlanInput.safeExtend({
+  baseCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
+  home: PlanWorkspaceBindingSchema.optional(),
+})
+export const PlanInput = z.preprocess(dropLegacyHumanEvidence, SavedPlanInput)
+export type PlanInput = z.infer<typeof SavedPlanInput>
 
 type IntegrationCommandFields = {
   action: string

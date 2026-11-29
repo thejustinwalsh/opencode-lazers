@@ -136,9 +136,9 @@ export class CommandsRetained {
     if (
       this.store.latestTransition(plan.id, task.id, "TASK_INTEGRATION_RECORDED") ||
       obs.isAncestor(
-        this.directory,
+        this.core.planWorkspaceDirectory(plan.body),
         retainedRepair.artifact,
-        obs.git(this.directory, ["rev-parse", "HEAD"]),
+        obs.git(this.core.planWorkspaceDirectory(plan.body), ["rev-parse", "HEAD"]),
       )
     )
       throw new Error("Source-landed task work cannot be repaired in its retained workspace")

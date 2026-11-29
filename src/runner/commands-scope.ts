@@ -3,7 +3,7 @@ import { terminalPlanStates as terminal } from "./plan-control.ts"
 import { isRerunnableEffect } from "./runtime-helpers.ts"
 import type { CommandContext } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
-import { scopePatternsConflict } from "./artifacts.ts"
+import { schedulingConflict } from "./scheduling-selection.ts"
 import { classifyChanges } from "./scope.ts"
 import { proveNarrowing } from "./scope-narrowing/command.ts"
 import { narrowedInstruction } from "./scope-narrowing/instruction.ts"
@@ -13,6 +13,8 @@ import type { PlanRow } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { VerificationReview } from "./verification-review.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+
+const ACTIVE_RESERVATION_STATES = ["preparing", "running", "verifying"]
 
 /** What `CommandsScope` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsScopeDeps = {
@@ -43,6 +45,43 @@ export class CommandsScope {
 
   private get store() {
     return this.core.store
+  }
+
+  private assertAmendmentReservations(
+    planID: string,
+    taskID: string,
+    writeScope: string[],
+    writers: readonly { workspace: string }[],
+  ): void {
+    const workspaceKey = this.store.planWorkspaceKey(planID)
+    const candidate = {
+      shared: writers.some((attempt) => this.store.isPlanHomeWorkspace(planID, attempt.workspace)),
+      scopes: writeScope,
+      workspaceKey,
+    }
+    const conflictingAttempt = this.store.activeProjectAttempts().find(
+      (other) =>
+        other.task_id !== taskID &&
+        ACTIVE_RESERVATION_STATES.includes(other.state) &&
+        schedulingConflict(candidate, {
+          shared: this.store.isPlanHomeWorkspace(other.plan_id, other.workspace),
+          scopes: this.store.effectiveReservationScope(other.task_id),
+          workspaceKey: this.store.planWorkspaceKey(other.plan_id),
+        }),
+    )
+    if (conflictingAttempt)
+      throw new Error(`Scope amendment conflicts with active task ${conflictingAttempt.task_id}`)
+    const conflictingAdoption = this.store.activeAdoptions().find((adoption) =>
+      schedulingConflict(candidate, {
+        shared: false,
+        scopes: this.store.effectiveReservationScope(adoption.task_id),
+        workspaceKey: this.store.planWorkspaceKey(adoption.plan_id),
+      }),
+    )
+    if (conflictingAdoption)
+      throw new Error(
+        `Scope amendment conflicts with descendant adoption ${conflictingAdoption.task_id}`,
+      )
   }
 
   commandAmendScope(db: Database, ctx: CommandContext, plan: PlanRow) {
@@ -80,21 +119,12 @@ export class CommandsScope {
     const removals = previous.filter((path) => !writeScope.includes(path))
     if (!additions.length && !removals.length)
       return { status: "scope-unchanged", version: plan.version }
-    const active = ["preparing", "running", "verifying"]
     const writers = this.store
       .attempts(plan.id)
-      .filter((a) => a.task_id === node.task_id && active.includes(a.state))
+      .filter((a) => a.task_id === node.task_id && ACTIVE_RESERVATION_STATES.includes(a.state))
     if (removals.length && writers.length)
       throw new Error("Scope removal requires stopped task writers")
-    if (writers.length) {
-      for (const other of this.store.activeProjectAttempts())
-        if (
-          other.task_id !== node.task_id &&
-          active.includes(other.state) &&
-          scopePatternsConflict(writeScope, this.store.effectiveReservationScope(other.task_id))
-        )
-          throw new Error(`Scope amendment conflicts with active task ${other.task_id}`)
-    }
+    if (writers.length) this.assertAmendmentReservations(plan.id, node.task_id, writeScope, writers)
     // Until this update reaches the live writers, what they hold is the reservation in force now,
     // which still includes a narrowing's original only while that narrowing is undelivered.
     const reservationBefore = amendment?.narrowing

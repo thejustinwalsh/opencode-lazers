@@ -297,12 +297,13 @@ export class VerificationReview {
     const chain = this.taskChainBase(attempt)
     if (chain === attempt.base_commit) return artifact.scopeBase
     try {
+      const home = this.store.planWorkspaceDirectory(attempt.plan_id)
       return await reviewedScopeBase(
         attempt.workspace,
         chain,
         artifact.commit,
-        attempt.workspace !== this.directory
-          ? await gitAsync(this.directory, ["rev-parse", "HEAD"])
+        !this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace)
+          ? await gitAsync(home, ["rev-parse", "HEAD"])
           : undefined,
       )
     } catch {

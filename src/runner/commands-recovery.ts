@@ -166,7 +166,7 @@ export class CommandsRecovery {
     if (retry && command.workspaceMode === "isolated" && !continuingTerminalWorker) {
       const priorMode =
         JSON.parse(plan.body).workspaceMode ??
-        (attempt.workspace === this.directory ? "shared" : "isolated")
+        (this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) ? "shared" : "isolated")
       if (priorMode !== "isolated") {
         const revised = PlanInput.parse({ ...JSON.parse(plan.body), workspaceMode: "isolated" })
         db.query("UPDATE runner_plans SET body=?,revision=revision+1 WHERE id=?").run(
@@ -361,10 +361,11 @@ export class CommandsRecovery {
     if (command.baseCommit !== undefined && command.baseCommit !== input.baseCommit) {
       if (this.store.attempts(plan.id).length)
         throw new Error("A plan with prior attempts cannot change its unstarted baseline")
-      const baseCommit = obs.git(this.directory, ["rev-parse", `${command.baseCommit}^{commit}`])
+      const directory = this.core.planWorkspaceDirectory(plan.body)
+      const baseCommit = obs.git(directory, ["rev-parse", `${command.baseCommit}^{commit}`])
       if (baseCommit !== command.baseCommit)
         throw new Error("An explicit baseline must identify a commit")
-      obs.git(this.directory, ["merge-base", "--is-ancestor", input.baseCommit, baseCommit])
+      obs.git(directory, ["merge-base", "--is-ancestor", input.baseCommit, baseCommit])
       this.requireBaseReachable(preflight.bases, baseCommit)
       this.store.revisePlan(
         plan,
@@ -474,11 +475,12 @@ export class CommandsRecovery {
   ) {
     const { command, preflight, obs } = ctx
     const retry = command.action === "retry"
-    const source = command.baseCommit ?? obs.git(this.directory, ["rev-parse", "HEAD"])
+    const directory = this.core.planWorkspaceDirectory(plan.body)
+    const source = command.baseCommit ?? obs.git(directory, ["rev-parse", "HEAD"])
     if (command.baseCommit !== undefined) this.requireBaseReachable(preflight.bases, source)
     if (!retry)
       db.query("UPDATE runner_attempts SET workspace=?,base_commit=? WHERE id=?").run(
-        this.directory,
+        directory,
         source,
         attempt.id,
       )
@@ -501,7 +503,7 @@ export class CommandsRecovery {
     this.store.record(plan.id, node.task_id, "WORKSPACE_SELECTED", {
       attemptID: attempt.id,
       from: attempt.workspace,
-      directory: this.directory,
+      directory,
       source,
       explicitBaseline: retry && command.baseCommit !== undefined,
       mode: "shared",

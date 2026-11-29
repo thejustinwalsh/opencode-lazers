@@ -322,7 +322,9 @@ export class ContinuationPreparation {
   }
   assertTerminalContinuation(ctx: CommandContext, plan: PlanRow, attempt: AttemptRow | undefined) {
     const { command, caller, ownerSession, terminalContinuation, terminalRepairContinuation } = ctx
-    const retainedMode = attempt!.workspace === this.directory ? "shared" : "isolated"
+    const retainedMode = this.store.isPlanHomeWorkspace(plan.id, attempt!.workspace)
+      ? "shared"
+      : "isolated"
     if (
       (command.workspaceMode !== undefined && command.workspaceMode !== retainedMode) ||
       (command.baseCommit !== undefined && command.baseCommit !== attempt!.base_commit)
