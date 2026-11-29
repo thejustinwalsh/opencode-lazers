@@ -323,8 +323,8 @@ These are thread counts. They do not attribute service RSS.
 
 ### Inspected without a further finding
 
-Every file with `addEventListener("abort")` it with a removal, except the one corrected above and a
-test fixture. Panel, lease, sampler, probe and audio intervals are cleared by their owner.
+Every file with `addEventListener("abort")` also removes it, except the one corrected above and a test
+fixture. Some sites were read in full; the rest were matched by add and remove counts only. Panel, lease, sampler, probe and audio intervals are cleared by their owner.
 `joinNativeEvents` interrupts its fibers on leave. `openHostStream`, `ReviewSession`,
 `PagedStreamReader`, `DecisionViews`, `CandidateBuilds` and the Radar layout worker retire cleanly.
 `delegated-native-lifecycle` forks a detached fiber per event; the runner area is owned elsewhere and
