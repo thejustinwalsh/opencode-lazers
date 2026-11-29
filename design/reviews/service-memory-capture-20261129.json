@@ -1,0 +1,14 @@
+{
+  "atUnixMs": 1795945358826,
+  "elapsedMs": 25010,
+  "pid": 2924,
+  "memory": {
+    "rss": 10917085384,
+    "heapTotal": 1421348864,
+    "heapUsed": 1343138979,
+    "external": 293263443,
+    "arrayBuffers": 37200114
+  },
+  "snapshotBytes": 0,
+  "snapshotUsable": false
+}
