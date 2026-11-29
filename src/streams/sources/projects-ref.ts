@@ -11,6 +11,7 @@ export const PROJECTS_SOURCES = {
   global: "projects.global",
   revisions: "projects.revisions",
   proofs: "projects.proofs",
+  setup: "projects.setup",
 } as const
 
 export type ProjectsFilter = Record<string, never>
@@ -18,6 +19,8 @@ export type ProjectsFilter = Record<string, never>
 export type ProjectRevisionsFilter = { key: string; state?: "active" | "superseded" }
 /** The proofs of one revision, by its `id`. */
 export type ProjectProofsFilter = { revisionID: number }
+/** The setup summary of one registered project. */
+export type ProjectSetupFilter = { key: string }
 
 export const projectListColumns = {
   id: "int",
@@ -85,6 +88,18 @@ export const projectProofColumns = {
   ran_at: "int",
 } as const satisfies Columns
 
+/** Identity and dated proof outcome counts only; details remain on revisions and proofs streams. */
+export const projectSetupColumns = {
+  key: "text",
+  code: "text",
+  name: "text",
+  checkouts: "json",
+  state: "text",
+  revision: "int",
+  proofDate: "int",
+  proofCounts: "json",
+} as const satisfies Columns
+
 export const projectsRefs = {
   list: sourceRef({ name: PROJECTS_SOURCES.list, columns: projectListColumns }),
   global: sourceRef({ name: PROJECTS_SOURCES.global, columns: projectGlobalColumns }),
@@ -94,4 +109,5 @@ export const projectsRefs = {
     detail: projectRevisionDetail,
   }),
   proofs: sourceRef({ name: PROJECTS_SOURCES.proofs, columns: projectProofColumns }),
+  setup: sourceRef({ name: PROJECTS_SOURCES.setup, columns: projectSetupColumns }),
 }
