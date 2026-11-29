@@ -95,6 +95,27 @@ const moved = await review.structural(
 )
 ```
 
+## Symbols and changed sections
+
+`symbols` indexes one exact pinned `CodeReviewSourceIdentity`; `sections` derives changed
+declarations and outside-symbol changes from the server's pinned structural pair. Neither call
+accepts source text or reads a mutable checkout. Both results carry versioned identities and
+bounded pages whose cursors are valid only for that exact result:
+
+```ts
+const symbols = await review.symbols({ sessionID, source, limit: 50 }, { ...location, signal })
+const sections = await review.sections(
+  { sessionID, comparisonID: identity.comparisonID, path: file.path, limit: 50 },
+  { ...location, signal },
+)
+```
+
+`symbols.state` distinguishes `parsed`, `syntax-error`, `no-grammar`, and `unavailable`.
+`sections.state` is `ready` only when both pinned sides parse and the structural engine is
+Difftastic; otherwise `fallback` leaves the file readable without invented symbol changes.
+Pages retain sanitized declaration facts, exact-text hashes, and UTF-16 source ranges after worker
+workspace cleanup.
+
 Call `markReviewed` only for an explicit user review action. It is idempotent, does not alter task
 workflow, and pins the selected comparison so an older artifact remains addressable after an attempt
 advances:

@@ -234,6 +234,10 @@ export class CodeReviewResolver {
     return file
   }
 
+  validatePinnedSource(source: CodeReviewSourceIdentity, signal: AbortSignal): void {
+    this.requirePinnedFile(source, signal)
+  }
+
   private readTextContent(
     file: NonNullable<ReturnType<CodeReviewStore["file"]>>,
     signal: AbortSignal,

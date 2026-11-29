@@ -16,10 +16,13 @@ import {
   CodeReviewSourceShapeInputSchema,
   CodeReviewStructuralInputSchema,
   CodeReviewSourceWindowInputSchema,
+  CodeReviewSectionsInputSchema,
+  CodeReviewSymbolsInputSchema,
   type CodeReviewSourceShapeInput,
 } from "../contract.ts"
 import { CodeReviewResolver } from "./resolver.ts"
 import { readStructuralComparison } from "../analysis/structural.ts"
+import { CodeReviewSymbolProducer } from "../symbols/producer.ts"
 
 type ReviewContext = Pick<Plugin.Context, "rpc" | "session" | "permission">
 
@@ -54,6 +57,7 @@ export function registerCodeReview(
 ) {
   return Effect.gen(function* () {
     const resolver = new CodeReviewResolver(repository, runner, projectID)
+    const symbolProducer = new CodeReviewSymbolProducer(resolver)
     yield* timedRpc(ctx.rpc).register(CodeReview, {
       resolve: (input) =>
         Effect.tryPromise({
@@ -164,6 +168,39 @@ export function registerCodeReview(
               signal,
             )
             return resolver.reviewed(request, signal)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
+      symbols: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewSymbolsInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            const source = CodeReviewSourceIdentitySchema.parse(request.source)
+            if (source.projectID !== projectID)
+              throw new Error("Pinned source belongs to another project")
+            return symbolProducer.symbols(request, signal)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
+      sections: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewSectionsInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            return symbolProducer.sections(request, signal)
           },
           catch: (error) => error,
         }).pipe(Effect.orDie),
