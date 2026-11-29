@@ -125,7 +125,8 @@ export function prepareLandedComparisons(fixture: CodeReviewFixture) {
 export function setupNativeConsumers(
   fixture: CodeReviewFixture,
   resources: NativeConsumerResources,
-): { transport: ReviewTransport } {
+  changed: (stream: string, seq: number) => void = () => {},
+): { transport: ReviewTransport; streams: StreamsService; pool: ReaderPool } {
   const handlers = new Map<string, Record<string, Handler>>()
   const context = {
     rpc: {
@@ -164,7 +165,7 @@ export function setupNativeConsumers(
   resources.pools.push(pool)
   const streams = createStreamsService({
     pool,
-    changed: () => {},
+    changed,
     context: {
       projectID: "project",
       projectDirectory: fixture.projectDirectory,
@@ -211,5 +212,5 @@ export function setupNativeConsumers(
     projectDirectory: fixture.projectDirectory,
     signal: new AbortController().signal,
   })
-  return { transport }
+  return { transport, streams, pool }
 }

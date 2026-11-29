@@ -6,7 +6,13 @@ import {
 } from "../../../src/code-review/analysis/test-fixture.ts"
 import { prepareLandedComparisons, setupNativeConsumers } from "./native-consumers.ts"
 import { CodeReviewIntegrationSchema } from "../../../src/code-review/integrations/contract.ts"
+import { CodeReviewIntegrationTargetStore } from "../../../src/code-review/integrations/target-store.ts"
 import { sinceLandedHeadChoices } from "../../../src/code-review/ui/integrations/since-heads.ts"
+import { integrationWindowRef } from "../../../src/streams/sources/code-review-integrations-ref.ts"
+import { base64ToBytes } from "../../../src/streams/gui.ts"
+import { readFrame } from "../../../src/streams/frame.ts"
+import { ensureTaskEventsSchema } from "../../../src/events/task-events-schema.ts"
+import { CodeReviewIntegrationStore } from "../../../src/code-review/integrations/store.ts"
 import type { ReaderPool } from "../../../src/streams/pool.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
 
@@ -19,6 +25,124 @@ afterEach(async () => {
   for (const pool of pools.splice(0)) await pool.close()
   for (const repository of resources.repositories.splice(0)) repository.close()
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+test("task event projection excludes a legacy integration for a task outside the plan's current nodes", () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const otherID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  fixture.repository.insert({ ...fixture.repository.get(fixture.taskID)!, id: otherID })
+  ensureTaskEventsSchema(fixture.repository)
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version)
+     SELECT plan_id,?,spec_revision,ordinal+1,state,version,reason,artifact,snapshot,machine_version
+     FROM runner_nodes WHERE plan_id=? AND task_id=?`,
+      )
+      .run(otherID, fixture.planID, fixture.taskID),
+  )
+  fixture.runner.record(fixture.planID, otherID, "TASK_INTEGRATION_RECORDED", {
+    artifact: fixture.first,
+    head: fixture.second,
+  })
+  const projectedForOther = () =>
+    fixture.repository.read((db) =>
+      db
+        .query("SELECT origin FROM task_events WHERE project_directory=? AND task_id=? AND event=?")
+        .all(fixture.projectDirectory, otherID, "TASK_INTEGRATION_RECORDED"),
+    )
+  expect(projectedForOther()).toHaveLength(1)
+  fixture.repository.atomic((db) =>
+    db.query("DELETE FROM runner_nodes WHERE plan_id=? AND task_id=?").run(fixture.planID, otherID),
+  )
+  const actual = new CodeReviewIntegrationStore(fixture.repository).integrations(otherID, 10)
+  expect(actual.integrations).toHaveLength(1)
+  expect(projectedForOther()).toEqual([])
+})
+
+test("stream rows reflect current canonical target", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const landed = await prepareLandedComparisons(fixture)
+  const targets = new CodeReviewIntegrationTargetStore(fixture.repository)
+  fixture.repository.atomic((db) =>
+    targets.createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: [fixture.taskID, landed.baseRecord.target!.taskIDs[1]!],
+      branch: "feature/changes",
+      baseBranch: "main",
+      baseRevision: fixture.base,
+      expectedHead: fixture.second,
+      currentHead: fixture.second,
+      pullRequest: { id: "pr-99", number: 99, url: "https://example.invalid/pull/99", title: null },
+    }),
+  )
+  const { transport } = setupNativeConsumers(fixture, { pools, streamServices })
+  const signal = new AbortController().signal
+  const reader = transport.integrations!.pages(fixture.taskID, signal, 50)
+  try {
+    const page = await reader.next()
+    const rows = page.rows.map((row) => CodeReviewIntegrationSchema.parse(row.integration_json))
+    expect(rows.find((row) => row.id === landed.baseRecord.id)?.target?.pullRequest?.number).toBe(
+      99,
+    )
+  } finally {
+    await reader.close()
+  }
+})
+
+test("an open registered window refreshes when canonical target metadata changes", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const landed = await prepareLandedComparisons(fixture)
+  const notification = Promise.withResolvers<void>()
+  const { streams, pool } = setupNativeConsumers(fixture, { pools, streamServices }, () =>
+    notification.resolve(),
+  )
+  const open = await streams.open({
+    stream: "target-update",
+    source: integrationWindowRef.name,
+    filter: { taskID: fixture.taskID, scope: { kind: "session", sessionID: "ses_review" } },
+    order: "created",
+    window: 10,
+  })
+  const decoded = (data: string) => {
+    const bytes = base64ToBytes(data)
+    return readFrame(bytes.buffer, bytes.byteOffset, integrationWindowRef.columns)
+  }
+  expect(
+    CodeReviewIntegrationSchema.parse(decoded(open.data).row(0).integration_json).target
+      ?.pullRequest?.number,
+  ).toBe(42)
+  const targets = new CodeReviewIntegrationTargetStore(fixture.repository)
+  fixture.repository.atomic((db) =>
+    targets.createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: landed.baseRecord.target!.taskIDs,
+      branch: "feature/changes",
+      baseBranch: "main",
+      baseRevision: fixture.base,
+      expectedHead: fixture.second,
+      currentHead: fixture.second,
+      pullRequest: {
+        id: "pr-live",
+        number: 100,
+        url: "https://example.invalid/pull/100",
+        title: null,
+      },
+    }),
+  )
+  pool.revision(100, ["code_review_integration_targets"])
+  await Promise.race([
+    notification.promise,
+    Bun.sleep(3000).then(() => {
+      throw new Error("target refresh did not notify")
+    }),
+  ])
+  const refreshed = await streams.read({ stream: "target-update" })
+  expect(
+    CodeReviewIntegrationSchema.parse(decoded(refreshed.data).row(0).integration_json).target
+      ?.pullRequest?.number,
+  ).toBe(100)
+  streams.close({ stream: "target-update" })
 })
 
 test("registered integration windows advance without retaining preceding rows", async () => {
