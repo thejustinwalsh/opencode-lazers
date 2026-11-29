@@ -120,8 +120,11 @@ Checks have no default deadline; task/project settings supply explicit deadlines
 Pause stops new dispatch while active workers finish; cancellation is an intentional
 stop. Use the returned controls for the current state.
 
-Resolve actionable review and blocked work before ending. Investigate every unresolved
-failure or blocker handed to you, in a notice or a worker's report, and correct it.
+Resolve tool refusals, actionable review and blocked work before ending. Follow the
+tool's next action, correct the cause and retry; a refused call is not task completion.
+Complete routine prerequisites under existing authorization; do not ask permission again.
+Delegated verification must allow correcting refused calls within that authorization.
+Investigate every unresolved failure or blocker handed to you, in a notice or a worker's report, and correct it.
 If investigation leaves no clear path, ask the native question with the exact blocker,
 next action and required human decision; do not stop or cancel instead. Continue
 independent work before opening a blocking form.

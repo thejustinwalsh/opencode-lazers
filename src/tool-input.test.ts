@@ -52,12 +52,19 @@ test("a correct call, or a failure that is not about the arguments, explains not
   expect(explainInvalidInput("lz-unknown", { type: "object" }, {})).toBeUndefined()
 })
 
-function hooked(listed = [...tools.entries()].map(([name, tool]) => ({ ...tool, id: name }))) {
+function hooked(
+  listed = [...tools.entries()].map(([name, tool]) => ({ ...tool, id: name })),
+  listFails = false,
+) {
   let handler: ((event: never) => Effect.Effect<void>) | undefined
   const ctx = {
     location: { directory: "/project" },
     session: {
-      get: () => Effect.succeed({ projectID: "project", location: { directory: "/project" } }),
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({
+          projectID: sessionID === "ses-foreign" ? "other" : "project",
+          location: { directory: "/project" },
+        }),
     },
     tool: {
       hook: (_name: string, callback: typeof handler) =>
@@ -65,14 +72,15 @@ function hooked(listed = [...tools.entries()].map(([name, tool]) => ({ ...tool, 
           handler = callback
           return { dispose: Effect.void }
         }),
-      list: () => Effect.succeed(listed),
+      list: () =>
+        listFails ? Effect.fail(new Error("Catalog unavailable")) : Effect.succeed(listed),
     },
   }
   Effect.runSync(Effect.scoped(registerToolResults(ctx as never, "project")))
   return (event: object) => Effect.runPromise(handler!(event as never))
 }
 
-test("the shared after-hook rewrites an argument failure and leaves everything else alone", async () => {
+test("the shared after-hook explains invalid input and runtime failures without changing successes", async () => {
   const run = hooked()
   const bad = {
     tool: "lz-report-progress",
@@ -106,7 +114,8 @@ test("the shared after-hook rewrites an argument failure and leaves everything e
     error: new Tool.Error({ message: "database is locked" }),
   }
   await run(failedForAnotherReason)
-  expect(failedForAnotherReason.error.message).toBe("database is locked")
+  expect(failedForAnotherReason.error.message).toStartWith("database is locked")
+  expect(failedForAnotherReason.error.message).toContain("Next action:")
 
   const foreign = { ...bad, tool: "shell", error: new Tool.Error({ message: "nope" }) }
   await run(foreign)
@@ -120,4 +129,145 @@ test("the shared after-hook rewrites an argument failure and leaves everything e
   }
   await run(ok)
   expect(ok.result).toEqual({ content: "ok" })
+})
+
+test("every inventoried LAZERS tool carries recovery and escalation instructions on failure", async () => {
+  const run = hooked()
+  for (const [name, tool] of tools) {
+    const failure = {
+      tool: name,
+      input: exampleFor(name, tool.input),
+      status: "error",
+      error: new Tool.Error({ message: "Current prerequisite missing" }),
+    }
+    await run(failure)
+    expect(failure.error.message, name).toStartWith("Current prerequisite missing")
+    expect(failure.error.message, name).toContain("Next action:")
+    expect(failure.error.message, name).toContain("Do not end with the refusal alone")
+    expect(failure.error.message, name).toContain("native question")
+    expect(failure.error.message, name).toContain("lz-report-progress")
+  }
+})
+
+test("integration refusal explains the corrected plan versus task call without assuming a branch", async () => {
+  const run = hooked()
+  const event = {
+    tool: "lz-plan-command",
+    input: {
+      requestID: "settle",
+      planID: "123e4567-e89b-42d3-a456-426614174000",
+      action: "integrated",
+    },
+    status: "error",
+    error: new Tool.Error({
+      message: "Integration requires a reviewed target branch",
+      metadata: { retained: true },
+    }),
+  }
+  await run(event)
+  expect(event.error.message).toContain("targetBranch, accepted artifact and reason")
+  expect(event.error.message).toContain("for plan settlement omit taskID and integrationAttempts")
+  expect(event.error.message).toContain("Do not choose main or another branch by assumption")
+  expect(event.error.metadata).toEqual({ retained: true })
+  await run(event)
+  expect(event.error.message.match(/Next action:/g)).toHaveLength(1)
+})
+
+test("structured and partial refusals keep their facts and carry guidance in Code Mode and text", async () => {
+  const run = hooked()
+  for (const output of [
+    { refused: "PROJECT_NOT_REGISTERED" },
+    { refused: "PROFILE_INVALID", issues: ["verify command missing"] },
+    { applied: 1, refused: [{ id: "finding", reason: "already resolved" }], openCount: 2 },
+    { status: "refused", next: ["lz-fallow-config"], nothingQueued: true },
+    { status: "blocked", reason: "native effect failed" },
+    { ok: false, refusal: "PROJECT_MISSING" },
+    { status: "error", message: "Task read failed" },
+    { status: "unavailable", taskID: "missing" },
+    { status: "conflict", message: "Handoff already finalized" },
+    { status: "stale", next: "Read current review" },
+  ]) {
+    const event = {
+      tool: "lz-project-profile",
+      input: {},
+      status: "completed",
+      result: { output: output as Record<string, unknown>, content: JSON.stringify(output) },
+    }
+    await run(event)
+    expect(event.result.output).toMatchObject(output)
+    expect(event.result.output.nextAction).toContain("Next action:")
+    expect(event.result.content).toContain("Next action:")
+    expect(JSON.parse(event.result.content)).toMatchObject(output)
+    expect(JSON.parse(event.result.content).nextAction).toEqual(event.result.output.nextAction)
+    const once = structuredClone(event.result)
+    await run(event)
+    expect(event.result).toEqual(once)
+  }
+  const contentOnly = {
+    tool: "lz-submit-plan",
+    input: {},
+    status: "completed",
+    result: {
+      content: [{ type: "text", text: '{"status":"refused","code":"FALLOW_CONFIG_REQUIRED"}' }],
+    },
+  }
+  await run(contentOnly)
+  expect(contentOnly.result.content.at(-1)?.text).toContain("Next action:")
+  await run(contentOnly)
+  expect(contentOnly.result.content).toHaveLength(1)
+  expect(JSON.parse(contentOnly.result.content[0]!.text).code).toBe("FALLOW_CONFIG_REQUIRED")
+})
+
+test("history, empty refused lists and successful results do not acquire refusal instructions", async () => {
+  const run = hooked()
+  for (const output of [
+    { applied: 2, refused: [] },
+    { history: [{ status: "blocked" }] },
+    { status: "accepted" },
+    { refused: "done", nextAction: "Inspect the current plan; it is already integrated." },
+  ]) {
+    const event = {
+      tool: "lz-inspect-plan",
+      input: {},
+      status: "completed",
+      result: { output, content: JSON.stringify(output) },
+    }
+    const before = structuredClone(event.result)
+    await run(event)
+    expect(event.result).toEqual(before)
+  }
+})
+
+test("native tool failures in this project carry recovery, while foreign sessions remain untouched", async () => {
+  const run = hooked()
+  const event = {
+    tool: "shell",
+    input: {},
+    sessionID: "ses-owned",
+    status: "error",
+    error: new Tool.Error({ message: "Permission denied" }),
+  }
+  await run(event)
+  expect(event.error.message).toContain("Respect configured permissions")
+  expect(event.error.message).toContain("Next action:")
+  const foreign = {
+    ...event,
+    sessionID: "ses-foreign",
+    error: new Tool.Error({ message: "Permission denied" }),
+  }
+  await run(foreign)
+  expect(foreign.error.message).toBe("Permission denied")
+})
+
+test("an unavailable tool catalog does not replace the original refusal or prevent recovery guidance", async () => {
+  const run = hooked([], true)
+  const event = {
+    tool: "lz-plan-command",
+    input: { action: "integrated" },
+    status: "error",
+    error: new Tool.Error({ message: "Integration requires a reviewed target branch" }),
+  }
+  await run(event)
+  expect(event.error.message).toStartWith("Integration requires a reviewed target branch")
+  expect(event.error.message).toContain("Next action:")
 })
