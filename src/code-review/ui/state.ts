@@ -6,44 +6,44 @@ const Mode = Schema.Literals(["task", "attempt", "since", "live", "plan"])
 const Side = Schema.Literals(["base", "head", "staged", "unstaged", "untracked"])
 const Request = Schema.Struct({
   mode: Mode,
-  attemptID: Schema.optionalKey(Schema.String),
-  baseAttemptID: Schema.optionalKey(Schema.String),
-  headAttemptID: Schema.optionalKey(Schema.String),
-  baseComparisonID: Schema.optionalKey(Schema.String),
-  headComparisonID: Schema.optionalKey(Schema.String),
-  comparisonID: Schema.optionalKey(Schema.String),
-  planID: Schema.optionalKey(Schema.String),
+  attemptID: Schema.optional(Schema.String),
+  baseAttemptID: Schema.optional(Schema.String),
+  headAttemptID: Schema.optional(Schema.String),
+  baseComparisonID: Schema.optional(Schema.String),
+  headComparisonID: Schema.optional(Schema.String),
+  comparisonID: Schema.optional(Schema.String),
+  planID: Schema.optional(Schema.String),
 })
 
 /** A navigation into Review: a task, a comparison and optionally a file and lines to show. */
 const Target = Schema.Struct({
   requestID: Schema.String,
-  path: Schema.optionalKey(Schema.String),
-  side: Schema.optionalKey(Side),
-  startLine: Schema.optionalKey(Schema.Number),
-  endLine: Schema.optionalKey(Schema.Number),
-  comparisonID: Schema.optionalKey(Schema.String),
+  path: Schema.optional(Schema.String),
+  side: Schema.optional(Side),
+  startLine: Schema.optional(Schema.Number),
+  endLine: Schema.optional(Schema.Number),
+  comparisonID: Schema.optional(Schema.String),
   /** A source link is immutable context; unbound in-app path hints may follow a selected attempt. */
-  pinned: Schema.optionalKey(Schema.Boolean),
+  pinned: Schema.optional(Schema.Boolean),
 })
 
 const View = Schema.Struct({
   taskID: Schema.NullOr(Schema.String),
-  reference: Schema.optionalKey(Schema.String),
+  reference: Schema.optional(Schema.String),
   request: Request,
   /** A navigation not yet applied to the view. */
-  target: Schema.optionalKey(Schema.NullOr(Target)),
-  integrationID: Schema.optionalKey(Schema.String),
-  discussionThreadID: Schema.optionalKey(Schema.String),
+  target: Schema.optional(Schema.NullOr(Target)),
+  integrationID: Schema.optional(Schema.String),
+  discussionThreadID: Schema.optional(Schema.String),
   /** The file at the top of the code when the reader left. */
-  topPath: Schema.optionalKey(Schema.String),
+  topPath: Schema.optional(Schema.String),
   /** Paired panes: by width, always, or never. */
-  layout: Schema.optionalKey(Schema.Literals(["auto", "split", "unified"])),
-  wrap: Schema.optionalKey(Schema.Boolean),
+  layout: Schema.optional(Schema.Literals(["auto", "split", "unified"])),
+  wrap: Schema.optional(Schema.Boolean),
   /** The file list is expanded. */
-  files: Schema.optionalKey(Schema.Boolean),
-  open: Schema.optionalKey(Schema.Boolean),
-  size: Schema.optionalKey(Schema.Number),
+  files: Schema.optional(Schema.Boolean),
+  open: Schema.optional(Schema.Boolean),
+  size: Schema.optional(Schema.Number),
 })
 export type ReviewView = typeof View.Type
 export type ReviewNavigation = typeof Target.Type

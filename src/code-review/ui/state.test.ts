@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { initialReviewView, navigate } from "./state.ts"
+import { Schema } from "effect"
+import { initialReviewView, navigate, reviewStores } from "./state.ts"
 
 describe("Review navigation state", () => {
   test("keeps explicit attempt and source context while preserving reader preferences", () => {
@@ -46,5 +47,45 @@ describe("Review navigation state", () => {
       startLine: 4,
     })
     expect(next.target).toMatchObject({ path: "src/file.ts", pinned: true })
+  })
+})
+
+test("task navigation remains valid for the actual persisted Review store", () => {
+  const projectDirectory = "/project"
+  const previous = {
+    ...initialReviewView,
+    taskID: "prior-task",
+    integrationID: "prior-integration",
+    topPath: "src/prior.ts",
+  }
+  const next = navigate(previous, { projectDirectory, taskID: "next-task" })
+  const value = { projects: { [projectDirectory]: next } }
+  const encode = Schema.encodeSync(reviewStores.reviewView.schema)
+  expect(() => encode(value)).not.toThrow()
+  const decoded = Schema.decodeUnknownSync(reviewStores.reviewView.schema)(
+    JSON.parse(JSON.stringify(encode(value))),
+  )
+  expect(decoded.projects[projectDirectory]?.taskID).toBe("next-task")
+  expect(decoded.projects[projectDirectory]?.integrationID).toBeUndefined()
+  expect(decoded.projects[projectDirectory]?.topPath).toBeUndefined()
+})
+
+test("clearing optional Review selections can round-trip through persisted settings", () => {
+  const value = {
+    projects: {
+      "/project": {
+        taskID: "task",
+        request: { mode: "attempt" as const, attemptID: undefined },
+        integrationID: undefined,
+        discussionThreadID: undefined,
+        topPath: undefined,
+        target: undefined,
+      },
+    },
+  }
+  const encode = Schema.encodeSync(reviewStores.reviewView.schema)
+  expect(() => encode(value)).not.toThrow()
+  expect(JSON.parse(JSON.stringify(encode(value)))).toEqual({
+    projects: { "/project": { taskID: "task", request: { mode: "attempt" } } },
   })
 })
