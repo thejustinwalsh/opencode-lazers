@@ -154,6 +154,34 @@ test("fields no stored counter answers are left out, not scanned", async () => {
   }
 })
 
+test("tool continuations ignore earlier rows that fill a short tail window", async () => {
+  const { f } = await project()
+  for (const sort of ["recent", "schedule"] as const) {
+    const expected = await queryTaskPage(f.repository, { state: "all", sort, limit: 100 })
+    for (const limit of [1, 3]) {
+      const ids: string[] = []
+      let cursor: string | undefined
+      do {
+        const page = await queryTaskPage(f.repository, { state: "all", sort, limit, cursor })
+        expect(page.tasks.length).toBeGreaterThan(0)
+        expect(page.tasks.length).toBeLessThanOrEqual(limit)
+        ids.push(...page.tasks.map((task) => task.taskID))
+        expect(new Set(ids).size).toBe(ids.length)
+        cursor = page.nextCursor ?? undefined
+      } while (cursor)
+      expect(ids).toEqual(expected.tasks.map((task) => task.taskID))
+      const end = await queryTaskPage(f.repository, {
+        state: "all",
+        sort,
+        limit,
+        cursor: ids.at(-1),
+      })
+      expect(end.tasks).toEqual([])
+      expect(end.nextCursor).toBeNull()
+    }
+  }
+})
+
 test("a process with no schedule owner indexes the project before answering", async () => {
   const f: Fixture = openFixture()
   cleanups.push(() => f.close())

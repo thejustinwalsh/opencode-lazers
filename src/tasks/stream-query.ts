@@ -270,8 +270,11 @@ export async function queryTaskPage(
         ),
       )
       if (query.cursor) {
-        if (rows[0]?.task_id !== cursor.taskID) throw new Error("Invalid task cursor")
-        rows.shift()
+        // A short tail window fills from its earlier edge. Those leading rows
+        // precede the continuation marker and must not repeat on this page.
+        const marker = rows.findIndex((row) => row.task_id === cursor.taskID)
+        if (marker < 0) throw new Error("Invalid task cursor")
+        rows.splice(0, marker + 1)
       }
       const page = rows.slice(0, query.limit)
       const more = rows.length > query.limit
