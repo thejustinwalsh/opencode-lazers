@@ -28,6 +28,8 @@ The tool inventory now registers all 53 LAZERS model tools, including planning, 
 
 `addToolRecovery()` preserves structured output, text-block results, original facts, and JSON parsing for Code Mode. Successful calls and historical failure records remain unchanged. Repeated hooks do not append duplicate notices. An unavailable tool catalog cannot replace the original error or prevent recovery instructions. Managed usage inputs now retain their Zod declarations for usage/error explanations.
 
+The argument explanation also preserves the original error message: a permission refusal with invalid arguments must not become an input-only error. A regression covers that combination.
+
 ## Scheduler behavior
 
 `CommandPipeline.runCommand()` throws on a refused call before the successful `commandWakesScheduler()` path. This does not transition the plan to failed or cancel its work.
@@ -44,3 +46,7 @@ The new behavior test `a refused integration leaves accepted work reviewable and
 - Initial baseline invocation accidentally selected Bun 1.3.14 outside this repository and failed before the relevant assertion; that invocation is not used as baseline evidence. The explicit 1.4.4 rerun reproduced both exact assertion failures.
 
 Native activation must compose these changes with Architect's LZ-293 candidate. Do not replace its reserved candidate with a main-only build or reload the Desktop window without a user request. Live settlement outcome and activated-result observations are recorded below when demonstrated.
+
+## Native settlement observation
+
+After the driver identified the missing-argument/refusal-instruction failure, Architect completed fixture B's ordinary settlement and reported fresh-worktree cleanup. A read-only DB query confirmed plan `9f057826-cb9e-42b2-98e7-c5341b7fc248` is `integrated`, reason null, artifact `5a230140b4a2bbd0d4fe0f67d3eb7ff421595f86`, with `INTEGRATION_RECORDED` at Unix milliseconds `1795985338528`. This used normal tools and driver clarification, not a production DB write. It demonstrates recovered work, not activation of the new shared hook.

@@ -66,7 +66,8 @@ export function registerToolResults(
             ? undefined
             : explainInvalidInput(event.tool, registered.input, event.input)
         const note = REPAIR_NOTE.exec(event.error.message)?.[0] ?? ""
-        const message = explained ?? event.error.message.replace(REPAIR_NOTE, "")
+        const original = event.error.message.replace(REPAIR_NOTE, "")
+        const message = explained === undefined ? original : `${original}\n\n${explained}`
         event.error = new Tool.Error({
           message: `${message}\n\n${toolRecovery(event.tool, event.input, explained !== undefined)}${note}`,
           ...(event.error.error === undefined ? {} : { error: event.error.error }),
