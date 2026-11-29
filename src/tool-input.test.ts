@@ -96,7 +96,7 @@ test("the shared after-hook explains invalid input and runtime failures without 
   expect(bad.error.message).toContain('unknown field "note"; allowed: message')
   expect(bad.error.message).toContain("Usage of lz-report-progress")
   expect(bad.error.message).toContain('{"message":"x"}')
-  expect(bad.error.message).not.toContain("Invalid arguments for tool")
+  expect(bad.error.message).toStartWith('Invalid arguments for tool "lz-report-progress"')
 
   const repaired = {
     ...bad,
@@ -269,5 +269,19 @@ test("an unavailable tool catalog does not replace the original refusal or preve
   }
   await run(event)
   expect(event.error.message).toStartWith("Integration requires a reviewed target branch")
+  expect(event.error.message).toContain("Next action:")
+})
+
+test("invalid arguments do not hide a permission refusal behind input repair guidance", async () => {
+  const run = hooked()
+  const event = {
+    tool: "lz-report-progress",
+    input: { note: "wrong field" },
+    status: "error",
+    error: new Tool.Error({ message: "Permission denied by configured project rules" }),
+  }
+  await run(event)
+  expect(event.error.message).toStartWith("Permission denied by configured project rules")
+  expect(event.error.message).toContain("message: required, missing")
   expect(event.error.message).toContain("Next action:")
 })
