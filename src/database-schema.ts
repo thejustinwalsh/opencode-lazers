@@ -133,7 +133,7 @@ export const schemaModules = {
     ],
   },
   "recovery-handoff": {
-    generation: 1,
+    generation: 2,
     source: "src/recovery/handoff/store.ts",
     tables: [
       "recovery_handoff_requests",

@@ -294,6 +294,7 @@ const HANDOFF_SCHEMA = `
   CREATE INDEX IF NOT EXISTS recovery_concerns_attempt
     ON recovery_concern_versions(project_directory, attempt_id, concern_id, version DESC);
   CREATE TABLE IF NOT EXISTS recovery_concern_dispositions (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     project_directory TEXT NOT NULL,
     disposition_id TEXT NOT NULL,
     request_id TEXT NOT NULL,
@@ -302,12 +303,13 @@ const HANDOFF_SCHEMA = `
     attempt_id TEXT NOT NULL REFERENCES runner_attempts(id),
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    PRIMARY KEY(project_directory, disposition_id),
+    UNIQUE(project_directory, disposition_id),
     UNIQUE(project_directory, request_id),
-    UNIQUE(project_directory, concern_id, version),
     FOREIGN KEY(project_directory, concern_id, version)
       REFERENCES recovery_concern_versions(project_directory, concern_id, version)
   );
+  CREATE INDEX IF NOT EXISTS recovery_concern_dispositions_version
+    ON recovery_concern_dispositions(project_directory, concern_id, version, sequence DESC);
   CREATE TABLE IF NOT EXISTS recovery_checkpoint_commands (
     project_directory TEXT NOT NULL,
     request_id TEXT NOT NULL,
@@ -369,7 +371,28 @@ const HANDOFF_MODULE = schemaModules["recovery-handoff"]
 
 /** Install the durable handoff tables as part of the coordinated startup transaction. */
 export function installHandoffSchema(db: Database): void {
+  // Generation 1 kept one decision per concern version and no order. Decisions are append-only:
+  // every stored one is kept, in the order it was made.
+  const ordered = db
+    .query<{ name: string }, []>("PRAGMA table_info(recovery_concern_dispositions)")
+    .all()
+    .map((column) => column.name)
+  const legacy = ordered.length > 0 && !ordered.includes("sequence")
+  if (legacy)
+    db.exec(
+      "ALTER TABLE recovery_concern_dispositions RENAME TO recovery_concern_dispositions_legacy",
+    )
   db.exec(HANDOFF_SCHEMA)
+  if (!legacy) return
+  const columns =
+    "project_directory,disposition_id,request_id,concern_id,version,attempt_id,payload,created_at"
+  db.exec(`
+    INSERT INTO recovery_concern_dispositions(${columns})
+      SELECT ${columns} FROM recovery_concern_dispositions_legacy ORDER BY rowid;
+    DROP TABLE recovery_concern_dispositions_legacy;
+  `)
+  // Its queue trigger went with the dropped table.
+  installScheduleTriggers(db)
 }
 
 export class HandoffStore {
@@ -1407,7 +1430,8 @@ export class HandoffStore {
         dispositions: db
           .query<RecoveryPayloadRow, [string, string]>(
             `SELECT payload FROM recovery_concern_dispositions
-             WHERE project_directory=? AND concern_id=? ORDER BY version DESC LIMIT 100`,
+             WHERE project_directory=? AND concern_id=?
+             ORDER BY version DESC, sequence DESC LIMIT 100`,
           )
           .all(this.repository.projectDirectory, concern.concernID)
           .map((item) => RecoveryDispositionRecord.parse(JSON.parse(item.payload))),
@@ -1457,7 +1481,19 @@ export class HandoffStore {
               message: "requestID already identifies a different disposition",
             }
       }
-      // A decision covers the concern's latest recorded version.
+      if (
+        db
+          .query(
+            "SELECT 1 FROM recovery_concern_dispositions WHERE project_directory=? AND disposition_id=?",
+          )
+          .get(this.repository.projectDirectory, parsed.dispositionID)
+      )
+        return {
+          status: "conflict" as const,
+          message: "dispositionID already identifies another disposition; use a new one",
+        }
+      // A decision covers the concern's latest recorded version. A later one on the same version
+      // supersedes it; every decision stays in the history.
       const latestRow = this.latestConcernRow(db, parsed.concernID)
       if (!latestRow) throw new Error("Recovery concern does not exist in this project")
       const concern = RecoveryConcernRecord.parse(JSON.parse(latestRow.payload))

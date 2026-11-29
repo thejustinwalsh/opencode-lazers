@@ -856,6 +856,46 @@ test.each([false, true])(
   },
 )
 
+test("the newest decision on a concern version is the one that holds", async () => {
+  const f = fixture()
+  const grind = runningTask(f, 3)
+  const { fence } = f.reconciler("scheduler")
+  detector(f).evaluate("scheduler", fence)
+  const concern = (await collect(f))[0]!.concern!
+  const acknowledge = () =>
+    new HandoffStore(f.repository, () =>
+      new Date(f.clock.at).toISOString(),
+    ).recordRecoveryDisposition(
+      {
+        requestID: crypto.randomUUID(),
+        dispositionID: crypto.randomUUID(),
+        concernID: concern.concernID,
+        decision: "acknowledge",
+        reason: "Settled",
+        evidenceBoundary: concern.boundary,
+      },
+      ARCHITECT,
+    )
+  const advance = () => {
+    f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+    recordedCheck(f, grind)
+  }
+  // Acknowledged after the follow-up, with the rule matching and then cleared: no follow-up is due.
+  followUp(f, concern, condition)
+  expect(acknowledge().status).toBe("recorded")
+  advance()
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+  setTokens(f, grind.attemptID, 0)
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+  // Promised again after the acknowledgement: it returns, once.
+  followUp(f, concern, condition)
+  advance()
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([
+    { concernID: concern.concernID, ruleID: concern.ruleID, version: 2 },
+  ])
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+})
+
 test("a promised time returns whether or not the task changed", async () => {
   const f = fixture()
   const grind = runningTask(f, 3)
