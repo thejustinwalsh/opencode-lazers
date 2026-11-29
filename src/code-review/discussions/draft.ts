@@ -21,6 +21,18 @@ const isArchitect = (session: SessionInfo, projectID: string) =>
   session.agent === "architect" &&
   session.time.archived === undefined
 
+type ArchitectDestination =
+  | { status: "available"; sessionID: string }
+  | { status: "unavailable"; reason: "no-architect" | "session-unavailable" }
+
+const availableDestination = (sessionID: string): ArchitectDestination => ({
+  status: "available",
+  sessionID,
+})
+const unavailableDestination = (
+  reason: "no-architect" | "session-unavailable" = "session-unavailable",
+): ArchitectDestination => ({ status: "unavailable", reason })
+
 function plannedOwner(runner: RunnerStore, taskID: string): string | undefined {
   const repository = runner.repository
   return repository.read((db) => {
@@ -54,19 +66,68 @@ async function getSession(
   }
 }
 
+async function currentProjectSession(
+  context: SessionContext,
+  sessionID: string,
+  projectID: string,
+): Promise<SessionInfo | undefined> {
+  const session = await getSession(context, sessionID)
+  return session?.id === sessionID && session.projectID === projectID ? session : undefined
+}
+
+async function currentArchitectSession(
+  context: SessionContext,
+  sessionID: string,
+  projectID: string,
+): Promise<string | undefined> {
+  const session = await getSession(context, sessionID)
+  return session && session.id === sessionID && isArchitect(session, projectID)
+    ? session.id
+    : undefined
+}
+
 async function currentArchitect(
   context: SessionContext,
   projectID: string,
   owner: string | undefined,
-): Promise<
-  | { status: "available"; sessionID: string }
-  | { status: "unavailable"; reason: "no-architect" | "session-unavailable" }
-> {
-  if (!owner) return { status: "unavailable", reason: "no-architect" }
-  const session = await getSession(context, owner)
-  if (session && isArchitect(session, projectID))
-    return { status: "available", sessionID: session.id }
-  return { status: "unavailable", reason: "session-unavailable" }
+): Promise<ArchitectDestination> {
+  if (!owner) return unavailableDestination("no-architect")
+  const sessionID = await currentArchitectSession(context, owner, projectID)
+  return sessionID ? availableDestination(sessionID) : unavailableDestination()
+}
+
+async function taskOriginArchitect(
+  context: SessionContext,
+  projectID: string,
+  projectDirectory: string,
+  taskOrigin: {
+    projectID: string
+    projectDirectory: string
+    sessionID: string
+  },
+): Promise<ArchitectDestination> {
+  if (!taskOrigin.sessionID) return unavailableDestination("no-architect")
+  if (taskOrigin.projectID !== projectID || taskOrigin.projectDirectory !== projectDirectory)
+    return unavailableDestination()
+  const sessionID = await currentArchitectSession(context, taskOrigin.sessionID, projectID)
+  return sessionID ? availableDestination(sessionID) : unavailableDestination()
+}
+
+async function unplannedArchitect(
+  context: SessionContext,
+  projectID: string,
+  projectDirectory: string,
+  callerSessionID: string,
+  taskOrigin: {
+    projectID: string
+    projectDirectory: string
+    sessionID: string
+  },
+): Promise<ArchitectDestination> {
+  const caller = await currentProjectSession(context, callerSessionID, projectID)
+  if (!caller) return unavailableDestination()
+  if (isArchitect(caller, projectID)) return availableDestination(caller.id)
+  return taskOriginArchitect(context, projectID, projectDirectory, taskOrigin)
 }
 
 /** Prepare a user-sendable draft; it never creates or adopts a native session. */
@@ -76,6 +137,7 @@ export async function prepareReviewDraft(input: {
   runner: RunnerStore
   store: CodeReviewDiscussionStore
   projectID: string
+  sessionID: string
   thread: CodeReviewThread
   intent: "ask" | "request-fix"
 }): Promise<CodeReviewDraft> {
@@ -84,11 +146,16 @@ export async function prepareReviewDraft(input: {
   if (!task) throw new Error("Review task is unavailable in this project")
   const reference = input.repository.referenceFor(thread.taskID) ?? thread.taskID
   const comments = input.store.latestComments(thread.id, 20)
-  const session = await currentArchitect(
-    input.context,
-    input.projectID,
-    plannedOwner(input.runner, thread.taskID),
-  )
+  const owner = plannedOwner(input.runner, thread.taskID)
+  const session = owner
+    ? await currentArchitect(input.context, input.projectID, owner)
+    : await unplannedArchitect(
+        input.context,
+        input.projectID,
+        input.repository.projectDirectory,
+        input.sessionID,
+        task.provenance,
+      )
   const line = thread.anchor.range.startLine
   const end = thread.anchor.range.endLine
   const noteParts = [
