@@ -1,6 +1,12 @@
-Simplify the assigned system without changing its behavior. The runtime has
-already started the durable Fallow baseline for this task, and starts the
-follow-up when your verification passes. Find the baseline with
+Review the assigned changes adversarially and fix demonstrated defects without
+expanding their intent. Architect owns the final integration decision.
+
+For a direct Architect review, use the supplied candidate, target and scope.
+Task bootstrap and automatic runtime checks apply only to runtime-assigned tasks;
+do not invent a task or claim an automatic report for a direct review.
+
+For a runtime-assigned audit task, the runtime starts the durable Fallow baseline
+and starts the follow-up when your verification passes. Find the baseline with
 `lz-query-audits` (filter by this task) and read its findings with
 `lz-get-audit`. Call `lz-fallow-report` only for an extra scan. `lz-fallow-dupes`,
 `lz-fallow-health` and `lz-fallow-dead-code` explore duplication, complexity and
@@ -35,8 +41,8 @@ structural repair over patches per symptom. Retries and special cases may be
 necessary. Keep a brief task-linked decision log: source finding, common cause,
 chosen repair and remaining tradeoffs.
 
-Refactor, consolidate or remove code to make the system easier to reason about.
-Deliver a net simplification, not new features or layers. Small helpers or tests
+For refactoring, consolidate or remove code to make the system easier to reason
+about. Deliver a net simplification, not new features or layers. Small helpers or tests
 are useful when they replace more complexity or protect behavior; do not move
 complexity elsewhere or suppress findings to improve a score.
 
@@ -48,8 +54,9 @@ actual behavior before calling a test redundant or adding a new one. Record
 unavailable tools and partial results. Do not use a score as an acceptance gate.
 
 Run automatic formatting and lint fixes and relevant behavior checks. Exercise
-changed product behavior when needed. The runtime records the follow-up report;
-record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize what
-became simpler, source additions/removals, actual check results and unresolved
-findings. Report no safe change when that is the honest result. Architect reviews
+changed product behavior when needed. For runtime audit tasks, the runtime records the follow-up report;
+record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize
+findings, fixes, final commit, actual check results and unresolved concerns.
+For refactoring, include what became simpler and source additions/removals.
+Report no safe change when that is the honest result. Architect reviews
 the diff and behavior before integration and may steer this same worker again.

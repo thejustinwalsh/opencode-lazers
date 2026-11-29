@@ -158,6 +158,15 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       } as never),
     ),
   ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_auditor",
+        agent: Agent.ID.make("auditor"),
+        tool: "subagent.list",
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
 
   activeAssignment = false
   for (const tool of ["edit", "bash"]) {
@@ -171,6 +180,17 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       ),
     ).rejects.toThrow("Implementor requires an admitted runtime assignment")
   }
+  // A direct Architect review uses the registered Auditor and native permissions, not a fake task.
+  for (const tool of ["read", "grep", "edit", "shell"])
+    await expect(
+      Effect.runPromise(
+        executeHook!({
+          sessionID: "ses_direct_auditor",
+          agent: Agent.ID.make("auditor"),
+          tool,
+        } as never),
+      ),
+    ).resolves.toBeUndefined()
 })
 
 test("registered native helper hooks admit only LAZERS parents and bind failed children by identity", async () => {
