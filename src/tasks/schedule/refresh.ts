@@ -3,8 +3,8 @@ import { planPrioritySortSQL } from "../../runner/priority.ts"
 import { reservationPatterns } from "../../runner/scope.ts"
 import {
   amendedEditScope,
-  effectsCompleted,
   heldReservation,
+  narrowingDelivered,
   type ScopeAmendmentRecord,
 } from "../../runner/scope-narrowing/model.ts"
 import { PlanInput } from "../../runner/schema.ts"
@@ -166,10 +166,8 @@ function reservationScope(db: Database, taskID: string): string[] {
   const record: ScopeAmendmentRecord | undefined = amendment
     ? JSON.parse(amendment.payload)
     : undefined
-  return heldReservation(
-    reservationPatterns(amendedEditScope(write, record), create),
-    record,
-    (effectIDs) => effectsCompleted(db, effectIDs),
+  return heldReservation(reservationPatterns(amendedEditScope(write, record), create), record, () =>
+    narrowingDelivered(db, taskID),
   )
 }
 

@@ -136,6 +136,26 @@ export class EffectReconciliation {
       update.projectID !== this.projectID
     )
       throw new Error("Scope instruction no longer matches its owned attempt")
+    // One native entry carries the attempt's whole scope; a newer instruction replaces this one,
+    // so this older text is never written over it. Settled as skipped, not as delivered.
+    const newest = this.store
+      .effects(effect.plan_id)
+      .filter((item) => item.kind === "scope-instruction" && item.attempt_id === attempt.id)
+      .at(-1)
+    if (newest && newest.id !== effect.id) {
+      this.receipt(
+        effect,
+        {
+          skipped: true,
+          reason: "Superseded by a newer scope instruction",
+          supersededBy: newest.id,
+          sessionID: update.sessionID,
+          key: update.key,
+        },
+        fence,
+      )
+      return true
+    }
     if (
       plan.state === "cancelling" ||
       terminal.has(plan.state) ||

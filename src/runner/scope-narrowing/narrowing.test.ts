@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { TaskRepository } from "../../storage.ts"
 import { getTaskDetail } from "../../tasks/stream-query.ts"
@@ -297,4 +297,137 @@ test("an edit outside the narrowed scope holds at verification", async () => {
   const plan = f.store.plan(planID)!
   expect(plan.state).toBe("blocked")
   expect(plan.reason ?? "").toContain("src/a/late.txt")
+})
+
+const single = { ...broad, taskFiles: [broad.taskFiles[0]!] }
+
+test("narrow, re-widen and narrow again with the same scope and reason are distinct operations", async () => {
+  const f = fixture(single)
+  const planID = f.receipt.planID
+  const a = f.tasks[0]!
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  const attempt = f.store.attempts(planID)[0]!
+  await f.runtime.command(narrow(planID, a.id, ["src/a/**"], "narrow-1"), "owner")
+  await drive(f.runtime, 2)
+  await f.runtime.command(
+    {
+      requestID: "widen-back",
+      planID,
+      action: "amend-scope",
+      taskID: a.id,
+      scopeAdditions: ["src/**"],
+      reason: "Reviewed: the original scope is needed again.",
+    },
+    "owner",
+  )
+  await drive(f.runtime, 2)
+  expect(f.store.effectiveWriteScope(a.id)).toEqual(["src/a/**", "src/**"])
+  const again = narrow(planID, a.id, ["src/a/**"], "narrow-2")
+  const result = await f.runtime.command(again, "owner")
+  expect(result).toMatchObject({ status: "scope-narrowed", removals: ["src/**"] })
+  expect(await f.runtime.command(again, "owner")).toEqual(result)
+  await drive(f.runtime, 2)
+  const effects = f.store.effects(planID).filter((item) => item.kind === "scope-instruction")
+  expect(effects).toHaveLength(3)
+  expect(effects.every((item) => JSON.parse(item.receipt!).nativeEntryConfirmed)).toBe(true)
+  // One native entry per attempt, upserted: the wider instruction does not outlive the narrowing.
+  const entries = [...f.instructions.get(attempt.session_id)!.entries()]
+  expect(entries).toEqual([[`lazers-scope-${attempt.id}`, expect.stringContaining("narrowed")]])
+  expect(f.store.effectiveReservationScope(a.id)).toEqual(["src/a/**"])
+  expect(f.store.attempts(planID).map((item) => item.id)).toEqual([attempt.id])
+})
+
+test("a lost update reply holds the broad reservation until reconcile confirms the same keyed entry", async () => {
+  const f = fixture(broad)
+  const planID = f.receipt.planID
+  const [a, b] = f.tasks as [(typeof f.tasks)[0], (typeof f.tasks)[0]]
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  const update = f.host.updateInstruction
+  let lose = true
+  f.host.updateInstruction = async (input) => {
+    await update(input)
+    if (lose) throw new Error("Native update response lost")
+  }
+  await f.runtime.command(narrow(planID, a.id, ["src/a/**"]), "owner")
+  await drive(f.runtime, 3)
+  expect(f.store.effects(planID).find((item) => item.kind === "scope-instruction")!.state).toBe(
+    "uncertain",
+  )
+  expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  lose = false
+  await f.runtime.command({ requestID: "reconcile", planID, action: "reconcile" }, "owner")
+  await drive(f.runtime, 3)
+  // The same keyed entry is read back: delivery is confirmed and the hold releases at once.
+  expect(f.store.effectiveReservationScope(a.id)).toEqual(["src/a/**"])
+  // The recovery hold the uncertain reply placed on the plan is the Architect's to clear.
+  if (f.store.plan(planID)!.state === "blocked")
+    await f.runtime.command({ requestID: "resume-plan", planID, action: "reconcile" }, "owner")
+  await drive(f.runtime, 3)
+  expect(
+    f.store
+      .attempts(planID)
+      .map((item) => item.task_id)
+      .sort(),
+  ).toEqual([a.id, b.id].sort())
+  expect(projected(f.repository, b.id)?.reason ?? "").not.toContain("write scope")
+  expect(f.events.filter((event) => event.startsWith("instruction:"))).toHaveLength(1)
+})
+
+test("a live writer whose instruction settled undelivered keeps the hold until the same replacement renews it", async () => {
+  const f = fixture(broad)
+  const planID = f.receipt.planID
+  const [a, b] = f.tasks as [(typeof f.tasks)[0], (typeof f.tasks)[0]]
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  const attempt = f.store.attempts(planID)[0]!
+  await f.runtime.command(narrow(planID, a.id, ["src/a/**"]), "owner")
+  // The attempt is not executing when the runtime reconciles the instruction (production skip),
+  // then the same attempt executes again (as resume does: commands-recovery moves it to preparing).
+  const setState = (state: string) =>
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET state=? WHERE id=?").run(state, attempt.id),
+    )
+  setState("failed")
+  await f.runtime.tick()
+  const skipped = f.store.effects(planID).find((item) => item.kind === "scope-instruction")!
+  expect(JSON.parse(skipped.receipt!)).toMatchObject({ skipped: true })
+  setState("running")
+  expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
+  const renewed = await f.runtime.command(narrow(planID, a.id, ["src/a/**"], "renew"), "owner")
+  expect(renewed).toMatchObject({ status: "scope-instruction-renewed", writeScope: ["src/a/**"] })
+  expect(f.store.effects(planID).find((item) => item.id === skipped.id)!.receipt).toBe(
+    skipped.receipt,
+  )
+  expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
+  await drive(f.runtime, 3)
+  expect(f.store.effectiveReservationScope(a.id)).toEqual(["src/a/**"])
+  expect([...f.instructions.get(attempt.session_id)!.values()][0]).toContain("narrowed")
+  await drive(f.runtime, 2)
+  expect(f.store.attempts(planID).map((item) => item.task_id)).toContain(b.id)
+  expect(
+    await f.runtime.command(narrow(planID, a.id, ["src/a/**"], "nothing-owed"), "owner"),
+  ).toMatchObject({ status: "scope-unchanged" })
+})
+
+test("an attempt recorded at an alias of the project checkout cannot narrow", async () => {
+  const f = fixture(single)
+  const planID = f.receipt.planID
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  const alias = `${f.root}-alias`
+  symlinkSync(f.root, alias)
+  try {
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET workspace=? WHERE plan_id=?").run(alias, planID),
+    )
+    await expect(
+      f.runtime.command(narrow(planID, f.tasks[0]!.id, ["src/a/**"]), "owner"),
+    ).rejects.toThrow("shared checkout")
+    expect(f.store.effectiveWriteScope(f.tasks[0]!.id)).toEqual(["src/**"])
+  } finally {
+    rmSync(alias)
+  }
 })

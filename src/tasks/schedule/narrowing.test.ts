@@ -27,7 +27,7 @@ function rebuilt(f: Fixture, taskID: string) {
   return before
 }
 
-test("a narrowing's held reservation blocks in the projection until its scope instruction completes, like the runtime", () => {
+test("a narrowing's held reservation blocks in the projection until the live writer's scope instruction is confirmed, like the runtime", () => {
   const f = openFixture()
   fixtures.push(f)
   const broad = insertTask(f.repository, "wide")
@@ -66,13 +66,73 @@ test("a narrowing's held reservation blocks in the projection until its scope in
   const runner = f.reads.runner
   expect(runner.effectiveReservationScope(broad)).toEqual(["src/wide/a/**", "src/wide/**"])
   expect(String(rebuilt(f, other)?.reason)).toContain("write scope")
-  f.repository.atomic((db) => {
-    db.query("UPDATE runner_effects SET state='completed' WHERE id=?").run(effectID)
-    db.query(
-      "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'EFFECT_COMPLETED',?,3)",
-    ).run(holder, broad, JSON.stringify({ effectID, kind: "scope-instruction" }))
-  })
+  const complete = (receipt: unknown, at: number) =>
+    f.repository.atomic((db) => {
+      db.query("UPDATE runner_effects SET state='completed',receipt=? WHERE id=?").run(
+        JSON.stringify(receipt),
+        effectID,
+      )
+      db.query(
+        "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'EFFECT_COMPLETED',?,?)",
+      ).run(holder, broad, JSON.stringify({ effectID, kind: "scope-instruction" }), at)
+    })
+  // Settled without delivery (skipped) is not delivery: the broad reservation stays held.
+  complete({ skipped: true, reason: "Attempt no longer executing" }, 3)
+  expect(runner.effectiveReservationScope(broad)).toEqual(["src/wide/a/**", "src/wide/**"])
+  expect(String(rebuilt(f, other)?.reason)).toContain("write scope")
+  complete({ nativeEntryConfirmed: true, modelConsumption: "unknown" }, 4)
   expect(runner.effectiveReservationScope(broad)).toEqual(["src/wide/a/**"])
   expect(String(rebuilt(f, other)?.reason ?? "")).not.toContain("write scope")
   expect(candidate).toBeTruthy()
+})
+
+test("an attempt that ended no longer owes a narrowing instruction; a fresh attempt starts narrowed", () => {
+  const f = openFixture()
+  fixtures.push(f)
+  const broad = insertTask(f.repository, "wide")
+  const other = insertTask(f.repository, "wide/b")
+  const holder = submitPlan(f, "holder", [broad])
+  submitPlan(f, "candidate", [other])
+  const insertAttempt = (id: string, number: number) =>
+    f.repository.atomic((db) =>
+      db
+        .query(
+          `INSERT INTO runner_attempts(id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at)
+           VALUES(?,?,?,?,?,?,'/worktree',?,NULL,'{}','running',?)`,
+        )
+        .run(id, holder, broad, number, `worker-${number}`, `m-${number}`, "a".repeat(40), number),
+    )
+  f.repository.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_plans SET state='running',body=json_set(body,'$.workspaceMode','isolated')",
+      )
+      .run(),
+  )
+  insertAttempt("first", 1)
+  f.repository.atomic((db) => {
+    db.query(
+      "INSERT INTO runner_effects VALUES('old',?,?,'first','scope-instruction','uncertain','{}',NULL,0)",
+    ).run(holder, broad)
+    db.query(
+      "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'SCOPE_AMENDED',?,2)",
+    ).run(
+      holder,
+      broad,
+      JSON.stringify({
+        writeScope: ["src/wide/a/**"],
+        baseline: ["src/wide/a/**"],
+        narrowing: { reservation: ["src/wide/**"], effectIDs: ["old"] },
+      }),
+    )
+  })
+  expect(f.reads.runner.effectiveReservationScope(broad)).toContain("src/wide/**")
+  expect(String(rebuilt(f, other)?.reason)).toContain("write scope")
+  // The uncertain effect's attempt ends and a retry starts: nothing is owed to a live writer.
+  f.repository.atomic((db) =>
+    db.query("UPDATE runner_attempts SET state='failed' WHERE id='first'").run(),
+  )
+  insertAttempt("second", 2)
+  expect(f.reads.runner.effectiveReservationScope(broad)).toEqual(["src/wide/a/**"])
+  expect(String(rebuilt(f, other)?.reason ?? "")).not.toContain("write scope")
 })

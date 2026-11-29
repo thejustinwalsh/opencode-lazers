@@ -6,6 +6,8 @@ import { fingerprint } from "../identity.ts"
 import { scopePatternsConflict } from "./artifacts.ts"
 import { classifyChanges } from "./scope.ts"
 import { proveNarrowing } from "./scope-narrowing/command.ts"
+import { narrowedInstruction } from "./scope-narrowing/instruction.ts"
+import { unconfirmedScopeAttempts } from "./scope-narrowing/model.ts"
 import type { WorkerInstruction } from "./host.ts"
 import type { PlanRow } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -110,7 +112,7 @@ export class CommandsScope {
       node.task_id,
       writeScope,
       (attemptID) =>
-        `Architect-authorized additive execution scope for task ${node.task_id}, revision 1, attempt ${attemptID}. The immutable specification is unchanged.\nAdded paths: ${JSON.stringify(additions)}\nAuthorized cumulative write scope: ${JSON.stringify(writeScope)}\nReason: ${command.reason}\nContinue in this same assigned workspace; preserve legitimate dependency/test changes. All original acceptance and verification requirements still apply. This is authorization, not evidence of acceptance.`,
+        `Architect-authorized additive execution scope for task ${node.task_id}, revision 1, attempt ${attemptID}. The immutable specification is unchanged.\nAdded paths: ${JSON.stringify(additions)}\nAuthorized cumulative write scope: ${JSON.stringify(writeScope)}${amendment?.baseline ? "\nThis scope replaces the original write scope; nothing beside these paths and the expected create paths is implied." : ""}\nReason: ${command.reason}\nContinue in this same assigned workspace; preserve legitimate dependency/test changes. All original acceptance and verification requirements still apply. This is authorization, not evidence of acceptance.`,
     )
     db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
     const continued = this.continueAfterDivergenceDecision(db, plan, node.task_id, caller)
@@ -136,15 +138,10 @@ export class CommandsScope {
   ) {
     const { command, caller } = ctx
     const decision = proveNarrowing(this.store, ctx, plan, taskID, replacement)
-    if (!decision) return { status: "scope-unchanged", version: plan.version }
+    if (!decision) return this.renewNarrowing(db, ctx, plan, taskID)
     const { writeScope, removals, baseline, reservation } = decision
-    const effectIDs = this.intendScopeInstructions(
-      db,
-      plan,
-      taskID,
-      writeScope,
-      (attemptID) =>
-        `Architect-narrowed execution scope for task ${taskID}, revision 1, attempt ${attemptID}. The immutable specification is unchanged.\nAuthorized write scope now (replaces the previous write scope): ${JSON.stringify(writeScope)}\nNo longer authorized: ${JSON.stringify(removals)}\nExpected new files and folders (create) and protected paths are unchanged. Nothing beside these paths is implied: edit or add only inside this write scope or the create paths, and ask the Architect to widen it (amend-scope scopeAdditions) before touching anything else.\nReason: ${command.reason}\nContinue in this same assigned workspace with your current changes. All original acceptance and verification requirements still apply.`,
+    const effectIDs = this.intendScopeInstructions(db, plan, taskID, writeScope, (attemptID) =>
+      narrowedInstruction(taskID, attemptID, writeScope, removals, command.reason!),
     )
     this.store.record(plan.id, taskID, "SCOPE_AMENDED", {
       additions: [],
@@ -166,6 +163,44 @@ export class CommandsScope {
     }
   }
   /**
+   * The same replacement again: a live writer whose newest scope instruction settled without
+   * native delivery (skipped while it was not executing, or failed) gets a fresh intent for the
+   * scope in force. Pending (intended, uncertain) delivery is left to its own reconciliation.
+   */
+  private renewNarrowing(db: Database, ctx: CommandContext, plan: PlanRow, taskID: string) {
+    const amendment = this.store.scopeAmendment(taskID)
+    const owed = new Set(
+      this.store
+        .read((reader) => unconfirmedScopeAttempts(reader, taskID))
+        .filter((attempt) => attempt.state === "completed" || attempt.state === "failed")
+        .map((attempt) => attempt.id),
+    )
+    if (!amendment?.baseline || !owed.size)
+      return { status: "scope-unchanged", version: plan.version }
+    const writeScope = this.store.effectiveWriteScope(taskID)
+    const instructionUpdates = this.intendScopeInstructions(
+      db,
+      plan,
+      taskID,
+      writeScope,
+      (attemptID) => narrowedInstruction(taskID, attemptID, writeScope, [], ctx.command.reason!),
+      owed,
+    )
+    this.store.record(plan.id, taskID, "SCOPE_INSTRUCTION_RENEWED", {
+      effectIDs: instructionUpdates,
+      writeScope,
+      reason: ctx.command.reason,
+      caller: ctx.caller,
+    })
+    db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+    return {
+      status: "scope-instruction-renewed",
+      version: plan.version + 1,
+      writeScope,
+      instructionUpdates,
+    }
+  }
+  /**
    * Commits one keyed scope instruction per prompted active attempt of the task; the fenced
    * runtime delivers it to the exact worker session and recovers lost replies.
    */
@@ -175,6 +210,7 @@ export class CommandsScope {
     taskID: string,
     writeScope: readonly string[],
     text: (attemptID: string) => string,
+    only?: ReadonlySet<string>,
   ): string[] {
     const effects = this.store.effects(plan.id)
     const ids: string[] = []
@@ -183,6 +219,7 @@ export class CommandsScope {
       .filter(
         (item) =>
           item.task_id === taskID &&
+          (!only || only.has(item.id)) &&
           (["running", "verifying"].includes(item.state) ||
             (item.state === "preparing" &&
               effects.some(
@@ -197,11 +234,22 @@ export class CommandsScope {
         attemptID: attempt.id,
         projectID: this.projectID,
         directory: attempt.workspace,
-        key: `lazers-scope-${attempt.id}-${fingerprint(writeScope)}`,
+        // One native entry per attempt: each instruction upserts the whole scope in force, so an
+        // earlier wider entry cannot outlive a narrowing.
+        key: `lazers-scope-${attempt.id}`,
         text: text(attempt.id),
       }
       const kind = "scope-instruction"
-      const id = fingerprint({ planID: plan.id, taskID, attemptID: attempt.id, kind, payload })
+      // The plan version names this command's operation: the same scope sent again by a later
+      // command is a new intent, while an exact request replay returns its recorded result.
+      const id = fingerprint({
+        planID: plan.id,
+        taskID,
+        attemptID: attempt.id,
+        kind,
+        payload,
+        planVersion: plan.version,
+      })
       // Command authorization and native-update intent commit atomically.
       // The fenced runtime owns delivery and recovery, including lost replies.
       db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'intended',?,NULL,0)").run(

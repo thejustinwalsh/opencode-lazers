@@ -24,4 +24,5 @@ test("a narrowing replaces the edit scope and holds the old reservation until de
   expect(amendedEditScope(["src/**"], narrowed)).toEqual(["src/a/**"])
   expect(heldReservation(["src/a/**"], narrowed, () => false)).toEqual(["src/a/**", "src/**"])
   expect(heldReservation(["src/a/**"], narrowed, () => true)).toEqual(["src/a/**"])
+  expect(heldReservation(["src/**"], { writeScope: ["x.ts"] }, () => false)).toEqual(["src/**"])
 })

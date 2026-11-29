@@ -34,27 +34,42 @@ export function authoredEditScope(
 
 /**
  * What the task reserves: its current reservation, plus the reservation held before a narrowing
- * whose instruction delivery has not completed (intended, uncertain or failed keeps it held).
+ * while some live writer still lacks the narrowed instruction (`narrowingDelivered`).
  */
 export function heldReservation(
   current: readonly string[],
   amendment: ScopeAmendmentRecord | undefined,
-  delivered: (effectIDs: readonly string[]) => boolean,
+  delivered: () => boolean,
 ): string[] {
   const narrowing = amendment?.narrowing
-  if (!narrowing || delivered(narrowing.effectIDs)) return [...current]
+  if (!narrowing || delivered()) return [...current]
   return [...new Set([...current, ...narrowing.reservation])]
 }
 
-/** Whether every listed effect completed: a narrowing's instruction reached each worker. */
-export function effectsCompleted(db: Database, effectIDs: readonly string[]): boolean {
-  if (!effectIDs.length) return true
-  const row = db
-    .query<{ n: number }, [string]>(
-      "SELECT COUNT(*) AS n FROM runner_effects WHERE state='completed' AND id IN (SELECT value FROM json_each(?))",
-    )
-    .get(JSON.stringify(effectIDs))
-  return (row?.n ?? 0) === new Set(effectIDs).size
+/**
+ * Live attempts of the task whose newest scope instruction is not natively confirmed: still
+ * intended or uncertain, or settled without delivery (skipped, failed). A live attempt with no
+ * scope instruction started from (or will be prompted with) the current task instructions.
+ */
+const UNCONFIRMED_LIVE_ATTEMPTS = `
+  SELECT a.id,e.state FROM runner_attempts a
+  JOIN runner_effects e ON e.rowid=(SELECT MAX(x.rowid) FROM runner_effects x
+    WHERE x.attempt_id=a.id AND x.kind='scope-instruction')
+  WHERE a.task_id=? AND a.state IN ('preparing','running','verifying')
+    AND NOT (e.state='completed' AND COALESCE(json_extract(e.receipt,'$.nativeEntryConfirmed'),0)=1)
+  ORDER BY a.rowid LIMIT 100`
+
+/** The live attempts still owed the current scope instruction (a task has very few live attempts). */
+export function unconfirmedScopeAttempts(
+  db: Database,
+  taskID: string,
+): { id: string; state: string }[] {
+  return db.query<{ id: string; state: string }, [string]>(UNCONFIRMED_LIVE_ATTEMPTS).all(taskID)
+}
+
+/** Whether every live writer of the task holds its current scope instruction. */
+export function narrowingDelivered(db: Database, taskID: string): boolean {
+  return unconfirmedScopeAttempts(db, taskID).length === 0
 }
 
 const WILDCARD = /[*?{}[\]!]/

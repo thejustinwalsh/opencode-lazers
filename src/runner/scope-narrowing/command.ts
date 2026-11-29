@@ -3,6 +3,7 @@ import { classifyChanges, type ScopeModel } from "../scope.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { narrowingProblem } from "./model.ts"
 import { workspaceChanges } from "./workspace.ts"
+import { samePhysicalWorkspace } from "../workspace-location.ts"
 
 const ACTIVE = ["preparing", "running", "verifying"]
 const PATH_LIMIT = 20
@@ -20,7 +21,7 @@ export type NarrowingDecision = {
  * The task is unstarted, or every attempt of it that ran is active in an isolated worktree with
  * every committed and working change already covered by the replacement edit scope or the
  * retained create scope. Nothing is deleted or discarded; uncovered work refuses the command.
- * Returns undefined when the replacement equals the edit scope in force.
+ * Returns undefined when the replacement equals the edit scope in force (ownership still checked).
  */
 export function proveNarrowing(
   store: RunnerStore,
@@ -33,11 +34,6 @@ export function proveNarrowing(
   const writeScope = [...new Set(replacement)]
   const problem = narrowingProblem(writeScope, previous.edit)
   if (problem) throw new Error(problem)
-  if (
-    writeScope.length === previous.edit.length &&
-    writeScope.every((pattern) => previous.edit.includes(pattern))
-  )
-    return undefined
   if (store.activeAdoptions().some((adoption) => adoption.task_id === taskID))
     throw new Error("Scope narrowing is refused while a descendant adoption owns the task")
   const attempts = store.attempts(plan.id).filter((attempt) => attempt.task_id === taskID)
@@ -46,8 +42,22 @@ export function proveNarrowing(
     throw new Error(
       "Scope narrowing requires an unstarted task or its active isolated attempt; stopped work keeps its scope",
     )
-  if (active.some((attempt) => attempt.workspace === store.repository.projectDirectory))
+  // The shared checkout by recorded mode or by physical location (aliases and symlinks resolve;
+  // an unreadable location counts as shared). Per-plan homes would compare against the plan's
+  // resolved home here instead of the project directory.
+  if (
+    active.length &&
+    (JSON.parse(plan.body).workspaceMode === "shared" ||
+      active.some((attempt) =>
+        samePhysicalWorkspace(attempt.workspace, store.repository.projectDirectory),
+      ))
+  )
     throw new Error("Scope narrowing is refused for work in the shared checkout")
+  if (
+    writeScope.length === previous.edit.length &&
+    writeScope.every((pattern) => previous.edit.includes(pattern))
+  )
+    return undefined
   // Amended patterns kept by the replacement stay amended (and keep what they released); every
   // other replacement pattern counts as authored, so naming a protected path releases nothing.
   const amended = new Set(previous.amended ?? [])

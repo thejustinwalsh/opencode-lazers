@@ -49,8 +49,8 @@ import { reservationPatterns, type ScopeModel } from "./scope.ts"
 import {
   amendedEditScope,
   authoredEditScope,
-  effectsCompleted,
   heldReservation,
+  narrowingDelivered,
   type ScopeAmendmentRecord,
 } from "./scope-narrowing/model.ts"
 import { initialSnapshot, machineVersion, transition } from "./machine.ts"
@@ -3697,14 +3697,14 @@ export class RunnerStore {
   }
   /**
    * Edit plus create: what the task reserves against concurrent work. After a narrowing, the
-   * previous reservation stays held until its instruction reached every active worker.
+   * previous reservation stays held until every live writer holds the current scope instruction.
    */
   effectiveReservationScope(taskID: string): string[] {
     const scope = this.effectiveScope(taskID)
     return heldReservation(
       reservationPatterns(scope.edit, scope.create),
       this.scopeAmendment(taskID),
-      (effectIDs) => this.read((db) => effectsCompleted(db, effectIDs)),
+      () => this.read((db) => narrowingDelivered(db, taskID)),
     )
   }
   dispatchReservations() {
