@@ -968,6 +968,7 @@ export function ReviewPanel(
                             class="lz-review-scroller"
                             label={`Code changes of ${reference() || "the task"}`}
                             items={s().items()}
+                            headerKey={s()}
                             fallback={s().fallback()}
                             mode={ctx.appearance.mode()}
                             mono={ctx.appearance.font("mono")}

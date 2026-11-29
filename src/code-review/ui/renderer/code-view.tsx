@@ -42,6 +42,8 @@ export interface ReviewCodeViewHandle {
 
 export function ReviewCodeView(props: {
   items: readonly ReviewItem[]
+  /** Changes when the displayed comparison changes while file ids stay the same. */
+  headerKey?: unknown
   mode: "light" | "dark"
   mono: string
   split: boolean
@@ -61,10 +63,16 @@ export function ReviewCodeView(props: {
   let host: HTMLDivElement | undefined
   let view: CodeView<undefined, undefined> | undefined
   let off = () => {}
-  const headers = new Map<string, { element: HTMLElement; dispose(): void }>()
+  const headers = new Map<string, { element: HTMLElement; dispose(): void; key: unknown }>()
 
   const headerFor = (id: string) => {
     let entry = headers.get(id)
+    const key = props.headerKey
+    if (entry && entry.key !== key) {
+      entry.dispose()
+      headers.delete(id)
+      entry = undefined
+    }
     if (!entry) {
       entry = createRoot((dispose) => {
         const element = document.createElement("div")
@@ -73,7 +81,7 @@ export function ReviewCodeView(props: {
         if (content instanceof Node) element.append(content)
         else if (Array.isArray(content))
           element.append(...content.filter((node): node is Node => node instanceof Node))
-        return { element, dispose }
+        return { element, dispose, key }
       })
       headers.set(id, entry)
     }
@@ -220,6 +228,22 @@ export function ReviewCodeView(props: {
         view.setItems(items)
         view.render(true)
         restoreAnchor(anchor, items)
+      },
+      { defer: true },
+    ),
+  )
+  createEffect(
+    on(
+      () => props.headerKey,
+      (key, previous) => {
+        if (!view || key === previous) return
+        const anchor = captureAnchor()
+        dropHeaders(new Set())
+        view.render(true)
+        restoreAnchor(
+          anchor,
+          untrack(() => props.items),
+        )
       },
       { defer: true },
     ),

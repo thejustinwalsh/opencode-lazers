@@ -76,7 +76,7 @@ const FILES: FixtureFile[] = [
 
 export async function createRegisteredReadingFixture(
   resources: CodeReviewFixtureResources,
-  options: { unavailablePath?: string } = {},
+  options: { additionalFiles?: number; unavailablePath?: string } = {},
 ) {
   const fixture = makeCodeReviewFixture(resources)
   const signal = new AbortController().signal
@@ -84,16 +84,31 @@ export async function createRegisteredReadingFixture(
     { taskID: fixture.taskID, mode: "task" } as never,
     signal,
   )
-  const fixtureFiles = options.unavailablePath
-    ? [
-        ...FILES,
-        {
-          path: options.unavailablePath,
-          base: "export const unavailable = 1\n",
-          head: "export const unavailable = 2\n",
-        },
-      ]
-    : FILES
+  const additionalFiles = Array.from({ length: options.additionalFiles ?? 0 }, (_, index) => {
+    const source = (revision: string) =>
+      Array.from({ length: 72 }, (_, line) => {
+        const value = line === 14 || line === 51 ? `"${revision}"` : line
+        return `export const retained${index + 1}Line${line} = ${value}\n`
+      }).join("")
+    return {
+      path: `src/retained-${String(index + 1).padStart(2, "0")}.ts`,
+      base: source("before"),
+      head: source("after"),
+    }
+  })
+  const fixtureFiles = [
+    ...FILES,
+    ...additionalFiles,
+    ...(options.unavailablePath
+      ? [
+          {
+            path: options.unavailablePath,
+            base: "export const unavailable = 1\n",
+            head: "export const unavailable = 2\n",
+          },
+        ]
+      : []),
+  ]
   const comparison = CodeReviewComparisonSchema.parse({
     ...original,
     identity: {
