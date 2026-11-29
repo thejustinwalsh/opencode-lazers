@@ -29,7 +29,6 @@ test("current pre-release Review tables preserve registered records and pinned b
     mkdirSync(dataDirectory)
     const repository = new TaskRepository(join(dataDirectory, "tasks.sqlite"), projectDirectory)
     const taskID = "75000000-0000-4000-8000-000000000001"
-    const planID = "76000000-0000-4000-8000-000000000001"
     const attemptID = "77000000-0000-4000-8000-000000000001"
     const comparisonID = "8".repeat(64)
     const blobID = "9".repeat(64)
@@ -56,31 +55,21 @@ test("current pre-release Review tables preserve registered records and pinned b
       proposal,
     })
     const runner = new RunnerStore(repository)
-    const randomUUID = Object.getOwnPropertyDescriptor(crypto, "randomUUID")
-    Object.defineProperty(crypto, "randomUUID", {
-      configurable: true,
-      value: () => planID,
-    })
-    try {
-      runner.submit(
-        {
-          requestID: "pre-release-integrated-plan",
-          objective: "Preserve an already integrated plan",
-          draft: true,
-          baseCommit: "b".repeat(40),
-          workerModel: route,
-          nodes: [{ taskID, revision: 1 }],
-          dependencies: [],
-          integrationOrder: [taskID],
-          verification: proposal.verification,
-          acceptance: proposal.acceptance,
-        },
-        "ses-pre-release-architect",
-      )
-    } finally {
-      if (randomUUID) Object.defineProperty(crypto, "randomUUID", randomUUID)
-      else Reflect.deleteProperty(crypto, "randomUUID")
-    }
+    const { planID } = runner.submit(
+      {
+        requestID: "pre-release-integrated-plan",
+        objective: "Preserve an already integrated plan",
+        draft: true,
+        baseCommit: "b".repeat(40),
+        workerModel: route,
+        nodes: [{ taskID, revision: 1 }],
+        dependencies: [],
+        integrationOrder: [taskID],
+        verification: proposal.verification,
+        acceptance: proposal.acceptance,
+      },
+      "ses-pre-release-architect",
+    )
     runner.atomic((db) => {
       db.query(
         "UPDATE runner_plans SET state='integrated',model=?,artifact=?,version=version+1 WHERE id=?",

@@ -1716,14 +1716,21 @@ test("retained verification refuses a physical destination alias of another work
   const destination = canonicalProjectWorktreePath(f.root, `retained-${operationID}-task`)
   mkdirSync(dirname(destination), { recursive: true })
   symlinkSync(old.workspace, destination, "dir")
-  const randomID = spyOn(crypto, "randomUUID").mockReturnValue(operationID)
+  // Bun's spyOn copies the inherited native method's non-configurable descriptor onto crypto.
+  const descriptor = Object.getOwnPropertyDescriptor(crypto, "randomUUID")
+  Object.defineProperty(crypto, "randomUUID", {
+    configurable: true,
+    value: () => operationID,
+  })
   try {
     await expect(
       f.runtime.command(retainedVerifyCommand(f, "physical-collision"), "owner"),
     ).rejects.toThrow("uses this task or verification checkout")
   } finally {
-    randomID.mockRestore()
+    if (descriptor) Object.defineProperty(crypto, "randomUUID", descriptor)
+    else Reflect.deleteProperty(crypto, "randomUUID")
   }
+  expect(Object.getOwnPropertyDescriptor(crypto, "randomUUID")).toEqual(descriptor)
   expect(f.store.attempts(old.planID)).toEqual([old.attempt])
   expect(f.store.plan(f.planID)?.state).toBe("blocked")
 })
