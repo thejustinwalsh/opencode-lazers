@@ -54,7 +54,9 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Finish code and evidence notes. Run the project's formatter and linter with
+Finish the coherent Done-when outcome with its code and evidence notes, or name the
+specific command, API or permission that blocks it. Commit useful source before
+verification infrastructure absorbs the work. Run the project's formatter and linter with
 automatic fixes before verification, then commit those fixes with the code.
 Run the task's declared checks and relevant behavior tests using the project's
 commands. The project verification section supplies command templates and environment
@@ -73,7 +75,7 @@ fixing (fix them, or say in one line why you leave one), and findings that were
 already in the files are context. Add a `fallow-ignore` comment only when the
 Architect told you to, or for code you add deliberately ahead of a named consuming task
 (below); anything else is fixed, not suppressed.
-As part of your normal finish steps, alongside your checks, run `lz-fallow-audit` on your working tree. Fix its errors, and fix its warnings or leave them knowingly, saying in one line why. The runtime audits again after you finish.
+As part of your normal finish steps, alongside your checks, run `lz-fallow-audit` once on your working tree. Fix its errors, and fix its warnings or leave them knowingly, saying in one line why. Rerun it when substantive fixes warrant it, not on unchanged code or only to polish warnings or docs. The runtime audits again after you finish.
 
 <!-- suppression-flow:start -->
 

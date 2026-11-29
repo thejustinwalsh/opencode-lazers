@@ -473,11 +473,13 @@ async function mountPanel(dom: Window, options: Options) {
     add: (token: unknown, value: unknown) => registrations.push({ token, value }),
     sessions: { current: () => session, list: () => [session] },
     layout: { open: () => {} },
-    stores: {
-      taskView: () => taskStore,
-      taskStateDefaults: defaultsStore,
-      modelsView: () => host.createReactiveStore({ projects: {} }),
-      trajectoryView: () => host.createReactiveStore({ projects: {} }),
+    // As the host serves them: declared global stores, and session stores through public storage.
+    stores: { taskStateDefaults: defaultsStore },
+    storage: {
+      store: (key: string, options: { scope: { session: { id: string } } }) => {
+        expect(options.scope.session.id).toBe(session.id)
+        return key === "taskView" ? taskStore : host.createReactiveStore({ projects: {} })
+      },
     },
     links: { open: () => {} },
     system: { copy: async () => {} },

@@ -24,6 +24,7 @@ import { meterReads } from "./read-meter.fixture.ts"
 import { RunnerStore } from "./store.ts"
 import { RecoveryDetector } from "../recovery/detector.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -690,6 +691,282 @@ test("an acknowledgement suppresses reviewed evidence; only materially new evide
   f.clock.at += 2 * HOUR
   expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
   expect((await collect(f))[0]!.concern!.version).toBe(3)
+})
+
+const ARCHITECT = { sessionID: "architect-1", agent: "architect", role: "architect" } as const
+
+/** The Architect's follow-up on a concern's latest version, decided on the fixture clock. */
+function followUp(
+  f: ReturnType<typeof fixture>,
+  concern: { concernID: string; boundary: { fromSequence: number; throughSequence: number } },
+  promise: { kind: "condition"; condition: string } | { kind: "at"; dueAt: string },
+) {
+  const receipt = new HandoffStore(f.repository, () =>
+    new Date(f.clock.at).toISOString(),
+  ).recordRecoveryDisposition(
+    {
+      requestID: crypto.randomUUID(),
+      dispositionID: crypto.randomUUID(),
+      concernID: concern.concernID,
+      decision: "follow-up",
+      reason: "Look again",
+      evidenceBoundary: concern.boundary,
+      followUp: promise,
+    },
+    ARCHITECT,
+  )
+  expect(receipt.status).toBe("recorded")
+}
+
+const condition = { kind: "condition", condition: "Review the next check result" } as const
+
+/** Something the task recorded, at the fixture clock. */
+const recordedCheck = (f: ReturnType<typeof fixture>, task: { planID: string; taskID: string }) =>
+  f.store.atomic((db) =>
+    db
+      .query(
+        "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'VERIFY','{}',?)",
+      )
+      .run(task.planID, task.taskID, f.clock.at),
+  )
+
+const recordedProgress = (
+  f: ReturnType<typeof fixture>,
+  task: { planID: string; taskID: string; attemptID: string },
+) =>
+  f.store.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_progress(project_directory,project_id,plan_id,task_id,attempt_id,session_id,at,source,sources_json,kind,event_ids_json,call_id,dedupe_key,payload)
+         VALUES(?,?,?,?,?,?,?,'t','[]','tool','[]',?,?,'{}')`,
+      )
+      .run(
+        f.root,
+        "project",
+        task.planID,
+        task.taskID,
+        task.attemptID,
+        `worker-${task.attemptID}`,
+        f.clock.at,
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+      ),
+  )
+
+const setTokens = (f: ReturnType<typeof fixture>, attemptID: string, tokens: number) =>
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_attempts SET token_count=? WHERE id=?").run(tokens, attemptID),
+  )
+
+function nextAttempt(
+  f: ReturnType<typeof fixture>,
+  task: { planID: string; taskID: string; attemptID: string },
+) {
+  const attemptID = crypto.randomUUID()
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_attempts SET state='failed',token_count=0 WHERE id=?").run(
+      task.attemptID,
+    )
+    db.query(
+      `INSERT INTO runner_attempts(id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at,token_count)
+       VALUES(?,?,?,?,2,?,?,?,?,NULL,'{}','running',?,0)`,
+    ).run(
+      attemptID,
+      task.planID,
+      f.root,
+      task.taskID,
+      `worker-${attemptID}`,
+      `m-${attemptID}`,
+      f.root,
+      f.base,
+      f.clock.at,
+    )
+  })
+  return attemptID
+}
+
+function manualConcern(f: ReturnType<typeof fixture>, attemptID: string, ruleID: string) {
+  const concernID = crypto.randomUUID()
+  const boundary = { fromSequence: 0, throughSequence: 0 }
+  const receipt = new HandoffStore(f.repository).recordConcern(
+    {
+      requestID: crypto.randomUUID(),
+      concernID,
+      sourceAttemptID: attemptID,
+      ruleID,
+      reason: "The worker may be solving the wrong problem",
+      evidenceBoundary: boundary,
+      evidence: [{ kind: "trajectory", reference: "the worker's last summary" }],
+    },
+    ARCHITECT,
+  )
+  expect(receipt.status).toBe("recorded")
+  return { concernID, boundary }
+}
+
+test.each([
+  [false, recordedProgress],
+  [true, recordedCheck],
+])(
+  "a condition follow-up returns on the scheduler cadence once the task changed (rule clears: %s)",
+  async (clearRule, change) => {
+    const f = fixture()
+    const grind = runningTask(f, 3)
+    const { fence } = f.reconciler("scheduler")
+    detector(f).evaluate("scheduler", fence)
+    const concern = (await collect(f))[0]!.concern!
+    const scheduler = f.reconciler("scheduler")
+    await scheduler.bundles.reconcile(fence)
+    await scheduler.delivery.deliver(fence)
+    expect(f.sent).toHaveLength(1)
+    followUp(f, concern, condition)
+    if (clearRule) setTokens(f, grind.attemptID, 0)
+    f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS - 1
+    change(f, grind)
+    expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+    f.clock.at += 1
+    expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
+    expect((await collect(f))[0]!.concern!.version).toBe(2)
+    await scheduler.bundles.reconcile(fence)
+    await scheduler.delivery.deliver(fence)
+    expect(f.sent).toHaveLength(2)
+    expect(f.sent[1]!.sessionID).toBe("architect-1")
+    expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+  },
+)
+
+test.each([false, true])(
+  "an unchanged task costs no Architect turn on its condition (rule clears: %s)",
+  async (clearRule) => {
+    const f = fixture()
+    const grind = runningTask(f, 3)
+    const { fence } = f.reconciler("scheduler")
+    detector(f).evaluate("scheduler", fence)
+    followUp(f, (await collect(f))[0]!.concern!, condition)
+    if (clearRule) setTokens(f, grind.attemptID, 0)
+    for (let pass = 0; pass < 12; pass++) {
+      f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+      expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+    }
+    expect(await collect(f)).toEqual([])
+    // The first recorded result brings it back, once.
+    recordedCheck(f, grind)
+    expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
+    expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+  },
+)
+
+test("a promised time returns whether or not the task changed", async () => {
+  const f = fixture()
+  const grind = runningTask(f, 3)
+  const { fence } = f.reconciler("scheduler")
+  detector(f).evaluate("scheduler", fence)
+  followUp(f, (await collect(f))[0]!.concern!, {
+    kind: "at",
+    dueAt: new Date(f.clock.at + HOUR).toISOString(),
+  })
+  setTokens(f, grind.attemptID, 0)
+  f.clock.at += HOUR - 1
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+  f.clock.at += 1
+  expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
+})
+
+test("a follow-up on a task-wide concern keeps its identity when a new attempt is latest", async () => {
+  const f = fixture()
+  const grind = runningTask(f, 3)
+  const { fence } = f.reconciler("scheduler")
+  detector(f).evaluate("scheduler", fence)
+  const concern = (await collect(f))[0]!.concern!
+  followUp(f, concern, condition)
+  f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+  nextAttempt(f, grind)
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([
+    { concernID: concern.concernID, ruleID: concern.ruleID, version: 2 },
+  ])
+  expect((await collect(f)).map((item) => item.concern!.concernID)).toEqual([concern.concernID])
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+})
+
+test.each([false, true])(
+  "a follow-up on an Architect's own concern returns on that concern (new attempt: %s)",
+  async (replaced) => {
+    const f = fixture()
+    const task = runningTask(f, 1)
+    const { fence } = f.reconciler("scheduler")
+    const concern = manualConcern(f, task.attemptID, "wrong-direction")
+    followUp(f, concern, condition)
+    f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+    if (replaced) nextAttempt(f, task)
+    else recordedProgress(f, task)
+    expect(detector(f).evaluate("scheduler", fence)).toEqual([
+      { concernID: concern.concernID, ruleID: "wrong-direction", version: 2 },
+    ])
+    expect((await collect(f)).map((item) => item.concern!.concernID)).toEqual([concern.concernID])
+    // Promised again on the runtime's own version: still the same concern.
+    followUp(f, (await collect(f))[0]!.concern!, condition)
+    f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+    recordedCheck(f, task)
+    expect(detector(f).evaluate("scheduler", fence)).toEqual([
+      { concernID: concern.concernID, ruleID: "wrong-direction", version: 3 },
+    ])
+  },
+)
+
+test("an Architect's concern under a rule's name returns beside that rule's own concern", async () => {
+  const f = fixture()
+  const task = runningTask(f, 1)
+  const { fence } = f.reconciler("scheduler")
+  const concern = manualConcern(f, task.attemptID, "no-file-changes")
+  followUp(f, concern, condition)
+  f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+  for (let call = 0; call < 200; call++) recordedProgress(f, task)
+  const recorded = detector(f).evaluate("scheduler", fence)
+  expect(recorded.map((item) => item.ruleID)).toEqual(["no-file-changes", "no-file-changes"])
+  expect(recorded.map((item) => item.concernID)).toContain(concern.concernID)
+  expect(new Set(recorded.map((item) => item.concernID)).size).toBe(2)
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+})
+
+test("a rule over one attempt does not follow up after another attempt replaced it", async () => {
+  const f = fixture()
+  const task = runningTask(f, 1)
+  const { fence } = f.reconciler("scheduler")
+  for (let call = 0; call < 200; call++) recordedProgress(f, task)
+  expect(
+    detector(f)
+      .evaluate("scheduler", fence)
+      .map((item) => item.ruleID),
+  ).toEqual(["no-file-changes"])
+  followUp(f, (await collect(f))[0]!.concern!, condition)
+  f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+  nextAttempt(f, task)
+  expect(detector(f).evaluate("scheduler", fence)).toEqual([])
+})
+
+test("the longest condition an Architect can record returns without stopping the detector", async () => {
+  const f = fixture()
+  const grind = runningTask(f, 3)
+  const { fence } = f.reconciler("scheduler")
+  detector(f).evaluate("scheduler", fence)
+  followUp(f, (await collect(f))[0]!.concern!, { kind: "condition", condition: "x".repeat(8_000) })
+  setTokens(f, grind.attemptID, 0)
+  f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+  recordedCheck(f, grind)
+  expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
+  expect((await collect(f))[0]!.concern!.line).toStartWith("Follow-up due: xxx")
+})
+
+test("Architect renewal does not invalidate a concern for the same worker attempt", async () => {
+  const f = fixture()
+  const grind = runningTask(f, 3)
+  const { fence } = f.reconciler("scheduler")
+  expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET owner=? WHERE id=?").run("architect-successor", grind.planID)
+    db.query("UPDATE runner_attempts SET token_count=token_count*2 WHERE id=?").run(grind.attemptID)
+  })
+  expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
 })
 
 test("the detector is idempotent across ticks and a reload, and an unanswered concern escalates once the measure doubles", async () => {

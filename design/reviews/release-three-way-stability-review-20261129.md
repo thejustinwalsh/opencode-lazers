@@ -47,6 +47,22 @@ now matches v0.2.1.
 Left to the XState writer: B3, H2, H3, H4, M7, M8. Not changed: M3–M6, host patches, service heap. Nothing was
 reloaded; the running plugin still has the old code. The layers and findings below describe the reviewed snapshot.
 
+### Recovery follow-ups (M4, M5)
+
+Reviewed and corrected the uncommitted patch. Kept: the five-minute cadence, and concerns bound to the exact
+worker rather than the coordinating Architect.
+
+| Fault in the patch                                                                          | Correction                                                                                                                                             |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M4: a condition returned every 5 minutes with nothing new                                   | It returns on that cadence once the task recorded worker progress, a task transition or a new attempt after the decision. A promised time is unchanged |
+| M5: a task-wide or Architect-recorded concern was lost after a new attempt                  | The task's attempts are read. A rule over one attempt still ends with it                                                                               |
+| M5: an Architect's concern returned under a second id                                       | A follow-up is the next version of its own concern                                                                                                     |
+| An Architect's concern named like a firing rule never returned                              | Follow-ups are read after the rules record                                                                                                             |
+| An 8,000-character condition overflowed the reason; the throw also skipped recovery bundles | Reason fits the stored bound; one evidence entry is cited. The full text stays on the decision                                                         |
+
+The new tests ran against the original patch: 7 fail. Corrected: 89 pass in 11 files on a clean copy; `bun run verify`
+and the server build exit 0. Not exercised live.
+
 ## Verdict
 
 Do not reload yet. B1, B2 and B3 can stop work, change what is accepted, or start a worker in a broken

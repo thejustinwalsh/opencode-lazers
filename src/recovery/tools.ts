@@ -148,7 +148,7 @@ export function registerRecoveryTools(
     editor.add({
       name: "lz-disposition-recovery-concern",
       description:
-        "Append an Architect acknowledgement or a concrete time/condition follow-up against the concern's latest version and an evidence boundary. Acknowledgement covers only that boundary; follow-up is durable data, not an automatic wake or task-state transition.",
+        "Record an acknowledgement or a time/condition follow-up for this concern. The scheduler returns due follow-ups to Architect; a prose condition returns on its five-minute cadence once the task has recorded something new. This does not pause or stop the worker.",
       input: ignoreLegacyVersion(
         z.strictObject({
           ...RecoveryDispositionInput.shape,

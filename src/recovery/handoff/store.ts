@@ -72,6 +72,13 @@ import type {
   RecoverySource as RecoverySourceType,
 } from "./schema.ts"
 
+/** Coordinator renewal changes attribution, not the exact worker binding. */
+function sameRecoverySource(left: RecoverySourceType, right: RecoverySourceType): boolean {
+  const { ownerSessionID: _leftOwner, ...leftBinding } = left
+  const { ownerSessionID: _rightOwner, ...rightBinding } = right
+  return canonical(leftBinding) === canonical(rightBinding)
+}
+
 type Receipt<T> =
   | { status: "created" | "recorded"; record: T }
   | { status: "replayed"; record: T }
@@ -1282,7 +1289,7 @@ export class HandoffStore {
           record.reason === parsed.reason &&
           canonical(record.evidenceBoundary) === canonical(parsed.evidenceBoundary) &&
           canonical(record.evidence) === canonical(parsed.evidence) &&
-          canonical(record.source) === canonical(source) &&
+          sameRecoverySource(record.source, source) &&
           canonical(record.recordedBy) === canonical(caller)
         return same
           ? { status: "replayed" as const, record }
@@ -1297,7 +1304,7 @@ export class HandoffStore {
         ? RecoveryConcernRecord.parse(JSON.parse(latestRow.payload))
         : undefined
       const currentVersion = latest?.version ?? 0
-      if (latest && canonical(latest.source) !== canonical(source))
+      if (latest && !sameRecoverySource(latest.source, source))
         throw new Error("A recovery concern cannot move to another source task or attempt")
       if (
         latest &&
@@ -1523,7 +1530,7 @@ export class HandoffStore {
           record.attemptID === parsed.attemptID &&
           canonical(record.evidenceBoundary) === canonical(parsed.evidenceBoundary) &&
           record.guidance === parsed.guidance &&
-          canonical(record.source) === canonical(source) &&
+          sameRecoverySource(record.source, source) &&
           canonical(record.requestedBy) === canonical(caller)
         return same
           ? { status: "replayed" as const, record }
@@ -1648,7 +1655,7 @@ export class HandoffStore {
       const row = this.resolveSourceRow(db, { attemptID: command.source.attemptID })
       if (!row) throw new Error("Checkpoint source attempt no longer exists")
       const current = this.recoverySourceFromRow(row)
-      if (canonical(current) !== canonical(command.source))
+      if (!sameRecoverySource(current, command.source))
         throw new Error("Checkpoint source identity changed before native steering")
       this.assertArchitectOwnsPlan(db, this.sourceFromRow(row, 1), caller)
       this.assertLatestRunningAttempt(db, row)
@@ -2056,7 +2063,7 @@ export class HandoffStore {
     if (!latest) return undefined
     const concern = RecoveryConcernRecord.parse(JSON.parse(latest.payload))
     const row = this.resolveSourceRow(db, { attemptID: concern.source.attemptID })
-    if (!row || canonical(this.recoverySourceFromRow(row)) !== canonical(concern.source))
+    if (!row || !sameRecoverySource(this.recoverySourceFromRow(row), concern.source))
       throw new Error("Recovery concern source is stale or no longer project-owned")
     return row
   }
