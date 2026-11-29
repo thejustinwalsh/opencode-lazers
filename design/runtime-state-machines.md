@@ -567,8 +567,8 @@ neither collides the same way. A submission is also accepted from a `verifying` 
 verification is held, which makes `takeover-submit` the exit from any verify-time hold.
 
 A takeover attempt belongs to the plan's current Architect, never to its synthetic session:
-`settleStaleAttempts` skips takeover attempts. When the Architect that started it is gone or
-archived, the plan's live owner is told once (`TAKEOVER_OWNER_CHANGED`, notice
+`settleStaleAttempts` skips takeover attempts. When the plan's owner is no longer the
+Architect that started it, the live owner is told once (`TAKEOVER_OWNER_CHANGED`, notice
 `takeover-continued`) and the plan keeps running. With no live owner the plan holds with "Takeover
 abandoned: …" (family `takeover-abandoned`, actions `takeover-submit` and `cancel`;
 `TAKEOVER_ABANDONED`), which the recovery bundle lists; any live Architect continues. While the

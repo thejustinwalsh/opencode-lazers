@@ -209,8 +209,8 @@ export class CommandsControl {
     if (!existsSync(attempt.workspace)) throw new Error("The takeover's retained workspace is gone")
   }
   /**
-   * A takeover attempt belongs to the plan's current Architect. When the session that started it
-   * is gone or archived, the plan's live owner is told once and continues in the workspace. With
+   * A takeover attempt belongs to the plan's current Architect. When the plan's owner is
+   * no longer the session that started it, the live owner is told once and continues in the workspace. With
    * no live owner the plan holds, advertising takeover-submit (any live Architect continues) and
    * cancel, and the recovery bundle lists it.
    */
@@ -220,8 +220,8 @@ export class CommandsControl {
       JSON.parse(attempt.policy) as { takeover: { architectSessionID: string; takeoverID: string } }
     ).takeover
     const architect = await this.host.session(takeover.architectSessionID)
-    if (this.validArchitect(architect)) return
     const current = this.store.plan(plan.id)!
+    if (current.owner === takeover.architectSessionID && this.validArchitect(architect)) return
     if (this.validArchitect(await this.host.session(current.owner))) {
       const moved = { attemptID: attempt.id, architectSessionID: current.owner }
       this.store.atomic(() => {

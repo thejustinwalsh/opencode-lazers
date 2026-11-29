@@ -594,6 +594,19 @@ test("takeover: a replaced owner is told once and continues without a hold", asy
   expect(f.store.attempts(plan.id).find((a) => a.id === taken.attemptID)!.state).toBe("accepted")
 })
 
+test("takeover: a plan reassigned while its first Architect is still live tells the new owner once", async () => {
+  const { f, worker } = await takeoverFixture()
+  await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  f.sessions.set("owner-2", { ...structuredClone(f.sessions.get("owner")!), id: "owner-2" })
+  const told = () => f.notifications.filter((n) => n.text.includes("takeover-continued"))
+  await drive(f.runtime, 2)
+  expect(told()).toHaveLength(0)
+  f.store.adoptPlanOwner(f.receipt.planID, "owner", "owner-2")
+  await drive(f.runtime, 4)
+  expect(told().map((n) => n.sessionID)).toEqual(["owner-2"])
+  expect(f.store.plan(f.receipt.planID)).toMatchObject({ state: "running", reason: null })
+})
+
 test("takeover: amend-scope instructs no one and the result is accepted under the amended scope", async () => {
   const { f, worker } = await takeoverFixture()
   const taken = await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
