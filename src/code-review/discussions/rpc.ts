@@ -204,6 +204,7 @@ export function registerCodeReviewDiscussions(
               runner,
               store,
               projectID,
+              sessionID: request.sessionID,
               thread,
               intent: request.intent,
             })
