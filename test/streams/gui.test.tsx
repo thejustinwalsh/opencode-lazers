@@ -23,6 +23,7 @@ const globals = [
   "Event",
   "MouseEvent",
   "navigator",
+  "requestAnimationFrame",
 ] as const
 const previous = new Map<string, PropertyDescriptor | undefined>()
 let mount!: typeof import("./dom-entry.tsx").harness
@@ -35,7 +36,10 @@ beforeAll(async () => {
   pool = testPool(seeded.path)
   for (const name of globals) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { configurable: true, value: dom[name] })
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      value: name === "requestAnimationFrame" ? dom.requestAnimationFrame.bind(dom) : dom[name],
+    })
   }
   const outDir = fileURLToPath(new URL("../../node_modules/.cache/streams-dom", import.meta.url))
   await build({

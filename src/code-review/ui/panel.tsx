@@ -40,12 +40,10 @@ import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
-import { CodeReviewIntegrationSchema } from "../integrations/contract.ts"
-import type { GuiStream } from "../../streams/gui.ts"
-import type { integrationWindowColumns } from "../../streams/sources/code-review-integrations-ref.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { integrationLabel } from "./integrations/label.ts"
 import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
+import { createIntegrationCatalog } from "./integrations/catalog.ts"
 import { createSinceHeadSelection } from "./integrations/since-head-selection.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
@@ -353,41 +351,11 @@ export function ReviewPanel(
     },
     ({ t, id }, signal) => t.lineage!(id, signal),
   )
-  const [integrationCatalog, setIntegrationCatalog] =
-    createSignal<GuiStream<typeof integrationWindowColumns>>()
-  let slideIntegrations = (_direction: number) => {}
-  createKeyed(
-    () => {
-      const integrations = transport()?.integrations
-      const id = taskID()
-      return integrations && id ? { integrations, id } : undefined
-    },
-    ({ integrations, id }) => {
-      const stream = integrations.stream(id)
-      setIntegrationCatalog(stream)
-      let moving = false
-      createEffect(() => {
-        stream.items()
-        stream.error()
-        moving = false
-      })
-      slideIntegrations = (direction) => {
-        if (moving || !stream.loaded()) return
-        if (direction > 0 && !stream.after()) return
-        if (direction < 0 && !stream.before()) return
-        moving = true
-        stream.slide(direction * Math.max(1, stream.items().length - 1))
-      }
-      onCleanup(() => {
-        slideIntegrations = () => {}
-        setIntegrationCatalog(undefined)
-      })
-    },
-    {
-      equals: (a, b) => a.integrations === b.integrations && a.id === b.id,
-      otherwise: () => setIntegrationCatalog(undefined),
-    },
-  )
+  const integrationCatalog = createIntegrationCatalog({
+    taskID,
+    transport: () => transport()?.integrations,
+  })
+  const integrationEntries = integrationCatalog.entries
   const integratedComparison = createLatest(
     () => {
       const t = transport()
@@ -754,7 +722,7 @@ export function ReviewPanel(
       choices.historyMoreError(),
       choices.baselineMoreError(),
       comparisonError(),
-      integrationCatalog()?.error(),
+      integrationCatalog.error(),
       session()?.error(),
     ].filter(Boolean)
     return errors.length ? String((errors[0] as Error)?.message ?? errors[0]) : undefined
@@ -796,12 +764,6 @@ export function ReviewPanel(
       attempts: attemptOptions(),
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
-  const integrationEntries = () => {
-    return (integrationCatalog()?.items() ?? []).flatMap((row) => {
-      const parsed = CodeReviewIntegrationSchema.safeParse(row.integration_json)
-      return parsed.success && parsed.data.taskID === taskID() ? [parsed.data] : []
-    })
-  }
   const integrationOptions = () => {
     const entries = integrationEntries()
     if (!entries.length && !view().integrationID) return []
@@ -864,6 +826,7 @@ export function ReviewPanel(
     revisions,
     attempts: attemptOptions,
     integrations: integrationEntries,
+    locate: integrationCatalog.locate,
     transport,
     refresh: retries,
     apply: setRequest,
@@ -1038,7 +1001,7 @@ export function ReviewPanel(
               sinceHeadValue={sinceHeadSelection()}
               integrationOptions={integrationOptions()}
               integrationID={view().integrationID}
-              slideIntegrations={slideIntegrations}
+              slideIntegrations={integrationCatalog.slide}
               currentSinceBaseValue={currentSinceBaseValue()}
               latestAttemptID={latestRetainedAttemptID()}
               historyHasMore={choices.historyHasMore()}

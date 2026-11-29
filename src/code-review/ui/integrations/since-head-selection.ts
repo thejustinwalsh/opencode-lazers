@@ -38,6 +38,8 @@ export function createSinceHeadSelection(input: {
   revisions: () => readonly Revision[]
   attempts: () => readonly AttemptChoice[]
   integrations: () => readonly CodeReviewIntegration[]
+  /** Show the landed work that follows this one; the reviewed baseline may be in no loaded window. */
+  locate(integration: CodeReviewIntegration): void
   transport: () => ReviewTransport | undefined
   refresh: () => number
   apply(request: ReviewRequest): void
@@ -77,6 +79,7 @@ export function createSinceHeadSelection(input: {
       const base = await transport.baseline(taskID, baseComparisonID, signal)
       return {
         key,
+        base,
         choices: await sinceLandedHeadChoices({
           taskID,
           baseComparisonID,
@@ -90,6 +93,10 @@ export function createSinceHeadSelection(input: {
       }
     },
   )
+  createEffect(() => {
+    const result = latest.latest
+    if (result?.base && result.key === landedInput()?.key) input.locate(result.base)
+  })
   const currentChoices = () => {
     const current = landedInput()
     const result = latest.latest
