@@ -78,43 +78,34 @@ function integration(taskID: string, associatedTarget = target): CodeReviewInteg
   }
 }
 
-test("Plan/PR association reads the target through plan task integrations", async () => {
+test("Plan/PR association reads the canonical plan target", async () => {
   const requested: string[] = []
   const transport = {
-    list: async (taskID: string) => {
-      requested.push(taskID)
-      return {
-        integrations: taskID === taskA ? [] : [integration(taskID)],
-        nextCursor: null,
-      }
+    planTarget: async (taskID: string, selectedPlanID: string) => {
+      requested.push(taskID, selectedPlanID)
+      return target
     },
   } as unknown as ReviewIntegrationsTransport
-
   const result = await resolvePlanScopeAssociation({
     comparison: comparison(),
     projectID,
     integrations: transport,
     signal: new AbortController().signal,
   })
-
-  expect(requested).toEqual([taskA, taskB])
-  expect(result).toEqual({
-    status: "available",
-    target,
-    baseRevision,
-    headRevision,
-  })
+  expect(requested).toEqual([taskB, planID])
+  expect(result).toEqual({ status: "available", target, baseRevision, headRevision })
 })
 
-test("Plan/PR association refuses a different project's target or a mismatched base", async () => {
-  const differentProject = { ...target, projectID: "other" }
-  const mismatchedBase = { ...target, baseRevision: "d".repeat(40) }
-  for (const invalidTarget of [differentProject, mismatchedBase]) {
+test("Plan/PR association refuses a foreign target or mismatched base", async () => {
+  for (const invalidTarget of [
+    { ...target, projectID: "other" },
+    { ...target, baseRevision: "d".repeat(40) },
+  ]) {
     const result = await resolvePlanScopeAssociation({
       comparison: comparison(),
       projectID,
       integrations: {
-        list: async () => ({ integrations: [integration(taskA, invalidTarget)], nextCursor: null }),
+        planTarget: async () => invalidTarget,
       } as unknown as ReviewIntegrationsTransport,
       signal: new AbortController().signal,
     })
@@ -122,42 +113,14 @@ test("Plan/PR association refuses a different project's target or a mismatched b
   }
 })
 
-test("Plan/PR association exposes a missing target and pages until the native target appears", async () => {
+test("Plan/PR association exposes a missing target", async () => {
   const missing = await resolvePlanScopeAssociation({
     comparison: comparison(),
     projectID,
-    integrations: {
-      list: async () => ({ integrations: [], nextCursor: null }),
-    } as unknown as ReviewIntegrationsTransport,
+    integrations: { planTarget: async () => null } as unknown as ReviewIntegrationsTransport,
     signal: new AbortController().signal,
   })
-  expect(missing).toEqual({
-    status: "unavailable",
-    reason: "No native plan target is available.",
-  })
-
-  const cursors: unknown[] = []
-  const paged = await resolvePlanScopeAssociation({
-    comparison: comparison(),
-    projectID,
-    integrations: {
-      list: async (taskID: string, cursor: unknown) => {
-        cursors.push(cursor)
-        return cursor
-          ? { integrations: [integration(taskID)], nextCursor: null }
-          : {
-              integrations: [],
-              nextCursor: { createdAt: 1, integrationID: targetID },
-            }
-      },
-    } as unknown as ReviewIntegrationsTransport,
-    signal: new AbortController().signal,
-  })
-  expect(cursors).toEqual([null, { createdAt: 1, integrationID: targetID }])
-  expect(paged).toMatchObject({
-    status: "available",
-    target: { id: targetID },
-  })
+  expect(missing).toEqual({ status: "unavailable", reason: "No native plan target is available." })
 })
 
 test("Plan/PR association does not infer a target for task or unavailable comparisons", async () => {

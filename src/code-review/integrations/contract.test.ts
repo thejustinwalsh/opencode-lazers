@@ -22,7 +22,12 @@ const integrationID = "2a603907-c884-40ae-b2e8-99be1958a646"
 
 test("integration contract publishes the shared typed read operations", () => {
   expect(CodeReviewIntegrations.id).toBe("lazers.codeReviewIntegrations")
-  expect(Object.keys(CodeReviewIntegrations.methods)).toEqual(["list", "resolve"])
+  expect(Object.keys(CodeReviewIntegrations.methods)).toEqual([
+    "baseline",
+    "planTarget",
+    "list",
+    "resolve",
+  ])
 })
 
 test("integration schemas retain target, source, batch and comparison identities", () => {

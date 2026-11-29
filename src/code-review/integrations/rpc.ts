@@ -14,9 +14,13 @@ import {
   CodeReviewIntegrationSchema,
   CodeReviewIntegrations,
   CodeReviewIntegrationsListInputSchema,
+  CodeReviewPlanTargetInputSchema,
+  CodeReviewIntegrationBaselineInputSchema,
+  CodeReviewIntegrationTargetSchema,
   type CodeReviewIntegration,
 } from "./contract.ts"
 import { CodeReviewIntegrationStore } from "./store.ts"
+import { planIntegrationTarget } from "./plan-target.ts"
 
 type IntegrationContext = Pick<Plugin.Context, "rpc" | "session" | "permission">
 
@@ -30,6 +34,51 @@ export function registerCodeReviewIntegrations(
     const integrations = new CodeReviewIntegrationStore(repository)
     const resolver = new CodeReviewResolver(repository, runner, projectID)
     yield* timedRpc(ctx.rpc).register(CodeReviewIntegrations, {
+      baseline: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewIntegrationBaselineInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            if (!repository.get(request.taskID))
+              throw new Error("Task is unavailable in this project")
+            const integration = integrations.integrationForComparison(
+              request.taskID,
+              request.comparisonID,
+            )
+            signal.throwIfAborted()
+            return CodeReviewIntegrationSchema.nullable().parse(integration ?? null)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
+      planTarget: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewPlanTargetInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            const target = planIntegrationTarget(
+              repository,
+              runner,
+              projectID,
+              request.taskID,
+              request.planID,
+            )
+            signal.throwIfAborted()
+            return CodeReviewIntegrationTargetSchema.nullable().parse(target)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
       list: (input) =>
         Effect.tryPromise({
           try: async (signal) => {

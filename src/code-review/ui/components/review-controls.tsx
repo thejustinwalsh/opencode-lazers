@@ -4,6 +4,7 @@ import type { CodeReviewMode } from "../../contract.ts"
 import type { AttemptChoice, SinceChoice } from "../model/since-options.ts"
 import type { ReviewRequest } from "../model/anchor.ts"
 import { reviewStores } from "../state.ts"
+import { IntegrationWindowSelect } from "../integrations/window-select.tsx"
 
 type ReviewUI = SetupContext<{ stores: typeof reviewStores }>["ui"]
 
@@ -19,8 +20,7 @@ export function ReviewControls(props: {
   sinceHeadValue: string
   integrationOptions: AttemptChoice[]
   integrationID?: string
-  integrationsHaveMore: boolean
-  integrationsMoreLoading: boolean
+  slideIntegrations(direction: number): void
   currentSinceBaseValue: string
   latestAttemptID?: string | null
   historyHasMore: boolean
@@ -34,7 +34,6 @@ export function ReviewControls(props: {
   chooseSinceBase(value: string): void
   chooseSinceHead(value: string): void
   chooseIntegration(value: string): void
-  loadMoreIntegrations(): void
   loadMoreAttempts(): void
   loadMoreBaselines(): void
   markReviewed(): void
@@ -66,11 +65,12 @@ export function ReviewControls(props: {
         <span style={{ color: "var(--text-weak)" }} aria-hidden="true">
           →
         </span>
-        <Ui.Select
+        <IntegrationWindowSelect
           label="Newer revision"
           options={props.sinceHeadOptions}
           value={props.sinceHeadValue}
-          onChange={props.chooseSinceHead}
+          change={props.chooseSinceHead}
+          slide={props.slideIntegrations}
         />
         <Show when={props.sinceHeadNotice}>
           {(notice) => (
@@ -82,22 +82,13 @@ export function ReviewControls(props: {
       </Show>
       <Show when={props.integrationOptions.length > 0}>
         <>
-          <Ui.Select
+          <IntegrationWindowSelect
             label="Actual integration"
             options={props.integrationOptions}
             value={props.integrationID ?? ""}
-            onChange={props.chooseIntegration}
+            change={props.chooseIntegration}
+            slide={props.slideIntegrations}
           />
-          <Show when={props.integrationsHaveMore}>
-            <Ui.Button
-              size="small"
-              variant="ghost"
-              disabled={props.integrationsMoreLoading}
-              onClick={props.loadMoreIntegrations}
-            >
-              {props.integrationsMoreLoading ? "Loading integrations…" : "More integrations"}
-            </Ui.Button>
-          </Show>
         </>
       </Show>
       <Show when={isAttemptHistoryMode(props.mode) && props.historyHasMore}>

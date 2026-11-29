@@ -114,6 +114,18 @@ export const CodeReviewIntegrationsResolveInputSchema = z.strictObject({
   integrationID: z.string().uuid(),
 })
 
+export const CodeReviewPlanTargetInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  taskID: z.string().uuid(),
+  planID: z.string().uuid(),
+})
+
+export const CodeReviewIntegrationBaselineInputSchema = z.strictObject({
+  sessionID: z.string().min(1).max(256),
+  taskID: z.string().uuid(),
+  comparisonID: z.string().min(1).max(256),
+})
+
 export const CodeReviewIntegratedComparisonSchema = z.strictObject({
   comparison: CodeReviewComparisonSchema,
   integration: CodeReviewIntegrationSchema,
@@ -124,6 +136,14 @@ export const CodeReviewIntegrations = Rpc.define({
   id: "lazers.codeReviewIntegrations",
   events: {},
   methods: {
+    baseline: {
+      input: CodeReviewIntegrationBaselineInputSchema,
+      output: CodeReviewIntegrationSchema.nullable(),
+    },
+    planTarget: {
+      input: CodeReviewPlanTargetInputSchema,
+      output: CodeReviewIntegrationTargetSchema.nullable(),
+    },
     list: {
       input: CodeReviewIntegrationsListInputSchema,
       output: CodeReviewIntegrationsListOutputSchema,

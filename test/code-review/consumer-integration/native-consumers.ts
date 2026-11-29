@@ -10,7 +10,7 @@ import { CodeReviewIntegrationStore } from "../../../src/code-review/integration
 import { CodeReviewIntegrationTargetStore } from "../../../src/code-review/integrations/target-store.ts"
 import { rpcReviewTransport } from "../../../src/code-review/ui/transport.ts"
 import type { ReviewTransport } from "../../../src/code-review/ui/transport.ts"
-import { createStreamsService } from "../../../src/streams/rpc.ts"
+import { createStreamsService, UnknownStreamError } from "../../../src/streams/rpc.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
 import { readerPool } from "../../../src/streams/pool.ts"
 import type { ReaderPool } from "../../../src/streams/pool.ts"
@@ -125,7 +125,13 @@ export function prepareLandedComparisons(fixture: CodeReviewFixture) {
 export function setupNativeConsumers(
   fixture: CodeReviewFixture,
   resources: NativeConsumerResources,
-): { transport: ReviewTransport } {
+  changed: (stream: string, seq: number) => void = () => {},
+): {
+  transport: ReviewTransport
+  streams: StreamsService
+  pool: ReaderPool
+  client: { rpc(contract: unknown): unknown }
+} {
   const handlers = new Map<string, Record<string, Handler>>()
   const context = {
     rpc: {
@@ -162,9 +168,13 @@ export function setupNativeConsumers(
 
   const pool = readerPool(fixture.databasePath, { workers: 1 })
   resources.pools.push(pool)
+  const subscribers = new Set<(event: { stream: string; seq: number }) => void>()
   const streams = createStreamsService({
     pool,
-    changed: () => {},
+    changed: (stream, seq) => {
+      changed(stream, seq)
+      for (const push of subscribers) push({ stream, seq })
+    },
     context: {
       projectID: "project",
       projectDirectory: fixture.projectDirectory,
@@ -177,14 +187,47 @@ export function setupNativeConsumers(
     },
   })
   resources.streamServices.push(streams)
+  // As `registerStreams` reports a stream the service no longer holds.
+  const typed = async <T>(call: () => Promise<T>) => {
+    try {
+      return await call()
+    } catch (error) {
+      if (error instanceof UnknownStreamError) Object.assign(error, { type: "unknown_stream" })
+      throw error
+    }
+  }
   const streamRpc = {
     open: (input: Parameters<typeof streams.open>[0]) => streams.open(input),
-    slide: (input: Parameters<typeof streams.slide>[0]) => streams.slide(input),
-    seek: (input: Parameters<typeof streams.seek>[0]) => streams.seek(input),
-    read: (input: Parameters<typeof streams.read>[0]) => streams.read(input),
+    slide: (input: Parameters<typeof streams.slide>[0]) => typed(async () => streams.slide(input)),
+    seek: (input: Parameters<typeof streams.seek>[0]) => typed(async () => streams.seek(input)),
+    read: (input: Parameters<typeof streams.read>[0]) => typed(async () => streams.read(input)),
     touch: (input: Parameters<typeof streams.touch>[0]) => streams.touch(input),
     close: (input: Parameters<typeof streams.close>[0]) => streams.close(input),
-    events: { subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
+    events: {
+      subscribe: (_name: "changed", options: { signal: AbortSignal }) => ({
+        async *[Symbol.asyncIterator]() {
+          const queue: Array<{ stream: string; seq: number }> = []
+          let wake = () => {}
+          const push = (event: { stream: string; seq: number }) => {
+            queue.push(event)
+            wake()
+          }
+          const ended = () => wake()
+          subscribers.add(push)
+          options.signal.addEventListener("abort", ended, { once: true })
+          try {
+            while (!options.signal.aborted) {
+              const event = queue.shift()
+              if (event) yield { data: event }
+              else await new Promise<void>((resolve) => (wake = resolve))
+            }
+          } finally {
+            subscribers.delete(push)
+            options.signal.removeEventListener("abort", ended)
+          }
+        },
+      }),
+    },
   }
   const client = {
     rpc(contract: unknown) {
@@ -211,5 +254,5 @@ export function setupNativeConsumers(
     projectDirectory: fixture.projectDirectory,
     signal: new AbortController().signal,
   })
-  return { transport }
+  return { transport, streams, pool, client }
 }

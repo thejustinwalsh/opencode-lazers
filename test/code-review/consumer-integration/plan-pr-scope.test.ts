@@ -80,6 +80,57 @@ afterEach(async () => {
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+test("registered target identifies an empty plan range before any landing", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  fixture.repository.atomic((db) => {
+    db.query("UPDATE runner_plans SET owner=?, artifact=NULL WHERE id=?").run(
+      "ses_owner",
+      fixture.planID,
+    )
+    db.query("UPDATE runner_nodes SET artifact=NULL WHERE plan_id=?").run(fixture.planID)
+  })
+  git(fixture.projectDirectory, "branch", "feature/empty", fixture.base)
+  const targets = new CodeReviewIntegrationTargetStore(fixture.repository)
+  fixture.repository.atomic((db) =>
+    targets.createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: [fixture.taskID],
+      branch: "feature/empty",
+      baseBranch: "main",
+      baseRevision: fixture.base,
+      expectedHead: fixture.base,
+      currentHead: fixture.base,
+      pullRequest: {
+        id: "pr-empty",
+        number: 5,
+        url: "https://example.invalid/pull/5",
+        title: null,
+      },
+    }),
+  )
+  const { transport } = setupNativeConsumers(fixture, { pools, streamServices })
+  const signal = new AbortController().signal
+  const comparison = await transport.resolve(
+    { taskID: fixture.taskID, mode: "plan", planID: fixture.planID },
+    signal,
+  )
+  expect(comparison.identity.baseRevision).toBe(fixture.base)
+  expect(comparison.identity.headRevision).toBe(fixture.base)
+  const association = await resolvePlanScopeAssociation({
+    comparison,
+    projectID: "project",
+    integrations: transport.integrations!,
+    signal,
+  })
+  expect(association).toMatchObject({
+    status: "available",
+    target: { branch: "feature/empty", baseBranch: "main", pullRequest: { number: 5 } },
+  })
+  expect((await transport.integrations!.list(fixture.taskID, null, signal)).integrations).toEqual(
+    [],
+  )
+})
+
 test("native plan scope follows the selected PR branch and excludes an unlanded worker artifact", async () => {
   const fixture = makeCodeReviewFixture(resources)
   fixture.repository.atomic((db) =>

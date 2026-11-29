@@ -40,11 +40,10 @@ import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
-import type { CodeReviewIntegration } from "../integrations/contract.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { integrationLabel } from "./integrations/label.ts"
-import { loadIntegrationPage } from "./integrations/paging.ts"
 import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
+import { createIntegrationCatalog } from "./integrations/catalog.ts"
 import { createSinceHeadSelection } from "./integrations/since-head-selection.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
@@ -352,70 +351,11 @@ export function ReviewPanel(
     },
     ({ t, id }, signal) => t.lineage!(id, signal),
   )
-  const integrationCatalog = createLatest(
-    () => {
-      const t = transport()
-      const id = taskID()
-      return t?.integrations && id ? { t, id, retry: retries() } : undefined
-    },
-    async ({ t, id }, signal) => {
-      const page = await t.integrations!.list(id, null, signal)
-      signal.throwIfAborted()
-      return { taskID: id, integrations: page.integrations, nextCursor: page.nextCursor }
-    },
-  )
-  const [moreIntegrations, setMoreIntegrations] = createSignal<CodeReviewIntegration[]>([])
-  const [moreIntegrationCursor, setMoreIntegrationCursor] = createSignal<{
-    createdAt: number
-    integrationID: string
-  } | null>(null)
-  const [moreIntegrationsLoading, setMoreIntegrationsLoading] = createSignal(false)
-  const [moreIntegrationsError, setMoreIntegrationsError] = createSignal("")
-  createEffect(
-    on(
-      () => `${taskID() ?? ""}\u0000${retries()}`,
-      () => {
-        setMoreIntegrations([])
-        setMoreIntegrationCursor(null)
-        setMoreIntegrationsLoading(false)
-        setMoreIntegrationsError("")
-      },
-    ),
-  )
-  createEffect(() => {
-    const latest = integrationCatalog.latest
-    if (latest?.taskID === taskID() && moreIntegrations().length === 0)
-      setMoreIntegrationCursor(latest.nextCursor)
+  const integrationCatalog = createIntegrationCatalog({
+    taskID,
+    transport: () => transport()?.integrations,
   })
-  const loadMoreIntegrations = async () => {
-    const t = transport()
-    const id = taskID()
-    const cursor = moreIntegrationCursor()
-    if (!t?.integrations || !id || !cursor || moreIntegrationsLoading()) return
-    const retry = retries()
-    setMoreIntegrationsLoading(true)
-    setMoreIntegrationsError("")
-    const result = await loadIntegrationPage({
-      transport: t.integrations,
-      taskID: id,
-      cursor,
-      signal: ctx.signal,
-      isCurrent: () =>
-        taskID() === id &&
-        transport() === t &&
-        retries() === retry &&
-        moreIntegrationCursor() === cursor,
-      existing: () => [
-        ...(integrationCatalog.latest?.taskID === id ? integrationCatalog.latest.integrations : []),
-        ...moreIntegrations(),
-      ],
-    })
-    if (result.status === "page") {
-      setMoreIntegrations((rows) => [...rows, ...result.integrations])
-      setMoreIntegrationCursor(result.nextCursor)
-    } else if (result.status === "error") setMoreIntegrationsError(result.message)
-    setMoreIntegrationsLoading(false)
-  }
+  const integrationEntries = integrationCatalog.entries
   const integratedComparison = createLatest(
     () => {
       const t = transport()
@@ -782,8 +722,7 @@ export function ReviewPanel(
       choices.historyMoreError(),
       choices.baselineMoreError(),
       comparisonError(),
-      integrationCatalog.error,
-      moreIntegrationsError(),
+      integrationCatalog.error(),
       session()?.error(),
     ].filter(Boolean)
     return errors.length ? String((errors[0] as Error)?.message ?? errors[0]) : undefined
@@ -825,10 +764,6 @@ export function ReviewPanel(
       attempts: attemptOptions(),
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
-  const integrationEntries = () => {
-    const latest = integrationCatalog.latest
-    return [...(latest?.taskID === taskID() ? latest.integrations : []), ...moreIntegrations()]
-  }
   const integrationOptions = () => {
     const entries = integrationEntries()
     if (!entries.length && !view().integrationID) return []
@@ -891,6 +826,7 @@ export function ReviewPanel(
     revisions,
     attempts: attemptOptions,
     integrations: integrationEntries,
+    locate: integrationCatalog.locate,
     transport,
     refresh: retries,
     apply: setRequest,
@@ -1065,8 +1001,7 @@ export function ReviewPanel(
               sinceHeadValue={sinceHeadSelection()}
               integrationOptions={integrationOptions()}
               integrationID={view().integrationID}
-              integrationsHaveMore={Boolean(moreIntegrationCursor())}
-              integrationsMoreLoading={moreIntegrationsLoading()}
+              slideIntegrations={integrationCatalog.slide}
               currentSinceBaseValue={currentSinceBaseValue()}
               latestAttemptID={latestRetainedAttemptID()}
               historyHasMore={choices.historyHasMore()}
@@ -1080,7 +1015,6 @@ export function ReviewPanel(
               chooseSinceBase={chooseSinceBase}
               chooseSinceHead={chooseSinceHead}
               chooseIntegration={chooseIntegration}
-              loadMoreIntegrations={() => void loadMoreIntegrations()}
               loadMoreAttempts={() => void choices.loadMoreAttempts()}
               loadMoreBaselines={() => void choices.loadMoreBaselines()}
               markReviewed={() => void markReviewed()}
