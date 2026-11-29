@@ -88,16 +88,16 @@ work beyond the backup baseline when comparing preservation.
 
 ## Existing product work
 
-| Outcome | Existing owners | Required evidence |
-| --- | --- | --- |
-| Retained Changes renderer crash | LZ-303 | Real Solid/Pierre failing-baseline regression, lifecycle fix, assembled regular Desktop LZ-285 Attempt/Newest walkthrough |
-| Durable and symbol-backed Changes consumers | LZ-290 | Actual landed and pinned comparisons, discussion/draft/navigation/symbol consumers |
-| Durable PR/trunk homes | LZ-296 | Two independent feature roots plus trunk, correct source/target/recovery/cleanup, truthful admission and blockers |
-| Progressing plan/PR Changes scope | LZ-298 | Actual branch range and native/selected PR association, worker-only sources kept separate |
-| Setup and agent producers | LZ-292, LZ-293, LZ-294 | Truthful setup, canonical supplements, real native custom-agent inheritance |
-| Hierarchical capacity | LZ-299 | Global/project/root ceilings, shared accounting, live changes and unrelated-root progress |
-| Coherent Settings UI | Reserved external Opus LZ-295 | Implemented producer contracts, draft-safe settings and actual regular Desktop controls |
-| Native event subscription simplification | LZ-302 | One shared filtered subscription per type set, handover/resync and retained fanout |
+| Outcome                                     | Existing owners               | Required evidence                                                                                                         |
+| ------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Retained Changes renderer crash             | LZ-303                        | Real Solid/Pierre failing-baseline regression, lifecycle fix, assembled regular Desktop LZ-285 Attempt/Newest walkthrough |
+| Durable and symbol-backed Changes consumers | LZ-290                        | Actual landed and pinned comparisons, discussion/draft/navigation/symbol consumers                                        |
+| Durable PR/trunk homes                      | LZ-296                        | Two independent feature roots plus trunk, correct source/target/recovery/cleanup, truthful admission and blockers         |
+| Progressing plan/PR Changes scope           | LZ-298                        | Actual branch range and native/selected PR association, worker-only sources kept separate                                 |
+| Setup and agent producers                   | LZ-292, LZ-293, LZ-294        | Truthful setup, canonical supplements, real native custom-agent inheritance                                               |
+| Hierarchical capacity                       | LZ-299                        | Global/project/root ceilings, shared accounting, live changes and unrelated-root progress                                 |
+| Coherent Settings UI                        | Reserved external Opus LZ-295 | Implemented producer contracts, draft-safe settings and actual regular Desktop controls                                   |
+| Native event subscription simplification    | LZ-302                        | One shared filtered subscription per type set, handover/resync and retained fanout                                        |
 
 Keep the existing task IDs, routes and workspaces. Functional API dependencies
 remain; roadmap order, shared project identity and registration/schema files
