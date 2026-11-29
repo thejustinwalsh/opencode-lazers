@@ -1,0 +1,43 @@
+# Integration audit — retained header lifecycle (LZ-303)
+
+- Route: native Auditor session, `anthropic/claude-opus-5-5` (mapping revision 4, no variant
+  override), resumed after an earlier 401 that occurred before any model work.
+- Composition: `renderer303-compose`, staged `30e00d9c7` (original artifact `ef1d08f28`,
+  task `3e407bc5`, attempt `aafd0a05`) on base `cea561ab4`. Ancestry preserved; no rewrite.
+- Verified code commit: `f37fff8aa`.
+
+## Findings
+
+| #   | Finding                                                                                                                                                                                                                                                                                                                                                                                                                | Action                                                                                                                                                                                                                                   |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `ReviewPanel` renders `ReviewCodeView` inside `<Show when={session()} keyed>`, so a session change remounts the adapter and `headerKey={s()}` is constant per instance. The candidate's per-session refresh is a no-op in the shipped panel; the stale same-id header it repairs comes from the adapter contract, which the panel never exercises.                                                                     | Retained as an adapter-contract hardening (authorized). Not a Desktop root cause.                                                                                                                                                        |
+| 2   | Adapter defect in the candidate: when `items` and `headerKey` change in one batch with items written first, the list effect redraws and builds new-key roots, then the owner effect disposes **all** roots and calls an unforced `render(true)`. Pierre skips unchanged files (`FileDiff.render` early return), so `renderCustomHeader` is not called again and mounted headers stay attached to disposed Solid roots. | Fixed: the owner effect calls `setOptions(options())` (bumps Pierre's render revision, forcing mounted files back through `headerFor`), then disposes only remaining stale-key entries.                                                  |
+| 3   | Test coverage only changed key then items in separate ticks, which hides #2, and did not check root liveness.                                                                                                                                                                                                                                                                                                          | Regression now asserts every mounted header belongs to a live root, and adds a batched items-then-key comparison change (`attempt-c`). It failed before the fix (`Mounted a disposed header root for src/conflict.ts`) and passes after. |
+| 4   | `replaceChild` path: `applyHeaderToDOM` replaces Pierre's own shadow-root `headerElement`; the adapter's content goes into a light-DOM slot after that call. Release (`cleanUp(true)`) and container changes clear `headerElement`. No adapter path was shown to detach Pierre's cached header.                                                                                                                        | No fix.                                                                                                                                                                                                                                  |
+
+## Remaining concern — Desktop `NotFoundError` unproven
+
+The original `FileDiff.applyHeaderToDOM` → `shadowRoot.replaceChild` → `CodeView.computeRenderRangeAndEmit`
+exception is **not reproduced and its cause is not established**. One unverified lead: Pierre
+invokes the item `onPostRender` synchronously inside its render loop, including the `unmount`
+phase from `releaseRenderedItem`. The adapter forwards every phase to `panel.onRendered` →
+`session.near` / `save`; if any synchronous consumer re-enters `view.render(true)` or
+`scrollTo` mid-loop, Pierre's per-item header state could diverge. Investigating this probably
+means changing callback-phase handling in the adapter or the vendored Pierre fork, so the audit
+reports it rather than changing it blindly.
+
+Regular Desktop walkthrough (README steps) is **pending root observation**. No Desktop session,
+reload, service or verification profile was used in this audit.
+
+## Checks (executed in this composition)
+
+| Command                                                                                                                                                        | Result                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `bun install --frozen-lockfile`                                                                                                                                | no changes                                                           |
+| `bun run verify`                                                                                                                                               | exit 0; no type errors; renderer and lifecycle-test paths lint clean |
+| `bun test --timeout 120000 test/code-review/renderer-lifecycle/ src/code-review/ui/renderer/ src/code-review/ui/reading/ test/code-review/reading-experience/` | 27 pass, 0 fail, 112 expects, 7 files                                |
+| `bun run build:gui`                                                                                                                                            | built; bundle evaluates without renderer global                      |
+| `git diff --check`                                                                                                                                             | clean                                                                |
+
+`test/code-review/review-ui/` holds a harness without test files, so it was not run. No full
+analyzer scans were repeated.
