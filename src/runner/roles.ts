@@ -1,5 +1,4 @@
 import { timedHooks } from "../diagnostics/stall-probe.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
 import auditSource from "../auditor.md" with { type: "text" }
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
@@ -146,7 +145,7 @@ export function registerWorker(
           agent.name = Agent.Name.make(id === "auditor" ? "Auditor" : "Implementor")
           agent.description =
             id === "auditor"
-              ? "Simplifies code using Fallow; Architect reviews before integration"
+              ? "Adversarial code review, repairs and simplification; Architect integrates"
               : "Runtime-managed task implementation"
           agent.mode = "subagent"
           agent.hidden = true
@@ -220,7 +219,7 @@ export function registerWorker(
       Effect.suspend(() => {
         const owned = attempt(call.sessionID)
         if (!owned) {
-          if (isWorkerAgent(call.agent))
+          if (call.agent === "lazers-implementor")
             return Effect.fail(
               new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
             )

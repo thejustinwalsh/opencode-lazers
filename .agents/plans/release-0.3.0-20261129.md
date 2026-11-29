@@ -31,14 +31,37 @@ Auditor fixes must not create replacement implementation tasks or erase earlier
 checks, attempts, source commits or useful work.
 
 Use the native `auditor` agent, existing configured model mapping, delegated
-capacity, tools, audit/review history and scheduler. This project's requested
-routes are Architect `openai/gpt-6.1-sol` High and Auditor
-`openai/gpt-6.2-astra` High. Running attempts retain their recorded routes.
+capacity, tools, audit/review history and scheduler. Read the newest saved
+agent/model assignments at dispatch and record the selected provider, model and
+effort on that run. Live Models edits are authoritative; older routing prose
+must not overwrite them or become a hardcoded model gate. Running attempts
+retain their recorded routes.
 
 The durable result contains findings, fixes/actions, actual affected check
 results, final commit and remaining concerns. Architect makes the final
 integration decision; a successful Auditor run does not integrate automatically.
 Do not add evidence hashes, proof ceremonies or analyzer-score acceptance gates.
+
+After Auditor fixes, rerun relevant participating-task behavior checks and the
+combined integration checks. Surface omitted or uncertain relevant coverage to
+Architect; formatting alone cannot establish behavior coverage.
+
+Use the actual registered `auditor` agent and loaded instructions, not a General
+agent described as an Auditor in its prompt. Reuse the driver's direct-Auditor
+repair rather than adding another admission microtask or requiring every direct
+review to have an Implementor runner assignment. The required integration-review
+lifecycle still uses existing capacity accounting for its managed executions.
+
+A completed review requires a validated report containing findings (possibly
+empty), fixes/actions, actual checks/results, final commit and remaining concerns
+(possibly empty). Idle without that report is not completion. Append Auditor
+fixes without rewriting recorded history; preserve original artifacts and prove
+the corrected final candidate landed before releasing its dependents.
+
+Architect rejection or failed checks returns useful retained work to Architect
+repair/recovery controls, not an automatic role handoff or unlimited inference
+loop. Architect chooses the repair, reruns affected checks, and carries the work
+through integration; recovery must not become an abandoned stalled state.
 
 Before review completion and final Architect judgment, task/plan integration
 controls must not record the reviewed candidate as landed, release its dependent
@@ -56,12 +79,32 @@ Coordinate with LZ-296 rather than introducing another workspace registry,
 scheduler or source identity. Changes to a reviewed candidate or target use
 normal explicit review/reconciliation, not an additional hashing gate.
 
+Architect may reconcile unrelated target-head movement and reuse an unchanged
+reviewed candidate/range. Changed candidates, reviewed ranges or target identity
+require renewed Auditor review; target movement alone is not an automatic rerun.
+Reuse existing target-reconciliation controls and record Architect's reasoning.
+Path-disjointness alone does not prove semantic independence. Architect reviews
+the moved target and repeats affected combined checks when behavior risk warrants
+it; no additional path-overlap or hashing acceptance gate is authorized.
+
 ## Automatic transactional upgrades
 
 Installed-plugin startup must automatically migrate an existing database to the
 current schema before new runtime behavior uses it. Reuse the existing schema
 ownership/generation and startup mechanisms; do not introduce a parallel
 database or require users to clear their data.
+
+Use a coordinated normal service upgrade/reload: prior-version LAZERS processes
+must stop before migration, while native sessions, tasks and retained work remain
+preserved. Simultaneous old/new database writers are outside this release's
+compatibility contract. Document and test that operational boundary.
+
+Build the genuine prior-version fixture from the existing `v0.2.1` tag's schema
+or published release installers, with recorded provenance and synthetic data.
+Do not generate it from current installers with rewound version markers. Assert
+that the old fixture really lacks the structures introduced by the upgrade.
+Failed or incompatible upgrades fail load with a useful reason and retry from
+committed state on the next load; do not start partially initialized features.
 
 Preserve tasks, plans, attempts, trajectories, stored reviews/audits, pinned
 comparisons and sources, settings and integration history. Already-integrated
@@ -144,6 +187,13 @@ package/qualification task consumes their actual integrated contracts and the
 two infrastructure features. Give that release plan the real whole-plan
 prerequisites once its producer plan identities exist; do not attach those
 prerequisites to the independent infrastructure work.
+
+Completion of these two infrastructure tasks is an infrastructure milestone,
+not completion of the entire 0.3.0 request. Product integrations, the private
+owned-copy upgrade walkthrough, actual regular-Desktop behavior and final
+package qualification remain required release outcomes under their named
+owners. Record those observations in the consuming release plan; do not turn
+post-integration driver walkthroughs into a circular pre-integration human gate.
 
 ## Grounded implementation findings
 

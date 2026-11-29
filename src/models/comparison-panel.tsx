@@ -82,14 +82,22 @@ function PanelHeader(props: { ctl: ModelsController }) {
         >
           <Show when={pricesAsOf()}>
             {(label) => (
-              <span
-                class="lazers-models-prices"
-                data-stale={label().stale ? "" : undefined}
-                title={label().stale ?? label().text}
+              <Ui.Tooltip
+                value={
+                  <div>
+                    <div>{label().text}</div>
+                    <Show when={label().stale}>{(stale) => <div>{stale()}</div>}</Show>
+                  </div>
+                }
               >
-                {label().text}
-                <Show when={label().stale}>{(stale) => <> · {stale()}</>}</Show>
-              </span>
+                <span
+                  class="lazers-models-prices"
+                  data-stale={label().stale ? "" : undefined}
+                  tabIndex={0}
+                >
+                  Prices {label().timestamp}
+                </span>
+              </Ui.Tooltip>
             )}
           </Show>
         </Show>
