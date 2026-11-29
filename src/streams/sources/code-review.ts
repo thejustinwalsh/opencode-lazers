@@ -1,4 +1,5 @@
 import { defineSource } from "../source.ts"
+import "./code-review-integrations.ts"
 import {
   CODE_REVIEW_SOURCES,
   codeReviewFileColumns,

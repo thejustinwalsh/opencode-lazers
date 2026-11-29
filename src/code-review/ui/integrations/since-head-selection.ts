@@ -18,6 +18,7 @@ type LandedInput = {
   baselines: readonly CodeReviewReviewedBaseline[]
   integrations: readonly CodeReviewIntegration[]
   transport: NonNullable<ReviewTransport["integrations"]>
+  review: ReviewTransport
   key: string
 }
 
@@ -42,10 +43,12 @@ export function createSinceHeadSelection(input: {
   apply(request: ReviewRequest): void
 }) {
   const landedInput = createMemo<LandedInput | undefined>(() => {
-    const transport = input.transport()?.integrations
+    const review = input.transport()
+    const transport = review?.integrations
     const taskID = input.taskID()
     const baseComparisonID = input.request().baseComparisonID
-    if (!transport || !taskID || input.mode() !== "since" || !baseComparisonID) return undefined
+    if (!review || !transport || !taskID || input.mode() !== "since" || !baseComparisonID)
+      return undefined
     const baselines = input.baselines()
     const integrations = input.integrations()
     const key = JSON.stringify([
@@ -66,21 +69,26 @@ export function createSinceHeadSelection(input: {
         targetAfterRevision: entry.targetAfterRevision,
       })),
     ])
-    return { taskID, baseComparisonID, baselines, integrations, transport, key }
+    return { taskID, baseComparisonID, baselines, integrations, transport, review, key }
   })
   const latest = createLatest(
     landedInput,
-    async ({ taskID, baseComparisonID, baselines, integrations, transport, key }, signal) => ({
-      key,
-      choices: await sinceLandedHeadChoices({
-        taskID,
-        baseComparisonID,
-        baselines,
-        integrations,
-        transport,
-        signal,
-      }),
-    }),
+    async ({ taskID, baseComparisonID, baselines, integrations, transport, key }, signal) => {
+      const base = await transport.baseline(taskID, baseComparisonID, signal)
+      return {
+        key,
+        choices: await sinceLandedHeadChoices({
+          taskID,
+          baseComparisonID,
+          baselines,
+          integrations: base
+            ? [base, ...integrations.filter((entry) => entry.id !== base.id)]
+            : integrations,
+          transport,
+          signal,
+        }),
+      }
+    },
   )
   const currentChoices = () => {
     const current = landedInput()
@@ -176,7 +184,7 @@ function selectedLandedHead(
   return integration && baseline ? { current, integration, baseline } : undefined
 }
 
-async function resolveLandedHead(input: {
+type LandedHeadResolution = {
   selection: SelectedLandedHead
   request: ReviewRequest
   signal: AbortSignal
@@ -185,24 +193,48 @@ async function resolveLandedHead(input: {
   apply(request: ReviewRequest): void
   setError(error: string): void
   clear(): void
-}) {
-  const { current, integration } = input.selection
+}
+
+async function resolveLandedHead(input: LandedHeadResolution) {
   try {
-    const result = await current.transport.resolve(current.taskID, integration.id, input.signal)
-    if (input.signal.aborted || !input.isLatest()) return
-    if (!isCurrentLandedHead(result, input.selection, input.isCurrent)) {
-      input.setError("The landed comparison changed or is unavailable. Refresh and choose again.")
-      return
-    }
-    input.apply(
-      sinceHeadRequest(`comparison:${result.comparison.identity.comparisonID}`, input.request),
-    )
+    await applyLandedHead(input)
   } catch (error) {
     if (!input.signal.aborted && input.isLatest())
       input.setError(error instanceof Error ? error.message : String(error))
   } finally {
     input.clear()
   }
+}
+
+async function applyLandedHead(input: LandedHeadResolution) {
+  const { current, integration } = input.selection
+  const result = await current.transport.resolve(current.taskID, integration.id, input.signal)
+  if (input.signal.aborted || !input.isLatest()) return
+  if (!isCurrentLandedHead(result, input.selection, input.isCurrent))
+    throw new Error("The landed comparison changed or is unavailable. Refresh and choose again.")
+  await validateLandedPair(current, result.comparison.identity.comparisonID, input.signal)
+  if (input.signal.aborted || !input.isLatest() || !input.isCurrent()) return
+  input.apply(
+    sinceHeadRequest(`comparison:${result.comparison.identity.comparisonID}`, input.request),
+  )
+}
+
+async function validateLandedPair(
+  current: LandedInput,
+  headComparisonID: string,
+  signal: AbortSignal,
+) {
+  const pair = await current.review.resolve(
+    {
+      taskID: current.taskID,
+      mode: "since",
+      baseComparisonID: current.baseComparisonID,
+      headComparisonID,
+    },
+    signal,
+  )
+  if (!pair.available)
+    throw new Error(pair.unavailableReason ?? "The selected landed progression is unavailable.")
 }
 
 function isCurrentLandedHead(

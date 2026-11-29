@@ -40,10 +40,11 @@ import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
-import type { CodeReviewIntegration } from "../integrations/contract.ts"
+import { CodeReviewIntegrationSchema } from "../integrations/contract.ts"
+import type { GuiStream } from "../../streams/gui.ts"
+import type { integrationWindowColumns } from "../../streams/sources/code-review-integrations-ref.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { integrationLabel } from "./integrations/label.ts"
-import { loadIntegrationPage } from "./integrations/paging.ts"
 import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
 import { createSinceHeadSelection } from "./integrations/since-head-selection.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
@@ -352,70 +353,41 @@ export function ReviewPanel(
     },
     ({ t, id }, signal) => t.lineage!(id, signal),
   )
-  const integrationCatalog = createLatest(
+  const [integrationCatalog, setIntegrationCatalog] =
+    createSignal<GuiStream<typeof integrationWindowColumns>>()
+  let slideIntegrations = (_direction: number) => {}
+  createKeyed(
     () => {
-      const t = transport()
+      const integrations = transport()?.integrations
       const id = taskID()
-      return t?.integrations && id ? { t, id, retry: retries() } : undefined
+      return integrations && id ? { integrations, id } : undefined
     },
-    async ({ t, id }, signal) => {
-      const page = await t.integrations!.list(id, null, signal)
-      signal.throwIfAborted()
-      return { taskID: id, integrations: page.integrations, nextCursor: page.nextCursor }
+    ({ integrations, id }) => {
+      const stream = integrations.stream(id)
+      setIntegrationCatalog(stream)
+      let moving = false
+      createEffect(() => {
+        stream.items()
+        stream.error()
+        moving = false
+      })
+      slideIntegrations = (direction) => {
+        if (moving || !stream.loaded()) return
+        if (direction > 0 && !stream.after()) return
+        if (direction < 0 && !stream.before()) return
+        moving = true
+        stream.slide(direction * Math.max(1, stream.items().length - 1))
+      }
+      onCleanup(() => {
+        slideIntegrations = () => {}
+        setIntegrationCatalog(undefined)
+      })
+    },
+    {
+      equals: (a, b) => a.integrations === b.integrations && a.id === b.id,
+      otherwise: () => setIntegrationCatalog(undefined),
     },
   )
-  const [moreIntegrations, setMoreIntegrations] = createSignal<CodeReviewIntegration[]>([])
-  const [moreIntegrationCursor, setMoreIntegrationCursor] = createSignal<{
-    createdAt: number
-    integrationID: string
-  } | null>(null)
-  const [moreIntegrationsLoading, setMoreIntegrationsLoading] = createSignal(false)
-  const [moreIntegrationsError, setMoreIntegrationsError] = createSignal("")
-  createEffect(
-    on(
-      () => `${taskID() ?? ""}\u0000${retries()}`,
-      () => {
-        setMoreIntegrations([])
-        setMoreIntegrationCursor(null)
-        setMoreIntegrationsLoading(false)
-        setMoreIntegrationsError("")
-      },
-    ),
-  )
-  createEffect(() => {
-    const latest = integrationCatalog.latest
-    if (latest?.taskID === taskID() && moreIntegrations().length === 0)
-      setMoreIntegrationCursor(latest.nextCursor)
-  })
-  const loadMoreIntegrations = async () => {
-    const t = transport()
-    const id = taskID()
-    const cursor = moreIntegrationCursor()
-    if (!t?.integrations || !id || !cursor || moreIntegrationsLoading()) return
-    const retry = retries()
-    setMoreIntegrationsLoading(true)
-    setMoreIntegrationsError("")
-    const result = await loadIntegrationPage({
-      transport: t.integrations,
-      taskID: id,
-      cursor,
-      signal: ctx.signal,
-      isCurrent: () =>
-        taskID() === id &&
-        transport() === t &&
-        retries() === retry &&
-        moreIntegrationCursor() === cursor,
-      existing: () => [
-        ...(integrationCatalog.latest?.taskID === id ? integrationCatalog.latest.integrations : []),
-        ...moreIntegrations(),
-      ],
-    })
-    if (result.status === "page") {
-      setMoreIntegrations((rows) => [...rows, ...result.integrations])
-      setMoreIntegrationCursor(result.nextCursor)
-    } else if (result.status === "error") setMoreIntegrationsError(result.message)
-    setMoreIntegrationsLoading(false)
-  }
   const integratedComparison = createLatest(
     () => {
       const t = transport()
@@ -782,8 +754,7 @@ export function ReviewPanel(
       choices.historyMoreError(),
       choices.baselineMoreError(),
       comparisonError(),
-      integrationCatalog.error,
-      moreIntegrationsError(),
+      integrationCatalog()?.error(),
       session()?.error(),
     ].filter(Boolean)
     return errors.length ? String((errors[0] as Error)?.message ?? errors[0]) : undefined
@@ -826,8 +797,10 @@ export function ReviewPanel(
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
   const integrationEntries = () => {
-    const latest = integrationCatalog.latest
-    return [...(latest?.taskID === taskID() ? latest.integrations : []), ...moreIntegrations()]
+    return (integrationCatalog()?.items() ?? []).flatMap((row) => {
+      const parsed = CodeReviewIntegrationSchema.safeParse(row.integration_json)
+      return parsed.success && parsed.data.taskID === taskID() ? [parsed.data] : []
+    })
   }
   const integrationOptions = () => {
     const entries = integrationEntries()
@@ -1065,8 +1038,7 @@ export function ReviewPanel(
               sinceHeadValue={sinceHeadSelection()}
               integrationOptions={integrationOptions()}
               integrationID={view().integrationID}
-              integrationsHaveMore={Boolean(moreIntegrationCursor())}
-              integrationsMoreLoading={moreIntegrationsLoading()}
+              slideIntegrations={slideIntegrations}
               currentSinceBaseValue={currentSinceBaseValue()}
               latestAttemptID={latestRetainedAttemptID()}
               historyHasMore={choices.historyHasMore()}
@@ -1080,7 +1052,6 @@ export function ReviewPanel(
               chooseSinceBase={chooseSinceBase}
               chooseSinceHead={chooseSinceHead}
               chooseIntegration={chooseIntegration}
-              loadMoreIntegrations={() => void loadMoreIntegrations()}
               loadMoreAttempts={() => void choices.loadMoreAttempts()}
               loadMoreBaselines={() => void choices.loadMoreBaselines()}
               markReviewed={() => void markReviewed()}

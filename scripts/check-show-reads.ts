@@ -77,6 +77,8 @@ export const ALLOWED: Record<string, string> = {
     "bounded page of actual landed integrations for the task; native integration history is not a GUI stream",
   "CodeReviewIntegrations.planTarget":
     "one authorized canonical target for a selected plan, including before its first landing",
+  "CodeReviewIntegrations.baseline":
+    "one integration keyed by the selected reviewed comparison, independent of catalog pagination",
   "CodeReviewIntegrations.resolve":
     "command: resolve one exact landed target range and its comparison identity",
   "CodeReviewDiscussions.createThread":

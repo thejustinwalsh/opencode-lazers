@@ -15,6 +15,7 @@ import {
   CodeReviewIntegrations,
   CodeReviewIntegrationsListInputSchema,
   CodeReviewPlanTargetInputSchema,
+  CodeReviewIntegrationBaselineInputSchema,
   CodeReviewIntegrationTargetSchema,
   type CodeReviewIntegration,
 } from "./contract.ts"
@@ -33,6 +34,28 @@ export function registerCodeReviewIntegrations(
     const integrations = new CodeReviewIntegrationStore(repository)
     const resolver = new CodeReviewResolver(repository, runner, projectID)
     yield* timedRpc(ctx.rpc).register(CodeReviewIntegrations, {
+      baseline: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = CodeReviewIntegrationBaselineInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            if (!repository.get(request.taskID))
+              throw new Error("Task is unavailable in this project")
+            const integration = integrations.integrationForComparison(
+              request.taskID,
+              request.comparisonID,
+            )
+            signal.throwIfAborted()
+            return CodeReviewIntegrationSchema.nullable().parse(integration ?? null)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
       planTarget: (input) =>
         Effect.tryPromise({
           try: async (signal) => {
