@@ -37,7 +37,7 @@ const REASONS: Record<string, string> = {
   "network-error": "network error",
 }
 
-export type PricesLabel = { text: string; stale?: string }
+export type PricesLabel = { text: string; timestamp: string; stale?: string }
 
 function when(time: number, now: number, locale?: string) {
   const at = new Date(time)
@@ -65,8 +65,9 @@ export function pricesLabel(
   )
   const time = Date.parse(oldest.snapshot.retrievedAt)
   const names = priced.map((entry) => NAMES[entry.source] ?? entry.source).join(", ")
-  const text = `${names} prices ${when(time, now, locale)}`
-  if (now - time < PRICE_STALE_MS) return { text }
+  const timestamp = when(time, now, locale)
+  const text = `${names} prices ${timestamp}`
+  if (now - time < PRICE_STALE_MS) return { text, timestamp }
   const refresh = oldest.refresh
   const stale =
     refresh?.state === "refreshing"
@@ -76,5 +77,5 @@ export function pricesLabel(
             refresh.httpStatus ? `, HTTP ${refresh.httpStatus}` : ""
           })`
         : `Stale: not refreshed since ${when(time, now, locale)}`
-  return { text, stale }
+  return { text, timestamp, stale }
 }
