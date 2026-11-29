@@ -33,12 +33,12 @@ activity coverage without fabricated sessions.
 The regular Desktop/native comparison is not yet observed by this implementation worker. It remains
 Architect/driver-owned after integration; no live acceptance is claimed here.
 
-| Live observation field              | Status                                              |
-| ----------------------------------- | --------------------------------------------------- |
-| Host and OpenCode version           | Regular Desktop/service; exact version not re-read in this observation |
-| Integrated commit                   | Repair merged as `0335dce6`; canonical bundles activated; exact loaded bundle hash not reported |
-| Observation timestamps              | Root's post-reload observation on 2026-11-28; exact wall-clock timestamp not supplied |
-| Exact running sessions / successors | Architect `ses_a672c34667cb401ea7ff07f96087fb80`; reviewer `ses_ddb9730c1ffe4jdDBKEAsq6r3e` |
+| Live observation field              | Status                                                                                                         |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Host and OpenCode version           | Regular Desktop/service; exact version not re-read in this observation                                         |
+| Integrated commit                   | Repair merged as `0335dce6`; canonical bundles activated; exact loaded bundle hash not reported                |
+| Observation timestamps              | Root's post-reload observation on 2026-11-28; exact wall-clock timestamp not supplied                          |
+| Exact running sessions / successors | Architect `ses_a672c34667cb401ea7ff07f96087fb80`; reviewer `ses_ddb9730c1ffe4jdDBKEAsq6r3e`                    |
 | Remaining live coverage gap         | No missing-row gap observed for these two active sessions; broader session inventory not exhaustively verified |
 
 ## Architect review and integration
