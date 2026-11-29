@@ -2,18 +2,18 @@
 
 ## Status: implemented
 
-F1 to F9 and the review's B3, H2, H3, M7 and M8 are in main (merge `baafcd4f5`). H4 is applied to
-Root's uncommitted Tasks adapter (`src/streams/sources/tasks.ts` and its test in
-`src/tasks/detail-read.test.ts`); it belongs with that change and is not committed here.
+F1 to F9 and the review's B3, H2, H3, H4, M7 and M8 are in main (merge `baafcd4f5`; H4 in
+`99840e38b`, with the Tasks adapter it corrects).
 
-| Commit | Covers |
-| --- | --- |
+| Commit      | Covers                                                                           |
+| ----------- | -------------------------------------------------------------------------------- |
 | `0092c4779` | F5, F6: refused successors defer and deliver; transferred renewals always finish |
-| `c53247ac2` | F1, F3, F4, F7, F8, F9 |
-| `fcaefe6fe` | F2: `reconcile` begins uncertain effects again (`uncertain -> intended`) |
-| `50cdbcf0d` | F9: the plan's owner decides, even while the first Architect lives |
-| `0cfe1f566` | B3, H2, H3, M7, M8 |
-| `163081c18` | H2 without extra reads on idle plans |
+| `c53247ac2` | F1, F3, F4, F7, F8, F9                                                           |
+| `fcaefe6fe` | F2: `reconcile` begins uncertain effects again (`uncertain -> intended`)         |
+| `50cdbcf0d` | F9: the plan's owner decides, even while the first Architect lives               |
+| `0cfe1f566` | B3, H2, H3, M7, M8                                                               |
+| `163081c18` | H2 without extra reads on idle plans                                             |
+| `99840e38b` | H4: takeover activity follows the plan's owner; the menu opens the exact worker  |
 
 How each recheck item ended:
 
@@ -32,12 +32,13 @@ How each recheck item ended:
 
 ### Tests
 
-| Run | Result |
-| --- | --- |
-| `src/runner` baseline `25004d2fd` | 1194 pass, 15 fail (logs lost in the reboot) |
-| `src/runner` + `test/plan-workspaces`, composed with main's B1/B2 fixes | 1278 tests, 3 fail, all in that baseline: bounded native fallback, disposed follower Start, reviewed combined merge |
-| Final merge: recovery, takeover, renewal, scope, startup, idle, native, retained repair, `src/recovery`, task detail | 291 pass, 0 fail |
-| `bun run verify`, server build on the final merge | pass |
+| Run                                                                                                                  | Result                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `src/runner` baseline `25004d2fd`                                                                                    | 1194 pass, 15 fail (logs lost in the reboot)                                                                        |
+| `src/runner` + `test/plan-workspaces`, composed with main's B1/B2 fixes                                              | 1278 tests, 3 fail, all in that baseline: bounded native fallback, disposed follower Start, reviewed combined merge |
+| Final merge: recovery, takeover, renewal, scope, startup, idle, native, retained repair, `src/recovery`, task detail | 291 pass, 0 fail                                                                                                    |
+| H4: task detail, Tasks panel                                                                                         | 8 and 19 pass, 0 fail                                                                                               |
+| `bun run verify`, server build on the final merge                                                                    | pass                                                                                                                |
 
 - "repairing one parallel branch" failed 3/20 on the baseline, 4/20 on main and 3/20 here; main's sibling
   order fix then removed it.
