@@ -535,7 +535,7 @@ export class Dispatch {
     if (admitted !== "admitted") {
       if (admitted === "stale")
         await this.delegatedAgentCapacity.cancelRunnerRequest(admissionRequestID)
-      return
+      return admitted
     }
     const admissionPlan = this.store.plan(plan.id)!
     const admissionOwner = admissionPlan.owner
@@ -546,9 +546,9 @@ export class Dispatch {
     })
     if (input.workspaceMode === "shared") {
       const current = this.store.plan(plan.id)
-      if (current?.state !== "running" || current.owner !== admissionOwner) return
+      if (current?.state !== "running" || current.owner !== admissionOwner) return "admitted"
       await this.prepareWorker(plan, attempt, fence)
-      return
+      return "admitted"
     }
     const effect = this.effect(plan.id, task.id, id, "worktree", { workspace, base }, fence)
     try {
@@ -562,11 +562,12 @@ export class Dispatch {
       this.receipt(effect, { workspace: actual, base }, fence)
     } catch (error) {
       this.uncertain(effect, error, fence)
-      return
+      return "admitted"
     }
     const current = this.store.plan(plan.id)
-    if (current?.state !== "running" || current.owner !== admissionOwner) return
+    if (current?.state !== "running" || current.owner !== admissionOwner) return "admitted"
     await this.prepareWorker(plan, attempt, fence)
+    return "admitted"
   }
   /** Resumes must obey the same checkout/scope admission as fresh dispatch. */
   preparationAllowed(attempt: AttemptRow) {
