@@ -6,6 +6,7 @@ import { git } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { getTaskDetail } from "../tasks/stream-query.ts"
 import {
+  acceptIntegrationReview,
   TaskRuntime,
   acceptAndIntegratePlan,
   acceptPlan,
@@ -167,6 +168,10 @@ test("task dependencies dispatch only after durable source integration and use i
   const artifact = predecessor.artifact!
   includeArtifact(f, artifact)
   const landingVersion = f.store.plan(f.receipt.planID)!.version
+  await acceptIntegrationReview(f, {
+    planID: f.receipt.planID,
+    taskID: predecessor.task_id,
+  })
   await f.runtime.command(
     {
       requestID: "land-task-prerequisite",
@@ -474,6 +479,7 @@ test("afterPlans rejects task-only, missing, malformed, mismatched and foreign i
 
     if (invalidation === "task-only") {
       const node = f.store.nodes(parentID)[0]!
+      await acceptIntegrationReview(f, { planID: parentID, taskID: node.task_id })
       await f.runtime.command(
         {
           requestID: `task-only-${parentID}`,
@@ -528,7 +534,7 @@ test("afterPlans rejects task-only, missing, malformed, mismatched and foreign i
   }
 })
 
-test("afterPlans requires the integrated change in selected HEAD; the recorded integration head is only an observation", async () => {
+test("afterPlans requires the reviewed final commit in selected HEAD, not merely a recorded landing", async () => {
   for (const missingSource of ["integration-head", "artifact"] as const) {
     const f = fixture({
       independent: true,
@@ -573,14 +579,10 @@ test("afterPlans requires the integrated change in selected HEAD; the recorded i
     )
 
     await expect(f.runtime.tick()).resolves.toBeUndefined()
-    if (missingSource === "artifact") {
-      expect(f.store.attempts(child.planID)).toHaveLength(0)
-      expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
-    } else {
-      // The change is contained in the selected HEAD (here by ancestry), so a recorded
-      // landing SHA that is not itself in HEAD is history, not proof.
-      expect(f.store.attempts(child.planID)).toHaveLength(1)
-    }
+    // The exact Auditor final commit is the prerequisite receipt. Resetting HEAD to the original
+    // artifact removes that proof whether or not the previously observed landing head was newer.
+    expect(f.store.attempts(child.planID)).toHaveLength(0)
+    expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
   }
 })
 
@@ -650,6 +652,7 @@ test("cross-plan dependencies wait for integration and dispatch from the integra
   expect(f.store.attempts(dependent.planID)).toHaveLength(0)
   const accepted = f.store.plan(f.receipt.planID)!
   git(f.root, ["merge", "--ff-only", accepted.artifact!])
+  await acceptIntegrationReview(f, { planID: accepted.id })
   await f.runtime.command(
     {
       requestID: "dependency-integrated",

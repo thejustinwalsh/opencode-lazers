@@ -1208,6 +1208,26 @@ export function nativeHost(
         }),
       )
     },
+    async createIntegrationReview(input) {
+      const model = {
+        id: Model.ID.make(input.model.id),
+        providerID: Provider.ID.make(input.model.providerID),
+        ...(input.model.variant !== undefined
+          ? { variant: Model.VariantID.make(input.model.variant) }
+          : {}),
+      }
+      await Effect.runPromise(
+        ctx.session.create({
+          id: Session.ID.make(input.id),
+          parentID: Session.ID.make(input.parentID),
+          agent: Agent.ID.make("auditor"),
+          model,
+          location: { directory: AbsolutePath.make(input.directory) },
+          title: input.title,
+          metadata: { lazersIntegrationReviewID: input.reviewID },
+        }),
+      )
+    },
     async createArchitect(input) {
       // The runtime chose this model (the configured Architect route, else the carried one) and
       // checks the created session against it, so it is created exactly as given.
@@ -1299,6 +1319,29 @@ export function nativeHost(
       await Effect.runPromise(
         ctx.session.prompt({
           sessionID: Session.ID.make(input.sessionID),
+          id: SessionMessage.ID.make(input.id),
+          text: input.text,
+        }),
+      )
+    },
+    async promptIntegrationReview(input) {
+      const id = Session.ID.make(input.sessionID)
+      const session = await Effect.runPromise(ctx.session.get({ sessionID: id }))
+      if (
+        session.id !== input.sessionID ||
+        session.projectID !== ctx.location.project.id ||
+        session.agent !== Agent.ID.make("auditor") ||
+        session.location.directory !== input.directory ||
+        session.metadata?.lazersIntegrationReviewID !== input.reviewID ||
+        session.time.archived !== undefined ||
+        !sameNativeModel(session.model, input.model)
+      )
+        throw new Error(
+          "Integration review prompt target is not the exact registered Auditor session",
+        )
+      await Effect.runPromise(
+        ctx.session.prompt({
+          sessionID: id,
           id: SessionMessage.ID.make(input.id),
           text: input.text,
         }),

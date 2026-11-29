@@ -7,6 +7,7 @@ import { fingerprint } from "../identity.ts"
 import type { HostSession } from "./host.ts"
 import {
   acceptedMergedFixture,
+  acceptIntegrationReview,
   cleanupBlockedFixture,
   countTransitions,
   drive,
@@ -169,6 +170,7 @@ test("native cleanup follows verified integration, preserves dirty work, and ret
   })
   await expect(f.runtime.command(request("not-merged"), "owner")).rejects.toThrow()
   git(f.root, ["merge", "--ff-only", artifact])
+  await acceptIntegrationReview(f, { planID: f.receipt.planID, targetBranch: "feature" })
   const worktree = f.store.attempts(f.receipt.planID)[0]!.workspace
   writeFileSync(join(worktree, "unreviewed.txt"), "preserve this")
   await f.runtime.command(request("merged"), "owner")
@@ -233,6 +235,7 @@ test("integrated cleanup removes historical graph candidates from their own sett
   f.store.atomic((db) => {
     db.query("UPDATE runner_plans SET artifact=? WHERE id=?").run(newerArtifact, plan.id)
   })
+  await acceptIntegrationReview(f, { planID: plan.id })
 
   const removed: string[] = []
   const nativeRemove = f.host.removeWorktree
@@ -543,6 +546,7 @@ test("scheduler retires an integrated worker without any idle report", async () 
     retired.push(input.sessionID)
     worker.archived = true
   }
+  await acceptIntegrationReview(f, { planID: plan.id })
   await f.runtime.command(
     {
       requestID: "record-integration-without-historical-idle",
@@ -596,6 +600,7 @@ test("cleanup preserves live worker activity but accepts authoritative worker ab
     expect(await f.host.worktrees()).toContain(worktree)
   }
 
+  await acceptIntegrationReview(f, { planID: plan.id })
   worker.busy = true
   await retryCleanup("cleanup-busy-worker")
   worker.busy = false
@@ -985,9 +990,10 @@ test("cleanup audit is neutral, receipt-safe, and later requests sample fresh ob
       .cleanupDiagnostics.workers[0]?.firstBlocker,
   ).toBeNull()
   expect(sessionCalls).toHaveLength(2)
+  f.sessions.set(attempt.session_id, worker)
   await f.runtime.tick()
   expect(f.store.plan(planID)?.state).toBe("cleanup-blocked")
-  expect(worktreeReads).toBe(0)
+  expect(worktreeReads).toBe(1)
   expect(removals).toBe(0)
   expect(f.notifications).toHaveLength(notificationsBefore)
 })
@@ -1119,6 +1125,7 @@ test("cleanup preserves clean worktrees with commits outside the reviewed integr
   ])
   const unmerged = git(worktree, ["rev-parse", "HEAD"])
   expect(git(worktree, ["status", "--porcelain"])).toBe("")
+  await acceptIntegrationReview(f, { planID: f.receipt.planID })
   await f.runtime.command(
     {
       requestID: "integrate",
@@ -1146,6 +1153,7 @@ test("cleanup preserves a dirty owned worktree even after its accepted commit wa
   const worktree = f.store.attempts(f.receipt.planID)[0]!.workspace
   writeFileSync(join(worktree, "a.txt"), "unreviewed dirty edit")
 
+  await acceptIntegrationReview(f, { planID: f.receipt.planID })
   await f.runtime.command(
     {
       requestID: "integrate-dirty",

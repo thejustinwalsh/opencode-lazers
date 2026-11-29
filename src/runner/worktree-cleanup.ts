@@ -41,6 +41,7 @@ import {
   type CleanupFacts,
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
+import { IntegrationReviewStore } from "./integration-review/store.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
 /** What one owned worktree's removal carries between its steps and into its failure record. */
@@ -231,6 +232,50 @@ export class WorktreeCleanup {
         .some((attempt) => resolve(attempt.workspace) === resolve(workspace))
     )
       throw new Error("Owned worktree still has an active runner attempt; preserve it")
+    if (effect.kind === "integration-review-worktree") {
+      const payload = JSON.parse(effect.payload) as { reviewID?: unknown }
+      if (typeof payload.reviewID !== "string")
+        throw new Error("Auditor worktree effect has no review identity; preserve it")
+      const review = new IntegrationReviewStore(this.runtime.store.repository).get(payload.reviewID)
+      if (
+        !review ||
+        review.state !== "landed" ||
+        review.workspace !== workspace ||
+        !review.finalCommit ||
+        review.report?.finalCommit !== review.finalCommit ||
+        !review.sessionID ||
+        !review.model
+      )
+        throw new Error("Auditor review is not durably landed; preserve its candidate worktree")
+      const session = await this.runtime.host.session(review.sessionID, { messages: true })
+      // Native not-found is authoritative only after the review is landed. Before that point this
+      // branch is unreachable, so interruptions and lost Auditor sessions retain their candidate.
+      if (session) {
+        if (
+          session.projectID !== this.runtime.projectID ||
+          session.directory !== workspace ||
+          session.agent !== "auditor" ||
+          session.metadata?.lazersIntegrationReviewID !== review.id ||
+          session.model?.providerID !== review.model.providerID ||
+          session.model?.id !== review.model.id ||
+          session.model?.variant !== review.model.variant
+        )
+          throw new Error("Auditor session identity changed; preserve its review worktree")
+        if (
+          session.busy ||
+          session.pendingInput ||
+          session.pendingPermissions ||
+          session.pendingForms ||
+          session.observationUnstable ||
+          session.runningShells ||
+          session.activeChildren
+        )
+          throw new LiveActivityBlockedError(
+            "Auditor session still has unsettled native activity; preserve its review worktree",
+          )
+      }
+      return
+    }
     if (effect.kind.startsWith("adoption-")) {
       if (this.runtime.store.attempts(plan.id).some((attempt) => attempt.workspace === workspace))
         throw new Error("Adoption worktree unexpectedly has an attempt owner; preserve it")

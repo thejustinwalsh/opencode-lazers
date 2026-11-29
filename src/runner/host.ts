@@ -173,6 +173,14 @@ export interface RunnerHost {
     title: string
     attemptID: string
   }): Promise<void>
+  createIntegrationReview?(input: {
+    id: string
+    parentID: string
+    model: ModelPolicy
+    directory: string
+    title: string
+    reviewID: string
+  }): Promise<void>
   createArchitect(input: {
     id: string
     parentID?: string
@@ -202,6 +210,14 @@ export interface RunnerHost {
     attemptID?: string
     model?: ModelPolicy
     moveIfNeeded?: boolean
+  }): Promise<void>
+  promptIntegrationReview?(input: {
+    sessionID: string
+    id: string
+    reviewID: string
+    directory: string
+    model: ModelPolicy
+    text: string
   }): Promise<void>
   /** Durable keyed upsert/readback only; never prompts, moves or restarts a worker. */
   updateInstruction(input: WorkerInstruction): Promise<void>

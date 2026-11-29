@@ -12,6 +12,8 @@ import type { DelegatedAgentStatus } from "./delegated-agent-capacity.ts"
 import { PlanInput, type ExecutionPlanWait } from "./schema.ts"
 import { planIs } from "./identity-read.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
+import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { integrationReviewInspection } from "./integration-review/inspection.ts"
 
 type DelegatedAgentInspection = DelegatedAgentStatus & {
   queuedRunnerTasks: Array<{ planID: string; taskID: string }>
@@ -716,6 +718,9 @@ export function inspectPlan(
         detail.plan,
         new Map(detail.nodes.map((node) => [node.task_id, node.state])),
       ),
+      integrationReviews: new IntegrationReviewStore(store.repository)
+        .forPlan(detail.plan.id, undefined, 100)
+        .items.map(integrationReviewInspection),
     }
   }
   const page = input.planID

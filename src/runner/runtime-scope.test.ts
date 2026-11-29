@@ -12,6 +12,7 @@ import { getTaskDetail } from "../tasks/stream-query.ts"
 import { taskInstructions } from "../tasks/instructions.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
 import {
+  acceptIntegrationReview,
   TaskRuntime,
   acceptedScope,
   cleanup,
@@ -237,6 +238,11 @@ test("task integration records a reviewed landing on a checked-out non-main bran
   await expect(f.runtime.command(command, "owner")).rejects.toThrow()
   expect(git(f.root, ["branch", "--show-current"])).toBe("feature")
   git(f.root, ["merge", "--ff-only", node.artifact!])
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: node.task_id,
+    targetBranch: "feature",
+  })
   expect(f.store.attempts(planID)).toHaveLength(1)
   const before = structuredClone({
     plan: f.store.plan(planID),

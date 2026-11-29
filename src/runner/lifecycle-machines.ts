@@ -225,6 +225,38 @@ const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussi
   open: ["resolved"],
   resolved: ["open"],
 })
+/** A staged integration candidate is reviewed by a native Auditor, then released only by Architect judgment. */
+const integrationReviewMachine = defineLifecycle("lazers-integration-review", "staged", {
+  staged: ["queued", "starting", "failed"],
+  queued: ["starting", "interrupted", "failed"],
+  starting: ["queued", "reviewing", "uncertain", "interrupted", "failed"],
+  reviewing: ["queued", "report-ready", "repair-needed", "uncertain", "interrupted"],
+  uncertain: [
+    "queued",
+    "starting",
+    "reviewing",
+    "report-ready",
+    "interrupted",
+    "repair-needed",
+    "failed",
+  ],
+  interrupted: [
+    "queued",
+    "starting",
+    "reviewing",
+    "report-ready",
+    "repair-needed",
+    "rejected",
+    "failed",
+  ],
+  "report-ready": ["accepted", "repair-needed", "rejected", "reconciling", "starting"],
+  "repair-needed": ["queued", "starting", "staged", "rejected", "interrupted"],
+  rejected: ["queued", "starting", "staged", "repair-needed", "interrupted"],
+  reconciling: ["accepted", "report-ready", "interrupted"],
+  accepted: ["landed", "reconciling"],
+  landed: [],
+  failed: ["queued", "starting", "staged"],
+})
 
 const workspaceMachine = defineLifecycle("runner-verification-workspace", "unallocated", {
   unallocated: ["reserved", "owned", "uncertain", "removed"],
@@ -284,6 +316,7 @@ export const lifecycleMachines = {
   planning: planningMachine,
   planningRun: planningRunMachine,
   discussion: codeReviewDiscussionMachine,
+  integrationReview: integrationReviewMachine,
   capacity: capacityMachine,
   identityKeys: identityKeysMachine,
   projection: projectionMachine,

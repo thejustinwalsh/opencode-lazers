@@ -52,6 +52,13 @@ const isCommitID = (value: unknown): value is string =>
   typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
+function integrationArtifact(
+  payload: Record<string, unknown>,
+  original: string,
+): string | undefined {
+  if (payload.integrationReviewID === undefined) return original
+  return isCommitID(payload.auditorFinalCommit) ? payload.auditorFinalCommit : undefined
+}
 function matchesIntegrationBranch(
   payload: Record<string, unknown>,
   branch: string,
@@ -149,9 +156,11 @@ export async function evaluatePrerequisiteIntegration(
       return undefined
     }
     if (!isRecord(accepted) || !isRecord(integration)) return undefined
+    const integratedArtifact = integrationArtifact(integration, row.artifact)
     if (
       accepted.artifact !== row.artifact ||
       integration.artifact !== row.artifact ||
+      !integratedArtifact ||
       typeof integration.branch !== "string" ||
       !integration.branch.trim() ||
       typeof integration.reason !== "string" ||
@@ -160,7 +169,7 @@ export async function evaluatePrerequisiteIntegration(
     )
       return undefined
 
-    proof.push({ planID: row.plan_id, artifact: row.artifact })
+    proof.push({ planID: row.plan_id, artifact: integratedArtifact })
   }
   let baseline: string | undefined
   try {
@@ -227,7 +236,13 @@ export async function evaluateTaskPrerequisiteIntegration(
         status: "waiting",
         reason: "A prerequisite task integration receipt does not match its source.",
       }
-    proof.push({ taskID: row.task_id, artifact: row.artifact })
+    const integratedArtifact = integrationArtifact(payload, row.artifact)
+    if (!integratedArtifact)
+      return {
+        status: "waiting",
+        reason: "A prerequisite task review receipt is missing its corrected final commit.",
+      }
+    proof.push({ taskID: row.task_id, artifact: integratedArtifact })
   }
 
   let baseline: string | undefined

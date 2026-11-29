@@ -1,6 +1,7 @@
 import { allPlans } from "./store-plans.fixture.ts"
 import { afterEach, expect } from "bun:test"
 import { Effect } from "effect"
+import { spawnSync } from "node:child_process"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Agent } from "@opencode/schema/agent"
@@ -40,6 +41,11 @@ import { setProjectSetting } from "../projects/settings.ts"
 import { registerProject } from "../project-key.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
+import {
+  IntegrationReviewStore,
+  installIntegrationReviewSchema,
+  INTEGRATION_REVIEW_MODULE,
+} from "./integration-review/store.ts"
 
 export const cleanPackage: FallowPackage = {
   verdict: "pass",
@@ -214,6 +220,12 @@ export function fixture(
     : join(root, "data")
   const repository = new TaskRepository(join(stateDirectory, "tasks.sqlite"), root)
   const store = new RunnerStore(repository)
+  repository.installSchema(
+    INTEGRATION_REVIEW_MODULE.name,
+    INTEGRATION_REVIEW_MODULE.generation,
+    INTEGRATION_REVIEW_MODULE.tables,
+    installIntegrationReviewSchema,
+  )
   const metadata = new Map<string, { name: string; path: string }>()
   const createTask = (
     name: string,
@@ -348,6 +360,24 @@ export function fixture(
         messages: [],
       })
     },
+    createIntegrationReview: async (input) => {
+      events.push(`create-auditor:${input.id}`)
+      sessions.set(input.id, {
+        id: input.id,
+        parentID: input.parentID,
+        projectID: "project",
+        directory: input.directory,
+        agent: "auditor",
+        model: input.model,
+        metadata: { lazersIntegrationReviewID: input.reviewID },
+        archived: false,
+        busy: false,
+        tokens: 0,
+        tools: 0,
+        cost: null,
+        messages: [],
+      })
+    },
     createArchitect: async (input) => {
       events.push(`create-architect:${input.id}`)
       sessions.set(input.id, {
@@ -435,6 +465,72 @@ export function fixture(
         session.busy = true
         events.push(`start:${session.id}`)
       } else session.outcome = "succeeded"
+    },
+    promptIntegrationReview: async (input) => {
+      events.push(`prompt-auditor:${input.id}`)
+      const session = sessions.get(input.sessionID)
+      const review = new IntegrationReviewStore(repository).get(input.reviewID)
+      if (
+        !session ||
+        session.agent !== "auditor" ||
+        session.directory !== input.directory ||
+        session.metadata?.lazersIntegrationReviewID !== input.reviewID ||
+        !review
+      )
+        throw new Error("Fixture Auditor prompt identity does not match the staged review")
+      const checks = review.checks.map((check) => {
+        const result = spawnSync("sh", ["-c", check.command], {
+          cwd: input.directory,
+          encoding: "utf8",
+        })
+        const exitCode = result.status ?? 1
+        return {
+          id: check.id,
+          command: check.command,
+          result: exitCode === 0 ? ("passed" as const) : ("failed" as const),
+          exitCode,
+          evidence:
+            [result.stdout, result.stderr, result.error?.message]
+              .filter(Boolean)
+              .join("\n")
+              .slice(0, 7000) ||
+            (exitCode === 0 ? "Command exited successfully." : "Command failed."),
+        }
+      })
+      const report = {
+        schema: "lazers-integration-review-report/v1" as const,
+        reviewID: review.id,
+        candidate: {
+          head: review.reviewedHead,
+          stagedHead: review.candidateHead,
+          targetBaselineHead: review.targetBaselineHead,
+          artifact: review.artifact,
+          targetID: review.targetID,
+          targetBranch: review.targetBranch,
+          taskIDs: review.taskIDs,
+          participants: review.participants.map(({ taskID, attemptID, artifact, baseCommit }) => ({
+            taskID,
+            attemptID,
+            artifact,
+            baseCommit,
+          })),
+        },
+        findings: [],
+        fixes: [],
+        coverage: { selected: checks.map(({ id }) => id), omitted: [], uncertain: [] },
+        checks,
+        finalCommit: git(input.directory, ["rev-parse", "--verify", "HEAD"]),
+        concerns: [],
+      }
+      session.messages.push({ id: input.id, text: input.text, type: "user" })
+      session.messages.push({
+        id: crypto.randomUUID(),
+        text: JSON.stringify(report),
+        type: "assistant",
+      })
+      session.turn = { inputID: input.id, state: "completed" }
+      session.outcome = "succeeded"
+      session.busy = false
     },
     updateInstruction: async (input) => {
       const effect = allPlans(store)
@@ -747,6 +843,117 @@ export async function registeredPlanCommand(runtime: TaskRuntime, sessionID = "o
   }
 }
 
+export async function registeredIntegrationReview(runtime: TaskRuntime, sessionID = "owner") {
+  const tools = new Map<string, RegisteredRunnerTool>()
+  const editor = {
+    add: (tool: RegisteredRunnerTool) => tools.set(tool.name, tool),
+  } as unknown as ToolEditor
+  const context = {
+    permission: { assert: () => Effect.void },
+    tool: {
+      transform: (transform: (editor: ToolEditor) => void) =>
+        Effect.sync(() => {
+          transform(editor)
+          return { dispose: Effect.void }
+        }),
+    },
+  } as unknown as Plugin.Context
+  await Effect.runPromise(Effect.scoped(registerRunnerTools(context, runtime)))
+  const tool = tools.get("lz-integration-review")
+  if (!tool) throw new Error("Registered integration-review control is missing")
+  return {
+    execute: async (input: unknown) => {
+      const result = await Effect.runPromise(
+        tool.execute(input, {
+          sessionID: sessionID as never,
+          agent: Agent.ID.make("architect"),
+          messageID: SessionMessage.ID.make("msg_review_test"),
+          id: Tool.CallID.make("call_review_test"),
+          progress: () => Effect.void,
+        } as Parameters<RegisteredRunnerTool["execute"]>[1]),
+      )
+      if (typeof result.content !== "string")
+        throw new Error("Registered integration-review returned no JSON content")
+      return JSON.parse(result.content) as unknown
+    },
+  }
+}
+
+export async function acceptIntegrationReview(
+  f: ReturnType<typeof fixture>,
+  input: {
+    planID: string
+    taskID?: string
+    taskIDs?: string[]
+    attemptIDs?: { taskID: string; attemptID: string }[]
+    targetBranch?: string
+    requestPrefix?: string
+    runtime?: TaskRuntime
+  },
+) {
+  const plan = f.store.plan(input.planID)
+  if (!plan) throw new Error(`Missing plan ${input.planID}`)
+  const targetBranch = input.targetBranch ?? git(f.root, ["branch", "--show-current"])
+  const expectedTargetHead = git(f.root, ["rev-parse", "--verify", `${targetBranch}^{commit}`])
+  const primaryTaskID = input.taskID ?? input.taskIDs?.[0]
+  const artifact = primaryTaskID
+    ? f.store.nodes(plan.id).find(({ task_id }) => task_id === primaryTaskID)?.artifact
+    : plan.artifact
+  if (!artifact) throw new Error("Cannot stage an integration review without an accepted artifact")
+  const prefix = input.requestPrefix ?? `review-${crypto.randomUUID()}`
+  const control = await registeredIntegrationReview(input.runtime ?? f.runtime)
+  const staged = (await control.execute({
+    requestID: `${prefix}-stage`,
+    action: "stage",
+    planID: plan.id,
+    ...(primaryTaskID ? { taskID: primaryTaskID } : {}),
+    ...(input.taskIDs ? { taskIDs: input.taskIDs } : {}),
+    ...(input.attemptIDs ? { attemptIDs: input.attemptIDs } : {}),
+    artifact,
+    targetBranch,
+    expectedTargetHead,
+    reason: "Architect stages the exact accepted candidate for its required Auditor review.",
+  })) as { review: { id: string } }
+  const reviewID = staged.review.id
+  const current = f.runtime.store.repository.read(
+    (db) =>
+      db
+        .query<{ state: string }, [string]>(
+          "SELECT state FROM runner_integration_reviews WHERE id=?",
+        )
+        .get(reviewID)?.state,
+  )
+  if (current !== "accepted") {
+    const started = (await control.execute({
+      requestID: `${prefix}-start`,
+      action: current === "report-ready" ? "inspect" : "start",
+      reviewID,
+    })) as {
+      review?: {
+        state: string
+        reason?: string | null
+        report?: { checks?: unknown[]; coverage?: unknown }
+      }
+    }
+    const state = started.review?.state ?? current
+    if (state !== "accepted" && state !== "report-ready")
+      throw new Error(
+        `Fixture Auditor review did not produce a complete report: ${state}: ${started.review?.reason ?? "unknown reason"} ${JSON.stringify(started.review?.report?.checks ?? [])}`,
+      )
+  }
+  if (current === "accepted") return { review: { id: reviewID, state: current } }
+  const finalized = (await control.execute({
+    requestID: `${prefix}-finalize`,
+    action: "finalize",
+    reviewID,
+    expectedTargetHead,
+    reason: "Architect accepts the complete Auditor report and exact candidate.",
+  })) as { review: { state: string } }
+  if (finalized.review.state !== "accepted")
+    throw new Error(`Architect could not accept the fixture review: ${finalized.review.state}`)
+  return finalized
+}
+
 export async function waitForPath(path: string, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -970,6 +1177,7 @@ export async function integrateTaskSource(
     throw new Error(`Expected accepted task source to integrate: ${taskID}`)
   includeArtifact(f, node.artifact)
   const plan = f.store.plan(planID)!
+  await acceptIntegrationReview(f, { planID, taskID, runtime })
   return runtime.command(
     {
       requestID,
@@ -1024,6 +1232,7 @@ export async function recordPlanIntegration(
   const accepted = f.store.plan(planID)!
   if (options.recordTaskLanding) {
     const node = f.store.nodes(planID)[0]!
+    await acceptIntegrationReview(f, { planID, taskID: node.task_id })
     await f.runtime.command(
       {
         requestID: `task-land-${planID}`,
@@ -1038,6 +1247,7 @@ export async function recordPlanIntegration(
     )
   }
   const plan = f.store.plan(planID)!
+  await acceptIntegrationReview(f, { planID })
   await f.runtime.command(
     {
       requestID: `plan-land-${planID}`,
@@ -1073,6 +1283,7 @@ export async function cleanupBlockedFixture() {
   const artifact = plan.artifact!
   git(f.root, ["merge", "--ff-only", artifact])
   worker.busy = true
+  await acceptIntegrationReview(f, { planID: plan.id })
   await f.runtime.command(
     {
       requestID: "prepare-cleanup-diagnostics",
@@ -1756,8 +1967,9 @@ export async function acceptedMergedFixture(options: { clock?: { offset: number 
   expect(plan.state).toBe("accepted")
   const attempt = f.store.attempts(plan.id)[0]!
   git(f.root, ["merge", "--ff-only", plan.artifact!])
-  const integrate = (requestID: string) =>
-    f.runtime.command(
+  const integrate = async (requestID: string) => {
+    await acceptIntegrationReview(f, { planID: plan.id })
+    return f.runtime.command(
       {
         requestID,
         planID: plan.id,
@@ -1768,6 +1980,7 @@ export async function acceptedMergedFixture(options: { clock?: { offset: number 
       },
       "owner",
     )
+  }
   return { f, plan, attempt, worker: f.sessions.get(attempt.session_id)!, integrate }
 }
 
