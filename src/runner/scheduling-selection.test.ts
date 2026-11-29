@@ -41,3 +41,43 @@ test("isolated scheduling keeps disjoint scopes and holds conflicting or shared 
     ]).selectedTaskIDs,
   ).toEqual([])
 })
+
+test("physical plan homes partition same-path work without partitioning a shared home", () => {
+  const candidates = [
+    { taskID: "a-one", scopes: ["src/shared.ts"], workspaceKey: "/worktrees/a" },
+    { taskID: "a-two", scopes: ["src/shared.ts"], workspaceKey: "/worktrees/a" },
+    { taskID: "b-one", scopes: ["src/shared.ts"], workspaceKey: "/worktrees/b" },
+  ]
+  const shared = selectSchedulingCandidates("shared", candidates, [])
+  expect(shared.selectedTaskIDs).toEqual(["a-one", "b-one"])
+  expect(shared.holds.get("a-two")?.reservationTaskIDs).toEqual(["a-one"])
+
+  const isolated = selectSchedulingCandidates("isolated", candidates, [
+    {
+      shared: true,
+      scopes: [],
+      taskID: "a-active",
+      workspaceKey: "/worktrees/a",
+    },
+  ])
+  expect(isolated.selectedTaskIDs).toEqual(["b-one"])
+  expect(isolated.holds.get("a-one")?.reservationTaskIDs).toEqual(["a-active"])
+})
+
+test("isolated plan homes conflict by path and scope only within the same home", () => {
+  const candidates = [
+    { taskID: "a-conflict", scopes: ["src/shared.ts"], workspaceKey: "/worktrees/a" },
+    { taskID: "a-disjoint", scopes: ["docs/guide.md"], workspaceKey: "/worktrees/a" },
+    { taskID: "b-same-path", scopes: ["src/shared.ts"], workspaceKey: "/worktrees/b" },
+  ]
+  const result = selectSchedulingCandidates("isolated", candidates, [
+    {
+      shared: false,
+      scopes: ["src/shared.ts"],
+      taskID: "a-active",
+      workspaceKey: "/worktrees/a",
+    },
+  ])
+  expect(result.selectedTaskIDs).toEqual(["a-disjoint", "b-same-path"])
+  expect(result.holds.get("a-conflict")?.reservationTaskIDs).toEqual(["a-active"])
+})

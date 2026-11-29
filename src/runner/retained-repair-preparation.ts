@@ -362,7 +362,7 @@ export class RetainedRepairPreparation {
     this.assertNoDispatchedDependents(plan, task.id, input)
     if (
       !existsSync(attempt.workspace) ||
-      attempt.workspace === this.directory ||
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) ||
       realpathSync(await gitAsync(attempt.workspace, ["rev-parse", "--show-toplevel"])) !==
         realpathSync(attempt.workspace) ||
       (await gitAsync(attempt.workspace, ["rev-parse", `${artifact}^{commit}`])) !== artifact ||
@@ -754,7 +754,7 @@ export class RetainedRepairPreparation {
     }
     const attemptModel = this.retainedAttemptModel(plan, attempt)
     if (
-      attempt.workspace === this.directory ||
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) ||
       policy.workspaceMode !== "isolated" ||
       !attemptModel
     )
@@ -792,7 +792,7 @@ export class RetainedRepairPreparation {
     const worktrees = await this.host.worktrees()
     if (
       !worktrees.some((directory) => samePhysicalWorkspace(directory, attempt.workspace)) ||
-      realpathSync(attempt.workspace) === realpathSync(this.directory) ||
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) ||
       realpathSync(await gitAsync(attempt.workspace, ["rev-parse", "--show-toplevel"])) !==
         realpathSync(attempt.workspace)
     )
@@ -804,8 +804,9 @@ export class RetainedRepairPreparation {
       workspaceHead !== command.artifact
     )
       throw new Error("Retained repair artifact is missing or not the workspace HEAD")
-    const sourceHead = await gitAsync(this.directory, ["rev-parse", "HEAD"])
-    if (await commitIsAncestor(this.directory, command.artifact, sourceHead))
+    const home = this.store.planWorkspaceDirectory(plan.id)
+    const sourceHead = await gitAsync(home, ["rev-parse", "HEAD"])
+    if (await commitIsAncestor(home, command.artifact, sourceHead))
       throw new Error("Source-landed task work cannot be repaired in its retained workspace")
     if (!this.preparationAllowed(attempt))
       throw new Error("A conflicting reservation prevents retained repair")

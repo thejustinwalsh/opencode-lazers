@@ -270,7 +270,7 @@ export class RetainedVerificationPreparation {
       originalWorkspace
     )
       throw new Error("Original attempt workspace is not a canonical repository checkout")
-    if (originalWorkspace !== realpathSync(this.directory)) {
+    if (!this.store.isPlanHomeWorkspace(plan.id, originalWorkspace)) {
       const worktrees = await this.host.worktrees()
       if (!worktrees.some((workspace) => samePhysicalWorkspace(workspace, originalWorkspace)))
         throw new Error(

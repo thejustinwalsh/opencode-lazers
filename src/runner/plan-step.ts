@@ -4,7 +4,7 @@ import {
   errorText,
 } from "./runtime-helpers.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
-import { checkResourcesSettled, scopePatternsConflict } from "./artifacts.ts"
+import { checkResourcesSettled } from "./artifacts.ts"
 import { PlanInput } from "./schema.ts"
 import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { selectSchedulingCandidates } from "./scheduling-selection.ts"
@@ -459,7 +459,11 @@ export class PlanStep {
     const prerequisites = input.afterPlans ?? []
     const prerequisiteBaseline = prerequisites.length
       ? await this.timed("step:integratedPrerequisiteBaseline", () =>
-          this.integratedPrerequisiteBaseline(prerequisites),
+          this.integratedPrerequisiteBaseline(
+            prerequisites,
+            undefined,
+            this.core.planWorkspaceDirectory(plan!.body),
+          ),
         )
       : undefined
     if (prerequisites.length && !prerequisiteBaseline) {
@@ -485,7 +489,9 @@ export class PlanStep {
     if (rawInput.workspaceMode === undefined) {
       const attempts = this.store.attempts(plan.id)
       if (attempts.length)
-        input.workspaceMode = attempts.at(-1)!.workspace === this.directory ? "shared" : "isolated"
+        input.workspaceMode = this.store.isPlanHomeWorkspace(plan.id, attempts.at(-1)!.workspace)
+          ? "shared"
+          : "isolated"
     }
     const nodes = this.store.nodes(plan.id)
     const occupied = this.store.dispatchReservations()
@@ -493,7 +499,11 @@ export class PlanStep {
     if (
       pause?.untilPlans.length &&
       (await this.timed("step:integratedPrerequisiteBaseline", () =>
-        this.integratedPrerequisiteBaseline(pause!.untilPlans),
+        this.integratedPrerequisiteBaseline(
+          pause!.untilPlans,
+          undefined,
+          this.core.planWorkspaceDirectory(plan!.body),
+        ),
       ))
     ) {
       this.store.fenced(this.owner, fence, () =>
@@ -533,6 +543,7 @@ export class PlanStep {
       ready.map((node) => ({
         taskID: node.task_id,
         scopes: this.store.effectiveReservationScope(node.task_id),
+        workspaceKey: this.store.planWorkspaceKey(plan.id),
       })),
       occupied as SchedulingReservation[],
     )
@@ -613,20 +624,10 @@ export class PlanStep {
       await this.timed("step:finish", () => this.finish(plan!, fence))
       return
     }
-    if (ready.length && occupied.length) {
-      const reservationTaskIDs = occupied
-        .filter(
-          (entry) =>
-            input.workspaceMode === "shared" ||
-            entry.shared ||
-            ready.some((node) =>
-              scopePatternsConflict(
-                entry.scopes,
-                this.store.effectiveReservationScope(node.task_id),
-              ),
-            ),
-        )
-        .map((entry) => entry.taskID)
+    if (selection.holds.size) {
+      const reservationTaskIDs = [...selection.holds.values()].flatMap(
+        (hold) => hold.reservationTaskIDs,
+      )
       return { planID: plan.id, reservationTaskIDs: [...new Set(reservationTaskIDs)].sort() }
     }
   }

@@ -87,6 +87,19 @@ export type CommandPipelineDeps = {
   wakeScheduler: ((delayMs?: number) => void) | undefined
 }
 
+const PLAN_WORKSPACE_COMMANDS = new Set<PlanCommand["action"]>([
+  "run",
+  "resume",
+  "retry",
+  "integrated",
+  "integration-target",
+  "verify-retained",
+  "adopt-descendant",
+  "amend-scope",
+  "reconcile",
+  "settle-startup",
+])
+
 /**
  * The command pipeline: admission, async preparation outside the transaction, the plan-moved retry,
  * and one `store.command` transaction that applies the action through its handler. Moved out of
@@ -186,12 +199,13 @@ export class CommandPipeline {
    * reachability (an explicit `baseCommit`).
    */
   async preflightProofs(command: CommandInput, plan: PlanRow) {
+    const directory = this.core.planWorkspaceDirectory(plan.body)
     const bases = new Map<string, BaseReach>()
     if (command.baseCommit)
       bases.set(
         command.baseCommit,
         await baseReachable(
-          this.directory,
+          directory,
           command.baseCommit,
           "HEAD",
           this.store.repository.read((db) => knownTree(db, command.baseCommit)),
@@ -222,6 +236,7 @@ export class CommandPipeline {
     integration?: IntegrationProof
     managedTargetIntegration?: ManagedTargetIntegration
   }> {
+    const directory = this.core.planWorkspaceDirectory(plan.body)
     const artifact = this.integrationArtifact(command, plan)
     if (!artifact) return {}
     const registeredTarget =
@@ -237,12 +252,12 @@ export class CommandPipeline {
           )
           .at(-1)
       : undefined
-    const proof = await proofForArtifact((run) => this.store.repository.read(run), this.directory, {
+    const proof = await proofForArtifact((run) => this.store.repository.read(run), directory, {
       artifact,
       attemptID: attempt?.id,
       base: attempt?.base_commit,
       ...(registeredTarget && command.targetBranch
-        ? { target: await resolveLocalTargetHead(this.directory, command.targetBranch) }
+        ? { target: await resolveLocalTargetHead(directory, command.targetBranch) }
         : {}),
     })
     const managedTargetIntegration = command.taskID
@@ -272,12 +287,17 @@ export class CommandPipeline {
       }
     }
   }
+  private async observeCommandWorkspace(command: PlanCommand, plan: PlanRow): Promise<void> {
+    if (PLAN_WORKSPACE_COMMANDS.has(command.action))
+      await this.core.observePlanWorkspace(plan.body, plan.id)
+  }
   async runCommandOnce(command: PlanCommand, caller: string, admission: boolean): Promise<unknown> {
     const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
     const old = await this.admitCommandPlan(command, caller, admission)
     const baseVersion = old.version
+    await this.observeCommandWorkspace(command, old)
     let continuedOwner: string | undefined
     const configuredWorker =
       command.action === "run" && !JSON.parse(old.body).workerModel
@@ -529,7 +549,7 @@ export class CommandPipeline {
     return this.dispatchCommandIn(db, ctx, plan)
   }
   dispatchCommandIn(db: Database, ctx: CommandContext, plan: PlanRow) {
-    const { command, caller, ownerSession, preflight, cleanupDiagnostics } = ctx
+    const { command, caller, ownerSession, cleanupDiagnostics } = ctx
     if (["integrated", "integration-target"].includes(command.action))
       return this.dispatchIntegrationCommand(db, ctx, plan)
     if (command.action === "retained-repair")
@@ -548,8 +568,7 @@ export class CommandPipeline {
         ownerSession,
         this.validArchitect(ownerSession),
       )
-    if (command.action === "schedule")
-      return changeSchedule(this.store, plan, command, caller, this.directory, preflight.bases)
+    if (command.action === "schedule") return this.dispatchScheduleCommand(ctx, plan)
     if (command.action === "audit")
       return {
         status: "audited",
@@ -567,6 +586,17 @@ export class CommandPipeline {
     return this.commandRun(db, ctx, plan)
   }
 
+  private dispatchScheduleCommand(ctx: CommandContext, plan: PlanRow) {
+    return changeSchedule(
+      this.store,
+      plan,
+      ctx.command,
+      ctx.caller,
+      this.core.planWorkspaceDirectory(plan.body),
+      ctx.preflight.bases,
+    )
+  }
+
   private dispatchIntegrationCommand(db: Database, ctx: CommandContext, plan: PlanRow) {
     return ctx.command.action === "integrated"
       ? this.dispatchIntegration(db, ctx, plan)
@@ -575,26 +605,23 @@ export class CommandPipeline {
 
   private dispatchIntegration(db: Database, ctx: CommandContext, plan: PlanRow) {
     const { command, preflight, obs } = ctx
+    const directory = this.core.planWorkspaceDirectory(plan.body)
     const targetBranch = command.targetBranch
     if (!targetBranch) throw new Error("Integration requires a reviewed target branch")
-    obs.git(this.directory, ["check-ref-format", "--branch", targetBranch])
+    obs.git(directory, ["check-ref-format", "--branch", targetBranch])
     const registeredTarget = new CodeReviewIntegrationTargetStore(
       this.store.repository,
     ).targetByBranch(targetBranch)
-    const currentHead = obs.git(this.directory, ["rev-parse", "HEAD"])
+    const currentHead = obs.git(directory, ["rev-parse", "HEAD"])
     const targetHead = registeredTarget
-      ? obs.git(this.directory, [
-          "rev-parse",
-          "--verify",
-          `${localTargetRef(targetBranch)}^{commit}`,
-        ])
+      ? obs.git(directory, ["rev-parse", "--verify", `${localTargetRef(targetBranch)}^{commit}`])
       : currentHead
     return recordIntegration(
       this.store,
       db,
       plan,
       command,
-      obs.git(this.directory, ["branch", "--show-current"]),
+      obs.git(directory, ["branch", "--show-current"]),
       currentHead,
       targetHead,
       preflight.integration,
@@ -605,24 +632,25 @@ export class CommandPipeline {
 
   private dispatchIntegrationTarget(db: Database, ctx: CommandContext, plan: PlanRow) {
     const { command, obs } = ctx
+    const directory = this.core.planWorkspaceDirectory(plan.body)
     const targetBranch = command.targetBranch
     const baseBranch = command.targetBaseBranch
     const baseRevision = command.targetBaseRevision
     if (!targetBranch || !baseBranch || !baseRevision)
       throw new Error("Integration target setup requires its branch and selected base")
-    obs.git(this.directory, ["check-ref-format", "--branch", targetBranch])
-    obs.git(this.directory, ["check-ref-format", "--branch", baseBranch])
-    const head = obs.git(this.directory, [
+    obs.git(directory, ["check-ref-format", "--branch", targetBranch])
+    obs.git(directory, ["check-ref-format", "--branch", baseBranch])
+    const head = obs.git(directory, [
       "rev-parse",
       "--verify",
       `${localTargetRef(targetBranch)}^{commit}`,
     ])
-    const baseBranchHead = obs.git(this.directory, [
+    const baseBranchHead = obs.git(directory, [
       "rev-parse",
       "--verify",
       `${localTargetRef(baseBranch)}^{commit}`,
     ])
-    const resolvedBaseRevision = obs.git(this.directory, [
+    const resolvedBaseRevision = obs.git(directory, [
       "rev-parse",
       "--verify",
       `${baseRevision}^{commit}`,
@@ -631,7 +659,7 @@ export class CommandPipeline {
       head,
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
-      baseIsAncestor: obs.isAncestor(this.directory, baseRevision, head),
+      baseIsAncestor: obs.isAncestor(directory, baseRevision, head),
     })
   }
 }

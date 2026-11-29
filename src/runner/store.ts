@@ -45,13 +45,20 @@ import { outerPause, outerPauseReason } from "../projects/pause.ts"
 import { TaskProposalSchema } from "../task.ts"
 import { RecoveryJournal } from "../recovery/journal.ts"
 import { git, scopePatternsConflict } from "./artifacts.ts"
+import { assertAdoptionReservationAvailable } from "./adoption-reservations.ts"
 import { reservationPatterns, type ScopeModel } from "./scope.ts"
 import { initialSnapshot, machineVersion, transition } from "./machine.ts"
 import { MAX_EXECUTION_PLAN_WAIT_REFERENCES, PlanInput, PlanSubmissionInput } from "./schema.ts"
+import type { PlanWorkspaceBinding } from "./plan-workspace/binding.ts"
 import type { DispatchPause, Execution, Finding, TaskState } from "./schema.ts"
 import type { ArchitectSourceResult, ArchitectSourceObservation } from "./host.ts"
 import { readSourceJournalPage } from "./source-journal.ts"
 import type { SourceJournalPage } from "./source-journal.ts"
+import {
+  physicalWorkspaceKey,
+  planWorkspaceDirectory,
+  planWorkspaceKey as workspaceKeyForPlanHome,
+} from "./plan-workspace/binding.ts"
 import {
   invalidVerificationTimings,
   verificationTimeoutDefaults,
@@ -3685,17 +3692,42 @@ export class RunnerStore {
     const scope = this.effectiveScope(taskID)
     return reservationPatterns(scope.edit, scope.create)
   }
+  planWorkspaceDirectory(planID: string): string {
+    const plan = this.plan(planID)
+    if (!plan) return this.repository.projectDirectory
+    try {
+      const input = PlanInput.parse(JSON.parse(plan.body))
+      return planWorkspaceDirectory(input.home, this.repository.projectDirectory)
+    } catch {
+      return this.repository.projectDirectory
+    }
+  }
+  planWorkspaceKey(planID: string): string {
+    const plan = this.plan(planID)
+    if (!plan) return workspaceKeyForPlanHome(undefined, this.repository.projectDirectory)
+    try {
+      const input = PlanInput.parse(JSON.parse(plan.body))
+      return workspaceKeyForPlanHome(input.home, this.repository.projectDirectory)
+    } catch {
+      return workspaceKeyForPlanHome(undefined, this.repository.projectDirectory)
+    }
+  }
+  isPlanHomeWorkspace(planID: string, directory: string): boolean {
+    return physicalWorkspaceKey(directory) === this.planWorkspaceKey(planID)
+  }
   dispatchReservations() {
     return [
       ...this.activeProjectAttempts().map((attempt) => ({
         taskID: attempt.task_id,
-        shared: attempt.workspace === this.repository.projectDirectory,
+        shared: this.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace),
         scopes: this.effectiveReservationScope(attempt.task_id),
+        workspaceKey: this.planWorkspaceKey(attempt.plan_id),
       })),
       ...this.activeAdoptions().map((adoption) => ({
         taskID: adoption.task_id,
         shared: false,
         scopes: this.effectiveReservationScope(adoption.task_id),
+        workspaceKey: this.planWorkspaceKey(adoption.plan_id),
       })),
     ]
   }
@@ -3900,8 +3932,15 @@ export class RunnerStore {
     input: unknown,
     owner: string,
     timeoutDefaults: VerificationTimeoutDefaults = verificationTimeoutDefaults(),
+    home?: PlanWorkspaceBinding,
   ) {
-    const plan = PlanSubmissionInput.parse(input)
+    const submission = PlanSubmissionInput.parse(input)
+    if (!submission.baseCommit)
+      throw new Error("Plan source baseline must be resolved before storage")
+    const plan = PlanInput.parse({
+      ...submission,
+      ...(home ? { home } : {}),
+    })
     return this.command(plan.requestID, { plan, owner }, (db) => {
       this.validatePlanDependencies(plan.afterPlans ?? [])
       const invalidCombinedTimings = invalidVerificationTimings(plan.verification, timeoutDefaults)
@@ -4712,29 +4751,15 @@ export class RunnerStore {
     return this.atomic((db) => {
       if (this.activeAdoptions(input.planID).length)
         throw new Error("A descendant adoption is already pending for this plan")
-      const activeAttempts = db
-        .query<{ id: string; task_id: string; workspace: string }, [string]>(
-          `SELECT a.id,a.task_id,a.workspace FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
-           WHERE p.project_directory=? AND a.state IN ('preparing','running','verifying')`,
-        )
-        .all(this.repository.projectDirectory)
-      if (
-        activeAttempts.some(
-          (attempt) =>
-            attempt.workspace === this.repository.projectDirectory ||
-            scopePatternsConflict(
-              input.writeScope,
-              this.effectiveReservationScope(attempt.task_id),
-            ),
-        )
-      )
-        throw new Error("A conflicting worker prevents descendant adoption")
-      if (
-        this.activeAdoptions().some((adoption) =>
-          scopePatternsConflict(input.writeScope, this.effectiveReservationScope(adoption.task_id)),
-        )
-      )
-        throw new Error("An active descendant reservation conflicts with this task scope")
+      assertAdoptionReservationAvailable({
+        db,
+        projectDirectory: this.repository.projectDirectory,
+        workspaceKey: this.planWorkspaceKey(input.planID),
+        writeScope: input.writeScope,
+        activeAdoptions: this.activeAdoptions(),
+        reservationScope: (taskID) => this.effectiveReservationScope(taskID),
+        workspaceKeyForPlan: (planID) => this.planWorkspaceKey(planID),
+      })
       const now = Date.now()
       const changed = db
         .query(

@@ -73,7 +73,13 @@ import {
 import { stampChangeIdentity } from "./identity-stamp.ts"
 
 import type { HostSession, RunnerHost } from "./host.ts"
-import { ModelPolicy, PlanInput } from "./schema.ts"
+import { ModelPolicy, PlanInput, PlanSubmissionInput } from "./schema.ts"
+import {
+  capturePlanWorkspace,
+  observePlanWorkspace,
+  planWorkspaceDirectory,
+} from "./plan-workspace/binding.ts"
+import { gitAsync } from "./artifacts.ts"
 
 import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
@@ -227,6 +233,25 @@ export class TaskRuntime {
   private readonly beforeRetainedCheckBegin: TaskRuntimeOptions["beforeRetainedCheckBegin"]
   private readonly modelMappingResolver: ModelMappingResolver
   readonly delegatedAgentCapacity: DelegatedAgentCapacity
+
+  private planWorkspaceCoreDependencies() {
+    return {
+      planWorkspaceDirectory: (body: string) =>
+        planWorkspaceDirectory(PlanInput.parse(JSON.parse(body)).home, this.directory),
+      observePlanWorkspace: async (body: string, planID?: string) => {
+        const input = PlanInput.parse(JSON.parse(body))
+        const observation = await observePlanWorkspace(this.directory, input.home)
+        if (planID)
+          this.store.recordOnce(planID, null, "PLAN_HOME_OBSERVED", {
+            directory: observation.directory,
+            branch: observation.branch,
+            head: observation.head,
+          })
+        return observation
+      },
+    }
+  }
+
   constructor(
     readonly store: RunnerStore,
     readonly host: RunnerHost,
@@ -272,6 +297,7 @@ export class TaskRuntime {
       dataDirectory: this.dataDirectory,
       now: this.now,
       progress: this.progress,
+      ...this.planWorkspaceCoreDependencies(),
     }
     this.journal = new RuntimeJournal(this.core, {
       workerObservationCurrent: (...args) =>
@@ -856,10 +882,31 @@ export class TaskRuntime {
     })
   }
 
+  /** The creator's native session, not task provenance or the participant shell's cwd. */
+  async creatorPlanWorkspace(sessionID: string) {
+    return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
+  }
+
   async submitPlan(input: unknown, owner: string) {
     const refused = await this.fallowGate()
     if (refused) return refused
-    const receipt = this.store.submit(input, owner, this.verificationTimeoutDefaults)
+    const submission = PlanSubmissionInput.parse(input)
+    const { binding, observation } = await this.creatorPlanWorkspace(owner)
+    const baseCommit = submission.baseCommit ?? observation.head
+    if (
+      (await gitAsync(binding.directory, ["rev-parse", "--verify", `${baseCommit}^{commit}`])) !==
+      baseCommit
+    )
+      throw new Error("The selected plan baseline is not a commit in the creator workspace")
+    const receipt = this.store.submit(
+      { ...submission, baseCommit },
+      owner,
+      this.verificationTimeoutDefaults,
+      {
+        ...binding,
+        sourceMode: baseCommit === observation.head ? "home-head" : "explicit-baseline",
+      },
+    )
     const plan = this.store.plan(receipt.planID)
     if (!plan || plan.state !== "draft" || explicitDraft(plan)) return receipt
     await this.admitPlan(plan, `submit-admit:${plan.id}`)
@@ -908,10 +955,12 @@ export class TaskRuntime {
       if (task.status !== "submitted") throw new Error("Task cannot be started")
       if (task.provenance.startingRevision.kind !== "git")
         throw new Error("Task has no committed starting revision")
+      const creator = await this.creatorPlanWorkspace(input.sessionID)
       const receipt = this.store.submit(
-        taskStartPlanInput(task, task.provenance.startingRevision.commit),
+        taskStartPlanInput(task, creator.observation.head),
         task.provenance.sessionID,
         this.verificationTimeoutDefaults,
+        { ...creator.binding, sourceMode: "home-head" },
       )
       plan = this.store.plan(receipt.planID)!
       created = true

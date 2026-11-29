@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { planPrioritySortSQL } from "../../runner/priority.ts"
+import { comparePriority } from "../../runner/priority.ts"
 import { reservationPatterns } from "../../runner/scope.ts"
 import { PlanInput } from "../../runner/schema.ts"
 import type { DispatchPause } from "../../runner/schema.ts"
@@ -18,6 +18,7 @@ import { effectiveStatus, reservationFingerprint } from "./status.ts"
 import type { PlanWait, Reservation } from "./status.ts"
 import type { DirtyKind } from "./schema.ts"
 import { planIs } from "../../runner/identity-read.ts"
+import { physicalWorkspaceKey, planWorkspaceKey } from "../../runner/plan-workspace/binding.ts"
 
 /**
  * Re-derive stored rows from the source tables. Every function runs inside the caller's write
@@ -26,7 +27,7 @@ import { planIs } from "../../runner/identity-read.ts"
  * can cascade to the plans that list this one as a prerequisite.
  */
 export type RefreshContext = {
-  /** Active reservations per project, read once per drain: nothing writes sources meanwhile. */
+  /** Active reservations per project and execution home, read once per drain. */
   reservations: Map<string, Reservation[]>
   plans: Map<string, PlanFacts | null>
   enqueue(kind: DirtyKind, ref: string): void
@@ -51,8 +52,16 @@ export type PlanFacts = PlanRowFacts & {
   title: string
   priority: number
   mode: "shared" | "isolated" | undefined
+  workspaceKey: string
   afterPlans: string[]
   own: DispatchPause | undefined
+}
+
+function workspaceKeyFromPlan(
+  parsed: ReturnType<typeof PlanInput.safeParse> | undefined,
+  projectDirectory: string,
+): string {
+  return planWorkspaceKey(parsed?.success ? parsed.data.home : undefined, projectDirectory)
 }
 
 function planFacts(db: Database, ctx: RefreshContext, planID: string): PlanFacts | null {
@@ -84,6 +93,7 @@ function planFacts(db: Database, ctx: RefreshContext, planID: string): PlanFacts
       title: String(raw.title ?? raw.objective ?? "").slice(0, 120),
       priority: typeof raw.priority === "number" ? raw.priority : 0,
       mode: parsed?.success ? parsed.data.workspaceMode : undefined,
+      workspaceKey: workspaceKeyFromPlan(parsed, row.project_directory),
       afterPlans: parsed?.success ? [...new Set(parsed.data.afterPlans ?? [])] : [],
       own: control
         ? { reason: control.reason, untilPlans: JSON.parse(control.until_plans) as string[] }
@@ -103,36 +113,162 @@ const json = (value: unknown) =>
   value === undefined || value === null ? null : JSON.stringify(value)
 
 /** Active reservations of a project: `RunnerStore.dispatchReservations()` over stored rows. */
-function activeReservations(db: Database, ctx: RefreshContext, project: string): Reservation[] {
-  const cached = ctx.reservations.get(project)
+const RESERVATION_PAGE_SIZE = 128
+
+type ReservationPlanFacts = { workspaceKey: string; priority: number }
+
+function reservationPlanFacts(body: string, project: string): ReservationPlanFacts {
+  try {
+    const parsed = PlanInput.safeParse(JSON.parse(body))
+    return {
+      workspaceKey: planWorkspaceKey(parsed.success ? parsed.data.home : undefined, project),
+      priority: parsed.success ? (parsed.data.priority ?? 0) : 0,
+    }
+  } catch {
+    return { workspaceKey: planWorkspaceKey(undefined, project), priority: 0 }
+  }
+}
+
+function includesWorkspace(workspaceKey: string, target?: string): boolean {
+  return target === undefined || workspaceKey === target
+}
+
+function activeAttemptReservations(
+  db: Database,
+  project: string,
+  targetWorkspaceKey?: string,
+): Reservation[] {
+  const attempts: {
+    reservation: Reservation
+    priority: number
+    planRowID: number
+    startedAt: number
+    number: number
+  }[] = []
+  let attemptCursor = 0
+  while (true) {
+    const page = db
+      .query<
+        {
+          rowid: number
+          plan_rowid: number
+          id: string
+          plan_id: string
+          task_id: string
+          workspace: string
+          started_at: number
+          number: number
+          body: string
+        },
+        [string, number, number]
+      >(
+        `SELECT a.rowid,p.rowid AS plan_rowid,a.id,a.plan_id,a.task_id,a.workspace,
+                a.started_at,a.number,p.body
+         FROM runner_attempts a JOIN runner_plans p ON a.plan_id=p.id
+         WHERE a.project_directory=? AND a.state IN ('preparing','running','verifying') AND a.rowid>?
+         ORDER BY a.rowid LIMIT ?`,
+      )
+      .all(project, attemptCursor, RESERVATION_PAGE_SIZE)
+    for (const attempt of page) {
+      const plan = reservationPlanFacts(attempt.body, project)
+      if (!includesWorkspace(plan.workspaceKey, targetWorkspaceKey)) continue
+      attempts.push({
+        reservation: {
+          planID: attempt.plan_id,
+          taskID: attempt.task_id,
+          attemptID: attempt.id,
+          shared: physicalWorkspaceKey(attempt.workspace) === plan.workspaceKey,
+          scopes: reservationScope(db, attempt.task_id),
+          workspaceKey: plan.workspaceKey,
+        },
+        priority: plan.priority,
+        planRowID: attempt.plan_rowid,
+        startedAt: attempt.started_at,
+        number: attempt.number,
+      })
+    }
+    if (page.length < RESERVATION_PAGE_SIZE) break
+    attemptCursor = page[page.length - 1]!.rowid
+  }
+  attempts.sort(
+    (left, right) =>
+      comparePriority(left.priority, right.priority) ||
+      left.planRowID - right.planRowID ||
+      left.startedAt - right.startedAt ||
+      left.number - right.number,
+  )
+  return attempts.map(({ reservation }) => reservation)
+}
+
+function activeAdoptionReservations(
+  db: Database,
+  project: string,
+  targetWorkspaceKey?: string,
+): Reservation[] {
+  const adoptions: {
+    reservation: Reservation
+    createdAt: number
+    id: string
+  }[] = []
+  let adoptionCursor = 0
+  while (true) {
+    const page = db
+      .query<
+        {
+          rowid: number
+          id: string
+          plan_id: string
+          task_id: string
+          created_at: number
+          body: string
+        },
+        [string, number, number]
+      >(
+        `SELECT a.rowid,a.id,a.plan_id,a.task_id,a.created_at,p.body
+         FROM runner_adoptions a JOIN runner_plans p ON p.id=a.plan_id
+         WHERE p.project_directory=? AND a.state IN ('pending','task-checks','combined-checks')
+           AND a.rowid>?
+         ORDER BY a.rowid LIMIT ?`,
+      )
+      .all(project, adoptionCursor, RESERVATION_PAGE_SIZE)
+    for (const adoption of page) {
+      const plan = reservationPlanFacts(adoption.body, project)
+      if (!includesWorkspace(plan.workspaceKey, targetWorkspaceKey)) continue
+      adoptions.push({
+        reservation: {
+          planID: adoption.plan_id,
+          taskID: adoption.task_id,
+          shared: false,
+          scopes: reservationScope(db, adoption.task_id),
+          workspaceKey: plan.workspaceKey,
+        },
+        createdAt: adoption.created_at,
+        id: adoption.id,
+      })
+    }
+    if (page.length < RESERVATION_PAGE_SIZE) break
+    adoptionCursor = page[page.length - 1]!.rowid
+  }
+  adoptions.sort(
+    (left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+  )
+  return adoptions.map(({ reservation }) => reservation)
+}
+
+function activeReservations(
+  db: Database,
+  ctx: RefreshContext,
+  project: string,
+  targetWorkspaceKey?: string,
+): Reservation[] {
+  const cacheKey = JSON.stringify([project, targetWorkspaceKey ?? null])
+  const cached = ctx.reservations.get(cacheKey)
   if (cached) return cached
-  const attempts = db
-    .query<{ task_id: string; workspace: string }, [string]>(
-      `SELECT a.task_id,a.workspace FROM runner_attempts a JOIN runner_plans p ON a.plan_id=p.id
-       WHERE a.project_directory=? AND a.state IN ('preparing','running','verifying')
-       ORDER BY ${planPrioritySortSQL("p.body")},p.rowid,a.started_at,a.number`,
-    )
-    .all(project)
-  const adoptions = db
-    .query<{ task_id: string }, [string]>(
-      `SELECT a.task_id FROM runner_adoptions a JOIN runner_plans p ON p.id=a.plan_id
-       WHERE p.project_directory=? AND a.state IN ('pending','task-checks','combined-checks')
-       ORDER BY a.created_at,a.id`,
-    )
-    .all(project)
   const set = [
-    ...attempts.map((attempt) => ({
-      taskID: attempt.task_id,
-      shared: attempt.workspace === project,
-      scopes: reservationScope(db, attempt.task_id),
-    })),
-    ...adoptions.map((adoption) => ({
-      taskID: adoption.task_id,
-      shared: false,
-      scopes: reservationScope(db, adoption.task_id),
-    })),
+    ...activeAttemptReservations(db, project, targetWorkspaceKey),
+    ...activeAdoptionReservations(db, project, targetWorkspaceKey),
   ]
-  ctx.reservations.set(project, set)
+  ctx.reservations.set(cacheKey, set)
   return set
 }
 
@@ -156,6 +292,68 @@ function reservationScope(db: Database, taskID: string): string[] {
     .get(taskID)
   const amended: string[] = amendment ? (JSON.parse(amendment.payload).writeScope ?? []) : []
   return reservationPatterns([...new Set([...write, ...amended])], create)
+}
+
+function reservationAttemptForTask(
+  reservations: readonly Reservation[],
+  planID: string | undefined,
+  taskID: string,
+): { ownAttemptID?: string } {
+  const matching = reservations.find((entry) => entry.planID === planID && entry.taskID === taskID)
+  return matching?.attemptID ? { ownAttemptID: matching.attemptID } : {}
+}
+
+type TaskPlacement = {
+  plan_id: string
+  ordinal: number
+  state: string
+  reason: string | null
+  version: number
+  plan_rowid: number
+}
+
+function taskEffectiveStatus(
+  db: Database,
+  ctx: RefreshContext,
+  project: string,
+  taskID: string,
+  taskStatus: string,
+  placement: TaskPlacement | null,
+  plan: PlanFacts | null,
+  adoption: { id: string; hold_reason: string | null } | null,
+  waitingOn: readonly string[],
+  waits: readonly PlanWait[],
+  pause: DispatchPause | undefined,
+) {
+  if (!placement || !plan)
+    return {
+      status: taskStatus,
+      reason: null,
+      blockers: [] as string[],
+      dispatchPause: undefined,
+    }
+  const reserving = plan.state === "running" && ["queued", "ready"].includes(placement.state)
+  const reservations = reserving ? activeReservations(db, ctx, project, plan.workspaceKey) : []
+  const ownAttempt = reservationAttemptForTask(reservations, plan.id, taskID)
+  const references = new Map<string, string>()
+  return effectiveStatus({
+    node: { state: placement.state, reason: placement.reason },
+    plan: { state: plan.state, reason: plan.reason, workspaceKey: plan.workspaceKey },
+    adoption: adoption ? { id: adoption.id, holdReason: adoption.hold_reason } : null,
+    waitingOn,
+    waits,
+    pause,
+    planMode: plan.mode,
+    workspaceKey: plan.workspaceKey,
+    scope: reserving ? reservationScope(db, taskID) : [],
+    reservations,
+    ...ownAttempt,
+    reference: (id) => {
+      const known = references.get(id) ?? referenceOf(db, id) ?? id
+      references.set(id, known)
+      return known
+    },
+  })
 }
 
 type StoredRow = Record<string, string | number | null>
@@ -244,19 +442,7 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
   const old = db
     .query<StoredRow, [string]>("SELECT * FROM task_schedule WHERE task_id=?")
     .get(taskID)
-  const placement = db
-    .query<
-      {
-        plan_id: string
-        ordinal: number
-        state: string
-        reason: string | null
-        version: number
-        plan_rowid: number
-      },
-      [string, string]
-    >(NODE_PLAN_SQL)
-    .get(project, taskID)
+  const placement = db.query<TaskPlacement, [string, string]>(NODE_PLAN_SQL).get(project, taskID)
   const plan = placement ? planFacts(db, ctx, placement.plan_id) : null
 
   // Prerequisites, held-back reasons and reservations.
@@ -313,33 +499,19 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
       })
     }
   const pause = plan ? pauseOf(db, plan) : undefined
-  const reserving = Boolean(
-    placement && plan?.state === "running" && ["queued", "ready"].includes(placement.state),
+  const status = taskEffectiveStatus(
+    db,
+    ctx,
+    project,
+    taskID,
+    task.status as string,
+    placement,
+    plan,
+    adoption,
+    waitingOn,
+    waits,
+    pause,
   )
-  const references = new Map<string, string>()
-  const status = placement
-    ? effectiveStatus({
-        node: { state: placement.state, reason: placement.reason },
-        plan: { state: plan!.state, reason: plan!.reason },
-        adoption: adoption ? { id: adoption.id, holdReason: adoption.hold_reason } : null,
-        waitingOn,
-        waits,
-        pause,
-        planMode: plan!.mode,
-        scope: reserving ? reservationScope(db, taskID) : [],
-        reservations: reserving ? activeReservations(db, ctx, project) : [],
-        reference: (id) => {
-          const known = references.get(id) ?? referenceOf(db, id) ?? id
-          references.set(id, known)
-          return known
-        },
-      })
-    : {
-        status: task.status as string,
-        reason: null,
-        blockers: [] as string[],
-        dispatchPause: undefined,
-      }
 
   const disposition = db
     .query<Record<string, string | number>, [string, string]>(

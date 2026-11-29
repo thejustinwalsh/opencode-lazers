@@ -6,8 +6,50 @@ import { ModelPolicy } from "./schema.ts"
 import type { PlanRow } from "./store.ts"
 import type { ArchitectRoutingOptions } from "./architect-routing.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+import { capturePlanWorkspace } from "./plan-workspace/binding.ts"
 import { sessionID } from "./runtime-helpers.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
+
+type ContinuationIdentity = { directory: string; parent_id: string | null }
+
+function architectInProject(session: HostSession, projectID: string): boolean {
+  return session.agent === "architect" && session.projectID === projectID
+}
+
+function continuationLocationMatches(
+  session: HostSession,
+  continuation: ContinuationIdentity,
+): boolean {
+  return (
+    session.directory === continuation.directory &&
+    session.parentID === (continuation.parent_id ?? undefined)
+  )
+}
+
+function continuationMetadataMatches(session: HostSession, planID: string): boolean {
+  const metadata = session.metadata
+  const listedPlans = metadata?.lazersPlanIDs
+  return (
+    metadata?.lazersContinuation === true &&
+    (metadata.lazersPlanID === planID ||
+      (Array.isArray(listedPlans) && listedPlans.includes(planID)))
+  )
+}
+
+function continuationSessionMatches(
+  session: HostSession | null | undefined,
+  continuation: ContinuationIdentity | null,
+  projectID: string,
+  planID: string,
+): boolean {
+  return Boolean(
+    session &&
+    continuation &&
+    architectInProject(session, projectID) &&
+    continuationLocationMatches(session, continuation) &&
+    continuationMetadataMatches(session, planID),
+  )
+}
 
 /** What the ownership module reads from the coordinator. */
 export type ArchitectOwnershipDeps = {
@@ -66,11 +108,12 @@ export class ArchitectOwnership {
     adopt = true,
   ): Promise<HostSession> {
     const current = await this.host.session(plan.owner)
-    if (this.validArchitect(current)) return current
+    if (this.validArchitect(current)) return this.validateCurrentOwnerWorkspace(plan, current)
     // A user-set pause: never create, resume or fork an Architect session.
     if (this.store.architectContactPaused()) throw new Error("Architect contact is paused")
+    const home = await this.core.observePlanWorkspace(plan.body, plan.id)
 
-    let continuation = this.store.continuation(plan.id)
+    let continuation = this.planContinuation(plan.id, home.directory)
     let priorContinuation: HostSession | null = null
     if (continuation) {
       priorContinuation = await this.host.session(continuation.session_id)
@@ -92,7 +135,7 @@ export class ArchitectOwnership {
       next = {
         session_id: sessionID(),
         parent_id: null,
-        directory: this.directory,
+        directory: home.directory,
         model: model ? JSON.stringify(model) : (continuation?.model ?? null),
       }
       continuation = continuation
@@ -145,6 +188,24 @@ export class ArchitectOwnership {
     if (adopt) this.adoptArchitectOwner(plan, session.id)
     return session
   }
+  private async validateCurrentOwnerWorkspace(
+    plan: PlanRow,
+    session: HostSession,
+  ): Promise<HostSession> {
+    await this.core.observePlanWorkspace(plan.body, plan.id)
+    // The owner may issue controls from another same-repository checkout.
+    // Validate its authority, but keep execution and Git proofs plan-bound.
+    await capturePlanWorkspace(session, this.projectID, this.directory)
+    return session
+  }
+  private planContinuation(planID: string, homeDirectory: string) {
+    const continuation = this.store.continuation(planID)
+    if (continuation && continuation.directory !== homeDirectory)
+      throw new Error(
+        "The saved Architect continuation belongs to a different workspace than the plan home; preserve it and reconcile the binding.",
+      )
+    return continuation
+  }
   adoptArchitectOwner(plan: PlanRow, sessionID: string) {
     this.store.atomic(() => {
       if (!this.store.adoptPlanOwner(plan.id, plan.owner, sessionID)) return
@@ -166,17 +227,11 @@ export class ArchitectOwnership {
     if (!pending) this.outcome(planID, { status: plan.state, reason: plan.reason }, true)
   }
   matchesContinuation(session: HostSession | null | undefined, planID: string) {
-    const continuation = this.store.continuation(planID)
-    const listedPlans = session?.metadata?.lazersPlanIDs
-    return (
-      Boolean(continuation) &&
-      session?.agent === "architect" &&
-      session.projectID === this.projectID &&
-      session.directory === this.directory &&
-      session.parentID === (continuation?.parent_id ?? undefined) &&
-      session.metadata?.lazersContinuation === true &&
-      (session.metadata.lazersPlanID === planID ||
-        (Array.isArray(listedPlans) && listedPlans.includes(planID)))
+    return continuationSessionMatches(
+      session,
+      this.store.continuation(planID),
+      this.projectID,
+      planID,
     )
   }
   /** `<CODE> · <text>`; `LAZERS` stands in until the project has a code. */

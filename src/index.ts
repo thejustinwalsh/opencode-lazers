@@ -7,7 +7,6 @@ import { Effect } from "effect"
 import { registerArchitect } from "./architect.ts"
 import { agentRouteReader } from "./models/agent-route-apply.ts"
 import { registerTaskTools, taskSubmitter } from "./tools.ts"
-import { startingRevision } from "./submission.ts"
 import { PlanTasker } from "./planning/tasking.ts"
 import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
@@ -320,22 +319,19 @@ export default Plugin.define({
               submitPlan: (input, sessionID) =>
                 submitPlanReceipt(
                   core.runtime,
-                  (planID) =>
-                    freezePlanMap(
+                  async (planID) => {
+                    return freezePlanMap(
                       repository,
                       planID,
-                      ctx.location.directory,
+                      core.runtime.store.planWorkspaceDirectory(planID),
                       repository.projectDirectory,
-                    ),
+                    )
+                  },
                   input,
                   sessionID,
                 ),
-              headCommit: async () => {
-                const revision = await startingRevision(ctx.location.directory)
-                if (revision.kind !== "git")
-                  throw new Error("The checkout has no commit; give baseCommit")
-                return revision.commit
-              },
+              headCommit: async (sessionID) =>
+                (await core.runtime.creatorPlanWorkspace(sessionID)).observation.head,
               cancelReviews: (planningID, reason) =>
                 planningReviews.cancelForPlanning(planningID, reason),
               timeoutDefaults: core.verificationDefaults,
@@ -397,9 +393,14 @@ export default Plugin.define({
         }).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:RunnerTools", () =>
-        registerRunnerTools(ctx, runtime, (planID) =>
-          freezePlanMap(repository, planID, ctx.location.directory, repository.projectDirectory),
-        ),
+        registerRunnerTools(ctx, runtime, async (planID) => {
+          return freezePlanMap(
+            repository,
+            planID,
+            runtime.store.planWorkspaceDirectory(planID),
+            repository.projectDirectory,
+          )
+        }),
       )
       yield* sectionEffect("setup:Progress", () =>
         registerProgress(

@@ -12,14 +12,14 @@ import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
 /** Submits a plan and captures its repository map: the body of `lz-submit-plan`, shared with tasking a stored plan. */
 export async function submitPlanReceipt(
   runtime: Pick<TaskRuntime, "submitPlan">,
-  onPlanSubmitted: ((planID: string) => Promise<unknown>) | undefined,
+  onPlanSubmitted: ((planID: string, sessionID: string) => Promise<unknown>) | undefined,
   input: unknown,
   sessionID: string,
 ): Promise<unknown> {
   const receipt = await runtime.submitPlan(input, sessionID)
   const planID = (receipt as { planID?: unknown }).planID
   // Best effort: the first worker read captures the map if this does not.
-  if (typeof planID === "string") await onPlanSubmitted?.(planID).catch(() => undefined)
+  if (typeof planID === "string") await onPlanSubmitted?.(planID, sessionID).catch(() => undefined)
   return receipt
 }
 
@@ -27,7 +27,7 @@ export function registerRunnerTools(
   ctx: Plugin.Context,
   runtime: TaskRuntime,
   /** Captures the plan's repository map, so its workers share the map as of submission. */
-  onPlanSubmitted?: (planID: string) => Promise<unknown>,
+  onPlanSubmitted?: (planID: string, sessionID: string) => Promise<unknown>,
 ) {
   return ctx.tool.transform((editor) => {
     for (const definition of [

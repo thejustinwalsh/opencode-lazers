@@ -163,7 +163,11 @@ export class VerificationCandidate {
     const step = await this.preparationStep(attempt, proposal)
     if (!step) return "ready"
     warnOverlap()
-    if (attempt.workspace === this.directory && (await changedPaths(attempt.workspace)).length) {
+    const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
+    if (
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) &&
+      (await changedPaths(attempt.workspace)).length
+    ) {
       this.hold(
         plan,
         "Commit task edits before verification; shared checkout has uncommitted changes",
@@ -489,7 +493,9 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
+      const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
       const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+      const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       const checkedCandidate = this.candidateAlreadyChecked(plan, attempt, proposal, head, repairID)
       const retainFixes =
         (preparation === "prepared" || checkedCandidate) && this.preparationAllowed(attempt)
@@ -497,16 +503,14 @@ export class VerificationCandidate {
         attempt.workspace,
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
-        attempt.workspace !== this.directory || retainFixes,
-        attempt.workspace !== this.directory
-          ? await gitAsync(this.directory, ["rev-parse", "HEAD"])
-          : undefined,
+        !isHome || retainFixes,
+        !isHome ? await gitAsync(homeDirectory, ["rev-parse", "HEAD"]) : undefined,
       )
       if (!verificationCurrent()) return undefined
       // Publish the private snapshot before starting checks. Recreating
       // commit-tree on each tick changes its identity
       // and can strand an otherwise valid receipt (or supersede worker edits).
-      if ((attempt.workspace !== this.directory || retainFixes) && artifact.commit !== head)
+      if ((!isHome || retainFixes) && artifact.commit !== head)
         await gitAsync(attempt.workspace, ["update-ref", "HEAD", artifact.commit, head])
       return artifact
     } catch (error) {
@@ -758,6 +762,8 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
+      const homeDirectory = this.core.planWorkspaceDirectory(plan.body)
+      const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       // Capture automatic fixes in the delivered source; cleanliness is not a pass/fail condition.
       if (await artifactUnchanged(attempt.workspace, artifact.commit)) return artifact
       const previousHead = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
@@ -766,9 +772,7 @@ export class VerificationCandidate {
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         true,
-        attempt.workspace !== this.directory
-          ? await gitAsync(this.directory, ["rev-parse", "HEAD"])
-          : undefined,
+        !isHome ? await gitAsync(homeDirectory, ["rev-parse", "HEAD"]) : undefined,
       )
       if (!verificationCurrent()) return undefined
       if (updated.commit !== previousHead)
