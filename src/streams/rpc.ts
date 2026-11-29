@@ -85,7 +85,11 @@ export function createStreamsService(options: {
   const frame = (id: string, entry: Entry): StreamFrame => {
     const bytes = entry.stream.bytes
     if (!bytes) throw new StreamFailedError(id, "The stream has no frame yet")
-    return { seq: entry.seq, data: encode(bytes) }
+    return {
+      seq: entry.seq,
+      data: encode(bytes),
+      anchor: entry.stream.anchor as StreamAnchorInput,
+    }
   }
   const respond = async (id: string, entry: Entry, run: () => Promise<void>) => {
     entry.busy++

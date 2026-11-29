@@ -23,7 +23,12 @@ const StreamAnchor = z.union([
 export type StreamAnchorInput = z.input<typeof StreamAnchor>
 
 /** A frame in the stream's own numbering: apply it only if `seq` is newer than the last applied. */
-const StreamFrame = z.strictObject({ seq: z.int().nonnegative(), data: z.string() })
+const StreamFrame = z.strictObject({
+  seq: z.int().nonnegative(),
+  data: z.string(),
+  /** The current window position, used to recover a lost stream without jumping to its opener. */
+  anchor: StreamAnchor.optional(),
+})
 export type StreamFrame = z.infer<typeof StreamFrame>
 
 const Id = z.string().min(1).max(200)
