@@ -120,3 +120,28 @@ on `f5a7d6db4`. Signed, configured identity, no AI trailer.
   narrowed. This matches existing `preparing` semantics.
 - The `lifecycle-machines` sink-state test and the `crypto.randomUUID` test-order
   pollution predate this review and need separate owners.
+
+## Final focused check on the composed candidate
+
+Composition: `63a841bae chore(review): compose release qualification notes with
+retained repair fix` on `384e4cf43`. Since `384e4cf43` the composed tree changes
+only `.agents/plans/handoff-2026-11-29.md` and
+`design/reviews/0.3.0-upgrade-preservation.md`; source is unchanged.
+
+Commands were run separately, each exit status taken directly from the shell:
+
+| Command                                                                | Exit | Result                              |
+| ---------------------------------------------------------------------- | ---- | ----------------------------------- |
+| `bun test --timeout 120000 src/runner/runtime-retained-repair.test.ts` | 0    | 37 pass, 0 fail, 780 expect() calls |
+| `bun run build:server`                                                 | 0    | built                               |
+| `git diff --check`                                                     | 0    | clean                               |
+
+The two failures from the earlier wider run are still open; this check neither
+waives nor fixes them. The 193 pass / 2 fail run did not pass.
+
+- `src/runner/lifecycle-machines.test.ts` "no accidental sink states": the
+  `discussion` domain has no goal entry. The failure predates this work.
+- `test/upgrade/pre-release-review.test.ts` fails only when run after
+  `src/runner/retained-reverify.test.ts`. That test's
+  `spyOn(crypto, "randomUUID")` leaves the property non-configurable, so this is
+  a test-isolation failure.
