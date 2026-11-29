@@ -1,9 +1,21 @@
-# Settings project setup summary contract
+# Settings consumer contracts
 
-This is the implemented producer contract for the reserved Settings consumer. The summary is a
-selected-project stream, separate from profile editing and the detailed verification streams.
+These are the implemented producer contracts for the reserved Settings consumer. Both read the
+shared task database through registered `lazers.streams` sources declared in
+[`src/streams/sources/projects-ref.ts`](../../src/streams/sources/projects-ref.ts) and registered by
+[`src/streams/sources/index.ts`](../../src/streams/sources/index.ts):
 
-## Exported type and stream
+| Contract                                        | Source              | Ref                     | Session check                                   |
+| ----------------------------------------------- | ------------------- | ----------------------- | ----------------------------------------------- |
+| [Project setup summary](#project-setup-summary) | `projects.setup`    | `projectsRefs.setup`    | None, like the other Projects list sources      |
+| [Delegated capacity](#delegated-capacity)       | `projects.capacity` | `projectsRefs.capacity` | Live `sessionID` and `lz-project-capacity-read` |
+
+## Project setup summary
+
+The setup summary is a selected-project stream, separate from profile editing and the detailed
+verification streams.
+
+### Exported type and stream
 
 `ProjectSetupSummarySchema`, `ProjectSetupSummary`, and `ProjectSetupProofCounts` are exported from
 [`src/projects/contract.ts`](../../src/projects/contract.ts). The row returned by the actual stream
@@ -56,7 +68,7 @@ const setup = createStream(transport, projectsRefs.setup, () => ({
 The returned frame has one compact row for a registered project. It contains no profile payload,
 proof output tails, or revision history.
 
-## Errors and on-demand detail
+### Errors and on-demand detail
 
 A successful row with `state: "no-profile"` is different from a stream failure. A missing/unreadable
 transport or source yields the registered `lazers.streams` error `stream_failed`; an unknown stream ID
@@ -76,14 +88,14 @@ The compact summary does not replace detail reads:
 `Projects.saveProfile` still proves and activates immediately. Setup remains optional, no-profile
 execution is unchanged, and failed fix/install commands remain ineligible for unattended use.
 
-# Delegated capacity Settings consumer contract
+## Delegated capacity
 
 LZ-299 extends the existing `lazers_settings` authority and shared task database. Settings are not
 an admission cache: the scheduler rereads them inside the same SQLite write transaction that
 reserves a slot. The GUI consumes these registered boundaries and must preserve the selected
 server, project key, and physical root key while a read or write is pending.
 
-## Registered boundaries
+### Registered boundaries
 
 | Purpose                                | Registered API                                                                                       |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -113,7 +125,7 @@ accept model-supplied project identity in place of the selected registered proje
 write additionally requires an absolute root path. The path is canonicalized to the physical
 worktree identity before storage.
 
-## Scope, precedence, and values
+### Scope, precedence, and values
 
 ```text
 global.globalSlots
@@ -149,22 +161,29 @@ not preempted. `active` counts admitted native executions and runner attempts in
 `running`; `queued` counts durable queued requests. `blocked` is the queued count when the
 effective remaining capacity is zero.
 
-## Admission, queueing, and refresh
+### Admission, queueing, and refresh
 
 All relevant limits are checked and reserved atomically in `delegated_agent_admissions`. A queued
 request is eligible only when global, project, and (when present) root capacity are all available.
-Selection scans the shared priority order for the first eligible request, so a full project/root
-cannot hide eligible work elsewhere. Direct Architect delegation and planning/research/review
-children stay outside this scheduler accounting. Helpers started by admitted scheduler workers
-inherit that worker's proved root; project-wide scheduler work has no invented root.
+It is admitted unless an earlier eligible request in the shared priority order competes for one of
+its limited scopes: any earlier eligible request when `globalSlots` is set, one in the same project
+when the project `limit` is set, or one on the same root when that root has a ceiling. A full
+project/root therefore cannot hide eligible work elsewhere, priority holds among requests that share
+a ceiling, and with every applicable ceiling unset a request is admitted at once, as before capacity
+existed. Direct Architect delegation and planning/research/review children stay outside this
+scheduler accounting. Helpers started by admitted scheduler workers inherit that worker's proved
+root; project-wide scheduler work has no invented root. A native admission whose owning process
+has exited before its child session was bound is released on the next admission pass; a bound child
+keeps its slot until its session is observed to finish.
 
 Writes, admissions, releases, and runner-state changes invalidate `projects.capacity` through the
-shared database table-revision feed. In-process project schedulers are woken together. Admission
-waiters use the same event feed with a one-second fallback for writes from another process. A
-stream client should renew its lease and apply the stream revision before treating a read as
-current; reconnect by reopening the same source and scope filter.
+shared database table-revision feed. In-process project schedulers are woken when admission states,
+active attempts, or a capacity ceiling change; a pass that rewrites unchanged rows wakes nothing.
+Admission waiters use the same event feed with a one-second fallback for writes from another
+process. A stream client should renew its lease and apply the stream revision before treating a read
+as current; reconnect by reopening the same source and scope filter.
 
-## Validation and errors
+### Validation and errors
 
 - `setSetting` accepts only declared global/project setting names and their Zod-validated values.
   Its existing `null` behavior clears the stored value. Invalid values return

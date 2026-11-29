@@ -4,7 +4,8 @@ import { sourceRef } from "../source.ts"
 /**
  * The Projects section's sources (`project_overview`, `project_global`): names and columns for
  * the GUI. Like the `list` read they replace, they take no session and check none (owner
- * decision, 2026-11-21: carry over today's checks unchanged).
+ * decision, 2026-11-21: carry over today's checks unchanged). `capacity` is the exception: its
+ * filter carries a live `sessionID` checked for `lz-project-capacity-read`.
  */
 export const PROJECTS_SOURCES = {
   list: "projects.list",
