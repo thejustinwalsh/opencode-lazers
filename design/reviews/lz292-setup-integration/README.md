@@ -37,3 +37,10 @@ The fix does not build a transactional upgrade (owned by LZ-304) and adds no gat
 
 - The production projection owner and an actual in-process plugin reload were not exercised. The test calls the registered backfill page directly after the reinstall.
 - An older bundle (generation 1) still running against a database at generation 2 is refused by `installSchema` ("Unsupported … generation"). That behavior is existing, and coordinated upgrade belongs to LZ-304.
+
+## Analyzer
+
+The `lz-fallow-report` inspection runs `4b4ff1b6` (before, `d2d32238e`) and `da20aae3` (after,
+`c2909f81a`) gave dead code 23 → 23, duplication 4 → 4 and health 4857 → 4858 findings.
+`lz-fallow-audit` returned clean / pass with no findings introduced by this review. The analyzer
+was not used as a gate.
