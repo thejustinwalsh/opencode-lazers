@@ -271,7 +271,7 @@ const stations = [
     name: "Architect",
     verb: "Scope and plan",
     detail:
-      "Indexes the repo, settles open questions before code is touched, locks in file write boundaries and executable checks, and submits a task graph.",
+      "Reads the repo, resolves material questions, defines scope and executable checks, and submits a task graph.",
     you: false,
   },
   {
@@ -577,10 +577,10 @@ export function Parts() {
             <span aria-hidden="true" {...stylex.props(pt.rule2, pt.ruleM)} />
             <p {...stylex.props(s.body)}>
               Pick <strong {...stylex.props(s.strong)}>Architect</strong> in OpenCode Desktop and
-              describe the change you want. Before a single file is edited, Architect snapshots your
-              repository, asks only the questions that materially affect behavior or scope, and
-              turns your request into bounded tasks&mdash;each with explicit file write/protected
-              scopes, acceptance assertions, and executable verification commands.
+              describe the change you want or provide a plan. Architect checks it against your
+              repository, offers brainstorming when direction remains open, asks only material
+              questions, and turns your request into bounded tasks&mdash;each with explicit file
+              write/protected scopes, acceptance assertions, and executable verification commands.
             </p>
             <blockquote {...stylex.props(pt.quote)}>
               &ldquo;Add a clear empty state to a list. Show &lsquo;No tasks yet.&rsquo; Keep the

@@ -219,7 +219,7 @@ export function openHostStream<F, C extends Columns, R>(
         : undefined
     const rows = [...(b?.rows ?? []), ...a.rows] as FrameRow[]
     const first = b && b.rows.length > 0 ? b : a
-    commit(rows, {
+    await topUp(rows, {
       start: first.start,
       end: a.rows.length > 0 ? a.end : (b?.end ?? a.end),
       before: first.before,
@@ -289,7 +289,8 @@ export function openHostStream<F, C extends Columns, R>(
   const refresh = async () => {
     if (followTail && !after) return fill("tail")
     const r = await read({ position: start }, "after", window)
-    commit(r.rows as FrameRow[], r)
+    if (r.rows.length === 0) return commit([], r)
+    await topUp(r.rows as FrameRow[], r)
   }
 
   const enqueue = <T>(run: () => Promise<T>): Promise<T> => {
@@ -339,6 +340,15 @@ export function openHostStream<F, C extends Columns, R>(
     },
     get revision() {
       return revision
+    },
+    get anchor(): Anchor {
+      if (followTail && !after) return "tail"
+      if (!before) return "head"
+      if (!after) return "tail"
+      const [first] = readItems()
+      if (!first) return "head"
+      const row = first as Record<string, unknown>
+      return { key: source.key.map((column) => row[column]), place: "start" }
     },
     ready: () => first,
     slide: (delta) => (delta === 0 ? Promise.resolve() : enqueue(() => move(delta))),

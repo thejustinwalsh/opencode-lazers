@@ -17,9 +17,11 @@ Setup stays optional. No approval or activation-confirmation step is added.
 | Native custom scheduled workers     | Native Luna Max     | Existing runtime/Models/trajectory, plus reserved Opus Settings UI |
 | Global/project/branch-root capacity | LZ-299 after LZ-296 | Reserved external Opus LZ-295                                      |
 
-The three backend features are sequenced because they share project identity and
-agent/route contracts. One UI task owns the coherent Settings experience, rather
-than splitting it by file or dispatching a competing native UI worker.
+The setup summary and project supplements are independent features. Custom workers
+consume the supplement contract and follow that producer. Shared project identity
+or registration files alone do not justify a plan prerequisite. Coordinate actual
+write conflicts through runtime scopes; keep unrelated features eligible. One UI
+task owns the coherent Settings experience.
 
 ## Truthful project setup producer
 
@@ -148,10 +150,11 @@ invent an initial descendant-adoption API or skip ordinary checks.
 
 ## Integration order and combined acceptance
 
-1. Keep current Review work moving. Backend tasks touching its shared
-   registration/schema files wait for the current discussion plan's integrated
-   baseline; do not alter active Review scopes.
-2. Integrate setup summary, supplements and custom-worker producers in that order.
+1. Keep current Review work moving. Setup and supplements do not consume the
+   discussion feature; shared registration/schema edits require coordination,
+   not a whole-plan dependency. Preserve active workers.
+2. Implement independent producers concurrently where runtime scopes permit.
+   Custom workers follow supplements; integrate each ready feature promptly.
    Related tests stay with each feature.
 3. Launch reserved external UI only against the committed consumer contract and
    available delegation slot; review and integrate its retained commits normally.

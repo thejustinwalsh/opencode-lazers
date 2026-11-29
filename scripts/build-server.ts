@@ -4,6 +4,11 @@ import {
   GITLEAKS_SERVER_ASSETS,
   GITLEAKS_SERVER_ENTRIES,
 } from "../src/code-review/providers/gitleaks/build-contribution.ts"
+import {
+  SYMBOLS_SERVER_ASSETS,
+  SYMBOLS_SERVER_ASSET_SOURCES,
+  SYMBOLS_SERVER_ENTRIES,
+} from "../src/code-review/symbols/build-contribution.ts"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 
@@ -22,6 +27,7 @@ export const serverEntries = [
   ["src/audit/fallow-worker.ts", "fallow-worker.js"],
   ["src/code-review/structural/difftastic-worker.ts", "difftastic-worker.js"],
   ["src/code-review/structural/index.ts", "code-review-structural.js"],
+  ...SYMBOLS_SERVER_ENTRIES,
   ["src/code-review/providers/cccc/index.ts", "code-review-cccc.js"],
   ["src/code-review/providers/cccc/code-review-cccc-worker.ts", "code-review-cccc-worker.js"],
   ["src/code-review/providers/jscpd/index.ts", "jscpd-provider.js"],
@@ -41,6 +47,7 @@ export const serverAssets = [
   "cccc.wasm",
   "jscpd.wasm",
   GITLEAKS_SERVER_ASSETS[0][1],
+  ...SYMBOLS_SERVER_ASSETS,
 ] as const
 
 const serverAssetSources = {
@@ -50,6 +57,7 @@ const serverAssetSources = {
   "cccc.wasm": "src/code-review/providers/cccc/wasm/cccc.wasm",
   "jscpd.wasm": "src/code-review/providers/jscpd/jscpd.wasm",
   [GITLEAKS_SERVER_ASSETS[0][1]]: GITLEAKS_SERVER_ASSETS[0][0],
+  ...SYMBOLS_SERVER_ASSET_SOURCES,
 } satisfies Record<(typeof serverAssets)[number], string>
 
 export async function buildServer() {

@@ -21,6 +21,7 @@ import {
   type SQL,
   type WindowAnchor,
 } from "./source.ts"
+import { fillWindowRows } from "./windowing/fill.ts"
 
 /**
  * Reader worker: a read-only connection, the registered sources, and for every open stream the
@@ -115,18 +116,14 @@ const load = (stream: Stream, anchor: WindowAnchor): Loaded => {
   })
   const fetched = run(query.rows)
   if (query.reversed) fetched.reverse()
-  let lead: unknown[][] = []
-  let leadAsked = 0
-  if (query.lead) {
-    leadAsked = Math.max(Math.floor(window / 2), window - fetched.length)
-    if (leadAsked > 0) lead = run(query.lead(leadAsked)).reverse()
-  }
-  const taken = query.lead ? fetched.slice(0, window - lead.length) : fetched
-  const rows = [...lead, ...taken].map((row) => encodeRow(query.columns, row))
+  const completed = fillWindowRows(query, fetched, window, run)
+  const rows = completed.rows.map((row) => encodeRow(query.columns, row))
   if (rows.length === 0) return { rows, before: 0, after: 0 }
-  const exhaustedForward = fetched.length === taken.length && fetched.length < window
+  const exhaustedForward = fetched.length === completed.forwardCount && fetched.length < window
   const exhaustedBackward =
-    anchor === "tail" ? fetched.length < window : leadAsked > 0 && lead.length < leadAsked
+    anchor === "tail"
+      ? fetched.length < window
+      : completed.leadAsked > 0 && completed.leadCount < completed.leadAsked
   const startsAtHead = anchor === "head"
   const endsAtTail = anchor === "tail"
   const first = edgeOf(stream, rows[0]!)

@@ -2,8 +2,12 @@
 
 Authorized clarification, 2026-11-28. This extends the existing integration-target
 feature; it does not replace its target store, proofs, state machines or scheduler.
-Tracked feature: **LZ-296**, native OpenAI Luna Max, after the native Settings
-producer plan. Runtime task/plan records remain authoritative for execution state.
+Tracked feature: **LZ-296**, native OpenAI Luna Max. Runtime task/plan records
+remain authoritative for execution state. Settings is supporting work, not a
+whole-plan prerequisite for execution-home binding or concurrent feature roots.
+Reuse implemented canonical settings and native agent adapters; do not duplicate
+the pending supplement/custom-worker producers or wait for their UI. Compose
+those producers against the saved home/target boundary when they become available.
 
 ## Durable feature-PR plan home
 
@@ -274,10 +278,10 @@ Settings UI. Publish the real root identity contract; do not build a second
 limiter here or make root identity depend on an optional PR number.
 
 One coherent systems task owns binding producers, routing/recovery consumers
-and regressions. The native Settings backend plan is its prerequisite: reuse
-that plan's canonical settings/inheritance/custom-agent adapters rather than
-racing the same runner/core interfaces. The external Settings UI need not
-finish first. Only the progressing Plan/PR follow-up requires this producer;
+and regressions. Reuse the existing canonical settings and agent adapters.
+Project setup summaries and prompt supplements are not prerequisites for plan-home
+binding; coordinate actual runner/core write conflicts without waiting for the
+entire Settings plan. The external Settings UI need not finish first. Only the progressing Plan/PR follow-up requires this producer;
 the independent reading presentation and existing semantic/discussion consumers
 can deliver first. Preserve normal scheduling and all active workers.
 

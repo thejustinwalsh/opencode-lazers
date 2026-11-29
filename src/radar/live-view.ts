@@ -1,5 +1,6 @@
 import { relativize } from "../progress/tool-detail.ts"
 import { AttemptModel } from "../tasks/attempt-summary.ts"
+import { activityCoverage } from "./activity-coverage.ts"
 
 /**
  * What Monitor, Map and Flow render: sessions with their assignment and routes, tool calls and
@@ -115,6 +116,16 @@ export type RadarLive = {
   }
   /** Absent while the project's task list is not indexed: unknown, never zero. */
   workload?: { queued: number; needsYou: number; failed: number }
+  /** Stored activity may be incomplete; missing facts are never filled with guesses. */
+  activityCoverage?: {
+    complete: boolean
+    missingSessions: number
+    unreadTranscripts: number
+    unavailableTranscripts: number
+    pendingStreams: number
+    truncatedStreams: number
+    failedReads: boolean
+  }
   sessions: LiveSession[]
   routes: LiveRoute[]
   calls: LiveCall[]
@@ -141,6 +152,14 @@ export type LiveRows = {
   steps: ReadonlyMap<string, readonly StreamRow[]>
   /** Sessions whose stored transcript metadata is not read in full yet. */
   phasesLoading: ReadonlySet<string>
+  /** Sessions whose transcript could not be read in full. */
+  phasesUnavailable?: ReadonlySet<string>
+  /** Stored activity streams that have not produced their first frame. */
+  pendingStreams?: number
+  /** Stored activity streams whose bounded window has older or newer rows outside the frame. */
+  truncatedStreams?: number
+  /** A stored session, call, step or transcript stream failed to refresh. */
+  activityReadFailed?: boolean
 }
 
 const str = (value: unknown) => (typeof value === "string" && value ? value : null)
@@ -506,6 +525,7 @@ export function assembleLive(rows: LiveRows): RadarLive {
           },
         }
       : {}),
+    activityCoverage: activityCoverage(rows),
     sessions: sessions.toSorted(compareSessions),
     routes: routes.list,
     calls,

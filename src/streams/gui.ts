@@ -86,14 +86,28 @@ export function createStream<F, C extends Columns>(
   createEffect(() => {
     const opts = options()
     setLoaded(false)
-    const stream = newStreamID()
     const columns = streamColumns(source, opts.window)
-    let applied = -1
+    type Opening = {
+      stream: string
+      applied: number
+      anchor: StreamAnchorInput
+      opened: boolean
+      retired: boolean
+    }
+    let current: Opening | undefined
     let closed = false
 
-    const apply = (frame: StreamFrame) => {
-      if (closed || frame.seq <= applied) return
-      applied = frame.seq
+    const currentOpening = (opening: Opening) => !closed && current === opening && !opening.retired
+
+    const retire = (opening: Opening) => {
+      opening.retired = true
+      void transport.close(opening.stream).catch(() => {})
+    }
+
+    const apply = (opening: Opening, frame: StreamFrame) => {
+      if (!currentOpening(opening) || frame.seq <= opening.applied) return
+      opening.applied = frame.seq
+      if (frame.anchor) opening.anchor = frame.anchor
       const bytes = base64ToBytes(frame.data)
       const decoded = readFrame(bytes.buffer, bytes.byteOffset, columns)
       batch(() => {
@@ -105,25 +119,21 @@ export function createStream<F, C extends Columns>(
         setLoaded(true)
       })
     }
-    const open = () => {
-      applied = -1
-      return guard(() =>
-        transport.open({
-          stream,
-          source: source.name,
-          filter: opts.filter,
-          order: opts.order,
-          window: opts.window,
-          ...(opts.anchor ? { anchor: opts.anchor } : {}),
-        }),
-      )
-    }
-    const guard = async (call: () => Promise<StreamFrame>) => {
+
+    const guard = async (opening: Opening, call: () => Promise<StreamFrame>) => {
       try {
-        apply(await call())
+        const frame = await call()
+        if (!currentOpening(opening)) {
+          retire(opening)
+          return
+        }
+        apply(opening, frame)
       } catch (failure) {
-        if (closed) return
-        if (failureType(failure) === "unknown_stream") void open()
+        if (!currentOpening(opening)) {
+          retire(opening)
+          return
+        }
+        if (failureType(failure) === "unknown_stream" && opening.opened) start(opening.anchor)
         else
           setError(
             failure instanceof Error
@@ -133,29 +143,69 @@ export function createStream<F, C extends Columns>(
       }
     }
 
+    const start = (anchor: StreamAnchorInput) => {
+      const previous = current
+      const opening: Opening = {
+        stream: newStreamID(),
+        applied: -1,
+        anchor,
+        opened: false,
+        retired: false,
+      }
+      current = opening
+      setLoaded(false)
+      if (previous) retire(previous)
+      void guard(opening, async () => {
+        const frame = await transport.open({
+          stream: opening.stream,
+          source: source.name,
+          filter: opts.filter,
+          order: opts.order,
+          window: opts.window,
+          anchor: opening.anchor,
+        })
+        opening.opened = true
+        return frame
+      })
+    }
+
     controls = {
-      slide: (delta) => void guard(() => transport.slide(stream, delta)),
-      seek: (anchor) => void guard(() => transport.seek(stream, anchor)),
+      slide: (delta) => {
+        const opening = current
+        if (opening?.opened) void guard(opening, () => transport.slide(opening.stream, delta))
+      },
+      seek: (anchor) => {
+        const opening = current
+        if (!opening?.opened) return
+        void guard(opening, () => transport.seek(opening.stream, anchor))
+      },
     }
     const off = transport.onChanged((event) => {
-      if (event === "resync" || (event.stream === stream && event.seq > applied))
-        void guard(() => transport.read(stream))
+      const opening = current
+      if (
+        opening?.opened &&
+        (event === "resync" || (event.stream === opening.stream && event.seq > opening.applied))
+      )
+        void guard(opening, () => transport.read(opening.stream))
     })
     const lease = setInterval(() => {
-      transport.touch(stream).then(
+      const opening = current
+      if (!opening?.opened) return
+      transport.touch(opening.stream).then(
         (reply) => {
-          if (!reply.alive && !closed) void open()
+          if (currentOpening(opening) && !reply.alive) start(opening.anchor)
         },
         () => {},
       )
     }, STREAM_LEASE_MS / 3)
-    void open()
+    start(opts.anchor ?? "head")
     onCleanup(() => {
       closed = true
       off()
       clearInterval(lease)
       if (controls) controls = undefined
-      void transport.close(stream).catch(() => {})
+      if (current) retire(current)
+      current = undefined
     })
   })
 

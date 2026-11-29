@@ -337,6 +337,8 @@ export type WindowQuery = {
   reversed: boolean
   /** `center` only: the rows strictly before the anchor, nearest first, `limit` of them. */
   lead?: (limit: number) => SQL
+  /** `start` only: rows before the anchor to fill a short forward read. */
+  fill?: (limit: number) => SQL
   /** Rows strictly before the window's first row (`edge` = its order values): a count, or 0/1 for `more`. */
   before(edge: readonly unknown[]): SQL
   /** Rows strictly after the window's last row. */
@@ -386,6 +388,17 @@ export function windowQuery(
     ...(typeof anchor === "object" && anchor.place === "center"
       ? {
           lead: (limit: number) =>
+            rangeQuery(source, {
+              ...base,
+              mode: "before",
+              edge: anchor.values,
+              limit,
+            }).query,
+        }
+      : {}),
+    ...(typeof anchor === "object" && anchor.place === "start"
+      ? {
+          fill: (limit: number) =>
             rangeQuery(source, {
               ...base,
               mode: "before",

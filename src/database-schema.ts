@@ -213,6 +213,16 @@ export const schemaModules = {
       "code_review_discussion_requests",
     ],
   },
+  "code-review-symbols": {
+    generation: 1,
+    source: "src/code-review/symbols/store.ts",
+    tables: [
+      "code_review_symbol_indexes",
+      "code_review_symbol_facts",
+      "code_review_section_indexes",
+      "code_review_section_facts",
+    ],
+  },
   "model-sources": {
     generation: 2,
     source: "src/models/source-store.ts",

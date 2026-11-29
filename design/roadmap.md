@@ -5,6 +5,26 @@ changes with clear intent, efficient execution and little manual intervention.
 
 ## Integration-target continuation — 2026-11-28
 
+The [Radar session-delivery repair LZ-300](../.agents/plans/radar-session-delivery-20261128.md)
+is integrated and observed in the regular Desktop: active sessions materialize,
+current tools appear, and Flow shows activity. Reload interrupted some in-flight
+reads before sessions resumed successfully; it was not interruption-free.
+See [the integration observation](reviews/radar-session-delivery/implementation.md).
+
+**LZ-301** is the coherent [stream-window and recovery correction](reviews/stream-cursors-20261128/review.md):
+reuse the six supplied regressions and shared source/client authorities to fix
+reverse-scroll range drift, edge filling, resize and stale/repeated recovery.
+Preserve keyed viewport anchors; do not add consumer pagination or new gates.
+
+**LZ-302** is the first bounded Auditor remediation from the broader repository
+simplification request: follow the [researched native-event decision](reviews/native-event-subscriptions-20261128.md)
+to use one shared type-filtered subscription per type set with live handover and
+gap resync, then remove obsolete pair/every-copy selection and probe-only state.
+It waits for compatible scope/capacity without blocking LZ-301 or current
+integration. The observed 14 subscriptions across four hubs is a baseline;
+four is a proposed topology, not measured CPU improvement. Existing Changes,
+Settings and PR/trunk work remains intact.
+
 Extend the existing shared feature-target authority with a
 [durable per-plan PR worktree home](../.agents/plans/feature-pr-plan-home-20261128.md).
 The user's existing feature worktree/branch and external PR are the plan's

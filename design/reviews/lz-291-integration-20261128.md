@@ -32,13 +32,13 @@ validation; no new workflow authority or normal-state regression was found.
 The native Luna Max runner checked the composed candidate and committed only
 mechanical plan-table formatting afterward:
 
-| Check | Observed result |
-| --- | --- |
-| `bun run verify` | Passed; 1,493 files typechecked; non-failing lint warnings |
-| UI, navigation, source-stream and frame regressions | 171 passed, 0 failed; 682 assertions across 33 files |
-| `bun run build:gui` | Passed, including bundle verification; Vite deprecation warning |
-| `bun run build:server` | Passed |
-| `git diff --check` | Passed |
+| Check                                               | Observed result                                                 |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| `bun run verify`                                    | Passed; 1,493 files typechecked; non-failing lint warnings      |
+| UI, navigation, source-stream and frame regressions | 171 passed, 0 failed; 682 assertions across 33 files            |
+| `bun run build:gui`                                 | Passed, including bundle verification; Vite deprecation warning |
+| `bun run build:server`                              | Passed                                                          |
+| `git diff --check`                                  | Passed                                                          |
 
 The test command included `src/code-review/ui/`, task links, Radar navigation and
 live-view tests, Trajectory navigation tests, Radar/Trajectory source-stream
@@ -58,7 +58,7 @@ After integration:
 
 - LZ-297 entered a running Luna Max attempt alongside LZ-286.
 - LZ-289 had no attempt and reported `Waiting for checkout or write scope:
-  LZ-286`. Its shared registry/schema/usage reservations are a real legacy
+LZ-286`. Its shared registry/schema/usage reservations are a real legacy
   same-target conflict. It has no dependency on LZ-297.
 - Current project capacity remained three; no settings were changed.
 - Canonical-location native forms and permission-request lists were empty.
@@ -72,17 +72,44 @@ a duplicate-version SQL constraint; it wrote no new acknowledgement. The
 existing evidence-bound follow-up remains immutable, and the integrated plan and
 cleanup facts remain recorded. This metadata limitation did not block delivery.
 
-## Verification still required
+## Driver-observed regular Desktop walkthrough
 
-Regular Desktop build/reload and actual navigation/CSP behavior have not been
-observed by Architect. Coordinate the driver on the regular profile only.
+The driver observed the integrated regular Desktop at
+`main1d013624f` after successful canonical `bun run build` (GUI and server) and
+native `location.reload()` in 935 ms. No new Desktop profile or instance was
+created. These are driver observations, not a second Architect walkthrough.
+
+- The immediate startup plugin inventory was empty; later actual panels loaded
+  and the compiled **Changes** label was visible. No startup-inventory failure
+  is claimed.
+- Selecting retained LZ-291 and **Open changes** opened **Changes / Comparison
+  Attempt**, showing 79 files and **Mark reviewed** after native worker cleanup.
+- Modified `scripts/check-show-reads.ts` rendered changed tokens with dimmed
+  unchanged context. Markdown files honestly showed unsupported-language line
+  fallback.
+- Selecting active LZ-297 in Tasks, **Open in Trajectory**, then **Open changes**
+  showed **LZ-297 / Comparison Live / 0 files**. There were no pending edits at
+  that capture and no prior missing-artifact error. This exercises the active
+  attempt navigation while preserving the attempt/session/project context.
+- One accessibility node went stale during asynchronous task-detail refresh.
+  A fresh same-call AX lookup followed by click succeeded; this is not evidence
+  of an application navigation failure.
+
+The driver performed no review-baseline write or task/settings mutation. These
+scoped observations validate integrated retained/active navigation, visible
+structural token/context emphasis and honest fallback—not all host/CSP behavior.
+
+## Verification still required
 
 LZ-297 supplies theme/importance/context-emphasis improvements; LZ-289/LZ-290
 supply populated semantics and durable consumers. Their assembled narrow/wide,
 actual host-theme, source-selection and navigation walkthrough remains required.
+The scoped driver walkthrough does not complete those pending features; the
+independent LZ-291 trajectory retrospective remains separate.
 
 LZ-296 graph/home/conflict isolation and LZ-299 hierarchical capacity are not
 implemented by this baseline. Their two-PR-root plus legacy-trunk public-path
 tests must still exercise every configured ceiling, helper attribution,
 eligible-queue bypass, live changes, concurrent admission and recovery/release.
-No new limits or cross-root verification pass is claimed here.
+No new limits or cross-root verification pass is claimed here. The root operator
+will exercise fresh integrated capacity controls once they are published.

@@ -14,11 +14,11 @@ flowchart LR
 
 ## You set the goal
 
-Describe the requested behavior and any important limits. OpenCode permissions govern tool calls and workspace access. You review the result and decide when to integrate or publish it.
+Describe the requested behavior and any important limits, or provide a plan. OpenCode permissions govern tool calls and workspace access. Architect integrates authorized work; you review the result and decide when to publish it.
 
 ## Architect plans the work
 
-Architect inspects repository context, resolves material questions, and defines task acceptance before dispatch. One task can cover a coherent change. A plan can split independent work and record dependencies.
+Architect checks the request or supplied plan against repository context, resolves material questions, and defines task acceptance before dispatch. It offers brainstorming when direction remains open and preserves decisions you already made. One task can cover a coherent change. A plan can split independent work and record dependencies.
 
 Architect reviews returned work and chooses repair, retry, or replanning when new evidence needs judgment. Routine lifecycle transitions do not call a model.
 

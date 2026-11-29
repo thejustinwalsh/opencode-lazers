@@ -584,7 +584,8 @@ export class Dispatch {
           db
             .query<{ payload: string }, [string, string]>(
               `SELECT payload FROM runner_transitions
-               WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event='ATTEMPT_RESUMED' ORDER BY id DESC`,
+               WHERE ${planIs(db, "runner_transitions")} AND task_id=?
+                 AND event IN ('ATTEMPT_RESUMED','RETAINED_REPAIR_REQUESTED') ORDER BY id DESC`,
             )
             .all(planID, currentAttempt.task_id),
         )

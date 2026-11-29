@@ -133,8 +133,12 @@ existing capabilities; include missing producer/consumer work or linked tasks
 instead of excluding an outcome. A feature is the default task;
 bugs and refactors follow coherent behavior or responsibility boundaries. Split
 for independently useful outcomes, productive parallelism or material risk/context
-limits. Group shared context and changing interfaces; each split must earn its
-coordination cost. Internal implementation steps and regression cases belong to
+limits. Group tightly coupled interface changes; each split must earn its
+coordination cost. Shared registration files or project identity alone do not
+make features dependent. Use task edges for required implemented behavior/APIs,
+and `afterPlans` only when every task needs the prerequisite plan. Give independent
+features isolated worktrees and actual responsibility scopes; runtime handles
+write conflicts and capacity. Integration order does not require serial execution. Internal implementation steps and regression cases belong to
 the worker, not separate dispatches. Epics and phases remain plans.
 
 Verification checks have no deadline by default: a check runs until it exits or

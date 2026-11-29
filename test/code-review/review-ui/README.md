@@ -9,9 +9,11 @@ bunx portless@latest run --name lazers-review-harness bunx vite --config test/co
 ```
 
 Open `https://lazers-review-harness.localhost:1355/#w=420&mode=dark` (hash: `w` width in px, `mode`
-light|dark, `split=1`, `wrap=1`, `fallback=<path>` to draw a file as a line diff; reload after a hash
-change). `window.__review` exposes the handle, `setMode`, `setSplit`, `setWrap`, `expand(id, context)`
-(replace a file with a taller rendering), `textSelection()`, `workers()` and `dispose()`.
+light|dark, `palette=midnight` for a second dark host theme, `split=1`, `wrap=1`, `fallback=<path>`
+to draw a file as a line diff; reload after a hash change). `window.__review` exposes the handle,
+`setMode`, `setPalette`, `setSplit`, `setWrap`, `expand(id, context)` (replace a file with a taller
+rendering), `textSelection()`, `workers()` and `dispose()`.
 
-`host-tokens.css` holds OpenCode Desktop's default light and dark token values. Generated input goes to
+`host-tokens.css` holds OpenCode Desktop's default light and dark token values plus a same-mode
+midnight palette for checking live token inheritance. Generated input goes to
 `node_modules/.cache/review-ui-harness/` and is not committed.
