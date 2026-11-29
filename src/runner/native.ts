@@ -46,6 +46,8 @@ import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
 export type NativeInboxClient = {
+  location?: Pick<ReturnType<typeof OpenCode.make>["location"], "get">
+  rpc: ReturnType<typeof OpenCode.make>["rpc"]
   server: Pick<ReturnType<typeof OpenCode.make>["server"], "info">
   form: Pick<ReturnType<typeof OpenCode.make>["form"], "list">
   permission: Pick<ReturnType<typeof OpenCode.make>["permission"], "request">
@@ -54,6 +56,9 @@ export type NativeInboxClient = {
     "active" | "get" | "synthetic" | "inbox" | "update" | "list" | "message"
   > & {
     message: Pick<ReturnType<typeof OpenCode.make>["session"]["message"], "get">
+  }
+  experimental: {
+    session: Pick<ReturnType<typeof OpenCode.make>["experimental"]["session"], "log">
   }
   message: Pick<ReturnType<typeof OpenCode.make>["message"], "list">
   shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list">
@@ -375,6 +380,7 @@ function architectSourceResult(
 
 /** A message as the host's message list returns it: plain JSON, times in epoch milliseconds. */
 type NativeMessage = Awaited<ReturnType<NativeInboxClient["message"]["list"]>>["data"][number]
+
 type NativeSessionInfo = Effect.Success<ReturnType<Plugin.Context["session"]["get"]>>
 
 function sessionIdentity(value: NativeSessionInfo) {

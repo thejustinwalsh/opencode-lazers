@@ -68,7 +68,6 @@ import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnosti
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
-import { nativeInboxDependenciesFor } from "./core/native-inbox-binding.ts"
 import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
 import { projectsDefaultsOf } from "./projects/overview-store.ts"
@@ -88,7 +87,6 @@ export default Plugin.define({
   effect: (ctx) =>
     Effect.gen(function* () {
       const dataDirectory = ctx.options.dataDirectory
-      const nativeInboxDependencies = nativeInboxDependenciesFor(ctx)
       if (dataDirectory !== undefined && typeof dataDirectory !== "string") {
         return yield* Effect.die(new Error("LAZERS dataDirectory must be an absolute path string"))
       }
@@ -120,7 +118,6 @@ export default Plugin.define({
               projectDirectory: ctx.location.project.canonical,
               directory: ctx.location.directory,
               options: ctx.options,
-              ...(nativeInboxDependencies ? { nativeInboxDependencies } : {}),
             }),
           ),
         ),
