@@ -31,6 +31,18 @@ Main fast-forwarded to the exact verified composition.
 - Server build and `git diff --check` passed.
 - No mechanical or semantic changes were needed during these checks.
 
+Runtime combined verification subsequently accepted the same artifact. Its
+broader Fallow comparison retained 19 errors, 12 warnings and 38 inherited
+findings against the older composition base, with no findings in the discussion
+module. The [existing attribution review](lz-286-fallow-reconciliation-20261128.md)
+separates that broader cleanup context from this delivery; no suppression or
+additional cleanup scan was added.
+
+Task and whole-plan integration were recorded against pushed main
+`9546d3c8f92e86e38bf52ef0293c09b95cf37524`. Native cleanup completed for both
+original producer worktrees. The owned composition was also removed natively,
+without force, after containment, cleanliness and live-idle checks.
+
 These are composition checks, not a regular Desktop observation. The root's
 post-integration walkthrough remains pending. The independently reproduced
 LZ-285 Attempt/Newest `replaceChild` renderer crash is assigned to LZ-303; this

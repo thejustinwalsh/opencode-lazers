@@ -42,3 +42,11 @@ destination correction. Passing audit does not prove that behavior. Preserve
 the same-worker repair, authoritative native context, exact pinned/redacted
 source, no arbitrary recent-session fallback and no create/adopt/prompt side
 effects. That blocker—not the unrelated composition audit—prevents integration.
+
+## Subsequent resolution
+
+The original worker corrected that functional blocker in
+`eaf28b6ed4f895ffd19050206d4a65c8e43445e2`. Independent registered-RPC review,
+runtime task/combined verification and the current-main composition checks
+passed. [The integration record](lz-286-integration-20261129.md) supersedes the
+pending-blocker status above while retaining this audit attribution history.
