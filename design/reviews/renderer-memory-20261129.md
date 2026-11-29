@@ -194,6 +194,31 @@ across 22 files. `bun run verify` passes with 120 existing warnings and no error
 This removes server Git implementation dependencies from that shared contract;
 it is not a measurement of process RSS or GPU memory.
 
+### Service memory capture and Desktop request stall
+
+The native service remains a separate memory investigation. Its
+`diagnostics/heap.jsonl` sample at `2026-11-29T09:40:12.852Z` reported
+2,081,953,318 heap-used bytes and 1,020,802,707 external bytes. The sample's
+`locations: 491` is a cumulative load counter, not 491 active locations. Its
+reader-pool inventory contained one current generation, two workers and zero
+open streams; it does not establish retention of old reader pools.
+
+One supported `client.debug.heapDump()` call ran for 25,010 ms and returned a
+zero-byte snapshot. [The receipt](service-memory-capture-20261129.json) therefore
+records `snapshotUsable: false`. No retained-object attribution can be made from
+that file. The returned memory counters were lower after the operation; that
+alone does not establish a leak fix. Do not repeat large failed captures or use
+automatic window reloads as recovery. Bun's documented large-snapshot failure is
+[issue #46877](https://github.com/oven-sh/bun/issues/46877).
+
+The separately reproduced Desktop request-queue finalization defect and its
+tested host patch are [documented here](../contributions/opencode-request-queue-finalization/README.md).
+Both host corrections remain uninstalled. The stream and shared-schema fixes
+were built and activated through `client.location.reload()` at Unix millisecond
+`1795944868034`, in 3,702 ms, with the same active native session IDs before and
+after. This was a service operation, not a window reload. Desktop still showed a
+pending Trajectory read after Retry; no successful live-panel recovery is claimed.
+
 ## OpenCode host correction
 
 The strong retainer path is:
