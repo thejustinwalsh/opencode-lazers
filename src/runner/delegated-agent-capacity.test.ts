@@ -757,3 +757,50 @@ test("task submission and queueing remain available at the active-worker limit",
   }
   expect(await f.capacity.settings()).toMatchObject({ limit: 1, active: 1, queued: 5 })
 })
+
+test("the generation-2 reinstall keeps generation-1 admissions and is idempotent", async () => {
+  const f = fixture()
+  await f.capacity.ready()
+  await setLimit(f.capacity, f.repository, 1)
+  const active = submitCandidate(f.store, f.repository, f.projectDirectory, 1)
+  const waiting = submitCandidate(f.store, f.repository, f.projectDirectory, 2)
+  const activeRequest = await f.capacity.ensureRunnerQueued({ ...active, attemptNumber: 1 })
+  const waitingRequest = await f.capacity.ensureRunnerQueued({ ...waiting, attemptNumber: 1 })
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, activeRequest, active)).toBe(
+    "string",
+  )
+  // Restore the generation-1 shape: no root column, module recorded at generation 1.
+  f.repository.atomic((db) => {
+    db.exec("DROP INDEX delegated_agent_admissions_root_queue")
+    db.exec("ALTER TABLE delegated_agent_admissions DROP COLUMN root_key")
+    db.query("UPDATE schema_modules SET generation=1 WHERE module='delegated-agent-capacity'").run()
+  })
+  const rows = () =>
+    f.repository.read((db) =>
+      db
+        .query<{ id: string; state: string; root_key: string | null }, []>(
+          "SELECT id,state,root_key FROM delegated_agent_admissions ORDER BY queue_order",
+        )
+        .all(),
+    )
+
+  for (let start = 0; start < 2; start++) {
+    const reopened = new DelegatedAgentCapacity(f.repository, "github.com/example/project")
+    await reopened.ready()
+    expect(rows()).toEqual([
+      { id: activeRequest, state: "admitted", root_key: expect.any(String) },
+      { id: waitingRequest, state: "queued", root_key: expect.any(String) },
+    ])
+    expect(await reopened.settings()).toMatchObject({ limit: 1, active: 1, queued: 1 })
+  }
+  expect(
+    f.repository.read(
+      (db) =>
+        db
+          .query<{ generation: number }, []>(
+            "SELECT generation FROM schema_modules WHERE module='delegated-agent-capacity'",
+          )
+          .get()!.generation,
+    ),
+  ).toBe(2)
+})
