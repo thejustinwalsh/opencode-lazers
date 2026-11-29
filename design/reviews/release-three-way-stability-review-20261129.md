@@ -44,8 +44,10 @@ now matches v0.2.1.
 | `target.test.ts` "Integration target is stale" on a forward move                                       | Pinned the H1 gate; now asserts the update and the unchanged lineage head. The rewrite refusal is kept                                               |
 | disposed follower Start                                                                                | **Not fixed.** v0.2.1 reopens the store after close too (traced: `hasFallowConfig` in `startTask`); its assertion read a property that did not exist |
 
-Left to the XState writer: B3, H2, H3, H4, M7, M8. Not changed: M3–M6, host patches, service heap. Nothing was
-reloaded; the running plugin still has the old code. The layers and findings below describe the reviewed snapshot.
+**Remaining.** The XState writer's merged commits record B3, H2, H3, M7 and M8 (`0cfe1f566`) and H4 (`99840e38b`)
+as repaired; of these I rechecked only M7. M4 and M5 are fixed below. Still open: M3, M6, "disposed follower Start",
+the uninstalled host patches and service heap attribution. Nothing was reloaded by this review. The layers and
+findings below describe the reviewed snapshot.
 
 ### Recovery follow-ups (M4, M5)
 
@@ -92,9 +94,17 @@ unit. A busy or asking owner held every other owner's review, and so could any r
 - Another owner's worker or check holds a review only where a wait depends on it, directly or through other waiting plans.
 
 6 of 7 new tests fail before (the pause control passes) and all pass after; 199 pass in 16 files on a clean copy, and
-`bun run verify` and the server build exit 0. Idle reads per tick stay inside the existing test's bound (69). This also
-lifts part of M7: an owner's takeover no longer waits for another owner's worker. A prerequisite held by one owner is
-still reviewed by the waiting owner too. Not exercised live.
+`bun run verify` and the server build exit 0. Idle reads per tick stay inside the existing test's bound (69). A prerequisite held by one owner is still reviewed by the waiting owner too. Not exercised live.
+
+### M7 is closed
+
+`0cfe1f566` already gives a running takeover's wait the review-needed state, so an idle Architect is asked whatever
+its other workers do. My earlier "part of M7 remains" was wrong: it missed that commit. No product change was needed.
+
+One test adds the exact case: same owner, takeover on one plan, busy worker and then a running check on another. It
+also keeps these quiet: a plain queued wait, a busy or asking Architect, a pause, and a check of the takeover's own
+plan. It passes on main and fails with that state removed. 63 pass in 5 files on a clean copy; `bun run verify` and
+the server build exit 0. Not exercised live.
 
 ## Verdict
 
