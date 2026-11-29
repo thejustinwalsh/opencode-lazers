@@ -1,4 +1,5 @@
 import { workerAgent } from "./worker-agent.ts"
+import { effectSuperseded } from "./runtime-helpers.ts"
 import { ModelPolicy, WorkerPersona } from "./schema.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { workerPersonaLabels, workerPersonaOverlay } from "../personas/index.ts"
@@ -148,7 +149,8 @@ export class WorkerPreparation {
       return
     }
     if (retainedRepair && (await this.adoptRunningWorker(plan, attempt, fence))) return
-    const existing = this.store.effects(plan.id)
+    // A superseded session or prompt never reached the host: it is begun again under the same id.
+    const existing = this.store.effects(plan.id).filter((effect) => !effectSuperseded(effect))
     if (
       retainedRepair &&
       !existing.some(

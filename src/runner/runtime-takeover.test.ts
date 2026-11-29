@@ -1,3 +1,4 @@
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
 import { RECOVERY_STALE_MS } from "./recovery-bundle.ts"
 import { classifyPlans } from "../retention/retention.ts"
 import { runbook } from "../guidance/index.ts"
@@ -10,6 +11,7 @@ import {
   cleanup,
   commitWorkInProgress,
   drive,
+  fastTakeover,
   fixture,
   runPlan,
   submitTakeover,
@@ -425,6 +427,8 @@ test("takeover: an abandoned takeover holds for any live Architect, is bundled, 
   const { f, worker } = await takeoverFixture({ now: () => Date.now() + offset })
   f.host.steerWorker = async () => {}
   const taken = await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  // Contact is paused, so no replacement owner is created: the plan has no live Architect.
+  f.store.setArchitectContact("paused", "quiet")
   f.sessions.get("owner")!.archived = true
   f.sessions.set("owner-2", {
     ...structuredClone(f.sessions.get("owner")!),
@@ -436,6 +440,7 @@ test("takeover: an abandoned takeover holds for any live Architect, is bundled, 
   expect(plan.state).toBe("blocked")
   expect(plan.reason).toStartWith("Takeover abandoned:")
   expect(f.store.attempts(plan.id).find((a) => a.id === taken.attemptID)!.state).toBe("running")
+  f.store.setArchitectContact("enabled", "")
   offset += RECOVERY_STALE_MS + 60_000
   await drive(f.runtime, 3)
   const bundle = f.notifications.findLast((n) => n.text.includes("LAZERS recovery bundle"))
@@ -569,4 +574,235 @@ test("7abe4acd-2: a handoff saved while a host read is in flight survives the tr
       ) as { workerHandoff?: { remaining?: string } },
   )
   expect(saved.workerHandoff?.remaining).toBe("the final warning")
+})
+
+test("takeover: a replaced owner is told once and continues without a hold", async () => {
+  const { f, worker } = await takeoverFixture()
+  const taken = await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  f.sessions.get("owner")!.archived = true
+  await drive(f.runtime, 4)
+  const plan = f.store.plan(f.receipt.planID)!
+  expect(plan.owner).not.toBe("owner")
+  expect(plan).toMatchObject({ state: "running", reason: null })
+  const told = f.notifications.filter((n) => n.text.includes("takeover-continued"))
+  expect(told).toHaveLength(1)
+  expect(told[0]!.sessionID).toBe(plan.owner)
+  expect(told[0]!.text).toContain("takeover-submit")
+  writeFileSync(join(worker.workspace, "a.txt"), "a")
+  await submitTakeover(f, worker.task_id, "submit-by-replacement", plan.owner)
+  await drive(f.runtime, 10)
+  expect(f.store.attempts(plan.id).find((a) => a.id === taken.attemptID)!.state).toBe("accepted")
+})
+
+test("takeover: a plan reassigned while its first Architect is still live tells the new owner once", async () => {
+  const { f, worker } = await takeoverFixture()
+  await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  f.sessions.set("owner-2", { ...structuredClone(f.sessions.get("owner")!), id: "owner-2" })
+  const told = () => f.notifications.filter((n) => n.text.includes("takeover-continued"))
+  await drive(f.runtime, 2)
+  expect(told()).toHaveLength(0)
+  f.store.adoptPlanOwner(f.receipt.planID, "owner", "owner-2")
+  await drive(f.runtime, 4)
+  expect(told().map((n) => n.sessionID)).toEqual(["owner-2"])
+  expect(f.store.plan(f.receipt.planID)).toMatchObject({ state: "running", reason: null })
+})
+
+test("takeover: amend-scope instructs no one and the result is accepted under the amended scope", async () => {
+  const { f, worker } = await takeoverFixture()
+  const taken = await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  const amended = (await f.runtime.command(
+    {
+      requestID: "amend",
+      planID: f.receipt.planID,
+      action: "amend-scope",
+      taskID: worker.task_id,
+      scopeAdditions: ["extra.txt"],
+      reason: "Reviewed file",
+    },
+    "owner",
+  )) as { instructionUpdates: string[] }
+  expect(amended.instructionUpdates).toEqual([])
+  await drive(f.runtime, 2)
+  expect(f.store.plan(f.receipt.planID)!.state).toBe("running")
+  writeFileSync(join(worker.workspace, "a.txt"), "a")
+  writeFileSync(join(worker.workspace, "extra.txt"), "extra")
+  await submitTakeover(f, worker.task_id, "submit-amended")
+  await drive(f.runtime, 10)
+  expect(f.store.attempts(f.receipt.planID).find((a) => a.id === taken.attemptID)!.state).toBe(
+    "accepted",
+  )
+})
+
+// Live LZ-306: the instruction was written by an earlier build and could not be delivered.
+test("takeover: a recorded scope instruction for the takeover settles skipped and ends its own hold", async () => {
+  const { f, worker } = await takeoverFixture()
+  const planID = f.receipt.planID
+  const taken = await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  const attempt = f.store.attempts(planID).find((a) => a.id === taken.attemptID)!
+  const reason = "Recovery uncertain for scope-instruction stuck: Schema validation failed"
+  f.store.atomic((db) => {
+    db.query("INSERT INTO runner_effects VALUES('stuck',?,?,?,?,'uncertain',?,?,0)").run(
+      planID,
+      attempt.task_id,
+      attempt.id,
+      "scope-instruction",
+      JSON.stringify({
+        sessionID: attempt.session_id,
+        attemptID: attempt.id,
+        projectID: "project",
+        directory: attempt.workspace,
+        key: `lazers-scope-${attempt.id}`,
+        text: "scope",
+      }),
+      JSON.stringify({ error: "Schema validation failed" }),
+    )
+    db.query("UPDATE runner_plans SET state='blocked',reason=? WHERE id=?").run(reason, planID)
+  })
+  await drive(f.runtime, 2)
+  const effect = f.store.effects(planID).find((e) => e.id === "stuck")!
+  expect(effect.state).toBe("completed")
+  expect(JSON.parse(effect.receipt!)).toMatchObject({ skipped: true })
+  expect(f.store.plan(planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.store.attempts(planID).find((a) => a.id === attempt.id)).toMatchObject({
+    state: "running",
+    session_id: attempt.session_id,
+    workspace: attempt.workspace,
+  })
+  writeFileSync(join(worker.workspace, "a.txt"), "a")
+  await submitTakeover(f, worker.task_id, "submit-after-settle")
+  await drive(f.runtime, 10)
+  expect(f.store.attempts(planID).find((a) => a.id === attempt.id)!.state).toBe("accepted")
+})
+
+test("takeover: a task accepted while its worker is being stopped cancels the takeover and the plan finishes", async () => {
+  const f = fixture({ taskFiles: [{ name: "a", path: "a.txt" }] })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  for (let n = 0; n < 12 && f.store.nodes(planID)[0]!.state !== "accepted"; n++)
+    await drive(f.runtime, 1)
+  const worker = f.store.attempts(planID)[0]!
+  expect(f.store.nodes(planID)[0]!.state).toBe("accepted")
+  // The acceptance landed between the request and the stop.
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET state='running',artifact=NULL WHERE id=?").run(planID)
+    db.query(
+      `INSERT INTO runner_takeovers
+         (id,project_directory,plan_id,task_id,attempt_id,architect_session_id,state,payload,created_at,updated_at)
+       VALUES('late',?,?,?,?,'owner','stopping',?,1,1)`,
+    ).run(
+      f.store.repository.projectDirectory,
+      planID,
+      worker.task_id,
+      worker.id,
+      JSON.stringify({
+        requestID: "late",
+        reason: "x",
+        handoffRequestID: "h",
+        noticeID: "n",
+        deadline: 1,
+      }),
+    )
+  })
+  await drive(f.runtime, 8)
+  expect(
+    f.store.atomic((db) =>
+      db.query<{ state: string }, []>("SELECT state FROM runner_takeovers WHERE id='late'").get(),
+    )?.state,
+  ).toBe("cancelled")
+  expect(f.store.attempts(planID).find((a) => a.id === worker.id)!.state).toBe("accepted")
+  expect(f.store.plan(planID)!.state).toBe("accepted")
+})
+
+test("takeover: an idle Architect holding the only task is asked again; a busy or waiting one is not", async () => {
+  let offset = 0
+  const { f, worker } = await takeoverFixture({
+    now: () => Date.now() + offset,
+    independent: true,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  // An unrelated worker stays busy throughout: it does not need this Architect.
+  const other = f.store
+    .attempts(f.receipt.planID)
+    .find((a) => a.task_id !== worker.task_id && a.state === "running")!
+  expect(f.sessions.get(other.session_id)!.busy).toBe(true)
+  const asked = () => f.notifications.filter((n) => n.text.includes("Unblock the queue now")).length
+  const owner = f.sessions.get("owner")!
+  owner.busy = true
+  await drive(f.runtime, 3)
+  expect(asked()).toBe(0)
+  owner.busy = false
+  owner.pendingForms = 1
+  await drive(f.runtime, 3)
+  expect(asked()).toBe(0)
+  owner.pendingForms = 0
+  await drive(f.runtime, 3)
+  expect(asked()).toBe(1)
+  // Still inside the review cadence: not repeated. After it, asked once more.
+  await drive(f.runtime, 3)
+  expect(asked()).toBe(1)
+  f.inbox.clear()
+  offset += PROJECT_RECONCILIATION_INTERVAL_MS + 1_000
+  await drive(f.runtime, 3)
+  expect(asked()).toBe(2)
+})
+
+test("takeover: it supersedes the stopped worker's unsettled prompt, so the Architect's result is verified", async () => {
+  const f = fixture({
+    delayed: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+    takeover: fastTakeover,
+  })
+  const planID = f.receipt.planID
+  f.host.prompt = async () => {
+    throw new Error("host refused the prompt")
+  }
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const worker = f.store.attempts(planID)[0]!
+  expect(f.store.plan(planID)!.state).toBe("blocked")
+  await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  writeFileSync(join(worker.workspace, "a.txt"), "a")
+  await submitTakeover(f, worker.task_id, "submit-over-prompt")
+  await drive(f.runtime, 10)
+  expect(f.store.effects(planID).find((e) => e.kind === "prompt")!.state).toBe("failed")
+  expect(f.store.nodes(planID)[0]!.state).toBe("accepted")
+})
+
+test("a running plan over an effect that cannot settle is held and notified, and other effects still settle", async () => {
+  const { f, worker } = await takeoverFixture()
+  const planID = f.receipt.planID
+  f.store.atomic((db) => {
+    const insert = db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'uncertain',?,?,0)")
+    insert.run(
+      "a-lost",
+      planID,
+      null,
+      null,
+      "graph-worktree",
+      JSON.stringify({ workspace: join(f.root, "gone"), base: "0".repeat(40) }),
+      JSON.stringify({ error: "response lost" }),
+    )
+    insert.run(
+      "b-found",
+      planID,
+      worker.task_id,
+      worker.id,
+      "session",
+      JSON.stringify({ sessionID: worker.session_id }),
+      JSON.stringify({ error: "response lost" }),
+    )
+  })
+  await f.runtime.tick()
+  const state = (id: string) => f.store.effects(planID).find((e) => e.id === id)!.state
+  expect(state("b-found")).toBe("completed")
+  expect(state("a-lost")).toBe("uncertain")
+  const held = f.store.plan(planID)!
+  expect(held.state).toBe("blocked")
+  expect(held.reason).toContain("Recovery uncertain for graph-worktree a-lost: response lost")
+  await f.runtime.tick()
+  expect(f.store.plan(planID)!.version).toBe(held.version)
 })

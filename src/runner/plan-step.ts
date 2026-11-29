@@ -1,7 +1,9 @@
 import {
   actualCheckResultFromEffect,
   checkSettlementProblem,
+  effectSuperseded,
   errorText,
+  isRerunnableEffect,
 } from "./runtime-helpers.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
@@ -12,6 +14,7 @@ import type { SchedulingReservation } from "./scheduling-selection.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import {
   dispatchSelectedRunnerCandidates,
+  type AdmissionTurn,
   type RunnerDispatchResult,
 } from "./capacity/runner-dispatch.ts"
 import type { AttemptAdvance } from "./attempt-advance.ts"
@@ -260,6 +263,38 @@ export class PlanStep {
       planHold: null,
     } satisfies Saved)
   }
+  /**
+   * A hold that names an effect ends with that effect: once it settled and nothing else is
+   * uncertain, the plan runs again. `failed` (a conclusively rejected call) is a decision for the
+   * Architect, who still holds retry.
+   */
+  private releaseSettledHold(planID: string, fence: number) {
+    this.store.fenced(this.owner, fence, (db) => {
+      const plan = this.store.plan(planID)
+      const held = /^Recovery uncertain for \S+ ([^\s:]+(?::\d+)?): /.exec(plan?.reason ?? "")?.[1]
+      if (plan?.state !== "blocked" || !held) return
+      const effects = this.store.effects(planID)
+      const effect = effects.find((candidate) => candidate.id === held)
+      if (
+        !effect ||
+        !(effect.state === "completed" || effectSuperseded(effect)) ||
+        effects.some(
+          (candidate) =>
+            ["intended", "uncertain"].includes(candidate.state) &&
+            !isRerunnableEffect(candidate.kind),
+        )
+      )
+        return
+      db.query(
+        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=? AND state='blocked' AND reason=?",
+      ).run(planID, plan.reason!)
+      this.store.record(planID, effect.task_id, "EFFECT_HOLD_RELEASED", {
+        effectID: effect.id,
+        kind: effect.kind,
+        previousReason: plan.reason,
+      })
+    })
+  }
   interruptedChecksFor(plan: PlanRow, attempt: AttemptRow) {
     return this.store.effects(plan.id).filter((effect) => {
       const receipt = actualCheckResultFromEffect(effect)
@@ -373,28 +408,38 @@ export class PlanStep {
     // An owner read can overlap an authorized resume, cancellation, or reassignment.
     if (this.store.plan(plan.id)?.version !== plan.version) return
     plan = this.reconcileCancelledDependencies(plan.id, fence)
+    // A takeover in progress owns its worker attempt: advance it, and leave that worker alone.
+    for (const takeover of this.takeovers.open(plan.id))
+      await this.timed("step:takeover", () => this.takeovers.advance(takeover, true))
+    // Also after a restart between an effect's settlement and its hold's release.
+    if (plan.state === "blocked" && plan.reason?.startsWith("Recovery uncertain for ")) {
+      this.releaseSettledHold(plan.id, fence)
+      plan = this.store.plan(plan.id)!
+    }
     const unresolved = this.store
       .effects(plan.id)
       .filter((e) => ["intended", "uncertain"].includes(e.state))
-    const pending = unresolved[0]
-    if (pending) {
+    if (unresolved.length) {
       await this.delegatedAgentCapacity.cancelRunnerQueue(plan.id)
-      await this.timed("step:reconcileEffect", () => this.reconcileEffect(pending, fence))
+      // Every one is observed: an effect that cannot settle never hides one that can.
+      for (const pending of unresolved)
+        await this.timed("step:reconcileEffect", () => this.reconcileEffect(pending, fence))
+      this.releaseSettledHold(plan.id, fence)
       // A settled effect of a running plan unblocks the rest of its step: continue now, not at
-      // the next periodic pass. An unsettled effect waits for new facts instead of spinning, and
-      // a held plan waits for its Architect.
-      const settled = this.store.effects(plan.id).find((effect) => effect.id === pending.id)
+      // the next periodic pass. An unsettled effect waits for new facts instead of spinning.
+      const open = new Set(
+        this.store
+          .effects(plan.id)
+          .filter((effect) => ["intended", "uncertain"].includes(effect.state))
+          .map((effect) => effect.id),
+      )
       if (
         this.store.plan(plan.id)?.state === "running" &&
-        settled &&
-        !["intended", "uncertain"].includes(settled.state)
+        unresolved.some((effect) => !open.has(effect.id))
       )
         this.requestRetick()
       return
     }
-    // A takeover in progress owns its worker attempt: advance it, and leave that worker alone.
-    for (const takeover of this.takeovers.open(plan.id))
-      await this.timed("step:takeover", () => this.takeovers.advance(takeover, true))
     plan = this.store.plan(plan.id)!
     const heldByTakeover = this.takeovers.heldAttempts(plan.id)
     const active = this.store
@@ -581,8 +626,8 @@ export class PlanStep {
       await this.delegatedAgentCapacity.cancelRunnerQueue(plan.id, [
         ...new Set([...selected.map((node) => node.task_id), ...activeTaskIDs]),
       ])
-      await dispatchSelectedRunnerCandidates(selected, (node) =>
-        this.dispatchCandidate(plan!, node, fence, admissionRequests.get(node.task_id)!),
+      await dispatchSelectedRunnerCandidates(selected, (node, turn) =>
+        this.dispatchCandidate(plan!, node, fence, admissionRequests.get(node.task_id)!, turn),
       )
       return
     }
@@ -600,9 +645,15 @@ export class PlanStep {
         .map((attempt) => attempt.task_id),
     )
     if (outstanding.length) {
-      if (!held && nodes.some((node) => ["queued", "ready"].includes(node.state)))
+      // A takeover moves only while its Architect works: the queue review wakes an idle one.
+      const takenOver = outstanding.some(
+        (attempt) => attempt.state === "running" && isTakeoverAttempt(attempt.policy),
+      )
+      if (!held && (nodes.some((node) => ["queued", "ready"].includes(node.state)) || takenOver))
         return {
           planID: plan.id,
+          // Its Architect is asked whatever unrelated workers are doing.
+          ...(takenOver ? { state: plan.state } : {}),
           reservationTaskIDs: [...new Set(outstanding.map((attempt) => attempt.task_id))].sort(),
         }
       return
@@ -631,10 +682,11 @@ export class PlanStep {
     node: NodeRow,
     fence: number,
     admissionRequestID: string,
+    turn?: AdmissionTurn,
   ): Promise<RunnerDispatchResult> {
     try {
       return await this.timed("step:dispatch", () =>
-        this.dispatch(plan, node, fence, admissionRequestID),
+        this.dispatch(plan, node, fence, admissionRequestID, turn),
       )
     } catch (error) {
       const current = this.store.plan(plan.id)

@@ -183,3 +183,31 @@ test("lz-list-tasks keeps its fields: the default page of lz-query-tasks, as rec
   expect(page.count).toBeNumber()
   expect(page.stateCounts).toBeDefined()
 })
+
+test("takeover activity follows the plan's current owner after its first Architect is replaced", async () => {
+  const made = await corpus()
+  const project = made.f.repository.projectDirectory
+  const actor = "ses_takeover_architect"
+  made.f.repository.atomic((db) => {
+    db.query("UPDATE runner_attempts SET session_id=?,policy=? WHERE task_id=? AND number=2").run(
+      "lazers-takeover:fixture",
+      JSON.stringify({ takeover: { architectSessionID: "ses_replaced_architect" } }),
+      made.tasks.grind,
+    )
+    db.query(
+      "UPDATE runner_plans SET owner=? WHERE id=(SELECT plan_id FROM runner_attempts WHERE task_id=? LIMIT 1)",
+    ).run(actor, made.tasks.grind)
+    db.query(
+      `INSERT INTO host_session_state(project_directory,session_id,role,agent,directory,busy,pending_input,pending_permissions,pending_forms,archived,updated_at,host_updated_at)
+      VALUES(?,?,'architect','architect',?,1,0,0,0,0,1,1)`,
+    ).run(project, actor, project)
+  })
+  await made.owner.settle()
+  const current = await readCurrentActivity(made.read, { project, taskIDs: [made.tasks.grind] })
+  expect(current.activities[0]).toMatchObject({
+    workerSessionID: actor,
+    foreground: "active",
+    unknownReason: null,
+    archived: false,
+  })
+})

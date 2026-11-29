@@ -1,8 +1,9 @@
 # Retained recovery: current-authority review
 
-Status: **not accepted or integrated**. The existing registered Auditor owns the
-repair in `retained-scope-recovery-review`. This review issues no live recovery,
-replacement worker, reload or publication.
+Status: **the incident-specific recovery proof is rejected for integration**.
+The existing Auditor is reducing R1 to ordinary current-fact continuation.
+LZ-306 was retried from preserved candidate `df191d563`; all earlier commits and
+attempt history remain intact. No reload or publication was performed here.
 
 ## Authority decision
 
@@ -16,29 +17,35 @@ recovery of stranded retained attempts:
 | Multiple linked reservations never delivered to the worker | Prove their lineage and non-delivery; their count alone is not a veto.                                      |
 | Foreign, stale, changed, active or uncertain assignment    | Refuse with the concrete current fact that prevents continuation.                                           |
 
-Preserve the exact attempt, session, workspace, native input and configured route.
+For resume, preserve the attempt, session, workspace, native input and configured route.
 The repair's original author remains historical attribution; the current owner
 authorizes the new command. Preserve useful work, settings and honest failure
 history. A passing test that asserts refusal does not establish a valid product
 requirement.
 
-## Confirmed safety defects in the earlier candidate
+## Corrected interpretation of earlier probes
 
 Independent owned-fixture probes against `57e82cd5f` observed:
 
-| Input to explicit resume                              | Observed unsafe behavior                                                                             |
+| Input to explicit resume                              | Observed continuation                                                                                |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | Additional clean commit moving HEAD                   | One prompt saw changed HEAD; plan eventually accepted.                                               |
 | Dirty `repair-notes.txt`                              | One prompt saw the dirty checkout; plan subsequently blocked.                                        |
 | Artifact capture failed under an owned Git index lock | No new check effects (4 before and after); after unlocking, resume prompted and eventually accepted. |
 
 Each probe kept one exact attempt, session, workspace and policy. Temporary tests
-reported 2 pass / 64 assertions and 1 pass / 40 assertions: these are successful
-**reproductions of defects**, not successful product verification. Owned fixtures
-and temporary harnesses were cleaned; no production state or source was changed.
+reported 2 pass / 64 assertions and 1 pass / 40 assertions. Calling these
+"confirmed safety defects" was incorrect: a moved HEAD accepted after normal
+verification is successful continuation, not an authorization bypass. The dirty
+checkout's later fixture failure does not establish a product defect; the
+independent review reproduced a task-file-only fixture commit failure and showed
+that staged useful work continues successfully. An artifact-capture failure is
+also a failed attempt the current owner may resume.
 
-The correction must distinguish actual failed-check receipts from capture errors,
-bind the candidate and revalidate before prompting after native awaits.
+Owned fixtures and temporary harnesses were cleaned; no production state or
+source was changed by those probes. They do not justify HEAD/dirty admission
+gates, candidate fingerprints, failed-check receipt windows or another recovery
+schema. Normal verification must capture and check the resumed worker's result.
 
 ## Historical restrictions requiring correction
 
@@ -55,15 +62,22 @@ Review all consumers of the shared correction, not just fence discovery:
   wording and reasonless runtime cancellation. Relaxing admission alone can still
   lose the receipt before the worker receives its prompt.
 
-Existing reservation tracing, prompt receipts, native-message absence, current
-owner validation and worker/background checks are reuse points. Do not replace
-these facts with a historical-event whitelist, new workflow or another ledger.
+Current owner validation and native assignment, route and activity checks remain
+authoritative. Do not replace these facts with a historical-event whitelist,
+new workflow or another ledger. Preserve useful behavior tests rather than the
+incident-specific proof implementation.
 
 ## Remaining review
 
-Require positive end-to-end explicit-resume tests for both disputed histories,
-including actual same-worker prompting and ordinary verification. Keep cancellation
-alone non-dispatching and retain negative coverage for actual changed or competing
-assignments, unsettled cancellation, delivered or uncertain inputs and candidate
-drift. Review the corrected diff and checks; record the current-fact justification
-for every remaining refusal.
+Require ordinary failed-attempt continuation, repeated continuation, reconcile
+and explicit cancel/resume outcome tests, including useful staged or committed
+work. Keep cancellation alone non-dispatching and negative coverage for actual
+foreign or competing assignments, unsettled activity, changed native routes and
+pending forms. Retry may use a new worker while preserving the failed candidate;
+preserving work does not require preserving a session at any cost.
+
+The location-shutdown cancellation of LZ-306's question must also be reconciled.
+Its index scope was already authorized in task advice; this was not a new product
+decision. After activation, inspect pending/cancelled forms and re-answer through
+the existing interaction path. Do not add a reload gate or automatically reload
+the Desktop window.

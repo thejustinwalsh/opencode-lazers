@@ -8,7 +8,6 @@ import {
 import { GitObservations } from "./git-observations.ts"
 import type {
   CommandContext,
-  RetainedRepairRecoverySeed,
   RetainedRepairSeed,
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
@@ -61,7 +60,6 @@ export type CommandPipelineDeps = {
   prepareAdoption: AdoptionPreparation["prepareAdoption"]
   prepareRetainedRepair: RetainedRepairPreparation["prepareRetainedRepair"]
   prepareReviewInputReconciliation: RetainedRepairPreparation["prepareReviewInputReconciliation"]
-  retainedRepairRecoveryCurrent: RetainedRepairPreparation["retainedRepairRecoveryCurrent"]
   prepareRetainedVerification: RetainedVerificationPreparation["prepareRetainedVerification"]
   observeRetainedRepairCandidate: RetainedVerificationPreparation["observeRetainedRepairCandidate"]
   retainedRepairBackgroundProblem: RetainedRepairRecords["retainedRepairBackgroundProblem"]
@@ -85,19 +83,6 @@ export type CommandPipelineDeps = {
   wakeScheduler: ((delayMs?: number) => void) | undefined
 }
 
-const PLAN_WORKSPACE_COMMANDS = new Set<PlanCommand["action"]>([
-  "run",
-  "resume",
-  "retry",
-  "integrated",
-  "integration-target",
-  "verify-retained",
-  "adopt-descendant",
-  "amend-scope",
-  "reconcile",
-  "settle-startup",
-])
-
 /**
  * The command pipeline: admission, async preparation outside the transaction, the plan-moved retry,
  * and one `store.command` transaction that applies the action through its handler. Moved out of
@@ -114,7 +99,6 @@ export class CommandPipeline {
   private readonly prepareAdoption: CommandPipelineDeps["prepareAdoption"]
   private readonly prepareRetainedRepair: CommandPipelineDeps["prepareRetainedRepair"]
   private readonly prepareReviewInputReconciliation: CommandPipelineDeps["prepareReviewInputReconciliation"]
-  private readonly retainedRepairRecoveryCurrent: CommandPipelineDeps["retainedRepairRecoveryCurrent"]
   private readonly prepareRetainedVerification: CommandPipelineDeps["prepareRetainedVerification"]
   private readonly observeRetainedRepairCandidate: CommandPipelineDeps["observeRetainedRepairCandidate"]
   private readonly retainedRepairBackgroundProblem: CommandPipelineDeps["retainedRepairBackgroundProblem"]
@@ -152,7 +136,6 @@ export class CommandPipeline {
     this.prepareRetainedRepair = (...args) => deps.prepareRetainedRepair(...args)
     this.prepareReviewInputReconciliation = (...args) =>
       deps.prepareReviewInputReconciliation(...args)
-    this.retainedRepairRecoveryCurrent = (...args) => deps.retainedRepairRecoveryCurrent(...args)
     this.prepareRetainedVerification = (...args) => deps.prepareRetainedVerification(...args)
     this.observeRetainedRepairCandidate = (...args) => deps.observeRetainedRepairCandidate(...args)
     this.retainedRepairBackgroundProblem = (...args) =>
@@ -283,17 +266,14 @@ export class CommandPipeline {
       }
     }
   }
-  private async observeCommandWorkspace(command: PlanCommand, plan: PlanRow): Promise<void> {
-    if (PLAN_WORKSPACE_COMMANDS.has(command.action))
-      await this.core.observePlanWorkspace(plan.body, plan.id)
-  }
   async runCommandOnce(command: PlanCommand, caller: string, admission: boolean): Promise<unknown> {
     const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
     const old = await this.admitCommandPlan(command, caller, admission)
     const baseVersion = old.version
-    await this.observeCommandWorkspace(command, old)
+    // Only moving an attempt into the shared home reads that home's checkout as its source.
+    if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)
     let continuedOwner: string | undefined
     const configuredWorker =
       command.action === "run" && !JSON.parse(old.body).workerModel
@@ -345,8 +325,6 @@ export class CommandPipeline {
       )
     if (retainedRepair)
       await this.revalidateRetainedRepair(old, caller, baseVersion, retainedRepair)
-    if (resumption?.retainedRepairRecovery)
-      await this.revalidateRetainedRepairRecovery(old, caller, resumption.retainedRepairRecovery)
     // Native cleanup observations are sampled outside the command transaction,
     // then published only if the recorded plan version is still current.
     const cleanupDiagnostics =
@@ -362,7 +340,6 @@ export class CommandPipeline {
       preflight,
       terminalContinuation: resumption?.terminalContinuation,
       terminalRepairContinuation: resumption?.terminalRepairContinuation,
-      retainedRepairRecovery: resumption?.retainedRepairRecovery,
       adoptionSeed,
       retainedVerificationSeed,
       retainedRepair,
@@ -499,31 +476,6 @@ export class CommandPipeline {
       throw new Error("Retained repair owner changed during final admission")
     if (this.store.plan(old.id)?.version !== baseVersion) throw new PlanMovedDuringCommand()
   }
-  async revalidateRetainedRepairRecovery(
-    old: PlanRow,
-    caller: string,
-    recovery: RetainedRepairRecoverySeed,
-  ) {
-    const currentOwner = await this.host.session(caller)
-    const recoveryAttempt = this.store
-      .attempts(old.id)
-      .find((candidate) => candidate.id === recovery.attemptID)
-    const currentWorker = await this.host.session(recovery.worker.id, { messages: true })
-    if (
-      !recoveryAttempt ||
-      !this.validArchitect(currentOwner) ||
-      currentOwner.id !== recovery.owner ||
-      !currentWorker ||
-      this.retainedRepairObservation(currentWorker) !== recovery.workerObservation ||
-      currentWorker.messages.some(
-        (message) =>
-          message.id === recovery.failedMessageID ||
-          recovery.unpromptedMessageIDs.includes(message.id),
-      ) ||
-      !this.retainedRepairRecoveryCurrent(old, recoveryAttempt, recovery)
-    )
-      throw new Error("Retained repair recovery changed during final native revalidation")
-  }
   /** The command's one transaction: re-check the plan version, then apply the action. */
   applyCommandIn(db: Database, ctx: CommandContext) {
     const { command, continuedOwner, baseVersion } = ctx
@@ -649,8 +601,12 @@ export class CommandPipeline {
       "--verify",
       `${baseRevision}^{commit}`,
     ])
+    const existing = new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
+      targetBranch,
+    )
     return recordIntegrationTarget(this.store, db, plan, command, this.core.projectID, {
       head,
+      advanced: existing ? obs.isAncestor(directory, existing.observedHead, head) : false,
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
       baseIsAncestor: obs.isAncestor(directory, baseRevision, head),

@@ -27,8 +27,8 @@ intent, behavior, scope, acceptance or verification. Resolve those decisions bef
 choose routine implementation and scheduling details yourself.
 Keep `lz-record-architect-continuity` current with coordinator decisions, review
 context and unresolved questions. Attach task advice when it helps the worker's
-next action; keep unrelated target edits in continuity and the integration-review
-brief. Replace stale entries; retrieve runtime status instead of copying history.
+next action, after checking the repository APIs and policy tests it touches; keep
+unrelated target edits in continuity and the integration-review brief. Replace stale entries; retrieve runtime status instead of copying history.
 
 ## Specify
 
@@ -39,9 +39,9 @@ coupled interface changes; keep implementation, fixes and tests with one worker.
 Internal steps, individual edits and regression cases are not separate tasks.
 Epics and phases belong in plans. Include needed producers and consumers.
 
-Describe the outcome, done conditions, necessary boundaries, focused checks and
-concise source/research findings. Add grounded pitfalls and reuse points as optional
-guidance. Skills are suggestions. Leave routine implementation choices to workers;
+Describe the outcome, done conditions, necessary boundaries, focused checks (including
+applicable existing policy tests) and concise source/research findings. Add grounded
+pitfalls and reuse points as optional guidance. Skills are suggestions. Leave routine implementation choices to workers;
 reconcile duplicate requirements instead of accumulating instructions or history.
 Scope actual responsibilities by module where appropriate, with room for new files;
 do not confine new behavior to growing one large file. `writeScope` covers edits,
@@ -106,6 +106,8 @@ conflict resolution, composition and integration. Preserve retained work and use
 runtime repair/steering controls; do not put workers in moving-base integration loops.
 Resume the exact retained attempt through runtime, not manual prompts or replacements.
 Use `lz-inspect-trajectory` to assess progress and decide correction or takeover.
+Steer with the observed failure and, where available, a runnable check and its expected
+result. Respect a worker's justified retreat; do not recreate an abandoned harness.
 Repair causes, not symptoms;
 remove needless restrictions instead of adding gates.
 Use workers or native reviewers for live product probes. Any live project Architect

@@ -300,9 +300,9 @@ export async function run(mode: "pinned" | "target" | "windowed") {
         },
       } as Record<string, unknown>,
     })
-    const stores = {
-      modelsView: () => modelsStore,
-      trajectoryView: () => trajectoryStore,
+    const sessionStores: Record<string, unknown> = {
+      modelsView: modelsStore,
+      trajectoryView: trajectoryStore,
     }
     const session = {
       id: ownerSessionID,
@@ -319,7 +319,15 @@ export async function run(mode: "pinned" | "target" | "windowed") {
       add: (token: unknown, value: unknown) => registrations.push({ token, value }),
       sessions: { current: () => session, list: () => [session] },
       layout: { open: () => {} },
-      stores,
+      // As the host serves them: no declared session stores; they open through public storage.
+      stores: {},
+      storage: {
+        store: (key: string, options: { scope: { session: { id: string } } }) => {
+          if (options.scope.session.id !== session.id)
+            throw new Error(`Session store ${key} opened for another session`)
+          return sessionStores[key] ?? createReactiveStore({ projects: {} })
+        },
+      },
       tabs: { open: (...args: unknown[]) => openedTabs.push(args) },
       screen: {
         file: {

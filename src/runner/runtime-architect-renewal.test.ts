@@ -1666,3 +1666,89 @@ test("renewal finishes all preparation pages before transferring a checkpoint", 
   expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(0)
   expect(f.events.filter((event) => event === "update-session:owner:true")).toHaveLength(0)
 })
+
+test("a refused successor defers the renewal; the predecessor keeps its plan and receives the notice", async () => {
+  const now = 2_000_000_380_000
+  const f = fixture({
+    delayed: true,
+    architectPromptHook: true,
+    architectIdleWindowMs: 1_000,
+    now: () => now,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await prepareIdleArchitect(f, now, 1_000)
+  let creates = 0
+  f.host.createArchitect = async () => {
+    creates++
+    throw new Error("model is no longer available")
+  }
+  for (let n = 0; n < 4; n++) await f.runtime.tick()
+  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
+  expect(renewal.state).toBe("deferred")
+  expect(renewal.error).toContain("model is no longer available")
+  expect(creates).toBe(1)
+  expect(f.store.architectRenewalBlocksDelivery(f.receipt.planID)).toBe(false)
+  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
+  expect(f.sessions.get("owner")?.archived).toBe(false)
+  expect(f.notifications.filter((n) => n.sessionID === "owner")).toHaveLength(1)
+})
+
+for (const change of [
+  "successor archived",
+  "successor gone",
+  "predecessor gone",
+  "predecessor small",
+  "predecessor busy",
+  "chosen model",
+] as const)
+  test(`a transferred renewal still finishes: ${change}`, async () => {
+    const now = 2_000_000_385_000
+    const f = fixture({
+      delayed: true,
+      architectPromptHook: true,
+      architectIdleWindowMs: 1_000,
+      now: () => now,
+      taskFiles: [{ name: "a", path: "a.txt" }],
+    })
+    await prepareIdleArchitect(f, now, 1_000)
+    const update = f.host.updateSession!
+    f.host.updateSession = async () => {
+      throw new Error("native archive temporarily unavailable")
+    }
+    await f.runtime.tick()
+    f.host.updateSession = update
+    const started = f.store.architectRenewalForPlan(f.receipt.planID)!
+    expect(started.state).toBe("archiving")
+    const successor = started.successor_session_id
+    const owner = f.sessions.get("owner")!
+    if (change === "successor archived") f.sessions.get(successor)!.archived = true
+    else if (change === "successor gone") f.sessions.delete(successor)
+    else if (change === "predecessor gone") f.sessions.delete("owner")
+    else if (change === "predecessor small") owner.contextTokens = 1_000
+    else if (change === "predecessor busy") owner.busy = true
+    else f.sessions.get(successor)!.model = { providerID: "other", id: "chosen-by-user" }
+    const page = f.host.architectInputPage!
+    f.host.architectInputPage = async (id, ...rest) => {
+      if (!f.sessions.has(id)) throw new Error("session not found")
+      return page(id, ...rest)
+    }
+    for (let n = 0; n < 4; n++) await f.runtime.tick()
+    const state = f.store.architectRenewal(started.id)!.state
+    const plan = f.store.plan(f.receipt.planID)!
+    expect(f.store.architectRenewalBlocksDelivery(plan.id)).toBe(false)
+    expect(f.sessions.get(plan.owner)).toMatchObject({ agent: "architect", archived: false })
+    expect(f.notifications.some((n) => n.sessionID === plan.owner)).toBe(true)
+    const rolledBack = f.store.latestTransition(plan.id, null, "OWNER_CONTINUATION_ROLLED_BACK")
+    if (change.startsWith("successor")) expect(rolledBack).toBeTruthy()
+    else expect(rolledBack).toBeFalsy()
+    if (change === "successor archived") {
+      // Its identity is unusable, so the predecessor keeps the plan.
+      expect([state, plan.owner]).toEqual(["deferred", "owner"])
+    } else {
+      // A deleted successor is created afresh when the notice is delivered.
+      expect([state, plan.owner]).toEqual(["committed", successor])
+    }
+    if (change.startsWith("predecessor") && change !== "predecessor gone")
+      expect(owner.archived).toBe(false)
+    expect(f.store.latestTransition(plan.id, null, "PLAN_STEP_FAILED")).toBeFalsy()
+  })

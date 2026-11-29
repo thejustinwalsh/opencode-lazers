@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
-import type { RunnerStore } from "../runner/store.ts"
+import type { AttemptRow, RunnerStore } from "../runner/store.ts"
+import { attemptIs, planIs } from "../runner/identity-read.ts"
+import { RecoveryConcernInput, type RecoveryConcernRecord } from "./handoff/schema.ts"
 import type { HandoffStore } from "./handoff/store.ts"
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../runner/scheduler-coordinator.ts"
 import {
   canStruggle,
   durationLabel,
@@ -63,8 +66,8 @@ export const DETECTOR_THRESHOLDS = {
 
 export type DetectorThresholds = { readonly [K in keyof typeof DETECTOR_THRESHOLDS]: number }
 
-/** A follow-up on a condition cannot be evaluated by the runtime; reassess it after this long. */
-const CONDITION_REASSESS_MS = 2 * 3_600_000
+/** A condition is prose only an Architect can judge: it returns on the scheduler's cadence. */
+const CONDITION_REASSESS_MS = PROJECT_RECONCILIATION_INTERVAL_MS
 
 const WORKER_CONCERN_EVENT = "WORKER_CONCERN_RAISED"
 export const DETECTOR_ACTOR = {
@@ -287,6 +290,44 @@ const TASK_WIDE_RULES: ReadonlySet<string> = new Set<RuleID>([
 
 type VersionRow = { version: number; payload: string }
 type DispositionRow = { payload: string }
+type StoredConcern = {
+  ruleID: string
+  evidenceBoundary: { throughSequence: number }
+  evidence: {
+    kind: RecoveryConcernRecord["evidence"][number]["kind"]
+    reference: string
+    note?: string
+  }[]
+}
+type StoredDisposition = {
+  decision: "acknowledge" | "follow-up"
+  followUp?: { kind: "at"; dueAt: string } | { kind: "condition"; condition: string }
+  createdAt: string
+}
+/** One running task under evaluation; `attempt` is its latest. */
+type EvaluatedTask = {
+  owner: string
+  fence: number
+  planID: string
+  taskID: string
+  attempt: AttemptRow
+  tail: TrajectoryTail
+}
+/** A finding addressed to one concern as its next version. */
+type ConcernVersion = Omit<RecoveryFinding, "ruleID" | "evidence"> & {
+  concernID: string
+  sourceAttemptID: string
+  version: number
+  ruleID: string
+  through: number
+  evidence: { kind: StoredConcern["evidence"][number]["kind"]; reference: string; note: string }[]
+}
+
+/** The stored concern's own bound on its reason. */
+const REASON_LENGTH = RecoveryConcernInput.shape.reason.maxLength ?? Infinity
+
+const magnitudeOf = (concern: StoredConcern) =>
+  Number(concern.evidence[0]?.note?.match(/magnitude=(\d+)/)?.[1] ?? 0)
 
 export type OpenConcern = {
   concernID: string
@@ -306,7 +347,10 @@ export type OpenConcern = {
 const ADVICE_NOTE = /; magnitude=\d+; action=(acknowledge|steer|takeover|cancel); because=(.*)$/s
 
 /** The evidence note a finding is recorded with; `magnitude=` and the advice are read back from it. */
-function evidenceNote(finding: RecoveryFinding, note: string): string {
+function evidenceNote(
+  finding: Pick<RecoveryFinding, "magnitude" | "action" | "because">,
+  note: string,
+): string {
   return `${note}; magnitude=${finding.magnitude}; action=${finding.action}; because=${finding.because}`
 }
 
@@ -414,25 +458,123 @@ export class RecoveryDetector {
             ? this.deps.spendCeilingTokens()
             : this.deps.spendCeilingTokens
         if (ceiling !== undefined) options.spendCeilingTokens = ceiling
+        const task = { owner, fence, planID: plan.id, taskID: node.task_id, attempt, tail }
         for (const finding of evaluateRules(facts, tail, where, options))
-          recorded.push(
-            ...this.record(owner, fence, plan.id, node.task_id, attempt.id, finding, tail),
-          )
+          recorded.push(...this.record(task, finding))
+        // After the rules: a concern a rule just raised again has its news, and is not due twice.
+        const own = attempts.filter((candidate) => candidate.task_id === node.task_id)
+        for (const followUp of this.dueFollowUps(task, own, where))
+          recorded.push(...this.append(task, followUp))
       }
     }
     return recorded
   }
 
-  private record(
-    owner: string,
-    fence: number,
-    planID: string,
-    taskID: string,
-    attemptID: string,
-    finding: RecoveryFinding,
-    tail: TrajectoryTail,
-  ) {
-    const { store, handoff } = this.deps
+  /**
+   * The follow-ups due on this task that no rule raised, each as the next version of the concern
+   * it was promised on. A rule over one attempt ends with that attempt; a task-wide rule's concern
+   * and one an Architect recorded itself stay with the task across attempts.
+   */
+  private dueFollowUps(task: EvaluatedTask, attempts: AttemptRow[], where: string) {
+    const { store } = this.deps
+    const due: ConcernVersion[] = []
+    for (const attempt of attempts) {
+      let cursor = ""
+      while (true) {
+        const rows = store.read((db) =>
+          db
+            .query<
+              { concern_id: string; version: number; payload: string; disposition: string },
+              [string, string, string]
+            >(
+              `SELECT v.concern_id,v.version,v.payload,d.payload AS disposition
+                 FROM recovery_concern_versions v
+                 JOIN recovery_concern_dispositions d
+                   ON d.project_directory=v.project_directory AND d.concern_id=v.concern_id
+                  AND d.version=v.version
+                  AND d.sequence=(SELECT max(l.sequence) FROM recovery_concern_dispositions l
+                    WHERE l.project_directory=v.project_directory AND l.concern_id=v.concern_id
+                      AND l.version=v.version)
+                WHERE v.project_directory=? AND v.attempt_id=? AND v.concern_id>?
+                  AND v.version=(SELECT max(n.version) FROM recovery_concern_versions n
+                    WHERE n.project_directory=v.project_directory AND n.concern_id=v.concern_id)
+                  AND json_extract(d.payload,'$.decision')='follow-up'
+                ORDER BY v.concern_id LIMIT 64`,
+            )
+            .all(store.repository.projectDirectory, attempt.id, cursor),
+        )
+        for (const row of rows) {
+          const prior = JSON.parse(row.payload) as StoredConcern
+          const followsTask =
+            TASK_WIDE_RULES.has(prior.ruleID) ||
+            row.concern_id !== concernIDFor(attempt.id, prior.ruleID)
+          if (attempt.id !== task.attempt.id && !followsTask) continue
+          const decided = JSON.parse(row.disposition) as StoredDisposition
+          const { followUp } = decided
+          if (!followUp || !this.followUpDue(task, decided)) continue
+          const cited = prior.evidence[0]
+          due.push({
+            concernID: row.concern_id,
+            sourceAttemptID: attempt.id,
+            version: row.version + 1,
+            ruleID: prior.ruleID,
+            reason: `Follow-up due: ${followUp.kind === "at" ? followUp.dueAt : followUp.condition}`,
+            magnitude: magnitudeOf(prior),
+            action: "steer",
+            because:
+              "Review the agreed follow-up against the current trajectory; no detector rule raised this concern again.",
+            evidence: [
+              {
+                kind: cited?.kind ?? "trajectory",
+                reference: cited?.reference ?? where,
+                note: "The agreed follow-up is due; reassess current progress and the recorded condition.",
+              },
+            ],
+            through: Math.max(task.tail.throughSequence, prior.evidenceBoundary.throughSequence),
+          })
+        }
+        if (rows.length < 64) break
+        cursor = rows.at(-1)!.concern_id
+      }
+    }
+    return due
+  }
+
+  /**
+   * A time is due when it passes. A prose condition is the Architect's to judge, on the scheduler's
+   * cadence, and only once the task has recorded something since the decision to judge it by.
+   */
+  private followUpDue(task: EvaluatedTask, decided: StoredDisposition): boolean {
+    const now = this.deps.now()
+    if (decided.followUp?.kind === "at") return now >= Date.parse(decided.followUp.dueAt)
+    const decidedAt = Date.parse(decided.createdAt)
+    return now >= decidedAt + CONDITION_REASSESS_MS && this.taskChangedSince(task, decidedAt)
+  }
+
+  private taskChangedSince(task: EvaluatedTask, since: number): boolean {
+    const { store } = this.deps
+    if (task.attempt.started_at > since) return true
+    return store.read((db) => {
+      const progress = db
+        .query<{ at: number }, [string, string]>(
+          `SELECT at FROM runner_progress WHERE project_directory=? AND ${attemptIs(db)}
+            ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(store.repository.projectDirectory, task.attempt.id)
+      if (progress && progress.at > since) return true
+      const transition = db
+        .query<{ created_at: number }, [string, string, string]>(
+          `SELECT created_at FROM runner_transitions
+            WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event<>?
+            ORDER BY id DESC LIMIT 1`,
+        )
+        .get(task.planID, task.taskID, WORKER_CONCERN_EVENT)
+      return Boolean(transition && transition.created_at > since)
+    })
+  }
+
+  private record(task: EvaluatedTask, finding: RecoveryFinding) {
+    const { store } = this.deps
     const { latest, disposition, taskWide } = store.read((db) => {
       const wide = TASK_WIDE_RULES.has(finding.ruleID)
         ? db
@@ -444,73 +586,73 @@ export class RecoveryDetector {
                 WHERE project_directory=? AND task_id=? AND json_extract(payload,'$.ruleID')=?
                 ORDER BY created_at DESC, version DESC LIMIT 1`,
             )
-            .get(store.repository.projectDirectory, taskID, finding.ruleID)
+            .get(store.repository.projectDirectory, task.taskID, finding.ruleID)
         : null
       return {
-        ...this.versionsOf(db, wide?.concern_id ?? concernIDFor(attemptID, finding.ruleID)),
+        ...this.versionsOf(db, wide?.concern_id ?? concernIDFor(task.attempt.id, finding.ruleID)),
         taskWide: wide,
       }
     })
-    const concernID = taskWide?.concern_id ?? concernIDFor(attemptID, finding.ruleID)
-    // A version is always recorded against the attempt that first raised the concern.
-    const sourceAttemptID = taskWide?.attempt_id ?? attemptID
-    let through = tail.throughSequence
+    let through = task.tail.throughSequence
     let reason = finding.reason
     if (latest) {
-      const previous = JSON.parse(latest.payload) as {
-        evidenceBoundary: { throughSequence: number }
-        evidence: { note?: string }[]
-      }
+      const previous = JSON.parse(latest.payload) as StoredConcern
       through = Math.max(through, previous.evidenceBoundary.throughSequence)
-      const seen = Number(previous.evidence[0]?.note?.match(/magnitude=(\d+)/)?.[1] ?? 0)
-      const grown = finding.magnitude >= Math.max(2, seen * 2)
+      const grown = finding.magnitude >= Math.max(2, magnitudeOf(previous) * 2)
       if (!disposition) {
         // Unanswered: said again only when the measure has doubled, in stronger words.
         if (!grown) return []
         reason = `Escalated, still unanswered: now ${finding.reason}`
       } else {
-        const decided = JSON.parse(disposition.payload) as {
-          decision: "acknowledge" | "follow-up"
-          followUp?: { kind: "at"; dueAt: string } | { kind: "condition" }
-          createdAt: string
-        }
-        const decidedAt = Date.parse(decided.createdAt)
+        const decided = JSON.parse(disposition.payload) as StoredDisposition
         if (decided.decision === "follow-up") {
-          const due =
-            decided.followUp?.kind === "at"
-              ? Date.parse(decided.followUp.dueAt)
-              : decidedAt + CONDITION_REASSESS_MS
-          if (this.deps.now() < due) return []
+          if (!this.followUpDue(task, decided)) return []
         } else if (!grown) return []
       }
     }
-    const version = (latest?.version ?? 0) + 1
+    return this.append(task, {
+      ...finding,
+      reason,
+      through,
+      concernID: taskWide?.concern_id ?? concernIDFor(task.attempt.id, finding.ruleID),
+      // A version is always recorded against the attempt that first raised the concern.
+      sourceAttemptID: taskWide?.attempt_id ?? task.attempt.id,
+      version: (latest?.version ?? 0) + 1,
+    })
+  }
+
+  /** One new version of a concern, and its task transition; nothing when it was recorded before. */
+  private append(task: EvaluatedTask, next: ConcernVersion) {
+    const { store, handoff } = this.deps
+    const { concernID, ruleID, version } = next
+    // The condition is the Architect's own text, stored in full on its disposition.
+    const reason = next.reason.slice(0, REASON_LENGTH)
     const receipt = handoff.recordConcern(
       {
         requestID: `detector:${concernID}:${version}`,
         concernID,
-        sourceAttemptID,
-        ruleID: finding.ruleID,
+        sourceAttemptID: next.sourceAttemptID,
+        ruleID,
         reason,
-        evidenceBoundary: { fromSequence: 0, throughSequence: through },
-        evidence: finding.evidence.map((item) => ({
+        evidenceBoundary: { fromSequence: 0, throughSequence: next.through },
+        evidence: next.evidence.map((item) => ({
           kind: item.kind,
           reference: item.reference,
-          note: evidenceNote(finding, item.note),
+          note: evidenceNote(next, item.note),
         })),
       },
       DETECTOR_ACTOR,
     )
     if (receipt.status !== "recorded") return []
-    store.fenced(owner, fence, () =>
-      store.record(planID, taskID, WORKER_CONCERN_EVENT, {
+    store.fenced(task.owner, task.fence, () =>
+      store.record(task.planID, task.taskID, WORKER_CONCERN_EVENT, {
         concernID,
-        ruleID: finding.ruleID,
+        ruleID,
         version,
         reason,
       }),
     )
-    return [{ concernID, ruleID: finding.ruleID, version }]
+    return [{ concernID, ruleID, version }]
   }
 
   private versionsOf(db: Database, concernID: string) {
@@ -524,7 +666,8 @@ export class RecoveryDetector {
       ? db
           .query<DispositionRow, [string, string, number]>(
             `SELECT payload FROM recovery_concern_dispositions
-              WHERE project_directory=? AND concern_id=? AND version=?`,
+              WHERE project_directory=? AND concern_id=? AND version=?
+              ORDER BY sequence DESC LIMIT 1`,
           )
           .get(this.deps.store.repository.projectDirectory, concernID, row.version)
       : null

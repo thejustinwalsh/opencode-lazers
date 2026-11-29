@@ -12,173 +12,6 @@ type WorkerStopObservation = {
   inputID?: unknown
 }
 
-export const RETAINED_REPAIR_FENCE_FAILURE_REASON =
-  "Retained repair is missing a valid owner/control authorization fence"
-
-export type RetainedRepairContinuationTransition = {
-  attemptID?: unknown
-  previousMessageID?: unknown
-  messageID?: unknown
-  terminalInputID?: unknown
-  interruptedInputID?: unknown
-  terminalOutcome?: unknown
-  retainedRepairContinuation?: unknown
-  retainedRepairRecovery?: unknown
-}
-
-export type RetainedRepairInputLineage =
-  | { status: "direct"; nativeInputID: string }
-  | {
-      status: "continued"
-      nativeInputID: string
-      terminalOutcome: "interrupted" | "succeeded" | "failed"
-    }
-  | { status: "invalid"; problem: string }
-
-/**
- * Resolve a retained-repair input through owner-authorized continuation receipts. This accepts
- * old receipts without the new explicit marker only when the caller independently proves the
- * owner did not change.
- */
-export function resolveRetainedRepairInputLineage(input: {
-  operationID: string
-  attemptID: string
-  originalMessageID: string
-  assignedMessageID: string
-  owner: string
-  allowLegacyReceipt: boolean
-  transitions: readonly RetainedRepairContinuationTransition[]
-}): RetainedRepairInputLineage {
-  if (
-    !input.operationID ||
-    !input.attemptID ||
-    !input.originalMessageID ||
-    !input.assignedMessageID
-  )
-    return { status: "invalid", problem: "Retained repair input lineage is incomplete" }
-  if (input.assignedMessageID === input.originalMessageID)
-    return { status: "direct", nativeInputID: input.originalMessageID }
-
-  const continuation = (value: unknown) =>
-    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined
-  let currentMessageID = input.originalMessageID
-  let nativeInputID = input.originalMessageID
-  let terminalOutcome: "interrupted" | "succeeded" | "failed" = "interrupted"
-  const visited = new Set<string>([currentMessageID])
-
-  while (currentMessageID !== input.assignedMessageID) {
-    const next = input.transitions.filter(
-      (candidate) =>
-        candidate.attemptID === input.attemptID && candidate.previousMessageID === currentMessageID,
-    )
-    if (next.length !== 1)
-      return {
-        status: "invalid",
-        problem: "Retained repair continuation does not have one exact durable input successor",
-      }
-    const receipt = next[0]!
-    if (
-      typeof receipt.messageID !== "string" ||
-      !receipt.messageID ||
-      visited.has(receipt.messageID) ||
-      !["interrupted", "succeeded", "failed"].includes(receipt.terminalOutcome as string) ||
-      typeof receipt.terminalInputID !== "string" ||
-      !receipt.terminalInputID ||
-      (receipt.terminalOutcome === "interrupted"
-        ? typeof receipt.interruptedInputID !== "string" || !receipt.interruptedInputID
-        : receipt.interruptedInputID !== undefined)
-    )
-      return {
-        status: "invalid",
-        problem: "Retained repair continuation has an incomplete or non-interrupted receipt",
-      }
-
-    const marker = continuation(receipt.retainedRepairContinuation)
-    const recovery = continuation(receipt.retainedRepairRecovery)
-    if (marker && recovery)
-      return {
-        status: "invalid",
-        problem: "Retained repair continuation has conflicting durable authority markers",
-      }
-    if (recovery) {
-      const commonRecovery =
-        recovery.operationID === input.operationID &&
-        recovery.owner === input.owner &&
-        recovery.failedMessageID === currentMessageID &&
-        Number.isSafeInteger(recovery.blockedTransitionID) &&
-        Number.isSafeInteger(recovery.cancelledTransitionID) &&
-        (recovery.blockedTransitionID as number) > 0 &&
-        (recovery.cancelledTransitionID as number) > (recovery.blockedTransitionID as number)
-      const interruptedRecovery =
-        recovery.schema === "lazers-retained-repair-recovery/v1" &&
-        receipt.terminalOutcome === "interrupted" &&
-        recovery.interruptedInputID === receipt.terminalInputID &&
-        recovery.interruptedInputID === receipt.interruptedInputID &&
-        Number.isSafeInteger(recovery.failedResumeTransitionID) &&
-        (recovery.failedResumeTransitionID as number) > 0 &&
-        (recovery.failedResumeTransitionID as number) < (recovery.blockedTransitionID as number)
-      const unpromptedRecovery =
-        recovery.schema === "lazers-retained-repair-recovery/v2" &&
-        recovery.preAdmissionFenceFailure === true &&
-        typeof recovery.reservedRepairMessageID === "string" &&
-        typeof recovery.predecessorMessageID === "string" &&
-        recovery.nativeInputID === receipt.terminalInputID &&
-        recovery.terminalOutcome === receipt.terminalOutcome &&
-        (receipt.terminalOutcome === "interrupted"
-          ? receipt.interruptedInputID === receipt.terminalInputID
-          : receipt.interruptedInputID === undefined) &&
-        Array.isArray(recovery.unpromptedMessageIDs) &&
-        recovery.unpromptedMessageIDs.length > 0 &&
-        recovery.unpromptedMessageIDs.every(
-          (messageID) => typeof messageID === "string" && messageID.length > 0,
-        ) &&
-        recovery.unpromptedMessageIDs[0] === recovery.reservedRepairMessageID &&
-        recovery.unpromptedMessageIDs[recovery.unpromptedMessageIDs.length - 1] ===
-          recovery.failedMessageID &&
-        (recovery.failedReservationTransitionID === null
-          ? recovery.failedMessageID ===
-            recovery.unpromptedMessageIDs[recovery.unpromptedMessageIDs.length - 1]
-          : Number.isSafeInteger(recovery.failedReservationTransitionID) &&
-            (recovery.failedReservationTransitionID as number) > 0 &&
-            (recovery.failedReservationTransitionID as number) <
-              (recovery.blockedTransitionID as number))
-      if (!commonRecovery || (!interruptedRecovery && !unpromptedRecovery))
-        return {
-          status: "invalid",
-          problem: "Retained repair recovery receipt does not bind the exact fenced reservation",
-        }
-    } else {
-      if (
-        receipt.terminalInputID !== currentMessageID ||
-        (receipt.terminalOutcome === "interrupted"
-          ? receipt.interruptedInputID !== currentMessageID
-          : receipt.interruptedInputID !== undefined)
-      )
-        return {
-          status: "invalid",
-          problem: "Retained repair continuation does not bind its prior assigned input",
-        }
-      if (
-        marker
-          ? marker.schema !== "lazers-retained-repair-continuation/v1" ||
-            marker.operationID !== input.operationID
-          : !input.allowLegacyReceipt
-      )
-        return {
-          status: "invalid",
-          problem: "Retained repair continuation owner/control receipt is unavailable",
-        }
-    }
-
-    currentMessageID = receipt.messageID
-    nativeInputID = receipt.terminalInputID
-    terminalOutcome = receipt.terminalOutcome as "interrupted" | "succeeded" | "failed"
-    visited.add(currentMessageID)
-  }
-
-  return { status: "continued", nativeInputID, terminalOutcome }
-}
-
 export type TerminalWorkerHold = {
   kind: "terminal-worker-observation"
   attemptID?: unknown
@@ -219,6 +52,8 @@ export type TerminalWorkerContinuationFacts = {
   retainedPrompt: boolean
   hasUnresolvedEffects: boolean
   reservationAvailable: boolean
+  /** The latest retained repair reuses this attempt, and no turn or check of it is in progress. */
+  stoppedRepair: boolean
 }
 
 function sameRoute(left: unknown, right: unknown): boolean {
@@ -265,7 +100,16 @@ export function terminalWorkerContinuationProblem(
     return "Terminal worker continuation requires the exact attemptID"
   if (facts.latestAttemptID !== attempt.id)
     return "Terminal worker continuation must name the exact latest task attempt"
-  if (plan.state !== "blocked" || plan.artifact !== null)
+  const nativeOutcome = worker?.outcome
+  // A stopped retained repair leaves no running-turn hold to compare; current native facts decide.
+  const stoppedRepair =
+    facts.stoppedRepair &&
+    (nativeOutcome === "succeeded" || nativeOutcome === "interrupted" || nativeOutcome === "failed")
+  if (
+    plan.artifact !== null ||
+    (plan.state !== "blocked" &&
+      !(stoppedRepair && (plan.state === "cancelled" || plan.state === "failed")))
+  )
     return "Only blocked, non-integrated work can continue"
   if (!facts.taskCurrent) return "Task revision or project lineage changed since plan admission"
   if (facts.hasUnresolvedEffects) return "Reconcile uncertain effects first"
@@ -274,11 +118,11 @@ export function terminalWorkerContinuationProblem(
   if (!facts.reservationAvailable)
     return "A conflicting active worker or plan effect prevents continuation"
 
-  const nativeOutcome = worker?.outcome
   // Verification can hold after the model turn ended normally. Its correction
   // uses fresh native ownership/activity facts, not a running-turn stop record.
   const verifying = node.state === "verifying" && attempt.state === "verifying"
   const validState =
+    stoppedRepair ||
     (verifying && ["succeeded", "interrupted", "failed"].includes(nativeOutcome ?? "")) ||
     ((nativeOutcome === "interrupted" || nativeOutcome === "succeeded") &&
       node.state === "running" &&
@@ -289,6 +133,7 @@ export function terminalWorkerContinuationProblem(
   if (
     !validState ||
     (!verifying &&
+      !stoppedRepair &&
       (!planHoldObservation ||
         planHoldObservation.kind !== "terminal-worker-observation" ||
         planHoldObservation.attemptID !== attempt.id ||
@@ -344,6 +189,7 @@ export function terminalWorkerContinuationProblem(
     return "Terminal worker outcome does not match the current assigned input lineage"
   if (
     !verifying &&
+    !stoppedRepair &&
     (stopObservation!.inputID !== worker.turn.inputID ||
       planHoldObservation!.inputID !== worker.turn.inputID ||
       (planHoldObservation!.turnState !== worker.turn.state &&

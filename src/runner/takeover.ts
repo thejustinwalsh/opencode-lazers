@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { join } from "node:path"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { z } from "zod"
 import { openConcerns } from "../recovery/detector.ts"
@@ -165,7 +165,10 @@ type Payload = {
   workerHandoff?: WorkerHandoff
   facts?: TakeoverFacts
   architectAttemptID?: string
+  cancelReason?: string
 }
+
+const TASK_ACCEPTED = "The task was accepted before the takeover finished"
 
 export type TakeoverResult = {
   status: "taken-over" | "cancelled" | "in-progress"
@@ -326,6 +329,10 @@ export class TakeoverExecution {
       throw new Error("The task has a recorded disposition")
     if (store.activeAdoptions(plan.id).length)
       throw new Error("A descendant adoption is pending on this plan")
+    if (!existsSync(attempt.workspace))
+      throw new Error(
+        `The attempt's workspace ${attempt.workspace} does not exist; reconcile to create it, or retry`,
+      )
     if (plan.owner !== caller) store.adoptPlanOwner(plan.id, plan.owner, caller)
     const requestID = parsed.requestID ?? `takeover-${attempt.id}-${crypto.randomUUID()}`
     const id = takeoverIDFor(requestID)
@@ -537,6 +544,7 @@ export class TakeoverExecution {
     const { store, host, now } = this.deps
     let payload = this.payload(row)
     const attempt = this.worker(row)!
+    if (this.cancelForAccepted(row)) return
     const session = await host.session(attempt.session_id)
     const busy = Boolean(
       session &&
@@ -561,6 +569,7 @@ export class TakeoverExecution {
       await host.interrupt(attempt.session_id)
       if (now() < payload.stopDeadline!) return
     }
+    if (this.cancelForAccepted(row)) return
     const facts = this.workspaceFacts(row, attempt)
     // The worker's handoff may have arrived while it was being stopped; read the row again.
     const latest = this.payload(this.row(row.id)!)
@@ -580,6 +589,26 @@ export class TakeoverExecution {
       workerQuiet: !busy,
     })
     if (settled && fromScheduler) this.deps.notify(row.plan_id, this.result(this.row(row.id)!))
+  }
+
+  /** The task was accepted while its takeover was open: nothing is left to take over. */
+  private cancelForAccepted(row: TakeoverRow): boolean {
+    const { store } = this.deps
+    return store.atomic((db) => {
+      const node = store.nodes(row.plan_id).find((n) => n.task_id === row.task_id)
+      if (!node || !["accepted", "incorporated"].includes(node.state)) return false
+      const changed = db
+        .query(
+          "UPDATE runner_takeovers SET state=lz_runner_transition('takeover',state,'cancelled'),payload=json_set(payload,'$.cancelReason',?),updated_at=? WHERE id=? AND state=?",
+        )
+        .run(TASK_ACCEPTED, this.deps.now(), row.id, row.state).changes
+      if (changed)
+        store.record(row.plan_id, row.task_id, "TAKEOVER_CANCELLED", {
+          takeoverID: row.id,
+          reason: TASK_ACCEPTED,
+        })
+      return true
+    })
   }
 
   /** Commits since the attempt began, uncommitted paths, and a tree snapshot kept by a ref. */
@@ -825,7 +854,13 @@ export class TakeoverExecution {
       workerAttemptID: row.attempt_id,
     }
     if (row.state === "cancelled")
-      return { ...base, status: "cancelled", next: "The takeover was cancelled with its plan." }
+      return {
+        ...base,
+        status: "cancelled",
+        next: payload.cancelReason
+          ? `${payload.cancelReason}; use retained-repair to reopen it.`
+          : "The takeover was cancelled with its plan.",
+      }
     if (row.state !== "taken-over")
       return {
         ...base,

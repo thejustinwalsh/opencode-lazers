@@ -297,7 +297,7 @@ export class VerificationReview {
     const chain = this.taskChainBase(attempt)
     if (chain === attempt.base_commit) return artifact.scopeBase
     try {
-      const home = this.store.planWorkspaceDirectory(attempt.plan_id)
+      const home = this.store.planGitDirectory(attempt.plan_id)
       return await reviewedScopeBase(
         attempt.workspace,
         chain,

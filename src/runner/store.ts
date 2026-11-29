@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
 import { ensureTaskScheduleSchema } from "../tasks/schedule/schema.ts"
@@ -78,6 +79,8 @@ import type {
 import type { TaskPrerequisiteIntegrationRow } from "./prerequisite-proof.ts"
 
 /** Why a renewal deferred: a session under its successor ID is not the one it created. */
+/** The host refused to create the successor and none exists; the predecessor keeps its plans. */
+export const RENEWAL_SUCCESSOR_REFUSED = "Native Architect successor was not created: "
 export const RENEWAL_SUCCESSOR_FOREIGN =
   "Native Architect renewal ID belongs to another session or route"
 
@@ -132,7 +135,12 @@ function activityWhere(filter: ActivityFilter) {
 }
 
 /** What the scheduler needs to order and pick a plan; the body is loaded on demand. */
-export type RunnablePlan = { id: string; state: PlanLifecycleState; queue_rank: number }
+export type RunnablePlan = {
+  id: string
+  state: PlanLifecycleState
+  owner: string
+  queue_rank: number
+}
 export type NodeRow = {
   plan_id: string
   task_id: string
@@ -1685,7 +1693,7 @@ export class RunnerStore {
       const page: Candidate[] = this.read((db) =>
         db
           .query<Candidate, (string | number)[]>(
-            `SELECT id,state,${queueRank} AS queue_rank,
+            `SELECT id,state,owner,${queueRank} AS queue_rank,
            ${planPrioritySortSQL("body")} AS priority,rowid AS sequence
            FROM runner_plans WHERE project_directory=?
            ${states.length ? `AND state NOT IN (${states.map(() => "?").join(",")})` : ""}
@@ -3735,6 +3743,11 @@ export class RunnerStore {
     } catch {
       return this.repository.projectDirectory
     }
+  }
+  /** Where Git reads for the plan run: its home, or the project checkout once that is removed. */
+  planGitDirectory(planID: string): string {
+    const home = this.planWorkspaceDirectory(planID)
+    return existsSync(home) ? home : this.repository.projectDirectory
   }
   planWorkspaceKey(planID: string): string {
     const plan = this.plan(planID)

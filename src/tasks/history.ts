@@ -39,6 +39,7 @@ const names: Readonly<Record<string, string>> = {
   TAKEOVER_STARTED: "Takeover started",
   TAKEOVER_VERIFY_FAILED: "Takeover check failed",
   TAKEOVER_ABANDONED: "Takeover abandoned",
+  TAKEOVER_OWNER_CHANGED: "Takeover owner changed",
   TAKEOVER_SUBMITTED: "Takeover submitted",
 }
 

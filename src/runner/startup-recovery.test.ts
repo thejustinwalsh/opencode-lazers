@@ -465,12 +465,6 @@ test("recovery-only GAP telemetry cannot authorize a changed recovered workspace
   ).toBe("completed")
   expect(f.store.plan(f.planID)?.state).toBe("blocked")
 
-  await f.runtime.tick()
-  expect(f.store.effects(f.planID).find((candidate) => candidate.kind === "session")?.state).toBe(
-    "completed",
-  )
-  expect(f.calls).toEqual({ worktree: 2, create: 1, prompt: 0 })
-
   writeFileSync(join(attempt.workspace, "result.txt"), "unexpected unadmitted change\n")
   git(attempt.workspace, ["add", "result.txt"])
   git(attempt.workspace, [
@@ -482,11 +476,12 @@ test("recovery-only GAP telemetry cannot authorize a changed recovered workspace
     "-m",
     "unadmitted change",
   ])
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_plans SET state='running',reason=NULL,version=version+1 WHERE id=?")
-      .run(f.planID),
+  await f.runtime.tick()
+  expect(f.store.effects(f.planID).find((candidate) => candidate.kind === "session")?.state).toBe(
+    "completed",
   )
+  expect(f.calls).toEqual({ worktree: 2, create: 1, prompt: 0 })
+
   await f.runtime.tick()
 
   expect(f.store.plan(f.planID)?.state).toBe("running")

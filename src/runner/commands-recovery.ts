@@ -9,7 +9,6 @@ import { matchesReviewInputAlias, parseReviewInputAlias } from "./review-input.t
 import { startupFailureSettlementFromReceipt } from "./startup-recovery.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
-import type { CommandsRetained } from "./commands-retained.ts"
 import type { ContinuationPreparation } from "./continuation-preparation.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import type { Dispatch } from "./dispatch.ts"
@@ -21,7 +20,6 @@ import { planIs } from "./identity-read.ts"
 /** What `CommandsRecovery` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsRecoveryDeps = {
   assertTerminalContinuation: ContinuationPreparation["assertTerminalContinuation"]
-  commandRecoverRetainedRepair: CommandsRetained["commandRecoverRetainedRepair"]
   interruptedChecksFor: (plan: PlanRow, attempt: AttemptRow) => EffectRow[]
   settledStartupEffect: StartupSettlement["settledStartupEffect"]
   hasMeaningfulWorkerProgress: StartupSettlement["hasMeaningfulWorkerProgress"]
@@ -38,7 +36,6 @@ export type CommandsRecoveryDeps = {
  */
 export class CommandsRecovery {
   private readonly assertTerminalContinuation: CommandsRecoveryDeps["assertTerminalContinuation"]
-  private readonly commandRecoverRetainedRepair: CommandsRecoveryDeps["commandRecoverRetainedRepair"]
   private readonly interruptedChecksFor: CommandsRecoveryDeps["interruptedChecksFor"]
   private readonly settledStartupEffect: CommandsRecoveryDeps["settledStartupEffect"]
   private readonly hasMeaningfulWorkerProgress: CommandsRecoveryDeps["hasMeaningfulWorkerProgress"]
@@ -51,7 +48,6 @@ export class CommandsRecovery {
     deps: CommandsRecoveryDeps,
   ) {
     this.assertTerminalContinuation = (...args) => deps.assertTerminalContinuation(...args)
-    this.commandRecoverRetainedRepair = (...args) => deps.commandRecoverRetainedRepair(...args)
     this.interruptedChecksFor = (...args) => deps.interruptedChecksFor(...args)
     this.settledStartupEffect = (...args) => deps.settledStartupEffect(...args)
     this.hasMeaningfulWorkerProgress = (...args) => deps.hasMeaningfulWorkerProgress(...args)
@@ -86,13 +82,7 @@ export class CommandsRecovery {
     if (!reach.ok) throw new Error(reach.reason)
   }
   commandResumeOrRetry(db: Database, ctx: CommandContext, plan: PlanRow) {
-    const {
-      command,
-      ownerSession,
-      terminalContinuation,
-      terminalRepairContinuation,
-      retainedRepairRecovery,
-    } = ctx
+    const { command, ownerSession, terminalContinuation, terminalRepairContinuation } = ctx
     const retry = command.action === "retry"
     if (!ownerSession || ownerSession.archived) throw new Error("Owner unavailable")
     if (!command.taskID) return this.commandResumeCombinedVerification(db, ctx, plan)
@@ -104,8 +94,6 @@ export class CommandsRecovery {
       .at(-1)
     if (command.attemptID && command.attemptID !== attempt?.id)
       throw new Error("Command attemptID does not match the exact latest task attempt")
-    if (retainedRepairRecovery)
-      return this.commandRecoverRetainedRepair(db, ctx, plan, node, attempt, retainedRepairRecovery)
     if (!retry && node?.state === "verifying" && attempt?.state === "verifying") {
       const interrupted = this.interruptedChecksFor(plan, attempt)
       if (interrupted.length)
@@ -595,16 +583,29 @@ export class CommandsRecovery {
         break
       }
     }
-    if (
-      this.store
-        .effects(plan.id)
-        .some((e) => ["intended", "uncertain"].includes(e.state) && !isRerunnableEffect(e.kind))
-    )
+    const unresolved = this.store
+      .effects(plan.id)
+      .filter((e) => ["intended", "uncertain"].includes(e.state) && !isRerunnableEffect(e.kind))
+    // A review input binds to settled work only; a plan that is ending settles its own effects.
+    if (unresolved.length && (reviewInput || !["running", "blocked"].includes(plan.state)))
       return {
         status: "blocked",
         reason: "Uncertain effects require conclusive host/artifact evidence",
         version: plan.version,
       }
+    // The Architect's request begins each uncertain effect again: the next step observes the host,
+    // settles what it finds, runs what is absent, and holds again on anything it cannot decide.
+    for (const effect of unresolved) {
+      if (effect.state !== "uncertain") continue
+      db.query(
+        "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'intended') WHERE id=? AND state='uncertain'",
+      ).run(effect.id)
+      this.store.record(plan.id, effect.task_id, "EFFECT_REOBSERVED", {
+        effectID: effect.id,
+        kind: effect.kind,
+        caller,
+      })
+    }
     if (plan.state === "blocked") {
       db.query(
         "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",

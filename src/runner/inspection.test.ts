@@ -1,3 +1,4 @@
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -637,6 +638,8 @@ test("terminal operation hints offer a new retained verification, never a retry"
 
 test("missing retained tables are reported without creating schema or writing rows", () => {
   const f = fixture()
+  // Startup installs the Code Review schema inspection reads.
+  new CodeReviewIntegrationTargetStore(f.store.repository)
   const plan = f.store.submit(f.input, "owner")
   const tables = () =>
     f.store.atomic((db) =>

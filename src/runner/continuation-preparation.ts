@@ -1,11 +1,10 @@
-import type { RetainedRepairRecoverySeed } from "./runtime-helpers.ts"
+import { existsSync } from "node:fs"
 import { sameModelSnapshot } from "./model-route.ts"
 
 import type { HostSession } from "./host.ts"
 import { ModelPolicy, PlanInput } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
-import type { PlanRow, AttemptRow, EffectRow } from "./store.ts"
-import type { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
+import type { PlanRow, AttemptRow, EffectRow, NodeRow } from "./store.ts"
 import { terminalWorkerContinuationProblem as checkTerminalWorkerContinuation } from "./interrupted-continuation.ts"
 import { DispatchRouteDecisionSchema } from "../models/dispatch-resolution.ts"
 import type { CommandContext } from "./runtime-helpers.ts"
@@ -15,14 +14,14 @@ import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { terminalWorkerHoldForContinuation } from "./terminal-worker-hold.ts"
+import { samePhysicalWorkspace } from "./workspace-location.ts"
 
 /** What `ContinuationPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type ContinuationPreparationDeps = {
   matchesWorkerInput: WorkerObservation["matchesWorkerInput"]
   interruptedChecksFor: (plan: PlanRow, attempt: AttemptRow) => EffectRow[]
-  prepareRetainedRepairRecovery: RetainedRepairPreparation["prepareRetainedRepairRecovery"]
   preparationAllowed: Dispatch["preparationAllowed"]
-  retainedRepairForAttempt: RetainedRepairRecords["retainedRepairForAttempt"]
+  retainedRepairBinding: RetainedRepairRecords["retainedRepairBinding"]
   validArchitect: ArchitectOwnership["validArchitect"]
 }
 
@@ -34,9 +33,8 @@ export type ContinuationPreparationDeps = {
 export class ContinuationPreparation {
   private readonly matchesWorkerInput: ContinuationPreparationDeps["matchesWorkerInput"]
   private readonly interruptedChecksFor: ContinuationPreparationDeps["interruptedChecksFor"]
-  private readonly prepareRetainedRepairRecovery: ContinuationPreparationDeps["prepareRetainedRepairRecovery"]
   private readonly preparationAllowed: ContinuationPreparationDeps["preparationAllowed"]
-  private readonly retainedRepairForAttempt: ContinuationPreparationDeps["retainedRepairForAttempt"]
+  private readonly retainedRepairBinding: ContinuationPreparationDeps["retainedRepairBinding"]
   private readonly validArchitect: ContinuationPreparationDeps["validArchitect"]
 
   constructor(
@@ -45,9 +43,8 @@ export class ContinuationPreparation {
   ) {
     this.matchesWorkerInput = (...args) => deps.matchesWorkerInput(...args)
     this.interruptedChecksFor = (...args) => deps.interruptedChecksFor(...args)
-    this.prepareRetainedRepairRecovery = (...args) => deps.prepareRetainedRepairRecovery(...args)
     this.preparationAllowed = (...args) => deps.preparationAllowed(...args)
-    this.retainedRepairForAttempt = (...args) => deps.retainedRepairForAttempt(...args)
+    this.retainedRepairBinding = (...args) => deps.retainedRepairBinding(...args)
     this.validArchitect = deps.validArchitect
   }
 
@@ -116,6 +113,36 @@ export class ContinuationPreparation {
       }
     }
     const effects = this.store.effects(plan.id)
+    const stoppedRepair = Boolean(attempt && this.stoppedRepair(plan, node, attempt))
+    // Every input the journal shows delivered to this attempt's own session and workspace.
+    const deliveredInputs = new Set<unknown>()
+    for (const effect of effects) {
+      if (
+        !attempt ||
+        effect.attempt_id !== attempt.id ||
+        effect.kind !== "prompt" ||
+        effect.state !== "completed"
+      )
+        continue
+      try {
+        const payload = JSON.parse(effect.payload)
+        if (payload.sessionID === attempt.session_id && payload.workspace === attempt.workspace)
+          deliveredInputs.add(payload.messageID)
+      } catch {
+        // An unreadable payload names no delivered input.
+      }
+    }
+    // A stopped repair may hold a reservation that was never sent; its worker is then still on the
+    // last input that was. A reservation found in the session without a delivery is not that case.
+    const onDeliveredInput = (inputID: string | null | undefined) =>
+      Boolean(
+        stoppedRepair &&
+        inputID &&
+        (deliveredInputs.has(inputID) ||
+          this.retainedRepairBinding(attempt!)?.admissionInputID === inputID) &&
+        (deliveredInputs.has(attempt!.message_id) ||
+          !worker?.messages.some((message) => message.id === attempt!.message_id)),
+      )
     let taskCurrent = false
     if (attempt) {
       try {
@@ -148,7 +175,10 @@ export class ContinuationPreparation {
       projectID: this.projectID,
       taskCurrent,
       assignedInputMatches: Boolean(
-        attempt && worker?.turn && this.matchesWorkerInput(attempt, worker.turn.inputID),
+        attempt &&
+        worker?.turn &&
+        (this.matchesWorkerInput(attempt, worker.turn.inputID) ||
+          onDeliveredInput(worker.turn.inputID)),
       ),
       stopObservation,
       planHoldObservation,
@@ -170,25 +200,9 @@ export class ContinuationPreparation {
       ),
       retainedPrompt: Boolean(
         attempt &&
-        effects.some((effect) => {
-          if (
-            effect.attempt_id !== attempt.id ||
-            effect.kind !== "prompt" ||
-            effect.state !== "completed"
-          )
-            return false
-          try {
-            const payload = JSON.parse(effect.payload)
-            return (
-              payload.sessionID === attempt.session_id &&
-              payload.messageID === attempt.message_id &&
-              payload.workspace === attempt.workspace
-            )
-          } catch {
-            return false
-          }
-        }),
+        (stoppedRepair ? deliveredInputs.size > 0 : deliveredInputs.has(attempt.message_id)),
       ),
+      stoppedRepair,
       hasUnresolvedEffects: effects.some((effect) =>
         ["intended", "uncertain"].includes(effect.state),
       ),
@@ -217,69 +231,54 @@ export class ContinuationPreparation {
     if (plan.state !== "blocked" || plan.artifact !== null)
       throw new Error("Combined verification resume requires a blocked, unaccepted plan")
   }
-  /** Resume of a task: the worker continuation or retained-repair recovery its latest attempt allows. */
+  /** Resume of a task: the worker continuation its latest attempt allows. */
   async prepareResumeContinuation(
     old: PlanRow,
     command: PlanCommand,
     caller: string,
     ownerSession: HostSession | null | undefined,
     taskID: string,
-  ): Promise<
-    Pick<
-      CommandContext,
-      "terminalContinuation" | "terminalRepairContinuation" | "retainedRepairRecovery"
-    >
-  > {
+  ): Promise<Pick<CommandContext, "terminalContinuation" | "terminalRepairContinuation">> {
     const attempt = this.store
       .attempts(old.id)
       .filter((candidate) => candidate.task_id === taskID)
       .at(-1)
-    const latestStop = attempt
-      ? this.store.latestTransition<Record<string, unknown>>(
-          old.id,
-          attempt.task_id,
-          "WORKER_STOPPED",
-        )
-      : undefined
-    const terminalNativeFailure = attempt?.state === "failed" && latestStop?.outcome === "failed"
     const interruptedVerification = Boolean(
       attempt?.state === "verifying" && this.interruptedChecksFor(old, attempt).length > 0,
     )
-    let continuation: Pick<CommandContext, "terminalContinuation" | "terminalRepairContinuation"> =
-      {
-        terminalContinuation: undefined,
-        terminalRepairContinuation: undefined,
-      }
-    if (
-      attempt &&
-      !interruptedVerification &&
-      (attempt.state === "running" || attempt.state === "verifying" || terminalNativeFailure)
+    if (!attempt || interruptedVerification || !this.continuesTerminally(old, attempt))
+      return { terminalContinuation: undefined, terminalRepairContinuation: undefined }
+    return this.prepareTerminalContinuation(old, command, caller, ownerSession, attempt)
+  }
+  /** Whether the attempt's worker resumes through an exact terminal continuation. */
+  private continuesTerminally(plan: PlanRow, attempt: AttemptRow) {
+    if (attempt.state === "running" || attempt.state === "verifying") return true
+    const node = this.store
+      .nodes(plan.id)
+      .find((candidate) => candidate.task_id === attempt.task_id)
+    if (this.stoppedRepair(plan, node, attempt)) return true
+    return (
+      attempt.state === "failed" &&
+      this.store.latestTransition<Record<string, unknown>>(
+        plan.id,
+        attempt.task_id,
+        "WORKER_STOPPED",
+      )?.outcome === "failed"
     )
-      continuation = await this.prepareTerminalContinuation(
-        old,
-        command,
-        caller,
-        ownerSession,
-        attempt,
-      )
-    let retainedRepairRecovery: RetainedRepairRecoverySeed | undefined
-    if (
-      !continuation.terminalContinuation &&
-      attempt?.state === "cancelled" &&
-      this.store.nodes(old.id).find((candidate) => candidate.task_id === attempt.task_id)?.state ===
-        "cancelled" &&
-      old.state === "blocked" &&
-      this.store.latestRetainedRepair<{ attemptID?: unknown }>(old.id, attempt.task_id)
+  }
+  /**
+   * A retained repair whose attempt stopped, or whose reserved prompt is held, continues its own
+   * worker: a generic resume would reserve an input that names no native turn to continue from.
+   */
+  private stoppedRepair(plan: PlanRow, node: NodeRow | undefined, attempt: AttemptRow) {
+    const stopped =
+      ["failed", "cancelled", "exhausted"].includes(attempt.state) && node?.state === attempt.state
+    const held = attempt.state === "preparing" && node?.state === "running"
+    return (
+      (stopped || held) &&
+      this.store.latestRetainedRepair<{ attemptID?: unknown }>(plan.id, attempt.task_id)
         ?.attemptID === attempt.id
     )
-      retainedRepairRecovery = await this.prepareRetainedRepairRecovery(
-        old,
-        command,
-        caller,
-        ownerSession,
-        attempt,
-      )
-    return { ...continuation, retainedRepairRecovery }
   }
   async prepareTerminalContinuation(
     old: PlanRow,
@@ -290,6 +289,15 @@ export class ContinuationPreparation {
   ): Promise<Pick<CommandContext, "terminalContinuation" | "terminalRepairContinuation">> {
     if (!command.attemptID || command.attemptID !== attempt.id)
       throw new Error("Terminal worker continuation requires the exact latest attemptID")
+    const node = this.store.nodes(old.id).find((candidate) => candidate.task_id === attempt.task_id)
+    if (
+      this.stoppedRepair(old, node, attempt) &&
+      (!existsSync(attempt.workspace) ||
+        !(await this.host.worktrees()).some((workspace) =>
+          samePhysicalWorkspace(workspace, attempt.workspace),
+        ))
+    )
+      throw new Error("The retained repair's native worktree is gone")
     const worker = await this.host.session(attempt.session_id, { messages: true })
     const problem = this.terminalWorkerContinuationProblem(
       old,
@@ -311,10 +319,10 @@ export class ContinuationPreparation {
       attempt.task_id,
     )
     if (latestRepair?.attemptID === attempt.id) {
-      const repair = this.retainedRepairForAttempt(attempt)
-      if (!repair || repair.messageID !== attempt.message_id)
+      const repair = this.retainedRepairBinding(attempt)
+      if (!repair)
         throw new Error(
-          "Retained repair continuation is missing its current owner/control authorization",
+          "Retained repair session, workspace or route changed since it was requested",
         )
       terminalRepairContinuation = { operationID: repair.operationID, owner: repair.owner }
     }
@@ -344,7 +352,7 @@ export class ContinuationPreparation {
       plan.id,
       attempt!.task_id,
     )
-    const currentRepair = this.retainedRepairForAttempt(attempt!)
+    const currentRepair = this.retainedRepairBinding(attempt!)
     if (
       (latestRepair?.attemptID === attempt!.id &&
         (!terminalRepairContinuation ||
@@ -352,6 +360,6 @@ export class ContinuationPreparation {
           currentRepair.operationID !== terminalRepairContinuation.operationID)) ||
       (terminalRepairContinuation && latestRepair?.attemptID !== attempt!.id)
     )
-      throw new Error("Retained repair continuation authority changed before reservation")
+      throw new Error("Retained repair changed before the continuation was reserved")
   }
 }

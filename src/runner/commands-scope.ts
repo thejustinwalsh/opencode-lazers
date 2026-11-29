@@ -3,6 +3,7 @@ import { terminalPlanStates as terminal } from "./plan-control.ts"
 import { isRerunnableEffect } from "./runtime-helpers.ts"
 import type { CommandContext } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
+import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { schedulingConflict } from "./scheduling-selection.ts"
 import { classifyChanges } from "./scope.ts"
 import { proveNarrowing } from "./scope-narrowing/command.ts"
@@ -251,21 +252,21 @@ export class CommandsScope {
   ): string[] {
     const effects = this.store.effects(plan.id)
     const ids: string[] = []
-    for (const attempt of this.store
-      .attempts(plan.id)
-      .filter(
-        (item) =>
-          item.task_id === taskID &&
-          (!only || only.has(item.id)) &&
-          (["running", "verifying"].includes(item.state) ||
-            (item.state === "preparing" &&
-              effects.some(
-                (effect) =>
-                  effect.attempt_id === item.id &&
-                  effect.kind === "prompt" &&
-                  effect.state !== "failed",
-              ))),
-      )) {
+    for (const attempt of this.store.attempts(plan.id).filter(
+      (item) =>
+        item.task_id === taskID &&
+        // The Architect works a takeover attempt itself: there is no worker session to instruct.
+        !isTakeoverAttempt(item.policy) &&
+        (!only || only.has(item.id)) &&
+        (["running", "verifying"].includes(item.state) ||
+          (item.state === "preparing" &&
+            effects.some(
+              (effect) =>
+                effect.attempt_id === item.id &&
+                effect.kind === "prompt" &&
+                effect.state !== "failed",
+            ))),
+    )) {
       const payload: WorkerInstruction = {
         sessionID: attempt.session_id,
         attemptID: attempt.id,

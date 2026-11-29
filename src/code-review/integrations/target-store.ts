@@ -34,6 +34,8 @@ type IntegrationTargetWrite = {
   baseRevision: string
   expectedHead: string
   currentHead: string
+  /** The branch moved forward from its recorded head; a rewrite needs reconciliation first. */
+  advanced?: boolean
   pullRequest?: CodeReviewIntegrationPullRequest | null
   now?: number
 }
@@ -146,8 +148,8 @@ function assertTargetCanExtend(
     existing.target.baseRevision !== input.baseRevision
   )
     throw new Error("Integration branch is already bound to a different project or base")
-  if (existing.observedHead !== input.expectedHead)
-    throw new Error("Integration target is stale; record the intervening landing first")
+  if (existing.observedHead !== input.expectedHead && !input.advanced)
+    throw new Error("Integration target is stale; its recorded head was rewritten")
 }
 
 function addTargetTasks(
@@ -165,11 +167,12 @@ function addTargetTasks(
 function updateTargetPullRequest(
   db: Database,
   repository: TaskRepository,
-  target: CodeReviewIntegrationTarget,
+  existing: StoredIntegrationTarget,
   input: IntegrationTargetWrite,
   newTaskIDs: string[],
   now: number,
 ): void {
+  const { target } = existing
   const nextPullRequest = input.pullRequest === undefined ? target.pullRequest : input.pullRequest
   if (nextPullRequest)
     assertPullRequestAvailable(db, repository.projectDirectory, target.id, nextPullRequest)
@@ -184,7 +187,7 @@ function updateTargetPullRequest(
     now,
     repository.projectDirectory,
     target.id,
-    input.expectedHead,
+    existing.observedHead,
   )
 }
 
@@ -197,7 +200,7 @@ function extendTargetIn(
 ): { target: CodeReviewIntegrationTarget; created: false } {
   assertTargetCanExtend(existing, input)
   const newTaskIDs = addTargetTasks(db, repository, existing.target, input.taskIDs)
-  updateTargetPullRequest(db, repository, existing.target, input, newTaskIDs, now)
+  updateTargetPullRequest(db, repository, existing, input, newTaskIDs, now)
   return {
     target: targetByIDIn(db, repository, existing.target.id)!.target,
     created: false,
