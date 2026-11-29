@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { git } from "./artifacts.ts"
 import {
   drive,
   fastTakeover,
@@ -77,6 +78,49 @@ function consume(f: Fixture, sessionID: string) {
   f.inbox.set(sessionID, [])
   session.busy = false
 }
+
+test("a refused integration leaves accepted work reviewable and a corrected call starts cleanup", async () => {
+  const t = twoOwners({ commit: true })
+  const f = t.f
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 6)
+  const accepted = f.store.plan(planID)!
+  expect(accepted.state).toBe("accepted")
+  const attempts = structuredClone(f.store.attempts(planID))
+  consume(f, "owner")
+  t.clock.at += CADENCE
+
+  await expect(
+    f.runtime.command({ requestID: "missing-target", planID, action: "integrated" }, "owner"),
+  ).rejects.toThrow("Integration requires a reviewed target branch")
+  expect(f.store.plan(planID)?.state).toBe("accepted")
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(t.reviews("owner").at(-1)?.resume).toBe(true)
+  expect(t.waiting("owner")).toContain(planID)
+  expect(f.store.attempts(planID)).toEqual(attempts)
+
+  const targetBranch = git(f.root, ["branch", "--show-current"])
+  git(f.root, ["merge", "--ff-only", accepted.artifact!])
+  const result = await f.runtime.command(
+    {
+      requestID: "reviewed-target",
+      planID,
+      action: "integrated",
+      artifact: accepted.artifact!,
+      targetBranch,
+      reason: "Reviewed and merged accepted work.",
+    },
+    "owner",
+  )
+  expect(result).toMatchObject({ status: "cleanup-requested" })
+  expect(f.store.plan(planID)?.state).toBe("cleaning")
+  expect(f.store.attempts(planID)).toEqual(attempts)
+})
 
 for (const [condition, set] of [
   ["busy", { busy: true }],

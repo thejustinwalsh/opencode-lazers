@@ -423,7 +423,7 @@ export const CommandInput = z
       .max(200)
       .optional()
       .describe(
-        "Selected local target branch. Create or inspect branches and PRs with configured repository tooling first; the runner does not switch checkouts or merge into the default branch.",
+        "Required for integrated and integration-target, including plan-level settlement. The reviewed local target branch, not an assumed default. Inspect the plan's recorded target and workspace Git branch/head first; the runner does not switch checkouts or merge into the default branch.",
       ),
     expectedTargetHead: z
       .string()

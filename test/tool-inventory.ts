@@ -9,6 +9,15 @@ import { registerRecoveryTools } from "../src/recovery/tools.ts"
 import { registerRunnerTools } from "../src/runner/tools.ts"
 import { registerTaskTools } from "../src/tools.ts"
 import { registerTrajectoryTools } from "../src/trajectory/tools.ts"
+import { registerProfileTools } from "../src/projects/profile-tools.ts"
+import { registerManagedUsageTools } from "../src/managed-usage/tools.ts"
+import { registerReadReviewTool } from "../src/code-review/discussions/read-tool.ts"
+import {
+  registerPlanningTools,
+  registerPlanReviewTool,
+  registerPlanResolveTool,
+  registerPlanTaskTool,
+} from "../src/planning/tools.ts"
 import { registerInferenceTools } from "../src/webgpu/tools.ts"
 import { registerTaskReviewTool } from "../src/webgpu/review-tool.ts"
 import { TaskRepository } from "../src/storage.ts"
@@ -78,6 +87,19 @@ export async function collectTools(
       registerRecoveryTools(ctx as never, repository, {} as never),
       registerInferenceTools(ctx as never),
       registerTaskReviewTool(ctx as never, inert()),
+      registerProfileTools(ctx, repository, inert()),
+      registerManagedUsageTools({
+        ctx,
+        store: inert(),
+        projectID: "inventory",
+        projectDirectory: directory,
+        priceProvider: inert(),
+      }),
+      registerReadReviewTool(ctx, repository, inert(), "inventory"),
+      registerPlanningTools(ctx, inert()),
+      registerPlanReviewTool(ctx, inert()),
+      registerPlanResolveTool(ctx, inert()),
+      registerPlanTaskTool(ctx, inert()),
     ]
     await Promise.all(
       registrations.map((registration) => Effect.runPromise(Effect.scoped(registration as never))),

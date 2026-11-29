@@ -4,6 +4,7 @@ import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { z } from "zod"
+import { declareInput } from "../tool-input.ts"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
 import type { ManagedUsagePriceProvider } from "../models/managed-usage-valuation.ts"
 import { privacyStats, safeError } from "../trajectory/privacy.ts"
@@ -185,7 +186,7 @@ export function registerManagedUsageTools(input: {
       name: "lz-enroll-managed-usage",
       description:
         "Currently unavailable: the pinned OpenCode API cannot prove that a generation starts after enrollment. Enrollment and reassociation fail closed; no association is written.",
-      input: z.toJSONSchema(ManagedUsageEnrollmentInputSchema, { io: "input" }),
+      input: declareInput(ManagedUsageEnrollmentInputSchema),
       output: z.toJSONSchema(z.record(z.string(), z.unknown()), { io: "output" }),
       options: {
         codemode: true,
@@ -226,7 +227,7 @@ export function registerManagedUsageTools(input: {
       name: "lz-read-managed-usage",
       description:
         "Read stored privacy-safe managed-session generations with immutable task/plan attribution and current cached market quotes. Current native capture coverage is unavailable; historical usage and explicit gaps remain readable. Continue pages only with the returned cursor and unchanged scope and limit.",
-      input: z.toJSONSchema(ManagedUsageReadInputSchema, { io: "input" }),
+      input: declareInput(ManagedUsageReadInputSchema),
       output: z.toJSONSchema(ManagedUsageReportSchema, { io: "output" }),
       options: {
         codemode: true,
