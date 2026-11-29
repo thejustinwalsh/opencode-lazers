@@ -136,6 +136,29 @@ export type ProjectView = {
   /** `revision` is the active profile revision, if any. */
   profile: { state: "none" | "active"; revision?: number }
 }
+const ProjectSetupProofCountsSchema = z.strictObject({
+  total: z.int().nonnegative(),
+  proven: z.int().nonnegative(),
+  failed: z.int().nonnegative(),
+  notRun: z.int().nonnegative(),
+})
+export type ProjectSetupProofCounts = z.infer<typeof ProjectSetupProofCountsSchema>
+/**
+ * A small selected-project setup read. Proof counts and date describe the active revision's
+ * recorded setup run, not current task health; an unreadable active payload remains distinguishable
+ * from a project that has never had a profile.
+ */
+export const ProjectSetupSummarySchema = z.strictObject({
+  key: z.string().min(1),
+  code: z.string().min(1),
+  name: z.string(),
+  checkouts: z.array(z.string()),
+  state: z.enum(["no-profile", "active", "invalid-unreadable"]),
+  revision: z.int().positive().nullable(),
+  proofDate: z.int().nullable(),
+  proofCounts: ProjectSetupProofCountsSchema,
+})
+export type ProjectSetupSummary = z.infer<typeof ProjectSetupSummarySchema>
 export type ProjectsOutcome = z.infer<typeof Outcome>
 export type ProjectScope = z.infer<typeof Scope>
 

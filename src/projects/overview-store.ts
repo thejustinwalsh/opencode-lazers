@@ -5,9 +5,9 @@ import type { ProjectionSpec } from "../projections/owner.ts"
 import { enrollProjectionConnection, registerProjectionDrain } from "../projections/hook.ts"
 import { drainQueue, queueTableSQL } from "../projections/queue.ts"
 import type { TaskRepository } from "../storage.ts"
-import { activeProfileForKey } from "./profile-store.ts"
 import { projectNameFor } from "./registry.ts"
 import { canonicalPath } from "./scope.ts"
+import { projectSetupSummaryIn } from "./setup/summary.ts"
 import { GLOBAL_SCOPE } from "./setting-schemas.ts"
 import {
   globalSettingsIn,
@@ -43,7 +43,10 @@ const TABLES_SQL = `
     created_at TEXT NOT NULL, checkouts TEXT NOT NULL, canonical_checkouts TEXT NOT NULL,
     paused INTEGER NOT NULL, pause_reason TEXT, pause_by TEXT, pause_at INTEGER,
     architect_contact INTEGER NOT NULL, architect_contact_reason TEXT,
-    settings TEXT NOT NULL, profile_state TEXT NOT NULL, profile_revision INTEGER
+    settings TEXT NOT NULL, profile_state TEXT NOT NULL, profile_revision INTEGER,
+    setup_state TEXT NOT NULL, setup_revision INTEGER, setup_proof_date INTEGER,
+    setup_proof_total INTEGER NOT NULL, setup_proof_proven INTEGER NOT NULL,
+    setup_proof_failed INTEGER NOT NULL, setup_proof_not_run INTEGER NOT NULL
   );
   CREATE INDEX project_overview_order ON project_overview(created_at, key);
   CREATE TABLE project_global (
@@ -80,6 +83,13 @@ const TRIGGERS: { on: string; body: (row: "NEW" | "OLD") => string }[] = [
   { on: "lazers_dispatch_pause", body: (row) => queue(`${row}.scope`) },
   { on: "runner_architect_contact", body: (row) => keysOfPath(`${row}.project_directory`) },
   { on: "lazers_profile_revisions", body: (row) => queue(`${row}.project_key`) },
+  {
+    on: "lazers_profile_proofs",
+    body: (row) =>
+      queueSelect(
+        `SELECT project_key AS ref FROM lazers_profile_revisions WHERE id=${row}.revision_id`,
+      ),
+  },
 ]
 const EVENTS = [
   ["insert", "INSERT", ["NEW"]],
@@ -123,13 +133,34 @@ function installProjectOverviewTriggers(db: Database) {
     db.exec(`DROP TRIGGER IF EXISTS ${trigger.name}; ${trigger.sql};`)
 }
 
+const PRESENCE_COLUMNS = "path,canonical,instance,loaded_at"
+
+/** Live cores of this process (a reload's refcount holds them) are not re-acquired by a reinstall. */
+function holdPresence(db: Database): boolean {
+  const exists = db
+    .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_presence'")
+    .get()
+  if (exists)
+    db.exec(`CREATE TEMP TABLE project_presence_held AS
+      SELECT ${PRESENCE_COLUMNS} FROM project_presence`)
+  return Boolean(exists)
+}
+
+function restorePresence(db: Database) {
+  db.exec(`INSERT INTO project_presence(${PRESENCE_COLUMNS})
+      SELECT ${PRESENCE_COLUMNS} FROM temp.project_presence_held;
+    DROP TABLE temp.project_presence_held;`)
+}
+
 function installProjectOverviewSchema(db: Database) {
   for (const trigger of TRIGGERS)
     for (const [suffix] of EVENTS)
       db.exec(`DROP TRIGGER IF EXISTS ${triggerName(trigger.on, suffix)}`)
+  const heldPresence = holdPresence(db)
   db.exec(`DROP TABLE IF EXISTS project_overview; DROP TABLE IF EXISTS project_global;
     DROP TABLE IF EXISTS project_presence; DROP TABLE IF EXISTS ${QUEUE};`)
   db.exec(TABLES_SQL)
+  if (heldPresence) restorePresence(db)
   resetProjectionState(db, PROJECT_OVERVIEW)
   installProjectOverviewTriggers(db)
 }
@@ -194,6 +225,24 @@ function writeIfChanged(db: Database, table: string, key: string, row: Record<st
   ).run(...(columns.map((column) => row[column]) as never[]))
 }
 
+function setupOverviewFields(
+  db: Database,
+  project: { key: string; code: string; name: string; checkouts: string[] },
+) {
+  const setup = projectSetupSummaryIn(db, project)
+  return {
+    profile_state: setup.state === "active" ? "active" : "none",
+    profile_revision: setup.state === "active" ? setup.revision : null,
+    setup_state: setup.state,
+    setup_revision: setup.revision,
+    setup_proof_date: setup.proofDate,
+    setup_proof_total: setup.proofCounts.total,
+    setup_proof_proven: setup.proofCounts.proven,
+    setup_proof_failed: setup.proofCounts.failed,
+    setup_proof_not_run: setup.proofCounts.notRun,
+  }
+}
+
 /** Recompute one stored row from the source tables, in the caller's transaction. */
 function refreshOverview(db: Database, ref: string) {
   const pause = pauseOf(db, ref)
@@ -238,7 +287,6 @@ function refreshOverview(db: Database, ref: string) {
         )
         .find(Boolean)
     : undefined
-  const active = activeProfileForKey({ read: <T>(run: (db: Database) => T) => run(db) }, ref)
   writeIfChanged(db, "project_overview", "key", {
     key: ref,
     code: project.code,
@@ -250,8 +298,12 @@ function refreshOverview(db: Database, ref: string) {
     architect_contact: Number(Boolean(contact)),
     architect_contact_reason: contact?.reason ?? null,
     settings: JSON.stringify(projectSettingsIn(db, ref, defaults().project)),
-    profile_state: active ? "active" : "none",
-    profile_revision: active?.revision ?? null,
+    ...setupOverviewFields(db, {
+      key: ref,
+      code: project.code,
+      name: project.name ?? projectNameFor("", ref),
+      checkouts: paths,
+    }),
   })
 }
 
