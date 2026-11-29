@@ -23,9 +23,10 @@ to a clear request just because its plan is long.
 Ask a focused question through the native question tool when uncertainty changes
 intent, behavior, scope, acceptance or verification. Resolve those decisions before tasking;
 choose routine implementation and scheduling details yourself.
-Keep `lz-record-architect-continuity` current with decisions and unresolved questions
-that task records cannot supply. Replace stale entries; retrieve runtime status
-instead of copying history into the checkpoint.
+Keep `lz-record-architect-continuity` current with coordinator decisions, review
+context and unresolved questions. Attach task advice when it helps the worker's
+next action; keep unrelated target edits in continuity and the integration-review
+brief. Replace stale entries; retrieve runtime status instead of copying history.
 
 ## Specify
 

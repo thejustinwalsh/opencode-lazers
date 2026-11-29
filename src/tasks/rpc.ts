@@ -56,7 +56,7 @@ export function registerTaskReads(
         editor.add({
           name: "lz-attach-task-advice",
           description:
-            "Architect-only: attach concise findings and implementation advice to an existing task without changing its specification. Supply a requestID; advice attaches to the task's current specification and appends to its advice history. Read the task with lz-get-task first: a write on a view older than the current advice revision conflicts, writes nothing, and is retried with a new requestID after re-reading. Reuse requestID only for exact retries; changed content conflicts. Advice history is bounded and retained. Optional source/mini-skill references are links only and are never fetched.",
+            "Architect-only: attach findings and advice that help this worker's next action without changing its specification. Keep unrelated target edits in Architect continuity and the integration-review brief. Supply a requestID; advice attaches to the task's current specification and appends to its advice history. Read the task with lz-get-task first: a write on a view older than the current advice revision conflicts, writes nothing, and is retried with a new requestID after re-reading. Reuse requestID only for exact retries; changed content conflicts. Advice history is bounded and retained. Optional source/mini-skill references are links only and are never fetched.",
           input: tolerantJsonSchema(TaskAdviceToolInput),
           options: { codemode: true, permission: "lz-attach-task-advice" },
           execute: (input, context) =>
