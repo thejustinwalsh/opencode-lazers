@@ -139,6 +139,67 @@ test("a healthy provider takes over from periodically ending ones and keeps the 
   }
 })
 
+/**
+ * A provider that dies (`failed` or `ended`) for its first `dies` subscriptions,
+ * then serves a live queue: an older context that recovers after failing once.
+ */
+function recovering(dies: number, end: "failed" | "ended") {
+  const queue = Effect.runSync(Queue.unbounded<unknown>())
+  let calls = 0
+  const copy = provider(() =>
+    ++calls <= dies
+      ? end === "failed"
+        ? Stream.fail("closed")
+        : Stream.empty
+      : Stream.fromQueue(queue),
+  )
+  return { ...copy, queue }
+}
+
+for (const end of ["failed", "ended"] as const)
+  for (const [count, dies, wait] of [
+    [2, 2, 3_600],
+    [3, 1, 1_600],
+  ] as const)
+    test(`paced retry reaches an older recovered provider among ${count} (${end})`, async () => {
+      const types = nextTypes(`recover-${count}-${end}`)
+      const older = recovering(dies, end)
+      const dead = Array.from({ length: count - 1 }, () =>
+        provider(() => (end === "failed" ? Stream.fail("closed") : Stream.empty)),
+      )
+      const heard: unknown[] = []
+      const leaves = [
+        joinNativeEvents(older.ctx, types, { event: (e) => heard.push(e) }, "/older"),
+        ...dead.map((copy, index) =>
+          joinNativeEvents(copy.ctx, types, { event: () => {} }, `/dead-${index}`),
+        ),
+      ]
+      try {
+        await Bun.sleep(100)
+        // Every context died once (fast handover through never-died members only).
+        expect([older, ...dead].map((copy) => copy.state.subscribes)).toEqual(
+          Array.from({ length: count }, () => 1),
+        )
+        await Bun.sleep(wait)
+        // The paced retry cycles past the newest member and reaches the older one.
+        expect(stats(types)).toMatchObject({ subscriptions: 1, ownerLocation: "/older" })
+        expect(older.state.live).toBe(1)
+        const attempts = [older, ...dead].reduce((sum, copy) => sum + copy.state.subscribes, 0)
+        // One fast attempt per member, then one per pause: never a hot loop.
+        expect(attempts).toBeLessThanOrEqual(count + dies + count)
+        await Effect.runPromise(Queue.offer(older.queue, { id: `evt_recovered_${end}` }))
+        await Bun.sleep(30)
+        expect(heard).toEqual([{ id: `evt_recovered_${end}` }])
+        await Bun.sleep(1_100)
+        // Recovered: no further attempts while the older provider stays live.
+        expect([older, ...dead].reduce((sum, copy) => sum + copy.state.subscribes, 0)).toBe(
+          attempts,
+        )
+      } finally {
+        for (const leave of leaves) leave()
+      }
+    })
+
 test("a gap callback that joins a member leaves exactly one live subscription", async () => {
   const types = nextTypes("gap-join")
   const queue = Effect.runSync(Queue.unbounded<unknown, Cause.Done>())

@@ -94,9 +94,11 @@ hold nothing that grows.
   possible miss (`failed`/`ended`, so authoritative reads resynchronize; every
   attach resynchronizes too), then the newest provider whose own stream never
   died takes over at once. A provider whose stream already died is tried again
-  only by the hub's one paced retry (1 s), so failing or flapping providers
-  settle at one attempt per pause instead of hot-looping, whatever they carried
-  before dying. The last leave retires the hub and cancels its retry. Bounded id de-duplication
+  only by the hub's one paced retry (1 s), which visits members in turn from
+  the one that last died, so failing or flapping providers settle at one
+  attempt per pause instead of hot-looping, whatever they carried before
+  dying, and an older provider that recovers is reached while a newer one
+  keeps failing. The last leave retires the hub and cancels its retry. Bounded id de-duplication
   (`core/native-events/event-ids.ts`, 4 MiB, oldest evicted) drops redeliveries
   without ever refusing work, and `nativeEventSubscriptions()` reports the
   actual topology (listeners, the one subscription and its owner, delivery

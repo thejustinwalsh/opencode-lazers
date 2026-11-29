@@ -27,8 +27,10 @@ import { createBoundedEventIds, EVENT_ID_BUDGET_BYTES } from "./native-events/ev
  *   so authoritative reads resynchronize (each attach also resynchronizes), then
  *   the newest member whose own stream never died subscribes at once. A context
  *   whose stream already died is tried again only by the hub's one paced retry
- *   (1 s, hot-loop guard), so immediate attempts are bounded by the members that
- *   ever joined, whatever a dying stream carried first. A synchronous subscribe
+ *   (1 s, hot-loop guard), which visits members in turn from the one that last
+ *   died, so immediate attempts are bounded by the members that ever joined,
+ *   whatever a dying stream carried first, and an older context that recovers
+ *   is reached even while a newer one keeps failing. A synchronous subscribe
  *   failure is a failed stream. A clean owner leave hands over in the same call,
  *   so no gap is reported for it: the new attach resynchronizes. The last leave
  *   retires the hub and cancels its retry.
@@ -151,17 +153,30 @@ function finish(hub: Hub, member: Member, reason: "failed" | "ended") {
   // would ping-pong at full speed whatever each carried before dying.
   const fresh = newest(hub, (candidate) => !candidate.died)
   if (fresh) attach(hub, fresh)
-  else pace(hub)
+  else pace(hub, member.id)
+}
+
+/**
+ * The member after `last` in newest-first order, wrapping to the newest: paced
+ * retries visit every member in turn, so an older context that recovers is
+ * reached even while a newer one keeps failing. A `last` that left restarts
+ * at the newest.
+ */
+function nextAfter(hub: Hub, last: symbol) {
+  const members = [...hub.members.values()]
+  const index = members.findIndex((member) => member.id === last)
+  if (index < 0) return members.at(-1)
+  return members[(index - 1 + members.length) % members.length]
 }
 
 /** The hub's single paced retry: one attempt per pause while every member's stream died. */
-function pace(hub: Hub) {
+function pace(hub: Hub, last: symbol) {
   hub.retry = Effect.runFork(
     Effect.sleep(1_000).pipe(
       Effect.andThen(
         Effect.sync(() => {
           hub.retry = undefined
-          const next = newest(hub)
+          const next = nextAfter(hub, last)
           if (hub.owner === undefined && next) attach(hub, next)
         }),
       ),
