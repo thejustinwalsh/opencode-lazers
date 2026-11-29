@@ -1,0 +1,13 @@
+Probe: probe-native-slot-leak.probe.ts (renamed from .test.ts so `bun run test` never collects it).
+Run at 642384d7c by copying it to a *.test.ts name beside itself and invoking:
+  bun test --timeout 120000 design/reviews/liveness-simplicity-20261129/probe-native-slot-leak.test.ts
+Throwaway database under the OS temp dir; no project/workflow/session data touched.
+
+Observed output:
+  after restart: {"projectDirectory":".../lazers-review-probe-izRc81/project","limit":1,"active":1,"queued":0,"reason":null}
+  second request admitted within 1s: false
+  1 pass, 0 fail, 4 expect() calls  [1306 ms]
+
+Meaning: a native admission left `admitted` by a dead process with no bound child session still
+counts toward the project limit after restart; settle() only cancels dead-owner *queued* native
+rows, and nativeChildLifecycle only re-watches admitted rows that already have a session_id.

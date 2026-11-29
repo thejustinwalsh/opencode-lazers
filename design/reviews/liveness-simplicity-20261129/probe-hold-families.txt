@@ -1,0 +1,9 @@
+Probe at 642384d7c: bun -e importing src/runner/hold-actions.ts holdFamily()/holdActions() on literal runtime reasons.
+Format: reason prefix => matched family, advertised actions
+"Recovery uncertain for scope-instruction abc: Scope instruct" => scope-violation amend-scope,reconcile,cancel,audit
+"Recovery uncertain for worktree abc: Worktree.DirectoryUnava" => uncertain-effect reconcile,cancel,audit
+"Recovery uncertain for prompt abc: fetch failed" => uncertain-effect reconcile,cancel,audit
+"Native worker success does not match a completed response to" => worker-observation reconcile,retry,cancel,audit
+"Overlap audit changed before dispatch" => baseline-or-overlap reconcile,cancel,audit
+"Unresolved overlap findings: 1234" => uncertain-effect reconcile,cancel,audit
+"Dispatch failed for t1: The prerequisite baseline changed be" => baseline-or-overlap reconcile,cancel,audit
