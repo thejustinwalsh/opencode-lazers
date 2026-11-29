@@ -4,7 +4,8 @@ import solid from "vite-plugin-solid"
 import { build } from "vite"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createStreamsService, type StreamsService } from "../../src/streams/rpc.ts"
-import type { StreamsTransport } from "../../src/streams/gui.ts"
+import type { ChangedEvent, StreamsTransport } from "../../src/streams/gui.ts"
+import type { StreamFrame } from "../../src/streams/contract.ts"
 import { seedItems, testPool, type SeededDatabase } from "../../src/streams/test-harness.ts"
 import type { ReaderPool } from "../../src/streams/pool.ts"
 
@@ -93,7 +94,13 @@ function wire(service: StreamsService) {
       () => void listeners.delete(listener as never)
     ),
   }
-  return { transport, calls }
+  return {
+    transport,
+    calls,
+    emit: (event: ChangedEvent) => {
+      for (const listener of listeners) listener(event as never)
+    },
+  }
 }
 
 const open = async () => {
@@ -157,4 +164,206 @@ test("readWindow reads one window and closes its stream", async () => {
   expect(rows[0]!.title).toBe("item 1 é")
   expect(calls).toEqual(["open", "close"])
   expect(service.size).toBe(0)
+})
+
+/** Real reader and RPC frames, with only delivery delays and service loss injected. */
+async function recoveryHarness(anchor: "head" | "tail" = "head") {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const service = createStreamsService({ pool, changed: () => {} })
+  const wired = wire(service)
+  let streamID = ""
+  let opens = 0
+  let read: StreamsTransport["read"] = async (stream) => {
+    try {
+      return await service.read({ stream })
+    } catch (error) {
+      if (error instanceof Error && error.name === "UnknownStreamError")
+        throw { type: "unknown_stream", stream }
+      throw error
+    }
+  }
+  const normalRead = read
+  const transport: StreamsTransport = {
+    ...wired.transport,
+    open: async (input) => {
+      streamID = input.stream
+      opens++
+      return wired.transport.open(input)
+    },
+    read: (stream) => read(stream),
+  }
+  const api = mount(root as never, transport, { filter: {}, order: "id", window: 60, anchor })
+  await until(() => api.stream().loaded())
+  return {
+    api,
+    service,
+    emit: wired.emit,
+    opens: () => opens,
+    first: () => Number(api.stream().items()[0]?.id),
+    last: () => Number(api.stream().items().at(-1)?.id),
+    lose: () => service.close({ stream: streamID }),
+    delayReads: (handler: typeof read) => (read = handler),
+    normalRead,
+    dispose: () => {
+      api.dispose()
+      service.dispose()
+      root.remove()
+    },
+  }
+}
+
+test("a lost GUI stream resumes its current window rather than its opening position", async () => {
+  const h = await recoveryHarness()
+  try {
+    h.api.stream().slide(25)
+    await until(() => h.first() === 26)
+    expect(h.first()).toBe(26)
+    h.lose()
+    h.emit("resync")
+    await until(() => h.opens() === 2 && h.api.stream().loaded())
+    await tick()
+    expect(h.first()).toBe(26)
+  } finally {
+    h.dispose()
+  }
+})
+
+test("a response from before recovery cannot replace the reopened window", async () => {
+  const h = await recoveryHarness()
+  const delayed = Promise.withResolvers<StreamFrame>()
+  try {
+    for (const first of [26, 51, 76]) {
+      h.api.stream().slide(25)
+      await until(() => h.first() === first)
+      expect(h.first()).toBe(first)
+    }
+    let oldFrame: StreamFrame | undefined
+    h.delayReads(async (stream) => {
+      oldFrame = await h.normalRead(stream)
+      return delayed.promise
+    })
+    h.emit("resync")
+    await until(() => oldFrame !== undefined)
+    h.delayReads(h.normalRead)
+    h.lose()
+    h.emit("resync")
+    await until(() => h.opens() === 2)
+    await tick()
+    h.api.stream().seek({ key: [300], place: "start" })
+    await until(() => h.first() === 300)
+    expect(h.first()).toBe(300)
+    delayed.resolve(oldFrame!)
+    await tick()
+    expect(h.first()).toBe(300)
+    h.api.stream().slide(-25)
+    await until(() => h.first() === 275)
+    expect(h.first()).toBe(275)
+  } finally {
+    delayed.resolve({ seq: 0, data: "" })
+    h.dispose()
+  }
+})
+
+test("simultaneous lost-stream replies share one reopen", async () => {
+  const h = await recoveryHarness()
+  const lost = Promise.withResolvers<void>()
+  let reads = 0
+  try {
+    h.delayReads(async (stream) => {
+      reads++
+      await lost.promise
+      throw { type: "unknown_stream", stream }
+    })
+    h.lose()
+    h.emit("resync")
+    h.emit("resync")
+    await until(() => reads > 0)
+    expect(reads).toBeGreaterThan(0)
+    h.delayReads(h.normalRead)
+    lost.resolve()
+    await until(() => h.opens() >= 2)
+    await tick()
+    expect(h.opens()).toBe(2)
+  } finally {
+    lost.resolve()
+    h.dispose()
+  }
+})
+
+test("a delayed response or failure from retired openings cannot change or reopen the successor", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const service = createStreamsService({ pool, changed: () => {} })
+  const wired = wire(service)
+  const releaseFirst = Promise.withResolvers<void>()
+  const releaseThirdFailure = Promise.withResolvers<void>()
+  let opens = 0
+  const transport: StreamsTransport = {
+    ...wired.transport,
+    open: async (input) => {
+      const attempt = ++opens
+      if (attempt === 1) {
+        await releaseFirst.promise
+        return wired.transport.open(input)
+      }
+      if (attempt === 3) {
+        await releaseThirdFailure.promise
+        throw { type: "unknown_stream", stream: input.stream }
+      }
+      return wired.transport.open(input)
+    },
+  }
+  const api = mount(root as never, transport, { filter: {}, order: "id", window: 60 })
+  try {
+    await until(() => opens === 1)
+    api.setOptions({ filter: { group: "g1" }, order: "newest", window: 20 })
+    await until(
+      () => opens === 2 && api.stream().loaded() && Number(api.stream().items()[0]?.id) === 499,
+    )
+    releaseFirst.resolve()
+    await tick()
+    expect(Number(api.stream().items()[0]?.id)).toBe(499)
+    expect(opens).toBe(2)
+    expect(service.size).toBe(1)
+
+    api.setOptions({ filter: { group: "g0" }, order: "newest", window: 20 })
+    await until(() => opens === 3)
+    api.setOptions({ filter: { group: "g1" }, order: "newest", window: 20 })
+    await until(() => opens === 4 && api.stream().loaded())
+    expect(Number(api.stream().items()[0]?.id)).toBe(499)
+    releaseThirdFailure.resolve()
+    await tick()
+    expect(opens).toBe(4)
+    expect(Number(api.stream().items()[0]?.id)).toBe(499)
+    expect(service.size).toBe(1)
+  } finally {
+    releaseFirst.resolve()
+    releaseThirdFailure.resolve()
+    api.dispose()
+    service.dispose()
+    root.remove()
+  }
+})
+
+test("tail following survives recovery and a later append", async () => {
+  const h = await recoveryHarness("tail")
+  try {
+    expect(h.first()).toBe(441)
+    h.lose()
+    h.emit("resync")
+    await until(() => h.opens() === 2 && h.api.stream().loaded())
+    await tick()
+    expect(h.first()).toBe(441)
+
+    seeded.db.query("INSERT INTO items VALUES(501,'g0',1,1,'tail item','{}',1,'body of 501')").run()
+    pool.revision(9)
+    await tick()
+    h.emit("resync")
+    await until(() => h.first() === 442 && h.last() === 501)
+    expect(h.first()).toBe(442)
+    expect(h.last()).toBe(501)
+  } finally {
+    h.dispose()
+  }
 })

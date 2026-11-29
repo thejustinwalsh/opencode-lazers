@@ -373,6 +373,7 @@ async function mountPanel(dom: Window, options: Options) {
     },
   })
   const opens: { source: string; filter: Record<string, unknown>; window: number }[] = []
+  const slides: Array<{ stream: string; delta: number }> = []
   /** Live streams by id; the detail and activity reads open and close one-shot windows. */
   const live = new Map<string, string>()
   const rpcDirectories: Array<string | undefined> = []
@@ -391,7 +392,10 @@ async function mountPanel(dom: Window, options: Options) {
       live.set(input.stream, input.source)
       return service.open(input as never)
     },
-    slide: (input: never) => service.slide(input),
+    slide: (input: { stream: string; delta: number }) => {
+      slides.push(input)
+      return service.slide(input)
+    },
     seek: (input: never) => service.seek(input),
     read: (input: never) => service.read(input),
     touch: (input: never) => service.touch(input),
@@ -542,6 +546,7 @@ async function mountPanel(dom: Window, options: Options) {
     treeHeight,
     streamsOpen,
     opens,
+    slides,
     rpcDirectories,
     detailReads,
     taskStore,
@@ -644,6 +649,90 @@ test("scrolling down and back up slides the window without moving what is read",
     await until(() => Boolean(h.row(first)))
     // Rows of the window are keyed by task id: each id appears once.
     expect(new Set(h.rowIDs()).size).toBe(h.rowIDs().length)
+  })
+})
+
+test("enlarging the Tasks window near the tail preserves a full reversible range", async () => {
+  await withPanel(async (h) => {
+    const order = storedOrder(
+      "retired=0 AND bucket IN ('running','queued','paused','blocked','open')",
+    )
+    const { list, setFit, dispose } = h.host.taskListHarness(
+      {
+        open: (input: never) => h.service.open(input),
+        slide: (stream: string, delta: number) => h.service.slide({ stream, delta }),
+        seek: (stream: string, anchor: never) => h.service.seek({ stream, anchor }),
+        read: (stream: string) => h.service.read({ stream }),
+        touch: (stream: string) => h.service.touch({ stream }),
+        close: async (stream: string) => void h.service.close({ stream }),
+        onChanged: () => () => {},
+      },
+      PROJECT,
+      SESSION,
+      order.at(-3)!,
+    ) as {
+      list: import("../../src/tasks/panel-streams.ts").TaskList
+      setFit(fit: number): void
+      dispose(): void
+    }
+    const held = () => list.rows().map(({ row }) => row.taskID)
+    try {
+      await until(() => list.loaded())
+      expect(held()).toEqual(order.slice(-70))
+      setFit(40)
+      await until(() => list.loaded())
+      expect(held()).toEqual(order.slice(-90))
+      list.slide(-25)
+      await until(() => list.after() !== 0)
+      expect(held()).toEqual(order.slice(-115, -25))
+      list.slide(25)
+      await until(() => list.after() === 0)
+      expect(held()).toEqual(order.slice(-90))
+    } finally {
+      dispose()
+    }
+  })
+})
+
+test("enlarging the Tasks window near the head preserves a full reversible range", async () => {
+  await withPanel(async (h) => {
+    const order = storedOrder(
+      "retired=0 AND bucket IN ('running','queued','paused','blocked','open')",
+    )
+    const { list, setFit, dispose } = h.host.taskListHarness(
+      {
+        open: (input: never) => h.service.open(input),
+        slide: (stream: string, delta: number) => h.service.slide({ stream, delta }),
+        seek: (stream: string, anchor: never) => h.service.seek({ stream, anchor }),
+        read: (stream: string) => h.service.read({ stream }),
+        touch: (stream: string) => h.service.touch({ stream }),
+        close: async (stream: string) => void h.service.close({ stream }),
+        onChanged: () => () => {},
+      },
+      PROJECT,
+      SESSION,
+      order[2]!,
+    ) as {
+      list: import("../../src/tasks/panel-streams.ts").TaskList
+      setFit(fit: number): void
+      dispose(): void
+    }
+    const held = () => list.rows().map(({ row }) => row.taskID)
+    try {
+      await until(() => list.loaded())
+      expect(held()).toEqual(order.slice(0, 70))
+      setFit(40)
+      await until(() => list.loaded() && held().length === 90)
+      expect(held()).toEqual(order.slice(0, 90))
+      list.slide(25)
+      await until(() => held()[0] === order[25])
+      expect(held()).toEqual(order.slice(25, 115))
+      list.slide(-25)
+      await until(() => held()[0] === order[0])
+      expect(held()).toEqual(order.slice(0, 90))
+    } finally {
+      dispose()
+    }
   })
 })
 
@@ -1047,4 +1136,63 @@ test("the list remembers the first row in view and reopens around it", async () 
     },
     { view: { anchorTaskID: storedOrder(open)[5] } },
   )
+})
+
+test("the visible Tasks anchor survives dependency expansion and live rows inserted or removed above it", async () => {
+  await withPanel(async (h) => {
+    await until(() => h.topLevel().length > 0)
+    await settle(80)
+    const filter = "retired=0 AND bucket IN ('running','queued','paused','blocked','open')"
+    const originalOrder = storedOrder(filter)
+    const chainThree = ids["Chain three"]!
+    h.scrollTo(ROW * 5 + 1)
+    await until(() => Boolean(h.row(chainThree)))
+    h.scrollTo(h.list().scrollTop + h.rowTop(chainThree) + 1)
+    const expansionAnchorTop = h.rowTop(chainThree)
+    expect(expansionAnchorTop).toBeLessThan(0)
+    expect(expansionAnchorTop).toBeGreaterThan(-ROW)
+    h.row(chainThree)!
+      .querySelector<HTMLButtonElement>(".lazers-tasks-disclosure")!
+      .dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }) as unknown as Event)
+    await until(() =>
+      h.rows().some((item) => item.dataset.itemKey!.startsWith(`task:${chainThree}>`)),
+    )
+    await settle(80)
+    expect(Math.abs(h.rowTop(chainThree) - expansionAnchorTop)).toBeLessThan(1)
+
+    const anchorTask = originalOrder[15]!
+    h.scrollTo(ROW * 17 + 11)
+    await until(() => Boolean(h.row(anchorTask)))
+    h.scrollTo(h.list().scrollTop + h.rowTop(anchorTask) + 11)
+    const anchorTop = h.rowTop(anchorTask)
+    expect(anchorTop).toBeLessThan(0)
+    expect(anchorTop).toBeGreaterThan(-ROW)
+    const slidesBefore = h.slides.length
+
+    const beforeInsertScroll = h.list().scrollTop
+    const [inserted] = plan("LiveInsert", ["first"], "running")
+    expect(inserted).toBeDefined()
+    const orderWithInsert = () => storedOrder(filter)
+    await until(
+      () =>
+        orderWithInsert().indexOf(inserted!) < orderWithInsert().indexOf(anchorTask) &&
+        h.list().scrollTop > beforeInsertScroll,
+    )
+    const afterInsertScroll = h.list().scrollTop
+    await settle(80)
+    expect(Math.abs(h.rowTop(anchorTask) - anchorTop)).toBeLessThan(1)
+    expect(h.list().scrollTop).toBeGreaterThan(afterInsertScroll - 1)
+
+    repository.atomic((db) =>
+      db.query("UPDATE runner_nodes SET state='failed' WHERE task_id=?").run(inserted!),
+    )
+    await until(
+      () => !orderWithInsert().includes(inserted!) && h.list().scrollTop < afterInsertScroll,
+    )
+    await settle(80)
+    expect(Math.abs(h.rowTop(anchorTask) - anchorTop)).toBeLessThan(1)
+    expect(h.slides.length).toBe(slidesBefore)
+    const renderedKeys = h.rows().map((item) => item.dataset.itemKey!)
+    expect(new Set(renderedKeys).size).toBe(renderedKeys.length)
+  })
 })

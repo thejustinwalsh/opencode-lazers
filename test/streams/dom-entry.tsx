@@ -3,6 +3,7 @@ import { render } from "solid-js/web"
 import {
   createStream,
   type GuiStreamOptions,
+  type GuiStream,
   type StreamsTransport,
 } from "../../src/streams/gui.ts"
 import { sourceRef } from "../../src/streams/source.ts"
@@ -18,8 +19,10 @@ export function harness(
   visible = 50,
 ) {
   const [options, setOptions] = createSignal(initial)
+  let current!: GuiStream<typeof itemColumns>
   const dispose = render(() => {
     const stream = createStream(transport, source, options)
+    current = stream
     return (
       <div>
         <span aria-label="range">
@@ -32,5 +35,5 @@ export function harness(
       </div>
     )
   }, root)
-  return { dispose, setOptions }
+  return { dispose, setOptions, stream: () => current }
 }
