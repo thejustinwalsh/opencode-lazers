@@ -1,8 +1,9 @@
 # LZ-299 hierarchical capacity: integration review
 
 Auditor review of composed candidate `5a012f602` (main `edcdcce23` + implementor artifact
-`830ca0767`) in the native worktree `lz299-integration-review`. Commits below sit on top of
-`5a012f602`; the tree was not merged with later main (`f83618092`) by request.
+`830ca0767`) in the native worktree `lz299-integration-review`. Review fixes sit on top of
+`5a012f602`; the runtime repair `b6ab742e7` and main `933fb5ccf` (which contains `f83618092`) were
+then merged with signed merges. Final tested head: see "Final composition".
 
 ## Findings and actions
 
@@ -68,10 +69,57 @@ Auditor review of composed candidate `5a012f602` (main `edcdcce23` + implementor
   `dbc092dd-9eb2-4ee9-b89c-019ab55f56ac`. Dead code 23→23, duplication 4→4, health findings
   4872→4875, architecture 5→5.
 
+## Runtime repair `b6ab742e7` compared with finding 1
+
+The repair (`src/runner/capacity/runner-dispatch.ts`, `dispatch.ts`, `plan-step.ts`) has
+`dispatch` return `admitted`/`waiting`/`stale`. After the concurrent `Promise.all` it retries each
+`waiting` candidate once, in candidate order, but only if some peer was admitted.
+
+- **It hides the cause instead of fixing it.** With finding 1's fix reverted and the repair present,
+  `runtime-dependencies.test.ts` passed 6 of 6. Both capacity-level regressions still failed:
+  - "with no limit set a later request does not wait behind an older queued request" (a native helper
+    with no limits waits behind an unadmitted runner);
+  - "an unadmitted queue head competes only for the limited scopes it shares" (another project's
+    head blocks).
+
+  Strict global head-of-queue admission, the actual cause, is fixed only by `942de4cfe`.
+
+- **Still useful alongside the fix, so both are kept.** When two requests share a _limited_ scope,
+  `942de4cfe` keeps strict priority, so a younger request that arrives first must wait. The repair
+  admits it in the same pass once the older peer has been admitted, instead of waiting for the
+  capacity wake. Admission still goes only through `tryAdmitQueued`, so there is one authority and
+  priority is unchanged.
+- **No double admission and no loop.** The retry runs at most once, sequentially. It reuses the
+  same durable request ID, and `dispatch`'s fenced transaction rechecks plan revision, body and node
+  state, so a candidate already admitted cannot be admitted again. There is no timer and no second
+  queue.
+- The repair shipped no test. `49efb065a` adds `runner-dispatch.test.ts`: one ordered retry after
+  a peer admission, and no retry when no peer was admitted.
+
+## Final composition
+
+`f3739477b` = review fixes + signed merge of `b6ab742e7` (`dea9feba6`) + test `49efb065a` + signed
+merge of main `933fb5ccf` (contains `f83618092`). Both merges were conflict-free. Local `main`
+has since moved to `d5138a19f`, which is not merged.
+
+Checks on `f3739477b`:
+
+- `bun run verify`: pass. `git diff --check`: clean.
+- Task capacity, settings, RPC and overview tests: 75 pass, 0 fail.
+- Runtime/schedule set (capacity-pause, scheduler-coordinator, continuation, dependencies, cleanup,
+  `src/tasks/schedule/`, capacity-stall, worker-observation, roles): 219 pass, 0 fail.
+  `runtime-dependencies.test.ts` alone: 3 of 3 clean.
+- Composition (`src/projects/ test/projects-settings/ src/streams/ src/core/event-hub.test.ts
+src/core/native-events/ src/planning/`): 464 pass, 1 fail. The failure is the same
+  `prompt.test.ts` hash test, which also fails on `edcdcce23`.
+- `bun run build:server`, `bun run build:gui`: pass.
+- `lz-fallow-audit`: clean (0 errors, 0 warnings, 25 inherited). `lz-fallow-report` final inspection
+  `9b29cd75-4339-4924-9634-12c52b5f2c93`: dead code 23, duplication 4, architecture 5.
+
 ## Remaining gaps
 
 - Finding 9 (worker `subagent` permission) needs an Architect/owner decision.
 - Finding 10: with `globalSlots` set, a project whose runtime is not loaded can keep its eligible queued
   head first in the shared order.
 - The interim diagnosis could not be posted through `lz-report-progress`, because it needs an assigned worker session.
-- Not merged with main `f83618092` or the runtime repair artifact; the parent recomposes.
+- Local `main` `d5138a19f` (newer than `933fb5ccf`) is not merged.
