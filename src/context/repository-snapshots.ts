@@ -16,8 +16,25 @@ import {
 } from "node:fs"
 import { basename, dirname, isAbsolute, join, posix, relative } from "node:path"
 import { Worker } from "node:worker_threads"
+import { schemaModules } from "../database-schema.ts"
 import type { TaskRepository } from "../storage.ts"
 import type { RepoProcessingInput, RepositorySnapshotMetadata } from "./repo-processor.ts"
+
+const MODULE = schemaModules["context-repository-snapshots"]
+
+/** Install the durable snapshot index through the shared module-generation registry. */
+export function installRepositorySnapshotSchema(repository: TaskRepository) {
+  repository.installSchema("context-repository-snapshots", MODULE.generation, MODULE.tables, (db) =>
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS context_repo_snapshots (
+        snapshot_id TEXT PRIMARY KEY,
+        file TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        bytes INTEGER NOT NULL
+      );
+    `),
+  )
+}
 
 export type RepositorySnapshotRequest = {
   repository: string
@@ -322,19 +339,7 @@ export class RepositorySnapshotStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     }
-    // A current database needs no write lock: loading must not wait behind another writer.
-    if (
-      !repository.read((db) =>
-        db
-          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='context_repo_snapshots'")
-          .get(),
-      )
-    )
-      repository.atomic((db) =>
-        db.exec(
-          `CREATE TABLE IF NOT EXISTS context_repo_snapshots(snapshot_id TEXT PRIMARY KEY,file TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,bytes INTEGER NOT NULL);`,
-        ),
-      )
+    installRepositorySnapshotSchema(repository)
   }
 
   private assertCacheDirectory() {

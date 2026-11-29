@@ -178,8 +178,10 @@ export function ensureProjectOverviewSchema(repository: TaskRepository) {
   // Read first: a current database has every trigger, and its load takes no write lock.
   if (repository.read((db) => staleOverviewTriggers(db).length > 0))
     repository.atomic((db) => installProjectOverviewTriggers(db))
-  registerProjectionDrain(PROJECT_OVERVIEW, QUEUE, (db) => void drainOverview(db))
-  repository.read((db) => enrollProjectionConnection(db, PROJECT_OVERVIEW))
+  repository.afterCommit(() => {
+    registerProjectionDrain(PROJECT_OVERVIEW, QUEUE, (db) => void drainOverview(db))
+    repository.read((db) => enrollProjectionConnection(db, PROJECT_OVERVIEW))
+  })
 }
 
 export type ProjectsDefaults = {

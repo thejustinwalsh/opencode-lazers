@@ -50,7 +50,7 @@ type AttemptIdentity = {
   workspace: string
 }
 
-function ensureTables(db: Database) {
+export function installVerificationProbeSchema(db: Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS probe_definition_heads (
       project_directory TEXT NOT NULL,
@@ -184,7 +184,7 @@ export class ProbeRepository {
     const key = targetKey(parsed.target)
 
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const previous = db
         .query<DefinitionRow, [string, string]>(
           "SELECT payload,fingerprint FROM probe_definitions WHERE project_directory=? AND request_id=?",
@@ -277,7 +277,7 @@ export class ProbeRepository {
 
   definition(definitionID: string, revision?: number): ProbeDefinition | undefined {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const row =
         revision === undefined
           ? db
@@ -301,7 +301,7 @@ export class ProbeRepository {
   definitionForTarget(targetInput: unknown): ProbeDefinition | undefined {
     const target = ProbeTargetSchema.parse(targetInput)
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const head = db
         .query<{ definition_id: string; revision: number }, [string, string]>(
           "SELECT definition_id,revision FROM probe_definition_heads WHERE project_directory=? AND target_key=?",
@@ -318,7 +318,7 @@ export class ProbeRepository {
     const payloadFingerprint = fingerprint({ input: parsed, actor })
 
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const previous = db
         .query<RunRow, [string, string]>(
           "SELECT payload,fingerprint,request_id,version FROM probe_runs WHERE project_directory=? AND request_id=?",
@@ -448,7 +448,7 @@ export class ProbeRepository {
     const payloadFingerprint = fingerprint({ input: parsed, actor })
 
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const previous = db
         .query<{ fingerprint: string; receipt: string }, [string, string]>(
           "SELECT fingerprint,receipt FROM probe_run_updates WHERE project_directory=? AND request_id=?",
@@ -528,7 +528,7 @@ export class ProbeRepository {
 
   run(runID: string): ProbeRun | undefined {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const row = db
         .query<{ payload: string }, [string, string]>(
           "SELECT payload FROM probe_runs WHERE project_directory=? AND run_id=?",
@@ -540,7 +540,7 @@ export class ProbeRepository {
 
   runsForAttempt(attemptID: string): ProbeRun[] {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       return db
         .query<{ payload: string }, [string, string]>(
           `SELECT payload FROM probe_runs WHERE project_directory=? AND attempt_id=?
@@ -555,7 +555,7 @@ export class ProbeRepository {
   eligibility(runID: string, currentInput: unknown): ProbeEligibility {
     const current = ProbeEligibilityInputSchema.parse(currentInput)
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const row = db
         .query<{ payload: string }, [string, string]>(
           "SELECT payload FROM probe_runs WHERE project_directory=? AND run_id=?",
@@ -683,7 +683,7 @@ export class ProbeRepository {
   assertResourceActor(runID: string, actorInput: unknown): ProbeRun {
     const actor = ProbeActorSchema.parse(actorInput)
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationProbeSchema(db)
       const row = db
         .query<{ payload: string }, [string, string]>(
           "SELECT payload FROM probe_runs WHERE project_directory=? AND run_id=?",

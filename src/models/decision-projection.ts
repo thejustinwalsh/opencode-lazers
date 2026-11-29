@@ -294,7 +294,14 @@ export function installDecisionProjectionSchema(db: Database) {
 export function ensureDecisionProjectionSchema(shared: SharedConnection) {
   if (!SOURCE_TABLES.every((name) => hasTable(shared.db, name))) return false
   shared.once(`model-decision-projection@${MODULE.generation}`, (db) => {
-    installDecisionProjectionSchema(db)
+    const stored = hasTable(db, "schema_modules")
+      ? db
+          .query<{ generation: number }, [string]>(
+            "SELECT generation FROM schema_modules WHERE module=?",
+          )
+          .get("model-decision-projection")?.generation
+      : undefined
+    if (stored === undefined || stored < MODULE.generation) installDecisionProjectionSchema(db)
   })
   return true
 }
