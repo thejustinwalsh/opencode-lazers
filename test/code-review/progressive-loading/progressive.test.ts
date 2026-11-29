@@ -24,7 +24,9 @@ test("verified source renders before delayed optional analysis and remains after
   let session: ReviewSession | undefined
   let dom: Window | undefined
   try {
-    const { comparison, transport } = await createRegisteredReadingFixture(resources)
+    const { comparison, transport } = await createRegisteredReadingFixture(resources, {
+      additionalFiles: 19,
+    })
     session = new ReviewSession(
       {
         ...transport,
@@ -82,8 +84,7 @@ test("verified source renders before delayed optional analysis and remains after
     const path = "src/z-feature.ts"
     const emissions: ReviewItem[] = []
     session.onItem = (item) => {
-      if (item.id !== path) return
-      emissions.push(item)
+      if (item.id === path) emissions.push(item)
       browser.__handle.updateItem(item)
     }
     browser.__handle.scrollTo({ type: "item", id: path, behavior: "instant" })
@@ -109,12 +110,17 @@ test("verified source renders before delayed optional analysis and remains after
       return text.join("\n")
     }
     expect(sourceText()).toContain("toLowerCase")
+    const target = session.files()[Math.floor(session.files().length / 2)]!.path
+    browser.__handle.scrollTo({ type: "item", id: target, align: "start", behavior: "instant" })
+    // Enrichment is published while the jump is still pending in Pierre's next frame.
     release()
     await loading
     expect(emissions).toHaveLength(2)
     expect(emissions[1]?.fileDiff.additionLines.join("")).toContain("toLowerCase()")
     await new Promise((resolve) => setTimeout(resolve, 100))
-    expect(sourceText()).toContain("toLowerCase")
+    const targetTop = browser.__handle.topOf(target)
+    expect(targetTop).toBeDefined()
+    expect(Math.abs(browser.__handle.scrollTop() - targetTop!)).toBeLessThan(2)
     browser.__dispose()
   } finally {
     release()

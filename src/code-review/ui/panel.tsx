@@ -1275,6 +1275,7 @@ export function ReviewPanel(
                             onUserInput={() => {
                               navigationEpoch++
                               traversal.reset()
+                              if (untrack(() => view().target)) save({ target: null })
                             }}
                             ref={setHandle}
                           />
