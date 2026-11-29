@@ -238,8 +238,15 @@ export function ReviewCodeView(props: {
       (key, previous) => {
         if (!view || key === previous) return
         const anchor = captureAnchor()
-        dropHeaders(new Set())
+        // New options force Pierre to redraw mounted files, so each asks `headerFor` again; a
+        // plain render skips unchanged files and would leave a disposed root mounted.
+        view.setOptions(options())
         view.render(true)
+        for (const [id, entry] of headers)
+          if (entry.key !== key) {
+            entry.dispose()
+            headers.delete(id)
+          }
         restoreAnchor(
           anchor,
           untrack(() => props.items),

@@ -87,6 +87,7 @@ describe("retained Changes renderer lifecycle", () => {
       expect(result.maxMountedItems).toBeLessThan(31)
       expect(result.initialClick).toBe(`attempt-a:${paths[0]}`)
       expect(result.updatedClick).toBe(`attempt-b:${paths[0]}`)
+      expect(result.togetherClick).toBe(`attempt-c:${paths[0]}`)
       expect(result.selectionID).toBe(paths[0])
       expect(result.disposalsAfterRemove).toBe(true)
       expect(result.activeRootsAfterClose).toBe(0)
@@ -110,5 +111,6 @@ type RendererLifecycleResult = {
   initialClick: string | undefined
   maxMountedItems: number
   selectionID: string | undefined
+  togetherClick: string | undefined
   updatedClick: string | undefined
 }

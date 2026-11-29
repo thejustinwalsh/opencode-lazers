@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js"
+import { batch, createSignal, onCleanup } from "solid-js"
 import { render } from "solid-js/web"
 import type { WorkerPoolManager } from "@pierre/diffs/worker"
 import { ReviewCodeView } from "../../../src/code-review/ui/renderer/code-view.tsx"
@@ -31,6 +31,7 @@ type RendererLifecycleResult = {
   errors: string[]
   initialClick: string | undefined
   selectionID: string | undefined
+  togetherClick: string | undefined
   updatedClick: string | undefined
 }
 
@@ -54,6 +55,7 @@ function assertHeaderOwnership(item: RenderedItem, ids: readonly string[]) {
   const header = headers[0]
   if (headers.length !== 1 || header?.dataset.lzReviewHeader !== item.id)
     throw new Error(`Header ownership mismatch for ${item.id}`)
+  if (!liveHeaders.has(header)) throw new Error(`Mounted a disposed header root for ${item.id}`)
   assertHeaderControl(header, item.id)
   if (
     item.instance.headerElement &&
@@ -66,6 +68,7 @@ function assertHeaderOwnership(item: RenderedItem, ids: readonly string[]) {
 const reportedErrors = window.__RENDERER_ERRORS
 const disposals: string[] = []
 const clicks: string[] = []
+const liveHeaders = new Set<HTMLElement>()
 const paths = window.__REVIEW_PATHS
 const initialItems = window.__REVIEW_ITEMS
 const readyItems = window.__REVIEW_READY_ITEMS
@@ -230,6 +233,36 @@ async function changeComparison(
   return { changedItems, owner, updatedClick: clicks.at(-1) }
 }
 
+async function changeComparisonTogether(
+  handle: ReviewCodeViewHandle,
+  ids: string[],
+  setComparisonKey: (key: string) => unknown,
+  replaceItems: (items: readonly ReviewItem[]) => void,
+) {
+  const changedItems = readyItems.map((item, index) => ({
+    ...item,
+    fileDiff: toLineDiff(item.id, undefined, {
+      base: `export const together = ${index}\n`,
+      head: `export const together = ${index + 1}\n`,
+    }),
+    version: (item.version ?? 0) + 20,
+  }))
+  // Items first: the list effect redraws before the owner effect sees the new key.
+  batch(() => {
+    replaceItems(changedItems)
+    setComparisonKey("attempt-c")
+  })
+  await settle()
+  await untilRendered(ids[0]!, handle)
+  assertHeaders(ids)
+  const header = inspectableView()
+    ?.getRenderedItems()
+    .find((item) => item.id === ids[0])
+    ?.element.querySelector<HTMLElement>("[data-lz-review-header]")
+  header?.querySelector("button")?.click()
+  return { changedItems, togetherClick: clicks.at(-1) }
+}
+
 async function updateAndRemove(
   handle: ReviewCodeViewHandle,
   ids: string[],
@@ -294,7 +327,7 @@ function run() {
       activeRoots--
       disposals.push(`${owner}:${id}`)
     })
-    return (
+    const element = (
       <div data-lz-review-header={id} data-comparison={owner}>
         <button
           type="button"
@@ -304,7 +337,10 @@ function run() {
           {owner}:{id.split("/").at(-1)}
         </button>
       </div>
-    )
+    ) as HTMLElement
+    liveHeaders.add(element)
+    onCleanup(() => liveHeaders.delete(element))
+    return element
   }
   const close = render(
     () => (
@@ -347,6 +383,9 @@ function run() {
     const disposalsAfterRemove = await updateAndRemove(handle!, paths, changedItems, (next) =>
       setItems(next),
     )
+    const together = await changeComparisonTogether(handle!, paths, setComparisonKey, (next) =>
+      setItems(next),
+    )
     handle!.select({
       id: paths[0]!,
       range: { start: 1, end: 1, side: "additions" },
@@ -359,7 +398,7 @@ function run() {
       () => (
         <ReviewCodeView
           label="Retained review reopened"
-          items={changedItems}
+          items={together.changedItems}
           headerKey={comparisonKey()}
           fallback={new Set()}
           mode="dark"
@@ -392,6 +431,7 @@ function run() {
       initialClick,
       maxMountedItems,
       selectionID,
+      togetherClick: together.togetherClick,
       updatedClick: owner === "attempt-b" ? updatedClick : `stale:${owner}:${updatedClick}`,
     }
   })()
