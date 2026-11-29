@@ -10,7 +10,6 @@ import {
   type LegacyFenceState,
   acceptedAttemptFixture,
   acceptedRetainedRepairFixture,
-  deferred,
   drive,
   driveWithTaskSourceLandings,
   expectNoRecoveryAdmission,
@@ -153,7 +152,11 @@ test("an independent sibling verification hold does not invalidate a retained re
   for (const attempt of initialAttempts) f.completeWorker(attempt.session_id)
   await drive(f.runtime, 12)
 
-  const [acceptedAttempt, siblingAttempt] = f.store.attempts(planID)
+  // Both attempts may start in the same millisecond; select them by task, not by start order.
+  const attemptFor = (taskID: string) =>
+    f.store.attempts(planID).find((attempt) => attempt.task_id === taskID)
+  const acceptedAttempt = attemptFor(f.tasks[0]!.id)
+  const siblingAttempt = attemptFor(f.tasks[1]!.id)
   expect(acceptedAttempt).toBeDefined()
   expect(siblingAttempt).toBeDefined()
   expect(f.store.nodes(planID).map((node) => node.state)).toEqual(["accepted", "failed"])
@@ -194,7 +197,7 @@ test("an independent sibling verification hold does not invalidate a retained re
   )
   expect(
     await repairRecords.retainedRepairPromptCurrent(f.store.plan(planID)!, preparing, repair),
-  ).toBe(true)
+  ).toBe("current")
   expect(f.store.plan(planID)?.reason).toContain("Sibling verification")
   expect(f.store.latestTransition<{ reason: string }>(planID, null, "BLOCKED")?.reason).toContain(
     "Sibling verification",
@@ -256,6 +259,209 @@ test("retained repair waits for a project-capacity slot before reusing its worke
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(
     promptsBeforeRepair + 1,
   )
+})
+
+test("retained repair queues across a scope conflict and resumes the same worker after restart", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const blockerTask = f.createTask("blocker", "blocker.txt", ["a.txt", "blocker.txt"])
+  const blockerPlan = f.store.submit(
+    f.inputFor([blockerTask], { requestID: "retained-repair-scope-blocker" }),
+    "owner",
+  )
+  await runPlan(f, blockerPlan.planID, "run-retained-repair-scope-blocker")
+  await f.runtime.tick()
+  const blocker = f.store.attempts(blockerPlan.planID)[0]!
+  Object.assign(f.sessions.get(blocker.session_id)!, {
+    busy: true,
+    turn: { inputID: blocker.message_id, state: "pending" },
+  })
+  const prompts = f.events.filter((event) => event.startsWith("prompt:")).length
+  const sessions = f.events.filter((event) => event.startsWith("create:")).length
+  const request = {
+    requestID: "retained-repair-scope-queue",
+    planID,
+    action: "retained-repair" as const,
+    taskID: task.id,
+    attemptID: original.id,
+    artifact,
+    reason: "Resume this worker once the overlapping writer finishes.",
+  }
+  const receipt = await f.runtime.command(request, "owner")
+  expect(receipt).toMatchObject({ status: "retained-repair-requested", attemptID: original.id })
+  await f.runtime.tick()
+  expect(f.store.attempts(planID)[0]).toMatchObject({ id: original.id, state: "preparing" })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  await reopened.runtime.tick()
+  expect(reopened.store.attempts(planID)[0]?.state).toBe("preparing")
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+  expect(await reopened.runtime.command(request, "owner")).toEqual(receipt)
+
+  f.completeWorker(blocker.session_id)
+  await drive(reopened.runtime, 6)
+  expect(reopened.store.attempts(blockerPlan.planID)[0]?.state).toBe("accepted")
+  expect(reopened.store.attempts(planID)).toHaveLength(1)
+  expect(reopened.store.attempts(planID)[0]).toMatchObject({
+    id: original.id,
+    session_id: original.session_id,
+    workspace: original.workspace,
+    state: "accepted",
+    policy: original.policy,
+  })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts + 1)
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(sessions)
+})
+
+test("narrowing a queued retained repair's unused overlap delivers its instruction, then prompts beside the writer", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const blockerTask = f.createTask("blocker", "blocker.txt", ["repair-notes.txt", "blocker.txt"])
+  const blockerPlan = f.store.submit(
+    f.inputFor([blockerTask], { requestID: "retained-repair-narrow-blocker" }),
+    "owner",
+  )
+  await runPlan(f, blockerPlan.planID, "run-retained-repair-narrow-blocker")
+  await f.runtime.tick()
+  const blocker = f.store.attempts(blockerPlan.planID)[0]!
+  Object.assign(f.sessions.get(blocker.session_id)!, {
+    busy: true,
+    turn: { inputID: blocker.message_id, state: "pending" },
+  })
+  expect(
+    await f.runtime.command(
+      {
+        requestID: "retained-repair-narrow-queue",
+        planID,
+        action: "retained-repair",
+        taskID: task.id,
+        attemptID: original.id,
+        artifact,
+        reason: "Finish the remaining work in a.txt.",
+      },
+      "owner",
+    ),
+  ).toMatchObject({ status: "retained-repair-requested" })
+  await f.runtime.tick()
+  const queued = f.store.attempts(planID)[0]!
+  expect(queued).toMatchObject({ id: original.id, state: "preparing" })
+  expect(f.events).not.toContain(`prompt:${queued.message_id}`)
+
+  // Removing a path still covering committed work stays refused; the unused overlap narrows.
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "retained-repair-narrow-uncovered",
+        planID,
+        action: "amend-scope",
+        taskID: task.id,
+        scopeReplacement: ["repair-notes.txt"],
+        reason: "Drop the committed path.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("a.txt")
+  const narrowed = (await f.runtime.command(
+    {
+      requestID: "retained-repair-narrow-unused",
+      planID,
+      action: "amend-scope",
+      taskID: task.id,
+      scopeReplacement: ["a.txt"],
+      reason: "Release the unused overlap with the active writer.",
+    },
+    "owner",
+  )) as { status: string; instructionUpdates: string[] }
+  expect(narrowed).toMatchObject({ status: "scope-narrowed" })
+  expect(narrowed.instructionUpdates).toHaveLength(1)
+  await drive(f.runtime, 4)
+  expect(f.instructions.get(original.session_id)?.get(`lazers-scope-${original.id}`)).toContain(
+    '["a.txt"]',
+  )
+  expect(f.events).toContain(`prompt:${queued.message_id}`)
+  expect(f.store.attempts(blockerPlan.planID)[0]?.state).toBe("running")
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  expect(f.store.attempts(planID)[0]).toMatchObject({
+    id: original.id,
+    session_id: original.session_id,
+    workspace: original.workspace,
+  })
+})
+
+test("a retained repair that loses its reservation during prompt revalidation waits instead of holding", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const youngerTask = f.createTask("younger", "younger.txt", ["a.txt", "younger.txt"])
+  const youngerPlan = f.store.submit(
+    f.inputFor([youngerTask], { requestID: "retained-repair-younger-overlap" }),
+    "owner",
+  )
+  await runPlan(f, youngerPlan.planID, "run-retained-repair-younger-overlap")
+  await f.runtime.tick()
+  f.completeWorker(f.store.attempts(youngerPlan.planID)[0]!.session_id)
+  await drive(f.runtime, 8)
+  expect(f.store.plan(youngerPlan.planID)?.state).toBe("accepted")
+  const younger = f.store.attempts(youngerPlan.planID)[0]!
+  Object.assign(f.sessions.get(younger.session_id)!, {
+    busy: false,
+    pendingInput: false,
+    pendingPermissions: 0,
+    pendingForms: 0,
+    observationUnstable: false,
+  })
+  expect(
+    await f.runtime.command(
+      {
+        requestID: "retained-repair-younger-overlap-request",
+        planID: youngerPlan.planID,
+        action: "retained-repair",
+        taskID: youngerTask.id,
+        attemptID: younger.id,
+        artifact: younger.artifact!,
+        reason: "Repair the younger overlapping task.",
+      },
+      "owner",
+    ),
+  ).toMatchObject({ status: "retained-repair-requested" })
+  const prompts = () => f.events.filter((event) => event.startsWith("prompt:")).length
+  const before = prompts()
+  // The older overlapping repair is admitted while the younger one awaits its native worker.
+  let older: unknown
+  f.host.waitForSession = async (sessionID: string) => {
+    if (older || sessionID !== younger.session_id) return
+    older = await f.runtime.command(
+      {
+        requestID: "retained-repair-older-overlap-request",
+        planID,
+        action: "retained-repair",
+        taskID: task.id,
+        attemptID: original.id,
+        artifact,
+        reason: "Repair the older overlapping task.",
+      },
+      "owner",
+    )
+  }
+  await f.runtime.tick()
+  expect(older).toMatchObject({ status: "retained-repair-requested", attemptID: original.id })
+  expect(f.store.plan(youngerPlan.planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.store.attempts(youngerPlan.planID)[0]).toMatchObject({
+    id: younger.id,
+    state: "preparing",
+  })
+  const youngerRepairMessage = f.store.attempts(youngerPlan.planID)[0]!.message_id
+  expect(f.events).not.toContain(`prompt:${youngerRepairMessage}`)
+
+  await drive(f.runtime, 10)
+  expect(f.store.plan(planID)?.state).toBe("accepted")
+  expect(f.store.plan(youngerPlan.planID)?.state).toBe("accepted")
+  expect(f.store.attempts(youngerPlan.planID)).toHaveLength(1)
+  expect(f.store.attempts(youngerPlan.planID)[0]).toMatchObject({
+    id: younger.id,
+    session_id: younger.session_id,
+    workspace: younger.workspace,
+    state: "accepted",
+  })
+  expect(prompts()).toBe(before + 2)
 })
 
 test.each(["uncaptured-synthetic", "foreign-user", "running-shell"] as const)(
@@ -526,7 +732,7 @@ test("a pre-existing retained-repair fence failure recovers the exact cancelled 
   }
   const recovered = await reopened.runtime.command(recoveryCommand, "owner")
   expect(await reopened.runtime.command(recoveryCommand, "owner")).toEqual(recovered)
-  expect(recovered).toMatchObject({ status: "retained-repair-recovered", attemptID: attempt.id })
+  expect(recovered).toMatchObject({ status: "resuming" })
   const resumed = reopened.store.attempts(planID)[0]!
   expect(resumed).toMatchObject({
     id: attempt.id,
@@ -552,11 +758,9 @@ test("a pre-existing retained-repair fence failure recovers the exact cancelled 
     messageID: resumed.message_id,
     terminalInputID: repair.messageID,
     interruptedInputID: repair.messageID,
-    retainedRepairRecovery: {
-      schema: "lazers-retained-repair-recovery/v1",
+    retainedRepairContinuation: {
+      schema: "lazers-retained-repair-continuation/v1",
       operationID: repair.operationID,
-      failedMessageID: failedReservation.message_id,
-      interruptedInputID: repair.messageID,
       owner: "owner",
     },
     usageRetained: true,
@@ -627,15 +831,12 @@ test.each([
     })
     expect(reopened.store.latestTransition(planID, null, "RECONCILE_REQUESTED")).toBeDefined()
     expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
-    const promptNotDispatched = reopened.store
-      .activity(planID, task.id)
-      .findLast((entry) => entry.event === "PROMPT_NOT_DISPATCHED")
 
     const recovered = await reopened.runtime.command(
       recoveryCommand(state, "recover-unprompted-retained-repair"),
       "owner",
     )
-    expect(recovered).toMatchObject({ status: "retained-repair-recovered", attemptID: attempt.id })
+    expect(recovered).toMatchObject({ status: "resuming" })
     const resumed = reopened.store.attempts(planID)[0]!
     expect(reopened.store.attempts(planID)).toHaveLength(1)
     expect(resumed).toMatchObject({
@@ -660,18 +861,10 @@ test.each([
       messageID: resumed.message_id,
       terminalInputID: repair.nativeInputID,
       terminalOutcome: "succeeded",
-      retainedRepairRecovery: {
-        schema: "lazers-retained-repair-recovery/v2",
-        preAdmissionFenceFailure: true,
+      retainedRepairContinuation: {
+        schema: "lazers-retained-repair-continuation/v1",
         operationID: repair.operationID,
-        reservedRepairMessageID: repair.messageID,
-        predecessorMessageID: repair.previousMessageID,
-        nativeInputID: repair.nativeInputID,
-        terminalOutcome: "succeeded",
-        failedReservationTransitionID: promptNotDispatched?.id ?? null,
-        unpromptedMessageIDs: promptNotDispatched
-          ? [repair.messageID, failedReservation.message_id]
-          : [repair.messageID],
+        owner: "owner",
       },
       usageRetained: true,
     })
@@ -711,36 +904,6 @@ test.each([
 
 test.each([
   {
-    name: "owner authority",
-    mutate: (state: UnpromptedFenceState) => {
-      const transition = state.reopened.store
-        .activity(state.planID, state.task.id)
-        .findLast((entry) => entry.event === "RETAINED_REPAIR_REQUESTED")!
-      const payload = JSON.parse(transition.payload) as Record<string, unknown>
-      payload.owner = "different-owner"
-      state.reopened.store.atomic((db) =>
-        db
-          .query("UPDATE runner_transitions SET payload=? WHERE id=?")
-          .run(JSON.stringify(payload), transition.id),
-      )
-    },
-  },
-  {
-    name: "repair artifact",
-    mutate: (state: UnpromptedFenceState) => {
-      const transition = state.reopened.store
-        .activity(state.planID, state.task.id)
-        .findLast((entry) => entry.event === "RETAINED_REPAIR_REQUESTED")!
-      const payload = JSON.parse(transition.payload) as Record<string, unknown>
-      payload.artifact = "f".repeat(40)
-      state.reopened.store.atomic((db) =>
-        db
-          .query("UPDATE runner_transitions SET payload=? WHERE id=?")
-          .run(JSON.stringify(payload), transition.id),
-      )
-    },
-  },
-  {
     name: "native route",
     mutate: (state: UnpromptedFenceState) => {
       state.worker.model = { providerID: "openai", id: "changed-recovery-route" }
@@ -778,41 +941,20 @@ test.each([
       )
     },
   },
-  {
-    name: "unproven prompt-guard receipt",
-    reconciledReservation: true,
-    mutate: (state: UnpromptedFenceState) => {
-      const effect = state.reopened.store.effects(state.planID).find((candidate) => {
-        if (candidate.kind !== "prompt") return false
-        return (
-          (JSON.parse(candidate.payload) as { messageID?: unknown }).messageID ===
-          state.repair.messageID
-        )
-      })!
-      state.reopened.store.atomic((db) =>
-        db
-          .query("UPDATE runner_effects SET receipt=? WHERE id=?")
-          .run(JSON.stringify({ notSent: true, reason: "Unverified non-dispatch" }), effect.id),
-      )
-    },
-  },
-])(
-  "unprompted retained-repair recovery rejects changed $name evidence",
-  async ({ mutate, reconciledReservation = false }) => {
-    const state = await reproduceUnpromptedRetainedRepairFenceFailure({ reconciledReservation })
-    const before = recoveryAdmissionSnapshot(state)
-    mutate(state)
-    await expect(
-      state.reopened.runtime.command(
-        recoveryCommand(state, `reject-unprompted-${crypto.randomUUID()}`),
-        "owner",
-      ),
-    ).rejects.toThrow()
-    expectNoRecoveryAdmission(state, before)
-  },
-)
+])("unprompted retained-repair recovery rejects a changed $name", async ({ mutate }) => {
+  const state = await reproduceUnpromptedRetainedRepairFenceFailure()
+  const before = recoveryAdmissionSnapshot(state)
+  mutate(state)
+  await expect(
+    state.reopened.runtime.command(
+      recoveryCommand(state, `reject-unprompted-${crypto.randomUUID()}`),
+      "owner",
+    ),
+  ).rejects.toThrow()
+  expectNoRecoveryAdmission(state, before)
+})
 
-test("an owner cancellation remains nonrecoverable for an unprompted retained repair", async () => {
+test("an owner cancellation that has not settled does not resume an unprompted retained repair", async () => {
   const state = await reproduceUnpromptedRetainedRepairFenceFailure()
   await state.reopened.runtime.command(
     {
@@ -842,39 +984,24 @@ test("retained repair recovery preserves dirty progress that changes during nati
   const state = await reproduceLegacyRetainedRepairFenceFailure()
   const path = join(state.attempt.workspace, "repair-progress.txt")
   writeFileSync(path, "earlier progress\n")
-  const originalSession = state.f.host.session
-  let ownerReads = 0
-  state.f.host.session = async (sessionID, options) => {
-    if (sessionID === "owner" && ++ownerReads === 3) writeFileSync(path, "new useful progress\n")
-    return originalSession(sessionID, options)
-  }
-  try {
-    const result = await state.reopened.runtime.command(
-      recoveryCommand(state, "recover-with-new-dirty-progress"),
-      "owner",
-    )
-    expect(result).toMatchObject({
-      status: "retained-repair-recovered",
-      attemptID: state.attempt.id,
-    })
-    expect(ownerReads).toBeGreaterThanOrEqual(2)
-    expect(readFileSync(path, "utf8")).toBe("new useful progress\n")
-    expect(state.reopened.store.attempts(state.planID)).toHaveLength(1)
-    expect(state.reopened.store.attempts(state.planID)[0]).toMatchObject({
-      id: state.attempt.id,
-      session_id: state.attempt.session_id,
-      workspace: state.attempt.workspace,
-      state: "preparing",
-      token_count: 777,
-      tool_count: 23,
-      cost: 2.5,
-    })
-  } finally {
-    state.f.host.session = originalSession
-  }
+  const paused = await pauseRecoveryAtWorktrees(state, "recover-with-new-dirty-progress")
+  writeFileSync(path, "new useful progress\n")
+  paused.release()
+  expect(await paused.pending).toMatchObject({ status: "resuming" })
+  expect(readFileSync(path, "utf8")).toBe("new useful progress\n")
+  expect(state.reopened.store.attempts(state.planID)).toHaveLength(1)
+  expect(state.reopened.store.attempts(state.planID)[0]).toMatchObject({
+    id: state.attempt.id,
+    session_id: state.attempt.session_id,
+    workspace: state.attempt.workspace,
+    state: "preparing",
+    token_count: 777,
+    tool_count: 23,
+    cost: 2.5,
+  })
 })
 
-test("an owner cancellation after the fence failure is not eligible for retained-repair recovery", async () => {
+test("an unsettled owner cancellation after the fence failure does not resume", async () => {
   const { f, planID, task, attempt, reopened } = await reproduceLegacyRetainedRepairFenceFailure()
   const promptsBeforeCancel = f.events.filter((event) => event.startsWith("prompt:")).length
   await reopened.runtime.command(
@@ -914,23 +1041,6 @@ test.each([
     caller: "owner",
     mutate: (state: LegacyFenceState) => {
       state.worker.model = { providerID: "openai", id: "wrong-recovery-route" }
-    },
-  },
-  {
-    name: "repair artifact",
-    caller: "owner",
-    mutate: (state: LegacyFenceState) => {
-      const transition = state.reopened.store
-        .activity(state.planID, state.task.id)
-        .filter((entry) => entry.event === "RETAINED_REPAIR_REQUESTED")
-        .at(-1)!
-      const payload = JSON.parse(transition.payload) as Record<string, unknown>
-      payload.artifact = "f".repeat(40)
-      state.reopened.store.atomic((db) =>
-        db
-          .query("UPDATE runner_transitions SET payload=? WHERE id=?")
-          .run(JSON.stringify(payload), transition.id),
-      )
     },
   },
   {
@@ -1026,7 +1136,7 @@ test("registered retained-repair recovery rechecks task disposition after deferr
   expectNoRecoveryAdmission(state, before)
 })
 
-test("registered retained-repair recovery loses to an owner reassignment during deferred native revalidation", async () => {
+test("a retained-repair resume raced by an owner reassignment applies once for its live Architect caller", async () => {
   const state = await reproduceLegacyRetainedRepairFenceFailure()
   const { f, reopened, planID, attempt } = state
   const owner = f.sessions.get("owner")!
@@ -1050,13 +1160,13 @@ test("registered retained-repair recovery loses to an owner reassignment during 
   } finally {
     paused.release()
   }
-  await expect(paused.pending).rejects.toThrow()
-  expect(reopened.store.plan(planID)).toMatchObject({ owner: "owner-b", state: "blocked" })
+  // Ownership is advisory: the plan moved, so the command is re-read against the current state.
+  expect(await paused.pending).toMatchObject({ status: "resuming" })
+  expect(reopened.store.plan(planID)).toMatchObject({ owner: "owner", state: "running" })
   expect(reopened.store.attempts(planID)).toHaveLength(1)
   expect(reopened.store.attempts(planID)[0]).toMatchObject({
     id: attempt.id,
-    state: "cancelled",
-    message_id: state.failedReservation.message_id,
+    state: "preparing",
     session_id: attempt.session_id,
     workspace: attempt.workspace,
     base_commit: attempt.base_commit,
@@ -1066,30 +1176,17 @@ test("registered retained-repair recovery loses to an owner reassignment during 
     reopened.store
       .activity(planID, state.task.id)
       .filter((entry) => entry.event === "ATTEMPT_RESUMED"),
-  ).toHaveLength(originalResumes)
+  ).toHaveLength(originalResumes + 1)
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(originalPrompts)
+  await reopened.runtime.tick()
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(originalPrompts + 1)
 })
 
-test("registered retained-repair recovery rejects a native input that changes between revalidation reads", async () => {
+test("registered retained-repair recovery rejects a native input that changes during revalidation", async () => {
   const state = await reproduceLegacyRetainedRepairFenceFailure()
   const before = recoveryAdmissionSnapshot(state)
-  const ownerRead = deferred<void>()
-  const releaseOwnerRead = deferred<void>()
-  const originalSession = state.f.host.session
-  let ownerReads = 0
-  state.f.host.session = async (sessionID, options) => {
-    if (sessionID === "owner" && ++ownerReads === 3) {
-      ownerRead.resolve()
-      await releaseOwnerRead.promise
-    }
-    return originalSession(sessionID, options)
-  }
-  const pending = state.reopened.runtime.command(
-    recoveryCommand(state, "recovery-raced-by-native-input"),
-    "owner",
-  )
+  const paused = await pauseRecoveryAtWorktrees(state, "recovery-raced-by-native-input")
   try {
-    await ownerRead.promise
     state.worker.messages.push({
       id: "msg-new-native-input",
       type: "user",
@@ -1098,9 +1195,8 @@ test("registered retained-repair recovery rejects a native input that changes be
     state.worker.outcome = "interrupted"
     state.worker.turn = { inputID: "msg-new-native-input", state: "interrupted" }
   } finally {
-    releaseOwnerRead.resolve()
-    state.f.host.session = originalSession
+    paused.release()
   }
-  await expect(pending).rejects.toThrow()
+  await expect(paused.pending).rejects.toThrow()
   expectNoRecoveryAdmission(state, before)
 })

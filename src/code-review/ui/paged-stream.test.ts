@@ -70,6 +70,39 @@ function server() {
 }
 
 describe("PagedStreamReader", () => {
+  test("close cancels a pending open before waiting for its response", async () => {
+    const host = server()
+    let rejectOpen!: (error: Error) => void
+    let closes = 0
+    const reader = new PagedStreamReader(
+      {
+        ...host.transport,
+        open: () =>
+          new Promise((_resolve, reject) => {
+            rejectOpen = reject
+          }),
+        async close() {
+          closes++
+          rejectOpen(new Error("open cancelled"))
+        },
+      },
+      source,
+      {},
+      "created",
+      2,
+      new AbortController().signal,
+    )
+    const first = reader.next().catch((error: unknown) => error)
+    const closing = reader.close()
+    try {
+      await Promise.resolve()
+      expect(closes).toBeGreaterThan(0)
+    } finally {
+      rejectOpen(new Error("test cleanup"))
+      await Promise.all([first, closing])
+    }
+  })
+
   test("a retained reader releases the encoded frame after decoding a page", async () => {
     let encoded: WeakRef<StreamFrame> | undefined
     const host = server()

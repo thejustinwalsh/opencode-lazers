@@ -149,6 +149,10 @@ Authorized 2026-11-29 as one linked consumer follow-up to LZ-298 and its
 LZ-296 target producer. LZ-298 remains integrated at `c07261222`; this work does
 not reopen its acceptance, integration or cleanup.
 
+Tracked by **LZ-306** (`f2f04293-5fcd-452c-bb74-18471f5fd4a4`), plan
+`ee1e4c0d-38f9-423a-ad64-a870c78f0bb0`, with an explicit same-goal correction
+link to LZ-298. The plan has no new prerequisite on LZ-304 or the Settings work.
+
 Expose the existing registered plan/PR target before the first task lands,
 including when the selected branch range is empty. Read the same target
 authority through registered contracts; do not infer metadata from landing

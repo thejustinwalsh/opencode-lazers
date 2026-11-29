@@ -8,7 +8,6 @@ import {
 import { GitObservations } from "./git-observations.ts"
 import type {
   CommandContext,
-  RetainedRepairRecoverySeed,
   RetainedRepairSeed,
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
@@ -44,7 +43,6 @@ import type { AdoptionPreparation } from "./adoption-preparation.ts"
 import type { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
-import type { Dispatch } from "./dispatch.ts"
 import type { CommandsControl } from "./commands-control.ts"
 import type { CommandsScope } from "./commands-scope.ts"
 import type { CommandsRetained } from "./commands-retained.ts"
@@ -62,13 +60,11 @@ export type CommandPipelineDeps = {
   prepareAdoption: AdoptionPreparation["prepareAdoption"]
   prepareRetainedRepair: RetainedRepairPreparation["prepareRetainedRepair"]
   prepareReviewInputReconciliation: RetainedRepairPreparation["prepareReviewInputReconciliation"]
-  retainedRepairRecoveryCurrent: RetainedRepairPreparation["retainedRepairRecoveryCurrent"]
   prepareRetainedVerification: RetainedVerificationPreparation["prepareRetainedVerification"]
   observeRetainedRepairCandidate: RetainedVerificationPreparation["observeRetainedRepairCandidate"]
   retainedRepairBackgroundProblem: RetainedRepairRecords["retainedRepairBackgroundProblem"]
   retainedRepairObservation: RetainedRepairRecords["retainedRepairObservation"]
   retainedRepairWorkerProblem: RetainedRepairRecords["retainedRepairWorkerProblem"]
-  preparationAllowed: Dispatch["preparationAllowed"]
   commandRun: CommandsControl["commandRun"]
   commandCancel: CommandsControl["commandCancel"]
   commandReassign: CommandsControl["commandReassign"]
@@ -116,13 +112,11 @@ export class CommandPipeline {
   private readonly prepareAdoption: CommandPipelineDeps["prepareAdoption"]
   private readonly prepareRetainedRepair: CommandPipelineDeps["prepareRetainedRepair"]
   private readonly prepareReviewInputReconciliation: CommandPipelineDeps["prepareReviewInputReconciliation"]
-  private readonly retainedRepairRecoveryCurrent: CommandPipelineDeps["retainedRepairRecoveryCurrent"]
   private readonly prepareRetainedVerification: CommandPipelineDeps["prepareRetainedVerification"]
   private readonly observeRetainedRepairCandidate: CommandPipelineDeps["observeRetainedRepairCandidate"]
   private readonly retainedRepairBackgroundProblem: CommandPipelineDeps["retainedRepairBackgroundProblem"]
   private readonly retainedRepairObservation: CommandPipelineDeps["retainedRepairObservation"]
   private readonly retainedRepairWorkerProblem: CommandPipelineDeps["retainedRepairWorkerProblem"]
-  private readonly preparationAllowed: CommandPipelineDeps["preparationAllowed"]
   private readonly commandRun: CommandPipelineDeps["commandRun"]
   private readonly commandCancel: CommandPipelineDeps["commandCancel"]
   private readonly commandReassign: CommandPipelineDeps["commandReassign"]
@@ -155,14 +149,12 @@ export class CommandPipeline {
     this.prepareRetainedRepair = (...args) => deps.prepareRetainedRepair(...args)
     this.prepareReviewInputReconciliation = (...args) =>
       deps.prepareReviewInputReconciliation(...args)
-    this.retainedRepairRecoveryCurrent = (...args) => deps.retainedRepairRecoveryCurrent(...args)
     this.prepareRetainedVerification = (...args) => deps.prepareRetainedVerification(...args)
     this.observeRetainedRepairCandidate = (...args) => deps.observeRetainedRepairCandidate(...args)
     this.retainedRepairBackgroundProblem = (...args) =>
       deps.retainedRepairBackgroundProblem(...args)
     this.retainedRepairObservation = (...args) => deps.retainedRepairObservation(...args)
     this.retainedRepairWorkerProblem = (...args) => deps.retainedRepairWorkerProblem(...args)
-    this.preparationAllowed = (...args) => deps.preparationAllowed(...args)
     this.commandRun = (...args) => deps.commandRun(...args)
     this.commandCancel = (...args) => deps.commandCancel(...args)
     this.commandReassign = (...args) => deps.commandReassign(...args)
@@ -349,8 +341,6 @@ export class CommandPipeline {
       )
     if (retainedRepair)
       await this.revalidateRetainedRepair(old, caller, baseVersion, retainedRepair)
-    if (resumption?.retainedRepairRecovery)
-      await this.revalidateRetainedRepairRecovery(old, caller, resumption.retainedRepairRecovery)
     // Native cleanup observations are sampled outside the command transaction,
     // then published only if the recorded plan version is still current.
     const cleanupDiagnostics =
@@ -366,7 +356,6 @@ export class CommandPipeline {
       preflight,
       terminalContinuation: resumption?.terminalContinuation,
       terminalRepairContinuation: resumption?.terminalRepairContinuation,
-      retainedRepairRecovery: resumption?.retainedRepairRecovery,
       adoptionSeed,
       retainedVerificationSeed,
       retainedRepair,
@@ -502,33 +491,6 @@ export class CommandPipeline {
     if (!this.validArchitect(confirmedOwner) || confirmedOwner.id !== caller)
       throw new Error("Retained repair owner changed during final admission")
     if (this.store.plan(old.id)?.version !== baseVersion) throw new PlanMovedDuringCommand()
-    if (!this.preparationAllowed(attempt))
-      throw new Error("Retained repair authorization changed during final admission")
-  }
-  async revalidateRetainedRepairRecovery(
-    old: PlanRow,
-    caller: string,
-    recovery: RetainedRepairRecoverySeed,
-  ) {
-    const currentOwner = await this.host.session(caller)
-    const recoveryAttempt = this.store
-      .attempts(old.id)
-      .find((candidate) => candidate.id === recovery.attemptID)
-    const currentWorker = await this.host.session(recovery.worker.id, { messages: true })
-    if (
-      !recoveryAttempt ||
-      !this.validArchitect(currentOwner) ||
-      currentOwner.id !== recovery.owner ||
-      !currentWorker ||
-      this.retainedRepairObservation(currentWorker) !== recovery.workerObservation ||
-      currentWorker.messages.some(
-        (message) =>
-          message.id === recovery.failedMessageID ||
-          recovery.unpromptedMessageIDs.includes(message.id),
-      ) ||
-      !this.retainedRepairRecoveryCurrent(old, recoveryAttempt, recovery)
-    )
-      throw new Error("Retained repair recovery changed during final native revalidation")
   }
   /** The command's one transaction: re-check the plan version, then apply the action. */
   applyCommandIn(db: Database, ctx: CommandContext) {

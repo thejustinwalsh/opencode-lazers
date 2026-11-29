@@ -118,10 +118,7 @@ export function retainedCleanupPending(operation: RetainedVerification): boolean
   )
 }
 
-const cleanupColumnPresent = new WeakSet<Database>()
-
 function ensureCleanupColumn(db: Database) {
-  if (cleanupColumnPresent.has(db)) return
   const has = db
     .query<{ name: string }, []>(
       "SELECT name FROM pragma_table_info('runner_retained_verifications') WHERE name='cleanup_pending'",
@@ -147,11 +144,9 @@ function ensureCleanupColumn(db: Database) {
     CREATE INDEX IF NOT EXISTS runner_retained_verifications_cleanup
       ON runner_retained_verifications(project_directory,state) WHERE cleanup_pending=1
   `)
-  cleanupColumnPresent.add(db)
 }
 
-export function ensureRetainedVerificationTables(db: Database): void {
-  registerLifecycleTransitions(db)
+export function installRetainedVerificationSchema(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS runner_retained_verifications (
       id TEXT PRIMARY KEY,
@@ -234,6 +229,11 @@ export function ensureRetainedVerificationTables(db: Database): void {
       environment_identity,state,receipt,created_at
     FROM runner_retained_verification_checks WHERE state='completed' AND receipt IS NOT NULL
   `)
+}
+
+export function ensureRetainedVerificationTables(db: Database): void {
+  registerLifecycleTransitions(db)
+  installRetainedVerificationSchema(db)
 }
 
 export function retainedVerification(

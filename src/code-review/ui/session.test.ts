@@ -392,6 +392,27 @@ describe("onItem and versions", () => {
 })
 
 describe("dispose and failure", () => {
+  test("a late inventory page cannot restore a disposed session's files and diffs", async () => {
+    const f = fake()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    f.transport.files = async (request, onPage) => {
+      await gate
+      onPage([{ ...row("late.ts", request.side, 10), comparison_id: CMP }])
+    }
+    const { session, dispose } = open(f)
+    const pending = session.load()
+    dispose()
+    session.dispose()
+    release()
+    await pending
+    expect(session.files()).toEqual([])
+    expect(session.items()).toEqual([])
+    expect(session.error()).toBeUndefined()
+  })
+
   test("dispose releases source text, diffs, callbacks and the parent abort listener", async () => {
     const parent = new AbortController()
     const listeners = new Set<EventListenerOrEventListenerObject>()

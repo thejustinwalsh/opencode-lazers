@@ -788,8 +788,10 @@ export function nativeHost(
         target === resolve(repository.projectDirectory)
       )
         return "current-location"
+      let observedClient: NativeInboxClient | undefined
       try {
         const client = await connectedClient()
+        observedClient = client
         const loaded = await runNative(client, () => client.debug.location.list())
         if (!loaded.some((location) => resolve(location.directory) === target)) return "not-loaded"
 
@@ -813,6 +815,17 @@ export function nativeHost(
           ? "unavailable"
           : "evicted"
       } catch {
+        // Eviction can dispose its location before the response reaches us.
+        // Confirm the postcondition rather than retaining a completed cleanup.
+        const client = observedClient
+        if (client)
+          try {
+            const after = await runNative(client, () => client.debug.location.list())
+            if (!after.some((location) => resolve(location.directory) === target))
+              return "not-loaded"
+          } catch {
+            // An unreadable inventory cannot confirm retirement.
+          }
         return "unavailable"
       }
     },

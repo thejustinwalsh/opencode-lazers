@@ -19,7 +19,7 @@ type ResourceRow = { payload: string; fingerprint: string }
 type ClaimRow = { resource_id: string }
 type HeadRow = { generation: number }
 
-function ensureTables(db: Database): void {
+export function installVerificationResourceSchema(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS owned_resource_meta (
       key TEXT PRIMARY KEY,
@@ -109,7 +109,7 @@ export class ResourceRepository {
 
   coordinatorID(): string {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       db.query(
         "INSERT OR IGNORE INTO owned_resource_meta(key,value) VALUES('coordinator-id',?)",
       ).run(crypto.randomUUID())
@@ -145,7 +145,7 @@ export class ResourceRepository {
       }
 
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       db.query(
         "INSERT OR IGNORE INTO owned_resource_meta(key,value) VALUES('coordinator-id',?)",
       ).run(crypto.randomUUID())
@@ -288,7 +288,7 @@ export class ResourceRepository {
 
   resourcesForRun(runID: string): OwnedResource[] {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       return db
         .query<{ payload: string }, [string, string]>(
           `SELECT payload FROM owned_resources WHERE project_directory=? AND run_id=?
@@ -301,7 +301,7 @@ export class ResourceRepository {
 
   resource(resourceID: string): OwnedResource | undefined {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const row = db
         .query<{ payload: string }, [string, string]>(
           "SELECT payload FROM owned_resources WHERE project_directory=? AND resource_id=?",
@@ -313,7 +313,7 @@ export class ResourceRepository {
 
   claimed(resourceKey: string): OwnedResource | undefined {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const row = db
         .query<{ payload: string }, [string]>(
           `SELECT r.payload FROM owned_resource_claims c
@@ -326,7 +326,7 @@ export class ResourceRepository {
 
   execution(runID: string): ResourceExecution | undefined {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const row = db
         .query<{ run_id: string; phase: string; updated_at: number }, [string, string]>(
           "SELECT run_id,phase,updated_at FROM owned_resource_executions WHERE project_directory=? AND run_id=?",
@@ -338,7 +338,7 @@ export class ResourceRepository {
 
   setExecutionPhase(runID: string, phase: ResourceExecutionPhase): ResourceExecution {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const current = db
         .query<{ run_id: string; phase: string; updated_at: number }, [string, string]>(
           "SELECT run_id,phase,updated_at FROM owned_resource_executions WHERE project_directory=? AND run_id=?",
@@ -366,7 +366,7 @@ export class ResourceRepository {
   /** Exactly one caller may start setup for a registered probe run. */
   claimPreparation(runID: string): boolean {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const result = db
         .query(
           `UPDATE owned_resource_executions SET phase='preparing',updated_at=?
@@ -380,7 +380,7 @@ export class ResourceRepository {
   /** Exactly one caller may invoke behavior after all resource setup is durable. */
   beginProbe(runID: string): boolean {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const result = db
         .query(
           `UPDATE owned_resource_executions SET phase='probing',updated_at=?
@@ -393,7 +393,7 @@ export class ResourceRepository {
 
   setState(resourceID: string, state: ResourceState, evidence?: string): OwnedResource {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       const row = db
         .query<{ payload: string }, [string, string]>(
           "SELECT payload FROM owned_resources WHERE project_directory=? AND resource_id=?",
@@ -444,7 +444,7 @@ export class ResourceRepository {
 
   cleanupReceiptCount(runID: string): number {
     return this.repository.atomic((db) => {
-      ensureTables(db)
+      installVerificationResourceSchema(db)
       return db
         .query<{ count: number }, [string, string]>(
           "SELECT COUNT(*) AS count FROM owned_resource_cleanup_receipts WHERE project_directory=? AND run_id=?",

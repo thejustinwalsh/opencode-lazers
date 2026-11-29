@@ -33,9 +33,8 @@ export type StoredCodeReviewFile = Omit<ComparisonFile, "objectID"> & {
 
 const MODULE = schemaModules["code-review"]
 
-function installCodeReviewSchema(repository: TaskRepository): void {
-  repository.installSchema("code-review", MODULE.generation, MODULE.tables, (db) => {
-    db.exec(`
+export function installCodeReviewSchema(db: Database): void {
+  db.exec(`
       CREATE TABLE IF NOT EXISTS code_review_comparisons (
         project_directory TEXT NOT NULL,
         comparison_id TEXT NOT NULL,
@@ -138,12 +137,16 @@ function installCodeReviewSchema(repository: TaskRepository): void {
           REFERENCES code_review_comparisons(project_directory,comparison_id)
       );
     `)
-  })
 }
 
 export class CodeReviewStore {
   constructor(readonly repository: TaskRepository) {
-    installCodeReviewSchema(repository)
+    repository.installSchema(
+      "code-review",
+      MODULE.generation,
+      MODULE.tables,
+      installCodeReviewSchema,
+    )
   }
 
   comparison(comparisonID: string): CodeReviewComparison | undefined {

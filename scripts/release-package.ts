@@ -64,6 +64,7 @@ try {
   await run(pkg, "bun", "pm", "pack", "--destination", staging)
   const filename = `opencode-lazers-${version}.tgz`
   await run(consumer, "bun", "add", "--ignore-scripts", join(staging, filename))
+  await assertNoNativeBinaries(join(consumer, "node_modules"))
   await run(
     consumer,
     "bun",

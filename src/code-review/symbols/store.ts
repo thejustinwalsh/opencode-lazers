@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import { schemaModules } from "../../database-schema.ts"
 import type { TaskRepository } from "../../storage.ts"
 import {
@@ -32,9 +33,8 @@ const MODULE = schemaModules["code-review-symbols"]
 const MAX_SYMBOLS = 10_000
 const MAX_SECTIONS = 20_000
 
-function installSymbolSchema(repository: TaskRepository): void {
-  repository.installSchema("code-review-symbols", MODULE.generation, MODULE.tables, (db) => {
-    db.exec(`
+export function installCodeReviewSymbolSchema(db: Database): void {
+  db.exec(`
       CREATE TABLE IF NOT EXISTS code_review_symbol_indexes (
         project_directory TEXT NOT NULL,
         index_id TEXT NOT NULL,
@@ -89,7 +89,6 @@ function installSymbolSchema(repository: TaskRepository): void {
       CREATE INDEX IF NOT EXISTS code_review_section_page
         ON code_review_section_facts(project_directory,sections_id,ordinal);
     `)
-  })
 }
 
 function sourceJSON(source: CodeReviewSourceIdentity): string {
@@ -98,7 +97,12 @@ function sourceJSON(source: CodeReviewSourceIdentity): string {
 
 export class CodeReviewSymbolStore {
   constructor(readonly repository: TaskRepository) {
-    installSymbolSchema(repository)
+    repository.installSchema(
+      "code-review-symbols",
+      MODULE.generation,
+      MODULE.tables,
+      installCodeReviewSymbolSchema,
+    )
   }
 
   indexMetadata(indexID: string): SymbolIndexRow | undefined {

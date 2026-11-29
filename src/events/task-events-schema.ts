@@ -218,6 +218,8 @@ export function ensureTaskEventsSchema(repository: TaskRepository) {
   repository.installSchema("task-events", MODULE.generation, MODULE.tables, (db) =>
     installTaskEventsSchema(db),
   )
-  registerProjectionDrain(TASK_EVENTS, TASK_EVENTS_QUEUE, (db) => void drainTaskEvents(db))
-  repository.read((db) => enrollProjectionConnection(db, TASK_EVENTS))
+  repository.afterCommit(() => {
+    registerProjectionDrain(TASK_EVENTS, TASK_EVENTS_QUEUE, (db) => void drainTaskEvents(db))
+    repository.read((db) => enrollProjectionConnection(db, TASK_EVENTS))
+  })
 }

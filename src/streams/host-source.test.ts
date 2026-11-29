@@ -299,3 +299,96 @@ test("close stops watching and rejects later moves", async () => {
   await expect(stream.slide(1)).rejects.toThrow("closed")
   expect(stream.bytes).toBeUndefined()
 })
+
+const ownedSource = defineHostSource({
+  name: "test.host-owned-runtime",
+  key: ["id"],
+  columns,
+  open(_filter: unknown, runtime: { bytes: Uint8Array }) {
+    return {
+      async page() {
+        return {
+          rows: [[1, String(runtime.bytes.byteLength)]],
+          start: "0",
+          end: "1",
+          before: false,
+          after: false,
+        }
+      },
+      watch: () => () => {},
+    }
+  },
+})
+
+test("a retained closed host stream releases its pager's runtime", async () => {
+  const create = () => {
+    const runtime = { bytes: new Uint8Array(1024 * 1024) }
+    return {
+      runtime: new WeakRef(runtime),
+      stream: openHostStream(ownedSource, { filter: {}, window: 1, runtime }),
+    }
+  }
+  const retained = create()
+  await retained.stream.ready()
+  retained.stream.close()
+  for (let round = 0; round < 10; round++) {
+    await Bun.sleep(10)
+    Bun.gc(true)
+  }
+  expect(retained.runtime.deref()).toBeUndefined()
+  expect(retained.stream.items).toEqual([])
+})
+
+for (const operation of ["open", "slide", "refresh"] as const) {
+  test(`close discards a late host ${operation} result`, async () => {
+    const state = fresh(20)
+    const pager = listPager(state)
+    let block = operation === "open"
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const source = defineHostSource({
+      name: `test.host-late-${operation}`,
+      key: ["id"],
+      columns,
+      open: () => ({
+        ...pager,
+        async page(request) {
+          const result = await pager.page(request)
+          if (block) {
+            started()
+            // A host can finish a read after cancellation; the stream owns the result's lifetime.
+            await new Promise<void>((resolve) => {
+              release = resolve
+            })
+          }
+          return result
+        },
+      }),
+    })
+    const stream = openHostStream(source, { filter: {}, window: 10, runtime: undefined })
+    let pending: Promise<unknown> | undefined
+    if (operation === "open") pending = stream.ready()
+    else {
+      await stream.ready()
+      block = true
+      if (operation === "slide") pending = stream.slide(10)
+      else {
+        state.ids[0] = 99
+        hint(state)
+      }
+    }
+    const outcome = pending?.catch((error: unknown) => error)
+    await waiting
+    stream.close()
+    release()
+    if (outcome) expect(await outcome).toBeInstanceOf(Error)
+    else await Bun.sleep(10)
+    expect(stream.bytes).toBeUndefined()
+    expect(stream.items).toEqual([])
+    expect(state.watchers.size).toBe(0)
+    expect(state.reads).toBe(operation === "open" ? 1 : 2)
+  })
+}

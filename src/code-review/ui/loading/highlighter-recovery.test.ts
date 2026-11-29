@@ -2,6 +2,21 @@ import { describe, expect, test } from "bun:test"
 import { createHighlighterRecovery } from "./highlighter-recovery.ts"
 
 describe("createHighlighterRecovery", () => {
+  test("a released lease cannot retain another subscriber", () => {
+    const recovery = createHighlighterRecovery(
+      () => ({}),
+      () => {},
+    )
+    const retired = recovery.acquire()
+    retired.release()
+    let notifications = 0
+    const off = retired.subscribe(() => notifications++)
+    const active = recovery.acquire()
+    active.release()
+    off()
+    expect(notifications).toBe(0)
+  })
+
   test("falls back after a worker failure, settles the pool and recovers on retry", () => {
     let fail!: () => void
     let created = 0

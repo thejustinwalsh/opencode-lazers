@@ -177,41 +177,7 @@ export type PlanFallowContext = {
   verificationEpoch: number
 }
 
-export type RunnerTransitionRecord = {
-  id: number
-  task_id: string | null
-  event: string
-  payload: string
-}
-
 export type RetainedVerificationSeed = RetainedVerification
-
-export type RetainedRepairRecoverySeed = {
-  operationID: string
-  attemptID: string
-  taskID: string
-  repairMessageID: string
-  predecessorMessageID: string
-  repairAuthor: string
-  failedMessageID: string
-  interruptedInputID?: string
-  lineage:
-    | { kind: "interrupted"; inputID: string; outcome: "interrupted" }
-    | { kind: "unprompted"; inputID: string; outcome: "succeeded" }
-  unpromptedMessageIDs: string[]
-  owner: string
-  holdReason: string | null
-  taskRevision: number
-  planVersion: number
-  planRevision: number
-  resumedTransitionID: number | null
-  reservationTransitionID?: number | null
-  blockedTransitionID: number
-  cancelledTransitionID: number
-  usage: { tokenCount: number | null; toolCount: number; cost: number | null }
-  worker: HostSession
-  workerObservation: string
-}
 
 export type RetainedRepairSeed = {
   taskID: string
@@ -261,7 +227,6 @@ export type CommandContext = {
   terminalContinuation:
     { attemptID: string; messageID: string; inputID: string; worker: HostSession } | undefined
   terminalRepairContinuation: { operationID: string; owner: string } | undefined
-  retainedRepairRecovery: RetainedRepairRecoverySeed | undefined
   adoptionSeed: AdoptionSeed | undefined
   retainedVerificationSeed: RetainedVerificationSeed | undefined
   retainedRepair: RetainedRepairSeed | undefined
