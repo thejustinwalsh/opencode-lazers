@@ -308,6 +308,14 @@ mirroring one), `divergence` or `protected`. No new state exists.
   derived allowance never reserves. A divergence into another task's scope is
   listed with that task in the report.
 
+An accepted isolated attempt's `retained-repair` command records the repair and
+moves that same attempt to `preparing` through the existing lifecycle transition.
+Another writer's scope reservation delays its prompt; it does not reject the
+repair request. `Dispatch.promptAdmissionAllowed()` checks scope, adoption and
+capacity before the worker resumes. The queued repair survives restart and keeps
+its session, workspace and route. Exact assignment, native worktree ownership,
+artifact and current Architect checks still apply at admission.
+
 ## Hold audit
 
 Holds raise only for real, directly observable loss, with an advertised unblock.

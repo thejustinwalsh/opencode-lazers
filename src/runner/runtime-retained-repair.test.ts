@@ -258,6 +258,59 @@ test("retained repair waits for a project-capacity slot before reusing its worke
   )
 })
 
+test("retained repair queues across a scope conflict and resumes the same worker after restart", async () => {
+  const { f, planID, task, original, artifact } = await acceptedAttemptFixture()
+  const blockerTask = f.createTask("blocker", "blocker.txt", ["a.txt", "blocker.txt"])
+  const blockerPlan = f.store.submit(
+    f.inputFor([blockerTask], { requestID: "retained-repair-scope-blocker" }),
+    "owner",
+  )
+  await runPlan(f, blockerPlan.planID, "run-retained-repair-scope-blocker")
+  await f.runtime.tick()
+  const blocker = f.store.attempts(blockerPlan.planID)[0]!
+  Object.assign(f.sessions.get(blocker.session_id)!, {
+    busy: true,
+    turn: { inputID: blocker.message_id, state: "pending" },
+  })
+  const prompts = f.events.filter((event) => event.startsWith("prompt:")).length
+  const sessions = f.events.filter((event) => event.startsWith("create:")).length
+  const request = {
+    requestID: "retained-repair-scope-queue",
+    planID,
+    action: "retained-repair" as const,
+    taskID: task.id,
+    attemptID: original.id,
+    artifact,
+    reason: "Resume this worker once the overlapping writer finishes.",
+  }
+  const receipt = await f.runtime.command(request, "owner")
+  expect(receipt).toMatchObject({ status: "retained-repair-requested", attemptID: original.id })
+  await f.runtime.tick()
+  expect(f.store.attempts(planID)[0]).toMatchObject({ id: original.id, state: "preparing" })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  await reopened.runtime.tick()
+  expect(reopened.store.attempts(planID)[0]?.state).toBe("preparing")
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts)
+  expect(await reopened.runtime.command(request, "owner")).toEqual(receipt)
+
+  f.completeWorker(blocker.session_id)
+  await drive(reopened.runtime, 6)
+  expect(reopened.store.attempts(blockerPlan.planID)[0]?.state).toBe("accepted")
+  expect(reopened.store.attempts(planID)).toHaveLength(1)
+  expect(reopened.store.attempts(planID)[0]).toMatchObject({
+    id: original.id,
+    session_id: original.session_id,
+    workspace: original.workspace,
+    state: "accepted",
+    policy: original.policy,
+  })
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts + 1)
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(sessions)
+})
+
 test.each(["uncaptured-synthetic", "foreign-user", "running-shell"] as const)(
   "retained repair rejects %s input evidence before reserving the attempt",
   async (invalidInput) => {

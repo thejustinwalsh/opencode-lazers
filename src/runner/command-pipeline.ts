@@ -44,7 +44,6 @@ import type { AdoptionPreparation } from "./adoption-preparation.ts"
 import type { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
-import type { Dispatch } from "./dispatch.ts"
 import type { CommandsControl } from "./commands-control.ts"
 import type { CommandsScope } from "./commands-scope.ts"
 import type { CommandsRetained } from "./commands-retained.ts"
@@ -68,7 +67,6 @@ export type CommandPipelineDeps = {
   retainedRepairBackgroundProblem: RetainedRepairRecords["retainedRepairBackgroundProblem"]
   retainedRepairObservation: RetainedRepairRecords["retainedRepairObservation"]
   retainedRepairWorkerProblem: RetainedRepairRecords["retainedRepairWorkerProblem"]
-  preparationAllowed: Dispatch["preparationAllowed"]
   commandRun: CommandsControl["commandRun"]
   commandCancel: CommandsControl["commandCancel"]
   commandReassign: CommandsControl["commandReassign"]
@@ -122,7 +120,6 @@ export class CommandPipeline {
   private readonly retainedRepairBackgroundProblem: CommandPipelineDeps["retainedRepairBackgroundProblem"]
   private readonly retainedRepairObservation: CommandPipelineDeps["retainedRepairObservation"]
   private readonly retainedRepairWorkerProblem: CommandPipelineDeps["retainedRepairWorkerProblem"]
-  private readonly preparationAllowed: CommandPipelineDeps["preparationAllowed"]
   private readonly commandRun: CommandPipelineDeps["commandRun"]
   private readonly commandCancel: CommandPipelineDeps["commandCancel"]
   private readonly commandReassign: CommandPipelineDeps["commandReassign"]
@@ -162,7 +159,6 @@ export class CommandPipeline {
       deps.retainedRepairBackgroundProblem(...args)
     this.retainedRepairObservation = (...args) => deps.retainedRepairObservation(...args)
     this.retainedRepairWorkerProblem = (...args) => deps.retainedRepairWorkerProblem(...args)
-    this.preparationAllowed = (...args) => deps.preparationAllowed(...args)
     this.commandRun = (...args) => deps.commandRun(...args)
     this.commandCancel = (...args) => deps.commandCancel(...args)
     this.commandReassign = (...args) => deps.commandReassign(...args)
@@ -502,8 +498,6 @@ export class CommandPipeline {
     if (!this.validArchitect(confirmedOwner) || confirmedOwner.id !== caller)
       throw new Error("Retained repair owner changed during final admission")
     if (this.store.plan(old.id)?.version !== baseVersion) throw new PlanMovedDuringCommand()
-    if (!this.preparationAllowed(attempt))
-      throw new Error("Retained repair authorization changed during final admission")
   }
   async revalidateRetainedRepairRecovery(
     old: PlanRow,

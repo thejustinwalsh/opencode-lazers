@@ -532,7 +532,6 @@ export class TaskRuntime {
         this.retainedRepairPreparation.retainedRepairAttemptAccepted(...args),
       retainedRepairRecoveryCurrent: (...args) =>
         this.retainedRepairPreparation.retainedRepairRecoveryCurrent(...args),
-      preparationAllowed: (...args) => this.dispatchModule.preparationAllowed(...args),
       retainedAttemptModel: (...args) => this.repairRecords.retainedAttemptModel(...args),
       assertRetainedVerificationScopeAvailable: (...args) =>
         this.retainedVerificationPrep.assertRetainedVerificationScopeAvailable(...args),
@@ -584,7 +583,6 @@ export class TaskRuntime {
       retainedRepairObservation: (...args) => this.repairRecords.retainedRepairObservation(...args),
       retainedRepairWorkerProblem: (...args) =>
         this.repairRecords.retainedRepairWorkerProblem(...args),
-      preparationAllowed: (...args) => this.dispatchModule.preparationAllowed(...args),
       commandRun: (...args) => this.commandsControl.commandRun(...args),
       commandCancel: (...args) => this.commandsControl.commandCancel(...args),
       commandReassign: (...args) => this.commandsControl.commandReassign(...args),
