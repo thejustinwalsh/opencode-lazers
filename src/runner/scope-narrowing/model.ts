@@ -5,9 +5,10 @@ import { patternMatches } from "../scope.ts"
  * The cumulative `SCOPE_AMENDED` payload fields that decide the edit scope in force. An additive
  * amendment carries `writeScope` (original patterns are added back). A narrowing replaces the
  * edit scope: `baseline` marks the replacement patterns that count as authored rather than
- * amended (so they release nothing), and `narrowing` keeps the reservation held before it until
- * every instruction effect that tells the active worker about it completed. Later additive
- * amendments carry both forward.
+ * amended (so they release nothing), and `narrowing.reservation` is the effective reservation
+ * just before the amendment, held while a live writer still lacks its instruction. Later additive
+ * amendments carry `baseline` forward and re-base `narrowing.reservation` on the reservation in
+ * force before them, so a confirmed narrowing's released original never returns.
  */
 export type ScopeAmendmentRecord = {
   writeScope?: readonly string[]

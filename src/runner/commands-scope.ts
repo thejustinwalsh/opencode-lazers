@@ -95,13 +95,20 @@ export class CommandsScope {
         )
           throw new Error(`Scope amendment conflicts with active task ${other.task_id}`)
     }
+    // Until this update reaches the live writers, what they hold is the reservation in force now,
+    // which still includes a narrowing's original only while that narrowing is undelivered.
+    const reservationBefore = amendment?.narrowing
+      ? this.store.effectiveReservationScope(node.task_id)
+      : undefined
     this.store.record(plan.id, node.task_id, "SCOPE_AMENDED", {
       additions,
       ...(removals.length ? { removals } : {}),
       writeScope,
-      // A narrowing stays in force (and its held reservation pending) across later additions.
+      // A narrowing stays in force across later additions; its pending hold is re-based.
       ...(amendment?.baseline ? { baseline: amendment.baseline } : {}),
-      ...(amendment?.narrowing ? { narrowing: amendment.narrowing } : {}),
+      ...(amendment?.narrowing && reservationBefore
+        ? { narrowing: { ...amendment.narrowing, reservation: reservationBefore } }
+        : {}),
       reason: command.reason,
       caller,
       taskRevision: this.store.repository.get(node.task_id)!.revision,

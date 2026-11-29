@@ -431,3 +431,76 @@ test("an attempt recorded at an alias of the project checkout cannot narrow", as
     rmSync(alias)
   }
 })
+
+/** The Tasks projection's stored reservation for a task (its reservation fingerprint). */
+const projectedReservation = (repository: TaskRepository, taskID: string) => {
+  const stored = repository.read((db) =>
+    db
+      .query<{ fp: string }, [string]>(
+        "SELECT reservations_fp AS fp FROM task_schedule_state WHERE project_directory=?",
+      )
+      .get(repository.projectDirectory),
+  )
+  const set = JSON.parse(stored?.fp || "[]") as [string, boolean, string[]][]
+  return set.find(([id]) => id === taskID)?.[2]
+}
+
+test("a pending addition after a confirmed narrowing holds only the narrowed reservation, not the released original", async () => {
+  const f = fixture(broad)
+  const planID = f.receipt.planID
+  const [a, b] = f.tasks as [(typeof f.tasks)[0], (typeof f.tasks)[0]]
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  await f.runtime.command(narrow(planID, a.id, ["src/a/**"]), "owner")
+  await drive(f.runtime, 3)
+  expect(f.store.effectiveReservationScope(a.id)).toEqual(["src/a/**"])
+  expect(f.store.attempts(planID).map((item) => item.task_id)).toContain(b.id)
+  const update = f.host.updateInstruction
+  f.host.updateInstruction = async (input) => {
+    await update(input)
+    throw new Error("Native update response lost")
+  }
+  await f.runtime.command(
+    {
+      requestID: "add-d",
+      planID,
+      action: "amend-scope",
+      taskID: a.id,
+      scopeAdditions: ["src/d/**"],
+      reason: "Reviewed disjoint dependency.",
+    },
+    "owner",
+  )
+  await drive(f.runtime, 2)
+  expect(f.store.effects(planID).at(-1)!.state).toBe("uncertain")
+  const held = f.store.effectiveReservationScope(a.id)
+  expect(held.sort()).toEqual(["src/a/**", "src/d/**"])
+  expect(projectedReservation(f.repository, a.id)?.sort()).toEqual(held)
+})
+
+test("an addition while the narrowing itself is undelivered keeps the original reservation held", async () => {
+  const f = fixture(single)
+  const planID = f.receipt.planID
+  const a = f.tasks[0]!
+  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
+  await drive(f.runtime, 3)
+  f.host.updateInstruction = async () => {
+    throw new Error("Native update unavailable")
+  }
+  await f.runtime.command(narrow(planID, a.id, ["src/a/**"]), "owner")
+  await drive(f.runtime, 2)
+  await f.runtime.command(
+    {
+      requestID: "add-d",
+      planID,
+      action: "amend-scope",
+      taskID: a.id,
+      scopeAdditions: ["src/d/**"],
+      reason: "Reviewed disjoint dependency.",
+    },
+    "owner",
+  )
+  const held = f.store.effectiveReservationScope(a.id)
+  expect(held).toContain("src/**")
+  expect(projectedReservation(f.repository, a.id)?.sort()).toEqual(held.sort())
+})
