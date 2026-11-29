@@ -35,6 +35,9 @@ test("actual integration labels keep target, source attempt, artifact, PR, and b
   } satisfies CodeReviewIntegration
 
   expect(integrationLabel(integration)).toBe(
-    "feature/shared · PR #42 · target ddddddd → eeeeeee · source attempt 44444444 · source artifact ccccccc · shared batch (2 tasks)",
+    "Landed · feature/shared · PR #42 · ddddddd → eeeeeee · 22222222",
   )
+  const long = { ...integration, target: { ...integration.target, branch: "x".repeat(512) } }
+  expect(Array.from(integrationLabel(long)).length).toBeLessThanOrEqual(64)
+  expect(integrationLabel(long)).toEndWith("22222222")
 })

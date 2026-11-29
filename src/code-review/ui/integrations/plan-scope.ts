@@ -10,8 +10,8 @@ export type PlanScopeAssociation =
       headRevision: string
     }
   | { status: "unavailable"; reason: string }
+  | { status: "home" }
 
-const UNAVAILABLE_TARGET = "No native plan target is available."
 const MISMATCHED_BASE = "The registered target base differs from this pinned plan comparison."
 
 export function planScopeSummary(
@@ -22,6 +22,7 @@ export function planScopeSummary(
   if (error) return `Plan/PR scope · ${error}`
   if (loading) return "Plan/PR scope · resolving the selected local range…"
   if (!association) return "Plan/PR scope · native target unavailable."
+  if (association.status === "home") return "Plan home fallback · no registered target"
   if (association.status === "unavailable") return `Plan/PR scope · ${association.reason}`
   return [
     `Plan/PR scope · local branch ${association.target.branch}`,
@@ -49,7 +50,7 @@ export async function resolvePlanScopeAssociation(input: {
       reason: "The selected comparison belongs to a different project.",
     }
   const target = await integrations.planTarget(identity.taskID, identity.planID!, signal)
-  if (!target) return { status: "unavailable", reason: UNAVAILABLE_TARGET }
+  if (!target) return { status: "home" }
   if (target.projectID !== projectID)
     return {
       status: "unavailable",

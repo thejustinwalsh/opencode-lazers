@@ -120,7 +120,7 @@ test("Plan/PR association exposes a missing target", async () => {
     integrations: { planTarget: async () => null } as unknown as ReviewIntegrationsTransport,
     signal: new AbortController().signal,
   })
-  expect(missing).toEqual({ status: "unavailable", reason: "No native plan target is available." })
+  expect(missing).toEqual({ status: "home" })
 })
 
 test("Plan/PR association does not infer a target for task or unavailable comparisons", async () => {

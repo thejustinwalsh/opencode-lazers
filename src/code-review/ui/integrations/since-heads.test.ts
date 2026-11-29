@@ -114,7 +114,7 @@ test("Since head choices use only later proven integrations on the reviewed targ
   expect(choices).toEqual([
     {
       value: `integration:${later.id}`,
-      label: `Landed · feature/since · PR #42 · ${baseHead.slice(0, 7)} → ${nextHead.slice(0, 7)}`,
+      label: `Landed · feature/since · PR #42 · ${baseHead.slice(0, 7)} → ${nextHead.slice(0, 7)} · ${later.id.slice(0, 8)}`,
     },
   ])
 })

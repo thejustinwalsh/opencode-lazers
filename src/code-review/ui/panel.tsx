@@ -41,6 +41,7 @@ import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
+import { ScopeLine } from "./integrations/scope-line.tsx"
 import { integrationLabel } from "./integrations/label.ts"
 import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
 import { createIntegrationCatalog } from "./integrations/catalog.ts"
@@ -776,7 +777,7 @@ export function ReviewPanel(
     ]
     const selected = view().integrationID
     return selected && !options.some((option) => option.value === selected)
-      ? [{ value: selected, label: "Previously selected integration" }, ...options]
+      ? [{ value: selected, label: `Selected integration · ${selected.slice(0, 8)}` }, ...options]
       : options
   }
   const chooseIntegration = (integrationID: string) =>
@@ -1041,6 +1042,7 @@ export function ReviewPanel(
               />
             </Ui.Tooltip>
           </div>
+          <ScopeLine comparison={selectedComparison()} landed={Boolean(view().integrationID)} />
           <Show when={selectedIntegratedResult()}>
             {(result) => <IntegratedTargetLine result={result()} />}
           </Show>
