@@ -7,7 +7,7 @@ import {
 } from "../../../src/code-review/analysis/test-fixture.ts"
 import { CodeReviewIntegrationSchema } from "../../../src/code-review/integrations/contract.ts"
 import { sinceLandedHeadChoices } from "../../../src/code-review/ui/integrations/since-heads.ts"
-import { anchorQuery, findSource, windowQuery } from "../../../src/streams/source.ts"
+import { anchorQuery, findSource, slideQuery, windowQuery } from "../../../src/streams/source.ts"
 import "../../../src/streams/sources/code-review-integrations.ts"
 import type { ReaderPool } from "../../../src/streams/pool.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
@@ -21,6 +21,63 @@ afterEach(async () => {
   for (const pool of pools.splice(0)) await pool.close()
   for (const repository of resources.repositories.splice(0)) repository.close()
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+test("registered expression-index paging does constant work across large timestamp ties", () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const source = findSource("codeReview.integrations")!
+  let evaluations = 0
+  fixture.repository.read((db) =>
+    db.function("measure_landing_row", (integrationID: string) => {
+      evaluations++
+      return integrationID ? 1 : 0
+    }),
+  )
+  // Count rows considered by the actual source and query builder, without wall-clock thresholds.
+  const measured = {
+    ...source,
+    filter(input: never) {
+      const filter = source.filter(input)
+      return { ...filter, where: `(${filter.where}) AND measure_landing_row(integration_id)` }
+    },
+  }
+  const filter = { taskID: fixture.taskID, projectDirectory: fixture.projectDirectory }
+  const id = (value: number) =>
+    `00000000-0000-4000-8000-${(value + 1_000_000).toString(16).padStart(12, "0")}`
+  let populated = 0
+  for (const count of [100, 100_000]) {
+    fixture.repository.atomic((db) => {
+      const insert = db.query(`INSERT INTO task_events
+        (project_directory,task_id,plan_id,sort_at,sort_key,kind,origin,event,payload)
+        VALUES(?,?,?,20,?,'transition',?,'TASK_INTEGRATION_RECORDED','{}')`)
+      for (let number = populated + 1; number <= count; number++) {
+        const origin = `tr:${number + 1_000_000}`
+        insert.run(fixture.projectDirectory, fixture.taskID, fixture.planID, origin, origin)
+      }
+    })
+    populated = count
+    for (const side of ["after", "before"] as const) {
+      const query = slideQuery(measured, {
+        filter,
+        order: "created",
+        side,
+        edge: [20, id(side === "after" ? 0 : count + 1)],
+        limit: 10,
+        offset: 5,
+        window: 10,
+      })
+      evaluations = 0
+      const rows = fixture.repository.read((db) =>
+        db
+          .query<{ integration_id: string }, (string | number | bigint | null)[]>(query.query.sql)
+          .all(...query.query.params),
+      )
+      expect(rows).toHaveLength(10)
+      expect(rows[0]!.integration_id).toBe(id(side === "after" ? 6 : count - 5))
+      expect(evaluations).toBeGreaterThanOrEqual(10)
+      expect(evaluations).toBeLessThanOrEqual(30)
+    }
+  }
 })
 
 test("retained timestamp ties span bounded registered pages and a later reviewed baseline", async () => {
@@ -131,15 +188,20 @@ test("retained timestamp ties span bounded registered pages and a later reviewed
     anchor: { values: deep, place: "start" },
     window: 10,
   })
-  const details = (sql: string, params: (string | number | bigint | null)[]) =>
+  const explain = (sql: string, params: (string | number | bigint | null)[]) =>
     fixture.repository.read((db) =>
       db
-        .query<{ detail: string }, (string | number | bigint | null)[]>(`EXPLAIN QUERY PLAN ${sql}`)
-        .all(...params)
-        .map((row) => row.detail)
-        .join("\n"),
+        .query<{ id: number; parent: number; detail: string }, (string | number | bigint | null)[]>(
+          `EXPLAIN QUERY PLAN ${sql}`,
+        )
+        .all(...params),
     )
-  const plan = details(query.rows.sql, query.rows.params)
+  const details = (sql: string, params: (string | number | bigint | null)[]) =>
+    explain(sql, params)
+      .map((row) => row.detail)
+      .join("\n")
+  const nodes = explain(query.rows.sql, query.rows.params)
+  const plan = nodes.map((row) => row.detail).join("\n")
   expect(plan).toContain("MERGE (UNION ALL)")
   const lines = plan.split("\n")
   // Every read of either history is a seek past the edge; none walks a task's landings.
@@ -150,10 +212,16 @@ test("retained timestamp ties span bounded registered pages and a later reviewed
       /^SEARCH (i USING INDEX code_review_integrations_task_page|e USING INDEX task_events_retained_landing) \(project_directory=\? AND task_id=\? AND /,
     )
   expect(reads[3]).toMatch(/<expr>=\? AND <expr>>\?\)$/)
-  // Later rows come out of the index in order. Only rows sharing the edge's timestamp may be sorted.
-  const later = lines.findIndex((line) => /^SEARCH e .*task_id=\? AND <expr>>\?\)$/.test(line))
-  expect(later).toBeGreaterThan(-1)
-  expect(lines[later + 1]).toBe("RIGHT")
+  // Sorting a whole timestamp tie is unbounded too. Only bounded outer merge inputs and
+  // the independent modern target-membership projection may require temporary ordering.
+  const legacyParents = new Set(
+    nodes.filter((row) => /^SEARCH e\b/.test(row.detail)).map((row) => row.parent),
+  )
+  expect(
+    nodes.some(
+      (row) => legacyParents.has(row.parent) && /USE TEMP B-TREE FOR ORDER BY/.test(row.detail),
+    ),
+  ).toBe(false)
   for (const side of ["before", "after"] as const) {
     const probe = query[side](deep)
     expect(details(probe.sql, probe.params)).toMatch(

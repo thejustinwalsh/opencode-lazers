@@ -298,11 +298,23 @@ function rangeQuery(
         input.mode === "before" ? "before" : "after",
         input.mode === "from",
       )
+      // A range fixes its preceding terms by equality. Ordering by those expressions again
+      // makes SQLite sort timestamp ties instead of reading the expression index in order.
+      // Bound each suffix-ordered input before the final merge restores the complete order.
+      const bound = input.limit + input.offset
+      const branches = ranges.map(
+        (range, index) =>
+          `SELECT ${select} FROM (
+            SELECT ${select} FROM ${source.table}
+            WHERE ${conditions[0]} AND (${range.sql})
+            ORDER BY ${orderBy(terms.slice(index), reversed)} LIMIT ?
+          )`,
+      )
       return {
         query: {
-          sql: `${ranges.map((range) => `SELECT ${select} FROM ${source.table} WHERE ${conditions[0]} AND (${range.sql})`).join(" UNION ALL ")} ORDER BY ${orderBy(terms, reversed)} LIMIT ? OFFSET ?`,
+          sql: `${branches.join(" UNION ALL ")} ORDER BY ${orderBy(terms, reversed)} LIMIT ? OFFSET ?`,
           params: ranges
-            .flatMap((range) => [...filter.params, ...range.params])
+            .flatMap((range) => [...filter.params, ...range.params, bound])
             .concat(input.limit, input.offset),
         },
         reversed,

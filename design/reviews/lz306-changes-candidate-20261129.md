@@ -36,7 +36,7 @@ there. No production code deletes plan nodes, and SQLite refuses to delete one t
 | A landing stays in `task_events` without its node    | The Tasks/Trajectory timeline can also show that landing. Other transitions still leave. Deleting the transition still deletes the row |
 | `TASK_EVENTS_GENERATION` 1 → 2                       | One paced rewrite at first start restores any landing an older copy dropped. Existing rows stay readable meanwhile                     |
 | Index created if absent, module generation unchanged | No table rebuild; an older plugin copy can still open the database                                                                     |
-| Integer time in the index                            | SQLite merges the two reads instead of sorting history. Only landings sharing the edge's exact timestamp are sorted                    |
+| Integer time in the index                            | SQLite merges indexed reads. The follow-up below also removes unbounded sorting inside timestamp ties                                  |
 
 `src/events/**` is outside the recorded write scope. The scope amendments for `transition-indexes*` are unused.
 
@@ -83,3 +83,15 @@ src/storage test/code-review` and a later `test/code-review test/trajectory src/
 4. Review a landed range, land again: the new head appears without reopening. Choose it under Since.
 5. Change the target's PR: labels update. Reload the service once with Changes open: same window, one stream.
 6. First start: confirm `task-events` reaches ready at generation 2 and landings stay listed.
+
+## Architect follow-up
+
+Main `1903193ba` is composed into this same takeover checkout. Execution scope now includes
+`src/events/**`; the direct-transition mechanism in older advice is superseded.
+
+Read-only review found that an indexed seek still sorted every remaining row sharing the cursor's
+timestamp before applying its limit. The correction drops equality-fixed ordering terms inside
+each disjoint range and limits each input to `limit + offset` before restoring total outer order.
+The actual-source regression counts rows evaluated for 100 and 100,000 tied landings in both
+directions, including an offset. Temporary ordering of an unbounded legacy range is rejected;
+bounded outer ordering and the separate target-membership projection remain permitted.
