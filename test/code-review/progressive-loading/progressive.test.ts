@@ -110,7 +110,9 @@ test("verified source renders before delayed optional analysis and remains after
       return text.join("\n")
     }
     expect(sourceText()).toContain("toLowerCase")
-    const target = session.files()[Math.floor(session.files().length / 2)]!.path
+    const target = "src/retained-09.ts"
+    await session.ensureSource(target)
+    expect(session.textsOf(target)?.head).toContain("retained9Line14")
     browser.__handle.scrollTo({ type: "item", id: target, align: "start", behavior: "instant" })
     // Enrichment is published while the jump is still pending in Pierre's next frame.
     release()
@@ -121,6 +123,7 @@ test("verified source renders before delayed optional analysis and remains after
     const targetTop = browser.__handle.topOf(target)
     expect(targetTop).toBeDefined()
     expect(Math.abs(browser.__handle.scrollTop() - targetTop!)).toBeLessThan(2)
+    expect(sourceText()).toContain("retained9Line14")
     browser.__dispose()
   } finally {
     release()
