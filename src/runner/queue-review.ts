@@ -68,17 +68,18 @@ export class QueueReview {
     return this.core.directory
   }
 
+  /**
+   * Each Architect is asked about the waits of the plans it owns now. One that is busy, waiting for
+   * a human or unreadable keeps only its own waits.
+   */
   async requestQueueReview(waits: QueueWait[], fence: number) {
     const current = () => {
-      const waiting = new Map<string, QueueWait>(
-        waits
-          .filter(
-            ({ planID }) =>
-              this.store.plan(planID)?.state === "running" &&
-              !this.store.effectiveDispatchPause(planID),
-          )
-          .map((wait) => [wait.planID, wait]),
-      )
+      const waiting = new Map<string, { wait: QueueWait; owner: string }>()
+      for (const wait of waits) {
+        const plan = this.store.plan(wait.planID)
+        if (plan?.state === "running" && !this.store.effectiveDispatchPause(wait.planID))
+          waiting.set(wait.planID, { wait, owner: plan.owner })
+      }
       // A delivered notice is not resolution. Revisit unfinished review on the normal cadence.
       for (const plan of this.store.runnablePlans(new Set(), [
         "blocked",
@@ -86,13 +87,48 @@ export class QueueReview {
         "cleanup-blocked",
       ])) {
         if (!this.store.effectiveDispatchPause(plan.id))
-          waiting.set(plan.id, { planID: plan.id, state: plan.state })
+          waiting.set(plan.id, {
+            wait: { planID: plan.id, state: plan.state },
+            owner: plan.owner,
+          })
       }
-      return [...waiting.values()]
+      const owners = new Map<string, QueueWait[]>()
+      for (const { wait, owner } of waiting.values())
+        if (owner) owners.set(owner, [...(owners.get(owner) ?? []), wait])
+      return owners
     }
-    const waiting = current()
-    const anchor = waiting[0]
-    if (!anchor) return
+    const failures: unknown[] = []
+    for (const [owner, waiting] of current())
+      try {
+        await this.requestOwnerReview(owner, waiting, () => current().get(owner), waits, fence)
+      } catch (error) {
+        failures.push(error)
+      }
+    if (failures.length) throw failures[0]
+  }
+  /** The plans and tasks an owner's waits depend on, through other waiting plans, and its own plans. */
+  private reviewDependencies(owner: string, waiting: QueueWait[], waits: QueueWait[]) {
+    const byPlan = new Map(waits.map((wait) => [wait.planID, wait]))
+    const plans = new Set(waiting.map((wait) => wait.planID))
+    const tasks = new Set<string>()
+    for (const planID of plans) {
+      const wait = byPlan.get(planID)
+      for (const id of wait?.prerequisitePlanIDs ?? []) plans.add(id)
+      for (const id of wait?.reservationTaskIDs ?? []) tasks.add(id)
+    }
+    return {
+      plan: (planID: string) => plans.has(planID) || this.store.plan(planID)?.owner === owner,
+      task: (taskID: string) => tasks.has(taskID),
+    }
+  }
+  private async requestOwnerReview(
+    owner: string,
+    waiting: QueueWait[],
+    current: () => QueueWait[] | undefined,
+    waits: QueueWait[],
+    fence: number,
+  ) {
+    const anchor = waiting[0]!
     const review = { waiting }
     const event = "QUEUE_REVIEW_REQUESTED"
     const prior = this.store.read((db) =>
@@ -113,17 +149,28 @@ export class QueueReview {
     if (prior?.state === "pending") return
     const needsReview = waiting.some((wait) => wait.state !== undefined)
     const reviewPlans = new Set(waiting.map((wait) => wait.planID))
+    const dependencies = this.reviewDependencies(owner, waiting, waits)
+    // Another owner's work holds this review only where one of its waits depends on it.
+    const related = () =>
+      this.store
+        .activeProjectAttempts()
+        .filter(
+          (attempt) => dependencies.plan(attempt.plan_id) || dependencies.task(attempt.task_id),
+        )
     const checking = () =>
       verificationActivitiesForDatabase(this.store.repository.path).some(
         (activity) =>
           activity.metadata.projectDirectory === this.directory &&
           activity.state === "running" &&
-          (!needsReview ||
-            (typeof activity.metadata.planID === "string" &&
-              reviewPlans.has(activity.metadata.planID))),
+          (typeof activity.metadata.planID === "string"
+            ? needsReview
+              ? reviewPlans.has(activity.metadata.planID)
+              : dependencies.plan(activity.metadata.planID) ||
+                related().some((attempt) => attempt.plan_id === activity.metadata.planID)
+            : !needsReview),
       )
     if (checking()) return
-    const active = this.store.activeProjectAttempts()
+    const active = related()
     for (const attempt of needsReview ? [] : active) {
       const session = await this.host.session(attempt.session_id)
       if (
@@ -134,8 +181,6 @@ export class QueueReview {
       )
         return
     }
-    const owner = this.store.plan(anchor.planID)?.owner
-    if (!owner) return
     const architect = await this.host.session(owner)
     if (
       architect?.busy ||
@@ -159,19 +204,16 @@ export class QueueReview {
     this.store.fenced(this.owner, fence, () => {
       if (
         checking() ||
-        this.store.plan(anchor.planID)?.owner !== owner ||
         JSON.stringify(current()) !== JSON.stringify(waiting) ||
-        this.store
-          .activeProjectAttempts()
-          .some(
-            (attempt) =>
-              !active.some(
-                (observed) =>
-                  observed.id === attempt.id &&
-                  observed.message_id === attempt.message_id &&
-                  observed.state === attempt.state,
-              ),
-          )
+        related().some(
+          (attempt) =>
+            !active.some(
+              (observed) =>
+                observed.id === attempt.id &&
+                observed.message_id === attempt.message_id &&
+                observed.state === attempt.state,
+            ),
+        )
       )
         return
       const requestedAt = this.now()

@@ -135,7 +135,12 @@ function activityWhere(filter: ActivityFilter) {
 }
 
 /** What the scheduler needs to order and pick a plan; the body is loaded on demand. */
-export type RunnablePlan = { id: string; state: PlanLifecycleState; queue_rank: number }
+export type RunnablePlan = {
+  id: string
+  state: PlanLifecycleState
+  owner: string
+  queue_rank: number
+}
 export type NodeRow = {
   plan_id: string
   task_id: string
@@ -1688,7 +1693,7 @@ export class RunnerStore {
       const page: Candidate[] = this.read((db) =>
         db
           .query<Candidate, (string | number)[]>(
-            `SELECT id,state,${queueRank} AS queue_rank,
+            `SELECT id,state,owner,${queueRank} AS queue_rank,
            ${planPrioritySortSQL("body")} AS priority,rowid AS sequence
            FROM runner_plans WHERE project_directory=?
            ${states.length ? `AND state NOT IN (${states.map(() => "?").join(",")})` : ""}
