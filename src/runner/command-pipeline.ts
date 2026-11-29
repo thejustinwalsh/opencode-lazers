@@ -659,9 +659,10 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
       return status === "retrying"
     case "amend-scope":
       return (
-        status === "scope-amended" &&
-        Array.isArray(outcome?.instructionUpdates) &&
-        outcome.instructionUpdates.length > 0
+        status === "scope-narrowed" ||
+        (status === "scope-amended" &&
+          Array.isArray(outcome?.instructionUpdates) &&
+          outcome.instructionUpdates.length > 0)
       )
     case "retained-repair":
       return status === "retained-repair-requested"

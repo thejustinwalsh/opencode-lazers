@@ -13,6 +13,12 @@ export type ScopeModel = {
   create: readonly { path: string; purpose: string }[]
   protected: readonly string[]
   released?: readonly string[]
+  /**
+   * The Architect narrowed the edit scope (`amend-scope` with `scopeReplacement`): only `edit` and
+   * `create` authorize a change. Nothing is inferred beside them (no allowed-new folder files, no
+   * companion tests), because the narrowed reservation covers exactly `edit` plus `create`.
+   */
+  strict?: boolean
 }
 
 export type ChangeStatus = "added" | "modified" | "deleted"
@@ -38,6 +44,9 @@ function matches(pattern: string, path: string): boolean {
 
 const normalize = (pattern: string) => pattern.replaceAll("\\", "/").replace(/^\.\//, "")
 const WILDCARD = /[*?{}[\]!]/
+
+/** Whether a scope pattern covers a repository path. */
+export const patternMatches = (pattern: string, path: string) => matches(normalize(pattern), path)
 
 /** Every path the worker may not touch regardless of scope: outside the repository. */
 function escapesRepository(path: string): boolean {
@@ -134,6 +143,7 @@ export function classifyChange(change: ScopeChange, model: ScopeModel): Classifi
   if (original.some((pattern) => matches(normalize(pattern), path))) return result("in-scope")
   if (model.edit.some((pattern) => matches(normalize(pattern), path)))
     return result("in-scope", true)
+  if (model.strict) return result("divergence")
   const scoped = [...model.edit, ...model.create.map((entry) => entry.path)].map(normalize)
   const directories = [
     ...model.edit.map(patternDirectory),

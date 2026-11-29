@@ -28,11 +28,12 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
   }
   const amendment = detail.activity?.findLast((event) => event.event === "SCOPE_AMENDED")
   let amendedScope: string[] = []
+  let narrowed = false
   if (amendment) {
     try {
-      amendedScope = TaskProposalSchema.shape.writeScope.parse(
-        JSON.parse(amendment.payload).writeScope,
-      )
+      const payload = JSON.parse(amendment.payload)
+      amendedScope = TaskProposalSchema.shape.writeScope.parse(payload.writeScope)
+      narrowed = Array.isArray(payload.baseline)
     } catch {
       // Malformed historical metadata must not invent an execution authorization.
     }
@@ -80,19 +81,30 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
           `${item.id}: ${item.assertion}\n  Evidence: ${item.evidence.map((e) => (e.kind === "verification" ? e.verificationID : e.reference)).join("; ")}`,
       ),
     ) +
-    section("Write scope", proposal.writeScope) +
+    (narrowed
+      ? section(
+          "Write scope (narrowed by the Architect; replaces the original write scope; specification unchanged)",
+          amendedScope,
+        )
+      : section("Write scope", proposal.writeScope)) +
     section(
       "Expected new files and folders (create)",
       (proposal.createScope ?? []).map((entry) => `${entry.path} — ${entry.purpose}`),
     ) +
     section("Protected (do not touch)", proposal.protectedScope ?? []) +
-    (proposal.createScope?.length || proposal.protectedScope?.length || proposal.writeScope.length
-      ? "\n\nScope: Write scope lists the existing files you may edit. New files beside them, or in the expected folders above, are fine; put new behavior in a well-named new file instead of growing a large one. Protected paths are off limits. If you must change an existing file outside the write scope, do it only when necessary and say why in one line in your final message."
-      : "") +
-    section(
-      "Authorized execution scope (additive amendment; specification unchanged)",
-      amendedScope,
-    ) +
+    (narrowed
+      ? "\n\nScope: Only the narrowed write scope and the expected new files and folders above are authorized; nothing beside them is implied. Protected paths are off limits. Ask the Architect to widen the scope before touching anything else."
+      : proposal.createScope?.length ||
+          proposal.protectedScope?.length ||
+          proposal.writeScope.length
+        ? "\n\nScope: Write scope lists the existing files you may edit. New files beside them, or in the expected folders above, are fine; put new behavior in a well-named new file instead of growing a large one. Protected paths are off limits. If you must change an existing file outside the write scope, do it only when necessary and say why in one line in your final message."
+        : "") +
+    (narrowed
+      ? ""
+      : section(
+          "Authorized execution scope (additive amendment; specification unchanged)",
+          amendedScope,
+        )) +
     section("Exclusions", proposal.exclusions) +
     section("Constraints", proposal.constraints) +
     section("Assumptions", proposal.assumptions) +

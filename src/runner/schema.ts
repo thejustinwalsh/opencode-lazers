@@ -391,6 +391,12 @@ export const CommandInput = z
       .describe(
         "Exact supplemental scope patterns to revoke for stopped work; original task scope remains.",
       ),
+    scopeReplacement: TaskProposalSchema.shape.writeScope
+      .min(1)
+      .optional()
+      .describe(
+        "amend-scope only, alone: narrow-only replacement of the task's whole effective edit scope (original plus amendments). Each pattern is an exact file or literal folder subtree (dir/**) the current edit scope covers. Allowed for an unstarted task, or its active isolated attempt whose committed, staged, unstaged and untracked changes all stay covered by the replacement or the unchanged createScope; uncovered paths are listed and nothing is discarded. createScope and protectedScope are unchanged and naming a protected path releases nothing. Afterwards only edit and create paths are authorized (no implied files beside them); the previous reservation stays held until the scope instruction reaches the worker. Widen later with scopeAdditions.",
+      ),
     artifact: z
       .string()
       .max(128)
@@ -483,6 +489,15 @@ export const CommandInput = z
         code: "custom",
         path: ["scopeRemovals"],
         message: "Scope removals require amend-scope",
+      })
+    if (
+      input.scopeReplacement &&
+      (input.action !== "amend-scope" || input.scopeAdditions || input.scopeRemovals)
+    )
+      context.addIssue({
+        code: "custom",
+        path: ["scopeReplacement"],
+        message: "A scope replacement is its own amend-scope, without additions or removals",
       })
     if (input.action === "retained-repair") {
       if (!input.taskID || !input.attemptID || !input.artifact || !input.reason?.trim())
