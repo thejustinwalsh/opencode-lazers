@@ -243,19 +243,29 @@ export class RuntimeJournal {
         .query<EffectRow, [string]>("SELECT * FROM runner_effects WHERE id=?")
         .get(baseID)
       if (existing) {
-        // A verification effect is re-runnable: once its earlier run was
-        // superseded (no receipt), the same check runs again on the candidate.
-        if (!isRerunnableEffect(kind))
-          throw new Error(`Existing ${kind} effect must be reconciled, never replayed`)
+        // An earlier run that was superseded (its result is absent) runs again: a check on the
+        // candidate, a session or prompt under the same native id.
         const runs = db
-          .query<{ id: string; state: string }, [string, string, string]>(
-            "SELECT id,state FROM runner_effects WHERE plan_id=? AND kind=? AND payload=?",
+          .query<
+            { count: number; closed: number },
+            [number, string, string, string, string, string]
+          >(
+            `SELECT count(*) AS count,
+               coalesce(sum(state='failed' AND (?=1 OR coalesce(json_extract(receipt,'$.superseded'),0)=1)),0) AS closed
+             FROM runner_effects WHERE plan_id=? AND kind=? AND payload=?
+               AND (id=? OR id LIKE ?||':%')`,
           )
-          .all(planID, kind, JSON.stringify(payload))
-          .filter((row) => row.id === baseID || row.id.startsWith(`${baseID}:`))
-        if (runs.some((row) => row.state !== "failed"))
+          .get(
+            Number(isRerunnableEffect(kind)),
+            planID,
+            kind,
+            JSON.stringify(payload),
+            baseID,
+            baseID,
+          )!
+        if (runs.closed !== runs.count)
           throw new Error(`Existing ${kind} effect must be reconciled, never replayed`)
-        id = `${baseID}:${runs.length}`
+        id = `${baseID}:${runs.count}`
       }
       db.query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'intended',?,NULL,?)").run(
         id,

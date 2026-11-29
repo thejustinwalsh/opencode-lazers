@@ -216,8 +216,27 @@ next scheduler tick.
 When reconciliation finds no receipt, the effect moves to `failed` with
 `superseded: true` (`EFFECT_SUPERSEDED`) and the same check runs again on the
 current candidate under a new effect ID. `reconcile` no longer refuses while only
-these effects are uncertain. Prompt, session and worktree effects keep the
-journal: they are never replayed without a receipt.
+these effects are uncertain.
+
+### Uncertain prompts, sessions, worktrees and scope instructions
+
+Each step observes every unresolved effect, not only the first. What the host
+shows decides:
+
+| Observation                                                                                | Result                                                                      |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| The result exists (message, session, worktree at its base)                                 | `completed`                                                                 |
+| The attempt was cancelled or failed                                                        | `failed`, superseded                                                        |
+| `intended` (interrupted by a reload, or begun again by `reconcile`) and absent             | runs again in the same attempt under the same native id                     |
+| The worker is busy, waiting, archived or foreign, or a worktree at another commit is there | `uncertain`, held                                                           |
+| `uncertain` and absent                                                                     | stays held until `reconcile` (`uncertain -> intended`, `EFFECT_REOBSERVED`) |
+
+OpenCode v2.4.2 returns the existing record for a repeated prompt or session id
+(`SessionInbox.reconcile`, `Session.create`), so running one again admits it once.
+A `completed` or superseded effect ends the hold that names it
+(`EFFECT_HOLD_RELEASED`) when nothing else is unresolved. A plan set running over
+an effect that still cannot settle is held again, with a notice. A prompt whose
+worker session no longer exists fails its attempt, which `retry` replaces.
 
 ### The owner is advisory; routing is cost-aware
 
@@ -516,7 +535,7 @@ notifying --notice steered into the busy worker--> awaiting-handoff
 stopping <---------------------------------------------+
     | worker quiet, or 60 s after interrupt: WIP tree snapshot under
     v refs/lazers/takeover/<id>, worker attempt -> cancelled, task and plan -> running
-taken-over      (cancelled: plan cancellation)
+taken-over      (cancelled: plan cancellation, or the task was accepted meanwhile)
 ```
 
 The notice is claimed in the row before it is sent and never resent. The scheduler advances
@@ -547,11 +566,14 @@ submitted. A repair attempt is a new attempt and a retained repair a new input a
 neither collides the same way. A submission is also accepted from a `verifying` attempt whose
 verification is held, which makes `takeover-submit` the exit from any verify-time hold.
 
-A takeover attempt's liveness is the Architect session in `policy.takeover.architectSessionID`,
-never its synthetic session: `settleStaleAttempts` skips takeover attempts. When that Architect
-session is gone or archived while the attempt is `running`, the plan holds with "Takeover
+A takeover attempt belongs to the plan's current Architect, never to its synthetic session:
+`settleStaleAttempts` skips takeover attempts. When the Architect that started it is gone or
+archived, the plan's live owner is told once (`TAKEOVER_OWNER_CHANGED`, notice
+`takeover-continued`) and the plan keeps running. With no live owner the plan holds with "Takeover
 abandoned: …" (family `takeover-abandoned`, actions `takeover-submit` and `cancel`;
-`TAKEOVER_ABANDONED`), which the recovery bundle lists; any live Architect continues. The only
+`TAKEOVER_ABANDONED`), which the recovery bundle lists; any live Architect continues. While the
+attempt is `running` the queue review wakes an idle Architect on its normal cadence. A takeover
+attempt receives no scope instruction; one recorded by an earlier build settles skipped. The only
 other exits are acceptance and plan cancellation (the absent synthetic session settles it
 `cancelled`). Every other consumer of absent sessions (auto-resume, interrupted and missing-worker
 handling, `HOST_ACTIVE_STALE` usage reads) runs only through worker observation, which takeover

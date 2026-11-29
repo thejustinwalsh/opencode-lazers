@@ -14,6 +14,7 @@ import { nativeWorktreeFailureFromReceipt } from "./startup-recovery.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
 import type { CheckActivities } from "./check-activities.ts"
 import type { EffectRow } from "./store.ts"
+import type { VerificationReview } from "./verification-review.ts"
 import type { RetickRequest } from "./runtime-core.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
@@ -23,6 +24,7 @@ export type EffectReconciliationDeps = {
   supersedeEffect: RuntimeJournal["supersedeEffect"]
   uncertain: RuntimeJournal["uncertain"]
   hold: RuntimeJournal["hold"]
+  failAttempt: VerificationReview["failAttempt"]
   receipt: RuntimeJournal["receipt"]
   checkActivity: CheckActivities["checkActivity"]
   resumeStartupRecovery: (
@@ -43,6 +45,7 @@ export type EffectReconciliationDeps = {
 export class EffectReconciliation {
   private readonly supersedeEffect: EffectReconciliationDeps["supersedeEffect"]
   private readonly uncertain: EffectReconciliationDeps["uncertain"]
+  private readonly failAttempt: EffectReconciliationDeps["failAttempt"]
   private readonly hold: EffectReconciliationDeps["hold"]
   private readonly receipt: EffectReconciliationDeps["receipt"]
   private readonly checkActivity: EffectReconciliationDeps["checkActivity"]
@@ -55,6 +58,7 @@ export class EffectReconciliation {
   ) {
     this.supersedeEffect = (...args) => deps.supersedeEffect(...args)
     this.uncertain = (...args) => deps.uncertain(...args)
+    this.failAttempt = (...args) => deps.failAttempt(...args)
     this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
     this.checkActivity = (...args) => deps.checkActivity(...args)
@@ -233,7 +237,11 @@ export class EffectReconciliation {
   }
   async reconcileSessionEffect(effect: EffectRow, payload: any, fence: number): Promise<boolean> {
     const session = await this.host.session(payload.sessionID)
-    if (!session) return false
+    if (!session) {
+      if (!this.mayRunAgain(effect)) return false
+      this.supersedeEffect(effect, "The host has no such session; it is created again", fence)
+      return true
+    }
     this.receipt(effect, { sessionID: session.id, reconciled: true }, fence)
     return true
   }
@@ -295,7 +303,50 @@ export class EffectReconciliation {
       })
       return true
     }
-    return false
+    return this.runPromptAgain(effect, payload, fence)
+  }
+  /**
+   * The message is in neither the transcript nor, with nothing pending, the inbox. An idle worker
+   * of this attempt is prompted again with the same id, which OpenCode admits once. A busy,
+   * waiting or foreign session is left alone.
+   */
+  private async runPromptAgain(effect: EffectRow, payload: any, fence: number): Promise<boolean> {
+    if (!this.mayRunAgain(effect)) return false
+    const session = await this.host.session(payload.sessionID)
+    const attempt = this.store
+      .attempts(effect.plan_id)
+      .find((item) => item.id === effect.attempt_id)
+    if (!attempt || !this.mayRunAgain(effect)) return false
+    if (!session) {
+      this.supersedeEffect(effect, "The worker session no longer exists", fence)
+      this.failAttempt(
+        this.store.plan(effect.plan_id)!,
+        attempt,
+        "Owned worker session definitively missing",
+      )
+      return true
+    }
+    if (
+      session.archived ||
+      session.busy ||
+      session.pendingInput ||
+      session.observationUnstable ||
+      (session.pendingPermissions ?? 0) > 0 ||
+      (session.pendingForms ?? 0) > 0 ||
+      session.projectID !== this.projectID ||
+      session.metadata?.lazersAttemptID !== attempt.id
+    )
+      return false
+    this.supersedeEffect(effect, "The host has no such input; it is sent again", fence)
+    return true
+  }
+  /** An interrupted or re-requested effect of live work, on a running plan. */
+  private mayRunAgain(effect: EffectRow): boolean {
+    return (
+      effect.state === "intended" &&
+      this.store.plan(effect.plan_id)?.state === "running" &&
+      !this.attemptStopped(effect)
+    )
   }
   async reconcileWorktreeEffect(effect: EffectRow, payload: any, fence: number): Promise<boolean> {
     const nativeFailure =
@@ -306,10 +357,26 @@ export class EffectReconciliation {
     const nativeWorktrees = await this.host.worktrees()
     // A typed native failure is affirmative terminal evidence, not a lost
     // success response. It can never be promoted to a ready workspace.
-    if (nativeFailure) return true
-    const candidates = await worktreeReconcileCandidates(effect, payload, nativeWorktrees)
-    if (candidates.length !== 1) return false
-    const workspace = candidates[0]!
+    if (nativeFailure && effect.state === "uncertain") return !this.attemptStopped(effect)
+    if (
+      effect.kind.startsWith("adoption-") &&
+      effect.state === "intended" &&
+      !this.store.activeAdoptions(effect.plan_id).some((item) => item.id === payload.adoptionID)
+    ) {
+      this.supersedeEffect(effect, "Its adoption has ended", fence)
+      return true
+    }
+    const present = nativeWorktrees.filter((directory) =>
+      worktreeEffectMatches(effect, payload, directory),
+    )
+    const candidates = await worktreeReconcileCandidates(effect, payload, present)
+    const workspace =
+      !present.length && this.mayRunAgain(effect)
+        ? await this.createWorktreeAgain(payload)
+        : candidates.length === 1
+          ? candidates[0]!
+          : undefined
+    if (!workspace) return false
     if (effect.attempt_id)
       this.store.fenced(this.owner, fence, (db) =>
         db
@@ -327,6 +394,13 @@ export class EffectReconciliation {
     if (startupRecoveryReason && effect.attempt_id)
       this.resumeStartupRecovery(effect, fence, workspace, startupRecoveryReason)
     return true
+  }
+  /** Nothing exists at the reserved path: the same worktree is created there. */
+  private async createWorktreeAgain(payload: { workspace: string; base: string }) {
+    const workspace = await this.host.worktree({ directory: payload.workspace, base: payload.base })
+    if ((await gitAsync(workspace, ["rev-parse", "HEAD"])) !== payload.base)
+      throw new Error("Host worktree did not use the admitted starting revision")
+    return workspace
   }
   /** Drops the in-memory activity record of a check the reconciler has now settled. */
   forgetCheckActivity(effect: EffectRow, activityIdentity: unknown) {
@@ -444,18 +518,24 @@ function startupWorktreeRecoveryReason(
   }
 }
 
+function worktreeEffectMatches(
+  effect: EffectRow,
+  payload: { workspace: string },
+  directory: string,
+): boolean {
+  return effect.kind === "worktree-recovery"
+    ? directory === payload.workspace
+    : isStartupWorktreeCandidate(payload.workspace, directory)
+}
+
 /** Native worktrees at the effect's base commit (clean ones only, for adoption worktrees). */
 async function worktreeReconcileCandidates(
   effect: EffectRow,
   payload: { workspace: string; base: string },
-  nativeWorktrees: readonly string[],
+  present: readonly string[],
 ) {
   const possibleCandidates: string[] = []
-  for (const directory of nativeWorktrees.filter((directory) =>
-    effect.kind === "worktree-recovery"
-      ? directory === payload.workspace
-      : isStartupWorktreeCandidate(payload.workspace, directory),
-  ))
+  for (const directory of present)
     if (
       existsSync(directory) &&
       (await gitAsync(directory, ["rev-parse", "HEAD"])) === payload.base

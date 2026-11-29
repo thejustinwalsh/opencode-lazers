@@ -100,6 +100,7 @@ export const runnerTransitions: Record<string, string> = {
   EFFECT_HOLD_RELEASED: "Hold released",
   EFFECT_INTENDED: "Action started",
   EFFECT_NOT_SENT: "Action not sent",
+  EFFECT_REOBSERVED: "Action checked again",
   EFFECT_SUPERSEDED: "Action superseded",
   FAIL: "Failed",
   FALLOW_UNAVAILABLE: "Code analysis unavailable",

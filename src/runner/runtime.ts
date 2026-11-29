@@ -342,6 +342,7 @@ export class TaskRuntime {
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
       hold: (...args) => this.journal.hold(...args),
+      failAttempt: (...args) => this.verificationReview.failAttempt(...args),
       receipt: (...args) => this.journal.receipt(...args),
       checkActivity: (...args) => this.checkActivities.checkActivity(...args),
       resumeStartupRecovery: (...args) => this.startupSettlement.resumeStartupRecovery(...args),
