@@ -145,3 +145,23 @@ waives nor fixes them. The 193 pass / 2 fail run did not pass.
   `src/runner/retained-reverify.test.ts`. That test's
   `spyOn(crypto, "randomUUID")` leaves the property non-configurable, so this is
   a test-isolation failure.
+
+## Aggregate check on combined main `6d5ede745`
+
+Tree: `6d5ede745cc0b585f1f89d74593b1177434200ce`. It contains `9224f00cf` and
+`499f09755`, and Root's test-reliability fixes `16ad629f` and `7c9d5e6d`.
+`16ad629f` resolves the `discussion` goal entry and makes the goal map
+type-safe. `7c9d5e6d` restores the exact `crypto.randomUUID` descriptor and
+makes the upgrade fixture use the plan ID the store returns.
+
+Same aggregate command as the earlier wider run. Each exit status was taken
+directly from the shell:
+
+| Command                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Exit | Result                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ----------------------------------------------- |
+| `bun test --timeout 120000 src/runner/runtime-retained-repair.test.ts src/runner/scope-narrowing/ test/delegated-capacity/ src/storage/installation/ test/upgrade/ src/runner/runtime-scope.test.ts src/runner/scheduling-selection.test.ts src/runner/retained-reverify.test.ts src/runner/lifecycle-machines.test.ts src/runner/lifecycle-dead-ends.test.ts src/runner/failed-resume.test.ts src/runner/interrupted-continuation.test.ts src/runner/adopted-descendant.test.ts` | 0    | 195 pass, 0 fail, 2835 expect() calls, 16 files |
+| `bun run verify`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 0    | formatted, no type errors                       |
+| `git diff --check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 0    | clean                                           |
+
+The earlier 193 pass / 2 fail result on `9224f00cf` still stands as a record of
+that tree. On `6d5ede745`, both failures recorded there no longer reproduce.
