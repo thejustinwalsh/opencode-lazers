@@ -43,13 +43,15 @@ export function proveNarrowing(
       "Scope narrowing requires an unstarted task or its active isolated attempt; stopped work keeps its scope",
     )
   // The shared checkout by recorded mode or by physical location (aliases and symlinks resolve;
-  // an unreadable location counts as shared). Per-plan homes would compare against the plan's
-  // resolved home here instead of the project directory.
+  // an unreadable location counts as shared). Both the canonical checkout and the saved plan
+  // home remain user-owned shared locations, never isolated worker resources.
   if (
     active.length &&
     (JSON.parse(plan.body).workspaceMode === "shared" ||
-      active.some((attempt) =>
-        samePhysicalWorkspace(attempt.workspace, store.repository.projectDirectory),
+      active.some(
+        (attempt) =>
+          samePhysicalWorkspace(attempt.workspace, store.repository.projectDirectory) ||
+          samePhysicalWorkspace(attempt.workspace, store.planWorkspaceDirectory(plan.id)),
       ))
   )
     throw new Error("Scope narrowing is refused for work in the shared checkout")

@@ -11,6 +11,7 @@ import type { VerificationTimeoutAmendment } from "./verification-timeout.ts"
 import type { DelegatedAgentStatus } from "./delegated-agent-capacity.ts"
 import { PlanInput, type ExecutionPlanWait } from "./schema.ts"
 import { planIs } from "./identity-read.ts"
+import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 
 type DelegatedAgentInspection = DelegatedAgentStatus & {
   queuedRunnerTasks: Array<{ planID: string; taskID: string }>
@@ -237,6 +238,52 @@ function waitingOnCompact(store: RunnerStore, plan: Pick<PlanRow, "bodyValid" | 
     }
   }
   return store.waitingOnPlanFacts(prerequisites)
+}
+
+function planWorkspaceInspection(
+  store: RunnerStore,
+  plan: { id: string; body: string },
+  nodes: Array<{ task_id: string }>,
+) {
+  const parsed = PlanInput.safeParse(json(plan.body))
+  const home = parsed.success ? parsed.data.home : undefined
+  const targetStore = new CodeReviewIntegrationTargetStore(store.repository)
+  const targets = nodes.flatMap((node) => {
+    const selected = targetStore.targetForTask(node.task_id)
+    return selected
+      ? [
+          {
+            taskID: node.task_id,
+            target: selected.target,
+            observedHead: selected.observedHead,
+          },
+        ]
+      : []
+  })
+  return {
+    origin: home
+      ? {
+          creatorSessionID: home.creatorSessionID,
+          directory: home.directory,
+          branch: home.branch,
+          startingRevision: home.sourceHead,
+        }
+      : null,
+    executionHome: home
+      ? {
+          kind: "bound" as const,
+          directory: home.directory,
+          branch: home.branch,
+          sourceMode: home.sourceMode,
+        }
+      : {
+          kind: "legacy-canonical" as const,
+          directory: store.repository.projectDirectory,
+        },
+    observed:
+      store.latestTransition<Record<string, unknown>>(plan.id, null, "PLAN_HOME_OBSERVED") ?? null,
+    targets,
+  }
 }
 
 /**
@@ -659,6 +706,7 @@ export function inspectPlan(
     const prerequisiteFacts = waitingOnPlans(store, detail.plan)
     return {
       ...detail,
+      planWorkspace: planWorkspaceInspection(store, detail.plan, detail.nodes),
       waitingOnPlans: prerequisiteFacts.plans,
       waitingOnPlansCount: prerequisiteFacts.count,
       waitingOnPlansComplete: prerequisiteFacts.complete,

@@ -14,6 +14,7 @@ import type { ComparisonBlob, ComparisonFile } from "./store.ts"
 import { captureLive } from "./live-capture.ts"
 import { gitFileEntry, liveFileRows } from "./inventory.ts"
 import type { CodeReviewBaselineStore } from "../analysis/baselines.ts"
+import { resolvePlanComparisonRange } from "./plan-range.ts"
 
 export type ReviewAttempt = Pick<
   AttemptRow,
@@ -364,7 +365,7 @@ export class CodeReviewSelectionResolver {
     nodes: NodeRow[],
     signal: AbortSignal,
   ): Promise<ResolvedPlan> {
-    if (!plan.artifact) throw new Error("Plan has no combined artifact to compare")
+    const range = await resolvePlanComparisonRange(this.repository, body, nodes, signal)
     const taskFiles: Record<string, string[]> = {}
     for (const node of nodes) {
       signal.throwIfAborted()
@@ -373,14 +374,14 @@ export class CodeReviewSelectionResolver {
       if (!attempt) continue
       const base = this.taskChainBase(attempt)
       taskFiles[node.task_id] = (
-        await diffPaths(this.repository.projectDirectory, base, node.artifact, signal)
+        await diffPaths(range.directory, base, node.artifact, signal)
       ).sort()
     }
     const dependencies = body.dependencies.map((dependency) => ({
       prerequisite: dependency.prerequisite,
       successor: dependency.successor,
     }))
-    return { base: body.baseCommit, head: plan.artifact, nodes, taskFiles, dependencies }
+    return { base: range.base, head: range.head, nodes, taskFiles, dependencies }
   }
 }
 

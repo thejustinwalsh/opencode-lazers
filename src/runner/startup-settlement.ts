@@ -88,7 +88,7 @@ export class StartupSettlement {
       attempt.task_id !== taskID ||
       attempt.plan_id !== plan.id ||
       attempt.state !== "preparing" ||
-      attempt.workspace === this.directory
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
     )
       throw new Error("Startup settlement identity does not match a preparing attempt")
     const effects = this.store.effects(plan.id)
@@ -599,7 +599,7 @@ export class StartupSettlement {
     )
   }
   async startupWorkspaceReady(plan: PlanRow, attempt: AttemptRow, fence: number): Promise<boolean> {
-    if (attempt.workspace === this.directory) return true
+    if (this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)) return true
     const effects = this.store.effects(plan.id).filter((effect) => effect.attempt_id === attempt.id)
     const matchingReceipt = (effect: EffectRow) => {
       if (effect.state !== "completed" || !effect.receipt) return false

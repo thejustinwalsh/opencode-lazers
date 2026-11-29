@@ -4,11 +4,14 @@ export type SchedulingReservation = {
   shared: boolean
   scopes: string[]
   taskID?: string
+  attemptID?: string
+  workspaceKey?: string
 }
 
 export type SchedulingCandidate = {
   taskID: string
   scopes: string[]
+  workspaceKey?: string
 }
 
 export type SchedulingCandidateHold = {
@@ -21,6 +24,19 @@ export type SchedulingSelection = {
   holds: Map<string, SchedulingCandidateHold>
 }
 
+/** Resource/scope conflicts are local to one physical plan-home identity. */
+export function schedulingConflict(
+  candidate: Pick<SchedulingCandidate, "scopes" | "workspaceKey"> & { shared: boolean },
+  reservation: SchedulingReservation,
+): boolean {
+  if (candidate.workspaceKey !== reservation.workspaceKey) return false
+  return (
+    candidate.shared ||
+    reservation.shared ||
+    scopePatternsConflict(reservation.scopes, candidate.scopes)
+  )
+}
+
 /** The runtime and the read-only Tasks projection share this exact resource/order rule. */
 export function selectSchedulingCandidates(
   workspaceMode: "shared" | "isolated",
@@ -30,45 +46,46 @@ export function selectSchedulingCandidates(
   const reservations = [...initialReservations]
   const selectedTaskIDs: string[] = []
   const holds = new Map<string, SchedulingCandidateHold>()
+  const selectedSharedByWorkspace = new Map<string | undefined, string>()
 
   if (workspaceMode === "shared") {
-    if (reservations.length) {
-      const reservationTaskIDs = reservations.flatMap((reservation) =>
-        reservation.taskID ? [reservation.taskID] : [],
+    for (const candidate of candidates) {
+      const conflicts = reservations.filter((reservation) =>
+        schedulingConflict({ ...candidate, shared: true }, reservation),
       )
-      for (const candidate of candidates)
+      if (conflicts.length) {
+        const reservationTaskIDs = conflicts.flatMap((reservation) =>
+          reservation.taskID ? [reservation.taskID] : [],
+        )
         holds.set(candidate.taskID, {
           reason: "The shared checkout is reserved by active work.",
           reservationTaskIDs,
         })
-      return { selectedTaskIDs, holds }
+        continue
+      }
+      const selectedTaskID = selectedSharedByWorkspace.get(candidate.workspaceKey)
+      if (!selectedTaskID) {
+        selectedTaskIDs.push(candidate.taskID)
+        selectedSharedByWorkspace.set(candidate.workspaceKey, candidate.taskID)
+        reservations.push({
+          shared: true,
+          scopes: candidate.scopes,
+          taskID: candidate.taskID,
+          workspaceKey: candidate.workspaceKey,
+        })
+      } else {
+        holds.set(candidate.taskID, {
+          reason: "Shared checkouts dispatch one task at a time.",
+          reservationTaskIDs: [selectedTaskID],
+        })
+      }
     }
-    const [first, ...remaining] = candidates
-    if (first) selectedTaskIDs.push(first.taskID)
-    for (const candidate of remaining)
-      holds.set(candidate.taskID, {
-        reason: "Shared checkouts dispatch one task at a time.",
-        reservationTaskIDs: first ? [first.taskID] : [],
-      })
-    return { selectedTaskIDs, holds }
-  }
-
-  const shared = reservations.find((reservation) => reservation.shared)
-  if (shared) {
-    const reservationTaskIDs = reservations.flatMap((reservation) =>
-      reservation.shared && reservation.taskID ? [reservation.taskID] : [],
-    )
-    for (const candidate of candidates)
-      holds.set(candidate.taskID, {
-        reason: "The shared checkout is reserved by active work.",
-        reservationTaskIDs,
-      })
     return { selectedTaskIDs, holds }
   }
 
   for (const candidate of candidates) {
     const conflicts = reservations.filter((reservation) =>
-      scopePatternsConflict(reservation.scopes, candidate.scopes),
+      schedulingConflict({ ...candidate, shared: false }, reservation),
     )
     if (conflicts.length) {
       holds.set(candidate.taskID, {
@@ -80,7 +97,12 @@ export function selectSchedulingCandidates(
       continue
     }
     selectedTaskIDs.push(candidate.taskID)
-    reservations.push({ shared: false, scopes: candidate.scopes, taskID: candidate.taskID })
+    reservations.push({
+      shared: false,
+      scopes: candidate.scopes,
+      taskID: candidate.taskID,
+      workspaceKey: candidate.workspaceKey,
+    })
   }
   return { selectedTaskIDs, holds }
 }

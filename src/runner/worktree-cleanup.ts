@@ -310,7 +310,7 @@ export class WorktreeCleanup {
     try {
       const proof = await proofForArtifact(
         (run) => this.runtime.store.repository.read(run),
-        this.runtime.directory,
+        this.runtime.store.planWorkspaceDirectory(attempt.plan_id),
         {
           artifact: attempt.artifact,
           attemptID: attempt.id,
@@ -355,7 +355,8 @@ export class WorktreeCleanup {
           .get(workspace)?.base_commit,
     )
     const target = this.recordedIntegrationTarget(planID)
-    const result = await headContained(this.runtime.directory, head, target?.head ?? "HEAD", base)
+    const directory = this.runtime.store.planWorkspaceDirectory(planID)
+    const result = await headContained(directory, head, target?.head ?? "HEAD", base)
     if (result.status === "contained") return
     throw new Error(
       `Owned worktree has unmerged commits; preserve ${workspace}${
@@ -426,6 +427,12 @@ export class WorktreeCleanup {
         })
     })
   }
+  private isCanonicalOrPlanHome(planID: string, workspace: string): boolean {
+    return (
+      resolve(workspace) === resolve(this.runtime.directory) ||
+      this.runtime.store.isPlanHomeWorkspace(planID, workspace)
+    )
+  }
   async retireCleanedWorktreeLocation(
     plan: PlanRow,
     workspace: string,
@@ -434,7 +441,7 @@ export class WorktreeCleanup {
     const retire = this.runtime.host.retireWorktreeLocation
     if (!retire) return "unsupported"
     const target = resolve(workspace)
-    if (target === resolve(this.runtime.directory)) return "shared-checkout"
+    if (this.isCanonicalOrPlanHome(plan.id, workspace)) return "shared-checkout"
     if (!cleanupCurrent()) return "superseded"
     if (
       this.runtime.store
@@ -583,8 +590,8 @@ export class WorktreeCleanup {
       ),
     ]
     for (const workspace of owned) {
-      if (workspace === this.runtime.directory)
-        throw new Error("Refusing to remove the shared checkout")
+      if (this.isCanonicalOrPlanHome(plan.id, workspace))
+        throw new Error("Refusing to remove the canonical or user-owned plan home checkout")
       const previous = effects.find(
         (entry) =>
           entry.kind === "worktree-remove" && JSON.parse(entry.payload).workspace === workspace,
