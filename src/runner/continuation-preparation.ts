@@ -234,14 +234,6 @@ export class ContinuationPreparation {
       .attempts(old.id)
       .filter((candidate) => candidate.task_id === taskID)
       .at(-1)
-    const latestStop = attempt
-      ? this.store.latestTransition<Record<string, unknown>>(
-          old.id,
-          attempt.task_id,
-          "WORKER_STOPPED",
-        )
-      : undefined
-    const terminalNativeFailure = attempt?.state === "failed" && latestStop?.outcome === "failed"
     const interruptedVerification = Boolean(
       attempt?.state === "verifying" && this.interruptedChecksFor(old, attempt).length > 0,
     )
@@ -250,18 +242,7 @@ export class ContinuationPreparation {
         terminalContinuation: undefined,
         terminalRepairContinuation: undefined,
       }
-    if (
-      attempt &&
-      !interruptedVerification &&
-      (attempt.state === "running" ||
-        attempt.state === "verifying" ||
-        terminalNativeFailure ||
-        // A failed retained repair continues its own worker; a generic resume would reserve an
-        // input its repair lineage cannot follow.
-        (attempt.state === "failed" &&
-          this.store.latestRetainedRepair<{ attemptID?: unknown }>(old.id, attempt.task_id)
-            ?.attemptID === attempt.id))
-    )
+    if (attempt && !interruptedVerification && this.continuesTerminally(old, attempt))
       continuation = await this.prepareTerminalContinuation(
         old,
         command,
@@ -287,6 +268,25 @@ export class ContinuationPreparation {
         attempt,
       )
     return { ...continuation, retainedRepairRecovery }
+  }
+  /** Whether the attempt's worker resumes through an exact terminal continuation. */
+  private continuesTerminally(plan: PlanRow, attempt: AttemptRow) {
+    if (attempt.state === "running" || attempt.state === "verifying") return true
+    if (attempt.state !== "failed") return false
+    // A failed retained repair continues its own worker; a generic resume would reserve an input
+    // its repair lineage cannot follow.
+    if (
+      this.store.latestRetainedRepair<{ attemptID?: unknown }>(plan.id, attempt.task_id)
+        ?.attemptID === attempt.id
+    )
+      return true
+    return (
+      this.store.latestTransition<Record<string, unknown>>(
+        plan.id,
+        attempt.task_id,
+        "WORKER_STOPPED",
+      )?.outcome === "failed"
+    )
   }
   async prepareTerminalContinuation(
     old: PlanRow,
