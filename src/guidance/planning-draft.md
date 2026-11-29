@@ -2,7 +2,7 @@
 
 **When.** The ask needs a few tasks or a large effort. A simple ask is tasked directly; do not plan it.
 
-**Draft.** Write the plan as complete task drafts, each in the shape `lz-submit-task` takes, with a stable `draftID` and the drafts it depends on. Write the ask as you understand it, your assumptions, and any decision you cannot make yourself. Use the project's own verification commands, from its profile when it has one.
+**Draft.** Write the plan as complete task drafts, each in the shape `lz-submit-task` takes, with a stable `draftID`. Add a dependency only for implemented behavior or an API the successor needs; roadmap order, shared context and registration files alone are not dependencies. Scope independent features to their actual responsibilities so isolated workers can run concurrently. Write the ask as you understand it, your assumptions, and any decision you cannot make yourself. Use the project's own verification commands, from its profile when it has one.
 
 **Harden it yourself first.** Before the owner sees anything: read the code each task touches, check every claim in the draft against it, and write acceptance that a broken result would fail. Fix what you find.
 

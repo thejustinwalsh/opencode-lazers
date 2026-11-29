@@ -90,7 +90,7 @@ const StrictPlanInput = z
       .array(z.uuid())
       .optional()
       .describe(
-        "Wait for these same-project plans to be integrated before dispatching; then use the integrated checkout as the starting baseline.",
+        "Block every task in this plan until these same-project plans are integrated, then use that baseline. Use only when the entire plan needs their implemented behavior/API; use task dependencies for narrower prerequisites. Roadmap order or shared registration files alone are not prerequisites.",
       ),
     baseCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
     workspaceMode: z.enum(["shared", "isolated"]).default("shared"),

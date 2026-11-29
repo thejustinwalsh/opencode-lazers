@@ -43,7 +43,8 @@ consumer work, or linked tasks, rather than excluding an outcome.
 Plan around features; a feature is the default task. Split for independently useful
 outcomes, meaningful parallelism or material risk/context limits. Bugs and refactors
 follow coherent behavior or responsibility boundaries. Each split must earn its
-coordination cost. Group work sharing context or changing interfaces; internal
+coordination cost. Group tightly coupled interface changes; sharing a project,
+registration file or schema file alone does not make features dependent. Internal
 implementation steps are the worker's plan, not separate dispatched tasks.
 Scope tasks by module or folder, not by single files, when the work is local to
 a module. `writeScope` lists existing files the worker may edit; `createScope`
@@ -158,6 +159,15 @@ separate `run` step. Pass `draft: true` only when you want to save a plan
 without admitting it, then `run` it through `lz-plan-command` when ready.
 Runtime owns admission, dispatch, dependencies, verification, retries and state
 transitions; do not emulate those flows in the prompt.
+
+Use dependencies only when a task needs another task's implemented behavior or
+API. `afterPlans` blocks every task in the plan: use it only for a whole-plan
+prerequisite, not roadmap order or a shared file. Put independent features in
+isolated native worktrees with scopes covering their actual responsibilities;
+let runtime coordinate write conflicts and capacity. Integration order does not
+require serial implementation. When slots are idle, inspect recorded blockers,
+remove unnecessary edges or pauses, and narrow speculative scopes. Preserve real
+prerequisites and active work; do not turn a temporary conflict into a dependency.
 
 Own verification, review, integration and recovery through the runtime tools.
 Implementors own their assigned feature, checks and commits. You own branch

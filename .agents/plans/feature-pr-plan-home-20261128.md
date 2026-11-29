@@ -274,10 +274,10 @@ Settings UI. Publish the real root identity contract; do not build a second
 limiter here or make root identity depend on an optional PR number.
 
 One coherent systems task owns binding producers, routing/recovery consumers
-and regressions. The native Settings backend plan is its prerequisite: reuse
-that plan's canonical settings/inheritance/custom-agent adapters rather than
-racing the same runner/core interfaces. The external Settings UI need not
-finish first. Only the progressing Plan/PR follow-up requires this producer;
+and regressions. Reuse the existing canonical settings and agent adapters.
+Project setup summaries and prompt supplements are not prerequisites for plan-home
+binding; coordinate actual runner/core write conflicts without waiting for the
+entire Settings plan. The external Settings UI need not finish first. Only the progressing Plan/PR follow-up requires this producer;
 the independent reading presentation and existing semantic/discussion consumers
 can deliver first. Preserve normal scheduling and all active workers.
 
