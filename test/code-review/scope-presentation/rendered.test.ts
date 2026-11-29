@@ -72,7 +72,7 @@ test("pinned scope, proven fallback and selectable integration render as visible
     select.dispatchEvent(new dom.Event("change"))
     expect(selected).toBe("one")
     select.selectedIndex = 0
-    select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown" }))
+    select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
     expect(direction).toBe(1)
     dispose()
   } finally {
