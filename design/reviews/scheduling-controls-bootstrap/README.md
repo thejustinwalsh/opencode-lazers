@@ -116,7 +116,7 @@ Second-pass checks:
 | `bun run build:server`                                                                                                                                                                                              | exit 0                                                                           |
 | `git diff --check`                                                                                                                                                                                                  | clean                                                                            |
 
-The transient failure was in `runtime-profile.test.ts` "an Architect scope amendment during verification does not stop the prepared candidate". That test is timing-gated (a sleep loop and real checks). The failure did not reproduce in 4 filtered reruns and 5 targeted reruns.
+The failure was in `runtime-profile.test.ts` "an Architect scope amendment during verification does not stop the prepared candidate". It is an observed transient of uncertain attribution: 1 failure, then 9 passing reruns (4 filtered, 5 targeted). The failure output was not captured, and no baseline run was made. The test exercises additive scope instructions, which this change touches, so it is not established as pre-existing. The test is timing-gated (a sleep loop and real checks); this stays an open risk.
 
 No edge-control fields, `plan-step.ts` changes or schedule graph mutation were added.
 
@@ -151,6 +151,8 @@ The first case fails on `6169a76c2` (`"src/**"` is present); the second passes t
 | `git diff --check`                                     | clean   |
 
 ## Remaining concerns
+
+- The `runtime-profile.test.ts` failure (1 in 10 runs, see the second-pass checks) has uncertain attribution and no baseline comparison.
 
 - Native sessions keep scope entries written under the old per-scope keys. The narrowed text supersedes them in words, but no entry is removed.
 - The renewal test reaches skipped-then-live with SQL state updates standing in for stop and resume. The production resume preconditions were not exercised end to end.
