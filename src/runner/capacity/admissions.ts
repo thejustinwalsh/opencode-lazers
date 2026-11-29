@@ -247,3 +247,17 @@ export function capacityWakeSignature(db: Database) {
     .all()
   return JSON.stringify([states, activeGlobalCount(db), ceilings])
 }
+
+/**
+ * The attempt's newest runner admission: `queued` while a resumed turn waits for a slot, else when
+ * it was last admitted. Waiting for capacity is not a stalled worker.
+ */
+export function runnerAdmissionIn(db: Database, attemptID: string) {
+  return db
+    .query<{ state: CapacityAdmissionState; updated_at: number }, [string]>(
+      `SELECT state,updated_at FROM delegated_agent_admissions
+       WHERE kind='runner' AND attempt_id=? AND state IN ('queued','admitted')
+       ORDER BY queue_order DESC LIMIT 1`,
+    )
+    .get(attemptID)
+}
