@@ -7,28 +7,29 @@ Opus **LZ-295** consumes its implemented contract and remains unadmitted.
 
 ## Hierarchical delegated admission and Settings contract
 
-Every new delegated execution must have room under each configured applicable
-ceiling:
+Every scheduler-dispatched execution must have room under each configured
+applicable ceiling:
 
 ```text
-globalSlots: all projects, shared existing admission authority
+globalSlots: scheduler-dispatched work across all projects
   └─ project limit: all execution roots in that repository
        └─ stable branch-root/home limit: all bound plans/attempts
 ```
 
 Preserve stored/default values and existing null/unset semantics. Three is this
 project's current choice, not a product maximum or newly imposed default.
-Capacity never refuses task creation. Exclude the coordinating Architect;
-active delegated implementers, Auditors and research/review/native helpers
-share one accounting path regardless of registration route.
+Capacity never refuses task creation. Scheduler-dispatched Implementors,
+Auditors and owned helpers share one accounting path. The coordinating Architect
+and its directly launched planning/research/review children are outside scheduler
+admission. Direct delegation is intentional, not a capacity defect.
 
 Reuse `lazers_settings`, `globalSettingDefs.globalSlots`,
 `projectSettingDefs.limit`, `DelegatedAgentCapacity` and existing XState capacity
 lifecycles. Use LZ-296's stable selected execution-root/home identity, not task
 IDs, ephemeral worktrees, origin revisions or optional PR numbers. Multiple
-plans on one root share its count; publishing a PR cannot reset it. Helpers
-bound to a task/plan inherit that root. Genuinely project-wide helpers count
-toward global/project totals without inventing an arbitrary root.
+plans on one root share its count; publishing a PR cannot reset it.
+Scheduler-owned helpers inherit the applicable proved root; project-wide
+scheduler work counts global/project without inventing an arbitrary root.
 
 Provide a configurable root default and explicit root overrides in the existing
 settings authority. An absent override inherits the root default; no additional
@@ -47,24 +48,14 @@ process-local counters/settings caches authorize oversubscription.
 Keep durable request identity and exactly-once accounting across retries,
 native child binding, idle/release, recovery, resumed execution and restart.
 
-Planning review children are delegated executions too. Route their native
-prompts through this same admission/accounting authority, including helpers
-created directly by `planningHost` rather than a subagent tool call. Queued
-helpers wait without inference and become running only on actual native
-execution. A bound helper inherits its proved root; a project-wide planning
-helper still counts at global/project scope.
-
-Reconcile already-running review children into truthful shared accounting
-without interrupting, restarting, discarding or duplicating their executions.
-If observed live work already exceeds a configured ceiling, let it finish and
-expose over-limit finishing; new work waits for capacity. Preserve durable
-run/session/prompt identities, results and pinned routes across restart, queued
-cancellation, retry and lost native observations. Reuse current XState lifecycles
-and event-driven wakeups, not a separate review limiter.
+Preserve direct `planningHost` dispatch and the planning-children admission
+exemption test. Do not enroll existing direct reviewers into scheduler capacity
+or interrupt, restart or discard them. This supersedes the earlier all-delegates
+interpretation. The separate Planner-author split remains shelved.
 
 Preserve priority/fairness among eligible requests. A full root/project at the
 queue head cannot block eligible work for another root/project. Apply the same
-selection to workers and native helpers. Capacity eligibility remains separate
+selection to scheduler workers and owned helpers. Capacity eligibility remains separate
 from physical checkout/target conflicts and explicit dependencies; do not
 weaken those rules or count a scope-blocked request as active execution.
 
@@ -104,16 +95,13 @@ No native worker edits the GUI in this producer.
   reusing event notifications and cross-project wake coordination.
 - `src/runner/roles.ts`, `delegated-native-lifecycle.ts` and
   `lifecycle-machines.ts` own helper binding/release and capacity lifecycles.
-  Include native custom workers through that same path.
+  Include scheduler-dispatched native custom workers through that same path;
+  distinguish them from exempt direct Architect delegation.
 - `src/planning/host.ts:97-132` creates and prompts native children directly,
-  bypassing admission through subagent-tool hooks. `planning/server.ts:146-174`
-  constructs that host without capacity. `planning/reviews.ts:237-243,297-372`
-  starts selected helpers and observes native execution; integrate queue/recovery
-  without blocking observation of other live children.
+  intentionally outside scheduler admission. Do not add capacity to that path.
 - `src/planning/reviews.test.ts:306-323` currently asserts planning helpers take
-  no delegated admission. Replace that obsolete exemption with shared-accounting
-  coverage. Update the contradictory planning-agent statement in
-  `docs/reference/contributor-contracts.md` as part of LZ-299.
+  no delegated admission. Preserve this test and the matching planning-agent
+  statement in `docs/reference/contributor-contracts.md`.
 - Existing Settings surfaces are `src/projects/gui.tsx` (project limit),
   Projects RPC, overview projections and project streams.
 - `src/storage.ts:56-66` provides the shared task database location. Use its
@@ -121,8 +109,8 @@ No native worker edits the GUI in this producer.
 
 ## Verification
 
-Exercise public settings writes and actual worker/native-helper registration
-and admission against two projects, two real roots and legacy trunk. Reuse
+Exercise public settings writes and actual scheduler worker/owned-helper
+admission against two projects, two real roots and legacy trunk. Reuse
 LZ-296 graph fixtures and independently observed admitted counts; pure
 `canAdmit` tests are insufficient.
 
@@ -130,14 +118,10 @@ LZ-296 graph fixtures and independently observed admitted counts; pure
   explicit overrides/clear and existing-value preservation.
 - Shared-root plans count together; distinct roots/projects fill available
   capacity; PR attachment/ephemeral workers do not reset counts.
-- Bound research/review helpers inherit root; project-wide helpers count toward
-  global/project; coordinating Architect is excluded.
-- Exercise actual planning review creation/prompt paths, not only subagent-tool
-  dispatch: five selected reviewers plus an existing runner obey applicable
-  ceilings, queued helpers eventually run, and restart with queued and active
-  children preserves identities without duplicate prompts or leaked/double slots.
-  Include pre-existing uncounted live reviews, over-limit finishing, queued
-  cancellation, review retry and completion/missing-session settlement.
+- Scheduler-owned helpers inherit applicable root; project-wide scheduler work
+  counts global/project. Direct Architect planning/research/review children stay
+  exempt even while scheduler slots are full; their activity neither consumes
+  scheduler availability nor blocks scheduler recovery/release.
 - Saturated queue head bypass for eligible roots/projects, retaining eligible
   priority/fairness.
 - Live increases wake without reload; decreases do not preempt current work;

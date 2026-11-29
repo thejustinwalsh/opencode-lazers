@@ -51,6 +51,9 @@ agent described as an Auditor in its prompt. Reuse the driver's direct-Auditor
 repair rather than adding another admission microtask or requiring every direct
 review to have an Implementor runner assignment. The required integration-review
 lifecycle still uses existing capacity accounting for its managed executions.
+Global/project/root ceilings govern scheduler-dispatched work, not direct
+Architect planning/research/review children. Preserve that direct-delegation
+exemption; the separate Planner-author split remains shelved.
 
 A completed review requires a validated report containing findings (possibly
 empty), fixes/actions, actual checks/results, final commit and remaining concerns
