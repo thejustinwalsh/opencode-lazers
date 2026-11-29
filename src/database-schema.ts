@@ -303,7 +303,7 @@ export const schemaModules = {
     tables: ["scheduler_project_status"],
   },
   "project-overview": {
-    generation: 1,
+    generation: 2,
     source: "src/projects/overview-store.ts",
     tables: ["project_overview", "project_global", "project_presence", "project_overview_dirty"],
   },
