@@ -714,12 +714,10 @@ test("authorized interrupted-repair recovery uses the original mapped route and 
   }
   const recoveryReads = countDetailedReads(f, attempt.session_id)
   expect(await f.runtime.command(recovery, "owner")).toMatchObject({
-    status: "retained-repair-recovered",
-    attemptID: attempt.id,
+    status: "resuming",
   })
-  // Recovery admission and its final revalidation: one detailed worker read each. Both were
-  // observe-then-confirm pairs before (four reads).
-  expect(recoveryReads.detailed).toBe(2)
+  // One detailed worker read admits it; the prompt reads the worker again.
+  expect(recoveryReads.detailed).toBe(1)
   expect(f.store.attempts(f.planID)[0]?.policy).toBe(originalPolicy)
   await f.runtime.tick()
 

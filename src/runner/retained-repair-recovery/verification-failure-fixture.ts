@@ -24,7 +24,9 @@ export async function retainedRepairVerificationFailure(
   const markerIn = (root: string) => join(root, "data", "break-check")
   const f = fixture({
     commit: true,
-    taskFiles: [{ name: "a", path: "a.txt", scope: ["a.txt", "repair-notes.txt"] }],
+    taskFiles: [
+      { name: "a", path: "a.txt", scope: ["a.txt", "repair-notes.txt", "repair-progress.txt"] },
+    ],
     checkCommand: (name, path, root) =>
       `test "$(cat ${path})" = "${name}" && test ! -e "${markerIn(root)}"`,
   })
@@ -43,9 +45,11 @@ export async function retainedRepairVerificationFailure(
   const prompt = f.host.prompt
   let turns = 0
   f.host.prompt = async (input) => {
+    const checkout = f.sessions.get(input.sessionID)!.directory
+    // A resumed worker keeps the work it finds in its checkout, staged or not.
+    git(checkout, ["add", "-A"])
     await prompt(input)
     turns += 1
-    const checkout = f.sessions.get(input.sessionID)!.directory
     writeFileSync(join(checkout, "repair-notes.txt"), `repair turn ${turns}\n`)
     git(checkout, ["add", "repair-notes.txt"])
     git(checkout, [

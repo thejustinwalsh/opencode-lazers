@@ -409,17 +409,13 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.retainedRepairPreparation = new RetainedRepairPreparation(this.core, {
-      transitionHistory: (...args) => this.repairRecords.transitionHistory(...args),
       retainedAttemptModel: (...args) => this.repairRecords.retainedAttemptModel(...args),
       retainedRepairObservation: (...args) => this.repairRecords.retainedRepairObservation(...args),
       retainedRepairWorkerProblem: (...args) =>
         this.repairRecords.retainedRepairWorkerProblem(...args),
       retainedRepairBackgroundProblem: (...args) =>
         this.repairRecords.retainedRepairBackgroundProblem(...args),
-      retainedRepairForAttempt: (...args) => this.repairRecords.retainedRepairForAttempt(...args),
-      preparationAllowed: (...args) => this.dispatchModule.preparationAllowed(...args),
       matchesWorkerInput: (...args) => this.workerObservation.matchesWorkerInput(...args),
-      parseTransitionPayload: this.repairRecords.parseTransitionPayload.bind(this.repairRecords),
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.adoptionPreparation = new AdoptionPreparation(this.core, {
@@ -435,10 +431,8 @@ export class TaskRuntime {
     this.continuationPreparation = new ContinuationPreparation(this.core, {
       matchesWorkerInput: (...args) => this.workerObservation.matchesWorkerInput(...args),
       interruptedChecksFor: (...args) => this.planStep.interruptedChecksFor(...args),
-      prepareRetainedRepairRecovery: (...args) =>
-        this.retainedRepairPreparation.prepareRetainedRepairRecovery(...args),
       preparationAllowed: (...args) => this.dispatchModule.preparationAllowed(...args),
-      retainedRepairForAttempt: (...args) => this.repairRecords.retainedRepairForAttempt(...args),
+      retainedRepairBinding: (...args) => this.repairRecords.retainedRepairBinding(...args),
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.workerPreparation = new WorkerPreparation(this.core, {
@@ -530,8 +524,6 @@ export class TaskRuntime {
         this.retainedRepairPreparation.assertNoDispatchedDependents(...args),
       retainedRepairAttemptAccepted: (...args) =>
         this.retainedRepairPreparation.retainedRepairAttemptAccepted(...args),
-      retainedRepairRecoveryCurrent: (...args) =>
-        this.retainedRepairPreparation.retainedRepairRecoveryCurrent(...args),
       retainedAttemptModel: (...args) => this.repairRecords.retainedAttemptModel(...args),
       assertRetainedVerificationScopeAvailable: (...args) =>
         this.retainedVerificationPrep.assertRetainedVerificationScopeAvailable(...args),
@@ -547,8 +539,6 @@ export class TaskRuntime {
     this.commandsRecovery = new CommandsRecovery(this.core, {
       assertTerminalContinuation: (...args) =>
         this.continuationPreparation.assertTerminalContinuation(...args),
-      commandRecoverRetainedRepair: (...args) =>
-        this.commandsRetained.commandRecoverRetainedRepair(...args),
       interruptedChecksFor: (...args) => this.planStep.interruptedChecksFor(...args),
       settledStartupEffect: (...args) => this.startupSettlement.settledStartupEffect(...args),
       hasMeaningfulWorkerProgress: (...args) =>
@@ -572,8 +562,6 @@ export class TaskRuntime {
         this.retainedRepairPreparation.prepareRetainedRepair(...args),
       prepareReviewInputReconciliation: (...args) =>
         this.retainedRepairPreparation.prepareReviewInputReconciliation(...args),
-      retainedRepairRecoveryCurrent: (...args) =>
-        this.retainedRepairPreparation.retainedRepairRecoveryCurrent(...args),
       prepareRetainedVerification: (...args) =>
         this.retainedVerificationPrep.prepareRetainedVerification(...args),
       observeRetainedRepairCandidate: (...args) =>
