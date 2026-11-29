@@ -38,13 +38,22 @@ const owner = () => {
   }
 }
 
-test("a retained closed stream releases its shared frame allocation", async () => {
-  let allocation: WeakRef<SharedArrayBuffer> | undefined
+test("retained closed streams release their shared frame allocations", async () => {
+  const source = defineSource({
+    name: "test.lifetime",
+    table: "t",
+    key: ["id"],
+    orders: { id: [{ column: "id", direction: "asc" }] },
+    filter: () => ({ where: "", params: [] }),
+    columns: { id: "int" },
+    count: "exact",
+  })
+  const allocations: WeakRef<SharedArrayBuffer>[] = []
   const fake: StreamPool = {
     attach(_request, listener) {
       queueMicrotask(() => {
         const buffer = allocateSharedFrames(1024 * 1024)
-        allocation = new WeakRef(buffer)
+        allocations.push(new WeakRef(buffer))
         const writer = new SharedFrameWriter(buffer)
         writeFrame(
           buffer,
@@ -59,26 +68,78 @@ test("a retained closed stream releases its shared frame allocation", async () =
       return { id: 1, post: () => 0, release: () => {}, close: () => {} }
     },
   }
-  const source = defineSource({
-    name: "test.lifetime",
-    table: "t",
-    key: ["id"],
-    orders: { id: [{ column: "id", direction: "asc" }] },
-    filter: () => ({ where: "", params: [] }),
-    columns: { id: "int" },
-    count: "exact",
-  })
-  const stream = openStream(fake, source, { filter: {}, order: "id", window: 1 })
-  await stream.ready()
-  expect(stream.items[0]?.id).toBe(1)
-  stream.close()
+  const streams = []
+  for (let index = 0; index < 8; index++) {
+    const stream = openStream(fake, source, { filter: {}, order: "id", window: 1 })
+    await stream.ready()
+    expect(stream.items[0]?.id).toBe(1)
+    stream.close()
+    streams.push(stream)
+  }
   for (let round = 0; round < 10; round++) {
     await Bun.sleep(10)
     Bun.gc(true)
   }
-  expect(allocation?.deref()).toBeUndefined()
-  expect(stream.items).toEqual([])
-  await expect(stream.slide(1)).rejects.toThrow(/closed/)
+  // JavaScriptCore scans stacks conservatively: a stale word can keep one buffer, a handle that
+  // still owns its frames keeps every one.
+  expect(allocations.length).toBe(8)
+  expect(allocations.filter((ref) => ref.deref()).length).toBeLessThan(8)
+  for (const stream of streams) {
+    expect(stream.items).toEqual([])
+    await expect(stream.slide(1)).rejects.toThrow(/closed/)
+  }
+})
+
+const settled = (promise: Promise<unknown>) =>
+  Promise.race([
+    promise.then(
+      () => "resolved",
+      (error: Error) => error.message,
+    ),
+    Bun.sleep(2_000).then(() => "pending"),
+  ])
+
+test("a move the pool refuses after shutdown rejects", async () => {
+  const doomed = seedItems(20)
+  const doomedPool = testPool(doomed.path)
+  const stream = openStream(doomedPool, itemSource, {
+    filter: {},
+    order: "id",
+    window: 5,
+    transport: "copy",
+  })
+  try {
+    await stream.ready()
+    await doomedPool.close()
+    expect(await settled(stream.slide(1))).toMatch(/closed/)
+    expect(await settled(stream.seek("tail"))).toMatch(/closed/)
+  } finally {
+    stream.close()
+    doomed.close()
+  }
+})
+
+test("a move and a first frame in flight when the pool shuts down reject", async () => {
+  const doomed = seedItems(20)
+  const doomedPool = testPool(doomed.path)
+  const open = () =>
+    openStream(doomedPool, itemSource, { filter: {}, order: "id", window: 5, transport: "copy" })
+  const moving = open()
+  let opening: ReturnType<typeof open> | undefined
+  try {
+    await moving.ready()
+    const move = moving.slide(1)
+    move.catch(() => {})
+    opening = open()
+    const closing = doomedPool.close()
+    expect(await settled(move)).toMatch(/closed/)
+    expect(await settled(opening.ready())).toMatch(/closed/)
+    await closing
+  } finally {
+    moving.close()
+    opening?.close()
+    doomed.close()
+  }
 })
 
 for (const transport of ["shared", "transfer", "copy"] as const) {

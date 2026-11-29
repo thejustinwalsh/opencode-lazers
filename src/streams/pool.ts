@@ -358,8 +358,14 @@ function createReaderPool(
       if (closed) return
       closed = true
       onClosed()
-      for (const stream of tracked.values()) retireStream(stream)
+      const open = [...tracked.values()]
       tracked.clear()
+      for (const stream of open) {
+        const listener = stream.listener
+        retireStream(stream)
+        // A first frame or move in flight is answered: no frame will ever arrive for it.
+        listener?.({ type: "failed", stream: stream.id, message: "Reader pool is closed" })
+      }
       await Promise.all(
         slots.map(async (slot) => {
           const worker = slot.worker
