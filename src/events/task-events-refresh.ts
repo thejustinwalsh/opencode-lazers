@@ -19,7 +19,7 @@ import {
  */
 export const TASK_EVENTS = "task-events"
 /** The derivation's generation: raise it when a row's content changes, and the backfill rewrites. */
-const TASK_EVENTS_GENERATION = 1
+const TASK_EVENTS_GENERATION = 2
 const QUEUE = "task_events_dirty"
 
 /**
@@ -141,7 +141,11 @@ const planProject = (db: Database, plan: string) =>
     )
     .get(plan)?.project_directory
 
-/** The trajectory read shows a plan's events in a task only while the plan holds the task's node. */
+/**
+ * The trajectory read shows a plan's events in a task only while the plan holds the task's node.
+ * A recorded landing is the exception: Changes lists landed work from here, and a plan that no
+ * longer holds the task did not undo it.
+ */
 const holdsNode = (db: Database, plan: string, task: string) =>
   db.query("SELECT 1 FROM runner_nodes WHERE plan_id=? AND task_id=?").get(plan, task) !== null
 
@@ -165,7 +169,11 @@ function refreshTransition(db: Database, id: number) {
     )
     .get(id)
   const project = row?.task_id ? planProject(db, row.plan_id) : undefined
-  if (!row?.task_id || project === undefined || !holdsNode(db, row.plan_id, row.task_id)) {
+  if (
+    !row?.task_id ||
+    project === undefined ||
+    (row.event !== "TASK_INTEGRATION_RECORDED" && !holdsNode(db, row.plan_id, row.task_id))
+  ) {
     db.query("DELETE FROM task_events WHERE origin=?").run(origin)
     return
   }

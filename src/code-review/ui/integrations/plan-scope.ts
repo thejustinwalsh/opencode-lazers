@@ -42,15 +42,19 @@ export async function resolvePlanScopeAssociation(input: {
   const { comparison, projectID, integrations, signal } = input
   const reason = planScopeIssue(comparison)
   if (reason) return { status: "unavailable", reason }
-  const { identity, planContext } = comparison
-  const targetRead = await readPlanTarget({
-    taskIDs: planContext!.taskIDs,
-    projectID,
-    integrations,
-    signal,
-  })
-  const target = targetRead.target
+  const { identity } = comparison
+  if (identity.projectID !== projectID)
+    return {
+      status: "unavailable",
+      reason: "The selected comparison belongs to a different project.",
+    }
+  const target = await integrations.planTarget(identity.taskID, identity.planID!, signal)
   if (!target) return { status: "unavailable", reason: UNAVAILABLE_TARGET }
+  if (target.projectID !== projectID)
+    return {
+      status: "unavailable",
+      reason: "The registered target belongs to a different project.",
+    }
   if (target.baseRevision !== identity.baseRevision)
     return { status: "unavailable", reason: MISMATCHED_BASE }
   return {
@@ -71,34 +75,4 @@ function planScopeIssue(comparison: CodeReviewComparison): string | undefined {
   )
     return comparison.unavailableReason ?? "The selected plan range is unavailable."
   return undefined
-}
-
-async function readPlanTarget(input: {
-  taskIDs: readonly string[]
-  projectID: string
-  integrations: ReviewIntegrationsTransport
-  signal: AbortSignal
-}): Promise<{ target?: CodeReviewIntegrationTarget }> {
-  for (const taskID of new Set(input.taskIDs)) {
-    let cursor: { createdAt: number; integrationID: string } | null = null
-    const seen = new Set<string>()
-    while (true) {
-      const cursorKey = cursor ? `${cursor.createdAt}\u0000${cursor.integrationID}` : ""
-      if (seen.has(cursorKey)) throw new Error("Native plan target pagination did not advance.")
-      seen.add(cursorKey)
-      input.signal.throwIfAborted()
-      const page = await input.integrations.list(taskID, cursor, input.signal)
-      input.signal.throwIfAborted()
-      const target = page.integrations.find(
-        (entry) =>
-          entry.taskID === taskID &&
-          entry.target?.projectID === input.projectID &&
-          entry.target.taskIDs.includes(taskID),
-      )?.target
-      if (target) return { target }
-      if (!page.nextCursor) break
-      cursor = page.nextCursor
-    }
-  }
-  return {}
 }

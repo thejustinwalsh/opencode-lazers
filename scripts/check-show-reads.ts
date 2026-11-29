@@ -74,7 +74,11 @@ export const ALLOWED: Record<string, string> = {
   "CodeReview.sections":
     "bounded, identity-pinned sections for one selected file; classifier pages are not stored streams",
   "CodeReviewIntegrations.list":
-    "bounded page of actual landed integrations for the task; native integration history is not a GUI stream",
+    "on demand: the corrective landing of one discussion; the catalog streams codeReview.integrations",
+  "CodeReviewIntegrations.planTarget":
+    "one authorized canonical target for a selected plan, including before its first landing",
+  "CodeReviewIntegrations.baseline":
+    "one integration keyed by the selected reviewed comparison, independent of catalog pagination",
   "CodeReviewIntegrations.resolve":
     "command: resolve one exact landed target range and its comparison identity",
   "CodeReviewDiscussions.createThread":

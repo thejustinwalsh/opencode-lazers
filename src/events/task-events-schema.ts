@@ -68,6 +68,23 @@ const planEffects = (plan: string) =>
     `SELECT 'ef:'||id AS ref FROM runner_effects WHERE plan_id=${plan} AND task_id IS NULL AND attempt_id IS NULL`,
   )
 
+/**
+ * A landing with no registered target, the only transition that outlives its plan node
+ * (`task-events-refresh.ts`). Its review id is its transition id, as `CodeReviewIntegrationStore`
+ * names it. The partial index reads a task's landings in order without its other events.
+ */
+export const RETAINED_LANDING = `kind='transition' AND event='TASK_INTEGRATION_RECORDED'
+  AND json_valid(payload) AND json_extract(payload,'$.targetID') IS NULL`
+export const RETAINED_LANDING_ID =
+  "CAST('00000000-0000-4000-8000-' || substr(printf('%012x',CAST(substr(origin,4) AS INTEGER)),-12) AS TEXT)"
+
+/** Integer like a recorded integration's time: SQLite merges the two ordered reads only then. */
+export const RETAINED_LANDING_AT = "CAST(sort_at AS INTEGER)"
+const RETAINED_LANDING_INDEX = "task_events_retained_landing"
+const RETAINED_LANDING_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${RETAINED_LANDING_INDEX}
+  ON task_events(project_directory, task_id, ${RETAINED_LANDING_AT}, ${RETAINED_LANDING_ID})
+  WHERE ${RETAINED_LANDING}`
+
 type TriggerSpec = { name: string; on: string; event: string; when?: string; body: string }
 
 /**
@@ -218,6 +235,14 @@ export function ensureTaskEventsSchema(repository: TaskRepository) {
   repository.installSchema("task-events", MODULE.generation, MODULE.tables, (db) =>
     installTaskEventsSchema(db),
   )
+  // An index only: an older copy of the plugin still reads and writes the same table generation.
+  const indexed = () =>
+    repository.read((db) =>
+      db
+        .query("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?")
+        .get(RETAINED_LANDING_INDEX),
+    )
+  if (!indexed()) repository.atomic((db) => db.exec(RETAINED_LANDING_INDEX_SQL))
   repository.afterCommit(() => {
     registerProjectionDrain(TASK_EVENTS, TASK_EVENTS_QUEUE, (db) => void drainTaskEvents(db))
     repository.read((db) => enrollProjectionConnection(db, TASK_EVENTS))
