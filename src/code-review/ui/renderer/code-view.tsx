@@ -238,8 +238,9 @@ export function ReviewCodeView(props: {
       (key, previous) => {
         if (!view || key === previous) return
         const anchor = captureAnchor()
-        // New options force Pierre to redraw mounted files, so each asks `headerFor` again; a
-        // plain render skips unchanged files and would leave a disposed root mounted.
+        // `options()` builds fresh callbacks, so Pierre sees changed options and redraws every
+        // mounted file, which asks `headerFor` again; a plain render skips unchanged files and
+        // would leave a disposed root mounted.
         view.setOptions(options())
         view.render(true)
         for (const [id, entry] of headers)

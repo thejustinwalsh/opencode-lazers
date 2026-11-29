@@ -1,7 +1,34 @@
 # Integration audit — retained header lifecycle (LZ-303)
 
-- Route: native Auditor session, `anthropic/claude-opus-5-5` (mapping revision 4, no variant
-  override), resumed after an earlier 401 that occurred before any model work.
+## Registered Auditor review (direct Architect review)
+
+- Agent: registered `auditor` agent, `anthropic/claude-opus-5-5` (mapping revision 4, no
+  variant override), same retained native session. A prior turn on this session was
+  refused by the role gate (`Implementor requires an admitted runtime assignment`); after
+  root repair `26d8d910` the loaded role read `src/auditor.md` and the composition normally.
+- Reviewed: `ba5a227d8` (contains `30e00d9c7` ⊃ `ef1d08f28`, and `f37fff8aa`) against base
+  `cea561ab4`. Direct review; no task bootstrap, Fallow baseline or full scan.
+- Finding: `f37fff8aa` is sound. The forced redraw depends on `options()` returning fresh
+  callback closures: Pierre's `setOptions` compares options by reference
+  (`areObjectsEqual`), bumps `renderOptionsRevision`, and mounted items then render with
+  `forceRender`, which bypasses partial render and reaches `renderCustomHeader` →
+  `headerFor`. Unmounted stale entries are disposed after the render; later mounts build
+  new-key roots through the `headerFor` key check. Either effect order (items or key
+  first) ends with live roots only; the regression covers both.
+- Action: comment in `code-view.tsx` now names that dependency. No behavior change.
+- Distinction kept: the panel mounts `ReviewCodeView` under `<Show when={session()} keyed>`,
+  so `headerKey` is constant per adapter instance in the shipped panel; the stale-header
+  repair is adapter hardening, not the Desktop `replaceChild` cause.
+- Checks (direct exit codes, no pipe masking): `bun run verify` 0; focused suites
+  (`renderer-lifecycle`, `ui/renderer`, `ui/reading`, `reading-experience`) 0, 27 pass /
+  0 fail / 112 expects; `bun run build:gui` 0; `git diff --check` 0.
+- Judgment: no additional code defects; hardening is fit to integrate. The Desktop
+  `NotFoundError` remains unreproduced and unexplained (see below); driver probe pending.
+
+## Earlier general-role pass (evidence inherited, not a native Auditor review)
+
+- Route: same session and model, prompted as a general role, resumed after an earlier 401
+  that occurred before any model work.
 - Composition: `renderer303-compose`, staged `30e00d9c7` (original artifact `ef1d08f28`,
   task `3e407bc5`, attempt `aafd0a05`) on base `cea561ab4`. Ancestry preserved; no rewrite.
 - Verified code commit: `f37fff8aa`.
