@@ -15,6 +15,7 @@ export function ReviewControls(props: {
   attemptOptions: AttemptChoice[]
   sinceBaseOptions: SinceChoice[]
   sinceHeadOptions: AttemptChoice[]
+  sinceHeadNotice?: string
   sinceHeadValue: string
   integrationOptions: AttemptChoice[]
   integrationID?: string
@@ -71,6 +72,13 @@ export function ReviewControls(props: {
           value={props.sinceHeadValue}
           onChange={props.chooseSinceHead}
         />
+        <Show when={props.sinceHeadNotice}>
+          {(notice) => (
+            <span role="status" class="lz-review-since-notice">
+              {notice()}
+            </span>
+          )}
+        </Show>
       </Show>
       <Show when={props.integrationOptions.length > 0}>
         <>

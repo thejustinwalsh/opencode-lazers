@@ -35,22 +35,17 @@ import { reviewDiscussHost } from "./adapters/discussion.ts"
 import { initialReviewView, reviewStores } from "./state.ts"
 import { selectedResolveRequest } from "./model/request.ts"
 import type { Revision } from "./model/request.ts"
-import {
-  sinceBaseChoices,
-  sinceBaseRequest,
-  sinceBaseValue,
-  sinceHeadValue,
-  sinceHeadRequest,
-  sinceHeadChoices,
-} from "./model/since-options.ts"
+import { sinceBaseChoices, sinceBaseRequest, sinceBaseValue } from "./model/since-options.ts"
 import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
 import type { CodeReviewIntegration } from "../integrations/contract.ts"
-import { IntegratedTargetLine, TargetLine } from "./integrations/presentation.tsx"
+import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { integrationLabel } from "./integrations/label.ts"
 import { loadIntegrationPage } from "./integrations/paging.ts"
+import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
+import { createSinceHeadSelection } from "./integrations/since-head-selection.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
 import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
@@ -158,6 +153,12 @@ export function ReviewPanel(
     const value = location.latest
     return value && value.session === props.session.id && value.server === props.session.server.id
       ? value
+      : undefined
+  }
+  const contextKey = () => {
+    const value = current()
+    return value
+      ? JSON.stringify([value.server, value.session, value.projectID, value.project])
       : undefined
   }
   const store = () => ctx.stores.reviewView(props.session)
@@ -429,6 +430,53 @@ export function ReviewPanel(
       result: await t.integrations!.resolve(id, integrationID, signal),
     }),
   )
+  const planScopeAssociation = createLatest(
+    () => {
+      const resolved = selectedComparisonResult()
+      const t = transport()
+      const projectID = current()?.projectID
+      return request()?.mode === "plan" &&
+        !view().integrationID &&
+        resolved &&
+        projectID &&
+        t?.integrations
+        ? {
+            resolved,
+            projectID,
+            integrations: t.integrations,
+            key: JSON.stringify([
+              contextKey(),
+              resolved.identity.comparisonID,
+              projectID,
+              retries(),
+            ]),
+          }
+        : undefined
+    },
+    async ({ resolved, projectID, integrations, key }, signal) => ({
+      key,
+      association: await resolvePlanScopeAssociation({
+        comparison: resolved,
+        projectID,
+        integrations,
+        signal,
+      }),
+    }),
+  )
+  const currentPlanScopeAssociation = () => {
+    const resolved = selectedComparisonResult()
+    const projectID = current()?.projectID
+    const latest = planScopeAssociation.latest
+    const key =
+      resolved && projectID
+        ? JSON.stringify([contextKey(), resolved.identity.comparisonID, projectID, retries()])
+        : undefined
+    return key && latest?.key === key ? latest.association : undefined
+  }
+  const planScopeError = () => {
+    const error = planScopeAssociation.error ?? comparisonError()
+    return error ? (error instanceof Error ? error.message : String(error)) : undefined
+  }
 
   // One session per resolved comparison; a newer comparison replaces it and aborts its reads.
   const [session, setSession] = createSignal<ReviewSession>()
@@ -777,14 +825,6 @@ export function ReviewPanel(
       attempts: attemptOptions(),
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
-  const sinceHeadOptions = () =>
-    sinceHeadChoices({
-      request: view().request,
-      baselines: choices.baselines(),
-      revisions: revisions(),
-      attempts: attemptOptions(),
-    })
-  const sinceHeadSelection = () => sinceHeadValue(view().request)
   const integrationEntries = () => {
     const latest = integrationCatalog.latest
     return [...(latest?.taskID === taskID() ? latest.integrations : []), ...moreIntegrations()]
@@ -813,15 +853,6 @@ export function ReviewPanel(
       ? latest.result
       : undefined
   }
-  const chooseSinceHead = (value: string) =>
-    batch(() =>
-      save({
-        request: sinceHeadRequest(value, chosen()),
-        integrationID: undefined,
-        topPath: "",
-      }),
-    )
-
   const modeOptions = createMemo(() => {
     return reviewModeOptions({
       artifactCount: revisions().filter((revision) => revision.artifactRevision).length,
@@ -851,6 +882,23 @@ export function ReviewPanel(
         topPath: "",
       }),
     )
+  const sinceHead = createSinceHeadSelection({
+    taskID,
+    contextKey,
+    mode: () => chosen().mode,
+    request: chosen,
+    baselines: choices.baselines,
+    revisions,
+    attempts: attemptOptions,
+    integrations: integrationEntries,
+    transport,
+    refresh: retries,
+    apply: setRequest,
+  })
+  const sinceHeadOptions = sinceHead.options
+  const sinceHeadNotice = sinceHead.notice
+  const sinceHeadSelection = sinceHead.selectedValue
+  const chooseSinceHead = sinceHead.choose
 
   const fileHeader = (path: string) => {
     const s = session()
@@ -1013,6 +1061,7 @@ export function ReviewPanel(
               attemptOptions={attemptOptions()}
               sinceBaseOptions={sinceBaseOptions()}
               sinceHeadOptions={sinceHeadOptions()}
+              sinceHeadNotice={sinceHeadNotice()}
               sinceHeadValue={sinceHeadSelection()}
               integrationOptions={integrationOptions()}
               integrationID={view().integrationID}
@@ -1063,6 +1112,14 @@ export function ReviewPanel(
           </Show>
           <Show when={!view().integrationID && lineage.latest}>
             {(target) => <TargetLine target={target()} />}
+          </Show>
+          <Show when={view().request.mode === "plan" && !view().integrationID}>
+            <PlanTargetLine
+              association={currentPlanScopeAssociation()}
+              loading={comparisonLoading() || planScopeAssociation.loading}
+              error={planScopeError()}
+              refresh={retry}
+            />
           </Show>
         </Show>
       </header>

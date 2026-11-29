@@ -19,6 +19,12 @@ import {
   makeCodeReviewFixture,
   type CodeReviewFixture,
 } from "../analysis/test-fixture.ts"
+import { prepareIntegrationComparison } from "../integrations/comparison.ts"
+import {
+  CodeReviewIntegrationSchema,
+  type CodeReviewIntegrationTarget,
+} from "../integrations/contract.ts"
+import { CodeReviewIntegrationStore } from "../integrations/store.ts"
 
 const roots: string[] = []
 const repositories: TaskRepository[] = []
@@ -70,6 +76,54 @@ afterEach(async () => {
   for (const repository of repositories.splice(0)) repository.close()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
+
+async function recordIntegratedRange(
+  fixture: CodeReviewFixture,
+  target: CodeReviewIntegrationTarget,
+  input: {
+    before: string
+    after: string
+    attemptID: string
+    createdAt: number
+    lineage?: "proven" | "uncertain"
+  },
+) {
+  const integrationID = crypto.randomUUID()
+  const prepared = await prepareIntegrationComparison({
+    repository: fixture.repository,
+    projectID: "project",
+    integrationID,
+    taskID: fixture.taskID,
+    planID: fixture.planID,
+    attemptID: input.attemptID,
+    baseRevision: input.before,
+    headRevision: input.after,
+    capturedAt: input.createdAt,
+  })
+  const integration = CodeReviewIntegrationSchema.parse({
+    id: integrationID,
+    target,
+    taskID: fixture.taskID,
+    planID: fixture.planID,
+    attemptID: input.attemptID,
+    sourceBaseRevision: input.before,
+    sourceArtifactRevision: input.after,
+    sourceWorkspaceID: fixture.workerWorkspace,
+    targetBeforeRevision: input.before,
+    targetAfterRevision: input.after,
+    landedCommits: [input.after],
+    proofID: `proof-${integrationID}`,
+    lineage: input.lineage ?? "proven",
+    batch: null,
+    createdAt: input.createdAt,
+  })
+  const integrations = new CodeReviewIntegrationStore(fixture.repository)
+  fixture.repository.atomic((db) => {
+    fixture.resolver.store.persistIn(db, prepared.comparison, prepared.files, prepared.blobs)
+    integrations.recordIntegrationIn(db, integration, prepared.comparison.identity.comparisonID)
+  })
+  return prepared.comparison
+}
 
 test("Task, Attempt, Since review and Plan comparisons resolve pinned revisions and full inventories", async () => {
   const f = makeCodeReviewFixture({ roots, repositories })
@@ -203,6 +257,187 @@ test("Task, Attempt, Since review and Plan comparisons resolve pinned revisions 
       signal,
     ),
   ).rejects.toThrow("must not follow")
+})
+
+test("Since requires a reviewed base and accepts only a proven landed head", async () => {
+  const fixture = makeCodeReviewFixture({ roots, repositories })
+  const target = fixture.repository.atomic((db) =>
+    new CodeReviewIntegrationTargetStore(fixture.repository).createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs: [fixture.taskID],
+      branch: "feature/since",
+      baseBranch: "main",
+      baseRevision: fixture.base,
+      expectedHead: fixture.second,
+      currentHead: fixture.second,
+      now: 1,
+    }),
+  ).target
+  const signal = new AbortController().signal
+  const baseline = await recordIntegratedRange(fixture, target, {
+    before: fixture.base,
+    after: fixture.first,
+    attemptID: fixture.firstAttemptID,
+    createdAt: 1,
+  })
+  const landedHead = await recordIntegratedRange(fixture, target, {
+    before: fixture.first,
+    after: fixture.second,
+    attemptID: fixture.secondAttemptID,
+    createdAt: 2,
+  })
+  fixture.resolver.markReviewed(
+    { comparisonID: baseline.identity.comparisonID, requestID: "review-landed-base" },
+    signal,
+  )
+
+  const since = await fixture.resolver.resolve(
+    {
+      taskID: fixture.taskID,
+      mode: "since",
+      baseComparisonID: baseline.identity.comparisonID,
+      headComparisonID: landedHead.identity.comparisonID,
+    } as never,
+    signal,
+  )
+  expect(since.identity.baseRevision).toBe(fixture.first)
+  expect(since.identity.headRevision).toBe(fixture.second)
+
+  const workerOnly = await fixture.resolver.resolve(
+    { taskID: fixture.taskID, mode: "attempt", attemptID: fixture.secondAttemptID } as never,
+    signal,
+  )
+  await expect(
+    fixture.resolver.resolve(
+      {
+        taskID: fixture.taskID,
+        mode: "since",
+        baseComparisonID: baseline.identity.comparisonID,
+        headComparisonID: workerOnly.identity.comparisonID,
+      } as never,
+      signal,
+    ),
+  ).rejects.toThrow("reviewed or a proven landed comparison")
+  await expect(
+    fixture.resolver.resolve(
+      {
+        taskID: fixture.taskID,
+        mode: "since",
+        baseComparisonID: landedHead.identity.comparisonID,
+        headComparisonID: baseline.identity.comparisonID,
+      } as never,
+      signal,
+    ),
+  ).rejects.toThrow("not a reviewed baseline")
+})
+
+function sinceTarget(fixture: CodeReviewFixture, branch: string, taskIDs: string[]) {
+  return fixture.repository.atomic((db) =>
+    new CodeReviewIntegrationTargetStore(fixture.repository).createOrExtendIn(db, {
+      projectID: "project",
+      taskIDs,
+      branch,
+      baseBranch: "main",
+      baseRevision: fixture.base,
+      expectedHead: fixture.second,
+      currentHead: fixture.second,
+      now: 1,
+    }),
+  ).target
+}
+
+function resolveSince(fixture: CodeReviewFixture, baseComparisonID: string, headID: string) {
+  return fixture.resolver.resolve(
+    {
+      taskID: fixture.taskID,
+      mode: "since",
+      baseComparisonID,
+      headComparisonID: headID,
+    } as never,
+    new AbortController().signal,
+  )
+}
+
+test("Since rejects reversed, unproven and cross-target landed heads", async () => {
+  const signal = new AbortController().signal
+  const reversed = makeCodeReviewFixture({ roots, repositories })
+  const target = sinceTarget(reversed, "feature/since", [reversed.taskID])
+  const earlier = await recordIntegratedRange(reversed, target, {
+    before: reversed.base,
+    after: reversed.first,
+    attemptID: reversed.firstAttemptID,
+    createdAt: 1,
+  })
+  const later = await recordIntegratedRange(reversed, target, {
+    before: reversed.first,
+    after: reversed.second,
+    attemptID: reversed.secondAttemptID,
+    createdAt: 2,
+  })
+  reversed.resolver.markReviewed(
+    { comparisonID: later.identity.comparisonID, requestID: "review-later" },
+    signal,
+  )
+  await expect(
+    resolveSince(reversed, later.identity.comparisonID, earlier.identity.comparisonID),
+  ).rejects.toThrow("same recorded target progression")
+
+  const uncertain = makeCodeReviewFixture({ roots, repositories })
+  const uncertainTarget = sinceTarget(uncertain, "feature/since", [uncertain.taskID])
+  const uncertainBase = await recordIntegratedRange(uncertain, uncertainTarget, {
+    before: uncertain.base,
+    after: uncertain.first,
+    attemptID: uncertain.firstAttemptID,
+    createdAt: 1,
+  })
+  const uncertainHead = await recordIntegratedRange(uncertain, uncertainTarget, {
+    before: uncertain.first,
+    after: uncertain.second,
+    attemptID: uncertain.secondAttemptID,
+    createdAt: 2,
+    lineage: "uncertain",
+  })
+  uncertain.resolver.markReviewed(
+    { comparisonID: uncertainBase.identity.comparisonID, requestID: "review-uncertain-base" },
+    signal,
+  )
+  await expect(
+    resolveSince(
+      uncertain,
+      uncertainBase.identity.comparisonID,
+      uncertainHead.identity.comparisonID,
+    ),
+  ).rejects.toThrow("reviewed or a proven landed comparison")
+
+  const crossed = makeCodeReviewFixture({ roots, repositories })
+  const home = sinceTarget(crossed, "feature/since", [crossed.taskID])
+  const other = sinceTarget(crossed, "feature/other", ["99999999-9999-4999-8999-999999999999"])
+  const crossedBase = await recordIntegratedRange(crossed, home, {
+    before: crossed.base,
+    after: crossed.first,
+    attemptID: crossed.firstAttemptID,
+    createdAt: 1,
+  })
+  const crossedHead = await recordIntegratedRange(crossed, other, {
+    before: crossed.first,
+    after: crossed.second,
+    attemptID: crossed.secondAttemptID,
+    createdAt: 2,
+  })
+  crossed.resolver.markReviewed(
+    { comparisonID: crossedBase.identity.comparisonID, requestID: "review-crossed-base" },
+    signal,
+  )
+  await expect(
+    resolveSince(crossed, crossedBase.identity.comparisonID, crossedHead.identity.comparisonID),
+  ).rejects.toThrow("reviewed or a proven landed comparison")
+  crossed.resolver.markReviewed(
+    { comparisonID: crossedHead.identity.comparisonID, requestID: "review-crossed-head" },
+    signal,
+  )
+  await expect(
+    resolveSince(crossed, crossedBase.identity.comparisonID, crossedHead.identity.comparisonID),
+  ).rejects.toThrow("same recorded target progression")
 })
 
 test("progressing plan comparison pins the selected PR range, not an unlanded combined artifact", async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
+import { sinceHeadRequest } from "./model/since-options.ts"
 import { initialReviewView, navigate, reviewStores } from "./state.ts"
 
 describe("Review navigation state", () => {
@@ -88,4 +89,36 @@ test("clearing optional Review selections can round-trip through persisted setti
   expect(JSON.parse(JSON.stringify(encode(value)))).toEqual({
     projects: { "/project": { taskID: "task", request: { mode: "attempt" } } },
   })
+})
+
+test("a landed Since head selection persists with cleared optional fields", () => {
+  const previous = {
+    mode: "since" as const,
+    baseComparisonID: "reviewed-base",
+    baseAttemptID: "attempt-base",
+    headAttemptID: "attempt-head",
+  }
+  const next = sinceHeadRequest("comparison:landed-head", previous)
+  const value = {
+    projects: {
+      "/project": {
+        ...initialReviewView,
+        taskID: "task",
+        request: { ...next, comparisonID: undefined, attemptID: undefined },
+        integrationID: undefined,
+        topPath: "",
+      },
+    },
+  }
+  const encode = Schema.encodeSync(reviewStores.reviewView.schema)
+  expect(() => encode(value)).not.toThrow()
+  const decoded = Schema.decodeUnknownSync(reviewStores.reviewView.schema)(
+    JSON.parse(JSON.stringify(encode(value))),
+  )
+  expect(decoded.projects["/project"]?.request).toEqual({
+    mode: "since",
+    baseComparisonID: "reviewed-base",
+    headComparisonID: "landed-head",
+  })
+  expect(decoded.projects["/project"]?.integrationID).toBeUndefined()
 })
