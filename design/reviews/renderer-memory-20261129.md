@@ -318,5 +318,10 @@ OS stack does not establish the final allocation that caused the crash.
 
 Private artifacts stay outside tracked source: the debug export at
 `/Users/tjw/Downloads/opencode-debug-20261129T045811.zip`, the OS renderer crash
-report, and the seven `.cache/driver/leak-s*-20261129.heapsnapshot` files.
+report, and the captures in `.cache/driver/`. The twelve completed private heap
+captures, including the later lifecycle probes, are retained as
+`*.heapsnapshot.gz`. Full decompression checked each gzip stream and its original
+byte count before removing the uncompressed copy: 2,957,389,400 bytes became
+692,935,089 bytes. `.cache/driver/heap-compression-20261129.json` records the
+original and compressed paths. Decompress a capture before opening it in DevTools.
 Do not publish heap snapshots or include them in release assets.
