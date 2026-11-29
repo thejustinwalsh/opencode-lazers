@@ -1895,11 +1895,12 @@ test("reconstruction pages the host by cursor: unchanged stamps read nothing, a 
   }
 })
 
-test("plugin copies of one project each keep a subscription, and leaving resubscribes nothing", async () => {
+test("plugin copies of one project share one subscription, and owner leave hands over", async () => {
   const fixture = makeFixture()
   try {
     const recorder = new ProgressRecorder(fixture.store, "project")
     const copies = [0, 1, 2].map(() => makeContext(fixture, { holdEvents: true }))
+    const totalSubscriptions = () => copies.reduce((sum, copy) => sum + copy.subscriptions(), 0)
     await Effect.runPromise(
       Effect.gen(function* () {
         const scopes = yield* Effect.all(copies.map(() => Scope.make()))
@@ -1907,17 +1908,18 @@ test("plugin copies of one project each keep a subscription, and leaving resubsc
           yield* registerProgress(copy.context, recorder, "project").pipe(
             Scope.provide(scopes[index]!),
           )
-        yield* Effect.promise(() =>
-          waitForNativeState(async () => copies.every((c) => c.subscriptions() >= 1)),
-        )
+        yield* Effect.promise(() => waitForNativeState(async () => totalSubscriptions() >= 1))
         yield* Effect.sleep(50)
-        // A stream may be scoped to its location, so no copy relies on another's.
-        expect(copies.map((copy) => copy.subscriptions())).toEqual([1, 1, 1])
+        // One shared subscription serves all three copies; the others stand by.
+        expect(totalSubscriptions()).toBe(1)
+        // The owner (first registered) leaves: the newest standby takes over at once.
         yield* Scope.close(scopes[0]!, Exit.void)
-        yield* Effect.sleep(50)
+        yield* Effect.promise(() => waitForNativeState(async () => totalSubscriptions() >= 2))
+        expect(copies.map((copy) => copy.subscriptions())).toEqual([1, 0, 1])
+        yield* Scope.close(scopes[2]!, Exit.void)
+        yield* Effect.promise(() => waitForNativeState(async () => totalSubscriptions() >= 3))
         expect(copies.map((copy) => copy.subscriptions())).toEqual([1, 1, 1])
         yield* Scope.close(scopes[1]!, Exit.void)
-        yield* Scope.close(scopes[2]!, Exit.void)
       }),
     )
   } finally {
@@ -1927,11 +1929,11 @@ test("plugin copies of one project each keep a subscription, and leaving resubsc
 
 /**
  * Three copies of one project at three locations (the last a worker worktree) over one
- * recorder. `scoped` models a stream that carries only its own location's events; otherwise
- * every copy's stream carries every event.
+ * recorder. The pinned host stream is server-wide, so one shared subscription carries
+ * every event and each copy's queue receives its own copy; standby queues buffer until
+ * their copy takes over the subscription.
  */
 async function projectWorld(
-  scoped: boolean,
   run: (world: {
     emit: (location: number, id: string) => Promise<void>
     recorded: () => string[]
@@ -1971,7 +1973,9 @@ async function projectWorld(
       await Effect.runPromise(
         registerProgress(copy.context, recorder, "project").pipe(Scope.provide(scopes[index]!)),
       )
-    await waitForNativeState(async () => copies.every((copy) => copy.subscriptions() >= 1))
+    await waitForNativeState(
+      async () => copies.reduce((sum, copy) => sum + copy.subscriptions(), 0) >= 1,
+    )
     await new Promise<void>((resolve) => setTimeout(resolve, 30))
     const open = new Set(copies.keys())
     try {
@@ -1984,7 +1988,7 @@ async function projectWorld(
             location: locations[location],
           }
           for (const [index, copy] of copies.entries())
-            if (open.has(index) && (!scoped || index === location)) await copy.emitEvent(event)
+            if (open.has(index)) await copy.emitEvent(event)
         },
         recorded: () => [...recordedEvents],
         copies,
@@ -2006,7 +2010,7 @@ async function projectWorld(
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 80))
 
 test("server-wide streams: each event is recorded once for the project", async () => {
-  await projectWorld(false, async (world) => {
+  await projectWorld(async (world) => {
     await world.emit(0, "evt_a")
     await world.emit(2, "evt_w")
     await settle()
@@ -2014,36 +2018,29 @@ test("server-wide streams: each event is recorded once for the project", async (
   })
 })
 
-test("location-scoped streams: every location's events are recorded, a worker worktree's included", async () => {
-  await projectWorld(true, async (world) => {
-    await world.emit(0, "evt_checkout")
-    await world.emit(1, "evt_main")
-    await world.emit(2, "evt_worker")
+test("a copy leaving loses nothing the others still deliver, the recording copy included", async () => {
+  await projectWorld(async (world) => {
+    await world.leave(0)
+    await world.emit(1, "evt_after_b")
+    await world.emit(2, "evt_after_w")
     await settle()
-    expect(world.recorded().sort()).toEqual(["evt_checkout", "evt_main", "evt_worker"])
+    expect(world.recorded().sort()).toEqual(["evt_after_b", "evt_after_w"])
   })
 })
 
-test("a copy leaving loses nothing the others still deliver, the recording copy included", async () => {
-  for (const scoped of [false, true])
-    await projectWorld(scoped, async (world) => {
-      await world.leave(0)
-      await world.emit(1, "evt_after_b")
-      await world.emit(2, "evt_after_w")
-      await settle()
-      expect(world.recorded().sort()).toEqual(["evt_after_b", "evt_after_w"])
-    })
-})
-
 test("a failed stream raises the project's gap handling once, then events flow again", async () => {
-  await projectWorld(false, async (world) => {
+  await projectWorld(async (world) => {
     expect(world.assignments()).toBeGreaterThan(0)
-    await world.copies[1]!.failEvents()
+    // The owner (first registered) holds the one subscription: fail its stream.
+    await world.copies[0]!.failEvents()
     await waitForNativeState(async () => world.gapMarks() > 0)
     await settle()
     // One failed stream, three copies: every assignment is marked once, not once per copy.
     expect(world.gapMarks()).toBe(world.assignments())
-    await waitForNativeState(async () => world.copies[1]!.subscriptions() >= 2, 3_000)
+    await waitForNativeState(
+      async () => world.copies.reduce((sum, copy) => sum + copy.subscriptions(), 0) >= 2,
+      3_000,
+    )
     await world.emit(1, "evt_after_gap")
     await settle()
     expect(world.recorded()).toContain("evt_after_gap")
