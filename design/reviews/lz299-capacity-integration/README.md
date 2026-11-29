@@ -116,10 +116,30 @@ src/core/native-events/ src/planning/`): 464 pass, 1 fail. The failure is the sa
 - `lz-fallow-audit`: clean (0 errors, 0 warnings, 25 inherited). `lz-fallow-report` final inspection
   `9b29cd75-4339-4924-9634-12c52b5f2c93`: dead code 23, duplication 4, architecture 5.
 
+## Follow-up (user decisions) and final composition
+
+- `910b376ec`: workers denied native `subagent` (finding 9).
+- `18130e325`, `81384693e`: an unloaded project's queued head no longer blocks other projects (finding 10).
+- `3d686fed9`: signed, conflict-free merge of main `d5138a19f` (brings LZ-290). Local `main`
+  is now `8498cce36` and is not merged.
+
+Checks on `81384693e` (merge `3d686fed9` + the refactor):
+
+- `bun run verify`: pass. `git diff --check`: clean.
+- Capacity, settings, RPC, overview and roles tests (`src/runner/capacity/ test/delegated-capacity/
+delegated-agent-capacity roles-capacity roles-runner-capacity roles settings rpc overview-store`):
+  78 pass, 0 fail.
+- Runtime/schedule set (capacity-pause, scheduler-coordinator, continuation, dependencies, cleanup,
+  `src/tasks/schedule/`, capacity-stall, worker-observation): 217 pass, 0 fail.
+- `src/projects/ test/projects-settings/ src/streams/ src/core/event-hub.test.ts
+src/core/native-events/ src/planning/` (includes the planning exemption test): 464 pass, 1 fail.
+  The failure is `prompt.test.ts` output-hash, which also fails on clean `edcdcce23`; it is not
+  fixed here.
+- `bun run build:server`, `bun run build:gui`: pass. `lz-fallow-audit`: clean.
+
 ## Remaining gaps
 
-- Finding 9 (worker `subagent` permission) needs an Architect/owner decision.
-- Finding 10: with `globalSlots` set, a project whose runtime is not loaded can keep its eligible queued
-  head first in the shared order.
+- `project_presence` reflects the one supported service process per database. A loaded project
+  whose scheduler is stuck still holds its place, as before.
 - The interim diagnosis could not be posted through `lz-report-progress`, because it needs an assigned worker session.
 - Local `main` `d5138a19f` (newer than `933fb5ccf`) is not merged.
