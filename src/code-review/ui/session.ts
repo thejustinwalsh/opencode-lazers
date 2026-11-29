@@ -359,13 +359,10 @@ export class ReviewSession {
   }
 
   private async ensureFile(path: string, signal: AbortSignal | undefined, sourceOnly: boolean) {
+    if (!(await this.inventoryReady(signal))) return
     if (signal?.aborted || this.signal.aborted) return
-    if (!this.complete()) {
-      if (!this.inventoryStarted) return
-      await waitUntilSettled(this.inventorySettled, signal)
-      if (!this.complete() || signal?.aborted) return
-    }
-    if (this.view(path).phase !== "waiting" && this.view(path).phase !== "loading") return
+    const phase = this.view(path).phase
+    if (phase !== "waiting" && phase !== "loading") return
     this.explicitOwners.set(path, (this.explicitOwners.get(path) ?? 0) + 1)
     try {
       const pending = this.loadFile(path)
@@ -374,11 +371,23 @@ export class ReviewSession {
         signal,
       )
     } finally {
-      const remaining = (this.explicitOwners.get(path) ?? 1) - 1
-      if (remaining) this.explicitOwners.set(path, remaining)
-      else this.explicitOwners.delete(path)
-      this.near(this.visibleIDs)
+      this.releaseOwner(path)
     }
+  }
+
+  private async inventoryReady(signal?: AbortSignal) {
+    if (signal?.aborted || this.signal.aborted) return false
+    if (this.complete()) return true
+    if (!this.inventoryStarted) return false
+    await waitUntilSettled(this.inventorySettled, signal)
+    return this.complete() && !signal?.aborted && !this.signal.aborted
+  }
+
+  private releaseOwner(path: string) {
+    const remaining = (this.explicitOwners.get(path) ?? 1) - 1
+    if (remaining) this.explicitOwners.set(path, remaining)
+    else this.explicitOwners.delete(path)
+    this.near(this.visibleIDs)
   }
 
   retry(path: string) {

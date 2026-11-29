@@ -38,6 +38,7 @@ test("explicit owners survive neighborhood changes; the last cancelled owner rel
     const second = new AbortController()
     const a = session.ensure(path!, first.signal)
     const b = session.ensure(path!, second.signal)
+    await Promise.resolve()
     expect(signals.length).toBeGreaterThan(0)
     session.near([])
     expect(signals.every((signal) => !signal.aborted)).toBe(true)

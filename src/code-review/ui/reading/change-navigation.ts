@@ -29,33 +29,38 @@ export async function navigateReviewChange(
   input: NavigationInput,
 ): Promise<ChangeNavigationResult> {
   if (!input.isCurrent()) return { more: false }
-  if (!input.afterPath && input.currentPath) {
-    const phase = input.session.view(input.currentPath).phase
-    if (phase === "waiting" || phase === "loading")
-      await ensureNavigationSource(input.session, input.currentPath, input.signal)
-    if (!input.isCurrent()) return { more: false }
-    if (!input.selection) {
-      const state = input.session.view(input.currentPath)
-      if (state.phase === "ready") {
-        const region = input.direction === 1 ? state.regions[0] : state.regions.at(-1)
-        if (region) {
-          input.handle.scrollTo({
-            type: "line",
-            id: input.currentPath,
-            lineNumber: region.line,
-            side: region.side,
-            align: "start",
-          })
-          return {
-            more: false,
-            targetPath: input.currentPath,
-            selection: regionSelection(input.currentPath, region),
-          }
-        }
-      }
-    }
-  }
+  await prepareCurrentFile(input)
+  if (!input.isCurrent()) return { more: false }
+  const first = firstCurrentRegion(input)
+  if (first) return first
   return navigateWithinFile(input) ?? navigateAcrossFiles(input)
+}
+
+async function prepareCurrentFile(input: NavigationInput) {
+  if (input.afterPath || !input.currentPath) return
+  const phase = input.session.view(input.currentPath).phase
+  if (phase === "waiting" || phase === "loading")
+    await ensureNavigationSource(input.session, input.currentPath, input.signal)
+}
+
+function firstCurrentRegion(input: NavigationInput): ChangeNavigationResult | undefined {
+  if (input.afterPath || !input.currentPath || input.selection) return undefined
+  const state = input.session.view(input.currentPath)
+  if (state.phase !== "ready") return undefined
+  const region = input.direction === 1 ? state.regions[0] : state.regions.at(-1)
+  if (!region) return undefined
+  input.handle.scrollTo({
+    type: "line",
+    id: input.currentPath,
+    lineNumber: region.line,
+    side: region.side,
+    align: "start",
+  })
+  return {
+    more: false,
+    targetPath: input.currentPath,
+    selection: regionSelection(input.currentPath, region),
+  }
 }
 
 function navigateWithinFile(input: NavigationInput): ChangeNavigationResult | undefined {
