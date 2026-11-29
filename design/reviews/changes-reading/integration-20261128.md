@@ -21,13 +21,13 @@ Independent review cleared both reproduced races:
 Focused repair review passed 29 tests / 124 assertions. Runtime task and combined
 checks passed on the accepted artifact. The composed candidate then passed:
 
-| Check | Result |
-| --- | --- |
-| `bun run verify` | Passed; existing lint warnings |
+| Check                                                     | Result                                               |
+| --------------------------------------------------------- | ---------------------------------------------------- |
+| `bun run verify`                                          | Passed; existing lint warnings                       |
 | UI, registered reading, task links, Radar live/Flow tests | 169 passed, 0 failed; 553 assertions across 34 files |
-| GUI build and bundle smoke check | Passed; 1,206 modules |
-| Server build | Passed |
-| `git diff --check` | Passed |
+| GUI build and bundle smoke check                          | Passed; 1,206 modules                                |
+| Server build                                              | Passed                                               |
+| `git diff --check`                                        | Passed                                               |
 
 The composition runner committed only formatting of two existing Markdown
 records. Identical local Markdown formatting was preserved while fast-forwarding;
