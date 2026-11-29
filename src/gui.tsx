@@ -51,6 +51,7 @@ import { budgetStores, setupBudget } from "./budget/gui.tsx"
 import { setupNotice } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
 import { setupRetention } from "./retention/gui.tsx"
+import { globalStores, withSessionStores } from "./session-stores.ts"
 
 /** "Never" only for -1; any other persisted value is shown exactly. */
 const keepAliveLabel = (ms: number | undefined) => {
@@ -61,27 +62,30 @@ const keepAliveLabel = (ms: number | undefined) => {
 
 const formatBytes = (bytes: number) => `${(bytes / 1_000_000_000).toFixed(2)} GB`
 
-export default Plugin.define({
-  stores: {
-    ...budgetStores,
-    ...taskStores,
-    ...modelsStores,
-    ...trajectoryStores,
-    ...radarStores,
-    ...reviewStores,
-    runtime: Store.global(
-      Schema.Struct({
-        keepAliveMs: Schema.Number.check(
-          Schema.isInt(),
-          Schema.isBetween({ minimum: -1, maximum: 86_400_000 }),
-        ),
-      }),
-      RUNTIME_SETTINGS_INITIAL,
-    ),
-    voice: Store.global(Schema.Struct({ selected: Schema.Literals(voiceKeys) }), {
-      selected: DEFAULT_VOICE,
+/** Every store this GUI uses; the host opens the global ones, `withSessionStores` the rest. */
+const stores = {
+  ...budgetStores,
+  ...taskStores,
+  ...modelsStores,
+  ...trajectoryStores,
+  ...radarStores,
+  ...reviewStores,
+  runtime: Store.global(
+    Schema.Struct({
+      keepAliveMs: Schema.Number.check(
+        Schema.isInt(),
+        Schema.isBetween({ minimum: -1, maximum: 86_400_000 }),
+      ),
     }),
-  },
+    RUNTIME_SETTINGS_INITIAL,
+  ),
+  voice: Store.global(Schema.Struct({ selected: Schema.Literals(voiceKeys) }), {
+    selected: DEFAULT_VOICE,
+  }),
+}
+
+export default Plugin.define({
+  stores: globalStores(stores),
   async main(ctx) {
     const cleanupInference = await setupMain(ctx)
     let cleanupRadarLayout: Awaited<ReturnType<typeof setupRadarLayoutMain>> | undefined
@@ -108,7 +112,8 @@ export default Plugin.define({
       throw error
     }
   },
-  setup(ctx) {
+  setup(host) {
+    const ctx = withSessionStores(host, stores)
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
