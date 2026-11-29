@@ -175,6 +175,25 @@ disposed registration now asserts rejection. The focused run passes 14 tests /
 of this correction. This fixes the named plugin lifetimes; it does not establish
 the cause of the separately observed Desktop request-queue stall.
 
+### Shared plan schema stays outside the Git implementation
+
+The three registered Trajectory DOM tests failed during module evaluation:
+`runner/schema.ts` imported `PlanWorkspaceBindingSchema` from `binding.ts`, which
+imported `gitAsync` from `artifacts.ts`. The browser bundle evaluated the latter's
+top-level `promisify(execFile)` through Vite's externalized Node stub.
+
+`plan-workspace/contract.ts` now owns the shared schema without Node imports.
+`binding.ts` re-exports the same schema for existing consumers and retains actual
+filesystem, repository and branch checks in `capturePlanWorkspace()` and
+`observePlanWorkspace()`. Shared path syntax accepts POSIX roots and Windows
+rooted/drive paths; it does not authorize or resolve a workspace.
+
+All three browser tests and seven native plan-workspace tests pass. The composed
+stream, Trajectory and plan-workspace run passes 152 tests / 3,409 assertions
+across 22 files. `bun run verify` passes with 120 existing warnings and no errors.
+This removes server Git implementation dependencies from that shared contract;
+it is not a measurement of process RSS or GPU memory.
+
 ## OpenCode host correction
 
 The strong retainer path is:

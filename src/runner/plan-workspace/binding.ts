@@ -1,19 +1,11 @@
 import { realpathSync } from "node:fs"
 import { realpath } from "node:fs/promises"
 import { isAbsolute, resolve } from "node:path"
-import { z } from "zod"
 import { gitAsync } from "../artifacts.ts"
-
-const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-
-export const PlanWorkspaceBindingSchema = z.strictObject({
-  directory: z.string().min(1).max(4096).refine(isAbsolute, "Plan home must be an absolute path"),
-  branch: z.string().min(1).max(512).nullable(),
-  sourceHead: z.string().regex(COMMIT_ID),
-  sourceMode: z.enum(["home-head", "explicit-baseline"]),
-  creatorSessionID: z.string().min(1).max(256),
-})
-export type PlanWorkspaceBinding = z.infer<typeof PlanWorkspaceBindingSchema>
+import { PLAN_WORKSPACE_COMMIT_ID as COMMIT_ID, PlanWorkspaceBindingSchema } from "./contract.ts"
+import type { PlanWorkspaceBinding } from "./contract.ts"
+export { PlanWorkspaceBindingSchema } from "./contract.ts"
+export type { PlanWorkspaceBinding } from "./contract.ts"
 
 type CreatorSession = {
   id: string

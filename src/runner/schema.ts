@@ -3,7 +3,7 @@ import { z } from "zod"
 import { WorkerAgent } from "./worker-agent.ts"
 import { FALLOW_CHECK_IDS, TaskProposalSchema, dropLegacyHumanEvidence } from "../task.ts"
 import { TaskPersonaSchema } from "../personas/schema.ts"
-import { PlanWorkspaceBindingSchema } from "./plan-workspace/binding.ts"
+import { PlanWorkspaceBindingSchema } from "./plan-workspace/contract.ts"
 
 export const WorkerPersona = TaskPersonaSchema
 export type WorkerPersona = z.infer<typeof WorkerPersona>
