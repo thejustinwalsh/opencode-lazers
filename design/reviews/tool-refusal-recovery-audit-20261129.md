@@ -50,3 +50,15 @@ Native activation must compose these changes with Architect's LZ-293 candidate. 
 ## Native settlement observation
 
 After the driver identified the missing-argument/refusal-instruction failure, Architect completed fixture B's ordinary settlement and reported fresh-worktree cleanup. A read-only DB query confirmed plan `9f057826-cb9e-42b2-98e7-c5341b7fc248` is `integrated`, reason null, artifact `5a230140b4a2bbd0d4fe0f67d3eb7ff421595f86`, with `INTEGRATION_RECORDED` at Unix milliseconds `1795985338528`. This used normal tools and driver clarification, not a production DB write. It demonstrates recovered work, not activation of the new shared hook.
+
+## Activated native recovery observation
+
+Architect merged the refusal commits `848aad3f` and `0a2dfa01` normally into its retained LZ-293 candidate, then committed the current-supplement correction at `160f433b`. Its native helper passed quality checks, 53 focused tests / 963 assertions across ten files, and the server build. It staged the composed server artifacts in the regular plugin location and performed a service-only reload. No Desktop window reload or extra instance was used.
+
+The native activation record is `coherent-activation.json` in `/private/var/folders/tr/3_qw264x55z9g8391dqb7tb40000gn/T/opencode/lz293-native.WK9oHR/`: `status: ready`, `reloadIssued: true`, timestamp `2026-11-29T21:07:09.127Z`. This is a temporary operator artifact, not a shipped dependency.
+
+At `2026-11-29T21:07:16.902Z` the helper admitted a read-only controlled probe in existing fixture A Architect `ses_dd724221effeMha12Q5dBAAwK5`. The prompt supplied an intentionally missing path and the correct owned file. The first native `read` returned `File not found` plus the shared `Next action:` instructions. The same turn then completed `read` on `fresh-probe.txt` and reported `verified`. Recorded pending forms, permissions and inbox entries were all zero; no question tool was called. The driver did not intervene between these calls.
+
+Computer Use independently opened that Architect in the regular Desktop, expanded `Used 2 Read`, and expanded the failed read. The visible error included `Next action:` and the following read/final `verified` response were present. The probe establishes real hook delivery and continuation under supplied recovery context; it does not claim the model independently discovered an unknown correct path.
+
+Both LZ-293 work and the Changes audit/repair lane remained preserved. The active bundle is the composed candidate, not a claim that main alone contains all LZ-293 implementation.
