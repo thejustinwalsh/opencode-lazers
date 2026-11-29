@@ -889,6 +889,7 @@ function nativeOutcomeFixture(options: {
   retainedSessionDirectories?: string[]
   activeSessionDirectories?: string[]
   activeInventoryUnavailable?: boolean
+  evictionFailure?: "before" | "after"
   inbox?: OutcomeInboxEntry[]
   messagePage?: (cursor?: string) => {
     data: {
@@ -998,9 +999,11 @@ function nativeOutcomeFixture(options: {
         evict: async (input?: { location?: { directory?: string } }) => {
           const directory = input?.location?.directory
           if (!directory) throw new Error("Missing explicit location for eviction")
+          if (options.evictionFailure === "before") throw new Error("Eviction refused")
           evictedLocations.push(directory)
           const index = loadedLocations.indexOf(directory)
           if (index >= 0) loadedLocations.splice(index, 1)
+          if (options.evictionFailure === "after") throw new Error("Eviction response lost")
         },
       },
     },
@@ -1225,6 +1228,23 @@ test("native cache retirement ignores retained history but refuses active or unk
   const current = nativeOutcomeFixture({ loadedLocations: ["/project"] })
   expect(await current.host.retireWorktreeLocation!("/project")).toBe("current-location")
   expect(current.evictedLocations).toEqual([])
+})
+
+test("native location retirement reconciles a lost response from its observed postcondition", async () => {
+  const completed = nativeOutcomeFixture({
+    loadedLocations: ["/work/removed"],
+    evictionFailure: "after",
+  })
+  expect(await completed.host.retireWorktreeLocation!("/work/removed")).toBe("not-loaded")
+  expect(completed.evictedLocations).toEqual(["/work/removed"])
+
+  const refused = nativeOutcomeFixture({
+    loadedLocations: ["/work/retained"],
+    evictionFailure: "before",
+  })
+  expect(await refused.host.retireWorktreeLocation!("/work/retained")).toBe("unavailable")
+  expect(refused.evictedLocations).toEqual([])
+  expect(await refused.client.debug.location.list()).toEqual([{ directory: "/work/retained" }])
 })
 
 test("native inbox does not start or substitute an unavailable service", async () => {
