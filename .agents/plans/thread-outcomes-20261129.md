@@ -25,6 +25,12 @@ Compress only proven inactivity, not long active operations with sparse endpoint
 history or recording gaps. Keep Unix timestamps and one shared axis for rendering, hits and zoom.
 This corrects current streams, not cancelled historical acquisition architectures.
 
+## Radar current status
+
+Reconcile the observed stale location-shutdown cancellation label against continuing native
+Architect activity. Fix current-versus-historical status or reconnect ownership where reproduced;
+do not infer a scheduler stall or erase genuine failures. Preserve delivered event-driven flows.
+
 ## Keyed worker context
 
 Keep initial/current scope guidance in one owned native entry, including reconciliation of old
@@ -74,6 +80,11 @@ never withhold user instructions or required fixes. Versioned deterministic eval
 sparse/confounded evidence, concrete harm and supported benefit. Preserve immutable revisions and
 all lifecycle history. Scheduled paid Builder work requires an explicitly enabled project policy;
 Off never dispatches research. No new acceptance or scheduling gates.
+
+Owner decisions: explicit initialization enables weekly Builder review, with an Off control.
+Automatic evaluation must also support cost/effort-only promotion through a separately qualified
+correctness non-inferiority/net-cost rule. Sparse/confounded data and incomplete price/usage
+coverage remain unresolved; concrete attributed regressions cannot be excused by lower cost.
 
 ## Matched inference studies
 
