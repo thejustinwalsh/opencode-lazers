@@ -4,7 +4,7 @@ This was a direct Auditor review-and-fix, not a runtime-assigned task, and it ch
 
 - Agent: registered Auditor, `anthropic/claude-opus-5-5` (revision 4, no variant), session `ses_dda97072effepSU1yOoMXzsY7L`.
 - Tree: `opencode-lazers.worktrees/scheduling-controls-bootstrap`, base `25e16f9cf563a6f2a1d10639fadc52e94beda7b7`.
-- Tested code commit: `56da305ab8dcd841720510092da48f8a71d14f43` (`feat(runner): narrow an active isolated task's effective edit scope`).
+- Code commits: `56da305ab` (`feat(runner): narrow an active isolated task's effective edit scope`), then `6169a76c2` (`fix(runner): key scope instructions per command and hold narrowing on live writers`). The final tested code commit is `6169a76c2`.
 - Scope correction applied: control A (narrowing) only. No task-edge drop control was started. There are no `dropTaskDependencies` or schedule graph edits, and the existing cancellation edge logic in `plan-step.ts` is unchanged.
 
 ## Findings (confirmed at base)
@@ -81,10 +81,49 @@ The runtime scenario uses an active isolated task with `src/**` beside a disjoin
 
 A trigger ablation (the trigger change removed) makes the projection test fail. The runtime test also passes `allowScopeOverlap` so the two overlapping tasks can share one plan.
 
+## Second pass: liveness and identity (`6169a76c2`)
+
+Sources re-derived: `native.ts` `updateInstruction` (list, keyed `entry.put` upsert, readback) and `effect-reconciliation.ts` `reconcileScopeInstruction`. Effect state transitions come from `lifecycle-machines.ts` and every `'effect',state,'failed'` site.
+
+1. **Operation identity.**
+   - **Defect:** the database effect ID was `fingerprint(payload)`. Narrowing to B, adding A back, then narrowing to B again with the same reason produced the same payload. The second narrowing failed with `UNIQUE constraint failed: runner_effects.id` (shown failing before the fix).
+   - **Fix:** the commanding `plan.version` is now part of the effect ID. An exact replay of the same `requestID` still returns the recorded result.
+   - **Native entry key:** a reused key is never a native collision; the native call is an upsert with readback. The real native defect was stale entries: the old per-scope key (`lazers-scope-<attempt>-<scope fingerprint>`) left a wider additive entry beside a later narrowing. The key is now `lazers-scope-<attempt>`, so each instruction upserts the whole scope in force.
+   - **Ordering:** an older pending instruction for the same attempt now settles as `skipped`/`supersededBy` instead of writing its text over a newer one.
+   - **Fixture:** the test host's first-effect-by-key lookup was a fixture artifact. It now matches key and text (`runtime.fixture.ts`).
+   - **Legacy sessions:** old-key entries from earlier additive amendments stay in the session. The narrowed text says it replaces every earlier LAZERS scope instruction for the attempt.
+2. **Delivery hold for live writers.** `narrowingDelivered` (`scope-narrowing/model.ts`) is the one SQL rule shared by the store and the Tasks projection. The previous reservation stays held while any live attempt (`preparing`, `running`, `verifying`) of the task has a newest scope instruction that is not `completed` with `nativeEntryConfirmed`. Reachable states:
+   - **Errors and lost replies** become `uncertain`. The existing reconcile path delivers them through the same keyed upsert and readback; this is tested without a restart, and the restart path was already tested.
+   - **Skipped** (the attempt was not executing, or the plan was cancelling) is not delivery. The same attempt can execute again: resume moves it to `preparing` at `commands-recovery.ts:199`, and the retained-repair recovery at `commands-retained.ts:466` does the same. Sending the same `scopeReplacement` again then returns `scope-instruction-renewed`: fresh intents for those attempts only, with `SCOPE_INSTRUCTION_RENEWED` recorded. History is never rewritten. In the test, the stop and the resume are SQL state updates standing in for those production transitions; the skip itself is the production reconcile.
+   - **`failed`** is not produced for `scope-instruction` by any source path. The renewal rule covers it anyway.
+   - **An ended attempt or a fresh retry** no longer strands the hold: a new attempt has no owed instruction and reads the narrowed task instructions. A stale uncertain effect on a dead attempt is ignored.
+   - With nothing owed, the same replacement still returns `scope-unchanged`.
+   - **Tasks list:** it releases on `EFFECT_COMPLETED`, and on attempt state changes through the existing reservation trigger.
+3. **Physical shared checkout.**
+   - **Guard:** an active attempt cannot narrow if the plan body's `workspaceMode` is `shared`, or if `samePhysicalWorkspace(attempt.workspace, projectDirectory)`. That check resolves aliases and symlinks, and an unreadable location counts as shared.
+   - **Regression:** an attempt recorded at a symlink alias of the project root. Before the fix it was refused only by chance, for the root's untracked files.
+   - **Per-plan homes seam:** the shared check in `proveNarrowing` (`scope-narrowing/command.ts`) should compare against the plan's resolved home instead of `store.repository.projectDirectory` once homes exist. Recorded paths are not relocated.
+
+Second-pass checks:
+
+| Check                                                                                                                                                                                                               | Result                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Five new cases against the previous code                                                                                                                                                                            | all 5 fail, including the `UNIQUE constraint` round trip                         |
+| `bun run verify`                                                                                                                                                                                                    | exit 0 (the unbounded-read guard required `LIMIT 100` on the live-attempt query) |
+| `scope-narrowing`, `runtime-scope`, `native`, `src/tasks/schedule/`, `schema`, `plan-commands`, `tools`, `scope`, `instructions`, `recovery-bundle`, `hold-actions`, `runtime-dependencies`, `scheduling-selection` | 248 pass, 0 fail                                                                 |
+| After the `LIMIT` change: `scope-narrowing`, schedule narrowing, `runtime-scope`, `adopted-descendant`                                                                                                              | 57 pass                                                                          |
+| `runtime.test.ts` and `runtime-profile.test.ts` with `-t "scope\|instruction"`                                                                                                                                      | one transient failure on the first run, then 9 clean reruns (below)              |
+| `bun run build:server`                                                                                                                                                                                              | exit 0                                                                           |
+| `git diff --check`                                                                                                                                                                                                  | clean                                                                            |
+
+The transient failure was in `runtime-profile.test.ts` "an Architect scope amendment during verification does not stop the prepared candidate". That test is timing-gated (a sleep loop and real checks). The failure did not reproduce in 4 filtered reruns and 5 targeted reruns.
+
+No edge-control fields, `plan-step.ts` changes or schedule graph mutation were added.
+
 ## Remaining concerns
 
-- If delivery ends `failed`, the old reservation stays held until the attempt ends. This is safe, but there is no re-delivery control.
-- Narrowing back to a previously used exact write scope reuses the instruction key, which would collide with the earlier effect ID. The additive path has the same limitation.
+- Native sessions keep scope entries written under the old per-scope keys. The narrowed text supersedes them in words, but no entry is removed.
+- The renewal test reaches skipped-then-live with SQL state updates standing in for stop and resume. The production resume preconditions were not exercised end to end.
 - The current diff does not predict future edits. Strict narrowed verification and divergence holds, explicit re-widening and conflict checks remain the guard.
 - `lz-fallow-audit` is bound to the session's canonical workspace and refused this tree (`path-outside-workspace`), so no analyzer run was recorded. No analyzer gate was required.
 - Live activation, the actual scopes for 296, 290, 292 and 302, and integration belong to the parent Architect.
