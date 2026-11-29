@@ -51,12 +51,14 @@ export function heldReservation(
  * Live attempts of the task whose newest scope instruction is not natively confirmed: still
  * intended or uncertain, or settled without delivery (skipped, failed). A live attempt with no
  * scope instruction started from (or will be prompted with) the current task instructions.
+ * A takeover attempt has no native worker to instruct.
  */
 const UNCONFIRMED_LIVE_ATTEMPTS = `
   SELECT a.id,e.state FROM runner_attempts a
   JOIN runner_effects e ON e.rowid=(SELECT MAX(x.rowid) FROM runner_effects x
     WHERE x.attempt_id=a.id AND x.kind='scope-instruction')
   WHERE a.task_id=? AND a.state IN ('preparing','running','verifying')
+    AND json_extract(a.policy,'$.takeover') IS NULL
     AND NOT (e.state='completed' AND COALESCE(json_extract(e.receipt,'$.nativeEntryConfirmed'),0)=1)
   ORDER BY a.rowid LIMIT 100`
 

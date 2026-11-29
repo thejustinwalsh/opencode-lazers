@@ -88,6 +88,11 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       action =
         "Unblock the queue now. Inspect the listed plans with lz-inspect-plan, act through lz-plan-command, and verify eligible work can start. Own sequencing, parallelism, and retries. If stuck, use the native question tool to state the blocker and next action and ask for the human input needed."
       break
+    case "takeover-ready":
+    case "takeover-continued":
+      action =
+        "Finish the taken-over task yourself in its workspace: read its commits and uncommitted work with lz-inspect-plan, commit there, then submit with lz-plan-command takeover-submit. If stuck, use the native question tool to state the blocker and next action and ask for the human input needed."
+      break
     case "blocked":
       action =
         "Unblock this plan now. Verify the cause with lz-inspect-plan, reconcile uncertain effects, and apply an allowed lz-plan-command. Confirm work can proceed. If stuck, use the native question tool to state the blocker and next action and ask for the human input needed."

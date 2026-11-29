@@ -23,8 +23,23 @@ type NativeWorktreeDirectoryFailureEvidence = {
   directory: string
 }
 
+/** OpenCode made the worktree, then its project setup command failed and left it in place. */
+type NativeWorktreeSetupFailureEvidence = {
+  schema: "lazers-native-worktree-failure/v2"
+  api: "worktree.create"
+  nativeTag: "AppProcessError"
+  message: string
+}
+
 export type NativeWorktreeFailureEvidence =
-  NativeWorktreeOperationFailureEvidence | NativeWorktreeDirectoryFailureEvidence
+  | NativeWorktreeOperationFailureEvidence
+  | NativeWorktreeDirectoryFailureEvidence
+  | NativeWorktreeSetupFailureEvidence
+
+const SetupCommandErrorShape = Schema.Struct({
+  _tag: Schema.Literal("AppProcessError"),
+  command: Schema.String,
+})
 
 const legacyDirectoryUnavailableReceipt = '{"error":"Worktree.DirectoryUnavailableError"}'
 export const UNCERTAIN_EFFECT_RECEIPT_SCHEMA = "lazers-effect-uncertain-receipt/v1" as const
@@ -89,9 +104,9 @@ export class NativeWorktreeCreationFailure extends Error {
 
   constructor(evidence: NativeWorktreeFailureEvidence) {
     const detail =
-      evidence.nativeTag === "Worktree.OperationError"
-        ? evidence.message
-        : `Unavailable directory ${evidence.directory}`
+      evidence.nativeTag === "Worktree.DirectoryUnavailableError"
+        ? `Unavailable directory ${evidence.directory}`
+        : evidence.message
     super(`${evidence.nativeTag}: ${detail}`)
     this.name = "NativeWorktreeCreationFailure"
     this.evidence = evidence
@@ -108,6 +123,8 @@ function validNativeFailure(value: unknown): value is NativeWorktreeFailureEvide
     candidate.api !== "worktree.create"
   )
     return false
+  if (candidate.nativeTag === "AppProcessError")
+    return typeof candidate.message === "string" && candidate.message.length > 0
   if (candidate.nativeTag === "Worktree.OperationError")
     return (
       typeof candidate.message === "string" &&
@@ -271,6 +288,15 @@ export function nativeWorktreeFailureEvidence(
         : {}),
     }
   }
+
+  // The setup command's failure, recognized by shape for the same reason as below.
+  if (error instanceof Error && error.message && Schema.is(SetupCommandErrorShape)(error))
+    return {
+      schema: "lazers-native-worktree-failure/v2",
+      api: "worktree.create",
+      nativeTag: "AppProcessError",
+      message: error.message,
+    }
 
   // DirectoryUnavailableError is a public core failure but is not re-exported
   // by the plugin package. Validate its pinned tagged payload structurally

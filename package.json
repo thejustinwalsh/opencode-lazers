@@ -59,16 +59,16 @@
     "build:fallow-wasm": "bun scripts/build-fallow-wasm.ts"
   },
   "peerDependencies": {
-    "@opencode/plugin": "2.3.0",
+    "@opencode/plugin": "2.4.2",
     "effect": "4.1.0",
-    "@opencode/schema": "2.3.0",
-    "@opencode/client": "2.3.0"
+    "@opencode/schema": "2.4.2",
+    "@opencode/client": "2.4.2"
   },
   "devDependencies": {
-    "@opencode/ai": "2.3.0",
-    "@opencode/client": "2.3.0",
-    "@opencode/plugin": "2.3.0",
-    "@opencode/schema": "2.3.0",
+    "@opencode/ai": "2.4.2",
+    "@opencode/client": "2.4.2",
+    "@opencode/plugin": "2.4.2",
+    "@opencode/schema": "2.4.2",
     "@pierre/diffs": "./vendor/pierre/pierre-diffs-1.5.2-oaink.6.tgz",
     "@standard-schema/spec": "1.1.0",
     "@types/bun": "1.4.4",

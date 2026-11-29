@@ -328,6 +328,7 @@ export type TaskCurrentActivityFilter = {
 }
 export const taskCurrentActivityColumns = {
   task_id: "text",
+  takeover: "bool",
   node_state: "text",
   plan_state: "text",
   node_reason: "text",

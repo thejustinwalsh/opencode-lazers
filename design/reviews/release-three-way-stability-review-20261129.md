@@ -44,8 +44,67 @@ now matches v0.2.1.
 | `target.test.ts` "Integration target is stale" on a forward move                                       | Pinned the H1 gate; now asserts the update and the unchanged lineage head. The rewrite refusal is kept                                               |
 | disposed follower Start                                                                                | **Not fixed.** v0.2.1 reopens the store after close too (traced: `hasFallowConfig` in `startTask`); its assertion read a property that did not exist |
 
-Left to the XState writer: B3, H2, H3, H4, M7, M8. Not changed: M3–M6, host patches, service heap. Nothing was
-reloaded; the running plugin still has the old code. The layers and findings below describe the reviewed snapshot.
+**Remaining.** The XState writer's merged commits record B3, H2, H3, M7 and M8 (`0cfe1f566`) and H4 (`99840e38b`)
+as repaired; of these I rechecked only M7. M4 and M5 are fixed below. Still open: M3, M6, "disposed follower Start",
+the uninstalled host patches and service heap attribution. Nothing was reloaded by this review. The layers and
+findings below describe the reviewed snapshot.
+
+### Recovery follow-ups (M4, M5)
+
+Reviewed and corrected the uncommitted patch. Kept: the five-minute cadence, and concerns bound to the exact
+worker rather than the coordinating Architect.
+
+| Fault in the patch                                                                          | Correction                                                                                                                                             |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M4: a condition returned every 5 minutes with nothing new                                   | It returns on that cadence once the task recorded worker progress, a task transition or a new attempt after the decision. A promised time is unchanged |
+| M5: a task-wide or Architect-recorded concern was lost after a new attempt                  | The task's attempts are read. A rule over one attempt still ends with it                                                                               |
+| M5: an Architect's concern returned under a second id                                       | A follow-up is the next version of its own concern                                                                                                     |
+| An Architect's concern named like a firing rule never returned                              | Follow-ups are read after the rules record                                                                                                             |
+| An 8,000-character condition overflowed the reason; the throw also skipped recovery bundles | Reason fits the stored bound; one evidence entry is cited. The full text stays on the decision                                                         |
+
+The new tests ran against the original patch: 7 fail. Corrected: 89 pass in 11 files on a clean copy; `bun run verify`
+and the server build exit 0. Not exercised live.
+
+### Second decision on a concern version
+
+Seen in Desktop: an Architect decided again on an old worker's concern after a takeover and got
+`UNIQUE constraint failed: recovery_concern_dispositions … version`. The history was append-only in name; the table
+allowed one decision per concern version.
+
+- `recovery-handoff` generation 2 drops that constraint and adds an explicit `sequence`. Old rows are copied in the
+  order they were made, and the table's queue trigger is reinstalled. It runs once, in the existing startup transaction.
+- The newest decision holds: `readConcerns` lists newest first; the detector reads only the latest for acknowledgement
+  and follow-up. Earlier decisions stay. "Is it decided" readers (open concerns, retention) were already correct.
+- Unchanged: `requestID` replay and conflict, exact source binding, and that only the plan's current owner decides. A
+  reused `dispositionID` now returns a conflict instead of a raw SQL error.
+
+Tests: the Desktop error reproduces on `15c96764f`'s source; 4 new tests fail before and pass after, covering takeover,
+renewal and upgrade. 250 pass in 37 files on a clean copy; `bun run verify` and the server build exit 0. A database
+written by v0.2.1 with one stored decision upgrades through the startup path and reopens unchanged. Production data
+was not touched; it upgrades at the next activation, after which an older plugin copy cannot install this module.
+
+### Queue review across owners
+
+Confirmed in `requestQueueReview`: it asked only the first listed plan's owner, and treated the project's waits as one
+unit. A busy or asking owner held every other owner's review, and so could any running check or worker.
+
+- Each current owner is asked about its own plans' waits, in one notice, in the existing priority order. The same
+  outbox, cadence, pause and busy/question/permission rules apply per owner.
+- An owner whose session cannot be read holds only its own waits; the tick still reports the error.
+- Another owner's worker or check holds a review only where a wait depends on it, directly or through other waiting plans.
+
+6 of 7 new tests fail before (the pause control passes) and all pass after; 199 pass in 16 files on a clean copy, and
+`bun run verify` and the server build exit 0. Idle reads per tick stay inside the existing test's bound (69). A prerequisite held by one owner is still reviewed by the waiting owner too. Not exercised live.
+
+### M7 is closed
+
+`0cfe1f566` already gives a running takeover's wait the review-needed state, so an idle Architect is asked whatever
+its other workers do. My earlier "part of M7 remains" was wrong: it missed that commit. No product change was needed.
+
+One test adds the exact case: same owner, takeover on one plan, busy worker and then a running check on another. It
+also keeps these quiet: a plain queued wait, a busy or asking Architect, a pause, and a check of the takeover's own
+plan. It passes on main and fails with that state removed. 63 pass in 5 files on a clean copy; `bun run verify` and
+the server build exit 0. Not exercised live.
 
 ## Verdict
 

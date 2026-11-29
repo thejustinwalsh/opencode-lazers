@@ -23,7 +23,7 @@ import { realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { Effect } from "effect"
 import { parseFallowThreads } from "../audit/fallow-threads.ts"
-import { setFallowThreads } from "../audit/wasm-analyzer.ts"
+import { acquireFallowAnalyzer, setFallowThreads } from "../audit/wasm-analyzer.ts"
 import { section, sectionAsync } from "../diagnostics/stall-probe.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { UsageCache } from "../budget/server.ts"
@@ -389,6 +389,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     indexFor,
     sessionAgents: new LruMap<string, string>(SESSION_MEMO_ENTRIES),
   }
+  const releaseFallowAnalyzer = acquireFallowAnalyzer()
   const disposeCore = async () => {
     scheduler = undefined
     unbindHostRuntime()
@@ -416,6 +417,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     indexes.clear()
     inferenceBroker.close()
     repository.close()
+    await releaseFallowAnalyzer()
   }
   return { core, dispose: () => sectionAsync("core:dispose", disposeCore) }
 }

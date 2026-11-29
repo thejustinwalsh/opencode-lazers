@@ -103,7 +103,10 @@ const effectStates = {
     on: { completed: "completed", uncertain: "uncertain", failed: "failed", held: "held" },
   },
   held: { on: { held: "held", intended: "intended", completed: "completed" } },
-  uncertain: { on: { uncertain: "uncertain", completed: "completed", failed: "failed" } },
+  // `reconcile` begins an uncertain effect again: it is observed, and run only where it is absent.
+  uncertain: {
+    on: { uncertain: "uncertain", completed: "completed", failed: "failed", intended: "intended" },
+  },
   completed: { type: "final" },
   failed: { type: "final" },
 } as const

@@ -335,12 +335,14 @@ export async function readCurrentActivity(
           ...quiet,
         }
       const matches =
-        WORKER_AGENTS.has(String(row.host_agent)) &&
-        row.host_attempt_id === attemptID &&
-        absolute(row.host_directory) &&
-        absolute(row.attempt_workspace) &&
-        normalized(row.host_directory) === normalized(row.attempt_workspace) &&
-        typeof row.busy === "boolean"
+        typeof row.busy === "boolean" &&
+        (row.takeover
+          ? row.host_agent === "architect"
+          : WORKER_AGENTS.has(String(row.host_agent)) &&
+            row.host_attempt_id === attemptID &&
+            absolute(row.host_directory) &&
+            absolute(row.attempt_workspace) &&
+            normalized(row.host_directory) === normalized(row.attempt_workspace))
       if (!matches)
         return {
           taskID,

@@ -1359,6 +1359,19 @@ function TaskPanel(
     const source = selectedSourcePlan()
     const reference = selectedDetail()?.reference
     return [
+      ...(selectedActivity()?.workerSessionID && !latestAttempt()?.takeover
+        ? [
+            {
+              label: "Open worker",
+              icon: "square-arrow-top-right" as const,
+              onSelect: () =>
+                ctx.tabs.open(
+                  { server: props.session.server.id, id: selectedActivity()!.workerSessionID! },
+                  { focus: true },
+                ),
+            },
+          ]
+        : []),
       ...(primary !== "trajectory"
         ? [
             {

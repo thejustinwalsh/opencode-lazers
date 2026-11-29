@@ -26,6 +26,7 @@ import type { RuntimeCore } from "./runtime-core.ts"
 /** What `CommandsControl` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsControlDeps = {
   hold: RuntimeJournal["hold"]
+  outcome: RuntimeJournal["outcome"]
   resolveTaskDispatchRoute: Dispatch["resolveTaskDispatchRoute"]
   assertNoDispatchedDependents: RetainedRepairPreparation["assertNoDispatchedDependents"]
   requestRetick: RetickRequest
@@ -43,6 +44,7 @@ export type CommandsControlDeps = {
  */
 export class CommandsControl {
   private readonly hold: CommandsControlDeps["hold"]
+  private readonly outcome: CommandsControlDeps["outcome"]
   private readonly resolveTaskDispatchRoute: CommandsControlDeps["resolveTaskDispatchRoute"]
   private readonly assertNoDispatchedDependents: CommandsControlDeps["assertNoDispatchedDependents"]
   private readonly requestRetick: CommandsControlDeps["requestRetick"]
@@ -56,6 +58,7 @@ export class CommandsControl {
     deps: CommandsControlDeps,
   ) {
     this.hold = (...args) => deps.hold(...args)
+    this.outcome = (...args) => deps.outcome(...args)
     this.resolveTaskDispatchRoute = (...args) => deps.resolveTaskDispatchRoute(...args)
     this.assertNoDispatchedDependents = (...args) => deps.assertNoDispatchedDependents(...args)
     this.requestRetick = deps.requestRetick
@@ -206,9 +209,10 @@ export class CommandsControl {
     if (!existsSync(attempt.workspace)) throw new Error("The takeover's retained workspace is gone")
   }
   /**
-   * A takeover attempt lives while the Architect session that took it over does. When that session
-   * is gone or archived the work is not failed: the plan holds, advertising takeover-submit (any
-   * live Architect continues in the workspace) and cancel, and the recovery bundle lists it.
+   * A takeover attempt belongs to the plan's current Architect. When the plan's owner is
+   * no longer the session that started it, the live owner is told once and continues in the workspace. With
+   * no live owner the plan holds, advertising takeover-submit (any live Architect continues) and
+   * cancel, and the recovery bundle lists it.
    */
   async holdAbandonedTakeover(plan: PlanRow, attempt: AttemptRow) {
     if (plan.state !== "running") return
@@ -216,7 +220,36 @@ export class CommandsControl {
       JSON.parse(attempt.policy) as { takeover: { architectSessionID: string; takeoverID: string } }
     ).takeover
     const architect = await this.host.session(takeover.architectSessionID)
-    if (this.validArchitect(architect)) return
+    const current = this.store.plan(plan.id)!
+    if (current.owner === takeover.architectSessionID && this.validArchitect(architect)) return
+    if (this.validArchitect(await this.host.session(current.owner))) {
+      const moved = { attemptID: attempt.id, architectSessionID: current.owner }
+      this.store.atomic(() => {
+        if (
+          this.store.hasActivity(plan.id, attempt.task_id, {
+            events: ["TAKEOVER_OWNER_CHANGED"],
+            payload: moved,
+          })
+        )
+          return
+        this.store.record(plan.id, attempt.task_id, "TAKEOVER_OWNER_CHANGED", {
+          ...moved,
+          takeoverID: takeover.takeoverID,
+          previousSessionID: takeover.architectSessionID,
+        })
+        this.outcome(
+          plan.id,
+          {
+            status: "takeover-continued",
+            taskID: attempt.task_id,
+            reason: `You now own this taken-over task; the work stays in ${attempt.workspace}`,
+            allowedActions: ["takeover-submit", "cancel"],
+          },
+          true,
+        )
+      })
+      return
+    }
     this.store.recordOnce(plan.id, attempt.task_id, "TAKEOVER_ABANDONED", {
       takeoverID: takeover.takeoverID,
       attemptID: attempt.id,

@@ -1142,7 +1142,10 @@ test("an ambiguous retained prompt is never automatically replayed", async () =>
   await settleVerification(f.runtime)
   await settleVerification(f.runtime)
 
-  expect(f.store.plan(f.planID)?.state).toBe("blocked")
+  // The host holds the prompt, so it settles, its hold ends, and the same worker is verified.
+  expect(f.store.plan(f.planID)?.state).toBe("running")
+  await settleVerification(f.runtime)
+  expect(f.store.plan(f.planID)?.reason).toBeNull()
   expect(f.store.attempts(f.planID)).toHaveLength(1)
   expect(f.store.attempts(f.planID)[0]?.id).toBe(attempt.id)
   expect(f.prompts).toHaveLength(2)

@@ -1,0 +1,273 @@
+import { expect, test } from "bun:test"
+import {
+  drive,
+  fastTakeover,
+  fixture,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "./runtime.fixture.ts"
+import {
+  forgetVerificationActivity,
+  startVerificationActivity,
+  verificationActivityKey,
+} from "./verification-activities.ts"
+
+useRuntimeFixtureCleanup()
+
+type Fixture = ReturnType<typeof fixture>
+const CADENCE = 5 * 60_000
+
+/** A project with a second Architect, held plans for either owner, and their queue reviews. */
+function twoOwners(options: Parameters<typeof fixture>[0] = {}) {
+  const clock = { at: Date.now() }
+  const f = fixture({
+    delayed: true,
+    independent: true,
+    now: () => clock.at,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+    ...options,
+  })
+  f.sessions.set("second", { ...structuredClone(f.sessions.get("owner")!), id: "second" })
+  let count = 0
+  const submit = (owner: string, overrides: Record<string, unknown> = {}) => {
+    const name = `held${++count}`
+    const task = f.createTask(name, `${name}.txt`)
+    const input = { ...f.inputFor([task], { requestID: name }), ...overrides }
+    return f.store.submit(input, owner).planID
+  }
+  const held = (owner: string, overrides: Record<string, unknown> = {}) => {
+    const planID = submit(owner, overrides)
+    f.store.atomic((db) =>
+      db
+        .query("UPDATE runner_plans SET state='blocked',reason='Dispatch failed' WHERE id=?")
+        .run(planID),
+    )
+    return planID
+  }
+  const reviews = (owner: string) =>
+    f.notifications.filter(
+      (notice) => notice.sessionID === owner && notice.text.includes('"status":"queue-review"'),
+    )
+  /** The waits of one owner's newest review, in their recorded order. */
+  const waiting = (owner: string) =>
+    f.store.repository
+      .read((db) =>
+        db
+          .query<{ payload: string }, [string]>(
+            `SELECT payload FROM runner_outbox WHERE session_id=?
+               AND json_extract(payload,'$.status')='queue-review' ORDER BY rowid DESC LIMIT 1`,
+          )
+          .all(owner),
+      )
+      .flatMap((row) =>
+        (JSON.parse(row.payload).waiting as { planID: string }[]).map((wait) => wait.planID),
+      )
+  return { f, clock, submit, held, reviews, waiting }
+}
+
+function consume(f: Fixture, sessionID: string) {
+  const session = f.sessions.get(sessionID)!
+  for (const entry of f.inbox.get(sessionID) ?? [])
+    session.messages.push({
+      id: entry.id,
+      type: "synthetic",
+      text: "Queue review",
+      metadata: entry.metadata,
+    })
+  f.inbox.set(sessionID, [])
+  session.busy = false
+}
+
+for (const [condition, set] of [
+  ["busy", { busy: true }],
+  ["asking a question", { pendingForms: 1 }],
+  ["waiting for a permission", { pendingPermissions: 1 }],
+] as const)
+  test(`an owner that is ${condition} is left alone and does not keep another owner's work waiting`, async () => {
+    const t = twoOwners()
+    t.held("owner")
+    const other = t.held("second")
+    Object.assign(t.f.sessions.get("owner")!, set)
+    await t.f.runtime.tick()
+    expect(t.reviews("owner")).toEqual([])
+    expect(t.reviews("second")).toHaveLength(1)
+    expect(t.waiting("second")).toEqual([other])
+    // On its cadence it is asked again, once, while the first owner is still unavailable.
+    consume(t.f, "second")
+    t.clock.at += CADENCE - 1
+    await t.f.runtime.tick()
+    expect(t.reviews("second")).toHaveLength(1)
+    t.clock.at += 1
+    await t.f.runtime.tick()
+    await t.f.runtime.tick()
+    expect(t.reviews("second")).toHaveLength(2)
+    expect(t.reviews("owner")).toEqual([])
+    // The first owner is asked as soon as it is available.
+    Object.assign(t.f.sessions.get("owner")!, {
+      busy: false,
+      pendingForms: 0,
+      pendingPermissions: 0,
+    })
+    await t.f.runtime.tick()
+    expect(t.reviews("owner")).toHaveLength(1)
+    expect(t.reviews("second")).toHaveLength(2)
+  })
+
+test("one owner's waits stay in one review, in priority order, and each owner sees its own", async () => {
+  const t = twoOwners()
+  const low = t.held("owner", { priority: 3 })
+  const theirs = t.held("second", { priority: 2 })
+  const high = t.held("owner", { priority: 1 })
+  await t.f.runtime.tick()
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+  expect(t.reviews("second")).toHaveLength(1)
+  expect(t.waiting("owner")).toEqual([high, low])
+  expect(t.waiting("second")).toEqual([theirs])
+})
+
+test("an owner whose session cannot be read does not keep another owner's work waiting", async () => {
+  const t = twoOwners()
+  const other = t.held("second")
+  const broken = t.held("owner", { priority: 1 })
+  // The review reads the owner last: the plan's own step has already used its earlier reads.
+  const session = t.f.host.session
+  let reading = false
+  const review = Reflect.get(t.f.runtime, "queueReview") as {
+    requestQueueReview: (...args: unknown[]) => Promise<void>
+  }
+  const request = review.requestQueueReview.bind(review)
+  review.requestQueueReview = async (...args) => {
+    reading = true
+    await request(...args).finally(() => (reading = false))
+  }
+  t.f.host.session = async (id, options) => {
+    if (reading && id === "owner") throw new Error("session read failed")
+    return session(id, options)
+  }
+  await t.f.runtime.tick().catch(() => {})
+  expect(t.f.store.plan(broken)!.state).toBe("blocked")
+  expect(t.waiting("second")).toEqual([other])
+  t.f.host.session = session
+  await t.f.runtime.tick()
+  expect(t.waiting("owner")).toEqual([broken])
+})
+
+test("a project pause asks no owner", async () => {
+  const t = twoOwners()
+  t.held("owner")
+  t.held("second")
+  t.f.store.effectiveDispatchPause = () => ({ reason: "Project paused", untilPlans: [] })
+  await t.f.runtime.tick()
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect([...t.reviews("owner"), ...t.reviews("second")]).toEqual([])
+})
+
+test("another owner's unrelated worker does not hold a review; the worker a wait depends on does", async () => {
+  const t = twoOwners()
+  const planID = t.f.receipt.planID
+  await runPlan(t.f)
+  await t.f.runtime.tick()
+  const worker = t.f.store.attempts(planID)[0]!
+  expect(t.f.sessions.get(worker.session_id)!.busy).toBe(true)
+  // Two queued plans of the second owner: one waits on the busy work, through a chain.
+  const middle = t.submit("second", { afterPlans: [planID] })
+  const last = t.submit("second", { afterPlans: [middle] })
+  for (const id of [middle, last])
+    await t.f.runtime.command({ requestID: `run-${id}`, planID: id, action: "run" }, "second")
+  await t.f.runtime.tick()
+  expect(t.reviews("second")).toEqual([])
+  // Held on something else: the first owner's busy worker is no reason to wait.
+  const idle = t.submit("second")
+  const prerequisite = t.submit("second", { draft: true })
+  t.f.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id IN (?,?)").run(middle, last)
+    db.query("UPDATE runner_plans SET body=json_set(body,'$.afterPlans',json(?)) WHERE id=?").run(
+      JSON.stringify([prerequisite]),
+      idle,
+    )
+  })
+  await t.f.runtime.command({ requestID: `run-${idle}`, planID: idle, action: "run" }, "second")
+  await t.f.runtime.tick()
+  expect(t.f.sessions.get(worker.session_id)!.busy).toBe(true)
+  expect(t.waiting("second")).toEqual([idle])
+  expect(t.reviews("owner")).toEqual([])
+})
+
+/** A check of `planID` that runs until the returned function ends it. */
+function runningCheck(f: Fixture, planID: string) {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const key = verificationActivityKey(f.repository.path, `check-${planID}`)
+  const { activity } = startVerificationActivity({
+    databasePath: f.repository.path,
+    key,
+    identity: planID,
+    owner: "test",
+    metadata: { projectDirectory: f.root, planID },
+    run: () => promise,
+  })
+  return async () => {
+    resolve()
+    await activity.settled
+    forgetVerificationActivity(key, planID)
+  }
+}
+
+test("an idle Architect is asked to finish its takeover while its worker on another plan stays busy", async () => {
+  // The takeover's stop window needs a moving clock; the review cadence is added to it.
+  let cadence = 0
+  const t = twoOwners({ takeover: fastTakeover, now: () => Date.now() + cadence })
+  const { f } = t
+  const takenPlan = f.receipt.planID
+  const otherPlan = t.submit("owner")
+  await runPlan(f)
+  await runPlan(f, otherPlan, "run-other")
+  await drive(f.runtime, 2)
+  const worker = f.store.attempts(takenPlan)[0]!
+  const other = f.store.attempts(otherPlan)[0]!
+  const otherBusy = () => f.sessions.get(other.session_id)!.busy
+  // A plain queued wait on that busy worker has nothing for the Architect to do.
+  const queued = t.submit("owner", { afterPlans: [otherPlan] })
+  await runPlan(f, queued, "run-queued")
+  await drive(f.runtime, 3)
+  expect(otherBusy()).toBe(true)
+  expect(t.reviews("owner")).toEqual([])
+
+  const owner = f.sessions.get("owner")!
+  owner.busy = true
+  expect(
+    await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner"),
+  ).toMatchObject({ status: "taken-over" })
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  owner.busy = false
+  owner.pendingForms = 1
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  owner.pendingForms = 0
+  const effectiveDispatchPause = f.store.effectiveDispatchPause
+  f.store.effectiveDispatchPause = () => ({ reason: "Project paused", untilPlans: [] })
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  f.store.effectiveDispatchPause = effectiveDispatchPause
+  const endSame = runningCheck(f, takenPlan)
+  for (let tick = 0; tick < 3; tick++) await f.runtime.tick()
+  expect(t.reviews("owner")).toEqual([])
+  await endSame()
+
+  // A check of the other plan and its busy worker are not this takeover's work.
+  const endOther = runningCheck(f, otherPlan)
+  for (let tick = 0; tick < 3; tick++) await f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+  expect(t.reviews("owner")[0]!.text).toContain(takenPlan)
+  await endOther()
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toHaveLength(1)
+  consume(f, "owner")
+  cadence += CADENCE
+  await drive(f.runtime, 2)
+  expect(t.reviews("owner")).toHaveLength(2)
+  expect(otherBusy()).toBe(true)
+  expect(f.store.attempts(otherPlan)).toHaveLength(1)
+})

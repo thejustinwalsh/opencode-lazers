@@ -290,6 +290,7 @@ async function recordedProjectIds(
           add(row.id)
       after = end
       await yieldToEventLoop()
+      if (repository.isClosed) return []
     }
   }
   for (const directory of directories)
@@ -324,6 +325,9 @@ export async function registerProject(
 ): Promise<ProjectRegistration> {
   hydrateProjectAliases(repository)
   const resolved = await projectKeyFor(input.directory)
+  // Any use of a closed repository reopens its database, and nothing would release it again.
+  const released = { key: resolved.key, aliased: [] }
+  if (repository.isClosed) return released
   // Historical ids are a closed set; scan the large tables once per path and key.
   const known = repository.read((db) =>
     db
@@ -335,6 +339,7 @@ export async function registerProject(
     : await recordedProjectIds(repository, [
         ...new Set([repository.projectDirectory, resolved.canonicalPath]),
       ])
+  if (repository.isClosed) return released
   const at = now().toISOString()
   return repository.atomic((db) => {
     const name = projectNameFor(input.directory, resolved.key)
