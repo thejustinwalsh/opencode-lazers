@@ -379,3 +379,9 @@ test("an unproven verify command is marked with its exit code", () => {
     "- tests: cargo test --locked (unproven: exit 101)",
   )
 })
+
+test("task instructions do not invite dropping a check failure that a later run passed", () => {
+  const instructions = taskInstructions(detail)
+  expect(instructions).not.toContain("Report only failures")
+  expect(instructions).toContain("Formatting and lint failures those fixes resolve need no report")
+})

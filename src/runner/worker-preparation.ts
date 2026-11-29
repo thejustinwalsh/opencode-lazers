@@ -20,6 +20,7 @@ export type WorkerPreparationDeps = {
   uncertain: RuntimeJournal["uncertain"]
   promptAdmissionAllowed: Dispatch["promptAdmissionAllowed"]
   repairFailureBrief: VerificationReview["repairFailureBrief"]
+  repairWarningBrief: VerificationReview["repairWarningBrief"]
   startAuditorReport: VerificationReview["startAuditorReport"]
   retainedRepairForAttempt: RetainedRepairRecords["retainedRepairForAttempt"]
   retainedRepairPromptCurrent: RetainedRepairRecords["retainedRepairPromptCurrent"]
@@ -41,6 +42,7 @@ export class WorkerPreparation {
   private readonly uncertain: WorkerPreparationDeps["uncertain"]
   private readonly promptAdmissionAllowed: WorkerPreparationDeps["promptAdmissionAllowed"]
   private readonly repairFailureBrief: WorkerPreparationDeps["repairFailureBrief"]
+  private readonly repairWarningBrief: WorkerPreparationDeps["repairWarningBrief"]
   private readonly startAuditorReport: WorkerPreparationDeps["startAuditorReport"]
   private readonly retainedRepairForAttempt: WorkerPreparationDeps["retainedRepairForAttempt"]
   private readonly retainedRepairPromptCurrent: WorkerPreparationDeps["retainedRepairPromptCurrent"]
@@ -59,6 +61,7 @@ export class WorkerPreparation {
     this.uncertain = (...args) => deps.uncertain(...args)
     this.promptAdmissionAllowed = (...args) => deps.promptAdmissionAllowed(...args)
     this.repairFailureBrief = (...args) => deps.repairFailureBrief(...args)
+    this.repairWarningBrief = (...args) => deps.repairWarningBrief(...args)
     this.startAuditorReport = (...args) => deps.startAuditorReport(...args)
     this.retainedRepairForAttempt = (...args) => deps.retainedRepairForAttempt(...args)
     this.retainedRepairPromptCurrent = (...args) => deps.retainedRepairPromptCurrent(...args)
@@ -312,8 +315,8 @@ export class WorkerPreparation {
           model: ModelPolicy.parse(JSON.parse(attempt.policy).model),
           ...(retainedRepair ? { moveIfNeeded: false } : {}),
           text: retainedRepair
-            ? `${repairInstruction} Continue in the same retained workspace ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role and task guidance. Preserve all valid prior work, usage, session, workspace and route; do not create or move a worker. Concrete defect to repair: ${retainedRepair.defect}. Commit the repair and report concise results.${this.repairFailureBrief(attempt)}${personaGuidance}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${this.repairFailureBrief(attempt)}${personaGuidance}`,
+            ? `${repairInstruction} Continue in the same retained workspace ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role and task guidance. Preserve all valid prior work, usage, session, workspace and route; do not create or move a worker. Concrete defect to repair: ${retainedRepair.defect}. Commit the repair and report concise results.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`
+            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`,
         })
         this.receipt(
           effect,

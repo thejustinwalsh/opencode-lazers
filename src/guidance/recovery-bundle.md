@@ -17,5 +17,6 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   misjudged. Then `cancel` the old task and record `lz-dispose-task` so the
   superseded work leaves the bundle and the queue.
 - Any live Architect may command these plans; your command adopts the plan.
-- An item you cannot decide leaves through `cancel`, or through the native question
-  tool when it needs a human.
+- Investigate an unresolved failure and correct it. If an item has no clear
+  path left, ask through the native question tool. `cancel` is for work that is superseded or no
+  longer wanted.

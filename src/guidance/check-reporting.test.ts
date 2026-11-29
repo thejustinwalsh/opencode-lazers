@@ -1,0 +1,41 @@
+import { expect, test } from "bun:test"
+import workerSource from "../implementor.md" with { type: "text" }
+import { architect } from "../architect.ts"
+import { runbook } from "./index.ts"
+
+const flat = (text: string) => text.replace(/\s+/g, " ")
+const worker = flat(workerSource)
+const lead = flat(architect.system ?? "")
+
+test("a worker reports the declared command apart from variants and keeps its failures", () => {
+  expect(worker).toContain("For each declared check, report the result of the exact command")
+  expect(worker).toContain("variants with different environment, flags or filters separately")
+  expect(worker).toContain(
+    "A passing variant, or a rerun of unchanged work, does not replace a declared failure",
+  )
+  expect(worker).toContain("intermittent failure")
+  // Focused variants stay a diagnostic tool.
+  expect(worker).toContain("Use focused checks to diagnose failures.")
+})
+
+test("a worker reports setup a result needs that is not committed, authorized or not", () => {
+  expect(worker).toContain("setup outside the commit")
+  expect(worker).toContain("even when advice authorized it")
+})
+
+test("the Architect prefers committed or profile toolchain discovery", () => {
+  expect(lead).toContain("prefer toolchain discovery in committed source or the project profile")
+  expect(lead).toContain("unrecorded machine-local setup")
+})
+
+test("an unresolved failure ends in investigation and a correction or native question", () => {
+  expect(lead).toContain("Investigate every unresolved failure or blocker handed to you")
+  expect(lead).toContain("If investigation leaves no clear path, ask the native question")
+  for (const topic of ["recovery-bundle", "takeover", "worker-concerns"] as const) {
+    const text = flat(runbook(topic))
+    expect(text, topic).toContain("native question")
+    expect(text, topic).toMatch(/investigat/i)
+  }
+  expect(flat(runbook("recovery-bundle"))).not.toContain("cannot decide leaves through `cancel`")
+  expect(flat(runbook("takeover"))).not.toContain("submit` again, or cancel")
+})

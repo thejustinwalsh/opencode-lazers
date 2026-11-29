@@ -1,5 +1,5 @@
 import type { FallowDisposition, FallowFinding, FallowPackage } from "./contract.ts"
-import { contextOf, errorsOf, warningsOf } from "./audit-findings.ts"
+import { contextOf, errorsOf, needsRepair, warningsOf } from "./audit-findings.ts"
 
 /**
  * The one renderer of a `FallowPackage` into text: the repair prompt, the Architect notice and
@@ -72,7 +72,7 @@ function notChecked(pkg: FallowPackage): string[] {
 }
 
 /**
- * The text of the one repair: errors to fix, warnings to consider (fix, or say in one line why
+ * The audit as a repair reads it: errors to fix, warnings to consider (fix, or say in one line why
  * they stay), inherited findings as context.
  */
 export function renderRepair(pkg: FallowPackage): string {
@@ -80,7 +80,8 @@ export function renderRepair(pkg: FallowPackage): string {
   const warnings = warningsOf(pkg)
   const context = contextOf(pkg)
   const closing = [
-    "Fix these inside your write scope. Do not add fallow-ignore comments to hide a finding.",
+    needsRepair(pkg) ? "Fix these inside your write scope." : "Keep any fix in your write scope.",
+    "Do not add fallow-ignore comments to hide a finding.",
     waiver([...errors, ...warnings]),
   ]
     .filter(Boolean)

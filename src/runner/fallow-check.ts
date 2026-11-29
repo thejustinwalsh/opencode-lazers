@@ -45,8 +45,9 @@ export function fallowReasonText(pkg: FallowPackage): string {
 }
 
 /**
- * The review as a check receipt. Exit 1 when the audit warns or fails on the change, with the
- * rendered package as the output the one repair is given.
+ * The review as a check receipt. Exit 1 when the audit finds errors or fails on the change, with
+ * the rendered package as the output the one repair is given. Warnings alone are exit 0; the
+ * package still carries them.
  */
 export function fallowCheckReceipt(input: {
   id: string

@@ -69,10 +69,10 @@ formatting or fixable lint failures back to another model.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
 complexity, duplication, dependencies, and facts about the change such as a
-skipped test or a new suppression comment). Everything it reports comes back with
-file and line in one repair pass: errors are fix-these, warnings are consider-
-fixing (fix them, or say in one line why you leave one), and findings that were
-already in the files are context. Add a `fallow-ignore` comment only when the
+skipped test or a new suppression comment). Errors come back with file and line in
+one repair pass: fix these. Warnings alone do not send the work back; the Architect
+reads them, and they accompany a repair another check causes. Consider fixing each, or
+say in one line why you leave it. Findings that were already in the files are context. Add a `fallow-ignore` comment only when the
 Architect told you to, or for code you add deliberately ahead of a named consuming task
 (below); anything else is fixed, not suppressed.
 As part of your normal finish steps, alongside your checks, run `lz-fallow-audit` once on your working tree. Fix its errors, and fix its warnings or leave them knowingly, saying in one line why. Rerun it when substantive fixes warrant it, not on unchanged code or only to polish warnings or docs. The runtime audits again after you finish.
@@ -86,6 +86,13 @@ uses such code and the audit says its suppression is stale, delete the comment.
 <!-- suppression-flow:end -->
 
 Report changed files, checks and unresolved issues in prose, without task JSON.
+For each declared check, report the result of the exact command. Report
+variants with different environment, flags or filters separately. (The Bun
+`--timeout` above is not a variant.) A passing variant, or a rerun
+of unchanged work, does not replace a declared failure. For an intermittent failure, give the runs and failures you saw
+and their conditions, including isolated runs. Name any setup outside the commit
+that a result needs, such as home configuration, an installed SDK or an exported
+variable, even when advice authorized it.
 Evidence is passing checks and observed behavior, not file hashes.
 Architect reviews the delivered behavior and check results; runtime records acceptance.
 Verify the requested behavior without adding acceptance requirements. Check the

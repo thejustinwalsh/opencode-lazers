@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import fixtureOne from "./fixtures-o1.json"
 import fixtureTwo from "./fixtures-o2.json"
-import { buildPackage } from "./audit-findings.ts"
+import { buildPackage, needsRepair, reportsChange } from "./audit-findings.ts"
 import { FallowPackage } from "./contract.ts"
 import { parseEngineAudit } from "./engine-audit.ts"
 import { renderNotice, renderRepair } from "./fallow-render.ts"
@@ -93,4 +93,42 @@ test("a finding id survives edits: no line number is part of it", () => {
   for (const f of moved.complexity.findings) f.line += 40
   const second = buildPackage(parseEngineAudit(moved), context)
   expect(second.findings.map((f) => f.id).sort()).toEqual(first.findings.map((f) => f.id).sort())
+})
+
+test("errors and a failed audit need a repair; warnings are only reported", () => {
+  const pkg = buildPackage(parseEngineAudit(clone(fixtureTwo)), context)
+  const inherited = pkg.summary.inherited
+  const of = (verdict: "pass" | "warn" | "fail", errors: number, warnings: number) => ({
+    ...pkg,
+    verdict,
+    summary: { errors, warnings, inherited },
+  })
+  const cases = [
+    [of("fail", 1, 0), true, true],
+    // A stale suppression at error severity added to an audit that only warned.
+    [of("warn", 1, 2), true, true],
+    // A duplication threshold fails the audit while its clone groups stay warnings.
+    [of("fail", 0, 2), true, true],
+    [of("warn", 0, 2), false, true],
+    [of("warn", 0, 0), false, false],
+    [of("pass", 0, 0), false, false],
+    [undefined, false, false],
+  ] as const
+  for (const [candidate, repair, reports] of cases) {
+    expect(needsRepair(candidate)).toBe(repair)
+    expect(reportsChange(candidate)).toBe(reports)
+  }
+})
+
+test("the repair text asks for a fix only when there is an error", () => {
+  const pkg = buildPackage(parseEngineAudit(clone(fixtureTwo)), context)
+  expect(renderRepair(pkg)).toContain("Fix these inside your write scope.")
+  const warnings = {
+    ...pkg,
+    verdict: "warn" as const,
+    findings: pkg.findings.filter((f) => f.severity === "warn"),
+    summary: { ...pkg.summary, errors: 0 },
+  }
+  expect(renderRepair(warnings)).not.toContain("Fix these inside")
+  expect(renderRepair(warnings)).toContain("consider fixing")
 })
