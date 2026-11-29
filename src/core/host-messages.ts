@@ -191,8 +191,8 @@ export async function latestMessages(
 
 /**
  * The assistant messages at the end of a session, oldest first: the steps of the last
- * execution. Read newest page first and stop at the first message that is not an assistant's,
- * so a reply costs its own pages, never the conversation.
+ * execution. Skip its closing idle marker, then stop at the first non-assistant message
+ * (including an earlier execution's idle marker). Read only this execution's pages.
  */
 export async function trailingAssistants(
   client: HostMessageClient,
@@ -202,6 +202,7 @@ export async function trailingAssistants(
   const newestFirst: Extract<HostMessage, { type: "assistant" }>[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
+  let atTail = true
   for (;;) {
     const page = await client.message.list({
       sessionID: sessionID as never,
@@ -209,6 +210,11 @@ export async function trailingAssistants(
       ...hostPage("desc", cursor),
     })
     for (const message of page.data) {
+      if (atTail && message.type === "idle") {
+        atTail = false
+        continue
+      }
+      atTail = false
       if (message.type !== "assistant") return newestFirst.reverse()
       newestFirst.push(message)
     }

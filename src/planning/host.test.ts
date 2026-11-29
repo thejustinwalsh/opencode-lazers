@@ -184,6 +184,25 @@ test("reply is undefined while no assistant text exists", async () => {
   expect(await host.reply(SID)).toBeUndefined()
 })
 
+test("reply retains completed review text and usage before the native idle marker", async () => {
+  const { host } = stub({
+    context: () => [
+      { type: "user" },
+      assistant(null, "tool-calls", 10, 2),
+      assistant('{"status":"reviewed"}', "stop", 20, 5),
+      { type: "idle", outcome: "succeeded" },
+    ],
+  })
+  expect(await host.reply(SID)).toEqual({
+    text: '{"status":"reviewed"}',
+    finish: "stop",
+    inputTokens: 30,
+    outputTokens: 7,
+    cacheReadTokens: 14,
+    model: { providerID: "p", id: "m" },
+  })
+})
+
 test("interrupt targets the session", async () => {
   const { host, calls } = stub()
   await host.interrupt(SID)

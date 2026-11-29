@@ -138,6 +138,42 @@ test("trailingAssistants pages past the first page by cursor alone", async () =>
   ])
 })
 
+test("trailingAssistants reads the completed execution across a trailing idle page", async () => {
+  const messages = [
+    { id: "u", type: "user" },
+    { id: "tool-step", type: "assistant" },
+    { id: "reply", type: "assistant" },
+    { id: "completed", type: "idle" },
+  ]
+  const host = fakeHost(messages)
+  const found = await trailingAssistants(host.client, "ses", 1)
+  expect(found.map((message) => message.id)).toEqual(["tool-step", "reply"])
+  expect(host.calls.map((call) => [call.order, call.cursor])).toEqual([
+    ["desc", undefined],
+    [undefined, "d:1"],
+    [undefined, "d:2"],
+    [undefined, "d:3"],
+  ])
+})
+
+test("trailingAssistants never borrows a reply from the previous execution", async () => {
+  const previous = [
+    { id: "u", type: "user" },
+    { id: "old-reply", type: "assistant" },
+    { id: "old-idle", type: "idle" },
+  ]
+  const host = fakeHost([
+    ...previous,
+    { id: "new-reply", type: "assistant" },
+    { id: "new-idle", type: "idle" },
+  ])
+  expect((await trailingAssistants(host.client, "ses", 1)).map((message) => message.id)).toEqual([
+    "new-reply",
+  ])
+  const empty = fakeHost([...previous, { id: "empty-execution", type: "idle" }])
+  expect(await trailingAssistants(empty.client, "ses", 1)).toEqual([])
+})
+
 test("precedesInSession pages past the first page by cursor alone", async () => {
   const messages = [
     { id: "early", type: "user" },
