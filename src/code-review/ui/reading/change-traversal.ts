@@ -10,6 +10,8 @@ type TraversalInput = {
   selection: CodeSelection | undefined
   direction: 1 | -1
   isCurrent(): boolean
+  signal?: AbortSignal
+  onTarget?(selection: CodeSelection): void
 }
 
 type TraversalCursor = {
@@ -43,9 +45,11 @@ export function createChangeTraversal() {
       selection: input.selection,
       direction: input.direction,
       isCurrent,
+      signal: input.signal,
       ...(afterPath ? { afterPath } : {}),
     })
     if (request !== revision) return
+    if (result.selection && input.isCurrent()) input.onTarget?.(result.selection)
     cursor = input.isCurrent() ? nextCursor(input, currentPath, result) : undefined
   }
 

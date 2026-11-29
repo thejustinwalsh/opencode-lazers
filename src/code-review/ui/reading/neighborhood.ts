@@ -40,6 +40,7 @@ function abortOutside(
 ) {
   for (const [path, load] of input.loads) {
     if (wanted.has(path) || (input.explicitOwners?.get(path) ?? 0) > 0) continue
+    if (input.view(path).phase === "ready") continue
     load.abort()
     input.loads.delete(path)
     input.pendingLoads.delete(path)

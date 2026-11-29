@@ -53,3 +53,33 @@ test("explicit owners survive neighborhood changes; the last cancelled owner rel
     session.dispose()
   }
 })
+
+test("source navigation resolves while optional analysis is still pending", async () => {
+  const { comparison, transport } = await createRegisteredReadingFixture(resources)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let analysisFinished = false
+  const session = new ReviewSession(
+    {
+      ...transport,
+      async analysis(request, signal) {
+        await gate
+        signal.throwIfAborted()
+        analysisFinished = true
+        return transport.analysis?.(request, signal)
+      },
+    },
+    comparison,
+    new AbortController().signal,
+  )
+  try {
+    await session.load()
+    await session.ensureSource("src/z-feature.ts")
+    expect(session.view("src/z-feature.ts").phase).toBe("ready")
+    expect(session.textsOf("src/z-feature.ts")?.head).toContain("toLowerCase")
+    expect(analysisFinished).toBe(false)
+  } finally {
+    release()
+    session.dispose()
+  }
+})

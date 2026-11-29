@@ -77,6 +77,44 @@ function delayedTargetSession(files: ReviewFile[], targetPath: string, outsidePa
 }
 
 describe("bounded change traversal", () => {
+  test("repeated controls advance through the current file and reverse", async () => {
+    const regions = [10, 50, 90].map((line) => ({
+      side: "additions" as const,
+      line,
+      endLine: line,
+    }))
+    const session = {
+      files: () => [{ path: "a" }],
+      view: () => ({ phase: "ready", regions }),
+    } as unknown as ReviewSession
+    const visited: number[] = []
+    const handle = {
+      scrollTo: (target: CodeViewScrollTarget) => {
+        if (target.type === "line") visited.push(target.lineNumber)
+      },
+    } as ReviewCodeViewHandle
+    let selection: import("../model/selection.ts").CodeSelection | undefined = {
+      path: "a",
+      side: "head",
+      startLine: 100,
+      endLine: 100,
+    }
+    const traversal = createChangeTraversal()
+    for (const direction of [-1, -1, -1, -1, 1, 1, 1] as const)
+      await traversal.step({
+        session,
+        handle,
+        topPath: "a",
+        selection,
+        direction,
+        isCurrent: () => true,
+        onTarget: (next) => {
+          selection = next
+        },
+      })
+    expect(visited).toEqual([90, 50, 10, 50, 90])
+  })
+
   test("chooses the nearest previous region and crosses sides in rendered order", async () => {
     const targets: CodeViewScrollTarget[] = []
     const regions = [

@@ -49,6 +49,7 @@ import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
 import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
 import { applyReviewTarget } from "./loading/navigation.ts"
+import { createNavigationArbiter } from "./loading/navigation-arbiter.ts"
 import {
   comparisonSelectionMismatch,
   reviewTargetIsOutdated,
@@ -633,6 +634,12 @@ export function ReviewPanel(
 
   // A navigation (from Tasks, a link, a composer chip): show its file and lines once loaded.
   let navigationEpoch = 0
+  const navigation = createNavigationArbiter()
+  onCleanup(() => navigation.cancel())
+  const beginNavigation = () => {
+    navigationEpoch++
+    return navigation.next()
+  }
   createEffect(() => {
     const s = session()
     const h = handle()
@@ -647,15 +654,21 @@ export function ReviewPanel(
       (target.comparisonID && selectedComparison()?.identity.comparisonID !== target.comparisonID)
     )
       return
-    const epoch = ++navigationEpoch
+    const signal = beginNavigation()
+    const epoch = navigationEpoch
     onCleanup(() => {
-      if (navigationEpoch === epoch) navigationEpoch++
+      if (navigationEpoch === epoch) {
+        navigationEpoch++
+        navigation.cancel()
+      }
     })
     void applyReviewTarget({
       session: s,
       handle: h,
       target,
-      isCurrent: () => navigationEpoch === epoch && session() === s && handle() === h,
+      signal,
+      isCurrent: () =>
+        !signal.aborted && navigationEpoch === epoch && session() === s && handle() === h,
       clearTarget: () => untrack(() => save({ target: null })),
       notify: setNotice,
       select,
@@ -679,11 +692,12 @@ export function ReviewPanel(
       return
     const file = s.file(saved.itemID)
     if (!file || !(saved.side === "deletions" ? file.base : file.head)) return
+    const signal = beginNavigation()
     const epoch = navigationEpoch
     restoring = true
-    void s.ensure(saved.itemID).then(() => {
+    void s.ensureSource(saved.itemID, signal).then(() => {
       restoring = false
-      if (session() !== s || handle() !== h || navigationEpoch !== epoch) return
+      if (signal.aborted || session() !== s || handle() !== h || navigationEpoch !== epoch) return
       if (s.view(saved.itemID).phase !== "ready") return
       h.scrollTo({
         type: "line",
@@ -727,25 +741,41 @@ export function ReviewPanel(
     const s = session()
     const h = handle()
     if (!s || !h) return
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
     const picked = selection()
     const topPath = topPathOf(h) || lastTop
+    const visible = h.visibleLine()
+    const origin =
+      picked ??
+      (visible && visible.itemID === topPath
+        ? {
+            path: visible.itemID,
+            side: visible.side === "deletions" ? ("base" as const) : ("head" as const),
+            startLine: visible.line,
+            endLine: visible.line,
+          }
+        : undefined)
     void traversal.step({
       session: s,
       handle: h,
       topPath,
-      selection: picked,
+      selection: origin,
       direction,
+      signal,
+      onTarget: setSelection,
       isCurrent: () =>
-        session() === s && handle() === h && topPathOf(h) === topPath && selection() === picked,
+        !signal.aborted && session() === s && handle() === h && selection() === picked,
     })
   }
   const jumpTo = (path: string) => {
     const s = session()
     const h = handle()
     if (!s || !h) return
-    navigationEpoch++
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
     traversal.reset()
-    void s.ensure(path)
+    void s.ensureSource(path, signal)
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
 
@@ -816,7 +846,7 @@ export function ReviewPanel(
       : options
   }
   const chooseIntegration = (integrationID: string) =>
-    save({ integrationID: integrationID || undefined, topPath: "" })
+    save({ integrationID: integrationID || undefined, topPath: "", reading: undefined })
   const selectedIntegratedResult = () => {
     const integrationID = view().integrationID
     const latest = integratedComparison.latest
@@ -851,6 +881,7 @@ export function ReviewPanel(
         request: { ...next, comparisonID: undefined },
         integrationID: undefined,
         topPath: "",
+        reading: undefined,
       }),
     )
   const sinceHead = createSinceHeadSelection({
@@ -1248,6 +1279,8 @@ export function ReviewPanel(
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
                             onSectionSelect={(section) => {
+                              beginNavigation()
+                              if (untrack(() => view().target)) save({ target: null })
                               const currentHandle = handle()
                               const sectionSide =
                                 section.side === "base" ? "deletions" : "additions"
@@ -1274,6 +1307,7 @@ export function ReviewPanel(
                             onScroll={saveReading}
                             onUserInput={() => {
                               navigationEpoch++
+                              navigation.cancel()
                               traversal.reset()
                               if (untrack(() => view().target)) save({ target: null })
                             }}

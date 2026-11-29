@@ -132,6 +132,7 @@ export class ReviewSession {
   private readonly texts = new Map<string, FileTexts>()
   private readonly loads = new Map<string, AbortController>()
   private readonly pendingLoads = new Map<string, Promise<unknown>>()
+  private readonly sourceLoads = new Map<string, { promise: Promise<void>; resolve(): void }>()
   private readonly explicitOwners = new Map<string, number>()
   private readonly controller = new AbortController()
   private readonly releaseParent: () => void
@@ -178,6 +179,8 @@ export class ReviewSession {
     for (const load of this.loads.values()) load.abort()
     this.loads.clear()
     this.pendingLoads.clear()
+    for (const source of this.sourceLoads.values()) source.resolve()
+    this.sourceLoads.clear()
     this.onItem = undefined
     this.visibleIDs = []
     this.texts.clear()
@@ -347,6 +350,15 @@ export class ReviewSession {
 
   /** Loads one file now, wherever it is (a jump from the file list or a link). */
   async ensure(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.ensureFile(path, signal, false)
+  }
+
+  /** Wait only for verified source, not optional structural or section enrichment. */
+  async ensureSource(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.ensureFile(path, signal, true)
+  }
+
+  private async ensureFile(path: string, signal: AbortSignal | undefined, sourceOnly: boolean) {
     if (signal?.aborted || this.signal.aborted) return
     if (!this.complete()) {
       if (!this.inventoryStarted) return
@@ -356,7 +368,11 @@ export class ReviewSession {
     if (this.view(path).phase !== "waiting" && this.view(path).phase !== "loading") return
     this.explicitOwners.set(path, (this.explicitOwners.get(path) ?? 0) + 1)
     try {
-      await waitUntilSettled(this.loadFile(path), signal)
+      const pending = this.loadFile(path)
+      await waitUntilSettled(
+        sourceOnly ? (this.sourceLoads.get(path)?.promise ?? pending) : pending,
+        signal,
+      )
     } finally {
       const remaining = (this.explicitOwners.get(path) ?? 1) - 1
       if (remaining) this.explicitOwners.set(path, remaining)
@@ -377,7 +393,13 @@ export class ReviewSession {
   private loadFile(path: string) {
     const pending = this.pendingLoads.get(path)
     if (pending) return pending
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => (resolve = done))
+    const source = { promise, resolve }
+    this.sourceLoads.set(path, source)
     const next = this.readFile(path).finally(() => {
+      source.resolve()
+      if (this.sourceLoads.get(path) === source) this.sourceLoads.delete(path)
       if (this.pendingLoads.get(path) === next) this.pendingLoads.delete(path)
     })
     this.pendingLoads.set(path, next)
@@ -436,6 +458,7 @@ export class ReviewSession {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
     this.publishReadyFile(path, texts, undefined, undefined, setView, true)
+    this.sourceLoads.get(path)?.resolve()
     const analysis = await this.readAnalysis(path, file, signal)
     if (!this.ownsLoad(path, load, signal)) return undefined
     const matching = await this.matchAnalysis(path, file, analysis)

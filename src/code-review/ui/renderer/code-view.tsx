@@ -75,9 +75,19 @@ export function ReviewCodeView(props: {
     pendingTarget = target
     view?.scrollTo(target)
     cancelAnimationFrame(targetFrame)
-    targetFrame = requestAnimationFrame(() => {
-      pendingTarget = undefined
-    })
+    let lastTop = Number.NaN
+    let stableFrames = 0
+    const settle = () => {
+      if (pendingTarget !== target || !view) return
+      const top = view.getScrollTop()
+      const mounted =
+        target.type === "position" || view.getRenderedItems().some((item) => item.id === target.id)
+      stableFrames = mounted && Math.abs(top - lastTop) < 0.5 ? stableFrames + 1 : 0
+      lastTop = top
+      if (stableFrames >= 3) pendingTarget = undefined
+      else targetFrame = requestAnimationFrame(settle)
+    }
+    targetFrame = requestAnimationFrame(settle)
   }
   const headers = new Map<string, { element: HTMLElement; dispose(): void; key: unknown }>()
   const currentItems = new Map<string, ReviewItem>()
