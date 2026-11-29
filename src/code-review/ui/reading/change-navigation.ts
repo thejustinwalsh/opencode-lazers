@@ -34,20 +34,7 @@ function navigateWithinFile(input: NavigationInput): ChangeNavigationResult | un
   if (afterPath || !selection || !currentPath || selection.path !== currentPath) return undefined
   const state = session.view(currentPath)
   if (state.phase !== "ready") return undefined
-  const side = selection.side === "base" ? "deletions" : "additions"
-  const regions = direction === 1 ? state.regions : [...state.regions].reverse()
-  const current = state.regions.findIndex(
-    (item) =>
-      item.side === side && item.line <= selection.endLine && item.endLine >= selection.startLine,
-  )
-  const region =
-    current >= 0
-      ? state.regions[current + direction]
-      : regions.find(
-          (item) =>
-            item.side === side &&
-            (direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine),
-        )
+  const region = adjacentRegion(state.regions, selection, direction)
   if (!region) return undefined
   handle.scrollTo({
     type: "line",
@@ -57,6 +44,25 @@ function navigateWithinFile(input: NavigationInput): ChangeNavigationResult | un
     align: "start",
   })
   return { more: false, targetPath: currentPath }
+}
+
+function adjacentRegion(
+  all: Extract<ReturnType<ReviewSession["view"]>, { phase: "ready" }>["regions"],
+  selection: CodeSelection,
+  direction: 1 | -1,
+) {
+  const side = selection.side === "base" ? "deletions" : "additions"
+  const regions = direction === 1 ? all : [...all].reverse()
+  const current = all.findIndex(
+    (item) =>
+      item.side === side && item.line <= selection.endLine && item.endLine >= selection.startLine,
+  )
+  if (current >= 0) return all[current + direction]
+  return regions.find(
+    (item) =>
+      item.side === side &&
+      (direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine),
+  )
 }
 
 async function navigateAcrossFiles(input: NavigationInput): Promise<ChangeNavigationResult> {
