@@ -150,6 +150,24 @@ The first case fails on `6169a76c2` (`"src/**"` is present); the second passes t
 | `bun run build:server`                                 | exit 0  |
 | `git diff --check`                                     | clean   |
 
+## Fourth pass: renewal wake-up and composition
+
+- **Defect:** `commandWakesScheduler` did not include `scope-instruction-renewed`.
+- **Fix:** `d4bd8ddc5` adds it. The renewal test now counts one scheduler wake per renewal; on `e58d3c087` it failed (expected 3, received 2).
+- **Report:** `6ff816c6f` aligns the rules above with the live-writer hold (`narrowingDelivered`).
+- **Merge:** `2f277d4dd` merges main `642384d7c` (no rebase). Main changes only `src/architect.md` and one review note.
+
+Checks on the merge:
+
+| Check                                                                                                  | Result           |
+| ------------------------------------------------------------------------------------------------------ | ---------------- |
+| `scope-narrowing`, `runtime-scope`, `src/tasks/schedule/`, `instructions`, `schema`, `architect` tests | 126 pass, 0 fail |
+| `bun run verify`                                                                                       | exit 0           |
+| `bun run build:server`                                                                                 | exit 0           |
+| `git diff --check 25e16f9cf HEAD`                                                                      | clean            |
+
+Before the merge, after `d4bd8ddc5`: `scope-narrowing`, schedule narrowing and `runtime-scope` gave 34 pass, and verify, server build and diff check were clean.
+
 ## Remaining concerns
 
 - The `runtime-profile.test.ts` failure (1 in 10 runs, see the second-pass checks) has uncertain attribution and no baseline comparison.
