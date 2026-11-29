@@ -20,6 +20,7 @@ export type DiscussResult = "attached" | "no-architect" | "cancelled"
  * replaced. From a worker's screen, which has no composer, it opens the Architect conversation
  * first and attaches there once it is routed.
  */
+/** Route to the native Architect and append review attachments without replacing composer state. */
 export async function discussWithArchitect(
   host: DiscussHost,
   input: {

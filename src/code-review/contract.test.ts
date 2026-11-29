@@ -78,6 +78,18 @@ test("reviewed since inputs and structural selections are pinned and strict", ()
       headAttemptID: identity.attemptID,
     }),
   ).toMatchObject({ baseComparisonID: "a".repeat(64), headAttemptID: identity.attemptID })
+  expect(
+    CodeReviewResolveInputSchema.parse({
+      sessionID: "ses-1",
+      taskID: identity.taskID,
+      mode: "since",
+      baseComparisonID: "a".repeat(64),
+      headComparisonID: "c".repeat(64),
+    }),
+  ).toMatchObject({
+    baseComparisonID: "a".repeat(64),
+    headComparisonID: "c".repeat(64),
+  })
   expect(() =>
     CodeReviewResolveInputSchema.parse({
       sessionID: "ses-1",

@@ -1,4 +1,5 @@
 import type { CodeViewLineSelection } from "@pierre/diffs"
+import type { CodeReviewRange } from "../../discussions/contract.ts"
 
 /**
  * What the reader selected, bound to one file, one side and an inclusive line range. `startChar`
@@ -12,6 +13,27 @@ export type CodeSelection = {
   endLine: number
   startChar?: number
   endChar?: number
+}
+
+/** Convert an inclusive reader selection to the pinned source's UTF-16 line/column coordinates. */
+export function sourceRangeForSelection(
+  text: string,
+  selection: Pick<CodeSelection, "startLine" | "endLine" | "startChar" | "endChar">,
+): CodeReviewRange | undefined {
+  const lines = text.split("\n")
+  const start = lines[selection.startLine - 1]?.replace(/\r$/u, "")
+  const end = lines[selection.endLine - 1]?.replace(/\r$/u, "")
+  if (start === undefined || end === undefined) return undefined
+  const startCol = selection.startChar ?? 0
+  const endCol = selection.endChar ?? end.length
+  if (startCol > start.length || endCol > end.length) return undefined
+  if (selection.startLine === selection.endLine && endCol <= startCol) return undefined
+  return {
+    startLine: selection.startLine,
+    endLine: selection.endLine,
+    startCol,
+    endCol,
+  }
 }
 
 /** Pierre's gutter selection (click or drag on line numbers). A range across both sides is not one. */

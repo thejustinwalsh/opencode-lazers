@@ -208,6 +208,11 @@ ${COMPARED} [data-line]:is([data-line-type=context], [data-line-type=context-exp
 }
 [data-column-number] { font-variant-numeric: tabular-nums; }
 
+/* A section marker belongs to its true side and range; Pierre includes its estimated row height. */
+.lz-review-section-annotation { display: flex; align-items: center; height: 24px; min-width: 0; padding-inline: 8px; border-bottom: 1px solid var(--lz-review-pane-border); background: var(--diffs-bg); }
+.lz-review-section-button { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: var(--diffs-fg-number); font: inherit; font-size: 10px; text-align: left; cursor: pointer; }
+.lz-review-section-button:focus-visible { outline: 1px solid var(--lz-review-focus); outline-offset: 1px; }
+
 /* A collapsed unchanged region: a quiet row with the host's weak text. */
 [data-separator=line-info] { margin-block: 0; height: 22px; background-color: var(--diffs-bg); box-shadow: inset 0 1px 0 var(--lz-review-pane-border), inset 0 -1px 0 var(--lz-review-pane-border); }
 [data-separator=line-info] [data-separator-wrapper], [data-separator=line-info] [data-separator-content], [data-separator=line-info] [data-expand-button] { background-color: transparent; border-radius: 0; }

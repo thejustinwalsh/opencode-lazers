@@ -69,6 +69,27 @@ export const ALLOWED: Record<string, string> = {
   "CodeReview.shape": "one pinned source's kind and line count, read before its windows",
   "CodeReview.source":
     "one bounded window (≤500 lines) of a pinned source near the viewport; not a list read",
+  "CodeReview.symbols":
+    "bounded, identity-pinned symbol facts for the selected source; index pages are not stored streams",
+  "CodeReview.sections":
+    "bounded, identity-pinned sections for one selected file; classifier pages are not stored streams",
+  "CodeReviewIntegrations.list":
+    "bounded page of actual landed integrations for the task; native integration history is not a GUI stream",
+  "CodeReviewIntegrations.resolve":
+    "command: resolve one exact landed target range and its comparison identity",
+  "CodeReviewDiscussions.createThread":
+    "write: create an idempotent server-derived discussion anchor",
+  "CodeReviewDiscussions.getThread":
+    "one pinned discussion selected by an issued route; comments remain paged in streams",
+  "CodeReviewDiscussions.appendComment": "write: append one redacted durable discussion comment",
+  "CodeReviewDiscussions.setThreadState":
+    "write: revision-guarded state update for one durable discussion",
+  "CodeReviewDiscussions.prepareDraft":
+    "one typed Architect destination, quote, note and issued route for a selected discussion",
+  "CodeReviewDiscussions.locateThread":
+    "one evidence-backed relocation result for a selected discussion and comparison",
+  "CodeReviewDiscussions.linkCorrection":
+    "write: associate an existing authoritative same-goal correction with a discussion",
   "Models.configure": "write: a model route mapping",
   "Models.refreshSources":
     "command: refresh due price sources; answers their status rows (one per source)",

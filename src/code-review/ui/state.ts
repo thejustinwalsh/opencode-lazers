@@ -10,6 +10,8 @@ const Request = Schema.Struct({
   baseAttemptID: Schema.optionalKey(Schema.String),
   headAttemptID: Schema.optionalKey(Schema.String),
   baseComparisonID: Schema.optionalKey(Schema.String),
+  headComparisonID: Schema.optionalKey(Schema.String),
+  comparisonID: Schema.optionalKey(Schema.String),
   planID: Schema.optionalKey(Schema.String),
 })
 
@@ -31,6 +33,8 @@ const View = Schema.Struct({
   request: Request,
   /** A navigation not yet applied to the view. */
   target: Schema.optionalKey(Schema.NullOr(Target)),
+  integrationID: Schema.optionalKey(Schema.String),
+  discussionThreadID: Schema.optionalKey(Schema.String),
   /** The file at the top of the code when the reader left. */
   topPath: Schema.optionalKey(Schema.String),
   /** Paired panes: by width, always, or never. */
@@ -63,6 +67,7 @@ export type ReviewOpenRequest = {
   startLine?: number
   endLine?: number
   comparisonID?: string
+  threadID?: string
   /** Mark imported review links as immutable, including older links without a comparison id. */
   pinned?: boolean
 }
@@ -85,6 +90,8 @@ export function navigate(view: ReviewView, open: ReviewOpenRequest): ReviewView 
     ...(sameTask ? view : kept),
     taskID: open.taskID,
     request,
+    integrationID: undefined,
+    ...(open.threadID ? { discussionThreadID: open.threadID } : {}),
     target,
     ...(open.reference ? { reference: open.reference } : {}),
   }
