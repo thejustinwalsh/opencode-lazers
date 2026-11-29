@@ -139,6 +139,32 @@ whether edits came from an assigned or shared workspace. A source read is pinned
 comparison even after its worker workspace is removed. `history` is keyset-paged with its
 `nextCursor`; source windows are limited to 500 lines.
 
+## Progressing plan and pull-request scope
+
+`plan` reads the complete selected local target-branch range from its evidenced base to the current
+head in the saved plan home. It does not substitute the plan artifact or combine worker artifacts
+and does not claim that a local head has been published to a remote PR. Changes labels that range
+as local and reads branch/PR navigation from the registered `CodeReviewIntegrations` target
+association. A PR URL is metadata; it is not a remote-head observation. Refreshing the range
+re-reads the current selection without rewriting previously pinned comparison or source links.
+
+Since review keeps a reviewed comparison as its base. Its head may be another reviewed snapshot or
+an exact, proven landed comparison on the same target progression; an unreviewed worker attempt is
+not treated as landed. The comparison-pair form names both pinned comparison IDs:
+
+```ts
+const since = await review.resolve(
+  {
+    sessionID,
+    taskID,
+    mode: "since",
+    baseComparisonID: reviewedBaseline.comparisonID,
+    headComparisonID: landedComparison.identity.comparisonID,
+  },
+  { ...location, signal },
+)
+```
+
 The attempt-pair `since` form remains supported. `CodeReviewDiscussions` and
 `CodeReviewIntegrations` publish RPC schemas for their independent stores; the plugin registers
 both handlers alongside this comparison API. Discussion anchors are created from a validated source

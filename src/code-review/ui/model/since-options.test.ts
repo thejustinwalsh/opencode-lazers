@@ -192,4 +192,27 @@ describe("since comparison choices", () => {
       headComparisonID: second.comparisonID,
     })
   })
+
+  test("offers later landed ranges alongside reviewed comparison heads", () => {
+    const landedChoice = {
+      value: "integration:landed-next",
+      label: "Landed · feature/branch · PR #42",
+    }
+    expect(
+      sinceHeadChoices({
+        request: {
+          mode: "since",
+          baseComparisonID: baseline.comparisonID,
+          headComparisonID: "c".repeat(64),
+        },
+        baselines: [baseline],
+        revisions: [],
+        attempts: [],
+        landedChoices: [landedChoice],
+      }),
+    ).toEqual([
+      { value: `comparison:${"c".repeat(64)}`, label: "Previously selected comparison" },
+      landedChoice,
+    ])
+  })
 })

@@ -1,6 +1,8 @@
 import { Show } from "solid-js"
 import type { CodeReviewIntegratedComparison } from "../../integrations/contract.ts"
 import type { IntegrationTarget } from "../transport.ts"
+import { planScopeSummary } from "./plan-scope.ts"
+import type { PlanScopeAssociation } from "./plan-scope.ts"
 
 export function TargetLine(props: { target: IntegrationTarget }) {
   return (
@@ -78,6 +80,59 @@ export function IntegratedTargetLine(props: { result: CodeReviewIntegratedCompar
       </Show>
       <Show when={integration().lineage === "uncertain"}>
         <span> · lineage uncertain</span>
+      </Show>
+    </div>
+  )
+}
+
+export function PlanTargetLine(props: {
+  association?: PlanScopeAssociation
+  loading: boolean
+  error?: string
+  refresh(): void
+}) {
+  const association = () => props.association
+  return (
+    <div
+      class="lz-review-target lz-review-plan-target"
+      aria-label="Plan and pull request scope"
+      title="The comparison follows the selected local target branch. A pull request link is metadata, not a remote-head observation."
+    >
+      <span class="lz-review-plan-target-summary" role="status">
+        {planScopeSummary(association(), props.loading, props.error)}
+      </span>
+      <button
+        type="button"
+        class="lz-review-link lz-review-plan-refresh"
+        aria-label="Refresh local plan comparison"
+        title="Refresh the selected plan-home and local target-branch observation without changing pinned source links."
+        disabled={props.loading}
+        onClick={props.refresh}
+      >
+        {props.loading ? "Refreshing…" : "Refresh"}
+      </button>
+      <Show when={association()?.status === "available" ? association() : undefined}>
+        {(value) => {
+          const current = value()
+          if (current.status !== "available") return null
+          const pullRequest = current.target.pullRequest
+          return pullRequest ? (
+            <a
+              class="lz-review-link lz-review-plan-pull"
+              href={pullRequest.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={
+                pullRequest.number
+                  ? `Open pull request ${pullRequest.number}`
+                  : "Open associated pull request"
+              }
+              title={pullRequest.title ?? pullRequest.url}
+            >
+              {pullRequest.number ? `Open PR #${pullRequest.number}` : "Open PR"}
+            </a>
+          ) : null
+        }}
       </Show>
     </div>
   )

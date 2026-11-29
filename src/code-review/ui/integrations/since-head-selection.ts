@@ -1,0 +1,290 @@
+import { createLatest } from "@opencode/plugin/gui"
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import type { CodeReviewReviewedBaseline, CodeReviewMode } from "../../contract.ts"
+import type {
+  CodeReviewIntegratedComparison,
+  CodeReviewIntegration,
+} from "../../integrations/contract.ts"
+import type { ReviewRequest } from "../model/anchor.ts"
+import type { Revision } from "../model/request.ts"
+import { sinceHeadChoices, sinceHeadRequest, sinceHeadValue } from "../model/since-options.ts"
+import type { AttemptChoice } from "../model/since-options.ts"
+import type { ReviewTransport } from "../transport.ts"
+import { sinceLandedHeadChoices } from "./since-heads.ts"
+
+type LandedInput = {
+  taskID: string
+  baseComparisonID: string
+  baselines: readonly CodeReviewReviewedBaseline[]
+  integrations: readonly CodeReviewIntegration[]
+  transport: NonNullable<ReviewTransport["integrations"]>
+  key: string
+}
+
+type SelectedLandedHead = {
+  current: LandedInput
+  integration: CodeReviewIntegration
+  baseline: CodeReviewReviewedBaseline
+}
+
+/** Owns current landed-head choices and guards native resolution before changing a Since pair. */
+export function createSinceHeadSelection(input: {
+  taskID: () => string | null | undefined
+  contextKey: () => string | undefined
+  mode: () => CodeReviewMode
+  request: () => ReviewRequest
+  baselines: () => readonly CodeReviewReviewedBaseline[]
+  revisions: () => readonly Revision[]
+  attempts: () => readonly AttemptChoice[]
+  integrations: () => readonly CodeReviewIntegration[]
+  transport: () => ReviewTransport | undefined
+  refresh: () => number
+  apply(request: ReviewRequest): void
+}) {
+  const landedInput = createMemo<LandedInput | undefined>(() => {
+    const transport = input.transport()?.integrations
+    const taskID = input.taskID()
+    const baseComparisonID = input.request().baseComparisonID
+    if (!transport || !taskID || input.mode() !== "since" || !baseComparisonID) return undefined
+    const baselines = input.baselines()
+    const integrations = input.integrations()
+    const key = JSON.stringify([
+      taskID,
+      baseComparisonID,
+      input.contextKey(),
+      input.refresh(),
+      baselines.map((baseline) => baseline.comparisonID),
+      integrations.map((entry) => ({
+        id: entry.id,
+        taskID: entry.taskID,
+        planID: entry.planID,
+        attemptID: entry.attemptID,
+        createdAt: entry.createdAt,
+        lineage: entry.lineage,
+        target: entry.target,
+        targetBeforeRevision: entry.targetBeforeRevision,
+        targetAfterRevision: entry.targetAfterRevision,
+      })),
+    ])
+    return { taskID, baseComparisonID, baselines, integrations, transport, key }
+  })
+  const latest = createLatest(
+    landedInput,
+    async ({ taskID, baseComparisonID, baselines, integrations, transport, key }, signal) => ({
+      key,
+      choices: await sinceLandedHeadChoices({
+        taskID,
+        baseComparisonID,
+        baselines,
+        integrations,
+        transport,
+        signal,
+      }),
+    }),
+  )
+  const currentChoices = () => {
+    const current = landedInput()
+    const result = latest.latest
+    return current && result?.key === current.key ? result.choices : []
+  }
+  const [selectionError, setSelectionError] = createSignal("")
+  let controller: AbortController | undefined
+  let ownerKey: string | undefined
+  let sequence = 0
+  createEffect(() => {
+    const key = landedInput()?.key
+    if (key === ownerKey) return
+    ownerKey = key
+    controller?.abort()
+    controller = undefined
+    sequence += 1
+    setSelectionError("")
+  })
+  onCleanup(() => controller?.abort())
+
+  const options = () =>
+    sinceHeadChoices({
+      request: input.request(),
+      baselines: input.baselines(),
+      revisions: input.revisions(),
+      attempts: input.attempts(),
+      landedChoices: currentChoices(),
+    })
+  const notice = () => {
+    if (selectionError()) return selectionError()
+    const error = latest.error
+    return error
+      ? `Landed comparison choices unavailable: ${error instanceof Error ? error.message : String(error)}`
+      : undefined
+  }
+  const choose = async (value: string) => {
+    setSelectionError("")
+    const request = input.request()
+    if (!value.startsWith("integration:")) {
+      controller?.abort()
+      controller = undefined
+      input.apply(sinceHeadRequest(value, request))
+      return
+    }
+    await chooseLandedHead(value, request)
+  }
+
+  async function chooseLandedHead(value: string, request: ReviewRequest) {
+    const selection = selectedLandedHead(value, landedInput(), currentChoices())
+    if (!selection) {
+      setSelectionError("That landed comparison is no longer available. Refresh and choose again.")
+      return
+    }
+
+    controller?.abort()
+    const active = new AbortController()
+    controller = active
+    const activeSequence = ++sequence
+    await resolveLandedHead({
+      selection,
+      request,
+      signal: active.signal,
+      isLatest: () => activeSequence === sequence,
+      isCurrent: () => landedInput()?.key === selection.current.key,
+      apply: input.apply,
+      setError: setSelectionError,
+      clear: () => {
+        if (activeSequence === sequence) controller = undefined
+      },
+    })
+  }
+
+  return {
+    options,
+    notice,
+    choose,
+    selectedValue: () => sinceHeadValue(input.request()),
+  }
+}
+
+function selectedLandedHead(
+  value: string,
+  current: LandedInput | undefined,
+  choices: readonly { value: string }[],
+): SelectedLandedHead | undefined {
+  if (!current || !choices.some((choice) => choice.value === value)) return undefined
+  const integrationID = value.slice("integration:".length)
+  const integration = current.integrations.find((entry) => entry.id === integrationID)
+  const baseline = current.baselines.find(
+    (entry) => entry.comparisonID === current.baseComparisonID,
+  )
+  return integration && baseline ? { current, integration, baseline } : undefined
+}
+
+async function resolveLandedHead(input: {
+  selection: SelectedLandedHead
+  request: ReviewRequest
+  signal: AbortSignal
+  isLatest(): boolean
+  isCurrent(): boolean
+  apply(request: ReviewRequest): void
+  setError(error: string): void
+  clear(): void
+}) {
+  const { current, integration } = input.selection
+  try {
+    const result = await current.transport.resolve(current.taskID, integration.id, input.signal)
+    if (input.signal.aborted || !input.isLatest()) return
+    if (!isCurrentLandedHead(result, input.selection, input.isCurrent)) {
+      input.setError("The landed comparison changed or is unavailable. Refresh and choose again.")
+      return
+    }
+    input.apply(
+      sinceHeadRequest(`comparison:${result.comparison.identity.comparisonID}`, input.request),
+    )
+  } catch (error) {
+    if (!input.signal.aborted && input.isLatest())
+      input.setError(error instanceof Error ? error.message : String(error))
+  } finally {
+    input.clear()
+  }
+}
+
+function isCurrentLandedHead(
+  result: CodeReviewIntegratedComparison,
+  selection: SelectedLandedHead,
+  isCurrent: () => boolean,
+) {
+  const { integration, comparison } = result
+  const { current, integration: selectedIntegration, baseline } = selection
+  return Boolean(
+    isCurrent() &&
+    comparison.available &&
+    comparisonBelongsToIntegration(
+      comparison,
+      integration,
+      current.taskID,
+      baseline.identity.projectID,
+    ) &&
+    integrationMatchesSelection(
+      integration,
+      selectedIntegration,
+      baseline.identity.projectID,
+      current.taskID,
+    ),
+  )
+}
+
+function comparisonBelongsToIntegration(
+  comparison: CodeReviewIntegratedComparison["comparison"],
+  integration: CodeReviewIntegration,
+  taskID: string,
+  projectID: string,
+) {
+  const identity = comparison.identity
+  return (
+    identity.taskID === taskID &&
+    identity.projectID === projectID &&
+    identity.mode === "since" &&
+    identity.baseRevision === integration.targetBeforeRevision &&
+    identity.headRevision === integration.targetAfterRevision &&
+    identity.planID === integration.planID &&
+    identity.attemptID === integration.attemptID
+  )
+}
+
+function integrationMatchesSelection(
+  integration: CodeReviewIntegration,
+  selected: CodeReviewIntegration,
+  projectID: string,
+  taskID: string,
+) {
+  return (
+    integrationIsSelected(integration, selected) &&
+    integrationHasProvenTarget(integration, selected.target?.id, projectID, taskID)
+  )
+}
+
+function integrationIsSelected(
+  integration: CodeReviewIntegration,
+  selected: CodeReviewIntegration,
+) {
+  return (
+    integration.id === selected.id &&
+    integration.planID === selected.planID &&
+    integration.attemptID === selected.attemptID &&
+    integration.targetBeforeRevision === selected.targetBeforeRevision &&
+    integration.targetAfterRevision === selected.targetAfterRevision
+  )
+}
+
+function integrationHasProvenTarget(
+  integration: CodeReviewIntegration,
+  selectedTargetID: string | undefined,
+  projectID: string,
+  taskID: string,
+) {
+  const target = integration.target
+  return (
+    integration.taskID === taskID &&
+    integration.lineage === "proven" &&
+    target?.projectID === projectID &&
+    target.id === selectedTargetID &&
+    Boolean(target.taskIDs.includes(taskID))
+  )
+}

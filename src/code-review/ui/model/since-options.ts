@@ -55,8 +55,10 @@ export function sinceHeadChoices(input: {
   baselines: readonly CodeReviewReviewedBaseline[]
   revisions: readonly Revision[]
   attempts: readonly AttemptChoice[]
+  landedChoices?: readonly SinceChoice[]
 }): AttemptChoice[] {
   const { request, baselines, revisions, attempts } = input
+  const landedChoices = input.landedChoices ?? []
   const comparisonChoices = (request.baseComparisonID ? baselines : [])
     .filter((baseline) => baseline.comparisonID !== request.baseComparisonID)
     .map((baseline) => ({
@@ -74,6 +76,8 @@ export function sinceHeadChoices(input: {
           },
         ]
       : []
+  if (request.baseComparisonID && request.headComparisonID)
+    return [...selectedComparison, ...comparisonChoices, ...landedChoices]
   const baseID = selectedBaseAttempt(request, baselines)
   const base = revisions.find((revision) => revision.attemptID === baseID)
   const choices = attempts.filter((attempt) => {
@@ -92,9 +96,10 @@ export function sinceHeadChoices(input: {
         { value: selected, label: "Previously selected attempt" },
         ...selectedComparison,
         ...comparisonChoices,
+        ...landedChoices,
         ...choices,
       ]
-    : [...selectedComparison, ...comparisonChoices, ...choices]
+    : [...selectedComparison, ...comparisonChoices, ...landedChoices, ...choices]
 }
 
 export function sinceBaseRequest(input: {

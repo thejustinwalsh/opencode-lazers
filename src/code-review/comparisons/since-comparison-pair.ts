@@ -46,13 +46,74 @@ export async function resolveSinceComparisonPair(input: {
 
 function reviewedPair(input: Parameters<typeof resolveSinceComparisonPair>[0]) {
   requireReviewedComparison(input.baselines, input.projectID, input.taskID, input.baseComparisonID)
-  requireReviewedComparison(input.baselines, input.projectID, input.taskID, input.headComparisonID)
+  const pair = availableComparisonPair(input)
+  requireReviewedOrLandedHead(input, pair.head)
+  return pair
+}
+
+function availableComparisonPair(input: Parameters<typeof resolveSinceComparisonPair>[0]) {
   const base = input.baselines.store.comparison(input.baseComparisonID)
   const head = input.baselines.store.comparison(input.headComparisonID)
-  if (!base || !head || !base.available || !head.available) {
+  if (!base || !head || !base.available || !head.available)
     throw new Error("Since-review comparisons must belong to this task and project")
-  }
+  if (!belongsToSelectedTask(input.projectID, input.taskID, base))
+    throw new Error("Since-review comparisons must belong to this task and project")
+  if (!belongsToSelectedTask(input.projectID, input.taskID, head))
+    throw new Error("Since-review comparisons must belong to this task and project")
   return { base, head }
+}
+
+function belongsToSelectedTask(
+  projectID: string,
+  taskID: string,
+  comparison: CodeReviewComparison,
+) {
+  return comparison.identity.projectID === projectID && comparison.identity.taskID === taskID
+}
+
+function requireReviewedOrLandedHead(
+  input: Parameters<typeof resolveSinceComparisonPair>[0],
+  head: CodeReviewComparison,
+) {
+  if (input.baselines.get(input.taskID, input.headComparisonID)) return
+  const integration = input.integrations.integrationForComparison(
+    input.taskID,
+    input.headComparisonID,
+  )
+  if (!provenLandedHead(integration, head))
+    throw new Error("Since-review head must be reviewed or a proven landed comparison")
+}
+
+function provenLandedHead(
+  integration: ReturnType<CodeReviewIntegrationStore["integrationForComparison"]>,
+  comparison: CodeReviewComparison,
+) {
+  return Boolean(integration && matchesLandedComparison(integration, comparison))
+}
+
+function matchesLandedComparison(
+  integration: NonNullable<ReturnType<CodeReviewIntegrationStore["integrationForComparison"]>>,
+  comparison: CodeReviewComparison,
+) {
+  return (
+    integration.taskID === comparison.identity.taskID &&
+    integration.lineage === "proven" &&
+    targetContainsComparison(integration, comparison) &&
+    integration.planID === comparison.identity.planID &&
+    integration.attemptID === comparison.identity.attemptID &&
+    integration.targetBeforeRevision === comparison.identity.baseRevision &&
+    integration.targetAfterRevision === comparison.identity.headRevision
+  )
+}
+
+function targetContainsComparison(
+  integration: NonNullable<ReturnType<CodeReviewIntegrationStore["integrationForComparison"]>>,
+  comparison: CodeReviewComparison,
+) {
+  return (
+    integration.target?.projectID === comparison.identity.projectID &&
+    Boolean(integration.target?.taskIDs.includes(comparison.identity.taskID))
+  )
 }
 
 function distinctTargetRevisions(base: CodeReviewComparison, head: CodeReviewComparison) {
