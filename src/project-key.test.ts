@@ -170,3 +170,20 @@ test("reads accept rows recorded under an old alias after a restart", async () =
   expect(rows).toHaveLength(1)
   await pending
 })
+
+test("a repository released while its project resolves is not reopened", async () => {
+  const directory = await repo()
+  const data = join(temp("lazers-key-data-"), "lazers.db")
+  const repository = new TaskRepository(data, directory)
+  const registering = registerProject(repository, { directory, opencodeProjectID: "late" })
+  repository.close()
+  await registering
+  expect(repository.isClosed).toBe(true)
+  const reopened = new TaskRepository(data, directory)
+  cleanups.push(() => reopened.close())
+  expect(
+    reopened.read((db) =>
+      db.query("SELECT 1 FROM lazers_project_aliases WHERE alias='late'").get(),
+    ),
+  ).toBeNull()
+})
