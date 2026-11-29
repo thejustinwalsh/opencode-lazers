@@ -255,10 +255,12 @@ export class WorkerPreparation {
       )
     ) {
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-      if (
-        retainedRepair &&
-        !(await this.retainedRepairPromptCurrent(plan, attempt, retainedRepair))
-      ) {
+      const repairState = retainedRepair
+        ? await this.retainedRepairPromptCurrent(plan, attempt, retainedRepair)
+        : "current"
+      // Another writer's overlapping reservation delays the prompt; a later tick re-admits it.
+      if (repairState === "reserved") return
+      if (repairState === "changed") {
         this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
         return
       }
