@@ -40,13 +40,24 @@ cache-stable request projection; missing guidance remains retrievable, not a new
 
 ## Memory and CPU qualification
 
-Measure the integrated resource fixes in the regular product: service reload/thread lifetime,
-session storage reopen, stream reconnect, renderer source retention, GPU/service ownership and Tasks
-invalidation-to-render cost. Record unsupported host capabilities and uninstalled contributions
-honestly. Do not erase required D1 CPU embeddings or claim memory closure from unit tests.
-No further window reload is authorized; use supported existing controls or report the exact limit.
-Repair demonstrated plugin regressions and repeat the affected measurements; a profiling-only
-report does not complete this outcome.
+LZ-314 owns only remaining ruNNtime CPU staging/residency defects and their measurements.
+Reconcile delivered LZ-253/271/274/302 and the memory review before editing: disk range reads,
+tokenizer-only caching, idempotent engine/GPU disposal, and the subscription/reader/audio/UI
+lifecycle fixes already landed. Do not rebuild those implementations.
+
+Trace the pinned dependency and implement any still-missing bounded CPU-to-GPU streaming:
+explicitly bounded staging buffers/concurrency, release of unneeded CPU weight copies after
+upload completion, and staging/model/GPU disposal on failure, cancellation, swap, unload and
+owner retirement. Separately account for required CPU inference data, including D1's
+268,435,456-byte embedding table; it is not an avoidable copy of GPU weights.
+
+Reuse existing memory probes and exact build/model evidence. Measure remaining defects before
+and after repair: peak/steady CPU buffers, the staging upper bound, observable GPU allocations
+and release after unload/cancel/swap. Already-correct behavior needs evidence, not replacement.
+Native lifetime/context/recovery fixes retain LZ-310/311/312 ownership; assembled panel and host
+qualification belongs to LZ-322. Record physical-GPU measurement limits and uninstalled host
+contributions honestly. No further window reload is authorized. LZ-320's ONNX comparison was
+withdrawn by the user; do not replace it with another benchmark task.
 
 ## Auditor test quality
 
@@ -86,13 +97,12 @@ Automatic evaluation must also support cost/effort-only promotion through a sepa
 correctness non-inferiority/net-cost rule. Sparse/confounded data and incomplete price/usage
 coverage remain unresolved; concrete attributed regressions cannot be excused by lower cost.
 
-## Matched inference studies
+## Go System One replay
 
-Keep ONNX–ruNNtime load/inference/memory/quality measurements and OpenCode Go System One replay
-independent of delivery. Extend existing partial evidence, do not claim no comparisons exist.
-Use exact artifacts/routes and matched inputs; expose non-comparable quantization or unsupported
-routes. ONNX remains outside plugin dependencies; study results do not silently change production
-models, thresholds or routes.
+LZ-321 remains unchanged: keep OpenCode Go System One replay independent of delivery, using
+exact artifacts/routes and matched inputs with explicit unsupported-route limits. Results do
+not silently change production models, thresholds or routes. LZ-320 ONNX–ruNNtime comparison
+is cancelled by user decision; preserve useful retained work, but do not resume or replace it.
 
 ## Assembled package qualification
 
