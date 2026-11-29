@@ -1699,6 +1699,7 @@ for (const change of [
   "predecessor gone",
   "predecessor small",
   "predecessor busy",
+  "chosen model",
 ] as const)
   test(`a transferred renewal still finishes: ${change}`, async () => {
     const now = 2_000_000_385_000
@@ -1724,7 +1725,8 @@ for (const change of [
     else if (change === "successor gone") f.sessions.delete(successor)
     else if (change === "predecessor gone") f.sessions.delete("owner")
     else if (change === "predecessor small") owner.contextTokens = 1_000
-    else owner.busy = true
+    else if (change === "predecessor busy") owner.busy = true
+    else f.sessions.get(successor)!.model = { providerID: "other", id: "chosen-by-user" }
     const page = f.host.architectInputPage!
     f.host.architectInputPage = async (id, ...rest) => {
       if (!f.sessions.has(id)) throw new Error("session not found")

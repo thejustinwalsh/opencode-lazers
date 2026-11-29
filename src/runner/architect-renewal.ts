@@ -130,11 +130,7 @@ export class ArchitectRenewal {
       }
     }
   }
-  renewalSuccessorMatches(
-    session: HostSession | null,
-    renewal: ArchitectRenewalRow,
-    allowArchived = false,
-  ) {
+  renewalSuccessorMatches(session: HostSession | null, renewal: ArchitectRenewalRow) {
     const model = JSON.parse(renewal.model) as NonNullable<HostSession["model"]>
     const planIDs = this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id)
     const metadataPlanIDs = session?.metadata?.lazersPlanIDs
@@ -148,7 +144,7 @@ export class ArchitectRenewal {
           metadataPlanIDs.every((id) => planIDs.includes(String(id)))))
     return Boolean(
       session &&
-      (allowArchived || !session.archived) &&
+      !session.archived &&
       session.agent === "architect" &&
       session.id === renewal.successor_session_id &&
       session.projectID === this.projectID &&
@@ -509,14 +505,15 @@ export class ArchitectRenewal {
           )
           return
         }
-        if (!successor || !this.renewalSuccessorMatches(successor, renewal)) {
+        // It already owns the plans; a model or route chosen since then changes nothing about that.
+        if (!(this.validArchitect(successor) as boolean)) {
           // Nothing can receive the plans there: hand them back. The predecessor is unarchived
           // when it still exists; otherwise the plan's next step finds or creates an owner.
           const error = !successor
             ? "Durable Architect successor is missing"
             : successor.archived
               ? "Durable Architect successor was archived before the renewal finished"
-              : "Durable Architect successor has a conflicting identity"
+              : "Durable Architect successor is no longer an Architect of this project"
           this.renewalEvent(
             renewal,
             "ARCHITECT_RENEWAL_SUCCESSOR_UNAVAILABLE",

@@ -15,6 +15,7 @@ import {
 } from "./runtime-helpers.ts"
 import {
   nativeWorktreeFailureEvidence,
+  nativeWorktreeFailureFromReceipt,
   UNCERTAIN_EFFECT_RECEIPT_SCHEMA,
 } from "./startup-recovery.ts"
 import type { AttemptRow, EffectRow, PlanRow } from "./store.ts"
@@ -314,10 +315,10 @@ export class RuntimeJournal {
     })
   }
   uncertain(effect: EffectRow, error: unknown, fence: number, result?: unknown) {
-    const nativeFailure =
-      effect.kind === "worktree" || effect.kind === "worktree-recovery"
-        ? nativeWorktreeFailureEvidence(error)
-        : undefined
+    // A known failed creation stays known: a later attempt that failed to repair it proves nothing.
+    const nativeFailure = ["worktree", "worktree-recovery", "graph-worktree"].includes(effect.kind)
+      ? (nativeWorktreeFailureEvidence(error) ?? nativeWorktreeFailureFromReceipt(effect.receipt))
+      : undefined
     const changed = this.store.fenced(
       this.owner,
       fence,

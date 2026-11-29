@@ -223,18 +223,21 @@ these effects are uncertain.
 Each step observes every unresolved effect, not only the first. What the host
 shows decides:
 
-| Observation                                                                                | Result                                                                      |
-| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| The result exists (message, session, worktree at its base)                                 | `completed`                                                                 |
-| The attempt was cancelled or failed                                                        | `failed`, superseded                                                        |
-| `intended` (interrupted by a reload, or begun again by `reconcile`) and absent             | runs again in the same attempt under the same native id                     |
-| The worker is busy, waiting, archived or foreign, or a worktree at another commit is there | `uncertain`, held                                                           |
-| `uncertain` and absent                                                                     | stays held until `reconcile` (`uncertain -> intended`, `EFFECT_REOBSERVED`) |
+| Observation                                                                                 | Result                                                                                                                          |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| The result exists (message, session, worktree at its base)                                  | `completed`                                                                                                                     |
+| The attempt was cancelled or failed                                                         | `failed`, superseded                                                                                                            |
+| `intended` (interrupted by a reload, or begun again by `reconcile`) and absent              | runs again in the same attempt under the same native id                                                                         |
+| Creation failed and left the directory (typed failure, project setup included), begun again | still the untouched base with no worker: removed without force and created again, so setup reruns; otherwise preserved and held |
+| A worktree Git has but OpenCode's list omits, at its base                                   | `completed`, adopted                                                                                                            |
+| Another entry on the reserved path                                                          | preserved and held                                                                                                              |
+| The worker is busy, waiting, archived or foreign, or a worktree at another commit is there  | `uncertain`, held                                                                                                               |
+| `uncertain` and absent                                                                      | stays held until `reconcile` (`uncertain -> intended`, `EFFECT_REOBSERVED`)                                                     |
 
 OpenCode v2.4.2 returns the existing record for a repeated prompt or session id
 (`SessionInbox.reconcile`, `Session.create`), so running one again admits it once.
 A `completed` or superseded effect ends the hold that names it
-(`EFFECT_HOLD_RELEASED`) when nothing else is unresolved. A plan set running over
+(`EFFECT_HOLD_RELEASED`) when nothing else is unresolved, in the same step or after a restart. A plan set running over
 an effect that still cannot settle is held again, with a notice. A prompt whose
 worker session no longer exists fails its attempt, which `retry` replaces.
 

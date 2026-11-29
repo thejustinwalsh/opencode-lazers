@@ -410,6 +410,9 @@ export class PlanStep {
     // A takeover in progress owns its worker attempt: advance it, and leave that worker alone.
     for (const takeover of this.takeovers.open(plan.id))
       await this.timed("step:takeover", () => this.takeovers.advance(takeover, true))
+    // Also after a restart between an effect's settlement and its hold's release.
+    this.releaseSettledHold(plan.id, fence)
+    plan = this.store.plan(plan.id)!
     const unresolved = this.store
       .effects(plan.id)
       .filter((e) => ["intended", "uncertain"].includes(e.state))
@@ -640,15 +643,14 @@ export class PlanStep {
     )
     if (outstanding.length) {
       // A takeover moves only while its Architect works: the queue review wakes an idle one.
-      if (
-        !held &&
-        (nodes.some((node) => ["queued", "ready"].includes(node.state)) ||
-          outstanding.some(
-            (attempt) => attempt.state === "running" && isTakeoverAttempt(attempt.policy),
-          ))
+      const takenOver = outstanding.some(
+        (attempt) => attempt.state === "running" && isTakeoverAttempt(attempt.policy),
       )
+      if (!held && (nodes.some((node) => ["queued", "ready"].includes(node.state)) || takenOver))
         return {
           planID: plan.id,
+          // Its Architect is asked whatever unrelated workers are doing.
+          ...(takenOver ? { state: plan.state } : {}),
           reservationTaskIDs: [...new Set(outstanding.map((attempt) => attempt.task_id))].sort(),
         }
       return

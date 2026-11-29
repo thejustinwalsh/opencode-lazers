@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { NativeWorktreeCreationFailure } from "./startup-recovery.ts"
 import { git } from "./artifacts.ts"
 import {
   TaskRuntime,
@@ -182,3 +185,146 @@ test("a prompt whose worker session is gone fails the attempt, which retry repla
   await drive(f.runtime, 3)
   expect(f.store.attempts(planID).map((a) => a.state)).toEqual(["failed", "running"])
 })
+
+const setupFailure = () =>
+  new NativeWorktreeCreationFailure({
+    schema: "lazers-native-worktree-failure/v2",
+    api: "worktree.create",
+    nativeTag: "AppProcessError",
+    message: "Command failed (exit 1): bun install",
+  })
+
+/** OpenCode makes the worktree, runs the project's setup in it, and leaves it when setup fails. */
+function setupFixture(state: { broken: boolean }) {
+  const f = oneTask()
+  const create = f.host.worktree
+  let setups = 0
+  f.host.worktree = async (input) => {
+    const directory = await create(input)
+    setups++
+    if (state.broken) throw setupFailure()
+    return directory
+  }
+  return { f, setups: () => setups }
+}
+
+test("a worktree whose setup failed is never used until its setup succeeds", async () => {
+  const state = { broken: true }
+  const { f, setups } = setupFixture(state)
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 3)
+  const attempt = f.store.attempts(planID)[0]!
+  expect(existsSync(attempt.workspace)).toBe(true)
+  expect(f.store.plan(planID)!.reason).toContain("Command failed (exit 1): bun install")
+
+  // Setup fails again for the request: still held, still no worker.
+  await reconcile(f)
+  await drive(f.runtime, 3)
+  expect(setups()).toBe(2)
+  expect(f.store.plan(planID)!.state).toBe("blocked")
+  expect(f.events.filter((event) => /^(create|prompt):/.test(event))).toEqual([])
+
+  state.broken = false
+  await reconcile(f)
+  await drive(f.runtime, 3)
+  expect(setups()).toBe(3)
+  expect(f.store.plan(planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.store.attempts(planID)[0]).toMatchObject({
+    id: attempt.id,
+    state: "running",
+    workspace: attempt.workspace,
+  })
+})
+
+test("a failed setup directory that holds changes is preserved and stays held", async () => {
+  const state = { broken: true }
+  const { f, setups } = setupFixture(state)
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  const kept = join(attempt.workspace, "kept.txt")
+  writeFileSync(kept, "mine")
+  state.broken = false
+  for (let n = 0; n < 2; n++) {
+    await reconcile(f)
+    await drive(f.runtime, 2)
+    expect(setups()).toBe(1)
+    expect(existsSync(kept)).toBe(true)
+    expect(f.store.plan(planID)!.reason).toContain("holds changes; it was preserved")
+  }
+  expect(f.events.filter((event) => /^(create|prompt):/.test(event))).toEqual([])
+})
+
+test("a lost worktree response adopts the worktree Git has when OpenCode's list omits it", async () => {
+  const f = oneTask()
+  const planID = f.receipt.planID
+  const create = f.host.worktree
+  let creates = 0
+  f.host.worktree = async (input) => {
+    creates++
+    await create(input)
+    throw new Error("response lost")
+  }
+  f.host.worktrees = async () => []
+  await runPlan(f)
+  await drive(f.runtime, 4)
+  const attempt = f.store.attempts(planID)[0]!
+  expect(creates).toBe(1)
+  expect(attempt.state).toBe("running")
+  expect(f.store.plan(planID)).toMatchObject({ state: "running", reason: null })
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(1)
+})
+
+test("a directory that is not a worktree on the reserved path is preserved, then retried once gone", async () => {
+  const f = oneTask()
+  const planID = f.receipt.planID
+  const create = f.host.worktree
+  let creates = 0
+  f.host.worktree = async () => {
+    creates++
+    throw new Error("response lost")
+  }
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const workspace = f.store.attempts(planID)[0]!.workspace
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(join(workspace, "kept.txt"), "mine")
+  f.host.worktree = async (input) => {
+    creates++
+    return create(input)
+  }
+  await reconcile(f)
+  await drive(f.runtime, 2)
+  expect(creates).toBe(1)
+  expect(existsSync(join(workspace, "kept.txt"))).toBe(true)
+  expect(f.store.plan(planID)!.reason).toContain("is not a worktree; it was preserved")
+})
+
+for (const kind of ["prompt", "session"] as const)
+  test(`a restart between a ${kind}'s settlement and its hold's release continues the attempt`, async () => {
+    const f = oneTask()
+    const planID = f.receipt.planID
+    const call = kind === "prompt" ? "prompt" : "create"
+    const original = f.host[call] as (input: never) => Promise<unknown>
+    ;(f.host as unknown as Record<string, unknown>)[call] = async (input: never) => {
+      await original(input)
+      throw new Error("response lost")
+    }
+    await runPlan(f)
+    await f.runtime.tick()
+    const attempt = f.store.attempts(planID)[0]!
+    // The process ended after the settlement was recorded.
+    f.store.atomic((db) =>
+      db
+        .query("UPDATE runner_effects SET state='completed' WHERE plan_id=? AND state='uncertain'")
+        .run(planID),
+    )
+    expect(f.store.plan(planID)!.state).toBe("blocked")
+    await drive(f.runtime, 3)
+    expect(f.store.plan(planID)).toMatchObject({ state: "running", reason: null })
+    expect(f.store.attempts(planID)).toHaveLength(1)
+    expect(f.store.attempts(planID)[0]).toMatchObject({ id: attempt.id, state: "running" })
+    expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(1)
+  })

@@ -715,8 +715,20 @@ test("takeover: a task accepted while its worker is being stopped cancels the ta
 
 test("takeover: an idle Architect holding the only task is asked again; a busy or waiting one is not", async () => {
   let offset = 0
-  const { f, worker } = await takeoverFixture({ now: () => Date.now() + offset })
+  const { f, worker } = await takeoverFixture({
+    now: () => Date.now() + offset,
+    independent: true,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
   await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  // An unrelated worker stays busy throughout: it does not need this Architect.
+  const other = f.store
+    .attempts(f.receipt.planID)
+    .find((a) => a.task_id !== worker.task_id && a.state === "running")!
+  expect(f.sessions.get(other.session_id)!.busy).toBe(true)
   const asked = () => f.notifications.filter((n) => n.text.includes("Unblock the queue now")).length
   const owner = f.sessions.get("owner")!
   owner.busy = true

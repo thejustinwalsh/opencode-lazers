@@ -306,6 +306,34 @@ test("native worktree creation preserves typed terminal failure and uses canonic
   })
 })
 
+test("native adapter recognizes a failed project setup command", async () => {
+  class AppProcessError extends Schema.TaggedError<AppProcessError>()("AppProcessError", {
+    command: Schema.String,
+    exitCode: Schema.optional(Schema.Number),
+  }) {
+    override get message() {
+      return `Command failed (exit ${this.exitCode}): ${this.command}`
+    }
+  }
+  const host = nativeHost(
+    {
+      location: { directory: "/project", project: { id: "project", canonical: "/project" } },
+      worktree: {
+        create: () => Effect.fail(new AppProcessError({ command: "bun install", exitCode: 1 })),
+      },
+    } as unknown as Plugin.Context,
+    { projectDirectory: "/project" } as TaskRepository,
+  )
+  const failure = await host
+    .worktree({ directory: "/work/attempt", base: "a".repeat(40) })
+    .catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(NativeWorktreeCreationFailure)
+  expect(nativeWorktreeFailureEvidence(failure)).toMatchObject({
+    nativeTag: "AppProcessError",
+    message: "Command failed (exit 1): bun install",
+  })
+})
+
 test("native adapter leaves defects, interruption, lost responses and lookalikes uncertain", async () => {
   const lookalike = Object.assign(new Error("message only"), {
     _tag: "Worktree.OperationError",
