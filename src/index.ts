@@ -242,9 +242,9 @@ export default Plugin.define({
               )
             },
             // The Models sources carry over their RPC's check: an eligible session and the
-            // RPC's own permission on this project (`src/models/server.ts`); the Trajectory
-            // sources carry over the observability RPC's (`authorize`, resources `["*"]`).
-            assertAction: async (sessionID, action) => {
+            // RPC's own permission on the selected resources (`src/models/server.ts`); the
+            // Trajectory sources carry over the observability RPC's (`authorize`, resources ["*"]).
+            assertAction: async (sessionID, action, resources) => {
               if (action === "lz-inspect-trajectory") {
                 await authorizeRead(
                   ctx,
@@ -260,7 +260,7 @@ export default Plugin.define({
                 sessionID,
                 projectID,
                 action,
-                [repository.projectDirectory],
+                [...(resources ?? [repository.projectDirectory])],
                 new AbortController().signal,
               )
             },

@@ -150,6 +150,7 @@ test("a database written before structured values reads unchanged", () => {
   })
   expect(globalSettings(repo)).toEqual({
     globalSlots: 4,
+    rootSlots: null,
     agingMs: 1_200_000,
     decisionModel: { kind: "local" },
     decisionSlicer: "windows",

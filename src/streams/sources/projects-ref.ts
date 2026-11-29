@@ -11,6 +11,7 @@ export const PROJECTS_SOURCES = {
   global: "projects.global",
   revisions: "projects.revisions",
   proofs: "projects.proofs",
+  capacity: "projects.capacity",
 } as const
 
 export type ProjectsFilter = Record<string, never>
@@ -18,6 +19,29 @@ export type ProjectsFilter = Record<string, never>
 export type ProjectRevisionsFilter = { key: string; state?: "active" | "superseded" }
 /** The proofs of one revision, by its `id`. */
 export type ProjectProofsFilter = { revisionID: number }
+export type ProjectCapacityFilter = {
+  sessionID: string
+  scopeKind?: "global" | "project" | "root"
+  projectKey?: string
+  rootKey?: string
+}
+
+export const projectCapacityColumns = {
+  scope_id: "text",
+  scope_kind: "text",
+  project_key: "text",
+  root_key: "text",
+  configured_limit: "int",
+  configured_source: "text",
+  inherited_from: "text",
+  active: "int",
+  queued: "int",
+  effective_limit: "int",
+  remaining: "int",
+  limiting_scope: "text",
+  over_limit: "bool",
+  blocked: "int",
+} as const satisfies Columns
 
 export const projectListColumns = {
   id: "int",
@@ -94,4 +118,5 @@ export const projectsRefs = {
     detail: projectRevisionDetail,
   }),
   proofs: sourceRef({ name: PROJECTS_SOURCES.proofs, columns: projectProofColumns }),
+  capacity: sourceRef({ name: PROJECTS_SOURCES.capacity, columns: projectCapacityColumns }),
 }

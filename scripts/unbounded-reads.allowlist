@@ -65,7 +65,6 @@ src/retention/worktrees.ts:106 | all | runner_attempts | one row per distinct wo
 src/retention/worktrees.ts:175 | all | runner_attempts | one row per distinct workspace path; shared serial attempts collapse to one | SELECT DISTINCT workspace FROM runner_attempts
 src/retention/worktrees.ts:184 | all | runner_attempts | attempts of the finding's own workspace paths | SELECT plan_id, session_id, state, workspace FROM runner_attempts WHERE workspace IN (SELE
 src/runner/commands-recovery.ts:567 | all | runner_transitions | one task's review-input alias transitions | SELECT id,payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND ta
-src/runner/delegated-agent-capacity.ts:185 | all | delegated_agent_admissions | live admissions and active attempts only | SELECT id,process_id FROM delegated_agent_admissions WHERE project_key=? AND kind='native'
 src/runner/delegated-agent-capacity.ts:394 | all | runner_attempts | live admissions and active attempts only | SELECT a.id,a.project_directory,a.plan_id,a.task_id,a.number, COALESCE(json_extract(p.body
 src/runner/delegated-agent-capacity.ts:751 | all | delegated_agent_admissions | live admissions and active attempts only | SELECT id,task_id FROM delegated_agent_admissions WHERE project_key=? AND kind='runner' AN
 src/runner/delegated-agent-capacity.ts:989 | all | runner_attempts | distinct project directories of one session's live work | SELECT DISTINCT COALESCE(a.project_directory,p.project_directory) AS project_directory FRO

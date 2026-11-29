@@ -2,12 +2,14 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Effect } from "effect"
 import { registerProject, resetProjectAliasCache } from "../project-key.ts"
 import { RunnerStore } from "../runner/store.ts"
+import { DelegatedAgentCapacity } from "../runner/delegated-agent-capacity.ts"
 import { TaskRepository } from "../storage.ts"
 import { effectivePause } from "./pause.ts"
 import { activeProfile } from "./profile-store.ts"
-import { projectsOperations } from "./rpc.ts"
+import { projectsOperations, registerProjects } from "./rpc.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -173,6 +175,153 @@ test("structured and boolean settings save through the RPC and list back", async
   })
   expect(global("decisionModel", null)).toEqual({ ok: true })
   expect(f.ops.list().globalSettings.decisionModel).toEqual({ kind: "local" })
+})
+
+test("root capacity distinguishes inherited default, explicit unlimited, and clearing", async () => {
+  const f = await fixture()
+  const root = join(f.a.projectDirectory, ".worktrees", "feature")
+  mkdirSync(root, { recursive: true })
+  await new DelegatedAgentCapacity(f.a, f.keyA).ready()
+  expect(f.ops.setCapacitySetting({ kind: "global" }, "rootSlots", 4)).toEqual({ ok: true })
+  expect(f.ops.setCapacitySetting({ kind: "global" }, "globalSlots", 8)).toEqual({ ok: true })
+  expect(f.ops.setCapacitySetting({ kind: "project", key: f.keyA }, "limit", 6)).toEqual({
+    ok: true,
+  })
+
+  expect(f.ops.capacityStatus({ kind: "root", projectKey: f.keyA, rootKey: root })).toMatchObject({
+    ok: true,
+    status: {
+      configuredLimit: 4,
+      configuredSource: "root-default",
+      inheritedFrom: "global.rootSlots",
+      effectiveLimit: 4,
+    },
+  })
+  expect(f.ops.setRootCapacity(f.keyA, root, 2)).toEqual({ ok: true })
+  expect(f.ops.capacityStatus({ kind: "root", projectKey: f.keyA, rootKey: root })).toMatchObject({
+    ok: true,
+    status: {
+      configuredLimit: 2,
+      configuredSource: "root-override",
+      inheritedFrom: null,
+      effectiveLimit: 2,
+    },
+  })
+  expect(f.ops.setRootCapacity(f.keyA, root, null)).toEqual({ ok: true })
+  expect(f.ops.capacityStatus({ kind: "root", projectKey: f.keyA, rootKey: root })).toMatchObject({
+    ok: true,
+    status: {
+      configuredLimit: null,
+      configuredSource: "root-override",
+      inheritedFrom: null,
+      effectiveLimit: 6,
+    },
+  })
+  expect(f.ops.clearRootCapacity(f.keyA, root)).toEqual({ ok: true })
+  expect(f.ops.capacityStatus({ kind: "root", projectKey: f.keyA, rootKey: root })).toMatchObject({
+    ok: true,
+    status: { configuredLimit: 4, configuredSource: "root-default", effectiveLimit: 4 },
+  })
+  expect(f.ops.setRootCapacity(f.keyA, root, 0)).toMatchObject({
+    ok: false,
+    refusal: "SETTING_INVALID",
+  })
+})
+
+test("registered capacity RPCs assert session permission before reading or writing", async () => {
+  const f = await fixture()
+  await new DelegatedAgentCapacity(f.a, f.keyA).ready()
+  const permissionCalls: {
+    action: string
+    resources: string[]
+    sessionID: string
+    agent: string
+  }[] = []
+  let deniedAction: string | undefined
+  let handlers: Record<string, (input: never) => Effect.Effect<unknown>> | undefined
+  let sessionProjectID = "opencode-a"
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, registered: Record<string, unknown>) => {
+        handlers = registered as typeof handlers
+        return Effect.succeed({ events: { emit: () => Effect.void }, dispose: () => {} })
+      },
+    },
+    permission: {
+      assert: (input: {
+        action: string
+        resources: string[]
+        sessionID: string
+        agent: string
+      }) => {
+        permissionCalls.push(input)
+        return input.action === deniedAction
+          ? Effect.fail(new Error("capacity permission denied"))
+          : Effect.void
+      },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({ id: sessionID, projectID: sessionProjectID, agent: "architect" }),
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      registerProjects(ctx as never, f.a, {
+        loaded: () => [],
+        projectID: "opencode-a",
+      }),
+    ),
+  )
+  expect(handlers).toBeDefined()
+  const invoke = (name: string, input: unknown) =>
+    Effect.runPromise(handlers![name]!(input as never))
+  expect(
+    await invoke("setCapacitySetting", {
+      sessionID: "session-a",
+      scope: { kind: "global" },
+      name: "globalSlots",
+      value: 2,
+    }),
+  ).toEqual({ ok: true })
+  expect(
+    await invoke("capacityStatus", {
+      sessionID: "session-a",
+      scope: { kind: "global" },
+    }),
+  ).toMatchObject({ ok: true, status: { configuredLimit: 2 } })
+  expect(permissionCalls).toEqual([
+    {
+      action: "lz-project-capacity-write",
+      resources: ["*"],
+      sessionID: "session-a",
+      agent: "architect",
+    },
+    {
+      action: "lz-project-capacity-read",
+      resources: ["*"],
+      sessionID: "session-a",
+      agent: "architect",
+    },
+  ])
+  deniedAction = "lz-project-capacity-write"
+  await expect(
+    invoke("setCapacitySetting", {
+      sessionID: "session-a",
+      scope: { kind: "global" },
+      name: "globalSlots",
+      value: 9,
+    }),
+  ).rejects.toThrow("capacity permission denied")
+  expect(f.ops.list().globalSettings.globalSlots).toBe(2)
+  deniedAction = undefined
+  sessionProjectID = "foreign-project"
+  await expect(
+    invoke("capacityStatus", {
+      sessionID: "session-a",
+      scope: { kind: "global" },
+    }),
+  ).rejects.toThrow("live session in this OpenCode project")
 })
 
 test("a project's Architect-contact pause is shown with its reason", async () => {

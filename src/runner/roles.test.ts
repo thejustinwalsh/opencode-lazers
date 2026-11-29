@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { realpathSync } from "node:fs"
 import { Agent } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Queue, Stream } from "effect"
@@ -86,7 +87,11 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(agent.permissions).toContainEqual(customRule)
   expect(auditor.permissions).toContainEqual(externalRule)
   for (const role of [agent, auditor]) {
-    expect(role.permissions).toContainEqual({ action: "subagent", resource: "*", effect: "deny" })
+    expect(role.permissions).not.toContainEqual({
+      action: "subagent",
+      resource: "*",
+      effect: "deny",
+    })
     expect(role.permissions).toContainEqual({
       action: "lz-fallow-config-set",
       resource: "*",
@@ -267,10 +272,18 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
     },
   } as unknown as DelegatedAgentCapacity
   const store = {
-    repository: { path: "/synthetic/roles-capacity.sqlite", projectDirectory: "/work" },
+    repository: {
+      path: realpathSync(new URL("./roles.test.ts", import.meta.url)),
+      projectDirectory: "/work",
+    },
     atomic: (run: (db: never) => unknown) =>
       run({
-        query: () => ({ get: () => null }),
+        query: (sql: string) => ({
+          get: (...params: string[]) =>
+            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "lazers-parent"
+              ? { id: "attempt", task_id: "task", tool_count: 0, retry_count: 0 }
+              : null,
+        }),
       } as never),
   } as unknown as RunnerStore
   const ctx = {
@@ -317,7 +330,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
 
         yield* beforeHook!({
           sessionID: "lazers-parent",
-          agent: Agent.ID.make("architect"),
+          agent: Agent.ID.make("lazers-implementor"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },
@@ -352,7 +365,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
 
         yield* afterHook!({
           sessionID: "lazers-parent",
-          agent: Agent.ID.make("architect"),
+          agent: Agent.ID.make("lazers-implementor"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },
@@ -378,7 +391,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
           id: "fresh-call",
           input: { agent: "research", description: "pre-plan research" },
         } as never)
-        expect(admitted).toHaveLength(2)
+        expect(admitted).toHaveLength(1)
       }),
     ),
   )

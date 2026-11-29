@@ -6,9 +6,11 @@ import { Session } from "@opencode/schema/session"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Queue, Stream } from "effect"
 import { TaskRepository } from "../storage.ts"
+import { setProjectSetting } from "../projects/settings.ts"
 import { RunnerStore } from "./store.ts"
 import { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { registerWorker } from "./roles.ts"
+import { validProposal } from "../../test/proposal.ts"
 
 type Hook = (call: never) => Effect.Effect<void>
 
@@ -22,6 +24,7 @@ async function eventually(predicate: () => boolean | Promise<boolean>) {
 
 async function registered(
   run: (f: {
+    repository: TaskRepository
     capacity: DelegatedAgentCapacity
     before: Hook
     after: Hook
@@ -62,7 +65,9 @@ async function registered(
       Effect.scoped(
         Effect.gen(function* () {
           yield* registerWorker(ctx, store, undefined, capacity)
-          yield* Effect.promise(() => run({ capacity, before, after, events, observed, waiters }))
+          yield* Effect.promise(() =>
+            run({ repository, capacity, before, after, events, observed, waiters }),
+          )
         }),
       ),
     )
@@ -75,6 +80,56 @@ async function registered(
 
 const parent = Session.ID.create()
 const child = Session.ID.create()
+function registerManagedParent(repository: TaskRepository) {
+  const taskID = crypto.randomUUID()
+  const planID = crypto.randomUUID()
+  repository.insert({
+    schemaVersion: 1,
+    id: taskID,
+    revision: 1,
+    status: "submitted",
+    createdAt: new Date().toISOString(),
+    provenance: {
+      projectID: "native-capacity-test",
+      projectDirectory: repository.projectDirectory,
+      workspaceDirectory: repository.projectDirectory,
+      sessionID: parent,
+      startingRevision: { kind: "unborn" },
+    },
+    proposal: validProposal(),
+  })
+  repository.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body)
+       VALUES(?,?,?,?,?,?,?)`,
+    ).run(planID, repository.projectDirectory, parent, 1, 1, "running", "{}")
+    db.query(
+      `INSERT INTO runner_nodes(
+         plan_id,task_id,spec_revision,ordinal,state,version,snapshot,machine_version
+       ) VALUES(?,?,?,?,?,?,?,?)`,
+    ).run(planID, taskID, 1, 0, "running", 1, "{}", "1")
+    db.query(
+      `INSERT INTO runner_attempts(
+         id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,
+         base_commit,policy,state,started_at
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      crypto.randomUUID(),
+      planID,
+      repository.projectDirectory,
+      taskID,
+      1,
+      parent,
+      crypto.randomUUID(),
+      repository.projectDirectory,
+      "a".repeat(40),
+      "{}",
+      "running",
+      Date.now(),
+    )
+  })
+}
+
 const call = (id: string, agent = "architect", sessionID?: string) => ({
   sessionID: parent,
   agent,
@@ -88,18 +143,64 @@ const call = (id: string, agent = "architect", sessionID?: string) => ({
   },
 })
 
-test("fresh Architect research is admitted without a plan, unrelated Build research is excluded", async () => {
+test("fresh Architect research is exempt without a plan, unrelated Build research is excluded", async () => {
   await registered(async (f) => {
     await Effect.runPromise(f.before(call("outside", "build") as never))
     expect(await f.capacity.settings()).toMatchObject({ active: 0 })
     await Effect.runPromise(f.before(call("fresh") as never))
+    expect(await f.capacity.settings()).toMatchObject({ active: 0 })
+  })
+})
+
+test("direct Architect helpers execute even while the scheduler capacity is full", async () => {
+  await registered(async (f) => {
+    setProjectSetting(f.repository, "native-capacity-test", "limit", 1)
+    const managedRequest = await f.capacity.ensureNativeQueued({
+      parentSessionID: "managed-parent",
+      toolCallID: "managed-helper",
+      agent: "research",
+      description: "scheduler-owned helper",
+    })
+    await f.capacity.waitForNative(managedRequest, AbortSignal.timeout(2_000))
+    expect(await f.capacity.settings()).toMatchObject({ active: 1, limit: 1 })
+
+    await Effect.runPromise(f.before(call("architect-helper") as never))
+
+    expect(await f.capacity.settings()).toMatchObject({ active: 1, queued: 0 })
+  })
+})
+
+test("a native admission is released when the subagent never starts", async () => {
+  await registered(async (f) => {
+    const request = await f.capacity.ensureNativeQueued({
+      parentSessionID: parent,
+      toolCallID: "never-started",
+      agent: "research",
+      description: "no child session",
+    })
+    await f.capacity.waitForNative(request, AbortSignal.timeout(2_000))
     expect(await f.capacity.settings()).toMatchObject({ active: 1 })
+
+    await Effect.runPromise(
+      f.after({
+        sessionID: parent,
+        agent: "architect",
+        tool: "subagent",
+        id: "never-started",
+        input: { agent: "research", description: "no child session" },
+        status: "error",
+        error: { message: "Failed to prompt subagent:" },
+      } as never),
+    )
+
+    expect(await f.capacity.settings()).toMatchObject({ active: 0 })
   })
 })
 
 test("a newly created idle child cannot release its first execution before prompting", async () => {
   await registered(async (f) => {
-    await Effect.runPromise(f.before(call("created") as never))
+    registerManagedParent(f.repository)
+    await Effect.runPromise(f.before(call("created", "lazers-implementor") as never))
     await Effect.runPromise(
       Queue.offer(f.events, {
         type: "session.created",
@@ -131,7 +232,8 @@ test.each([false, true])(
   "a delayed wait cannot release followup B (A released: %s)",
   async (released) => {
     const waiters = await registered(async (f) => {
-      await Effect.runPromise(f.before(call("A") as never))
+      registerManagedParent(f.repository)
+      await Effect.runPromise(f.before(call("A", "lazers-implementor") as never))
       f.observed.busy = DateTime.makeUnsafe(Date.now() + 1)
       await Effect.runPromise(
         f.after({
@@ -144,7 +246,7 @@ test.each([false, true])(
       const a = (await f.capacity.nativeExecution(child))!
       // A failed; a new call starts B before A's delayed waiter replies.
       if (released) await f.capacity.releaseNativeRequest(a.id)
-      await Effect.runPromise(f.before(call("B", "architect", child) as never))
+      await Effect.runPromise(f.before(call("B", "lazers-implementor", child) as never))
       const b = (await f.capacity.nativeExecution(child))!
       expect(b.id === a.id).toBe(!released)
       expect(b.key).not.toBe(a.key)

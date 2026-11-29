@@ -15,6 +15,7 @@ import type { ContextMessage } from "./context-stubs.ts"
 import { StubHorizons } from "./context-horizon.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { nativeChildLifecycle } from "./delegated-native-lifecycle.ts"
+import { delegatedCapacityEvents } from "./capacity/events.ts"
 
 /** The Auditor's model when native OpenCode configuration pins none. */
 export const AUDITOR_DEFAULT_MODEL = {
@@ -57,12 +58,153 @@ type NativeToolResult = {
   | { status: "error"; error: { message: string } }
 )
 
+type NativeSubagentInput = {
+  agent: string
+  description: string
+  sessionID?: string
+}
+
+type WorkerToolCall = {
+  agent: unknown
+  id: string
+  input: unknown
+  sessionID: string
+  tool: string
+}
+
+type OwnedAttempt = {
+  id: string
+  task_id: string
+  tool_count: number
+  retry_count: number
+}
+
+type AttemptLookup = (sessionID: string) => OwnedAttempt | null | undefined
+
+function isArchitectAgent(agent: unknown) {
+  return (
+    typeof agent === "string" && ["architect", "lazers-architect"].includes(agent.toLowerCase())
+  )
+}
+
+function isNativeSubagentTool(tool: string) {
+  return /(?:^|[._/])subagent(?:$|[._/])/.test(tool)
+}
+
+function nativeSubagentInput(call: WorkerToolCall): NativeSubagentInput | undefined {
+  if (!isNativeSubagentTool(call.tool) || !Predicate.isObject(call.input)) return undefined
+  const { agent, description, sessionID } = call.input
+  if (typeof agent !== "string" || isArchitectAgent(agent) || typeof description !== "string")
+    return undefined
+  return {
+    agent,
+    description,
+    ...(typeof sessionID === "string" ? { sessionID } : {}),
+  }
+}
+
+function nativeAdmissionError(error: unknown) {
+  return new Tool.Error({ message: error instanceof Error ? error.message : String(error) })
+}
+
+function admitNativeChild(
+  call: WorkerToolCall,
+  capacity: DelegatedAgentCapacity,
+  input: NativeSubagentInput,
+  requireManagedParent = false,
+) {
+  return Effect.tryPromise({
+    try: async (signal) => {
+      if (
+        requireManagedParent &&
+        (isArchitectAgent(call.agent) || !(await capacity.isLazersNativeParent(call.sessionID)))
+      )
+        return
+      const requestID = await capacity.ensureNativeQueued({
+        parentSessionID: call.sessionID,
+        toolCallID: call.id,
+        agent: input.agent,
+        description: input.description,
+        ...(input.sessionID ? { existingSessionID: input.sessionID } : {}),
+      })
+      await capacity.waitForNative(requestID, signal)
+    },
+    catch: nativeAdmissionError,
+  })
+}
+
+function unownedWorkerToolBefore(
+  call: WorkerToolCall,
+  store: RunnerStore,
+  capacity: DelegatedAgentCapacity | undefined,
+) {
+  if (call.agent === "lazers-implementor")
+    return Effect.fail(
+      new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
+    )
+  if (
+    call.agent === "auditor" &&
+    store.repository.read((db) =>
+      db
+        .query("SELECT 1 AS present FROM runner_attempts WHERE session_id=? LIMIT 1")
+        .get(call.sessionID),
+    )
+  )
+    return Effect.fail(
+      new Tool.Error({
+        message: "Auditor runtime assignment is no longer active; ask Architect to resume it",
+      }),
+    )
+  if (!capacity) return Effect.void
+  const input = nativeSubagentInput(call)
+  return input ? admitNativeChild(call, capacity, input, true) : Effect.void
+}
+
+function ownedWorkerToolBefore(
+  call: WorkerToolCall,
+  store: RunnerStore,
+  capacity: DelegatedAgentCapacity | undefined,
+  owned: OwnedAttempt,
+) {
+  if (!delegationTool(call.tool)) {
+    store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(owned.id),
+    )
+    return Effect.void
+  }
+  if (isNativeSubagentTool(call.tool) && isArchitectAgent(call.agent)) return Effect.void
+  const input = capacity ? nativeSubagentInput(call) : undefined
+  if (capacity && input)
+    return admitNativeChild(call, capacity, { ...input, agent: input.agent.toLowerCase() })
+  return Effect.fail(new Tool.Error({ message: "Only the LAZERS runtime may dispatch agents" }))
+}
+
+function workerToolBefore(
+  call: WorkerToolCall,
+  store: RunnerStore,
+  capacity: DelegatedAgentCapacity | undefined,
+  attempt: AttemptLookup,
+) {
+  return Effect.suspend(() => {
+    const owned = attempt(call.sessionID)
+    return owned
+      ? ownedWorkerToolBefore(call, store, capacity, owned)
+      : unownedWorkerToolBefore(call, store, capacity)
+  })
+}
+
+function unboundNativeToolCompleted(call: NativeToolResult, message: string) {
+  return call.status === "completed"
+    ? Predicate.isObject(call.input) && call.input.background !== true
+    : knownPreChildFailure(message)
+}
+
 function nativeToolCompletion(call: NativeToolResult) {
   const input = Predicate.isObject(call.input) ? call.input : undefined
   if (
     !/(?:^|[._/])subagent(?:$|[._/])/.test(call.tool) ||
     typeof input?.agent !== "string" ||
-    input.agent.toLowerCase() === "architect"
+    ["architect", "lazers-architect"].includes(input.agent.toLowerCase())
   )
     return undefined
   const metadata =
@@ -76,10 +218,14 @@ function nativeToolCompletion(call: NativeToolResult) {
       (typeof input.sessionID === "string" ? input.sessionID : undefined) ??
       nativeChildIDFromError(message),
     childCompleted: call.status === "completed" && metadata?.status === "completed",
-    unboundCompleted:
-      (call.status === "completed" && input.background !== true) ||
-      (call.status === "error" && knownPreChildFailure(message)),
+    childNeverStarted: call.status === "error" && message.startsWith("Failed to prompt subagent:"),
+    unboundCompleted: unboundNativeToolCompleted(call, message),
   }
+}
+
+function nativeChildStillLive(completion: NonNullable<ReturnType<typeof nativeToolCompletion>>) {
+  if (completion.childID) return !completion.childCompleted && !completion.childNeverStarted
+  return !completion.unboundCompleted && !completion.childNeverStarted
 }
 
 function settleNativeTool(
@@ -95,11 +241,11 @@ function settleNativeTool(
     if (!request) return
     if (completion.childID) {
       yield* Effect.promise(() => capacity.bindNativeChild(request.id, completion.childID!))
-      if (!completion.childCompleted) {
-        if (nativeChildren) yield* nativeChildren.watch(completion.childID)
-        return
-      }
-    } else if (!completion.unboundCompleted) return
+    }
+    if (nativeChildStillLive(completion)) {
+      if (completion.childID && nativeChildren) yield* nativeChildren.watch(completion.childID)
+      return
+    }
     const released = yield* Effect.promise(() =>
       capacity.releaseNativeRequest(request.id, request.request_key),
     )
@@ -157,7 +303,6 @@ export function registerWorker(
           const permissions: typeof agent.permissions = [
             ...Agent.Info.default(Agent.ID.make(id)).permissions,
             ...agent.permissions,
-            { action: "subagent", resource: "*", effect: "deny" },
             { action: "lz-research", resource: "*", effect: "deny" },
             { action: "lz-submit-plan", resource: "*", effect: "deny" },
             { action: "lz-plan-command", resource: "*", effect: "deny" },
@@ -188,7 +333,7 @@ export function registerWorker(
         }),
       ),
     )
-    const attempt = (sessionID: string) =>
+    const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>
         db
           .query<
@@ -202,6 +347,11 @@ export function registerWorker(
     const nativeChildren = capacity
       ? yield* nativeChildLifecycle(ctx, capacity, wakeScheduler)
       : undefined
+    if (capacity && wakeScheduler)
+      yield* Effect.acquireRelease(
+        Effect.sync(() => delegatedCapacityEvents.subscribe(store.repository.path, wakeScheduler)),
+        (unsubscribe) => Effect.sync(unsubscribe),
+      )
     if (capacity)
       yield* timedHooks(ctx.session, "session").hook("model.request", (context) =>
         context.kind === "primary" && attempt(context.sessionID)
@@ -216,75 +366,7 @@ export function registerWorker(
       }),
     )
     yield* timedHooks(ctx.tool, "tool").hook("execute.before", (call) =>
-      Effect.suspend(() => {
-        const owned = attempt(call.sessionID)
-        if (!owned) {
-          if (call.agent === "lazers-implementor")
-            return Effect.fail(
-              new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
-            )
-          if (
-            call.agent === "auditor" &&
-            store.repository.read((db) =>
-              db
-                .query("SELECT 1 AS present FROM runner_attempts WHERE session_id=? LIMIT 1")
-                .get(call.sessionID),
-            )
-          )
-            return Effect.fail(
-              new Tool.Error({
-                message:
-                  "Auditor runtime assignment is no longer active; ask Architect to resume it",
-              }),
-            )
-          if (
-            capacity &&
-            /(?:^|[._/])subagent(?:$|[._/])/.test(call.tool) &&
-            typeof call.input === "object" &&
-            call.input !== null &&
-            "agent" in call.input &&
-            typeof call.input.agent === "string" &&
-            call.input.agent.toLowerCase() !== "architect" &&
-            "description" in call.input &&
-            typeof call.input.description === "string"
-          )
-            return Effect.tryPromise({
-              try: async (signal) => {
-                if (
-                  String(call.agent).toLowerCase() !== "architect" &&
-                  !(await capacity.isLazersNativeParent(call.sessionID))
-                )
-                  return
-                const input = call.input as {
-                  agent: string
-                  description: string
-                  sessionID?: string
-                }
-                const requestID = await capacity.ensureNativeQueued({
-                  parentSessionID: call.sessionID,
-                  toolCallID: call.id,
-                  agent: input.agent,
-                  description: input.description,
-                  ...(input.sessionID ? { existingSessionID: input.sessionID } : {}),
-                })
-                await capacity.waitForNative(requestID, signal)
-              },
-              catch: (error) =>
-                new Tool.Error({
-                  message: error instanceof Error ? error.message : String(error),
-                }),
-            })
-          return Effect.void
-        }
-        if (delegationTool(call.tool))
-          return Effect.fail(
-            new Tool.Error({ message: "Only the LAZERS runtime may dispatch agents" }),
-          )
-        store.atomic((db) =>
-          db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(owned.id),
-        )
-        return Effect.void
-      }),
+      workerToolBefore(call, store, capacity, attempt),
     )
     if (capacity)
       yield* timedHooks(ctx.tool, "tool").hook("execute.after", (call) =>
