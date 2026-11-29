@@ -59,6 +59,7 @@ export function registerReadReviewTool(
       description:
         "Read a pinned Review discussion, redacted task context, and issued navigation reference. Architect-only and read-only; it does not change task state or create work.",
       input: inputSchema,
+      output: z.unknown(),
       options: { codemode: true, pinned: true, permission: "lz-read-review" },
       execute: (input, context) =>
         ctx.permission

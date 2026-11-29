@@ -53,6 +53,16 @@ const listInput = z.strictObject({ limit: z.int().min(1).max(100) })
 
 function result<T>(
   run: () => T | Promise<T>,
+  structured?: false,
+  render?: (output: T) => string,
+): Effect.Effect<{ content: string }>
+function result<T>(
+  run: () => T | Promise<T>,
+  structured: true,
+  render?: (output: T) => string,
+): Effect.Effect<{ content: string; output?: T }>
+function result<T>(
+  run: () => T | Promise<T>,
   structured = false,
   render: (output: T) => string = JSON.stringify,
 ) {
