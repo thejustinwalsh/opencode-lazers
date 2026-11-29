@@ -71,6 +71,7 @@ import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
 import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
+import { registerPackagedAgentRequestComposition } from "./agents/request-composition.ts"
 import { projectsDefaultsOf } from "./projects/overview-store.ts"
 import { taskDatabasePath } from "./storage.ts"
 import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
@@ -198,6 +199,9 @@ export default Plugin.define({
         projectID,
       )
       const sessionAgents = core.sessionAgents
+      yield* sectionEffect("setup:PackagedAgentRequests", () =>
+        registerPackagedAgentRequestComposition(ctx),
+      )
       yield* sectionEffect("setup:AgentInstructionDelivery", () =>
         registerProjectAgentInstructionDelivery(ctx, repository, projectID),
       )

@@ -1,5 +1,32 @@
 # Native instruction inheritance evidence
 
+## Current real-service observations
+
+The composed candidate `46e37e7df` passed formatting/lint/type checks, the server build,
+and 51 focused tests / 306 assertions against OpenCode 2.4.2. Its 32 server artifacts were
+backed up and staged at the existing global plugin source without changing source, preferences,
+or the Desktop window. One authorized public `location.reload()` kept service PID 35685.
+The staged server SHA-256 was
+`e22240f8634b3cff9a7275d4fddf01b6f145896bdfe25d23137c9ac2ca88b631`.
+
+An owned independent Git project inherited exactly one active global LAZERS plugin and its
+instruction RPCs, plus a read-only observer. Preflight observed its native system canary, configured
+route and permissions, but no packaged wrapper. The probe stopped before creating sessions,
+tasks, supplements, workers or model requests; the owned location was evicted after a zero-session
+inventory. This is a failed composition probe, not native inheritance acceptance.
+
+The cause is pinned upstream ordering: OpenCode 2.4.2 activates package plugins before
+`ConfigAgentPlugin`, whose later transform replaces configured `agent.system`.
+See [`internal.ts:315–318`](https://github.com/anomalyco/opencode/blob/fc31a485317970bcf6be7b431a9830aaef875731/packages/core/src/plugin/internal.ts#L315-L318)
+and [`config/plugin/agent.ts:85–103`](https://github.com/anomalyco/opencode/blob/fc31a485317970bcf6be7b431a9830aaef875731/packages/core/src/config/plugin/agent.ts#L85-L103).
+The correction ensures the packaged base at the mutable outgoing request boundary while retaining
+native system parts unchanged. Its acceptance must be checked in actual model inputs, not inferred
+from the agent registry alone.
+
+Sanitized probe records remain under the owned temporary directory
+`lz293-native.WK9oHR`, including `RESULT-ACTIVATED.md`. Actual managed-worker inheritance,
+repeat/reload deduplication, update, clear and cross-project isolation remain unproved.
+
 ## Earlier embedded experiment
 
 - The embedded `@opencode/sdk` package used by this checkout is `2.3.0`

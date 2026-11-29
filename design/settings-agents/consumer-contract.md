@@ -267,6 +267,12 @@ permissions, model settings, and other agent configuration. `effectiveInstructio
 packaged base, native system text, and saved supplement without writing the joined result back to
 OpenCode.
 
+OpenCode 2.4.2 applies configured agent `system` text after package transforms. The native registry
+may therefore contain only that configured text. LAZERS also ensures the packaged role base once
+at the outgoing `context`, `generate`, and `compaction` request boundaries. Existing native system
+parts, instruction provenance/cache metadata, tools, options, and routes are not rewritten.
+The composition guarantee concerns the actual model input, not a wrapper in every registry read.
+
 ### Revision and prompt semantics
 
 - `expectedRevision` is a per-project, per-agent compare-and-set value. A stale write returns
