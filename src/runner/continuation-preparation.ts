@@ -253,7 +253,14 @@ export class ContinuationPreparation {
     if (
       attempt &&
       !interruptedVerification &&
-      (attempt.state === "running" || attempt.state === "verifying" || terminalNativeFailure)
+      (attempt.state === "running" ||
+        attempt.state === "verifying" ||
+        terminalNativeFailure ||
+        // A failed retained repair continues its own worker; a generic resume would reserve an
+        // input its repair lineage cannot follow.
+        (attempt.state === "failed" &&
+          this.store.latestRetainedRepair<{ attemptID?: unknown }>(old.id, attempt.task_id)
+            ?.attemptID === attempt.id))
     )
       continuation = await this.prepareTerminalContinuation(
         old,

@@ -265,7 +265,17 @@ export function terminalWorkerContinuationProblem(
     return "Terminal worker continuation requires the exact attemptID"
   if (facts.latestAttemptID !== attempt.id)
     return "Terminal worker continuation must name the exact latest task attempt"
-  if (plan.state !== "blocked" || plan.artifact !== null)
+  const nativeOutcome = worker?.outcome
+  // The worker's input completed, then verification or candidate capture failed the attempt.
+  // No running-turn hold or stop observation describes that failure, so current native facts
+  // decide; a stopped (cancelled or failed) plan resumes through the owner's explicit command.
+  const completedThenFailed =
+    nativeOutcome === "succeeded" && node.state === "failed" && attempt.state === "failed"
+  if (
+    plan.artifact !== null ||
+    (plan.state !== "blocked" &&
+      !(completedThenFailed && ["cancelled", "failed"].includes(plan.state)))
+  )
     return "Only blocked, non-integrated work can continue"
   if (!facts.taskCurrent) return "Task revision or project lineage changed since plan admission"
   if (facts.hasUnresolvedEffects) return "Reconcile uncertain effects first"
@@ -274,11 +284,11 @@ export function terminalWorkerContinuationProblem(
   if (!facts.reservationAvailable)
     return "A conflicting active worker or plan effect prevents continuation"
 
-  const nativeOutcome = worker?.outcome
   // Verification can hold after the model turn ended normally. Its correction
   // uses fresh native ownership/activity facts, not a running-turn stop record.
   const verifying = node.state === "verifying" && attempt.state === "verifying"
   const validState =
+    completedThenFailed ||
     (verifying && ["succeeded", "interrupted", "failed"].includes(nativeOutcome ?? "")) ||
     ((nativeOutcome === "interrupted" || nativeOutcome === "succeeded") &&
       node.state === "running" &&
@@ -289,6 +299,7 @@ export function terminalWorkerContinuationProblem(
   if (
     !validState ||
     (!verifying &&
+      !completedThenFailed &&
       (!planHoldObservation ||
         planHoldObservation.kind !== "terminal-worker-observation" ||
         planHoldObservation.attemptID !== attempt.id ||
@@ -344,6 +355,7 @@ export function terminalWorkerContinuationProblem(
     return "Terminal worker outcome does not match the current assigned input lineage"
   if (
     !verifying &&
+    !completedThenFailed &&
     (stopObservation!.inputID !== worker.turn.inputID ||
       planHoldObservation!.inputID !== worker.turn.inputID ||
       (planHoldObservation!.turnState !== worker.turn.state &&
