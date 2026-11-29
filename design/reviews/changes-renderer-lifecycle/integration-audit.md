@@ -68,3 +68,16 @@ reload, service or verification profile was used in this audit.
 
 `test/code-review/review-ui/` holds a harness without test files, so it was not run. No full
 analyzer scans were repeated.
+
+## Target reconciliation checks (registered Auditor, same session)
+
+- Composition tested: `f3f7afede`, Architect's merge of main `ad209e138` (includes
+  `5b6826d73` Models nit and `26d8d910` direct-Auditor fix) into reviewed `c667a95a0`.
+  `git diff c667a95a0..f3f7afede` touches eight plan/Auditor/Models/roles files and no
+  reviewed renderer or test code.
+- Checks (direct exit codes): `bun run verify` 0; `bun test --timeout 120000` on
+  `renderer-lifecycle`, `ui/renderer`, `ui/reading`, `reading-experience`,
+  `src/runner/roles.test.ts`, `src/models/prices-label.test.ts` 0, 32 pass / 0 fail /
+  165 expects across 9 files; `bun run build:gui` 0; `git diff --check` 0. No fixes needed.
+- Desktop caveat unchanged: the original `replaceChild` `NotFoundError` is unreproduced and
+  unexplained; the regular Desktop probe has not run.
