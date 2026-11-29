@@ -104,6 +104,30 @@ physical GPU memory. During profiling the indicator briefly showed a timeout
 and returned to Available without a driver reload. DevTools is closed; the
 model is unloaded and loads on the next request. Radar still shows both workers.
 
+### Repeated regular-Desktop panel switches
+
+At source `f83618092`, the operator switched Radar → Changes → Radar four
+times over LZ-285's real 31-file retained comparison. Every Changes visit showed
+Attempt / Newest retained attempt and 31 files; Radar continued to show two
+running tasks and the registered Auditor. No window reload or model load occurred.
+
+| State                          | Snapshot self bytes | ArrayBuffer bytes | GUI source bytes | Source strings |
+| ------------------------------ | ------------------: | ----------------: | ---------------: | -------------: |
+| Before switching               |       1,125,386,551 |         2,305,831 |      942,652,380 |             26 |
+| After switching, back on Radar |       1,131,455,953 |         2,187,527 |      942,652,380 |             26 |
+
+The 6,069,402-byte increase includes compiled instructions/bytecode and DevTools
+network resources; ArrayBuffer storage decreased by 118,304 bytes. These four
+cycles do not prove the absence of a smaller panel leak. The dominant retained
+allocation is compiled GUI source, not weights. Three sampled source strings
+still have the native observer → `input.owner` → plugin context → `windowEntry`
+retainer path described below. That host correction remains necessary.
+
+The operator saved the two raw snapshots privately, cleared the DevTools profiles
+and closed DevTools. A transient local-inference timeout during snapshot capture
+returned to Unloaded without intervention. The regular Desktop remains on Radar;
+native worker work was preserved. Aggregate measurements are in the linked JSON.
+
 ## OpenCode host correction
 
 The strong retainer path is:
