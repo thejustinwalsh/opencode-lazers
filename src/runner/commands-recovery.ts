@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { pendingTaskCancel } from "./task-cancel.ts"
 import { messageID, isRerunnableEffect } from "./runtime-helpers.ts"
 import type { CommandContext, StartupRecoveryAuthorization } from "./runtime-helpers.ts"
 import { type BaseReach } from "./integration-proof.ts"
@@ -94,6 +95,10 @@ export class CommandsRecovery {
       .at(-1)
     if (command.attemptID && command.attemptID !== attempt?.id)
       throw new Error("Command attemptID does not match the exact latest task attempt")
+    if (pendingTaskCancel(this.store, plan.id, command.taskID))
+      throw new Error(
+        "A task-scoped cancel of this attempt is settling; resume or retry it after it is cancelled",
+      )
     if (!retry && node?.state === "verifying" && attempt?.state === "verifying") {
       const interrupted = this.interruptedChecksFor(plan, attempt)
       if (interrupted.length)

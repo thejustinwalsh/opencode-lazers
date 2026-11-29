@@ -20,6 +20,7 @@ import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { TakeoverExecution } from "./takeover.ts"
+import { requestTaskCancel } from "./task-cancel.ts"
 import type { RetickRequest } from "./runtime-core.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 
@@ -264,6 +265,10 @@ export class CommandsControl {
   }
   commandCancel(db: Database, ctx: CommandContext, plan: PlanRow) {
     const { command, caller } = ctx
+    if (command.taskID)
+      return requestTaskCancel(db, this.store, plan, command, caller, (taskID, reason) =>
+        this.takeovers.cancelForTask(plan.id, taskID, reason),
+      )
     this.store.cancelAdoptions(plan.id, "Cancellation requested")
     this.takeovers.cancelForPlan(plan.id, command.reason ?? "Cancellation requested")
     for (const operation of activeRetainedVerifications(db, this.directory, plan.id)) {

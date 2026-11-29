@@ -1,6 +1,7 @@
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { runnerAdmissionIn } from "./capacity/admissions.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
+import { pendingTaskCancel } from "./task-cancel.ts"
 import type { HostSession } from "./host.ts"
 import { attemptIs } from "./identity-read.ts"
 import { errorText } from "./runtime-helpers.ts"
@@ -766,6 +767,8 @@ export class AttemptAdvance {
     const plan = this.store.plan(planID)
     const attempt = this.store.attempts(planID).find((candidate) => candidate.id === attemptID)
     if (!plan || plan.state !== "blocked" || !attempt) return
+    // An interrupt that a task-scoped cancel caused or raced is never resumed.
+    if (pendingTaskCancel(this.store, planID, attempt.task_id)) return
     const prior = this.store.activityCount(planID, attempt.task_id, {
       events: ["WORKER_AUTO_RESUME_ATTEMPTED"],
       payload: { attemptID: attempt.id },

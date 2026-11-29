@@ -692,6 +692,7 @@ export class TaskRuntime {
         this.checkActivities.recoverCancelledRetainedChecks(...args),
       cancelReservedAttempt: (...args) => this.cancellation.cancelReservedAttempt(...args),
       cancelWorkers: (...args) => this.cancellation.cancelWorkers(...args),
+      cancelTaskAttempt: (...args) => this.cancellation.cancelTaskAttempt(...args),
       command: (...args) => this.command(...args),
       continueArchitectRenewal: (...args) => this.renewal.continueArchitectRenewal(...args),
       dispatch: (...args) => this.dispatchModule.dispatch(...args),
