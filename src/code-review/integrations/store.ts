@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { planJoin } from "../../runner/identity-read.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "./target-store.ts"
 import { CodeReviewIntegrationSchema, type CodeReviewIntegration } from "./contract.ts"
@@ -169,7 +170,7 @@ export class CodeReviewIntegrationStore {
       const legacy = db
         .query<LegacyIntegrationRow, [string, string, number, number, string, number]>(
           `SELECT t.id,t.plan_id,t.task_id,t.payload,t.created_at
-           FROM runner_transitions t JOIN runner_plans p ON p.id=t.plan_id
+           FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
            WHERE p.project_directory=? AND t.task_id=? AND t.event='TASK_INTEGRATION_RECORDED'
              AND json_valid(t.payload) AND json_extract(t.payload,'$.targetID') IS NULL
              AND (t.created_at>? OR (
@@ -218,7 +219,7 @@ export class CodeReviewIntegrationStore {
       const event = db
         .query<LegacyIntegrationRow, [string, string, number]>(
           `SELECT t.id,t.plan_id,t.task_id,t.payload,t.created_at
-           FROM runner_transitions t JOIN runner_plans p ON p.id=t.plan_id
+           FROM runner_transitions t JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
            WHERE p.project_directory=? AND t.task_id=? AND t.id=?
              AND t.event='TASK_INTEGRATION_RECORDED' AND json_valid(t.payload)
              AND json_extract(t.payload,'$.targetID') IS NULL`,

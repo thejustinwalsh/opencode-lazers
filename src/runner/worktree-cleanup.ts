@@ -6,6 +6,7 @@ import { fingerprint } from "../identity.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { cleanupRevisionStamp } from "../observability/cleanup-revision.ts"
 import { gitAsync, registeredWorktreePaths } from "./artifacts.ts"
+import { planIs } from "./identity-read.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import type { WorktreeLocationRetirement } from "./host.ts"
 import { PlanInput } from "./schema.ts"
@@ -67,7 +68,7 @@ function integrationTargetPayload(
     db
       .query<{ payload: string }, [string]>(
         `SELECT payload FROM runner_transitions
-         WHERE plan_id=? AND task_id IS NULL AND event='INTEGRATION_RECORDED'
+         WHERE ${planIs(db, "runner_transitions")} AND task_id IS NULL AND event='INTEGRATION_RECORDED'
          ORDER BY id DESC LIMIT 1`,
       )
       .get(planID),
