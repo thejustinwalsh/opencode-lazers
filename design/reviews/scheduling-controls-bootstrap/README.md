@@ -177,3 +177,28 @@ Before the merge, after `d4bd8ddc5`: `scope-narrowing`, schedule narrowing and `
 - The current diff does not predict future edits. Strict narrowed verification and divergence holds, explicit re-widening and conflict checks remain the guard.
 - `lz-fallow-audit` is bound to the session's canonical workspace and refused this tree (`path-outside-workspace`), so no analyzer run was recorded. No analyzer gate was required.
 - Live activation, the actual scopes for 296, 290, 292 and 302, and integration belong to the parent Architect.
+
+## Regular Desktop activation
+
+Observed by the external driver on 2026-11-29 at 04:26 UTC, after Architect
+integrated and pushed `f2696a1c1` and rebuilt the canonical server bundle:
+
+- The registered `lz-plan-command` exposed `scopeReplacement`. Architect used
+  the existing `amend-scope` action on the original LZ-296 task.
+- Scope-instruction effect `d047fe5ad2e02a94a6b4cb04c291ec89759346892b16c1853b85d9f6d0173969`
+  reached `completed`, with `nativeEntryConfirmed: true` for the same worker.
+  This confirms native entry readback, not model consumption.
+- LZ-296 retained attempt `bd3eec2b-639f-4d54-9547-70d53fefbfad`, session
+  `ses_e6bf30d3e64c4b38a8c86cb4d1c45dd7` and its recorded worktree.
+- LZ-292 started attempt `531099e0-e501-4fad-a6ba-0461cd095555`; LZ-302 started
+  attempt `daa6a46e-76cc-4174-94d2-5dab99c1dd0b`. Both have separate native
+  worktrees and active native sessions. The read-only attempt query found all
+  three attempts in `running`.
+- The regular Desktop Tasks panel showed all three rows with the Running icon
+  and observed active foreground activity. Radar showed `3 running`, all three
+  worker nodes plus Architect, and 85 flows over two minutes.
+
+No separate Desktop instance, manual workflow SQL update, worker replacement
+or rebase was used for this observation. Other queued tasks still show their
+current source reservations or producer dependencies; this observation does not
+claim the remaining release work is complete.
