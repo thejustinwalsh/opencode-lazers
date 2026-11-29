@@ -32,6 +32,7 @@ class EffortWorker {
   private worker: Worker | undefined
   private readonly pending = new Map<number, Pending>()
   private sequence = 0
+  private closed = false
   refs = 0
 
   constructor(
@@ -40,6 +41,8 @@ class EffortWorker {
   ) {}
 
   private acquire() {
+    // Price inputs can arrive after the last release; nothing would ever end a worker started then.
+    if (this.closed) throw new Error("Effort worker closed")
     if (this.worker) return this.worker
     const created = new Worker(this.url, { workerData: { path: this.path } })
     created.unref()
@@ -92,6 +95,7 @@ class EffortWorker {
   }
 
   close() {
+    this.closed = true
     const worker = this.worker
     this.worker = undefined
     for (const entry of this.pending.values()) entry.reject(new Error("Effort worker closed"))
