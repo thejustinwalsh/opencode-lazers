@@ -38,6 +38,8 @@ export type SourceDefinition<F, C extends Columns> = {
    * and re-probes `"more"` sources.
    */
   count?: SourceCount<F>
+  /** Non-null orders whose indexed OR ranges must be sought separately, including timestamp ties. */
+  keyset?: "disjoint-non-null"
   /**
    * Runs on the main thread when a stream over this source is opened through the Streams RPC
    * (a filter cannot change after `open`, so `seek` needs no second call). It decides who may
@@ -248,6 +250,25 @@ const orderBy = (terms: readonly OrderTerm[], reversed: boolean) =>
 
 type RangeMode = "head" | "tail" | "after" | "before" | "from"
 
+function disjointRanges(
+  terms: readonly OrderTerm[],
+  edge: readonly unknown[],
+  side: "after" | "before",
+  inclusive: boolean,
+): SQL[] {
+  if (edge.length !== terms.length || edge.some((value) => value === null || value === undefined))
+    throw new RangeError("A non-null keyset needs every order-column value")
+  return terms.map((term, index) => {
+    const larger = (term.direction === "asc") === (side === "after")
+    const operator = `${larger ? ">" : "<"}${inclusive && index === terms.length - 1 ? "=" : ""}`
+    const equal = terms.slice(0, index).map((prior) => `${quote(prior.column)}=?`)
+    return {
+      sql: [...equal, `${quote(term.column)}${operator}?`].join(" AND "),
+      params: edge.slice(0, index + 1).map(sqlValue),
+    }
+  })
+}
+
 /** `head`/`tail` read the first or last rows; the others read from an edge. Limits are bound. */
 function rangeQuery(
   source: Source<never, Columns>,
@@ -269,6 +290,24 @@ function rangeQuery(
   if (input.mode === "after" || input.mode === "before" || input.mode === "from") {
     const edge = input.edge
     if (!edge) throw new Error(`Range mode ${input.mode} needs an edge`)
+    if (source.keyset === "disjoint-non-null") {
+      const select = Object.keys(input.columns).map(quote).join(",")
+      const ranges = disjointRanges(
+        terms,
+        edge,
+        input.mode === "before" ? "before" : "after",
+        input.mode === "from",
+      )
+      return {
+        query: {
+          sql: `${ranges.map((range) => `SELECT ${select} FROM ${source.table} WHERE ${conditions[0]} AND (${range.sql})`).join(" UNION ALL ")} ORDER BY ${orderBy(terms, reversed)} LIMIT ? OFFSET ?`,
+          params: ranges
+            .flatMap((range) => [...filter.params, ...range.params])
+            .concat(input.limit, input.offset),
+        },
+        reversed,
+      }
+    }
     const keyset = beyond(
       terms,
       edge,
@@ -372,6 +411,19 @@ export function windowQuery(
         ? source.count.exact
         : undefined
     if (stored) return stored[side]({ filter: input.filter as never, edge })
+    if (source.keyset === "disjoint-non-null") {
+      const ranges = disjointRanges(terms, edge, side, false)
+      const union = ranges
+        .map((range) => `SELECT 1 FROM ${source.table} WHERE ${where} AND (${range.sql})`)
+        .join(" UNION ALL ")
+      return {
+        sql:
+          source.countMode === "scan"
+            ? `SELECT COUNT(*) FROM (${union})`
+            : `SELECT EXISTS(${union})`,
+        params: ranges.flatMap((range) => [...filter.params, ...range.params]),
+      }
+    }
     const keyset = beyond(terms, edge, side, false)
     const inner = `FROM ${source.table} WHERE ${where} AND ${keyset.sql}`
     return {
