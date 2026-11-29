@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test"
-import { fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import {
+  drive,
+  fastTakeover,
+  fixture,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "./runtime.fixture.ts"
+import {
+  forgetVerificationActivity,
+  startVerificationActivity,
+  verificationActivityKey,
+} from "./verification-activities.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -7,13 +18,14 @@ type Fixture = ReturnType<typeof fixture>
 const CADENCE = 5 * 60_000
 
 /** A project with a second Architect, held plans for either owner, and their queue reviews. */
-function twoOwners() {
+function twoOwners(options: Parameters<typeof fixture>[0] = {}) {
   const clock = { at: Date.now() }
   const f = fixture({
     delayed: true,
     independent: true,
     now: () => clock.at,
     taskFiles: [{ name: "a", path: "a.txt" }],
+    ...options,
   })
   f.sessions.set("second", { ...structuredClone(f.sessions.get("owner")!), id: "second" })
   let count = 0
@@ -181,4 +193,81 @@ test("another owner's unrelated worker does not hold a review; the worker a wait
   expect(t.f.sessions.get(worker.session_id)!.busy).toBe(true)
   expect(t.waiting("second")).toEqual([idle])
   expect(t.reviews("owner")).toEqual([])
+})
+
+/** A check of `planID` that runs until the returned function ends it. */
+function runningCheck(f: Fixture, planID: string) {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const key = verificationActivityKey(f.repository.path, `check-${planID}`)
+  const { activity } = startVerificationActivity({
+    databasePath: f.repository.path,
+    key,
+    identity: planID,
+    owner: "test",
+    metadata: { projectDirectory: f.root, planID },
+    run: () => promise,
+  })
+  return async () => {
+    resolve()
+    await activity.settled
+    forgetVerificationActivity(key, planID)
+  }
+}
+
+test("an idle Architect is asked to finish its takeover while its worker on another plan stays busy", async () => {
+  // The takeover's stop window needs a moving clock; the review cadence is added to it.
+  let cadence = 0
+  const t = twoOwners({ takeover: fastTakeover, now: () => Date.now() + cadence })
+  const { f } = t
+  const takenPlan = f.receipt.planID
+  const otherPlan = t.submit("owner")
+  await runPlan(f)
+  await runPlan(f, otherPlan, "run-other")
+  await drive(f.runtime, 2)
+  const worker = f.store.attempts(takenPlan)[0]!
+  const other = f.store.attempts(otherPlan)[0]!
+  const otherBusy = () => f.sessions.get(other.session_id)!.busy
+  // A plain queued wait on that busy worker has nothing for the Architect to do.
+  const queued = t.submit("owner", { afterPlans: [otherPlan] })
+  await runPlan(f, queued, "run-queued")
+  await drive(f.runtime, 3)
+  expect(otherBusy()).toBe(true)
+  expect(t.reviews("owner")).toEqual([])
+
+  const owner = f.sessions.get("owner")!
+  owner.busy = true
+  expect(
+    await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner"),
+  ).toMatchObject({ status: "taken-over" })
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  owner.busy = false
+  owner.pendingForms = 1
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  owner.pendingForms = 0
+  const effectiveDispatchPause = f.store.effectiveDispatchPause
+  f.store.effectiveDispatchPause = () => ({ reason: "Project paused", untilPlans: [] })
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toEqual([])
+  f.store.effectiveDispatchPause = effectiveDispatchPause
+  const endSame = runningCheck(f, takenPlan)
+  for (let tick = 0; tick < 3; tick++) await f.runtime.tick()
+  expect(t.reviews("owner")).toEqual([])
+  await endSame()
+
+  // A check of the other plan and its busy worker are not this takeover's work.
+  const endOther = runningCheck(f, otherPlan)
+  for (let tick = 0; tick < 3; tick++) await f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+  expect(t.reviews("owner")[0]!.text).toContain(takenPlan)
+  await endOther()
+  await drive(f.runtime, 3)
+  expect(t.reviews("owner")).toHaveLength(1)
+  consume(f, "owner")
+  cadence += CADENCE
+  await drive(f.runtime, 2)
+  expect(t.reviews("owner")).toHaveLength(2)
+  expect(otherBusy()).toBe(true)
+  expect(f.store.attempts(otherPlan)).toHaveLength(1)
 })
