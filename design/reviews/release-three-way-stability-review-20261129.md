@@ -63,6 +63,24 @@ worker rather than the coordinating Architect.
 The new tests ran against the original patch: 7 fail. Corrected: 89 pass in 11 files on a clean copy; `bun run verify`
 and the server build exit 0. Not exercised live.
 
+### Second decision on a concern version
+
+Seen in Desktop: an Architect decided again on an old worker's concern after a takeover and got
+`UNIQUE constraint failed: recovery_concern_dispositions … version`. The history was append-only in name; the table
+allowed one decision per concern version.
+
+- `recovery-handoff` generation 2 drops that constraint and adds an explicit `sequence`. Old rows are copied in the
+  order they were made, and the table's queue trigger is reinstalled. It runs once, in the existing startup transaction.
+- The newest decision holds: `readConcerns` lists newest first; the detector reads only the latest for acknowledgement
+  and follow-up. Earlier decisions stay. "Is it decided" readers (open concerns, retention) were already correct.
+- Unchanged: `requestID` replay and conflict, exact source binding, and that only the plan's current owner decides. A
+  reused `dispositionID` now returns a conflict instead of a raw SQL error.
+
+Tests: the Desktop error reproduces on `15c96764f`'s source; 4 new tests fail before and pass after, covering takeover,
+renewal and upgrade. 250 pass in 37 files on a clean copy; `bun run verify` and the server build exit 0. A database
+written by v0.2.1 with one stored decision upgrades through the startup path and reopens unchanged. Production data
+was not touched; it upgrades at the next activation, after which an older plugin copy cannot install this module.
+
 ## Verdict
 
 Do not reload yet. B1, B2 and B3 can stop work, change what is accepted, or start a worker in a broken
