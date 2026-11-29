@@ -19,7 +19,7 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
   strand its replacement). A failed/ended stream gaps every listener, then the
   newest member whose own stream never died takes over at once; a context
   whose stream already died is tried again only by the hub's single paced
-  retry (1 s). Any attach or the last leave cancels that retry; the last leave
+  retry (1 s), which visits members in turn from the one that last died. Any attach or the last leave cancels that retry; the last leave
   retires the hub. (Integration review replaced the worker's
   carried-an-event heuristic with this rule; see
   `design/reviews/lz302-event-integration/README.md`.)
@@ -120,8 +120,8 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
 ## Remaining gaps
 
 - Paced-retry latency: once every member's own stream has died at least once,
-  the next failure waits out the 1 s pause even if a member would now
-  succeed. A never-died standby (a newer generation, synchronous capability
+  the next failure waits out the 1 s pause, and a recovered member is reached
+  within one pause per member ahead of it in the cycle. A never-died standby (a newer generation, synchronous capability
   loss of the old owner) and a clean leave hand over at once.
 - No live-service CPU measurement (see above); follow-up runs under a real
   workload can record it separately.
