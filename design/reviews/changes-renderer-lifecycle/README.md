@@ -34,22 +34,38 @@ bun run build:gui
 bun run verify && git diff --check
 ```
 
-## Regular Desktop walkthrough — pending root observation
+## Regular Desktop walkthrough — driver observation
 
-After integration, build and reload the canonical plugin in the regular OpenCode
-Desktop session. Do not create a verification profile.
+On 2026-11-29 at 02:56 UTC, the driver exercised the canonical plugin in regular
+OpenCode Desktop 2.4.1 after `bun run build` on integrated source `7f43875f1`.
+The app used its current dark theme. No separate profile or service was created.
 
-1. In **Tasks**, open **LZ-285** and choose the retained **Attempt / Newest**
-   comparison. Confirm its 31-file inventory and record the displayed comparison.
-2. Open **Changes**. Confirm each visible header belongs to its file, its controls
-   respond, and the panel has no `replaceChild` / `NotFoundError` in the regular
-   Desktop diagnostics.
-3. Return to **Tasks**, reopen **Changes**, and repeat after the regular service
-   reload used in the original report. Exercise the existing theme, split/wrap and
-   selection controls; verify the same file/side/range remains selected.
-4. Record the integrated commit, OpenCode version, theme, observed file count,
-   actions, and any console/service errors here. Leave the observation marked pending
-   until this regular Desktop walkthrough has actually run.
+- Tasks → LZ-285 → More task actions → Open changes loaded **Attempt / Newest
+  retained attempt**, with all **31 files** in the inventory and syntax-highlighted
+  changes. The first visible file was `src/runner/integration/record.ts`.
+- **Next change** navigated to `src/code-review/integrations/target-store.ts`.
+  Forward scrolling changed the rendered line range. One-column and always-paired
+  layout changes rendered successfully; the driver restored **Paired panes when
+  wide**. Further forward and reverse scroll actions left the panel mounted.
+- Switching to Tasks and back retained the comparison. Closing the Changes tab
+  and reopening it through LZ-285's task action remounted the same 31-file
+  comparison. The driver restored the Tasks **Open** filter and cleared the search.
 
-No regular Desktop observation or canonical reload was performed in this worker
-checkout.
+No error overlay or `NotFoundError` / `replaceChild` message appeared during these
+actions. This is an observation of visible behavior, not a console-error assertion:
+the driver did not capture renderer diagnostics, switch themes, test line-selection
+preservation, or repeat the original service-reload sequence in this walkthrough.
+The original exception's cause therefore remains unproven.
+
+### Remaining reproduction checks
+
+Use the regular Desktop session and canonical plugin; do not create a verification
+profile. Capture renderer diagnostics while repeating the original service-reload
+sequence with LZ-285's retained comparison. Exercise theme, wrap and selection
+changes; check that the selected file, side and range survive each change. Record
+the actual results here rather than treating the automated ownership regression
+as proof of the original exception's cause.
+
+The worker checkout's automated reproduction and this integrated Desktop observation
+are separate results. The remaining checks above do not invalidate the observed
+load, navigation, layout, scroll, or remount results.
