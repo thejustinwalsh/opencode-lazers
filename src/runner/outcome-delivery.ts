@@ -3,7 +3,7 @@ import type { ArchitectRenewal } from "./architect-renewal.ts"
 import type { HostSession } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
 import type { PlanRow, OutboxRow } from "./store.ts"
-import { addOutboxReceipt } from "./store.ts"
+import { addOutboxReceipt, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
 import { coalescedOutcomeText } from "./outcome.ts"
 import { Delivery } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
@@ -554,7 +554,17 @@ export class OutcomeDelivery {
           // Committed: the notices now belong to the successor. Otherwise they wait for the
           // renewal to settle; a deferred renewal does not retry for the same idle turn.
           if (this.runtime.store.plan(plan.id)?.owner !== target.id) renewed = true
-          else retry = true
+          else if (
+            !this.runtime.store
+              .architectRenewalForSource(target.id)
+              ?.error?.startsWith(RENEWAL_SUCCESSOR_REFUSED)
+          )
+            retry = true
+          else {
+            // No successor could be created: the live predecessor keeps the plan and its news.
+            const rows = this.retarget(current, target.id)
+            if (rows.length) sessions.set(target.id, [...(sessions.get(target.id) ?? []), ...rows])
+          }
           return
         }
         const rows = this.retarget(current, target.id)

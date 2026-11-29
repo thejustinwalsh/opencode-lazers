@@ -78,6 +78,8 @@ import type {
 import type { TaskPrerequisiteIntegrationRow } from "./prerequisite-proof.ts"
 
 /** Why a renewal deferred: a session under its successor ID is not the one it created. */
+/** The host refused to create the successor and none exists; the predecessor keeps its plans. */
+export const RENEWAL_SUCCESSOR_REFUSED = "Native Architect successor was not created: "
 export const RENEWAL_SUCCESSOR_FOREIGN =
   "Native Architect renewal ID belongs to another session or route"
 

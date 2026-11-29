@@ -4,7 +4,7 @@ import { fingerprint } from "../identity.ts"
 import type { HostSession } from "./host.ts"
 import { ArchitectContinuityInput, PlanInput } from "./schema.ts"
 import type { PlanRow, ArchitectRenewalRow } from "./store.ts"
-import { RENEWAL_SUCCESSOR_FOREIGN } from "./store.ts"
+import { RENEWAL_SUCCESSOR_FOREIGN, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
 import { outcomeText } from "./outcome.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -103,11 +103,9 @@ export class ArchitectRenewal {
         "Cannot preserve input during Architect renewal: native session update is unavailable",
       )
     const predecessor = await this.host.session(renewal.previous_session_id)
-    if (!predecessor)
-      throw new Error(
-        "Cannot preserve input during Architect renewal: predecessor session is unavailable",
-      )
-    if (predecessor.archived) {
+    // A predecessor that no longer exists has no input to preserve: only ownership rolls back, and
+    // the plan's next step finds or creates a live owner.
+    if (predecessor?.archived) {
       await this.host.updateSession({ sessionID: predecessor.id, archived: false })
       const restored = await this.host.session(predecessor.id)
       if (!restored || restored.archived)
@@ -219,6 +217,8 @@ export class ArchitectRenewal {
     payload: Record<string, unknown>,
     fence: number,
   ) {
+    // An unchanged issue is one observation, not one per tick.
+    if (renewal.error === error) return
     this.store.setArchitectRenewalState(
       this.owner,
       fence,
@@ -360,6 +360,7 @@ export class ArchitectRenewal {
               return
             }
             const planIDs = this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id)
+            let refused: string | undefined
             await this.host
               .createArchitect({
                 id: renewal.successor_session_id,
@@ -372,9 +373,29 @@ export class ArchitectRenewal {
               })
               .catch(async (error) => {
                 const recovered = await this.host.session(renewal!.successor_session_id)
-                if (!this.renewalSuccessorMatches(recovered, renewal!)) throw error
-                successor = recovered
+                if (recovered === null) refused = `${RENEWAL_SUCCESSOR_REFUSED}${errorText(error)}`
+                else if (!this.renewalSuccessorMatches(recovered, renewal!)) throw error
+                else successor = recovered
               })
+            if (refused !== undefined) {
+              // The host refused the successor and none exists: the live predecessor keeps its
+              // plans and receives their notices. A later notice tries the renewal again.
+              this.store.setArchitectRenewalState(
+                this.owner,
+                fence,
+                renewal.id,
+                ["creating"],
+                "deferred",
+                refused,
+              )
+              this.renewalEvent(
+                renewal,
+                "ARCHITECT_RENEWAL_DEFERRED",
+                { renewalID: renewal.id, reason: refused },
+                fence,
+              )
+              return
+            }
             successor ??= await this.host.session(renewal.successor_session_id)
           }
           if (successor && !this.renewalSuccessorMatches(successor, renewal))
@@ -475,9 +496,6 @@ export class ArchitectRenewal {
         }
 
         if (renewal.state !== "archiving") return
-        await this.inspectArchitectSourcePage(renewal, fence)
-        renewal = this.store.architectRenewal(renewal.id)!
-        if (renewal.state !== "archiving") return
         let successor: HostSession | null
         try {
           successor = await this.host.session(renewal.successor_session_id)
@@ -491,66 +509,53 @@ export class ArchitectRenewal {
           )
           return
         }
-        if (!successor || !this.renewalSuccessorMatches(successor, renewal, true)) {
-          this.renewalIssue(
+        if (!successor || !this.renewalSuccessorMatches(successor, renewal)) {
+          // Nothing can receive the plans there: hand them back. The predecessor is unarchived
+          // when it still exists; otherwise the plan's next step finds or creates an owner.
+          const error = !successor
+            ? "Durable Architect successor is missing"
+            : successor.archived
+              ? "Durable Architect successor was archived before the renewal finished"
+              : "Durable Architect successor has a conflicting identity"
+          this.renewalEvent(
             renewal,
             "ARCHITECT_RENEWAL_SUCCESSOR_UNAVAILABLE",
-            "Durable Architect successor is missing or has a conflicting identity",
-            { successorSessionID: renewal.successor_session_id },
+            { renewalID: renewal.id, error, successorSessionID: renewal.successor_session_id },
             fence,
           )
-          return
-        }
-        if (successor.archived) {
-          this.renewalIssue(
-            renewal,
-            "ARCHITECT_RENEWAL_SUCCESSOR_UNAVAILABLE",
-            "Durable Architect successor was archived before renewal recovery",
-            { successorSessionID: renewal.successor_session_id },
-            fence,
-          )
+          await this.restorePredecessorForInput(renewal, fence)
           return
         }
         const predecessorBeforeArchive = await this.host.session(renewal.previous_session_id)
-        if (!predecessorBeforeArchive) {
-          this.renewalIssue(
-            renewal,
-            "ARCHITECT_RENEWAL_ARCHIVE_UNCERTAIN",
-            "Predecessor session is unavailable before archival",
-            {},
-            fence,
-          )
-          return
-        }
+        // The successor owns the plans. Archiving only tidies the predecessor: one that is gone, is
+        // no longer this Architect, or is in use again is left as it is.
         if (
+          !predecessorBeforeArchive ||
           predecessorBeforeArchive.agent !== "architect" ||
           predecessorBeforeArchive.projectID !== this.projectID ||
-          predecessorBeforeArchive.directory !== renewal.directory
-        ) {
-          this.renewalIssue(
-            renewal,
-            "ARCHITECT_RENEWAL_ARCHIVE_UNCERTAIN",
-            "Predecessor identity changed before archival",
-            {},
-            fence,
-          )
-          return
-        }
-        if (
+          predecessorBeforeArchive.directory !== renewal.directory ||
           predecessorBeforeArchive.busy ||
           this.architectWaitingForHuman(predecessorBeforeArchive) ||
           predecessorBeforeArchive.idleAt === undefined ||
           this.architectRoute(predecessorBeforeArchive).action !== "fresh"
         ) {
-          this.renewalIssue(
+          this.renewalEvent(
             renewal,
             "ARCHITECT_RENEWAL_ARCHIVE_DEFERRED",
-            "Predecessor became busy, recent, or started waiting for human input before archival",
-            { busy: predecessorBeforeArchive.busy, idleAt: predecessorBeforeArchive.idleAt },
+            {
+              renewalID: renewal.id,
+              reason: predecessorBeforeArchive
+                ? "The predecessor is in use or is no longer this Architect; it was not archived"
+                : "The predecessor no longer exists",
+            },
             fence,
           )
+          this.commitRenewal(renewal, fence, knownLabel)
           return
         }
+        await this.inspectArchitectSourcePage(renewal, fence)
+        renewal = this.store.architectRenewal(renewal.id)!
+        if (renewal.state !== "archiving") return
         let archiveError: string | null = null
         if (!predecessorBeforeArchive.archived) {
           try {
@@ -616,39 +621,7 @@ export class ArchitectRenewal {
           )
           return
         }
-        const source = this.store.architectSourceHead(renewal.previous_session_id)
-        if (!source) throw new Error("Architect predecessor source disappeared before commit")
-        const payload = {
-          status: "architect-handoff",
-          planID: renewal.anchor_plan_id,
-          planIDs: this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id),
-          label: knownLabel ?? this.renewalLabel(renewal),
-          continuity: this.renewalContinuity(renewal),
-          continuityCoverage: this.renewalContinuityCoverage(renewal),
-          predecessorSessionID: renewal.previous_session_id,
-          successorSessionID: renewal.successor_session_id,
-          sourceRevision: source?.revision ?? 0,
-          sourceCoverage: {
-            sourceSessionID: renewal.previous_session_id,
-            cursor: source?.scan_cursor ?? null,
-            complete: source.scan_sweep > 0 && source.scan_cursor === null,
-          },
-        }
-        const committed = this.store.finishArchitectRenewal(
-          this.owner,
-          fence,
-          renewal.id,
-          this.renewalWakeContext(renewal, payload),
-        )
-        if (!committed) {
-          this.renewalIssue(
-            renewal,
-            "ARCHITECT_RENEWAL_COMMIT_UNCERTAIN",
-            "Durable renewal commit was not confirmed after native archival",
-            { predecessorSessionID: renewal.previous_session_id },
-            fence,
-          )
-        }
+        this.commitRenewal(renewal, fence, knownLabel)
       })
     } catch (error) {
       const current = this.store.architectRenewal(initial.id)
@@ -687,6 +660,41 @@ export class ArchitectRenewal {
         }
       }
       throw error
+    }
+  }
+  private commitRenewal(renewal: ArchitectRenewalRow, fence: number, knownLabel?: string) {
+    const source = this.store.architectSourceHead(renewal.previous_session_id)
+    if (!source) throw new Error("Architect predecessor source disappeared before commit")
+    const payload = {
+      status: "architect-handoff",
+      planID: renewal.anchor_plan_id,
+      planIDs: this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id),
+      label: knownLabel ?? this.renewalLabel(renewal),
+      continuity: this.renewalContinuity(renewal),
+      continuityCoverage: this.renewalContinuityCoverage(renewal),
+      predecessorSessionID: renewal.previous_session_id,
+      successorSessionID: renewal.successor_session_id,
+      sourceRevision: source?.revision ?? 0,
+      sourceCoverage: {
+        sourceSessionID: renewal.previous_session_id,
+        cursor: source?.scan_cursor ?? null,
+        complete: source.scan_sweep > 0 && source.scan_cursor === null,
+      },
+    }
+    const committed = this.store.finishArchitectRenewal(
+      this.owner,
+      fence,
+      renewal.id,
+      this.renewalWakeContext(renewal, payload),
+    )
+    if (!committed) {
+      this.renewalIssue(
+        renewal,
+        "ARCHITECT_RENEWAL_COMMIT_UNCERTAIN",
+        "Durable renewal commit was not confirmed after native archival",
+        { predecessorSessionID: renewal.previous_session_id },
+        fence,
+      )
     }
   }
   /**
