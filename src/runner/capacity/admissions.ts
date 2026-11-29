@@ -226,14 +226,24 @@ function admissionTurn(db: Database, request: QueuedRequest) {
 
   for (const earlier of queued) {
     if (earlier.id === request.id) return true
-    if (
-      (globalLimit !== null || competesForLimitedScope(db, earlier, request, cache)) &&
-      requestHasCapacity(db, earlier, cache.projects, cache.roots) &&
-      canDispatch(db, earlier, request, cache)
-    )
-      return false
+    if (holdsPlaceAhead(db, earlier, request, globalLimit !== null, cache)) return false
   }
   return false
+}
+
+/** An earlier request that shares a limited scope, could be admitted now, and can be dispatched. */
+function holdsPlaceAhead(
+  db: Database,
+  earlier: QueuedRequest,
+  request: QueuedRequest,
+  globalLimited: boolean,
+  cache: UsageCache,
+) {
+  return (
+    (globalLimited || competesForLimitedScope(db, earlier, request, cache)) &&
+    requestHasCapacity(db, earlier, cache.projects, cache.roots) &&
+    canDispatch(db, earlier, request, cache)
+  )
 }
 
 export function tryAdmitQueued(
