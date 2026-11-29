@@ -87,11 +87,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(agent.permissions).toContainEqual(customRule)
   expect(auditor.permissions).toContainEqual(externalRule)
   for (const role of [agent, auditor]) {
-    expect(role.permissions).not.toContainEqual({
-      action: "subagent",
-      resource: "*",
-      effect: "deny",
-    })
+    expect(role.permissions).toContainEqual({ action: "subagent", resource: "*", effect: "deny" })
     expect(role.permissions).toContainEqual({
       action: "lz-fallow-config-set",
       resource: "*",
@@ -281,7 +277,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
       run({
         query: (sql: string) => ({
           get: (...params: string[]) =>
-            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "lazers-parent"
+            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "scheduled-worker"
               ? { id: "attempt", task_id: "task", tool_count: 0, retry_count: 0 }
               : null,
         }),
@@ -329,9 +325,32 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
         } as never)
         expect(admitted).toHaveLength(0)
 
+        // Scheduled workers never delegate: the call is refused and takes no admission.
+        const denied = yield* Effect.flip(
+          beforeHook!({
+            sessionID: "scheduled-worker",
+            agent: Agent.ID.make("lazers-implementor"),
+            tool: "subagent",
+            id: "worker-call",
+            input: { agent: "research", description: "worker helper" },
+          } as never),
+        )
+        expect(String((denied as { message?: string }).message)).toContain(
+          "Only the LAZERS runtime may dispatch agents",
+        )
+        // The coordinating Architect's direct helper runs exempt, even on a LAZERS parent.
         yield* beforeHook!({
           sessionID: "lazers-parent",
-          agent: Agent.ID.make("lazers-implementor"),
+          agent: Agent.ID.make("architect"),
+          tool: "subagent",
+          id: "architect-call",
+          input: { agent: "research", description: "architect helper" },
+        } as never)
+        expect(admitted).toHaveLength(0)
+
+        yield* beforeHook!({
+          sessionID: "lazers-parent",
+          agent: Agent.ID.make("build"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },
@@ -366,7 +385,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
 
         yield* afterHook!({
           sessionID: "lazers-parent",
-          agent: Agent.ID.make("lazers-implementor"),
+          agent: Agent.ID.make("build"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },

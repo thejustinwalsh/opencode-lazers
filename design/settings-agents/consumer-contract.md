@@ -133,7 +133,7 @@ global.globalSlots
        └─ root override, else global.rootSlots
 ```
 
-- `globalSlots` limits all scheduler-dispatched workers and owned helpers in the task database.
+- `globalSlots` limits all scheduler-dispatched workers and counted native helpers in the task database.
 - Project `limit` covers all execution roots for that registered project.
 - `rootSlots` is the inherited root default. A root is the physical plan home from its saved
   workspace binding; a legacy plan uses its canonical project checkout. Ephemeral worker
@@ -171,8 +171,9 @@ when the project `limit` is set, or one on the same root when that root has a ce
 project/root therefore cannot hide eligible work elsewhere, priority holds among requests that share
 a ceiling, and with every applicable ceiling unset a request is admitted at once, as before capacity
 existed. Direct Architect delegation and planning/research/review children stay outside this
-scheduler accounting. Helpers started by admitted scheduler workers inherit that worker's proved
-root; project-wide scheduler work has no invented root. A native admission whose owning process
+scheduler accounting. Scheduled Implementor and Auditor workers cannot delegate (native `subagent`
+is denied). A counted helper started by another counted helper inherits that helper's root; other
+counted helpers count only against global and project scopes, with no invented root. A native admission whose owning process
 has exited before its child session was bound is released on the next admission pass; a bound child
 keeps its slot until its session is observed to finish.
 

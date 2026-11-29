@@ -80,6 +80,7 @@ async function registered(
 
 const parent = Session.ID.create()
 const child = Session.ID.create()
+/** A non-Architect LAZERS plan owner: its native helpers count; scheduled workers never delegate. */
 function registerManagedParent(repository: TaskRepository) {
   const taskID = crypto.randomUUID()
   const planID = crypto.randomUUID()
@@ -108,25 +109,6 @@ function registerManagedParent(repository: TaskRepository) {
          plan_id,task_id,spec_revision,ordinal,state,version,snapshot,machine_version
        ) VALUES(?,?,?,?,?,?,?,?)`,
     ).run(planID, taskID, 1, 0, "running", 1, "{}", "1")
-    db.query(
-      `INSERT INTO runner_attempts(
-         id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,
-         base_commit,policy,state,started_at
-       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).run(
-      crypto.randomUUID(),
-      planID,
-      repository.projectDirectory,
-      taskID,
-      1,
-      parent,
-      crypto.randomUUID(),
-      repository.projectDirectory,
-      "a".repeat(40),
-      "{}",
-      "running",
-      Date.now(),
-    )
   })
 }
 
@@ -200,7 +182,7 @@ test("a native admission is released when the subagent never starts", async () =
 test("a newly created idle child cannot release its first execution before prompting", async () => {
   await registered(async (f) => {
     registerManagedParent(f.repository)
-    await Effect.runPromise(f.before(call("created", "lazers-implementor") as never))
+    await Effect.runPromise(f.before(call("created", "build") as never))
     await Effect.runPromise(
       Queue.offer(f.events, {
         type: "session.created",
@@ -233,7 +215,7 @@ test.each([false, true])(
   async (released) => {
     const waiters = await registered(async (f) => {
       registerManagedParent(f.repository)
-      await Effect.runPromise(f.before(call("A", "lazers-implementor") as never))
+      await Effect.runPromise(f.before(call("A", "build") as never))
       f.observed.busy = DateTime.makeUnsafe(Date.now() + 1)
       await Effect.runPromise(
         f.after({
@@ -246,7 +228,7 @@ test.each([false, true])(
       const a = (await f.capacity.nativeExecution(child))!
       // A failed; a new call starts B before A's delayed waiter replies.
       if (released) await f.capacity.releaseNativeRequest(a.id)
-      await Effect.runPromise(f.before(call("B", "lazers-implementor", child) as never))
+      await Effect.runPromise(f.before(call("B", "build", child) as never))
       const b = (await f.capacity.nativeExecution(child))!
       expect(b.id === a.id).toBe(!released)
       expect(b.key).not.toBe(a.key)

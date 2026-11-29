@@ -160,22 +160,15 @@ function unownedWorkerToolBefore(
   return input ? admitNativeChild(call, capacity, input, true) : Effect.void
 }
 
-function ownedWorkerToolBefore(
-  call: WorkerToolCall,
-  store: RunnerStore,
-  capacity: DelegatedAgentCapacity | undefined,
-  owned: OwnedAttempt,
-) {
+function ownedWorkerToolBefore(call: WorkerToolCall, store: RunnerStore, owned: OwnedAttempt) {
   if (!delegationTool(call.tool)) {
     store.atomic((db) =>
       db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(owned.id),
     )
     return Effect.void
   }
+  // An Architect working a task itself keeps its exempt direct helpers; scheduled workers never delegate.
   if (isNativeSubagentTool(call.tool) && isArchitectAgent(call.agent)) return Effect.void
-  const input = capacity ? nativeSubagentInput(call) : undefined
-  if (capacity && input)
-    return admitNativeChild(call, capacity, { ...input, agent: input.agent.toLowerCase() })
   return Effect.fail(new Tool.Error({ message: "Only the LAZERS runtime may dispatch agents" }))
 }
 
@@ -188,7 +181,7 @@ function workerToolBefore(
   return Effect.suspend(() => {
     const owned = attempt(call.sessionID)
     return owned
-      ? ownedWorkerToolBefore(call, store, capacity, owned)
+      ? ownedWorkerToolBefore(call, store, owned)
       : unownedWorkerToolBefore(call, store, capacity)
   })
 }
@@ -318,6 +311,7 @@ export function registerWorker(
           const permissions: typeof agent.permissions = [
             ...Agent.Info.default(Agent.ID.make(id)).permissions,
             ...agent.permissions,
+            { action: "subagent", resource: "*", effect: "deny" },
             { action: "lz-research", resource: "*", effect: "deny" },
             { action: "lz-submit-plan", resource: "*", effect: "deny" },
             { action: "lz-plan-command", resource: "*", effect: "deny" },
