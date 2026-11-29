@@ -143,6 +143,40 @@ observations. Assert exact task versus plan ranges, identity/link provenance and
 old pinned reopen. Run project quality, focused consumer/native tests and both
 builds.
 
+## Continuous plan identity and landed-head discovery
+
+Authorized 2026-11-29 as one linked consumer follow-up to LZ-298 and its
+LZ-296 target producer. LZ-298 remains integrated at `c07261222`; this work does
+not reopen its acceptance, integration or cleanup.
+
+Expose the existing registered plan/PR target before the first task lands,
+including when the selected branch range is empty. Read the same target
+authority through registered contracts; do not infer metadata from landing
+rows, fabricate an integration, guess a branch or add a workspace registry.
+Preserve project/task/plan/target authorization and pinned source identity.
+
+Make later proven landed-head choices reachable automatically through bounded,
+paginated streaming data, without pressing **More integrations** or **Load
+more**. Cover discovery of the reviewed baseline when it is beyond the first
+page, keyboard and pointer navigation to later choices, and incoming landings.
+Keep database reads and retained GUI windows bounded rather than draining all
+history into arrays. Existing server progression validation remains authoritative:
+the baseline is reviewed; an unreviewed head must be a proven later landing on
+the same target. Preserve reviewed snapshots and honest worker-only fallbacks.
+
+Keep producer contracts, their Changes consumers and tests in one feature slice.
+Use the existing integration-target store, stream sources and lifecycle-safe
+window helpers. Test actual registered reads and assembled UI behavior for a
+zero-landing target and several pages of integrations, including live updates,
+stale responses, context switches, cancellation and disposal. Preserve existing
+source pins, optional-field persistence and stream-retirement fixes.
+
+This follow-up is required by the complete 0.3.0 consumer goal, not by LZ-298's
+already-completed landing. It can run independently of LZ-304 in an isolated
+worktree with disjoint edit scope; keep LZ-304 and the Settings/review roadmap
+unchanged. Root retains regular Desktop qualification. No new profile, automatic
+window reload or publication.
+
 ## Combined regular Desktop verification
 
 Architect owns candidate review, composition, runtime integration and native

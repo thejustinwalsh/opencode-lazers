@@ -151,6 +151,14 @@ alone are not whole-plan prerequisites. Integration order does not require
 serial implementation. Use actual write reservations and delegated capacity.
 The current project cap is three, not a product maximum.
 
+The complete Changes consumer outcome also includes the linked **Continuous plan
+identity and landed-head discovery** slice in
+`changes-reading-pass-20261128.md`: identify registered targets before any
+landing, and automatically stream paginated landed-head choices without manual
+Load more. LZ-298 remains legitimately integrated at `c07261222`; this follow-up
+does not hold its integration records or cleanup. Preserve the active upgrade
+producer and other roadmap owners.
+
 ## 0.3.0 package and release qualification
 
 After the implemented product contracts are integrated, prepare the complete
