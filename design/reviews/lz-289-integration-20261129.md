@@ -26,14 +26,14 @@ Independent review cleared the reproduced findings:
 Runtime task and combined checks passed on the accepted artifact. The reviewed
 composition additionally passed:
 
-| Check | Result |
-| --- | --- |
-| `bun install --frozen-lockfile` | Passed; no manifest/lock changes |
-| `bun run verify` | Passed; 1,537 files typechecked |
+| Check                                                                                | Result                                               |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `bun install --frozen-lockfile`                                                      | Passed; no manifest/lock changes                     |
+| `bun run verify`                                                                     | Passed; 1,537 files typechecked                      |
 | Symbols, installed package, existing review, retained UI/reading and task-link tests | 182 passed, 0 failed; 666 assertions across 39 files |
-| GUI build and bundle evaluation | Passed; 1,208 modules |
-| Server build | Passed |
-| `git diff --check` | Passed |
+| GUI build and bundle evaluation                                                      | Passed; 1,208 modules                                |
+| Server build                                                                         | Passed                                               |
+| `git diff --check`                                                                   | Passed                                               |
 
 The composition runner committed only formatting of two Markdown review tables.
 Identical local formatter changes were preserved during the fast-forward.
