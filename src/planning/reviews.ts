@@ -221,15 +221,14 @@ export class PlanningReviews {
 
   private sleep(signal?: AbortSignal) {
     return new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, this.deps.pollMs ?? 1000)
-      signal?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer)
-          resolve()
-        },
-        { once: true },
-      )
+      const finish = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, this.deps.pollMs ?? 1000)
+      signal?.addEventListener("abort", finish, { once: true })
+      if (signal?.aborted) finish()
     })
   }
 

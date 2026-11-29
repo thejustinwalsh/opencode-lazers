@@ -61,6 +61,26 @@ real-frame stream remounts, the 31-file registered Changes renderer lifecycle,
 owner-only audio cancellation, and inference loss/disposal fault injection.
 `bun run verify` passes with existing lint warnings and no errors.
 
+### Completed-operation listeners
+
+Three further counterexamples retained callbacks on a still-live caller signal:
+
+| Operation                                   | Before correction                                                                                 | Corrected ownership                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `PlanningReviews.sleep()`                   | A completed review left 27 abort listeners in the reproduction. Each finished poll added another. | Both timer completion and cancellation remove the listener and clear the timer.                    |
+| `DesktopInferenceRelay.watchEvents()`       | Three event subscriptions observed 0, 1 and 2 inherited abort listeners.                          | Each retry wait removes its listener before reconnecting; the three counts are now 0, 0 and 0.     |
+| `ProjectIndex.taskContext()` → `compress()` | A successful source read left one abort listener after its worker ended.                          | The existing worker teardown also removes the caller listener on success, failure or cancellation. |
+
+The regressions use real `AbortSignal` objects and `getEventListeners()`, not
+synthetic counters. The source regression exercises Repomix compression in its
+actual worker twice under the same surviving signal. The planning and relay
+regressions also exercise the public operation rather than private wait methods.
+All three failed before their corrections. No window reload, new execution
+deadline, model eviction policy or weak GPU ownership was introduced.
+The composed regression run passes 71 tests / 345 assertions across 11 files,
+including stream transport, Changes reader, settings cache and inference runtime
+lifetime tests. `bun run verify` and both product bundles pass.
+
 ### Regular Desktop load and disposal
 
 The canonical bundles were rebuilt and the existing service reloaded through

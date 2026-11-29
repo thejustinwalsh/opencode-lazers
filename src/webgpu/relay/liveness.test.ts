@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import type { OpenCodeClient } from "@opencode/client/promise"
 import { DesktopInferenceRelay } from "./desktop.ts"
 import { CLAIM_LEASE_MS } from "./lease.ts"
@@ -6,6 +7,36 @@ import { LocationInferenceRelay } from "./location.ts"
 import { makeClient, waitUntil } from "./relay-client.fixture.ts"
 
 const observed = (pending: Promise<unknown>) => pending.catch((error: unknown) => String(error))
+
+test("reconnected event watchers do not retain completed retry listeners", async () => {
+  const counts: number[] = []
+  let watchSignal: AbortSignal | undefined
+  const client = {
+    debug: { location: { list: async () => [] } },
+    event: {
+      subscribe: ({ signal }: { signal: AbortSignal }) =>
+        (async function* () {
+          watchSignal = signal
+          counts.push(getEventListeners(signal, "abort").length)
+          if (counts.length < 3) throw new Error("connection closed")
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+          yield undefined
+        })(),
+    },
+  } as unknown as OpenCodeClient
+  const owner = new DesktopInferenceRelay(() => client, new AbortController().signal)
+  try {
+    owner.start()
+    await waitUntil(() => counts.length >= 2)
+    await waitUntil(() => counts.length >= 3)
+    expect(counts).toEqual([0, 0, 0])
+  } finally {
+    await owner.close()
+  }
+  expect(getEventListeners(watchSignal!, "abort")).toHaveLength(0)
+})
 
 test("source leases retire all abandoned control claims after disconnected owner shutdown", async () => {
   let now = 1_000
