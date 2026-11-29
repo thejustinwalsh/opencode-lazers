@@ -58,8 +58,6 @@
   min-width: 0;
 }
 .lz-review-title,
-.lz-review-plan-target-summary,
-.lz-review-target,
 .lz-review-file-name,
 .lz-review-file-folder,
 .lz-review-rationale,
@@ -106,9 +104,22 @@
 .lz-review-target {
   color: var(--text-weak);
   font-size: 12px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .lz-review-plan-target {
   gap: 8px;
+  flex-wrap: wrap;
+}
+.lz-review-plan-target-summary {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  flex: 1 1 100%;
+}
+.lz-review-controls label,
+.lz-review-controls select {
+  min-width: 0;
+  max-width: 100%;
 }
 .lz-review-plan-refresh,
 .lz-review-plan-pull {
