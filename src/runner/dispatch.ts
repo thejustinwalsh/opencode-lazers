@@ -382,8 +382,17 @@ export class Dispatch {
       other.state === "preparing" &&
       !this.hasPromptForAttempt(other) &&
       unsentAttemptYields(
-        { attemptID: other.id, startedAt: other.started_at },
-        { attemptID: attempt.id, startedAt: attempt.started_at },
+        {
+          attemptID: other.id,
+          startedAt: other.started_at,
+          priority: JSON.parse(this.store.plan(other.plan_id)!.body).priority,
+        },
+        {
+          attemptID: attempt.id,
+          startedAt: attempt.started_at,
+          priority: JSON.parse(this.store.plan(attempt.plan_id)!.body).priority,
+          admitted: attempt.state !== "preparing" || this.hasPromptForAttempt(attempt),
+        },
       )
     )
   }

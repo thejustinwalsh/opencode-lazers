@@ -20,6 +20,7 @@ export type Reservation = {
   attemptID?: string
   /** The attempt's start, its place in admission order. */
   startedAt?: number
+  priority?: number
   /** Preparing with no admitted prompt for its current message: it yields to earlier attempts. */
   unsent?: boolean
   shared: boolean
@@ -65,7 +66,10 @@ function reservationBlocksTask(facts: StatusFacts, entry: Reservation): boolean 
     entry.unsent &&
     entry.attemptID !== undefined &&
     entry.startedAt !== undefined &&
-    unsentAttemptYields({ attemptID: entry.attemptID, startedAt: entry.startedAt }, own)
+    unsentAttemptYields(
+      { attemptID: entry.attemptID, startedAt: entry.startedAt, priority: entry.priority },
+      own,
+    )
   )
     return false
   return schedulingConflict(
@@ -151,6 +155,8 @@ export function reservationFingerprint(set: readonly Reservation[]): string {
           entry.attemptID ?? null,
           entry.workspaceKey ?? null,
           entry.unsent ?? null,
+          entry.priority ?? null,
+          entry.startedAt ?? null,
         ] as const,
     ),
   )

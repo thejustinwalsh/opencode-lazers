@@ -1,4 +1,5 @@
 import { scopePatternsConflict } from "./artifacts.ts"
+import { comparePriority } from "./priority.ts"
 
 export type SchedulingReservation = {
   shared: boolean
@@ -24,17 +25,25 @@ export type SchedulingSelection = {
   holds: Map<string, SchedulingCandidateHold>
 }
 
-/** An existing attempt's place in admission order: when it started, and its id as a tiebreak. */
-export type AttemptOrder = { attemptID: string; startedAt: number }
+/** Waiting attempts follow live plan priority, then start time and stable attempt ID. */
+export type AttemptOrder = {
+  attemptID: string
+  startedAt: number
+  priority?: number
+  admitted?: boolean
+}
 
 /**
  * An attempt that is still preparing and has no admitted prompt does not hold its reservation
- * against an earlier existing attempt: the earlier one is admitted first and the later one waits
+ * against a higher-ranked existing attempt: that one is admitted first and the other waits
  * for it. Running, verifying or prompted writers always hold. The runtime admission check and the
  * read-only Tasks projection share this rule, so two queued overlapping attempts (for example two
  * retained repairs) are ordered instead of each reporting the other as its blocker.
  */
 export function unsentAttemptYields(other: AttemptOrder, attempt: AttemptOrder): boolean {
+  if (attempt.admitted) return true
+  const priority = comparePriority(other.priority, attempt.priority)
+  if (priority !== 0) return priority > 0
   return (
     other.startedAt > attempt.startedAt ||
     (other.startedAt === attempt.startedAt && other.attemptID > attempt.attemptID)

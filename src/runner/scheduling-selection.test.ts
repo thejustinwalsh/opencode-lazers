@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test"
-import { selectSchedulingCandidates } from "./scheduling-selection.ts"
+import { selectSchedulingCandidates, unsentAttemptYields } from "./scheduling-selection.ts"
+
+test("waiting repair order uses priority, then deterministic age and identity ties", () => {
+  const a = { attemptID: "a", startedAt: 10, priority: 2 }
+  const b = { attemptID: "b", startedAt: 10, priority: 2 }
+  expect(unsentAttemptYields(b, a)).toBe(true)
+  expect(unsentAttemptYields(a, b)).toBe(false)
+  expect(unsentAttemptYields({ ...a, startedAt: 11 }, b)).toBe(true)
+  expect(unsentAttemptYields({ ...a, priority: 0, startedAt: 1 }, b)).toBe(true)
+  expect(unsentAttemptYields({ ...a, priority: 1, startedAt: 99 }, b)).toBe(false)
+})
 
 test("shared scheduling preserves candidate order and excludes work while the checkout is reserved", () => {
   const candidates = [

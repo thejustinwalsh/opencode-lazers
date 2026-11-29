@@ -191,6 +191,7 @@ function activeAttemptReservations(
           taskID: attempt.task_id,
           attemptID: attempt.id,
           startedAt: attempt.started_at,
+          priority: plan.priority,
           unsent: attempt.unsent === 1,
           shared: physicalWorkspaceKey(attempt.workspace) === plan.workspaceKey,
           scopes: reservationScope(db, attempt.task_id),
@@ -323,7 +324,14 @@ function reservationAttemptForTask(
 ): { ownAttempt?: AttemptOrder } {
   const matching = reservations.find((entry) => entry.planID === planID && entry.taskID === taskID)
   return matching?.attemptID && matching.startedAt !== undefined
-    ? { ownAttempt: { attemptID: matching.attemptID, startedAt: matching.startedAt } }
+    ? {
+        ownAttempt: {
+          attemptID: matching.attemptID,
+          startedAt: matching.startedAt,
+          priority: matching.priority,
+          admitted: !matching.unsent,
+        },
+      }
     : {}
 }
 

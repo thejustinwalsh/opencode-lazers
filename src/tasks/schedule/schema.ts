@@ -268,11 +268,30 @@ export const SCHEDULE_TRIGGERS: readonly TriggerSpec[] = [
   {
     table: "runner_attempts",
     event: "UPDATE",
-    columns: ["state", "session_id", "workspace", "policy"],
+    columns: ["state", "session_id", "workspace", "policy", "message_id", "started_at"],
     queues: [
       ["task", "NEW.task_id"],
       ["reservations", projectOfPlan("NEW.plan_id")],
     ],
+  },
+  {
+    table: "runner_effects",
+    event: "INSERT",
+    when: "NEW.kind='prompt'",
+    queues: [["reservations", projectOfPlan("NEW.plan_id")]],
+  },
+  {
+    table: "runner_effects",
+    event: "UPDATE",
+    columns: ["state", "payload"],
+    when: "NEW.kind='prompt'",
+    queues: [["reservations", projectOfPlan("NEW.plan_id")]],
+  },
+  {
+    table: "runner_effects",
+    event: "DELETE",
+    when: "OLD.kind='prompt'",
+    queues: [["reservations", projectOfPlan("OLD.plan_id")]],
   },
   {
     table: "runner_adoptions",
