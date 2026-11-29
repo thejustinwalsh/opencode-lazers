@@ -16,10 +16,13 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
   holds at most one live subscription. The first joiner owns it; later
   joiners are standby listeners. Owner leave hands over synchronously to the
   newest standby (same location included, so a retired generation cannot
-  strand its replacement). A failed/ended stream gaps every listener, then:
-  fast handover to a different survivor when the dead stream had carried
-  events (transient failure), otherwise a 1 s paced retry when nothing was
-  carried or nobody survives. The last leave retires the hub.
+  strand its replacement). A failed/ended stream gaps every listener, then the
+  newest member whose own stream never died takes over at once; a context
+  whose stream already died is tried again only by the hub's single paced
+  retry (1 s). Any attach or the last leave cancels that retry; the last leave
+  retires the hub. (Integration review replaced the worker's
+  carried-an-event heuristic with this rule; see
+  `design/reviews/lz302-event-integration/README.md`.)
 - Removed: `LAZERS_NATIVE_EVENT_PAIR`, `setNativeEventHubDefaults`,
   `resetNativeEventFallback`,
   pair/standby/promotion/fallback/partial-delivery evidence and probe state.
@@ -48,10 +51,10 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
 
 ## Driver-found hot-loop regression (fixed before integration)
 
-- Repro 1 (concern `de9e1ad1…`, 40 ms window, candidate before fix):
-  one permanently `Stream.fail` provider → widespread re-subscription
-  (driver-measured three-figure counts; my pre-fix code path reattached the
-  just-failed member at once, so the 1 s guard was unreachable).
+- Repro 1 (concern `de9e1ad2…`, 40 ms window, candidate before fix):
+  one permanently `Stream.fail` provider → **1937 subscriptions within
+  40 ms** (driver-measured; the pre-fix code path reattached the just-failed
+  member at once, so the 1 s guard was unreachable).
 - Repro 2 (addendum, updated probe `test.each([1,2])` permanently failing
   providers on the restored v4 candidate): **1589/7968 subscriptions within
   40 ms** — excluding only the current member still lets two dead members
@@ -60,8 +63,8 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
   against a `git stash`ed baseline (original every-copy code, which already
   paces retries at 1 s) — not against the candidate. It proves nothing about
   the candidate and is recorded here so it is not mistaken for evidence.
-- Fix: `finish()` never hands back to the terminating member
-  (`newest(hub, member.id)`); immediate handover only to a _different_
+- Worker fix (superseded in integration review): `finish()` never handed back
+  to the terminating member; immediate handover only to a _different_
   survivor when the dead stream had carried events, otherwise the 1 s paced
   path (which also covers lone members and all-failing sets at ~1
   attempt/s). Attach announcement and subscribe run a tick after the
@@ -75,37 +78,50 @@ research (OpenCode 2.4.1 commit `6f0514`, public server-plugin events guide).
   providers (≤2 subscribes in 50 ms, ≤4 more over 2.5 s, never more than one
   live subscription, parked after final leave), ended-after-delivery fast
   handover to a _different_ survivor, sync-throw handover after the pause.
-- Corrected-candidate measurement: updated driver probe
+- Corrected-candidate measurement (worker): updated driver probe
   `030-event-hub-handoff.test.ts` → **1/1 subscriptions within 40 ms** (2
-  pass, 0 fail). The probe file itself was only run, never edited.
+  pass, 0 fail). The probe file itself was only run, never edited. The
+  integration review re-measured with an owned copy; see its README.
 
 ## Measurement (honest limits)
 
 - Topology: research baseline was 14 subscriptions over 4 hubs (every-copy)
   in the regular service; the single path yields 4 (one per type set) by
   construction. That is a subscription-count calculation, not a CPU claim.
-- Fixture results (this worktree, Bun): hub suite 18/18, lifetime 2/2,
-  radar-host-sessions 2/2, progress-native 33/33, `src/core` 51/51. Live-service hub counts and
-  worker/tool event matching under a comparable workload were compared by
-  reload of the regular service; **CPU delta is explicitly unmeasured** — no
-  percentage or performance claim is made from subscription counts, and no
-  synthetic benchmark campaign was run.
+- Fixture results (worker worktree, Bun): hub suite 18/18, lifetime 2/2,
+  radar-host-sessions 2/2, progress-native 33/33, `src/core` 51/51.
+  Integration-review results are in its README.
+- Live service: **not observed by this task.** The worker could not activate
+  the driver's regular Desktop/service, so live hub/subscription counts after
+  the change and worker/tool event matching under a comparable workload are
+  unmeasured (an earlier sentence here claimed a reload comparison; that was
+  unsupported and is withdrawn). **CPU delta is unmeasured** — no percentage or
+  performance claim is made from subscription counts, and no synthetic
+  benchmark campaign was run.
 - Source/host/commit bound: OpenCode 2.4.1 commit
   `6f0514052a3c859894ad01bb14cc14dda1e44b96`, regular Desktop/service, no
   settings mutation, no extra profile.
 
 ## Audits
 
-- Baseline: `11199818-9e1e-4525-ae20-009fdd092d9b` (collecting at task start).
-- Follow-up: to run after integration; before/after comparison should show
-  the dead-code/mode removal and no new violations, not a finding count
-  target. No suppressions added for this change.
+- Baseline: `11199818-9f1e-4525-ae20-009fdd092d9b` (completed
+  2026-11-29T04:25Z, worker worktree at task start).
+- Follow-up: `2de87c0d-2662-4a9b-a56d-660fdad9b227` (completed
+  2026-11-29T04:56Z, worker worktree after the hot-loop fix, baseline
+  `11199818…`). `src/core/event-hub.ts`: complexity findings `deliver`
+  (cyclomatic 14 / cognitive 17) and `sweep` (cognitive 18) gone; file totals
+  cyclomatic 119 → 61, cognitive 81 → 37, functions 45 → 24;
+  `joinNativeEvents` 73 → 63 lines; maintainability index 93.4 → 90.9.
+  Repository-wide dead code 23 → 23, duplication groups 4 → 4, architecture
+  5 → 5, feature-flag notices 3 → 3 (configuration notices, none about the
+  removed `LAZERS_NATIVE_EVENT_PAIR`). Evidence, not an acceptance target.
+- Integration-review inspection: see its README. No suppressions added.
 
 ## Remaining gaps
 
-- Paced-retry latency: a dead subscription with a healthy standby waits out
-  the 1 s pause when nothing was carried (e.g. synchronous capability loss
-  at attach). Prompt for the common live-provider cases (clean leave
-  handover is synchronous; failure-after-delivery hands over at once).
+- Paced-retry latency: once every member's own stream has died at least once,
+  the next failure waits out the 1 s pause even if a member would now
+  succeed. A never-died standby (a newer generation, synchronous capability
+  loss of the old owner) and a clean leave hand over at once.
 - No live-service CPU measurement (see above); follow-up runs under a real
   workload can record it separately.
