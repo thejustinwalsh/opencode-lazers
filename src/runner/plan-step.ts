@@ -411,8 +411,10 @@ export class PlanStep {
     for (const takeover of this.takeovers.open(plan.id))
       await this.timed("step:takeover", () => this.takeovers.advance(takeover, true))
     // Also after a restart between an effect's settlement and its hold's release.
-    this.releaseSettledHold(plan.id, fence)
-    plan = this.store.plan(plan.id)!
+    if (plan.state === "blocked" && plan.reason?.startsWith("Recovery uncertain for ")) {
+      this.releaseSettledHold(plan.id, fence)
+      plan = this.store.plan(plan.id)!
+    }
     const unresolved = this.store
       .effects(plan.id)
       .filter((e) => ["intended", "uncertain"].includes(e.state))
