@@ -165,3 +165,104 @@ directly from the shell:
 
 The earlier 193 pass / 2 fail result on `9224f00cf` still stands as a record of
 that tree. On `6d5ede745`, both failures recorded there no longer reproduce.
+
+## R1: failed retained repairs resume from current worker facts (2026-11-29)
+
+Justin and an independent review replaced the earlier full-proof candidate. I kept that candidate
+unmerged on branch `wip/retained-check-failure-full-proof` (signed, tip `2c81d6e1b`): its
+candidate and receipt gates, event-window fingerprints, catch-all resume veto,
+`check-failure-fence.ts`, v3 marker and incident replay. It is not part of the deliverable.
+
+R1 branch: `fix/retained-failed-check-resume-r1`, cut from committed main `afb1b381c`. No rebase.
+
+- `9f5699f89 fix(runner): resume failed retained repairs from current worker facts`
+- `441a18fd8 refactor(runner): name the terminal continuation selection`
+
+### Cause
+
+A retained repair's native input completes, and verification or candidate capture then fails the
+attempt. `prepareResumeContinuation` picked a terminal continuation only for running or verifying
+attempts, or for a failed native turn. So `resume` fell through to the generic path. That path
+reserved a new input the repair lineage cannot follow, and worker preparation fenced it with
+"Retained repair is missing a valid owner/control authorization fence".
+
+### Change
+
+- `continuation-preparation.ts`: a failed attempt that the latest retained repair reuses takes the
+  terminal continuation.
+- `interrupted-continuation.ts`: `terminalWorkerContinuationProblem` admits a failed node and
+  attempt whose worker is idle with outcome `succeeded` and a completed current input. Only for
+  that case:
+  - it skips the running-turn hold and stop comparisons, which cannot describe a check failure;
+  - it accepts a blocked plan, or a cancelled or failed plan, which the owner's explicit `resume`
+    already admits.
+
+All other checks still apply: current owner, exact latest attempt, owned session and workspace,
+assigned input, route, busy/pending input, forms and permissions, shells and children, unresolved
+effects, and competing reservations.
+
+The resume records `terminalInputID`, `terminalOutcome: "succeeded"` and the existing
+`retainedRepairContinuation/v1` marker. No state, ledger or gate was added.
+
+### Corrections to my earlier claims (appendices on the WIP branch)
+
+- A clean moved HEAD is not a safety defect. The worker continues, ordinary verification checks
+  the new candidate, and acceptance is success.
+- The dirty-checkout failure I saw was most likely an artifact of the fixture, which commits only
+  the task file. It is not a reason to refuse resume.
+- A candidate capture failure also leaves a failed attempt that can be resumed. It is not a
+  forbidden resume.
+- A past cancellation stops dispatch and stays in history; a fresh owner resume authorizes the
+  continuation. Two unprompted reservations are not, by themselves, a refusal.
+
+### Tests
+
+`src/runner/retained-repair-recovery/failed-check-resume.test.ts` uses public commands and the
+real check-failure fixture. All 11 tests pass. With the source stashed, 10 of 11 fail.
+
+| Case                                                                           | Result                               |
+| ------------------------------------------------------------------------------ | ------------------------------------ |
+| Normal failed check, restart, resume                                           | same worker, accepted                |
+| Check fails again after resume, then resume again                              | accepted                             |
+| Reconcile re-hold, then resume                                                 | accepted                             |
+| Owner `cancel` (prompts nothing, `CANCEL_REQUESTED` kept), then resume         | accepted                             |
+| Clean moved HEAD with useful work, then resume                                 | accepted after ordinary verification |
+| Candidate capture failure, then resume                                         | accepted                             |
+| Foreign caller, busy worker, pending form, changed route, changed native input | refused before any reservation       |
+
+In `interrupted-continuation.test.ts`, I replaced the unit case "completed turn without a failed
+native outcome" (rejected) with an acceptance case. That case also covers a cancelled plan and the
+pending-form refusal. In `runtime-retained-repair.test.ts`, the sibling test now selects attempts
+by task (a two-attempts-in-one-millisecond flake).
+
+### Checks (exit status taken directly from the shell, on `441a18fd8`'s tree)
+
+| Command                                                                                                                                                                                                                                                                                                                    | Exit | Result                            |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | --------------------------------- |
+| `bun run verify`                                                                                                                                                                                                                                                                                                           | 0    | clean                             |
+| `bun test --timeout 120000 src/runner/runtime-retained-repair.test.ts src/runner/interrupted-continuation.test.ts src/runner/failed-resume.test.ts src/runner/retained-repair-recovery/ src/runner/terminal-worker-continuation.test.ts src/runner/runtime-continuation.test.ts src/runner/idle-retained-terminal.test.ts` | 0    | 123 pass, 0 fail, 1824 assertions |
+| 195-test aggregate (same command as earlier)                                                                                                                                                                                                                                                                               | 0    | 195 pass, 0 fail, 2837 assertions |
+| `bun run build:server`                                                                                                                                                                                                                                                                                                     | 0    | built                             |
+| `git diff --check`                                                                                                                                                                                                                                                                                                         | 0    | clean                             |
+
+`bun run verify` reformats `design/reviews/retained-recovery-current-authority-20261129.md`, which
+another lane owns. I restored it and did not commit that formatting.
+
+On the current branch, `failed-check-resume.test.ts` replaces Root's `.cache/driver` probes. Those
+probes import the `check-failure` modules by absolute path, and those modules exist only on the
+WIP branch.
+
+### Audits (advisory)
+
+- Fallow follow-up `5ba042d0-6216-45e9-a681-921dad25d60b` against baseline
+  `50cb6771-adf7-4089-b4bf-886577fc35b5`.
+- `lz-fallow-audit` against `afb1b381c`: verdict `warn`, no introduced errors.
+- One worsened warning: `terminalWorkerContinuationProblem` went from 88 to 95 cyclomatic. It was
+  already far over the limit.
+
+### Limitations
+
+Root owns the 2.4.2 pins, tool typing, Tasks/Open worker, detector follow-up and current-owner
+files. This lane did not edit them. Any typing limitation there is outside this branch and will
+compose at integration. Parent's public retry of LZ-306 from `df191d563` is unaffected. I issued no
+live command, service or window reload, or push.
