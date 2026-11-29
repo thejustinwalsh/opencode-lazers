@@ -12,6 +12,7 @@ import {
   acceptedRetainedRepairFixture,
   deferred,
   drive,
+  driveWithTaskSourceLandings,
   expectNoRecoveryAdmission,
   fixture,
   pauseRecoveryAtWorktrees,
@@ -25,6 +26,45 @@ import {
 import { reproduceUnpromptedRetainedRepairFenceFailure } from "./retained-repair-recovery/fixture.ts"
 
 useRuntimeFixtureCleanup()
+
+test("retained repair of a dependent task reuses its admitted prompt lineage", async () => {
+  const f = fixture({ commit: true })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await driveWithTaskSourceLandings(f, 24)
+  expect(f.store.plan(planID)?.state).toBe("accepted")
+  const original = f.store.attempts(planID).find((attempt) => attempt.task_id === f.tasks[1]!.id)!
+  const worker = f.sessions.get(original.session_id)!
+  Object.assign(worker, {
+    busy: false,
+    pendingInput: false,
+    pendingPermissions: 0,
+    pendingForms: 0,
+    observationUnstable: false,
+  })
+  const prompts = f.events.filter((event) => event.startsWith("prompt:")).length
+  const requested = await f.runtime.command(
+    {
+      requestID: "repair-dependent-retained-worker",
+      planID,
+      action: "retained-repair",
+      taskID: original.task_id,
+      attemptID: original.id,
+      artifact: original.artifact!,
+      reason: "Correct the dependent task using its retained implementation.",
+    },
+    "owner",
+  )
+  expect(requested).toMatchObject({ status: "retained-repair-requested" })
+  await f.runtime.tick()
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === original.id)).toMatchObject({
+    state: "running",
+    session_id: original.session_id,
+    workspace: original.workspace,
+  })
+  expect(f.store.attempts(planID)).toHaveLength(2)
+  expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(prompts + 1)
+})
 
 type UnpromptedFenceState = Awaited<
   ReturnType<typeof reproduceUnpromptedRetainedRepairFenceFailure>
