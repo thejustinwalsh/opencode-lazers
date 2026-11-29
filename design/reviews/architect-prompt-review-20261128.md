@@ -70,3 +70,14 @@ work remain separate implementation work; no readiness claim follows from this r
   3,128 to 1,523 (51.3% fewer). Measurements use the installed `gpt-tokenizer`
   `o200k_base` encoding, not a measured Sol provider bill. They exclude tool
   schemas, source maps, conversation and runtime notices.
+
+## Registered prompt check
+
+After rebuilding and reloading the regular service, `client.agent.get` returned
+the shortened base plus the existing System One guidance: 1,322 words in total,
+including 281 words appended by `src/webgpu/server.ts` and
+`src/webgpu/review-tool.ts`. This review did not change System One. The live
+registered prompt contains supplied-plan review, optional brainstorming,
+`lz-verify-task` and the parallel implementation rule. Native Architect and the
+original LZ-286 worker remain active; the location reports no pending forms.
+These are activation observations, not proof that a future plan will be good.
