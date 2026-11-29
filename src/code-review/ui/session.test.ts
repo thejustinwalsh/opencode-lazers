@@ -3,7 +3,7 @@ import { createRoot } from "solid-js"
 import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
 import type { StructuralDiff } from "../structural/contract.ts"
 import { DIFFTASTIC_VERSION } from "../structural/contract.ts"
-import { estimatedRows, placeholderDiff, ReviewSession } from "./session.ts"
+import { estimatedRows, placeholderDiff, readyFileProjection, ReviewSession } from "./session.ts"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
 import { reviewFingerprint, structuralSourceReference } from "./adapters/identity.ts"
@@ -234,6 +234,39 @@ describe("near", () => {
 })
 
 describe("analysis", () => {
+  test("ready projection preserves renamed paths and readable line fallback", () => {
+    const projection = readyFileProjection({
+      headPath: "src/new.ts",
+      basePath: "src/old.ts",
+      texts: { base: BASE, head: HEAD },
+      matching: undefined,
+      sections: undefined,
+    })
+    expect(projection.structural).toBe(false)
+    expect(projection.view).toMatchObject({
+      phase: "ready",
+      engine: "line",
+      sectionState: "unavailable",
+    })
+  })
+
+  test("ready projection publishes a matching structural diff", () => {
+    const matching = {
+      status: "ready",
+      diff: structural("f1.ts"),
+      reason: null,
+    } as unknown as FileAnalysis
+    const projection = readyFileProjection({
+      headPath: "f1.ts",
+      basePath: "f1.ts",
+      texts: { base: BASE, head: HEAD },
+      matching,
+      sections: undefined,
+    })
+    expect(projection.structural).toBe(true)
+    expect(projection.view).toMatchObject({ phase: "ready", engine: "structural" })
+  })
+
   test("another comparison's result is ignored and falls back to a line diff", async () => {
     const f = fake({
       analysis: (path) => ({ comparisonID: "f".repeat(64), path, diff: structural(path) }),

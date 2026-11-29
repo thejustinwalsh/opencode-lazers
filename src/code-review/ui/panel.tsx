@@ -21,10 +21,9 @@ import { storedState } from "../../details-pane.ts"
 import { Disclosure, Identifiers } from "../../details/index.ts"
 import { createPanelStatus, PanelStatus } from "../../panel-status.tsx"
 import { lineSpan } from "./model/anchor.ts"
-import type { DiscussIntent, ReviewAnchor, ReviewRequest } from "./model/anchor.ts"
-import { effectiveReviewStatus, sourceIdentity, splitPath } from "./model/files.ts"
+import type { ReviewRequest } from "./model/anchor.ts"
+import { effectiveReviewStatus, splitPath } from "./model/files.ts"
 import type { ReviewFile } from "./model/files.ts"
-import { excerptOf } from "./model/source-text.ts"
 import { fromLineSelection, fromTextSelection } from "./model/selection.ts"
 import type { CodeSelection } from "./model/selection.ts"
 import { ReviewCodeView } from "./renderer/code-view.tsx"
@@ -32,7 +31,7 @@ import type { ReviewCodeViewHandle } from "./renderer/code-view.tsx"
 import { acquireHighlighter } from "./renderer/highlighter.ts"
 import { ReviewSession } from "./session.ts"
 import type { FileView } from "./session.ts"
-import { discussReviewSelection, reviewDiscussHost } from "./adapters/discussion.ts"
+import { reviewDiscussHost } from "./adapters/discussion.ts"
 import { initialReviewView, reviewStores } from "./state.ts"
 import { selectedResolveRequest } from "./model/request.ts"
 import type { Revision } from "./model/request.ts"
@@ -40,26 +39,44 @@ import {
   sinceBaseChoices,
   sinceBaseRequest,
   sinceBaseValue,
+  sinceHeadValue,
+  sinceHeadRequest,
   sinceHeadChoices,
 } from "./model/since-options.ts"
 import { reviewModeOptions } from "./model/mode-options.ts"
-import type { ReviewView } from "./state.ts"
+import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
-import type { IntegrationTarget, ReviewTransport } from "./transport.ts"
+import type { ReviewTransport } from "./transport.ts"
+import type { CodeReviewIntegration } from "../integrations/contract.ts"
+import { IntegratedTargetLine, TargetLine } from "./integrations/presentation.tsx"
+import { integrationLabel } from "./integrations/label.ts"
+import { loadIntegrationPage } from "./integrations/paging.ts"
 import { createRetainedChoices } from "./loading/retained-choices.ts"
-import { reviewPinState } from "./adapters/navigation.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
 import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
 import { applyReviewTarget } from "./loading/navigation.ts"
-import { comparisonMatchesRequest } from "./adapters/comparison-request.ts"
+import {
+  comparisonSelectionMismatch,
+  reviewTargetIsOutdated,
+  selectedReviewComparison,
+} from "./adapters/comparison-selection.ts"
 import { ReviewControls } from "./components/review-controls.tsx"
 import { readingImportance } from "./reading/importance.ts"
 import { createChangeTraversal } from "./reading/change-traversal.ts"
 import { ReadingFileRow } from "./reading/file-row.tsx"
+import { exactSymbolForRange } from "./sections/loading.ts"
+import { navigateToCorrectiveIntegration } from "./discussions/correction-navigation.ts"
+import { reviewThreadRequestID } from "./discussions/request-id.ts"
+import { selectionAnchor } from "./discussions/selection-anchor.ts"
+import { prepareDiscussionDraft as prepareReviewDiscussionDraft } from "./discussions/draft-preparation.ts"
+import { selectedThreadForAnchor } from "./discussions/selected-thread.ts"
+import { DiscussionList } from "./components/discussion-list.tsx"
+import type { CodeReviewThread } from "../discussions/contract.ts"
 
 export type ReviewContext = SetupContext<{ stores: typeof reviewStores }>
 
 export type ReviewOpeners = {
+  openReview?(session: PanelProps["session"], target: ReviewOpenRequest): void
   openTask(
     session: PanelProps["session"],
     target: { projectDirectory: string; taskID: string },
@@ -91,6 +108,14 @@ function Counts(props: { view: FileView }) {
     <Show when={props.view.phase === "ready" ? props.view : undefined}>
       {(ready) => (
         <span class="lz-review-counts">
+          <Show when={ready().sectionState !== "ready"}>
+            <span
+              class="lz-review-file-note"
+              title="Structural sections are unavailable; the source remains readable as a line diff."
+            >
+              Sections unavailable
+            </span>
+          </Show>
           <Show when={ready().added > 0}>
             <span class="lz-review-added">+{ready().added}</span>
           </Show>
@@ -235,7 +260,10 @@ export function ReviewPanel(
     () => {
       const t = transport()
       const input = request()
-      return t && input && input.mode !== "task"
+      return t &&
+        input &&
+        (input.mode !== "task" || input.comparisonID !== undefined) &&
+        !view().integrationID
         ? { t, input, key: JSON.stringify(input), retry: retries() }
         : undefined
     },
@@ -250,56 +278,70 @@ export function ReviewPanel(
     return id && latest?.key === `${id}\u0000${retries()}` ? latest.comparison : undefined
   }
   const selectedComparisonResult = () => {
+    const integrationID = view().integrationID
+    if (integrationID) {
+      const latest = integratedComparison.latest
+      return latest?.key === `${taskID()}\u0000${integrationID}`
+        ? latest.result.comparison
+        : undefined
+    }
     const input = request()
     if (!input) return undefined
-    if (input.mode === "task") return latestTaskResult()
+    if (input.mode === "task" && !input.comparisonID) return latestTaskResult()
     const latest = comparison.latest
     return latest?.key === `${JSON.stringify(input)}\u0000${retries()}`
       ? latest.comparison
       : undefined
   }
   const selectedComparison = () => {
-    const input = request()
-    const resolved = selectedComparisonResult()
-    return input &&
-      resolved &&
-      resolved.identity.projectID === current()?.projectID &&
-      comparisonMatchesRequest(resolved, input, revisions(), choices.baselines())
-      ? resolved
-      : undefined
+    return selectedReviewComparison({
+      resolved: selectedComparisonResult(),
+      projectID: current()?.projectID,
+      taskID: taskID(),
+      integrationID: view().integrationID,
+      integrationKey: integratedComparison.latest?.key,
+      request: request(),
+      revisions: revisions(),
+      baselines: choices.baselines(),
+    })
   }
   const comparisonMismatch = () => {
-    const input = request()
-    const resolved = selectedComparisonResult()
-    return Boolean(
-      input &&
-      resolved &&
-      (resolved.identity.projectID !== current()?.projectID ||
-        !comparisonMatchesRequest(resolved, input, revisions(), choices.baselines())),
-    )
+    return comparisonSelectionMismatch({
+      resolved: selectedComparisonResult(),
+      projectID: current()?.projectID,
+      taskID: taskID(),
+      integrationID: view().integrationID,
+      integrationKey: integratedComparison.latest?.key,
+      request: request(),
+      revisions: revisions(),
+      baselines: choices.baselines(),
+    })
   }
   const comparisonLoading = () =>
-    request()?.mode === "task" ? latestTaskComparison.loading : comparison.loading
+    view().integrationID
+      ? integratedComparison.loading
+      : request()?.mode === "task" && !request()?.comparisonID
+        ? latestTaskComparison.loading
+        : comparison.loading
   const comparisonError = () =>
-    request()?.mode === "task" ? latestTaskComparison.error : comparison.error
+    view().integrationID
+      ? integratedComparison.error
+      : request()?.mode === "task" && !request()?.comparisonID
+        ? latestTaskComparison.error
+        : comparison.error
   const targetIsOutdated = () => {
-    const target = view().target
-    const resolved = selectedComparisonResult()
-    const currentRequest = request()
-    return (
-      reviewPinState({
-        pinnedTarget: Boolean(target?.pinned || target?.comparisonID),
-        ...(target?.comparisonID ? { pinnedComparisonID: target.comparisonID } : {}),
-        requestReady: currentRequest !== undefined,
-        loading: comparisonLoading(),
-        ...(resolved ? { resolved } : {}),
-        requestMatches: Boolean(
-          resolved &&
-          currentRequest &&
-          comparisonMatchesRequest(resolved, currentRequest, revisions(), choices.baselines()),
-        ),
-      }) === "outdated"
-    )
+    return reviewTargetIsOutdated({
+      resolved: selectedComparisonResult(),
+      projectID: current()?.projectID,
+      taskID: taskID(),
+      integrationID: view().integrationID,
+      integrationKey: integratedComparison.latest?.key,
+      request: request(),
+      revisions: revisions(),
+      baselines: choices.baselines(),
+      target: view().target,
+      loading: comparisonLoading(),
+    })
   }
   const lineage = createLatest(
     () => {
@@ -308,6 +350,84 @@ export function ReviewPanel(
       return t?.lineage && id ? { t, id } : undefined
     },
     ({ t, id }, signal) => t.lineage!(id, signal),
+  )
+  const integrationCatalog = createLatest(
+    () => {
+      const t = transport()
+      const id = taskID()
+      return t?.integrations && id ? { t, id, retry: retries() } : undefined
+    },
+    async ({ t, id }, signal) => {
+      const page = await t.integrations!.list(id, null, signal)
+      signal.throwIfAborted()
+      return { taskID: id, integrations: page.integrations, nextCursor: page.nextCursor }
+    },
+  )
+  const [moreIntegrations, setMoreIntegrations] = createSignal<CodeReviewIntegration[]>([])
+  const [moreIntegrationCursor, setMoreIntegrationCursor] = createSignal<{
+    createdAt: number
+    integrationID: string
+  } | null>(null)
+  const [moreIntegrationsLoading, setMoreIntegrationsLoading] = createSignal(false)
+  const [moreIntegrationsError, setMoreIntegrationsError] = createSignal("")
+  createEffect(
+    on(
+      () => `${taskID() ?? ""}\u0000${retries()}`,
+      () => {
+        setMoreIntegrations([])
+        setMoreIntegrationCursor(null)
+        setMoreIntegrationsLoading(false)
+        setMoreIntegrationsError("")
+      },
+    ),
+  )
+  createEffect(() => {
+    const latest = integrationCatalog.latest
+    if (latest?.taskID === taskID() && moreIntegrations().length === 0)
+      setMoreIntegrationCursor(latest.nextCursor)
+  })
+  const loadMoreIntegrations = async () => {
+    const t = transport()
+    const id = taskID()
+    const cursor = moreIntegrationCursor()
+    if (!t?.integrations || !id || !cursor || moreIntegrationsLoading()) return
+    const retry = retries()
+    setMoreIntegrationsLoading(true)
+    setMoreIntegrationsError("")
+    const result = await loadIntegrationPage({
+      transport: t.integrations,
+      taskID: id,
+      cursor,
+      signal: ctx.signal,
+      isCurrent: () =>
+        taskID() === id &&
+        transport() === t &&
+        retries() === retry &&
+        moreIntegrationCursor() === cursor,
+      existing: () => [
+        ...(integrationCatalog.latest?.taskID === id ? integrationCatalog.latest.integrations : []),
+        ...moreIntegrations(),
+      ],
+    })
+    if (result.status === "page") {
+      setMoreIntegrations((rows) => [...rows, ...result.integrations])
+      setMoreIntegrationCursor(result.nextCursor)
+    } else if (result.status === "error") setMoreIntegrationsError(result.message)
+    setMoreIntegrationsLoading(false)
+  }
+  const integratedComparison = createLatest(
+    () => {
+      const t = transport()
+      const id = taskID()
+      const integrationID = view().integrationID
+      return t?.integrations && id && integrationID
+        ? { t, id, integrationID, key: `${id}\u0000${integrationID}` }
+        : undefined
+    },
+    async ({ t, id, integrationID, key }, signal) => ({
+      key,
+      result: await t.integrations!.resolve(id, integrationID, signal),
+    }),
   )
 
   // One session per resolved comparison; a newer comparison replaces it and aborts its reads.
@@ -397,30 +517,7 @@ export function ReviewPanel(
     if (next && !(view().open ?? false)) save({ open: true })
   }
 
-  const anchor = createMemo((): ReviewAnchor | undefined => {
-    const s = session()
-    const picked = selection()
-    if (!s || !picked) return undefined
-    const file = s.file(picked.path)
-    const texts = s.textsOf(picked.path)
-    const side = picked.side === "base" ? file?.base : file?.head
-    const text = picked.side === "base" ? texts?.base : texts?.head
-    if (!file || !side || text === null || text === undefined) return undefined
-    const identity = s.comparison.identity
-    return {
-      source: sourceIdentity(s.comparison, file.path, side),
-      baseRevision: identity.baseRevision,
-      headRevision: identity.headRevision,
-      snapshotID: identity.snapshotID,
-      startLine: picked.startLine,
-      endLine: picked.endLine,
-      ...(picked.startChar !== undefined && picked.endChar !== undefined
-        ? { startChar: picked.startChar, endChar: picked.endChar }
-        : {}),
-      excerpt: excerptOf(text, picked),
-      createdAt: Math.floor(Date.now() / 1000),
-    }
-  })
+  const anchor = createMemo(() => selectionAnchor(session(), selection()))
 
   const reference = () => task.latest?.reference || view().reference || ""
   const title = () => task.latest?.title || selectedComparison()?.taskTitle || ""
@@ -452,23 +549,98 @@ export function ReviewPanel(
       setMarkingReviewed(false)
     }
   }
-  const discuss = async (intent: DiscussIntent) => {
-    const s = session()
-    if (!s) return
-    await discussReviewSelection({
-      host: reviewDiscussHost(ctx),
-      anchor: anchor(),
-      session: s,
-      projectID: current()?.projectID,
-      request: view().request,
-      reference: reference(),
-      title: title(),
-      origin: ctx.id,
-      server: props.session.server.id,
-      architectSessionID: task.latest?.architectSessionID ?? null,
-      intent,
-      notify: setNotice,
+  const createDiscussion = async (): Promise<CodeReviewThread | undefined> => {
+    const t = transport()
+    const pinned = anchor()
+    if (!t?.discussions || !pinned?.range) {
+      setNotice("Select readable source text before starting a discussion.")
+      return undefined
+    }
+    const comparisonID = pinned.source.comparisonID
+    try {
+      const [symbol, requestID] = await Promise.all([
+        exactSymbolForRange(t, pinned.source, pinned.range, ctx.signal).catch(() => undefined),
+        reviewThreadRequestID(pinned.source, pinned.range),
+      ])
+      const thread = await t.discussions.createThread(
+        {
+          source: pinned.source,
+          range: pinned.range,
+          ...(symbol ? { symbol } : {}),
+          requestID,
+        },
+        ctx.signal,
+      )
+      if (selectedComparison()?.identity.comparisonID !== comparisonID) {
+        setNotice(
+          "The discussion was created on its pinned source; the selected comparison changed.",
+        )
+        return thread
+      }
+      save({ discussionThreadID: thread.id, open: true })
+      setNotice("Discussion created from the server-pinned source.")
+      return thread
+    } catch (error) {
+      setNotice(
+        `Could not start discussion: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return undefined
+    }
+  }
+  const prepareDiscussionDraft = async (
+    thread: CodeReviewThread,
+    intent: "ask" | "request-fix",
+  ) => {
+    const discussions = transport()?.discussions
+    if (!discussions) {
+      setNotice("Durable review discussions are unavailable.")
+      return
+    }
+    setNotice(
+      await prepareReviewDiscussionDraft({
+        discussions,
+        host: reviewDiscussHost(ctx),
+        serverID: props.session.server.id,
+        thread,
+        intent,
+        title: title(),
+        origin: ctx.id,
+        signal: ctx.signal,
+      }),
+    )
+  }
+  const discuss = async (intent: "ask" | "request-fix") => {
+    const pinned = anchor()
+    const discussions = transport()?.discussions
+    const thread =
+      (await selectedThreadForAnchor({
+        discussions,
+        threadID: view().discussionThreadID,
+        anchor: pinned,
+        signal: ctx.signal,
+      })) ?? (await createDiscussion())
+    if (thread) await prepareDiscussionDraft(thread, intent)
+  }
+  const linkCorrection = async (threadID: string, correctionTaskID: string) => {
+    const d = transport()?.discussions
+    if (!d) throw new Error("Durable review discussions are unavailable")
+    await d.linkCorrection(threadID, correctionTaskID, crypto.randomUUID(), ctx.signal)
+    return d.getThread(threadID, ctx.signal)
+  }
+  const openCorrectionIntegration = async (thread: CodeReviewThread) => {
+    const correctionTaskID = thread.correctionTaskID
+    const integrations = transport()?.integrations
+    const location = current()
+    if (!correctionTaskID || !integrations || !location) return
+    const message = await navigateToCorrectiveIntegration({
+      transport: integrations,
+      taskID: correctionTaskID,
+      projectDirectory: location.project,
+      threadID: thread.id,
+      signal: ctx.signal,
+      openReview: (target) => props.openers.openReview?.(props.session, target),
     })
+    if (message) setNotice(message)
   }
 
   // A navigation (from Tasks, a link, a composer chip): show its file and lines once loaded.
@@ -562,6 +734,8 @@ export function ReviewPanel(
       choices.historyMoreError(),
       choices.baselineMoreError(),
       comparisonError(),
+      integrationCatalog.error,
+      moreIntegrationsError(),
       session()?.error(),
     ].filter(Boolean)
     return errors.length ? String((errors[0] as Error)?.message ?? errors[0]) : undefined
@@ -610,6 +784,43 @@ export function ReviewPanel(
       revisions: revisions(),
       attempts: attemptOptions(),
     })
+  const sinceHeadSelection = () => sinceHeadValue(view().request)
+  const integrationEntries = () => {
+    const latest = integrationCatalog.latest
+    return [...(latest?.taskID === taskID() ? latest.integrations : []), ...moreIntegrations()]
+  }
+  const integrationOptions = () => {
+    const entries = integrationEntries()
+    if (!entries.length && !view().integrationID) return []
+    const options = [
+      { value: "", label: "Source comparison (attempt or plan)" },
+      ...entries.map((entry) => ({
+        value: entry.id,
+        label: integrationLabel(entry),
+      })),
+    ]
+    const selected = view().integrationID
+    return selected && !options.some((option) => option.value === selected)
+      ? [{ value: selected, label: "Previously selected integration" }, ...options]
+      : options
+  }
+  const chooseIntegration = (integrationID: string) =>
+    save({ integrationID: integrationID || undefined, topPath: "" })
+  const selectedIntegratedResult = () => {
+    const integrationID = view().integrationID
+    const latest = integratedComparison.latest
+    return integrationID && latest?.key === `${taskID()}\u0000${integrationID}`
+      ? latest.result
+      : undefined
+  }
+  const chooseSinceHead = (value: string) =>
+    batch(() =>
+      save({
+        request: sinceHeadRequest(value, chosen()),
+        integrationID: undefined,
+        topPath: "",
+      }),
+    )
 
   const modeOptions = createMemo(() => {
     return reviewModeOptions({
@@ -632,7 +843,14 @@ export function ReviewPanel(
     })
     if (next) setRequest(next)
   }
-  const setRequest = (next: ReviewRequest) => batch(() => save({ request: next, topPath: "" }))
+  const setRequest = (next: ReviewRequest) =>
+    batch(() =>
+      save({
+        request: { ...next, comparisonID: undefined },
+        integrationID: undefined,
+        topPath: "",
+      }),
+    )
 
   const fileHeader = (path: string) => {
     const s = session()
@@ -713,6 +931,10 @@ export function ReviewPanel(
     )
   }
 
+  createEffect(() => {
+    if (view().discussionThreadID && !view().open) save({ open: true })
+  })
+
   return (
     <div
       class="lz-review"
@@ -791,6 +1013,11 @@ export function ReviewPanel(
               attemptOptions={attemptOptions()}
               sinceBaseOptions={sinceBaseOptions()}
               sinceHeadOptions={sinceHeadOptions()}
+              sinceHeadValue={sinceHeadSelection()}
+              integrationOptions={integrationOptions()}
+              integrationID={view().integrationID}
+              integrationsHaveMore={Boolean(moreIntegrationCursor())}
+              integrationsMoreLoading={moreIntegrationsLoading()}
               currentSinceBaseValue={currentSinceBaseValue()}
               latestAttemptID={latestRetainedAttemptID()}
               historyHasMore={choices.historyHasMore()}
@@ -802,6 +1029,9 @@ export function ReviewPanel(
               markingReviewed={markingReviewed()}
               setRequest={setRequest}
               chooseSinceBase={chooseSinceBase}
+              chooseSinceHead={chooseSinceHead}
+              chooseIntegration={chooseIntegration}
+              loadMoreIntegrations={() => void loadMoreIntegrations()}
               loadMoreAttempts={() => void choices.loadMoreAttempts()}
               loadMoreBaselines={() => void choices.loadMoreBaselines()}
               markReviewed={() => void markReviewed()}
@@ -828,7 +1058,12 @@ export function ReviewPanel(
               />
             </Ui.Tooltip>
           </div>
-          <Show when={lineage.latest}>{(target) => <TargetLine target={target()} />}</Show>
+          <Show when={selectedIntegratedResult()}>
+            {(result) => <IntegratedTargetLine result={result()} />}
+          </Show>
+          <Show when={!view().integrationID && lineage.latest}>
+            {(target) => <TargetLine target={target()} />}
+          </Show>
         </Show>
       </header>
 
@@ -907,12 +1142,15 @@ export function ReviewPanel(
             onOpen={(open) => save({ open })}
             onSize={(size) => save({ size })}
             empty="Select lines to discuss them"
-            disabled={!anchor()}
+            disabled={!anchor() && !view().discussionThreadID}
             header={selectionHeader()}
             label="Resize selection details"
             actions={
               <Show when={anchor()}>
                 <div class="lz-review-actions">
+                  <Ui.Button size="small" variant="ghost" onClick={() => void createDiscussion()}>
+                    Start discussion
+                  </Ui.Button>
                   <Ui.Button
                     size="small"
                     variant="ghost"
@@ -925,7 +1163,7 @@ export function ReviewPanel(
                     size="small"
                     variant="neutral"
                     icon="pencil-line"
-                    onClick={() => void discuss("fix")}
+                    onClick={() => void discuss("request-fix")}
                   >
                     Request fix
                   </Ui.Button>
@@ -977,6 +1215,29 @@ export function ReviewPanel(
                             pool={highlightState().pool}
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
+                            onSectionSelect={(section) => {
+                              const currentHandle = handle()
+                              const sectionSide =
+                                section.side === "base" ? "deletions" : "additions"
+                              const range = {
+                                start: section.range.startLine,
+                                end: section.range.endLine,
+                                side: sectionSide,
+                              } as const
+                              currentHandle?.select({ id: section.itemID, range })
+                              currentHandle?.scrollTo({
+                                type: "range",
+                                id: section.itemID,
+                                range,
+                                align: "center",
+                              })
+                              select({
+                                path: section.itemID,
+                                side: section.side,
+                                startLine: section.range.startLine,
+                                endLine: section.range.endLine,
+                              })
+                            }}
                             onRendered={onRendered}
                             ref={setHandle}
                           />
@@ -1013,6 +1274,33 @@ export function ReviewPanel(
                   </Disclosure>
                 </div>
               )}
+            </Show>
+            <Show when={selectedComparison() && taskID()}>
+              <DiscussionList
+                transport={transport()?.discussions}
+                taskID={taskID()!}
+                comparisonID={selectedComparison()!.identity.comparisonID}
+                selectedThreadID={view().discussionThreadID}
+                onSelectThread={(discussionThreadID) => save({ discussionThreadID })}
+                onPrepareDraft={(thread, intent) => void prepareDiscussionDraft(thread, intent)}
+                onLinkCorrection={linkCorrection}
+                onOpenCorrection={(thread) => void openCorrectionIntegration(thread)}
+                onNavigate={(located) =>
+                  save({
+                    target: {
+                      requestID: crypto.randomUUID(),
+                      path: located.source.path,
+                      side: located.source.side,
+                      startLine: located.range.startLine,
+                      endLine: located.range.endLine,
+                      comparisonID: located.source.comparisonID,
+                      pinned: true,
+                    },
+                    open: true,
+                  })
+                }
+                notify={setNotice}
+              />
             </Show>
           </DetailsPane>
         </Match>
@@ -1061,15 +1349,6 @@ export function ReviewPanel(
       </div>
     )
   }
-}
-
-function TargetLine(props: { target: IntegrationTarget }) {
-  return (
-    <div class="lz-review-target" title="Where this task's work lands">
-      <span class="lz-review-mono">{props.target.branch}</span>
-      <Show when={props.target.pullRequest}>{(pull) => <span> · PR #{pull().number}</span>}</Show>
-    </div>
-  )
 }
 
 export type { CodeReviewComparison }

@@ -8,14 +8,19 @@ export function checkedComparison(
   projectID: string,
 ): CodeReviewComparison {
   const identity = comparison.identity
-  const matchesSelection =
-    identity.projectID === projectID &&
-    identity.taskID === request.taskID &&
-    identity.mode === request.mode &&
-    (request.mode !== "attempt" || identity.attemptID === request.attemptID) &&
-    (request.mode !== "plan" || identity.planID === request.planID) &&
-    (request.mode !== "since" || identity.attemptID === request.headAttemptID) &&
-    (request.mode !== "live" || !request.attemptID || identity.attemptID === request.attemptID)
+  const matchesSelection = request.comparisonID
+    ? identity.projectID === projectID &&
+      identity.taskID === request.taskID &&
+      identity.comparisonID === request.comparisonID
+    : identity.projectID === projectID &&
+      identity.taskID === request.taskID &&
+      identity.mode === request.mode &&
+      (request.mode !== "attempt" || identity.attemptID === request.attemptID) &&
+      (request.mode !== "plan" || identity.planID === request.planID) &&
+      (request.mode !== "since" ||
+        request.headComparisonID !== undefined ||
+        identity.attemptID === request.headAttemptID) &&
+      (request.mode !== "live" || !request.attemptID || identity.attemptID === request.attemptID)
   if (!matchesSelection)
     throw new Error("The server returned a comparison for a different project or selection.")
   return comparison

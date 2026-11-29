@@ -12,6 +12,8 @@ const comparison = {
 const file = {
   path: "src/file.ts",
   status: "modified",
+  baseInventory: { path: "src/file.ts" },
+  headInventory: { path: "src/file.ts" },
   base: { side: "base" },
   head: { side: "head" },
 } as unknown as ReviewFile
@@ -38,6 +40,7 @@ function harness(
       },
     },
     file: (path: string) => (path === file.path ? file : undefined),
+    files: () => [file],
     ensure: async () => ensure(),
     view: () =>
       input.phase === "failed"

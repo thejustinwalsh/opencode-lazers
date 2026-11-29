@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { CodeViewLineSelection } from "@pierre/diffs"
-import { fromLineSelection } from "./selection.ts"
+import { fromLineSelection, sourceRangeForSelection } from "./selection.ts"
 
 const sel = (range: Record<string, unknown>) =>
   ({ id: "src/a.ts", range }) as unknown as CodeViewLineSelection
@@ -31,5 +31,37 @@ describe("fromLineSelection", () => {
   })
   test("uses endSide when side is absent", () => {
     expect(fromLineSelection(sel({ start: 1, end: 1, endSide: "deletions" }))?.side).toBe("base")
+  })
+})
+
+describe("sourceRangeForSelection", () => {
+  test("uses whole-line ranges for gutter selections and exact UTF-16 columns for text", () => {
+    expect(sourceRangeForSelection("alpha\nβeta\n", { startLine: 1, endLine: 2 })).toEqual({
+      startLine: 1,
+      endLine: 2,
+      startCol: 0,
+      endCol: 4,
+    })
+    expect(
+      sourceRangeForSelection("alpha\nβeta\n", {
+        startLine: 2,
+        endLine: 2,
+        startChar: 1,
+        endChar: 3,
+      }),
+    ).toEqual({ startLine: 2, endLine: 2, startCol: 1, endCol: 3 })
+  })
+
+  test("does not create empty, out-of-bounds or unavailable anchors", () => {
+    expect(sourceRangeForSelection("\n", { startLine: 1, endLine: 1 })).toBeUndefined()
+    expect(sourceRangeForSelection("one", { startLine: 2, endLine: 2 })).toBeUndefined()
+    expect(
+      sourceRangeForSelection("one", {
+        startLine: 1,
+        endLine: 1,
+        startChar: 2,
+        endChar: 2,
+      }),
+    ).toBeUndefined()
   })
 })

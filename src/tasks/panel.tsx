@@ -13,7 +13,7 @@ import {
 } from "@opencode/plugin/gui"
 import { refusalMessage } from "../audit/fallow-refusal.ts"
 import { linkSignal, linkedSession } from "../link-host.ts"
-import type { PanelProps, SetupContext } from "@opencode/plugin/gui"
+import type { PanelProps, SessionRef, SetupContext } from "@opencode/plugin/gui"
 import { createVirtualizer, defaultRangeExtractor } from "@tanstack/solid-virtual"
 import { Schema } from "effect"
 import {
@@ -33,6 +33,7 @@ import {
 import type { Accessor, JSX } from "solid-js"
 import type { TaskProposal } from "../task.ts"
 import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
+import type { CodeReviewSide } from "../code-review/source-contract.ts"
 import { changesLabels } from "../code-review/ui/labels.ts"
 import { Tasks } from "./contract.ts"
 import { Streams } from "../streams/contract.ts"
@@ -56,6 +57,7 @@ import { sizeFromLegacySplit, storedState } from "../details-pane.ts"
 import { createPanelStatus, PanelSkeleton, PanelStatus } from "../panel-status.tsx"
 import { taskTitle, taskHeading, sourcePlanLine } from "./presentation.ts"
 import { createTaskLinkHandler, taskMarkdownLink } from "./links.ts"
+import { reviewOpenRequest } from "./review-links.ts"
 import { StartFeedback, ScrollRestoration, canStart } from "./panel-view.ts"
 import {
   attentionLabel,
@@ -197,12 +199,19 @@ export type TaskRadarRequest = {
 export type TaskRadarOpener = (session: PanelProps["session"], target: TaskRadarRequest) => void
 /** Opens Review on a task's retained code changes. */
 export type TaskReviewOpener = (
-  session: PanelProps["session"],
+  session: SessionRef,
   target: {
     projectDirectory: string
     taskID: string
     reference?: string
     request?: ReviewRequest
+    comparisonID?: string
+    threadID?: string
+    path?: string
+    side?: CodeReviewSide
+    startLine?: number
+    endLine?: number
+    pinned?: boolean
   },
 ) => void
 
@@ -2576,6 +2585,8 @@ export function setupTaskPanel(
           }
         })
         ctx.layout.open(`${ctx.id}:tasks`, session, { tab: "select" })
+        if (target.review)
+          openReview?.(session, reviewOpenRequest({ ...target, review: target.review }))
       },
     }),
   )

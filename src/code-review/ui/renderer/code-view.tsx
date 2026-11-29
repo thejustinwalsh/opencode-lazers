@@ -14,8 +14,10 @@ import type { JSX } from "solid-js"
 import { captureReadingAnchor, restoreReadingAnchor } from "../reading/anchor.ts"
 import type { ReadingAnchor, ReadingViewport } from "../reading/anchor.ts"
 import { FALLBACK_ATTRIBUTE, HOST_SYNTAX_THEME, bridgeStyle, reviewShadowCSS } from "./theme.ts"
+import type { ReviewSectionAnnotation } from "../sections/annotations.ts"
+import { sectionAnnotationLabel } from "../sections/annotations.ts"
 
-export type ReviewItem = CodeViewDiffItem<undefined>
+export type ReviewItem = CodeViewDiffItem<ReviewSectionAnnotation>
 
 /** Height of a file header row, in px; Pierre reserves it for each file before it mounts. */
 export const FILE_HEADER_HEIGHT = 32
@@ -53,6 +55,7 @@ export function ReviewCodeView(props: {
   fallback: ReadonlySet<string>
   header(id: string): JSX.Element
   onSelection(selection: CodeViewLineSelection | null): void
+  onSectionSelect?(section: ReviewSectionAnnotation): void
   /** After Pierre drew: which files are mounted now. */
   onRendered(ids: string[]): void
   onScroll?(scrollTop: number): void
@@ -61,7 +64,7 @@ export function ReviewCodeView(props: {
   label: string
 }): JSX.Element {
   let host: HTMLDivElement | undefined
-  let view: CodeView<undefined, undefined> | undefined
+  let view: CodeView<ReviewSectionAnnotation, undefined> | undefined
   let off = () => {}
   const headers = new Map<string, { element: HTMLElement; dispose(): void; key: unknown }>()
 
@@ -151,7 +154,7 @@ export function ReviewCodeView(props: {
       if (item.element.shadowRoot) visit(item.element.shadowRoot)
   }
 
-  const options = (): CodeViewOptions<undefined, undefined> => ({
+  const options = (): CodeViewOptions<ReviewSectionAnnotation, undefined> => ({
     theme: { dark: HOST_SYNTAX_THEME, light: HOST_SYNTAX_THEME },
     themeType: props.mode,
     preferredHighlighter: "shiki-js",
@@ -169,6 +172,26 @@ export function ReviewCodeView(props: {
     lineHoverHighlight: "both",
     unsafeCSS: reviewShadowCSS(props.mode),
     renderCustomHeader: (_fileDiff, context) => headerFor(context.item.id),
+    renderAnnotation: (annotation) => {
+      const element = document.createElement("div")
+      element.className = "lz-review-section-annotation"
+      const button = document.createElement("button")
+      button.type = "button"
+      button.className = "lz-review-section-button"
+      button.textContent =
+        annotation.metadata.sectionKind === "symbol"
+          ? `${annotation.metadata.change} · ${annotation.metadata.name}`
+          : `Outside declarations · +${annotation.metadata.additions} −${annotation.metadata.deletions}`
+      button.setAttribute("aria-label", `Go to ${sectionAnnotationLabel(annotation.metadata)}`)
+      button.title = `${sectionAnnotationLabel(annotation.metadata)}${
+        annotation.metadata.side === "base"
+          ? ` · after: ${annotation.metadata.headPath ?? "removed"}`
+          : ` · before: ${annotation.metadata.basePath ?? "added"}`
+      }`
+      button.addEventListener("click", () => props.onSectionSelect?.(annotation.metadata))
+      element.append(button)
+      return element
+    },
     onSelectedLinesChange: (selection) => props.onSelection(selection),
     onPostRender: () => {
       markFallback()
@@ -186,7 +209,7 @@ export function ReviewCodeView(props: {
 
   onMount(() => {
     if (!host) return
-    view = new CodeView<undefined, undefined>(options(), props.pool)
+    view = new CodeView<ReviewSectionAnnotation, undefined>(options(), props.pool)
     view.setup(host)
     view.setItems(untrack(() => props.items))
     view.render(true)
@@ -195,9 +218,14 @@ export function ReviewCodeView(props: {
       scrollTo: (target) => view?.scrollTo(target),
       updateItem: (item) => {
         if (!view) return
+        const anchor = captureAnchor()
         view.updateItem(item)
         // An item on screen draws now, so a reader's scroll before the next frame is not undone.
         if (view.getRenderedItems().some((rendered) => rendered.id === item.id)) view.render(true)
+        restoreAnchor(
+          anchor,
+          untrack(() => props.items),
+        )
       },
       select: (selection) =>
         selection ? view?.setSelectedLines(selection) : view?.clearSelectedLines(),
@@ -264,7 +292,7 @@ export function ReviewCodeView(props: {
         const anchor = captureAnchor()
         off()
         view.cleanUp()
-        view = new CodeView<undefined, undefined>(options(), pool)
+        view = new CodeView<ReviewSectionAnnotation, undefined>(options(), pool)
         view.setup(host)
         view.setItems(untrack(() => props.items))
         view.render(true)
