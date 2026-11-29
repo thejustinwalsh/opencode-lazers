@@ -81,3 +81,14 @@ analyzer scans were repeated.
   165 expects across 9 files; `bun run build:gui` 0; `git diff --check` 0. No fixes needed.
 - Desktop caveat unchanged: the original `replaceChild` `NotFoundError` is unreproduced and
   unexplained; the regular Desktop probe has not run.
+
+## Second target reconciliation (registered Auditor, same session)
+
+- Composition tested: `f9dfdd535`, Architect's merge of main `0e5a4957d` (completed-task
+  Auditor boundary repair) into `c86fd1350`. `git diff c86fd1350..f9dfdd535` touches only
+  `src/runner/roles.ts` and `src/runner/roles.test.ts`; renderer, tests in review scope and
+  GUI code unchanged, so the renderer suite and GUI build from `f3f7afede` were not rerun.
+- Checks (direct exit codes): `bun test --timeout 120000 src/runner/roles.test.ts` 0,
+  2 pass / 0 fail / 46 expects; `bun run verify` 0; `git diff --check` 0.
+- Desktop caveat unchanged: the original `replaceChild` `NotFoundError` is unreproduced and
+  unexplained; the regular Desktop probe has not run.
