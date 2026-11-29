@@ -1,5 +1,8 @@
 import type { Plugin } from "@opencode/plugin/effect"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
+import { isAbsolute } from "node:path"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { TaskRepository } from "../storage.ts"
 import { Projects } from "./contract.ts"
@@ -8,6 +11,8 @@ import type {
   ProfileRevisionView,
   ProfileView,
   ProjectScope,
+  CapacityScope,
+  CapacityStatusView,
   SetupStartedView,
   SetupStatusView,
   ProjectsListing,
@@ -26,17 +31,16 @@ import {
   projectSettings,
   setGlobalSetting,
   setProjectSetting,
+  setRootCapacityLimit,
+  clearRootCapacityLimit,
 } from "./settings.ts"
+import { capacityStatus } from "../runner/capacity/status.ts"
+import { physicalWorkspaceKey } from "../runner/plan-workspace/binding.ts"
 import { repoMapSource } from "../context/repo-map-store.ts"
 import { credentialLikeEnv, parseProfile, profileDiff } from "./profile.ts"
 import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
-import {
-  activeProfileForKey,
-  activateRevision,
-  ProfileStoreError,
-  profileRevisions,
-} from "./profile-store.ts"
+import { activeProfileForKey, activateRevision, profileRevisions } from "./profile-store.ts"
 import type { ProfileRevisionRow } from "./profile-store.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
 import type { ProjectsDefaults } from "./overview-store.ts"
@@ -46,7 +50,7 @@ type Controls = TaskRepository
 const refuse = (
   refusal: Extract<ProjectsOutcome, { ok: false }>["refusal"],
   message: string,
-): ProjectsOutcome => ({ ok: false, refusal, message })
+): Extract<ProjectsOutcome, { ok: false }> => ({ ok: false, refusal, message })
 const OK: ProjectsOutcome = { ok: true }
 
 /** Architect-contact pause, per checkout in the runner table; the project is paused when any is. */
@@ -326,7 +330,7 @@ export function projectsOperations(
     },
     setSetting(scope: ProjectScope, name: string, value: unknown): ProjectsOutcome {
       const stored = value === null ? undefined : value
-      return guarded(repository, scope, () =>
+      const outcome = guarded(repository, scope, () =>
         scope.kind === "global"
           ? setGlobalSetting(repository, name as keyof GlobalSettings, stored as never)
           : setProjectSetting(
@@ -336,6 +340,68 @@ export function projectsOperations(
               stored as never,
             ),
       )
+      if (
+        outcome.ok &&
+        ((scope.kind === "global" && ["globalSlots", "rootSlots"].includes(name)) ||
+          (scope.kind === "project" && name === "limit"))
+      )
+        options.wake?.()
+      return outcome
+    },
+    capacityStatus(
+      scope: CapacityScope,
+    ): { ok: true; status: CapacityStatusView } | Extract<ProjectsOutcome, { ok: false }> {
+      if (scope.kind !== "global" && !projectExists(repository, scope.projectKey))
+        return refuse("PROJECT_MISSING", "That project is not registered.")
+      if (scope.kind === "root" && !isAbsolute(scope.rootKey))
+        return refuse("SETTING_INVALID", "A root capacity scope needs an absolute root path.")
+      try {
+        const status = capacityStatus(
+          repository,
+          scope.kind === "root"
+            ? { ...scope, rootKey: physicalWorkspaceKey(scope.rootKey) }
+            : scope.kind === "project"
+              ? { kind: "project", projectKey: scope.projectKey }
+              : { kind: "global" },
+        )
+        return { ok: true, status }
+      } catch (error) {
+        return refuse("SETTING_INVALID", error instanceof Error ? error.message : String(error))
+      }
+    },
+    setCapacitySetting(
+      scope: ProjectScope,
+      name: "globalSlots" | "rootSlots" | "limit",
+      value: number | null,
+    ): ProjectsOutcome {
+      const valid =
+        (scope.kind === "global" && name !== "limit") ||
+        (scope.kind === "project" && name === "limit")
+      if (!valid)
+        return refuse("SETTING_INVALID", "Choose a capacity setting that belongs to this scope.")
+      return this.setSetting(scope, name, value)
+    },
+    setRootCapacity(projectKey: string, rootKey: string, limit: number | null): ProjectsOutcome {
+      if (!projectExists(repository, projectKey))
+        return refuse("PROJECT_MISSING", "That project is not registered.")
+      if (!isAbsolute(rootKey))
+        return refuse("SETTING_INVALID", "A root capacity scope needs an absolute root path.")
+      const outcome = guarded(repository, { kind: "project", key: projectKey }, () =>
+        setRootCapacityLimit(repository, projectKey, physicalWorkspaceKey(rootKey), limit),
+      )
+      if (outcome.ok) options.wake?.()
+      return outcome
+    },
+    clearRootCapacity(projectKey: string, rootKey: string): ProjectsOutcome {
+      if (!projectExists(repository, projectKey))
+        return refuse("PROJECT_MISSING", "That project is not registered.")
+      if (!isAbsolute(rootKey))
+        return refuse("SETTING_INVALID", "A root capacity scope needs an absolute root path.")
+      const outcome = guarded(repository, { kind: "project", key: projectKey }, () =>
+        clearRootCapacityLimit(repository, projectKey, physicalWorkspaceKey(rootKey)),
+      )
+      if (outcome.ok) options.wake?.()
+      return outcome
     },
   }
 }
@@ -352,6 +418,34 @@ export function registerProjects(
     ...options,
     setupSession: options.setupSession ?? ctx.session,
   })
+  const assertCapacityPermission = (
+    sessionID: string,
+    action: "lz-project-capacity-read" | "lz-project-capacity-write",
+    scope: ProjectScope | CapacityScope,
+  ) =>
+    Effect.promise(async () => {
+      const session = await Effect.runPromise(
+        ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+      )
+      if (session.id !== sessionID || session.projectID !== options.projectID || !session.agent)
+        throw new Error("Capacity Settings require a live session in this OpenCode project.")
+      const target =
+        scope.kind === "root"
+          ? [scope.rootKey]
+          : scope.kind === "project"
+            ? (projects(repository).find(
+                (project) => project.key === ("projectKey" in scope ? scope.projectKey : scope.key),
+              )?.paths ?? [repository.projectDirectory])
+            : ["*"]
+      return Effect.runPromise(
+        ctx.permission.assert({
+          sessionID: Session.ID.make(sessionID),
+          agent: Agent.ID.make(session.agent),
+          action,
+          resources: target,
+        }),
+      )
+    })
   return timedRpc(ctx.rpc).register(Projects, {
     setupStatus: (input) => Effect.promise(() => operations.setupStatus(input.sessionID)),
     startSetup: (input) => Effect.promise(() => operations.startSetup(input.sessionID)),
@@ -367,5 +461,37 @@ export function registerProjects(
       Effect.sync(() => operations.setPause(input.scope, input.paused, input.reason ?? "")),
     setSetting: (input) =>
       Effect.sync(() => operations.setSetting(input.scope, input.name, input.value)),
+    capacityStatus: (input) =>
+      assertCapacityPermission(input.sessionID, "lz-project-capacity-read", input.scope).pipe(
+        Effect.flatMap(() => Effect.sync(() => operations.capacityStatus(input.scope))),
+      ),
+    setCapacitySetting: (input) =>
+      assertCapacityPermission(input.sessionID, "lz-project-capacity-write", input.scope).pipe(
+        Effect.flatMap(() =>
+          Effect.sync(() => operations.setCapacitySetting(input.scope, input.name, input.value)),
+        ),
+      ),
+    setRootCapacity: (input) =>
+      assertCapacityPermission(input.sessionID, "lz-project-capacity-write", {
+        kind: "root",
+        projectKey: input.projectKey,
+        rootKey: input.rootKey,
+      }).pipe(
+        Effect.flatMap(() =>
+          Effect.sync(() =>
+            operations.setRootCapacity(input.projectKey, input.rootKey, input.limit),
+          ),
+        ),
+      ),
+    clearRootCapacity: (input) =>
+      assertCapacityPermission(input.sessionID, "lz-project-capacity-write", {
+        kind: "root",
+        projectKey: input.projectKey,
+        rootKey: input.rootKey,
+      }).pipe(
+        Effect.flatMap(() =>
+          Effect.sync(() => operations.clearRootCapacity(input.projectKey, input.rootKey)),
+        ),
+      ),
   })
 }

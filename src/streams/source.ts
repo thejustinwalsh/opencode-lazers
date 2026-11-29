@@ -65,10 +65,11 @@ export type StreamContext = {
   assertRead(sessionID: string): Promise<void>
   /**
    * Rejects unless the caller's session passes the check of the RPC a source replaces: an
-   * eligible session of this project and the permission `action` on this project. A context
-   * without it rejects every source that needs it.
+   * eligible session of this project and the permission `action` on the supplied resources. When
+   * omitted, the location supplies its own project resources. A context without it rejects every
+   * source that needs it.
    */
-  assertAction?(sessionID: string, action: string): Promise<void>
+  assertAction?(sessionID: string, action: string, resources?: readonly string[]): Promise<void>
   /** A point read on the service's own repository: for the checks an `authorize` makes on one row. */
   read?<T>(run: (db: Database) => T): T
 }

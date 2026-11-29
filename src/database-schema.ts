@@ -25,7 +25,7 @@ export const schemaModules = {
     tables: ["task_observed_revisions"],
   },
   "delegated-agent-capacity": {
-    generation: 1,
+    generation: 2,
     source: "src/runner/delegated-agent-capacity.ts",
     tables: ["delegated_agent_admissions"],
   },

@@ -1,25 +1,25 @@
 # Roll out delegated-agent capacity
 
-A project's delegated-agent limit is its **Limit** in **Settings → Projects** (`limit` in the shared settings store, keyed by the project key, so every checkout and worktree of the project shares it). A different project has an independent limit. With no limit set nothing waits for capacity, which is how LAZERS behaved before the limit existed. Lowering the limit does not interrupt work already admitted; new work waits until capacity becomes available. A changed limit applies on the next scheduler pass.
+A delegated execution must fit every configured ceiling: the global **Global slots** value, its project's **Limit**, and its stable plan-home **Root slots** override or inherited root default. Global/project values share `lazers_settings`; root overrides are keyed by project and the physical plan-home path. Unset values add no ceiling, and a root override of `null` explicitly adds no root ceiling. Clearing that override restores inheritance from the current root default. Lowering a value does not interrupt admitted work; new work waits until capacity becomes available.
 
-The limit includes runtime Implementors and Auditors and native OpenCode subagents (including research and review helpers) started from LAZERS sessions. Architect sessions are excluded; an Architect takeover keeps the task's single slot. Queued runtime tasks remain in the task plan; native helper calls wait at their tool boundary. No worktree is removed or recreated to enforce the limit.
+Capacity includes runtime Implementors and Auditors and native helpers launched by admitted scheduler workers. Direct Architect planning, research, and review children are exempt. Multiple plans on one plan-home share its root count; ephemeral worker worktrees and PR attachment do not change it. Queued runtime tasks remain in the task plan; scheduler-owned helper calls wait at their tool boundary. No worktree is removed or recreated to enforce the limit. The registered producer contract is [Delegated capacity Settings](../../design/settings-agents/consumer-contract.md).
 
 ## Rollout probe
 
 Run the focused capacity tests first:
 
 ```sh
-bun test src/runner/delegated-agent-capacity.test.ts src/runner/roles-capacity.test.ts
+bun test --timeout 120000 src/runner/capacity/ test/delegated-capacity/ src/runner/delegated-agent-capacity.test.ts src/runner/roles-capacity.test.ts
 ```
 
 These automated checks use deliberate fixtures and do not replace the live rollout
 probe. Then use a disposable project in OpenCode Desktop:
 
-1. Open **Settings → Projects**. Set the project's **Limit** to 3.
-2. Create more independent, dependency-eligible task work than the limit. Confirm no more than three Implementor/Auditor attempts are active, overflow remains queued, and a queued task's reason identifies delegated-agent capacity in Tasks and `lz-inspect-plan`.
-3. In a second worktree of the same project, confirm the same limit applies. In a separate project, confirm its limit is independent.
-4. With the limit full, launch a native research/review subagent. Confirm it waits rather than starting another agent. Verify an Architect session continues to work outside the quota.
-5. Complete one active agent. Confirm the next eligible task is admitted by plan priority and dependency eligibility, with no active worker interrupted or restarted. Finish one native helper and confirm its waiting peer can start.
-6. Lower the limit below the current active count. Confirm existing agents finish normally and no replacement starts until active work falls below the new limit. Clear the limit and confirm queued work starts on the next pass.
+1. Use the registered Settings consumer contract to set a global ceiling, a project ceiling, and a root default; add a project/root override and read back configured source, inherited value, effective bounds, and usage.
+2. Create more independent, dependency-eligible task work than the tightest ceiling. Confirm no applicable scope oversubscribes, overflow remains queued, and `lz-inspect-plan` identifies the limiting scope.
+3. Submit plans with one shared plan-home and with separate plan-homes. Confirm plans sharing a home count together and a different root/project can use eligible capacity.
+4. With scheduler capacity full, launch a direct Architect research/review child and confirm it remains outside scheduler accounting. Separately launch a helper from an admitted scheduler worker and confirm it waits when its applicable root/project/global ceiling is full.
+5. Complete one active agent. Confirm eligible work is woken without reload, priority is retained among eligible requests, and no active worker is interrupted or restarted. Finish one native helper and confirm its waiting peer can start.
+6. Lower a ceiling below current active usage. Confirm existing agents finish normally and no replacement starts until every applicable scope has room. Clear the root override to restore the current root default; clear global/project values to restore their configured defaults.
 
-Record the limit, active/waiting counts, and the observed wait/refill reasons. The probe is successful when the limit is never exceeded, overflow remains recoverable, and the independent project remains unaffected.
+Record the configured/inherited/effective limits, active/waiting counts, limiting scope, and observed wait/refill reasons. The probe is successful when no scope oversubscribes, overflow remains recoverable, and eligible queues on other roots/projects make progress.
