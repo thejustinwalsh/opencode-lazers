@@ -1,4 +1,5 @@
 import { registerAuditTools } from "./audit/tools.ts"
+import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
 import { registerBudget } from "./budget/server.ts"
 import { registerRetention } from "./retention/rpc.ts"
 import { Plugin } from "@opencode/plugin/effect"
@@ -167,6 +168,10 @@ export default Plugin.define({
       )
       const agentRoutes = agentRouteReader(repository)
       yield* sectionEffect("setup:Architect", () => registerArchitect(ctx, agentRoutes))
+      // This location's audit tools run on this module copy's analyzer; the core holds its own.
+      yield* Effect.acquireRelease(Effect.sync(acquireFallowAnalyzer), (release) =>
+        Effect.promise(release),
+      )
       yield* sectionEffect("setup:AuditTools", () =>
         registerAuditTools(ctx, repository, (sessionID) =>
           core.runtime.attemptBaseForSession(sessionID),

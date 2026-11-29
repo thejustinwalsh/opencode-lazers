@@ -3,7 +3,9 @@
 LAZERS lifecycle corrections are implemented for GUI subscriptions, Changes
 readers, inference, audio controls, keyboard bindings and the settings-read
 cache. A separate OpenCode host observer leak is reproduced with a tested
-source patch. That host patch is not installed; do not claim that the whole
+source patch. That host patch is not installed. LAZERS now avoids the observer
+through public storage ([Public session storage](#public-session-storage-replaces-the-leaking-host-observer));
+a post-activation Desktop heap sample is pending. Do not claim that the whole
 Desktop retention failure is closed.
 
 No production automatic window reload was found in `src/` or `scripts/`.
@@ -274,9 +276,100 @@ the handle alive. The complete stream suite passes 149 tests / 3,311 assertions.
 `bun run verify` passes with 119 existing warnings and no errors. No window reload
 is part of this correction.
 
+## Public session storage replaces the leaking host observer
+
+`PluginHost.prepare()` calls `createSessionStore()` once per declared `Store.session`. LAZERS
+declared five. The observer starts in that call and only there; a definition without session stores
+has none. Its `open` is the public `ctx.storage.store(name, { scope: { session } })`, which binds to
+the caller's owner, waits for the session location and resolves the same stored key.
+
+`withSessionStores()` ([`src/session-stores.ts`](../../src/session-stores.ts)) makes that public call
+under the setup owner. `globalStores()` keeps session stores out of `Plugin.define({ stores })`.
+Panels still read `ctx.stores.<name>(session)`. Keys, schemas and values are unchanged, so there is
+no migration. No host object is mutated.
+
+| Probe: 20 replaced instances, surviving host signals | Reads after disposal | Retained |
+| ---------------------------------------------------- | -------------------: | -------: |
+| Host `createSessionStore()` (existing control)       |                   20 |       20 |
+| `withSessionStores()`, 1 MiB per instance            |                    0 |        0 |
+
+The second row uses a fake `ctx.storage` and `ctx.sessions`; it does not run the host's `persisted()`.
+Only a regular Desktop heap sample can show that compiled GUI sources stop accumulating. Instances
+replaced before this build keep their host observers until the window ends.
+
+## Late work after release
+
+Each row failed before its correction. Probes use real threads, signals and databases.
+
+| Owner                            | Defect                                                                                                           | Correction                                                                                              |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `rpcStreamsTransport`            | A late `slide`, `seek`, `read` or `touch` after `close` made a controller that nothing removed.                  | Only `open` starts a lifetime. Late calls reject without an RPC. One composite signal serves a stream.  |
+| `openStream.move`                | A command refused with op 0 waited forever under key 0.                                                          | Op 0 rejects.                                                                                           |
+| `ReaderPool.close`               | A first frame or move already in flight was never answered.                                                      | Each retired stream receives its `failed` message. Automatic worker restart is unchanged.               |
+| `createThreadedDecisionWorker`   | Each settled call left its abort listener (3 of 3 calls); a refused post stayed pending; close kept price reads. | Settlement removes the listener; a refused post is dropped; close and worker death abort price reads.   |
+| `EffortWorker`                   | Price inputs arriving after the last release started a worker that nothing ends.                                 | A closed worker refuses to start.                                                                       |
+| `wasmFallowAnalyzer` module copy | A dropped copy kept its analysis and helper threads.                                                             | `acquireFallowAnalyzer()`: each location and each core holds it; the last release ends the idle thread. |
+| `registerProject`                | Work after core disposal reopened the closed repository; no owner releases that connection.                      | It checks `repository.isClosed` after each await.                                                       |
+
+Native thread counts after each of six evaluated, used and dropped module copies:
+
+| Fallow ownership                    | Copy 1 to copy 6       |
+| ----------------------------------- | ---------------------- |
+| Never released (previous behavior)  | 35, 39, 43, 46, 50, 54 |
+| Released                            | 33, 33, 33, 33, 33, 33 |
+| Request running and late at release | 31, 31, 31, 31, 31, 31 |
+
+These are thread counts. They do not attribute service RSS.
+
+### Inspected without a further finding
+
+Every file with `addEventListener("abort")` also removes it, except the one corrected above and a test
+fixture. Some sites were read in full; the rest were matched by add and remove counts only. Panel, lease, sampler, probe and audio intervals are cleared by their owner.
+`joinNativeEvents` interrupts its fibers on leave. `openHostStream`, `ReviewSession`,
+`PagedStreamReader`, `DecisionViews`, `CandidateBuilds` and the Radar layout worker retire cleanly.
+`delegated-native-lifecycle` forks a detached fiber per event; the runner area is owned elsewhere and
+was not changed or measured.
+
+## Remaining, by owner
+
+| Owner      | Case                                                                                                  | State                                                                     |
+| ---------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Host       | `createSessionStore()` observer                                                                       | Patch uninstalled. LAZERS no longer creates one; other plugins still can. |
+| Host       | `createRequestQueue()` slot kept after a synchronous throw                                            | Patch uninstalled. The public client has no slot release; no plugin fix.  |
+| Unmeasured | Service growth: one process sampled 1,519 → 1,768 MB heap used and 11.7 → 12.2 GB RSS over 25 minutes | No retained-object attribution. `locations` is a cumulative counter.      |
+| Unmeasured | Native GPU memory; post-activation GUI source count                                                   | Needs the regular Desktop.                                                |
+
+### Checks
+
+- Focused lifecycle run, 18 files: 107 pass, 1 fail. The failure was the old shared-frame collection
+  probe, which asserted one `WeakRef`. It is intermittent on unchanged production code too (2 of 20
+  with the new tests, 1 of 20 with the new production code and old tests, 5 of 14 and later 0 of 20
+  with both, 0 of 14 unchanged). Nothing changed here runs before its assertion. JavaScriptCore scans
+  stacks conservatively, so the cause is likely a stale stack word; that was not proven. The probe now
+  retains eight handles: restoring the leak keeps 8 of 8 and fails; the corrected code passes.
+- After that change: 33 pass, 0 fail, 179 assertions over the stream client, transport, pool and
+  session-store files. `bun run verify` and both bundles pass.
+- Earlier, before the late-release corrections: 345 pass over the stream and Changes reader suites.
+- `core.test.ts` was intermittent before this work (2 of 8 with the unchanged `core.ts`): the reopened
+  repository above. After the correction: 0 failures in 10 runs.
+- A broad run over Tasks, Radar, Models, Trajectory, Audit and Core: 1,378 pass, 24 fail, with other
+  agents editing the same checkout. One failure (`one window and a continue marker`) also fails on the
+  unchanged archive. The others are unattributed. The matched baseline run was stopped by the operator
+  for swap pressure. It is interrupted, not passing.
+
+### Native verification after activation
+
+1. Record the service PID, `heap.jsonl` memory and native thread count. Reload the service three times
+   with a Fallow analysis between reloads. The thread count must not climb per reload.
+2. Open Tasks, Trajectory, Radar, Models and Changes in one session. Saved selections and scroll must
+   match those saved before activation. Close the tab, reopen the session and check again.
+3. Replace the GUI bundle three times and take one heap snapshot before and after. Sources that were
+   evaluated by this build or later must not accumulate.
+4. Slide and seek a Trajectory, reload the service, and check that the panel recovers by itself.
+
 ## OpenCode host correction
 
-The strong retainer path is:
+The strong retainer path before public session storage is:
 
 ```text
 native session signal.observers → observer.fn → input.owner.context

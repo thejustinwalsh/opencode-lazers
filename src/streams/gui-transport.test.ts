@@ -37,6 +37,65 @@ test("closing a stream aborts its pending RPC without cancelling another stream"
   }
 })
 
+for (const operation of ["slide", "seek", "read", "touch"] as const) {
+  test(`a late ${operation} after close starts no RPC and leaves no stream controller`, async () => {
+    const calls: string[] = []
+    const rpc = {
+      open: async () => ({ seq: 1, data: "" }),
+      slide: async () => (calls.push("slide"), { seq: 2, data: "" }),
+      seek: async () => (calls.push("seek"), { seq: 2, data: "" }),
+      read: async () => (calls.push("read"), { seq: 2, data: "" }),
+      touch: async () => (calls.push("touch"), { alive: true }),
+      close: async () => ({ closed: true }),
+    } as unknown as StreamsRpc
+    const native = globalThis.AbortController
+    const controllers: WeakRef<AbortController>[] = []
+    const parent = new native()
+    const transport = rpcStreamsTransport(() => rpc, parent.signal)
+    const input = { stream: "s", source: "x", filter: {}, order: "id", window: 1 }
+    const run = () =>
+      operation === "slide"
+        ? transport.slide("s", 1)
+        : operation === "seek"
+          ? transport.seek("s", "head")
+          : operation === "read"
+            ? transport.read("s")
+            : transport.touch("s")
+    globalThis.AbortController = class extends native {
+      constructor() {
+        super()
+        controllers.push(new WeakRef(this))
+      }
+    }
+    try {
+      await transport.open(input)
+      await run()
+      expect(calls).toEqual([operation])
+      await transport.close("s")
+      // Never a synchronous throw: callers attach their handlers to the returned promise.
+      const late = await run().then(
+        () => "served",
+        () => "refused",
+      )
+      expect(late).toBe("refused")
+      expect(calls).toEqual([operation])
+      for (let round = 0; round < 10; round++) {
+        await Bun.sleep(10)
+        Bun.gc(true)
+      }
+      expect(controllers.length).toBe(1)
+      expect(controllers.filter((ref) => ref.deref()).length).toBe(0)
+      // The same transport and id remain usable.
+      await transport.open(input)
+      await run()
+      expect(calls).toEqual([operation, operation])
+    } finally {
+      globalThis.AbortController = native
+      parent.abort()
+    }
+  })
+}
+
 test("a stream closed while location readiness waits never starts an RPC", async () => {
   let admit!: (ready: boolean) => void
   let opens = 0
@@ -144,6 +203,7 @@ test("the RPC transport forwards events, and resyncs only after a lost subscript
   const off = transport.onChanged((event) => seen.push(event))
   for (let i = 0; i < 100 && seen.length < 3; i++) await Bun.sleep(10)
   expect(seen).toEqual([{ stream: "s", seq: 1 }, "resync", { stream: "s", seq: 2 }])
+  await transport.open({ stream: "s", source: "x", filter: {}, order: "id", window: 1 })
   expect((await transport.read("s")).seq).toBe(4)
   off()
   controller.abort()

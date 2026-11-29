@@ -37,7 +37,8 @@ cleanup. The session-store state machine still disposes every opened store.
 ## Deployment boundary
 
 This is an OpenCode host correction. LAZERS cannot dispose a private host
-observer through its public plugin context. The patch is prepared and tested;
+observer through its public plugin context; since `src/session-stores.ts` it
+creates none, because it opens session stores through `ctx.storage.store`. The patch is prepared and tested;
 it is **not installed in the signed OpenCode application**. No installed archive
 was modified and no window reload was added or performed for this repair.
 

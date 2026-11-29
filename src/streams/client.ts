@@ -200,6 +200,8 @@ export function openStream<F, C extends Columns>(
     if (failure) return Promise.reject(failure)
     return new Promise<void>((resolve, reject) => {
       const op = attached.post(command)
+      // The pool retired this stream: no frame will answer, so nothing may wait for one.
+      if (op === 0) return reject(new Error("Stream is closed"))
       waiting.set(op, { resolve, reject })
     })
   }
