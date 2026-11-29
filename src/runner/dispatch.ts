@@ -22,7 +22,7 @@ import {
 } from "./integration/task-prerequisites.ts"
 import { projectTaskPrerequisiteIntegrationRows } from "./integration/task-prerequisite-rows.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
-import { schedulingConflict } from "./scheduling-selection.ts"
+import { schedulingConflict, unsentAttemptYields } from "./scheduling-selection.ts"
 import { resolveDispatchSource } from "./plan-workspace/dispatch-source.ts"
 import type { AdmissionTurn } from "./capacity/runner-dispatch.ts"
 
@@ -381,8 +381,10 @@ export class Dispatch {
     return (
       other.state === "preparing" &&
       !this.hasPromptForAttempt(other) &&
-      (other.started_at > attempt.started_at ||
-        (other.started_at === attempt.started_at && other.id > attempt.id))
+      unsentAttemptYields(
+        { attemptID: other.id, startedAt: other.started_at },
+        { attemptID: attempt.id, startedAt: attempt.started_at },
+      )
     )
   }
 

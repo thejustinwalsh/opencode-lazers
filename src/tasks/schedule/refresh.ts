@@ -22,6 +22,7 @@ import { lineageKeyOf } from "./lineage.ts"
 import { bucketOf, encodeSortKey, ownerHoldOf, priorityKeyOf, rankOf } from "./key.ts"
 import { effectiveStatus, reservationFingerprint } from "./status.ts"
 import type { PlanWait, Reservation } from "./status.ts"
+import type { AttemptOrder } from "../../runner/scheduling-selection.ts"
 import type { DirtyKind } from "./schema.ts"
 import { planIs } from "../../runner/identity-read.ts"
 import { physicalWorkspaceKey, planWorkspaceKey } from "../../runner/plan-workspace/binding.ts"
@@ -165,11 +166,17 @@ function activeAttemptReservations(
           started_at: number
           number: number
           body: string
+          unsent: number
         },
         [string, number, number]
       >(
         `SELECT a.rowid,p.rowid AS plan_rowid,a.id,a.plan_id,a.task_id,a.workspace,
-                a.started_at,a.number,p.body
+                a.started_at,a.number,p.body,
+                (a.state='preparing' AND NOT EXISTS (
+                  SELECT 1 FROM runner_effects e
+                  WHERE e.plan_id=a.plan_id AND e.attempt_id=a.id AND e.kind='prompt'
+                    AND e.state<>'failed' AND json_extract(e.payload,'$.messageID')=a.message_id
+                )) AS unsent
          FROM runner_attempts a JOIN runner_plans p ON a.plan_id=p.id
          WHERE a.project_directory=? AND a.state IN ('preparing','running','verifying') AND a.rowid>?
          ORDER BY a.rowid LIMIT ?`,
@@ -183,6 +190,8 @@ function activeAttemptReservations(
           planID: attempt.plan_id,
           taskID: attempt.task_id,
           attemptID: attempt.id,
+          startedAt: attempt.started_at,
+          unsent: attempt.unsent === 1,
           shared: physicalWorkspaceKey(attempt.workspace) === plan.workspaceKey,
           scopes: reservationScope(db, attempt.task_id),
           workspaceKey: plan.workspaceKey,
@@ -311,9 +320,11 @@ function reservationAttemptForTask(
   reservations: readonly Reservation[],
   planID: string | undefined,
   taskID: string,
-): { ownAttemptID?: string } {
+): { ownAttempt?: AttemptOrder } {
   const matching = reservations.find((entry) => entry.planID === planID && entry.taskID === taskID)
-  return matching?.attemptID ? { ownAttemptID: matching.attemptID } : {}
+  return matching?.attemptID && matching.startedAt !== undefined
+    ? { ownAttempt: { attemptID: matching.attemptID, startedAt: matching.startedAt } }
+    : {}
 }
 
 type TaskPlacement = {

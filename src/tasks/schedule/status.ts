@@ -1,5 +1,9 @@
 import { prerequisitePlanAction } from "../../runner/prerequisite-proof.ts"
-import { schedulingConflict } from "../../runner/scheduling-selection.ts"
+import {
+  type AttemptOrder,
+  schedulingConflict,
+  unsentAttemptYields,
+} from "../../runner/scheduling-selection.ts"
 import type { DispatchPause } from "../../runner/schema.ts"
 
 export type PlanWait = {
@@ -14,6 +18,10 @@ export type Reservation = {
   planID?: string
   taskID: string
   attemptID?: string
+  /** The attempt's start, its place in admission order. */
+  startedAt?: number
+  /** Preparing with no admitted prompt for its current message: it yields to earlier attempts. */
+  unsent?: boolean
   shared: boolean
   scopes: readonly string[]
   workspaceKey?: string
@@ -36,7 +44,7 @@ export type StatusFacts = {
   scope: readonly string[]
   reservations: readonly Reservation[]
   /** The candidate task's active attempt, if it is retaining a live reservation. */
-  ownAttemptID?: string
+  ownAttempt?: AttemptOrder
   reference(taskID: string): string
 }
 
@@ -49,7 +57,17 @@ export type EffectiveStatus = {
 }
 
 function reservationBlocksTask(facts: StatusFacts, entry: Reservation): boolean {
-  if (facts.ownAttemptID && entry.attemptID === facts.ownAttemptID) return false
+  const own = facts.ownAttempt
+  if (own && entry.attemptID === own.attemptID) return false
+  // The runtime admits the earlier of two queued attempts first (`Dispatch.preparationAllowed`).
+  if (
+    own &&
+    entry.unsent &&
+    entry.attemptID !== undefined &&
+    entry.startedAt !== undefined &&
+    unsentAttemptYields({ attemptID: entry.attemptID, startedAt: entry.startedAt }, own)
+  )
+    return false
   return schedulingConflict(
     {
       shared: facts.planMode === "shared",
@@ -132,6 +150,7 @@ export function reservationFingerprint(set: readonly Reservation[]): string {
           entry.planID ?? null,
           entry.attemptID ?? null,
           entry.workspaceKey ?? null,
+          entry.unsent ?? null,
         ] as const,
     ),
   )
