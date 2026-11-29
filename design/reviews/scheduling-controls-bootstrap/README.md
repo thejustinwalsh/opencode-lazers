@@ -4,7 +4,7 @@ This was a direct Auditor review-and-fix, not a runtime-assigned task, and it ch
 
 - Agent: registered Auditor, `anthropic/claude-opus-5-5` (revision 4, no variant), session `ses_dda97072effepSU1yOoMXzsY7L`.
 - Tree: `opencode-lazers.worktrees/scheduling-controls-bootstrap`, base `25e16f9cf563a6f2a1d10639fadc52e94beda7b7`.
-- Code commits: `56da305ab` (`feat(runner): narrow an active isolated task's effective edit scope`), then `6169a76c2` (`fix(runner): key scope instructions per command and hold narrowing on live writers`). The final tested code commit is `6169a76c2`.
+- Code commits: `56da305ab` (`feat(runner): narrow an active isolated task's effective edit scope`), then `6169a76c2` (`fix(runner): key scope instructions per command and hold narrowing on live writers`). A third fix, `3b0032d19`, follows (`fix(runner): re-base a narrowing's pending hold on the reservation before each addition`). The final tested code commit is `3b0032d19`.
 - Scope correction applied: control A (narrowing) only. No task-edge drop control was started. There are no `dropTaskDependencies` or schedule graph edits, and the existing cancellation edge logic in `plan-step.ts` is unchanged.
 
 ## Findings (confirmed at base)
@@ -119,6 +119,36 @@ Second-pass checks:
 The transient failure was in `runtime-profile.test.ts` "an Architect scope amendment during verification does not stop the prepared candidate". That test is timing-gated (a sleep loop and real checks). The failure did not reproduce in 4 filtered reruns and 5 targeted reruns.
 
 No edge-control fields, `plan-step.ts` changes or schedule graph mutation were added.
+
+## Third pass: re-based pending hold (`3b0032d19`)
+
+**Defect (found in the parent's review of `6169a76c2`).** An additive amendment carried `amendment.narrowing` unchanged. Sequence:
+
+1. A narrowing to B was confirmed and released the original C.
+2. A later `scopeAdditions` A left its instruction pending or uncertain.
+3. That pending newest instruction resurrected C in the reservation, so a candidate freed by B was held again.
+
+**Fix.** An additive amendment re-bases `narrowing.reservation` on `store.effectiveReservationScope(task)` read before the mutation:
+
+- After a confirmed narrowing, that reservation is just the narrowed one.
+- While the narrowing itself is undelivered, it still holds the original.
+
+A narrowing already recorded the reservation before its own mutation, so narrow → add → narrow follows the same rule (the round-trip test ends at `["src/a/**"]`).
+
+**Regression tests:**
+
+- After a confirmed narrowing, with b running, a disjoint addition `src/d/**` with a lost reply holds exactly `["src/a/**", "src/d/**"]`. The Tasks projection's stored reservation fingerprint matches.
+- An addition while the narrowing itself is undelivered keeps `src/**` held, with projection parity.
+
+The first case fails on `6169a76c2` (`"src/**"` is present); the second passes there and after the fix.
+
+| Check                                                  | Result  |
+| ------------------------------------------------------ | ------- |
+| `scope-narrowing`, schedule narrowing, `runtime-scope` | 34 pass |
+| `src/tasks/schedule/`                                  | 70 pass |
+| `bun run verify`                                       | exit 0  |
+| `bun run build:server`                                 | exit 0  |
+| `git diff --check`                                     | clean   |
 
 ## Remaining concerns
 
