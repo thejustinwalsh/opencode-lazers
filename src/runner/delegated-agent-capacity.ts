@@ -376,7 +376,7 @@ export class DelegatedAgentCapacity {
          SET project_key=?,project_directory=?,attempt_id=?,root_key=?,agent='lazers-implementor',
              priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,attempt_number=?,
              state=CASE WHEN state IN ('released','cancelled') THEN 'admitted' ELSE state END,
-             updated_at=?
+             updated_at=CASE WHEN state IN ('released','cancelled') THEN ? ELSE updated_at END
          WHERE id=?`,
       ).run(
         projectKey,
