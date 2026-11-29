@@ -42,10 +42,12 @@ export interface ReviewCodeViewHandle {
   topOf(id: string): number | undefined
   scrollTop(): number
   visibleLine(): VisibleLine | undefined
+  navigationPending(): boolean
 }
 
 export function ReviewCodeView(props: {
   items: readonly ReviewItem[]
+  snapshot?(): readonly ReviewItem[]
   /** Changes when the displayed comparison changes while file ids stay the same. */
   headerKey?: unknown
   mode: "light" | "dark"
@@ -62,6 +64,7 @@ export function ReviewCodeView(props: {
   onRendered(ids: string[]): void
   onScroll?(scrollTop: number): void
   onUserInput?(): void
+  onNavigationSettled?(): void
   ref(handle: ReviewCodeViewHandle | undefined): void
   class?: string
   label: string
@@ -84,8 +87,10 @@ export function ReviewCodeView(props: {
         target.type === "position" || view.getRenderedItems().some((item) => item.id === target.id)
       stableFrames = mounted && Math.abs(top - lastTop) < 0.5 ? stableFrames + 1 : 0
       lastTop = top
-      if (stableFrames >= 3) pendingTarget = undefined
-      else targetFrame = requestAnimationFrame(settle)
+      if (stableFrames >= 3) {
+        pendingTarget = undefined
+        props.onNavigationSettled?.()
+      } else targetFrame = requestAnimationFrame(settle)
     }
     targetFrame = requestAnimationFrame(settle)
   }
@@ -240,8 +245,9 @@ export function ReviewCodeView(props: {
     if (!host) return
     view = new CodeView<ReviewSectionAnnotation, undefined>(options(), props.pool)
     view.setup(host)
-    for (const item of props.items) currentItems.set(item.id, item)
-    view.setItems(untrack(() => props.items))
+    const initialItems = untrack(() => props.snapshot?.() ?? props.items)
+    for (const item of initialItems) currentItems.set(item.id, item)
+    view.setItems(initialItems)
     view.render(true)
     off = view.subscribeToScroll((top) => props.onScroll?.(top))
     props.ref({
@@ -261,6 +267,7 @@ export function ReviewCodeView(props: {
       topOf: (id) => view?.getTopForItem(id),
       scrollTop: () => view?.getScrollTop() ?? 0,
       visibleLine: () => (host && view ? visibleLine(host, view.getRenderedItems()) : undefined),
+      navigationPending: () => pendingTarget !== undefined,
     })
     onCleanup(() => {
       off()

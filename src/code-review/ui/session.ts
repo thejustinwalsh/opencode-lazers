@@ -328,6 +328,11 @@ export class ReviewSession {
 
   private readonly built = new Map<string, ReviewItem>()
 
+  /** Latest per-file projections when a renderer mounts after earlier in-place updates. */
+  currentItems(): readonly ReviewItem[] {
+    return this.items().map((item) => this.built.get(item.id) ?? item)
+  }
+
   /**
    * The reader sees these files now: load them and the next few. Files that left the neighborhood
    * keep what they loaded; an unfinished load of one that left is abandoned.

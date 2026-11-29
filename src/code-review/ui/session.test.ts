@@ -388,6 +388,7 @@ describe("onItem and versions", () => {
     await session.ensure("f1.ts")
     await session.retry("f1.ts")
     expect(seen).toEqual([1, 2, 3, 4])
+    expect(session.currentItems().find((item) => item.id === "f1.ts")?.version).toBe(4)
     expect(session.items().find((i) => i.id === "f1.ts")?.version).toBeGreaterThanOrEqual(0)
   })
 })

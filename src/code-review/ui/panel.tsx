@@ -675,14 +675,14 @@ export function ReviewPanel(
     })
   })
   // Restore only the exact comparison and request; a missing file or side opens normally.
-  let restored: ReviewSession | undefined
-  let restoring = false
+  let restored: { session: ReviewSession; handle: ReviewCodeViewHandle } | undefined
+  let restoring: AbortSignal | undefined
   createEffect(() => {
     const s = session()
     const h = handle()
     const saved = untrack(() => view().reading)
-    if (!s || !h || !s.complete() || restored === s) return
-    restored = s
+    if (!s || !h || !s.complete() || (restored?.session === s && restored.handle === h)) return
+    restored = { session: s, handle: h }
     if (
       !saved ||
       saved.comparisonID !== s.comparison.identity.comparisonID ||
@@ -694,9 +694,15 @@ export function ReviewPanel(
     if (!file || !(saved.side === "deletions" ? file.base : file.head)) return
     const signal = beginNavigation()
     const epoch = navigationEpoch
-    restoring = true
+    restoring = signal
+    onCleanup(() => {
+      if (restoring === signal) {
+        restoring = undefined
+        if (!signal.aborted) navigation.cancel()
+      }
+    })
     void s.ensureSource(saved.itemID, signal).then(() => {
-      restoring = false
+      if (restoring === signal) restoring = undefined
       if (signal.aborted || session() !== s || handle() !== h || navigationEpoch !== epoch) return
       if (s.view(saved.itemID).phase !== "ready") return
       h.scrollTo({
@@ -712,10 +718,22 @@ export function ReviewPanel(
   let lastTop = ""
   const topPathOf = (h: ReviewCodeViewHandle, ids = h.renderedIDs()) =>
     ids.filter((id) => (h.topOf(id) ?? Infinity) <= h.scrollTop() + 1).at(-1) ?? ids[0] ?? ""
+  let readingDirty = false
   const saveReading = () => {
     const s = session()
-    const line = handle()?.visibleLine()
-    if (!s || !line || restoring || untrack(() => view().target)) return
+    const h = handle()
+    if (
+      !readingDirty ||
+      !s ||
+      !h ||
+      h.navigationPending() ||
+      restoring ||
+      untrack(() => view().target)
+    )
+      return
+    const line = h.visibleLine()
+    if (!line) return
+    readingDirty = false
     save({
       reading: {
         ...line,
@@ -734,6 +752,7 @@ export function ReviewPanel(
       traversal.reset()
       save({ topPath: top })
     }
+    saveReading()
   }
 
   // Next and previous change across files, from the row at the top of the view.
@@ -1269,6 +1288,7 @@ export function ReviewPanel(
                             class="lz-review-scroller"
                             label={`Code changes of ${reference() || "the task"}`}
                             items={s().items()}
+                            snapshot={() => s().currentItems()}
                             headerKey={s()}
                             fallback={s().fallback()}
                             mode={ctx.appearance.mode()}
@@ -1304,7 +1324,11 @@ export function ReviewPanel(
                               })
                             }}
                             onRendered={onRendered}
-                            onScroll={saveReading}
+                            onScroll={() => {
+                              readingDirty = true
+                              saveReading()
+                            }}
+                            onNavigationSettled={saveReading}
                             onUserInput={() => {
                               navigationEpoch++
                               navigation.cancel()

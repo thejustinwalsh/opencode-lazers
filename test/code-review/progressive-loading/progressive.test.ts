@@ -80,6 +80,9 @@ test("verified source renders before delayed optional analysis and remains after
     const browser = dom as unknown as {
       __handle: ReviewCodeViewHandle
       __dispose(): void
+      __setMounted(mounted: boolean): void
+      __latest: ReviewItem[]
+      __settled: number
     }
     const path = "src/z-feature.ts"
     const emissions: ReviewItem[] = []
@@ -110,6 +113,12 @@ test("verified source renders before delayed optional analysis and remains after
       return text.join("\n")
     }
     expect(sourceText()).toContain("toLowerCase")
+    browser.__latest = JSON.parse(JSON.stringify(session.currentItems()))
+    browser.__setMounted(false)
+    browser.__setMounted(true)
+    browser.__handle.scrollTo({ type: "item", id: path, behavior: "instant" })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(sourceText()).toContain("toLowerCase")
     const target = "src/retained-09.ts"
     await session.ensureSource(target)
     expect(session.textsOf(target)?.head).toContain("retained9Line14")
@@ -124,6 +133,15 @@ test("verified source renders before delayed optional analysis and remains after
     expect(targetTop).toBeDefined()
     expect(Math.abs(browser.__handle.scrollTop() - targetTop!)).toBeLessThan(2)
     expect(sourceText()).toContain("retained9Line14")
+    expect(browser.__settled).toBeGreaterThan(0)
+    const settled = browser.__settled
+    browser.__handle.scrollTo({ type: "item", id: path, align: "start" })
+    browser.__handle
+      .container()
+      ?.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true }) as unknown as Event)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(browser.__handle.navigationPending()).toBe(false)
+    expect(browser.__settled).toBe(settled)
     browser.__dispose()
   } finally {
     release()
