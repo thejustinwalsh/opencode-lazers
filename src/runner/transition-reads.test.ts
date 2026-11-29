@@ -95,12 +95,11 @@ test("the adoption baseline is the newest qualifying integration, found without 
     })
 
   const baseline = (candidate: string) =>
-    AdoptionPreparation.prototype.reviewedAdoptionBaseline.call(
-      { store: f.store, directory: f.root },
-      "main",
-      c0,
-      candidate,
-    )
+    (
+      Object.create(AdoptionPreparation.prototype, {
+        core: { value: { store: f.store, directory: f.root } },
+      }) as AdoptionPreparation
+    ).reviewedAdoptionBaseline("main", c0, candidate)
 
   // The old algorithm, spelled out: every event of the project, the head nearest the candidate.
   const rows = f.store.read((db) =>

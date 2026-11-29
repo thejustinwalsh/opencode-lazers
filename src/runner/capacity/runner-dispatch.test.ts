@@ -26,3 +26,20 @@ test("when no peer was admitted, waiters stay queued for the capacity wake", asy
   await dispatchSelectedRunnerCandidates(["a", "b", "c"], dispatch)
   expect(calls).toEqual(["a", "b", "c"])
 })
+
+test("admission follows candidate order whatever the preparation time, and an early exit yields its turn", async () => {
+  const admitted: string[] = []
+  const delays: Record<string, number> = { slow: 20, refused: 0, quick: 0 }
+  await dispatchSelectedRunnerCandidates(
+    ["slow", "refused", "quick"],
+    async (candidate, turn): Promise<RunnerDispatchResult> => {
+      await Bun.sleep(delays[candidate]!)
+      if (candidate === "refused") return undefined
+      await turn!.ready
+      admitted.push(candidate)
+      turn!.done()
+      return "admitted"
+    },
+  )
+  expect(admitted).toEqual(["slow", "quick"])
+})

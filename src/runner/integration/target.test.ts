@@ -89,12 +89,16 @@ test("a selected feature target records its exact range and retained integrated 
     "Resolve the landed task on the target",
   )
   git(f.root, ["update-ref", "refs/heads/feature/review", targetAfter])
-  await expect(
-    f.runtime.command(
-      { ...target, requestID: "stale-target-update", expectedTargetHead: targetAfter },
+  // A branch that moved forward stays usable; its recorded head, where lineage starts, is unchanged.
+  expect(
+    await f.runtime.command(
+      { ...target, requestID: "advanced-target-update", expectedTargetHead: targetAfter },
       "owner",
     ),
-  ).rejects.toThrow("Integration target is stale")
+  ).toMatchObject({ status: "integration-target-updated" })
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch("feature/review"),
+  ).toMatchObject({ observedHead: f.base })
 
   const integrated = {
     requestID: "record-feature-landing",

@@ -16,8 +16,12 @@ project directory; a feature home is execution context, not a second project.
 | `sourceMode`       | Whether the admitted baseline came from home HEAD or an explicit historical baseline |
 | `creatorSessionID` | Native session that supplied the home                                                |
 
-The plan's `baseCommit` is the admitted source revision. When omitted publicly,
-it defaults to the creator home's current HEAD. `PLAN_HOME_OBSERVED` transitions
+The plan's `baseCommit` is the admitted source revision and stays pinned: isolated
+attempts start from it and accepted artifacts are combined on it, whatever the
+home's HEAD does later. When omitted publicly, it defaults to the creator home's
+current HEAD. A previous attempt, landed prerequisites and a selected target's
+current head supply newer reviewed source. A shared attempt starts at its
+checkout unless the plan pinned an earlier baseline. `PLAN_HOME_OBSERVED` transitions
 record changed `{ directory, branch, head }` observations without rewriting
 origin history. Full `lz-inspect-plan` output groups those facts under
 `planWorkspace.origin`, `executionHome` and `observed`.
@@ -36,9 +40,16 @@ the plan's execution-home identity.
   write-scope rules. The runtime selector and Tasks projection use the same
   conflict function. Legacy plans without a binding remain in the canonical
   project domain.
-- A missing worktree, foreign Git common directory, or branch mismatch is an
-  actionable hold. LAZERS never recreates the user's home or falls back to
-  another session or the canonical checkout.
+- The home's path, repository and branch are checked when a shared attempt starts
+  or moves there; a mismatch is an actionable hold. Owner recovery, commands,
+  isolated dispatch, verification and finish do not depend on it, so switching a
+  branch never strands other work. LAZERS never recreates the user's home. When it
+  is gone, Git reads and a replacement Architect use the canonical project.
+- A selected target supplies its current head while it still contains its selected
+  base. A moved head is not a hold. Plan landing proves the artifact is contained.
+  The recorded head is where landing lineage starts, and only a rewrite of it needs
+  `reconcileTargetHead`.
+- Siblings prepare concurrently and are admitted in candidate order.
 - Cleanup removes only recorded, owned ephemeral resources. The canonical
   checkout and saved plan home are protected; their files, branch and PR
   association are not cleanup resources.

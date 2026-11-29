@@ -54,25 +54,16 @@ export async function managedTaskPrerequisiteTarget(input: {
       }
   }
 
-  let baseline: string
+  let head: string
   try {
-    baseline = await resolveLocalTargetHead(input.directory, selected.target.branch)
+    head = await resolveLocalTargetHead(input.directory, selected.target.branch)
   } catch {
     return {
       status: "unknown",
       reason: "The selected integration target branch could not be read.",
     }
   }
-  if (baseline !== selected.observedHead)
-    return {
-      status: "waiting",
-      reason:
-        "The selected integration target changed; explicitly reconcile its observed head first.",
-    }
-  if (input.candidateBaseline && input.candidateBaseline !== baseline)
-    return {
-      status: "waiting",
-      reason: "The managed integration target advanced after this candidate baseline was selected.",
-    }
-  return { status: "ready", target: selected, baseline }
+  // The caller proves each prerequisite is contained in this baseline; where the branch head was
+  // last seen decides nothing.
+  return { status: "ready", target: selected, baseline: input.candidateBaseline ?? head }
 }
