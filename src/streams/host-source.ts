@@ -132,7 +132,8 @@ export function openHostStream<F, C extends Columns, R>(
   if (!Number.isInteger(window) || window < 1)
     throw new RangeError("A window holds at least 1 item")
   const columns = streamColumns(source as never, window) as C
-  const pager = source.open(options.filter, options.runtime, { window })
+  let pager: HostPager | undefined = source.open(options.filter, options.runtime, { window })
+  const initialAnchor = options.anchor ?? "head"
   const abort = new AbortController()
   const listeners = new Set<() => void>()
 
@@ -197,8 +198,13 @@ export function openHostStream<F, C extends Columns, R>(
     for (const listener of [...listeners]) listener()
   }
 
-  const read = (from: HostFrom, direction: "after" | "before", limit: number) =>
-    pager.page({ from, direction, limit, signal: abort.signal })
+  const read = async (from: HostFrom, direction: "after" | "before", limit: number) => {
+    abort.signal.throwIfAborted()
+    const result = await pager!.page({ from, direction, limit, signal: abort.signal })
+    // Host reads can complete after cancellation. Never restore a retired stream's frame.
+    abort.signal.throwIfAborted()
+    return result
+  }
 
   const fill = async (anchor: Anchor) => {
     followTail = anchor === "tail"
@@ -302,7 +308,7 @@ export function openHostStream<F, C extends Columns, R>(
     return result
   }
 
-  const unwatch = pager.watch(() => {
+  let unwatch: (() => void) | undefined = pager.watch(() => {
     if (closed || refreshQueued) return
     refreshQueued = true
     void enqueue(async () => {
@@ -311,13 +317,15 @@ export function openHostStream<F, C extends Columns, R>(
     }).catch(() => {})
   })
 
-  const first = enqueue(() => fill(options.anchor ?? "head"))
+  const first = enqueue(() => fill(initialAnchor))
   first.catch(() => {})
 
   const close = () => {
     if (closed) return
     closed = true
-    unwatch()
+    unwatch?.()
+    unwatch = undefined
+    pager = undefined
     abort.abort()
     listeners.clear()
     bytes = undefined
@@ -354,6 +362,7 @@ export function openHostStream<F, C extends Columns, R>(
     slide: (delta) => (delta === 0 ? Promise.resolve() : enqueue(() => move(delta))),
     seek: (anchor) => enqueue(() => fill(anchor)),
     on(_event, listener) {
+      if (closed) return () => {}
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },

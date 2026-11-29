@@ -219,6 +219,43 @@ were built and activated through `client.location.reload()` at Unix millisecond
 after. This was a service operation, not a window reload. Desktop still showed a
 pending Trajectory read after Retry; no successful live-panel recovery is claimed.
 
+### Late results and retained host runtimes
+
+`openHostStream.close()` cleared its frame but retained the pager and unsubscribe
+closure. A closed handle therefore kept the pager's project runtime alive.
+The collection regression keeps that handle alive, closes it and collects after
+ten task boundaries. Before the correction its 1 MiB runtime remained reachable;
+after clearing the pager and unsubscribe references, the runtime is collectible.
+The initial anchor is captured separately so the queued open does not retain the
+whole options object and its runtime.
+
+An in-flight host page could also restore a closed stream's frame. Reads now
+check cancellation before and after the host await. Regressions cover initial
+open, slide and refresh; no late result restores rows. Closed streams reject
+new subscriptions.
+
+`ReviewSession.load()` could publish a late inventory page after `dispose()`
+cleared its files and diff placeholders. Inventory callbacks, exact inventory
+responses and publication now check the read lifetime. Source-text completion
+also checks cancellation before changing its view. The late-page regression
+failed before the correction and now keeps the disposed session empty.
+
+`PagedStreamReader.close()` awaited an open before calling the transport close
+that cancels that open. It now calls close first, waits for the pending open to
+settle, then reconciles any late allocation with an idempotent second close.
+The cancellation-order regression failed before the change. Existing lost-reply
+and late-open tests still prove that server allocations are removed.
+
+`createHighlighterRecovery()` refuses subscriptions through a released lease.
+Its regression previously received three callbacks from subsequent pool
+lifetimes and now receives none.
+
+The combined run passes 337 tests / 3,822 assertions across 70 files, including
+the registered 31-file Changes renderer. `bun run verify` and both bundles pass.
+No full-window reload call exists in production `src/` or `scripts/`; none was
+added or used. These probes close the named plugin lifetimes. They do not repair
+the separate OpenCode host observer and request-queue defects below.
+
 ## OpenCode host correction
 
 The strong retainer path is:

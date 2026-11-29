@@ -18,7 +18,7 @@ export class PagedStreamReader<F, C extends Columns> {
   private closed = false
   private previousCount = 0
   private anchor: StreamAnchorInput | undefined
-  /** The open in flight; `close` waits for it so a server-side stream is never left to its lease. */
+  /** The open in flight; close cancels it, then reconciles any late server allocation. */
   private opening: Promise<unknown> | undefined
 
   constructor(
@@ -58,8 +58,13 @@ export class PagedStreamReader<F, C extends Columns> {
     if (this.closed) return
     this.closed = true
     const opening = this.opening
-    if (opening) await opening.catch(() => {})
+    // The RPC transport aborts this stream's in-flight calls on close. Waiting first deadlocks
+    // disposal when the open needs that cancellation to finish.
     if (this.requested) await this.transport.close(this.stream).catch(() => {})
+    if (opening) {
+      await opening.catch(() => {})
+      await this.transport.close(this.stream).catch(() => {})
+    }
     this.opened = false
     this.anchor = undefined
   }

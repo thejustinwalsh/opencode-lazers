@@ -63,6 +63,7 @@ export function createHighlighterRecovery<T>(
       return {
         state: () => state,
         subscribe(listener) {
+          if (released) return () => {}
           listeners.add(listener)
           ownedListeners.add(listener)
           listener(state)
