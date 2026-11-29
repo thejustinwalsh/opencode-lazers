@@ -167,7 +167,9 @@ All relevant limits are checked and reserved atomically in `delegated_agent_admi
 request is eligible only when global, project, and (when present) root capacity are all available.
 It is admitted unless an earlier eligible request in the shared priority order competes for one of
 its limited scopes: any earlier eligible request when `globalSlots` is set, one in the same project
-when the project `limit` is set, or one on the same root when that root has a ceiling. A full
+when the project `limit` is set, or one on the same root when that root has a ceiling. Another
+project's request competes only while that project has a loaded core (`project_presence`) that can
+dispatch it; an unloaded project's head keeps its place without blocking loaded projects. A full
 project/root therefore cannot hide eligible work elsewhere, priority holds among requests that share
 a ceiling, and with every applicable ceiling unset a request is admitted at once, as before capacity
 existed. Direct Architect delegation and planning/research/review children stay outside this

@@ -129,9 +129,60 @@ function requestHasCapacity(
   )
 }
 
-type QueuedRequest = { id: string; project_key: string; root_key: string | null }
+type QueuedRequest = {
+  id: string
+  project_key: string
+  project_directory: string
+  root_key: string | null
+}
 
-type UsageCache = { projects: Map<string, ScopeUsage>; roots: Map<string, ScopeUsage> }
+type UsageCache = {
+  projects: Map<string, ScopeUsage>
+  roots: Map<string, ScopeUsage>
+  loaded: Map<string, boolean>
+}
+
+/**
+ * Whether another project can dispatch its queued request: one of its checkouts has a live core
+ * (`project_presence`). Without the presence table every project counts as loaded.
+ */
+function projectLoaded(db: Database, request: QueuedRequest, cache: UsageCache) {
+  let loaded = cache.loaded.get(request.project_key)
+  if (loaded !== undefined) return loaded
+  const presence = db
+    .query("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='project_presence'")
+    .get()
+  loaded =
+    !presence ||
+    Boolean(
+      db
+        .query<{ present: number }, [string, string, string, string]>(
+          `SELECT 1 AS present FROM project_presence p
+           WHERE p.path=? OR p.canonical=? OR p.path IN (
+             SELECT path FROM lazers_project_paths WHERE key=?
+           ) OR p.canonical IN (SELECT path FROM lazers_project_paths WHERE key=?)
+           LIMIT 1`,
+        )
+        .get(
+          request.project_directory,
+          request.project_directory,
+          request.project_key,
+          request.project_key,
+        ),
+    )
+  cache.loaded.set(request.project_key, loaded)
+  return loaded
+}
+
+/** An earlier request holds its place only when its own runtime can dispatch it. */
+function canDispatch(
+  db: Database,
+  earlier: QueuedRequest,
+  request: QueuedRequest,
+  cache: UsageCache,
+) {
+  return earlier.project_key === request.project_key || projectLoaded(db, earlier, cache)
+}
 
 /** Whether admitting `earlier` would consume a limited scope that `request` also needs. */
 function competesForLimitedScope(
@@ -151,18 +202,19 @@ function competesForLimitedScope(
 
 /**
  * A queued request is admitted when its global, project and root scopes have room and no earlier
- * eligible request in the shared priority order competes for one of its limited scopes. With every
+ * eligible request in the shared priority order competes for one of its limited scopes. Another
+ * project's request competes only while that project is loaded and can dispatch it. With every
  * applicable ceiling unset nothing competes, so the request is admitted at once, as before capacity.
  */
 function admissionTurn(db: Database, request: QueuedRequest) {
   const globalLimit = globalSettingsIn(db).globalSlots
   if (globalLimit !== null && activeGlobalCount(db) >= globalLimit) return false
-  const cache: UsageCache = { projects: new Map(), roots: new Map() }
+  const cache: UsageCache = { projects: new Map(), roots: new Map(), loaded: new Map() }
   if (!requestHasCapacity(db, request, cache.projects, cache.roots)) return false
 
   const queued = db
     .query<QueuedRequest, []>(
-      `SELECT id,project_key,root_key FROM delegated_agent_admissions
+      `SELECT id,project_key,project_directory,root_key FROM delegated_agent_admissions
        WHERE state='queued'
        ORDER BY
          CASE WHEN priority>0 THEN priority ELSE ${MAX_SQLITE_INTEGER + 1} END,
@@ -176,7 +228,8 @@ function admissionTurn(db: Database, request: QueuedRequest) {
     if (earlier.id === request.id) return true
     if (
       (globalLimit !== null || competesForLimitedScope(db, earlier, request, cache)) &&
-      requestHasCapacity(db, earlier, cache.projects, cache.roots)
+      requestHasCapacity(db, earlier, cache.projects, cache.roots) &&
+      canDispatch(db, earlier, request, cache)
     )
       return false
   }
@@ -199,7 +252,7 @@ export function tryAdmitQueued(
       QueuedRequest & { state: CapacityAdmissionState },
       [string, string, CapacityAdmissionKind]
     >(
-      "SELECT id,project_key,root_key,state FROM delegated_agent_admissions WHERE id=? AND project_key=? AND kind=?",
+      "SELECT id,project_key,project_directory,root_key,state FROM delegated_agent_admissions WHERE id=? AND project_key=? AND kind=?",
     )
     .get(input.requestID, input.projectKey, input.kind)
   if (!request) return "unavailable" as const

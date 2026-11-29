@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { registerProject } from "../../src/project-key.ts"
+import { ensureProjectOverviewSchema } from "../../src/projects/overview-store.ts"
+import { acquirePresence } from "../../src/projects/presence.ts"
 import { projectsOperations } from "../../src/projects/rpc.ts"
 import { DelegatedAgentCapacity } from "../../src/runner/delegated-agent-capacity.ts"
 import type { PlanWorkspaceBinding } from "../../src/runner/plan-workspace/binding.ts"
@@ -410,15 +412,56 @@ test("an unadmitted queue head competes only for the limited scopes it shares", 
     sessionID: expect.any(String),
   })
 
-  // A shared global ceiling keeps the shared priority order: the older eligible head goes first.
+  // A shared global ceiling keeps the shared priority order: a loaded project's older eligible
+  // head goes first.
   f.operations.setCapacitySetting({ kind: "global" }, "globalSlots", 3)
+  ensureProjectOverviewSchema(f.alpha.repository)
+  const alphaLoaded = acquirePresence(f.alpha.repository, f.alpha.repository.projectDirectory)
   const later = candidate(f.beta, rootB, 42)
   await f.beta.capacity.ensureRunnerQueued({ ...later, attemptNumber: 1 })
   expect(attempt(f.beta, { ...later, attemptNumber: 1 })).toBe(false)
+  alphaLoaded.release()
   expect(attempt(f.alpha, { ...head, attemptNumber: 1 })).toMatchObject({
     sessionID: expect.any(String),
   })
   expect(attempt(f.beta, { ...later, attemptNumber: 1 })).toMatchObject({
     sessionID: expect.any(String),
   })
+})
+
+test("with a global ceiling, an unloaded project's queued head does not block loaded projects", async () => {
+  const f = await fixture()
+  const rootA = join(f.directory, "unloaded-home-a")
+  const rootB = join(f.directory, "unloaded-home-b")
+  mkdirSync(rootA)
+  mkdirSync(rootB)
+  f.operations.setCapacitySetting({ kind: "global" }, "globalSlots", 2)
+  ensureProjectOverviewSchema(f.alpha.repository)
+  const betaLoaded = acquirePresence(f.beta.repository, f.beta.repository.projectDirectory)
+  try {
+    // Alpha queued work, then its runtime went away: nothing will dispatch its head.
+    const stranded = candidate(f.alpha, rootA, 50)
+    const strandedID = await f.alpha.capacity.ensureRunnerQueued({ ...stranded, attemptNumber: 1 })
+    const eligible = candidate(f.beta, rootB, 51)
+    await f.beta.capacity.ensureRunnerQueued({ ...eligible, attemptNumber: 1 })
+    expect(attempt(f.beta, { ...eligible, attemptNumber: 1 })).toMatchObject({
+      sessionID: expect.any(String),
+    })
+    // The stranded head keeps its place: when alpha loads again it is still next.
+    expect(
+      f.alpha.repository.read(
+        (db) =>
+          db
+            .query<{ state: string }, [string]>(
+              "SELECT state FROM delegated_agent_admissions WHERE id=?",
+            )
+            .get(strandedID)?.state,
+      ),
+    ).toBe("queued")
+    expect(attempt(f.alpha, { ...stranded, attemptNumber: 1 })).toMatchObject({
+      sessionID: expect.any(String),
+    })
+  } finally {
+    betaLoaded.release()
+  }
 })
