@@ -352,10 +352,14 @@ was not changed or measured.
 - Earlier, before the late-release corrections: 345 pass over the stream and Changes reader suites.
 - `core.test.ts` was intermittent before this work (2 of 8 with the unchanged `core.ts`): the reopened
   repository above. After the correction: 0 failures in 10 runs.
-- A broad run over Tasks, Radar, Models, Trajectory, Audit and Core: 1,378 pass, 24 fail, with other
-  agents editing the same checkout. One failure (`one window and a continue marker`) also fails on the
-  unchanged archive. The others are unattributed. The matched baseline run was stopped by the operator
-  for swap pressure. It is interrupted, not passing.
+- A broad run over Tasks, Radar, Models, Trajectory, Audit and Core: 1,378 pass, 24 fail. It included
+  the collection probe above, `one window and a continue marker` (also fails on the unchanged archive)
+  and 22 Tasks and Trajectory panel cases. The panel cases were then reproduced alone: their fixtures
+  faked `ctx.stores` without `ctx.storage`, so the new wiring threw at setup. The fixtures now serve
+  session stores through `ctx.storage.store` and check the session; no assertion changed. The focused
+  rerun passes (Tasks 19, Trajectory 3). The matched baseline run was stopped by the operator for swap
+  pressure: interrupted, not passing.
+- A clean archive with a frozen 2.4.2 install typechecks and passes Tasks 18 and Trajectory 3.
 
 ### Native verification after activation
 
