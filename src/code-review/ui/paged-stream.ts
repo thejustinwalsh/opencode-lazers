@@ -14,6 +14,7 @@ export class PagedStreamReader<F, C extends Columns> {
   private readonly stream = `review-${crypto.randomUUID()}`
   private readonly columns: C
   private opened = false
+  private requested = false
   private closed = false
   private previousCount = 0
   private anchor: StreamAnchorInput | undefined
@@ -56,11 +57,15 @@ export class PagedStreamReader<F, C extends Columns> {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    if (this.opening) await this.opening.catch(() => {})
-    if (this.opened || this.opening) await this.transport.close(this.stream).catch(() => {})
+    const opening = this.opening
+    if (opening) await opening.catch(() => {})
+    if (this.requested) await this.transport.close(this.stream).catch(() => {})
+    this.opened = false
+    this.anchor = undefined
   }
 
   private async open(anchor?: StreamAnchorInput): Promise<StreamFrame> {
+    this.requested = true
     const opening = this.transport.open({
       stream: this.stream,
       source: this.source.name,
@@ -70,9 +75,13 @@ export class PagedStreamReader<F, C extends Columns> {
       ...(anchor ? { anchor } : {}),
     })
     this.opening = opening
-    const frame = await opening
-    this.opened = true
-    return frame
+    try {
+      const frame = await opening
+      this.opened = true
+      return frame
+    } finally {
+      if (this.opening === opening) this.opening = undefined
+    }
   }
 
   /** Advance one window; a stream whose lease lapsed reopens at its last window first. */

@@ -241,6 +241,23 @@ const makeMainFixture = (write: (entry: LogEntry) => void, withDebugger = false)
   }
 }
 
+test("closing a window releases its native listeners before plugin shutdown", async () => {
+  const fixture = makeMainFixture(() => {})
+  try {
+    expect(fixture.window.listenerCount("unresponsive")).toBe(1)
+    expect(fixture.window.webContents.listenerCount("did-navigate")).toBe(1)
+    fixture.windowListeners.get("close")!(fixture.window as never)
+    expect(fixture.window.listenerCount("unresponsive")).toBe(0)
+    expect(fixture.window.listenerCount("responsive")).toBe(0)
+    expect(fixture.window.webContents.listenerCount("did-navigate")).toBe(0)
+    expect(fixture.window.webContents.listenerCount("render-process-gone")).toBe(0)
+    expect(fixture.otherWindow.listenerCount("unresponsive")).toBe(1)
+  } finally {
+    for (const cleanup of fixture.cleanup) cleanup()
+    if (typeof fixture.stop === "function") await fixture.stop()
+  }
+})
+
 const traceEvent = {
   requestID: "request-native",
   jobID: "job-native",

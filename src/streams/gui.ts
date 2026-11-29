@@ -82,6 +82,16 @@ export function createStream<F, C extends Columns>(
   const [error, setError] = createSignal<Error | undefined>(undefined)
   const [loaded, setLoaded] = createSignal(false)
   let controls: { slide(delta: number): void; seek(anchor: StreamAnchorInput): void } | undefined
+  onCleanup(() => {
+    batch(() => {
+      setItems([])
+      setBefore(0)
+      setAfter(0)
+      setRevision(0)
+      setError(undefined)
+      setLoaded(false)
+    })
+  })
 
   createEffect(() => {
     const opts = options()

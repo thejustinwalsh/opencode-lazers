@@ -128,6 +128,31 @@ and closed DevTools. A transient local-inference timeout during snapshot capture
 returned to Unloaded without intervention. The regular Desktop remains on Radar;
 native worker work was preserved. Aggregate measurements are in the linked JSON.
 
+### Retained stream handles and closed windows
+
+Four additional lifetime regressions failed against the preceding implementation:
+
+| Owner                                       | Retained allocation or callback                                                                    | Correction                                                                                                                                                       |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openStream()` after `close()`              | The closed handle's `shared` reference kept its triple-buffer `SharedArrayBuffer` alive.           | Notify the pump, then clear `shared`, pending acknowledgements and the first-frame callbacks. Closed handles no longer accept new listeners.                     |
+| `createStream()` after Solid disposal       | The returned accessors still exposed the last decoded rows and their frame storage.                | Clear the row and status signals on owner disposal. Preserve rows across ordinary option changes; reject late frames through the existing retired-opening check. |
+| `PagedStreamReader` after a successful page | `opening` retained the fulfilled promise and its encoded frame.                                    | Clear the promise in `finally`. Keep a request flag so a lost open response still receives cleanup, including an open in flight during close.                    |
+| `setupMain()` after a window closes         | Each window's listener cleanup was retained in the plugin-wide cleanup list until plugin shutdown. | Store window cleanup by ID; remove listeners and that entry at window close. `RendererActivity.unwatch()` also releases its throttling reference.                |
+
+The allocation regressions use `WeakRef` plus garbage collection after task
+boundaries while keeping the public stream/reader handle alive. Both retained
+allocations become collectible after the correction. The GUI regression keeps
+its accessors alive, disposes the actual Solid owner and delivers a late frame;
+rows stay empty. The native main regression checks that closing one window
+removes its listeners while leaving the other window's listeners installed.
+
+The combined regression run passes 49 tests / 231 assertions across nine files.
+A further lost-open-response regression passes in the four-test paged-reader
+suite. Formatting, lint autofix and typechecking pass; both bundles build.
+These measurements cover the named lifetimes. They do not establish that no
+other allocation can leak, and they do not repair the separate host observer
+below. No automatic window reload is implemented or used.
+
 ## OpenCode host correction
 
 The strong retainer path is:

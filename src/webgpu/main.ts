@@ -100,6 +100,11 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
   lease.persist()
   const lastTrace = new Map<number, InferenceTraceEvent>()
   const freezeCaptures = new Set<number>()
+  const watchedWindows = new Map<number, () => void>()
+  ctx.onCleanup(() => {
+    for (const stop of watchedWindows.values()) stop()
+    watchedWindows.clear()
+  })
   const diagnosticsDirectory = join(dirname(dirname(cache.directory)), "diagnostics")
   const writeLog = (
     level: "debug" | "info" | "warn" | "error",
@@ -190,6 +195,7 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
     })
   }
   const watch = (window: NonNullable<ReturnType<typeof ctx.windows.get>>) => {
+    if (watchedWindows.has(window.id)) return
     rendererActivity.watch(window.webContents)
     const disconnected = () => lost(window.id)
     const unresponsive = () => {
@@ -251,17 +257,20 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
     window.webContents.on("render-process-gone", disconnected)
     // A reload destroys this renderer's GPU resources even when the BrowserWindow survives.
     window.webContents.on("did-navigate", navigated)
-    ctx.onCleanup(() => {
+    watchedWindows.set(window.id, () => {
       window.removeListener("unresponsive", unresponsive)
       window.removeListener("responsive", responsive)
       window.webContents.removeListener("render-process-gone", rendererGone)
       window.webContents.removeListener("render-process-gone", disconnected)
       window.webContents.removeListener("did-navigate", navigated)
+      rendererActivity.unwatch(window.webContents)
     })
   }
   for (const window of ctx.windows.list()) watch(window)
   ctx.windows.on("open", watch)
   ctx.windows.on("close", (window) => {
+    watchedWindows.get(window.id)?.()
+    watchedWindows.delete(window.id)
     lastTrace.delete(window.id)
     freezeCaptures.delete(window.id)
     void armedCaptures.close(window.id)

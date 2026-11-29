@@ -209,12 +209,15 @@ export function openStream<F, C extends Columns>(
     closed = true
     const error = new Error("Stream is closed")
     firstFrame?.reject(error)
+    firstFrame = undefined
     for (const entry of waiting.values()) entry.reject(error)
     waiting.clear()
     if (shared) {
       Atomics.store(shared.control, SHARED_STOP, 1)
       Atomics.notify(shared.control, SHARED_SEQUENCE)
     }
+    shared = undefined
+    acks.length = 0
     if (current?.buffer) attached.release(current.buffer)
     current = undefined
     cache = undefined
@@ -251,6 +254,7 @@ export function openStream<F, C extends Columns>(
     slide: (delta) => move({ type: "slide", delta }),
     seek: (anchor) => move({ type: "seek", anchor }),
     on(_event, listener) {
+      if (closed) return () => {}
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },

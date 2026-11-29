@@ -70,6 +70,37 @@ function server() {
 }
 
 describe("PagedStreamReader", () => {
+  test("a retained reader releases the encoded frame after decoding a page", async () => {
+    let encoded: WeakRef<StreamFrame> | undefined
+    const host = server()
+    const reader = new PagedStreamReader(
+      {
+        ...host.transport,
+        async open(input) {
+          const result = await host.transport.open(input)
+          encoded = new WeakRef(result)
+          return result
+        },
+      },
+      source,
+      {},
+      "created",
+      2,
+      new AbortController().signal,
+    )
+    try {
+      expect((await reader.next()).rows.map((row) => row.id)).toEqual(["a", "b"])
+      for (let round = 0; round < 10; round++) {
+        await Bun.sleep(10)
+        Bun.gc(true)
+      }
+      expect(encoded?.deref()).toBeUndefined()
+      expect((await reader.next()).rows.map((row) => row.id)).toEqual(["c"])
+    } finally {
+      await reader.close()
+    }
+  })
+
   test("reopens at its last window when the server lease lapsed between pages", async () => {
     const host = server()
     const reader = new PagedStreamReader(
@@ -112,5 +143,27 @@ describe("PagedStreamReader", () => {
     await Promise.all([first, closed])
     expect(host.live.size).toBe(0)
     expect(host.calls.some((call) => call.op === "close")).toBe(true)
+  })
+
+  test("a lost open response still closes the server allocation without retaining the rejected promise", async () => {
+    const host = server()
+    const reader = new PagedStreamReader(
+      {
+        ...host.transport,
+        async open(input) {
+          await host.transport.open(input)
+          throw new Error("response lost")
+        },
+      },
+      source,
+      {},
+      "created",
+      2,
+      new AbortController().signal,
+    )
+    await expect(reader.next()).rejects.toThrow("response lost")
+    expect(host.live.size).toBe(1)
+    await reader.close()
+    expect(host.live.size).toBe(0)
   })
 })

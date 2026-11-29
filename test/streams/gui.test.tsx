@@ -146,6 +146,22 @@ test("changing the options reopens the stream and closes the old one; cleanup cl
   expect(service.size).toBe(0)
 })
 
+test("disposing a retained GUI stream clears decoded rows and ignores late frames", async () => {
+  const harness = await recoveryHarness()
+  const stream = harness.api.stream()
+  expect(stream.items().length).toBeGreaterThan(0)
+  const reply = Promise.withResolvers<StreamFrame>()
+  harness.delayReads(() => reply.promise)
+  harness.emit("resync")
+  harness.dispose()
+  expect(stream.items()).toEqual([])
+  expect(stream.loaded()).toBe(false)
+  reply.resolve({ seq: 1000, data: "" })
+  await tick()
+  expect(stream.items()).toEqual([])
+  expect(stream.error()).toBeUndefined()
+})
+
 test("readWindow reads one window and closes its stream", async () => {
   const service = createStreamsService({ pool, changed: () => {} })
   const { transport, calls } = wire(service)

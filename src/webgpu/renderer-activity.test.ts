@@ -48,3 +48,16 @@ test("new windows join an active inference period and destroyed windows are not 
   activity.watch(second)
   expect(second.changes).toEqual([false, true])
 })
+
+test("closing a window releases its activity ownership during ongoing inference", () => {
+  const first = renderer()
+  const second = renderer()
+  const activity = new RendererActivity(() => [first, second])
+  activity.set(true)
+  activity.unwatch(first)
+  expect(first.changes).toEqual([false, true])
+  expect(second.changes).toEqual([false])
+  activity.set(false)
+  expect(first.changes).toEqual([false, true])
+  expect(second.changes).toEqual([false, true])
+})

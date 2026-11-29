@@ -18,15 +18,19 @@ export class RendererActivity {
     this.previous.set(renderer, previous)
   }
 
+  unwatch(renderer: Renderer) {
+    const previous = this.previous.get(renderer)
+    this.previous.delete(renderer)
+    if (previous !== undefined && !renderer.isDestroyed())
+      renderer.setBackgroundThrottling(previous)
+  }
+
   set(active: boolean) {
     this.active = active
     if (active) {
       for (const renderer of this.renderers()) this.watch(renderer)
       return
     }
-    for (const [renderer, previous] of this.previous) {
-      if (!renderer.isDestroyed()) renderer.setBackgroundThrottling(previous)
-    }
-    this.previous.clear()
+    for (const renderer of this.previous.keys()) this.unwatch(renderer)
   }
 }

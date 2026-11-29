@@ -38,6 +38,49 @@ const owner = () => {
   }
 }
 
+test("a retained closed stream releases its shared frame allocation", async () => {
+  let allocation: WeakRef<SharedArrayBuffer> | undefined
+  const fake: StreamPool = {
+    attach(_request, listener) {
+      queueMicrotask(() => {
+        const buffer = allocateSharedFrames(1024 * 1024)
+        allocation = new WeakRef(buffer)
+        const writer = new SharedFrameWriter(buffer)
+        writeFrame(
+          buffer,
+          writer.offset,
+          { id: "int" },
+          { count: 1, revision: 0, before: 0, after: 0 },
+          [[1]],
+        )
+        writer.publish(1)
+        listener({ type: "opened", stream: 1, shared: buffer })
+      })
+      return { id: 1, post: () => 0, release: () => {}, close: () => {} }
+    },
+  }
+  const source = defineSource({
+    name: "test.lifetime",
+    table: "t",
+    key: ["id"],
+    orders: { id: [{ column: "id", direction: "asc" }] },
+    filter: () => ({ where: "", params: [] }),
+    columns: { id: "int" },
+    count: "exact",
+  })
+  const stream = openStream(fake, source, { filter: {}, order: "id", window: 1 })
+  await stream.ready()
+  expect(stream.items[0]?.id).toBe(1)
+  stream.close()
+  for (let round = 0; round < 10; round++) {
+    await Bun.sleep(10)
+    Bun.gc(true)
+  }
+  expect(allocation?.deref()).toBeUndefined()
+  expect(stream.items).toEqual([])
+  await expect(stream.slide(1)).rejects.toThrow(/closed/)
+})
+
 for (const transport of ["shared", "transfer", "copy"] as const) {
   test(`${transport}: a stream opens, reads lazily, slides, seeks and closes`, async () => {
     const stream = openStream(pool, itemSource, {
