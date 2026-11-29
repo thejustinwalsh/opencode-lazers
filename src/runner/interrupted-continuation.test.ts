@@ -307,6 +307,24 @@ test("a genuinely failed native outcome with its completed assigned turn stays f
   expect(terminalWorkerContinuationProblem(value)).toBeUndefined()
 })
 
+test("a completed turn whose attempt verification failed may continue from current native facts", () => {
+  const value = facts()
+  value.worker!.outcome = "succeeded"
+  value.worker!.turn = { inputID, state: "completed" }
+  value.node!.state = "failed"
+  value.attempt!.state = "failed"
+  // A verification or capture failure leaves no running-turn hold or stop to compare.
+  value.planHoldObservation = undefined
+  value.stopObservation = undefined
+  expect(terminalWorkerContinuationProblem(value)).toBeUndefined()
+  value.plan.state = "cancelled"
+  expect(terminalWorkerContinuationProblem(value)).toBeUndefined()
+  value.worker!.pendingForms = 1
+  expect(terminalWorkerContinuationProblem(value)).toBe(
+    "Native worker has active, pending, approval or unstable activity",
+  )
+})
+
 test.each([
   [
     "another caller",
@@ -405,18 +423,6 @@ test.each([
       value.stopObservation!.outcome = "failed"
       value.stopObservation!.inputID = "msg-old"
       value.planHoldObservation!.outcome = "failed"
-      value.planHoldObservation!.turnState = "completed"
-    },
-  ],
-  [
-    "a completed turn without a failed native outcome",
-    (value: TerminalWorkerContinuationFacts) => {
-      value.worker!.outcome = "succeeded"
-      value.worker!.turn = { inputID, state: "completed" }
-      value.node!.state = "failed"
-      value.attempt!.state = "failed"
-      value.stopObservation!.outcome = "succeeded"
-      value.planHoldObservation!.outcome = "succeeded"
       value.planHoldObservation!.turnState = "completed"
     },
   ],

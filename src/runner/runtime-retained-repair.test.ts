@@ -153,7 +153,11 @@ test("an independent sibling verification hold does not invalidate a retained re
   for (const attempt of initialAttempts) f.completeWorker(attempt.session_id)
   await drive(f.runtime, 12)
 
-  const [acceptedAttempt, siblingAttempt] = f.store.attempts(planID)
+  // Both attempts may start in the same millisecond; select them by task, not by start order.
+  const attemptFor = (taskID: string) =>
+    f.store.attempts(planID).find((attempt) => attempt.task_id === taskID)
+  const acceptedAttempt = attemptFor(f.tasks[0]!.id)
+  const siblingAttempt = attemptFor(f.tasks[1]!.id)
   expect(acceptedAttempt).toBeDefined()
   expect(siblingAttempt).toBeDefined()
   expect(f.store.nodes(planID).map((node) => node.state)).toEqual(["accepted", "failed"])
