@@ -2,6 +2,22 @@ import { expect, test } from "bun:test"
 import { defaultFeatures } from "./features.ts"
 import { defaultSettingsAuthority, readFeatureSettings } from "./settings-read.ts"
 
+test("retired service authorities are collectible while the shared cache remains alive", async () => {
+  const child = Bun.spawn([process.execPath, "run", "test/webgpu-settings-read-gc.fixture.ts"], {
+    cwd: new URL("../..", import.meta.url).pathname,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, output, error] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  expect(error).toBe("")
+  expect(code).toBe(0)
+  expect(JSON.parse(output)).toEqual({ authorities: 20, retained: 0 })
+})
+
 test("54 staggered location polls share one authority read per interval", async () => {
   const authority = Symbol()
   let calls = 0
