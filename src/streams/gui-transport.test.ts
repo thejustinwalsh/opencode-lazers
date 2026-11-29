@@ -1,6 +1,77 @@
 import { expect, test } from "bun:test"
 import { rpcStreamsTransport, type ChangedEvent, type StreamsRpc } from "./gui.ts"
 
+test("closing a stream aborts its pending RPC without cancelling another stream", async () => {
+  const parent = new AbortController()
+  const signals = new Map<string, AbortSignal>()
+  const closes: string[] = []
+  const rpc = {
+    open: ({ stream }: { stream: string }, { signal }: { signal: AbortSignal }) => {
+      signals.set(stream, signal)
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    },
+    close: async ({ stream }: { stream: string }) => {
+      closes.push(stream)
+      return { closed: true }
+    },
+  } as unknown as StreamsRpc
+  const transport = rpcStreamsTransport(() => rpc, parent.signal)
+  const input = { source: "x", filter: {}, order: "id", window: 1 }
+  const first = transport.open({ ...input, stream: "first" })
+  const second = transport.open({ ...input, stream: "second" })
+  void first.catch(() => {})
+  void second.catch(() => {})
+  try {
+    await transport.close("first")
+    expect(signals.get("first")?.aborted).toBe(true)
+    expect(signals.get("second")?.aborted).toBe(false)
+    expect(parent.signal.aborted).toBe(false)
+    await expect(first).rejects.toThrow()
+    expect(closes).toEqual(["first"])
+  } finally {
+    parent.abort()
+    await transport.close("second")
+    await Promise.allSettled([first, second])
+  }
+})
+
+test("a stream closed while location readiness waits never starts an RPC", async () => {
+  let admit!: (ready: boolean) => void
+  let opens = 0
+  const rpc = {
+    open: async () => {
+      opens++
+      return { seq: 1, data: "" }
+    },
+    close: async () => ({ closed: false }),
+  } as unknown as StreamsRpc
+  const parent = new AbortController()
+  const transport = rpcStreamsTransport(() => rpc, parent.signal, {
+    ready: () =>
+      new Promise<boolean>((resolve) => {
+        admit = resolve
+      }),
+  })
+  const pending = transport.open({
+    stream: "late",
+    source: "x",
+    filter: {},
+    order: "id",
+    window: 1,
+  })
+  void pending.catch(() => {})
+  await transport.close("late")
+  admit(true)
+  try {
+    await expect(pending).rejects.toThrow()
+    expect(opens).toBe(0)
+  } finally {
+    parent.abort()
+  }
+})
+
 test("the last listener releases its subscription, and a new listener opens a fresh one", async () => {
   const parent = new AbortController()
   const signals: AbortSignal[] = []

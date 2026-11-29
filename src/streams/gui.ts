@@ -275,6 +275,16 @@ export function rpcStreamsTransport(
 ): StreamsTransport {
   const call = (extra: { signal: AbortSignal } = { signal }): CallOptions =>
     options.location ? { ...extra, location: options.location } : extra
+  const streams = new Map<string, AbortController>()
+  const streamSignal = (stream: string) => {
+    signal.throwIfAborted()
+    let controller = streams.get(stream)
+    if (!controller) {
+      controller = new AbortController()
+      streams.set(stream, controller)
+    }
+    return AbortSignal.any([signal, controller.signal])
+  }
   const listeners = new Set<(event: ChangedEvent) => void>()
   let subscription: AbortController | undefined
   let subscribedBefore = false
@@ -318,15 +328,22 @@ export function rpcStreamsTransport(
   }
   return {
     open: async (input) => {
+      const lifetime = streamSignal(input.stream)
       if (options.ready && !(await options.ready())) throw new Error("The location is not loaded")
-      return rpc().open(input, call())
+      lifetime.throwIfAborted()
+      return rpc().open(input, call({ signal: lifetime }))
     },
-    slide: (stream, delta) => rpc().slide({ stream, delta }, call()),
-    seek: (stream, anchor) => rpc().seek({ stream, anchor }, call()),
-    read: (stream) => rpc().read({ stream }, call()),
-    touch: (stream) => rpc().touch({ stream }, call()),
-    close: async (stream) =>
-      void (await rpc().close({ stream }, call({ signal: AbortSignal.timeout(5_000) }))),
+    slide: (stream, delta) =>
+      rpc().slide({ stream, delta }, call({ signal: streamSignal(stream) })),
+    seek: (stream, anchor) =>
+      rpc().seek({ stream, anchor }, call({ signal: streamSignal(stream) })),
+    read: (stream) => rpc().read({ stream }, call({ signal: streamSignal(stream) })),
+    touch: (stream) => rpc().touch({ stream }, call({ signal: streamSignal(stream) })),
+    close: async (stream) => {
+      streams.get(stream)?.abort()
+      streams.delete(stream)
+      await rpc().close({ stream }, call({ signal: AbortSignal.timeout(5_000) }))
+    },
     onChanged(listener) {
       if (signal.aborted) return () => {}
       listeners.add(listener)

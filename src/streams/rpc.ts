@@ -56,6 +56,7 @@ export function createStreamsService(options: {
 }) {
   const leaseMs = options.leaseMs ?? STREAM_LEASE_MS
   const streams = new Map<string, Entry>()
+  let disposed = false
 
   const drop = (id: string) => {
     const entry = streams.get(id)
@@ -104,14 +105,19 @@ export function createStreamsService(options: {
   }
 
   return {
-    async open(input: {
-      stream: string
-      source: string
-      filter: unknown
-      order: string
-      window: number
-      anchor?: StreamAnchorInput
-    }) {
+    async open(
+      input: {
+        stream: string
+        source: string
+        filter: unknown
+        order: string
+        window: number
+        anchor?: StreamAnchorInput
+      },
+      signal?: AbortSignal,
+    ) {
+      if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
+      signal?.throwIfAborted()
       drop(input.stream)
       const source = findSource(input.source) ?? findHostSource(input.source)
       if (!source) throw new StreamFailedError(input.stream, `Unknown source ${input.source}`)
@@ -132,6 +138,8 @@ export function createStreamsService(options: {
         source.authorize && source.release ? () => source.release!(admitted as never) : undefined
       let stream: Stream<Columns>
       try {
+        if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
+        signal?.throwIfAborted()
         const anchor = input.anchor ? { anchor: input.anchor as never } : {}
         if ("kind" in source) {
           const runtime = hostRuntime(options.context?.projectDirectory ?? "")
@@ -168,15 +176,21 @@ export function createStreamsService(options: {
       })
       streams.set(input.stream, entry)
       renew(input.stream, entry)
+      const abort = () => {
+        if (streams.get(input.stream) === entry) drop(input.stream)
+      }
+      signal?.addEventListener("abort", abort, { once: true })
       try {
+        if (signal?.aborted) abort()
         await stream.ready()
       } catch (error) {
-        drop(input.stream)
+        if (streams.get(input.stream) === entry) drop(input.stream)
         throw new StreamFailedError(
           input.stream,
           error instanceof Error ? error.message : String(error),
         )
       } finally {
+        signal?.removeEventListener("abort", abort)
         entry.busy--
       }
       return frame(input.stream, entry)
@@ -205,6 +219,7 @@ export function createStreamsService(options: {
     },
     /** Close every stream: the registration ended. */
     dispose() {
+      disposed = true
       for (const id of [...streams.keys()]) drop(id)
     },
   }
@@ -238,11 +253,11 @@ export function registerStreams(
       ...(options.context ? { context: options.context } : {}),
     })
     yield* Effect.acquireRelease(Effect.void, () => Effect.sync(() => service.dispose()))
-    const run = <T>(work: () => T | Promise<T>) =>
-      Effect.tryPromise({ try: async () => work(), catch: (error) => error })
+    const run = <T>(work: (signal: AbortSignal) => T | Promise<T>) =>
+      Effect.tryPromise({ try: async (signal) => work(signal), catch: (error) => error })
     const registration = yield* timedRpc(ctx.rpc).register(Streams, {
       open: (input, context) =>
-        run(() => service.open(input)).pipe(
+        run((signal) => service.open(input, signal)).pipe(
           Effect.catch((error) =>
             error instanceof StreamFailedError
               ? Effect.fail(context.error("stream_failed", error.message, { stream: error.stream }))

@@ -153,6 +153,28 @@ These measurements cover the named lifetimes. They do not establish that no
 other allocation can leak, and they do not repair the separate host observer
 below. No automatic window reload is implemented or used.
 
+### In-flight stream cancellation
+
+`rpcStreamsTransport.close()` previously sent a close request without cancelling
+the stream's pending open, read, slide or seek request. Each stream now owns an
+abort controller. Closing it aborts those calls and removes the controller;
+other streams and the parent transport remain usable. A close during an awaited
+location-readiness check also prevents the subsequent open request.
+
+`createStreamsService.open()` previously resumed asynchronous source admission
+after service disposal and allocated another reader. Disposal now prevents new
+allocation, including that continuation, and releases a source already admitted.
+The registered Effect handler passes its interruption signal into `open()`;
+interruption while waiting for a first frame closes the reader and removes its
+entry. Its temporary abort listener is removed when that wait ends. Cleanup of
+an older open only removes its own entry, not a replacement under the same ID.
+
+Four new regressions reproduce these cases. The existing test that reopened a
+disposed registration now asserts rejection. The focused run passes 14 tests /
+68 assertions. No window reload, new inference timeout or worker restart is part
+of this correction. This fixes the named plugin lifetimes; it does not establish
+the cause of the separately observed Desktop request-queue stall.
+
 ## OpenCode host correction
 
 The strong retainer path is:

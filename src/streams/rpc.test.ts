@@ -203,8 +203,70 @@ test("a source's release runs once per admitted stream when it closes, expires o
   expect(released).toHaveLength(3)
   service.dispose()
   expect(released).toHaveLength(4)
-  // A source without `authorize` admits nothing to release.
-  await service.open({ stream: "plain", ...open })
+  // Disposal ends this registration; a late open must not allocate another reader.
+  await expect(service.open({ stream: "plain", ...open })).rejects.toThrow(/disposed/)
   service.dispose()
   expect(released).toHaveLength(4)
+})
+
+test("disposal during authorization releases the admitted source without attaching a reader", async () => {
+  let attachments = 0
+  const releasedBefore = heldReleases.length
+  const service = createStreamsService({
+    pool: {
+      attach(...args) {
+        attachments++
+        return pool.attach(...args)
+      },
+    },
+    changed: () => {},
+    context: {
+      projectID: "p",
+      projectDirectory: "/p",
+      projectIds: (id) => [id],
+      assertRead: async () => {},
+    },
+  })
+  const pending = service.open({ ...open, source: "test.items.held", stream: "late" })
+  service.dispose()
+  try {
+    await expect(pending).rejects.toThrow(/disposed/)
+    expect(attachments).toBe(0)
+    expect(service.size).toBe(0)
+    expect(heldReleases.length).toBe(releasedBefore + 1)
+  } finally {
+    service.dispose()
+  }
+})
+
+test("an interrupted open closes its pending reader and releases the registration entry", async () => {
+  let closed = 0
+  const service = createStreamsService({
+    pool: {
+      attach: () => ({ id: 1, post: () => 0, release: () => {}, close: () => closed++ }),
+    },
+    changed: () => {},
+  })
+  const controller = new AbortController()
+  const pending = service.open({ ...open, stream: "cancelled" }, controller.signal)
+  let settled = false
+  void pending.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  expect(service.size).toBe(1)
+  controller.abort()
+  try {
+    await Bun.sleep(0)
+    expect(settled).toBe(true)
+    expect(closed).toBe(1)
+    expect(service.size).toBe(0)
+  } finally {
+    service.dispose()
+    await expect(pending).rejects.toThrow(/closed|abort/i)
+  }
 })
