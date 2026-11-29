@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Window } from "happy-dom"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { readFileSync } from "node:fs"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
 import type { mount as mountScope } from "./entry.tsx"
@@ -50,31 +51,104 @@ test("pinned scope, proven fallback and selectable integration render as visible
     const { mount } = (await import(pathToFileURL(`${outDir}/entry.js`).href)) as {
       mount: typeof mountScope
     }
-    let selected = ""
-    let direction = 0
     const root = dom.document.createElement("div")
     dom.document.body.append(root)
-    const dispose = mount(
-      root as unknown as HTMLElement,
-      (value) => {
-        selected = value
-      },
-      (n) => {
-        direction = n
-      },
+    const css = dom.document.createElement("style")
+    css.textContent = readFileSync(
+      fileURLToPath(new URL("../../../src/code-review/ui/panel.css", import.meta.url)),
+      "utf8",
     )
+    dom.document.head.append(css)
+    const comparison = {
+      available: true,
+      identity: {
+        projectID: "project",
+        taskID: "task",
+        planID: "plan",
+        mode: "plan",
+        comparisonID: "c".repeat(64),
+        baseRevision: "a".repeat(40),
+        headRevision: "b".repeat(40),
+      },
+      planContext: {},
+    } as Parameters<typeof mount>[1]
+    const integration = {
+      id: "22222222-2222-4222-8222-222222222222",
+      taskID: "task",
+      target: { branch: "界".repeat(200), id: "target" },
+      targetBeforeRevision: "a".repeat(40),
+      targetAfterRevision: "b".repeat(40),
+      attemptID: "attempt-full-identifier",
+      sourceArtifactRevision: "c".repeat(40),
+      sourceBaseRevision: "d".repeat(40),
+      sourceWorkspaceID: "workspace-complete",
+      batch: { batchID: "batch-full", taskIDs: ["task", "other"] },
+      lineage: "proven",
+    } as Parameters<typeof mount>[2][number]
+    const other = { ...integration, id: "22222222-2222-4222-8222-222222222223" }
+    const view = mount(root as unknown as HTMLElement, comparison, [integration, other])
     expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
-      "attempt source · aaaaaaa → bbbbbbb",
+      "plan source · aaaaaaa → bbbbbbb",
     )
+    await view.resolve({ taskID: "wrong" })
+    expect(root.textContent).not.toContain("Plan home fallback")
+    await view.resolve({ planID: "wrong" })
+    expect(root.textContent).not.toContain("Plan home fallback")
+    await view.resolve({ outdated: true })
+    expect(root.textContent).not.toContain("Plan home fallback")
+    await view.resolve({ loading: true })
+    expect(root.textContent).toContain("resolving")
+    await view.resolve({ error: "target failed" })
+    expect(root.textContent).toContain("target failed")
+    expect(root.textContent).not.toContain("Plan home fallback")
+    const target = {
+      id: "target",
+      projectID: "project",
+      branch: "feature/registered",
+      baseRevision: "a".repeat(40),
+      pullRequest: null,
+    } as NonNullable<Parameters<typeof view.resolve>[0]["target"]>
+    await view.resolve({ target: { ...target, baseRevision: "d".repeat(40) } })
+    expect(root.textContent).toContain("differs from this pinned")
+    expect(root.textContent).not.toContain("Plan home fallback")
+    await view.resolve({ target })
+    expect(root.textContent).toContain("feature/registered")
+    await view.resolve({})
     expect(root.textContent).toContain("Plan home fallback · no registered target")
     const select = root.querySelector("select")!
-    expect(select.options[0]?.textContent).toBe("Landed · 12345678")
+    expect(select.options[1]?.textContent).not.toBe(select.options[2]?.textContent)
+    expect(
+      Array.from(select.options).every(
+        (option) => Array.from(option.textContent ?? "").length <= 64,
+      ),
+    ).toBe(true)
+    select.value = other.id
     select.dispatchEvent(new dom.Event("change"))
-    expect(selected).toBe("one")
-    select.selectedIndex = 0
+    expect(view.selected()).toBe(other.id)
+    select.selectedIndex = select.options.length - 1
     select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
-    expect(direction).toBe(1)
-    dispose()
+    expect(view.slides()).toBe(1)
+    view.setLanded(true)
+    expect(root.textContent).toContain("Landed target · plan")
+    for (const fact of [
+      integration.attemptID,
+      integration.sourceArtifactRevision,
+      integration.sourceBaseRevision,
+      integration.sourceWorkspaceID,
+      "batch-full",
+      "not exclusive authorship",
+    ])
+      expect(root.textContent).toContain(fact!)
+    for (const width of [360, 420]) {
+      root.style.width = `${width}px`
+      const target = root.querySelector(".lz-review-target")!
+      expect(dom.getComputedStyle(target).whiteSpace).toBe("normal")
+      expect(dom.getComputedStyle(target).overflowWrap).toBe("anywhere")
+    }
+    expect(
+      root.querySelector('[aria-label="Plan and pull request scope"]')?.getAttribute("title"),
+    ).not.toContain("follows the selected")
+    view.dispose()
   } finally {
     names.forEach((name, index) => {
       const descriptor = previous[index]

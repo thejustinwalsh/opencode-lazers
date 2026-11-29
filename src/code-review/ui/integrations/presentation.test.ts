@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { integrationLabel } from "./label.ts"
+import { integrationLabel, integrationOptions } from "./label.ts"
 import type { CodeReviewIntegration } from "../../integrations/contract.ts"
 
 test("actual integration labels keep target, source attempt, artifact, PR, and batch distinct", () => {
@@ -34,10 +34,13 @@ test("actual integration labels keep target, source attempt, artifact, PR, and b
     createdAt: 3,
   } satisfies CodeReviewIntegration
 
-  expect(integrationLabel(integration)).toBe(
-    "Landed · feature/shared · PR #42 · ddddddd → eeeeeee · 22222222",
-  )
+  expect(integrationLabel(integration)).toContain("ddddddd→eeeeeee")
   const long = { ...integration, target: { ...integration.target, branch: "x".repeat(512) } }
   expect(Array.from(integrationLabel(long)).length).toBeLessThanOrEqual(64)
-  expect(integrationLabel(long)).toEndWith("22222222")
+  const other = { ...long, id: "22222222-2222-4222-8222-222222222223" }
+  expect(integrationLabel(other)).not.toBe(integrationLabel(long))
+  const options = integrationOptions([other], integration.id)
+  expect(options[0]?.label).not.toBe(options[2]?.label)
+  expect(options[0]?.value).toBe(integration.id)
+  expect(options.every((option) => Array.from(option.label).length <= 64)).toBe(true)
 })

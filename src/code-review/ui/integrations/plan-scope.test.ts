@@ -123,6 +123,25 @@ test("Plan/PR association exposes a missing target", async () => {
   expect(missing).toEqual({ status: "home" })
 })
 
+test("a late no-target response cannot publish a fallback after cancellation", async () => {
+  let finish!: (value: null) => void
+  const signal = new AbortController()
+  const pending = resolvePlanScopeAssociation({
+    comparison: comparison(),
+    projectID,
+    integrations: {
+      planTarget: () =>
+        new Promise<null>((resolve) => {
+          finish = resolve
+        }),
+    } as unknown as ReviewIntegrationsTransport,
+    signal: signal.signal,
+  })
+  signal.abort()
+  finish(null)
+  await expect(pending).rejects.toThrow()
+})
+
 test("Plan/PR association does not infer a target for task or unavailable comparisons", async () => {
   let reads = 0
   const transport = {

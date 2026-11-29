@@ -42,7 +42,8 @@ import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { ScopeLine } from "./integrations/scope-line.tsx"
-import { integrationLabel } from "./integrations/label.ts"
+import { planScopeComparison } from "./integrations/scope-selection.ts"
+import { integrationOptions as makeIntegrationOptions } from "./integrations/label.ts"
 import { resolvePlanScopeAssociation } from "./integrations/plan-scope.ts"
 import { createIntegrationCatalog } from "./integrations/catalog.ts"
 import { createSinceHeadSelection } from "./integrations/since-head-selection.ts"
@@ -371,9 +372,22 @@ export function ReviewPanel(
       result: await t.integrations!.resolve(id, integrationID, signal),
     }),
   )
+  const selectedPlanScopeComparison = () =>
+    planScopeComparison({
+      resolved: selectedComparisonResult(),
+      projectID: current()?.projectID,
+      taskID: taskID(),
+      integrationID: view().integrationID,
+      integrationKey: integratedComparison.latest?.key,
+      request: request(),
+      revisions: revisions(),
+      baselines: choices.baselines(),
+      loading: comparisonLoading(),
+      outdated: targetIsOutdated(),
+    })
   const planScopeAssociation = createLatest(
     () => {
-      const resolved = selectedComparisonResult()
+      const resolved = selectedPlanScopeComparison()
       const t = transport()
       const projectID = current()?.projectID
       return request()?.mode === "plan" &&
@@ -389,6 +403,7 @@ export function ReviewPanel(
               contextKey(),
               resolved.identity.comparisonID,
               projectID,
+              request(),
               retries(),
             ]),
           }
@@ -405,12 +420,18 @@ export function ReviewPanel(
     }),
   )
   const currentPlanScopeAssociation = () => {
-    const resolved = selectedComparisonResult()
+    const resolved = selectedPlanScopeComparison()
     const projectID = current()?.projectID
     const latest = planScopeAssociation.latest
     const key =
       resolved && projectID
-        ? JSON.stringify([contextKey(), resolved.identity.comparisonID, projectID, retries()])
+        ? JSON.stringify([
+            contextKey(),
+            resolved.identity.comparisonID,
+            projectID,
+            request(),
+            retries(),
+          ])
         : undefined
     return key && latest?.key === key ? latest.association : undefined
   }
@@ -766,26 +787,18 @@ export function ReviewPanel(
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
   const integrationOptions = () => {
-    const entries = integrationEntries()
-    if (!entries.length && !view().integrationID) return []
-    const options = [
-      { value: "", label: "Source comparison (attempt or plan)" },
-      ...entries.map((entry) => ({
-        value: entry.id,
-        label: integrationLabel(entry),
-      })),
-    ]
-    const selected = view().integrationID
-    return selected && !options.some((option) => option.value === selected)
-      ? [{ value: selected, label: `Selected integration · ${selected.slice(0, 8)}` }, ...options]
-      : options
+    return makeIntegrationOptions(integrationEntries(), view().integrationID)
   }
   const chooseIntegration = (integrationID: string) =>
     save({ integrationID: integrationID || undefined, topPath: "" })
   const selectedIntegratedResult = () => {
     const integrationID = view().integrationID
     const latest = integratedComparison.latest
-    return integrationID && latest?.key === `${taskID()}\u0000${integrationID}`
+    return integrationID &&
+      selectedComparison() &&
+      !comparisonLoading() &&
+      !targetIsOutdated() &&
+      latest?.key === `${taskID()}\u0000${integrationID}`
       ? latest.result
       : undefined
   }

@@ -50,6 +50,7 @@ export async function resolvePlanScopeAssociation(input: {
       reason: "The selected comparison belongs to a different project.",
     }
   const target = await integrations.planTarget(identity.taskID, identity.planID!, signal)
+  signal.throwIfAborted()
   if (!target) return { status: "home" }
   if (target.projectID !== projectID)
     return {
