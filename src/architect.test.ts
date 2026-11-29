@@ -33,6 +33,7 @@ test("the packaged definition registers a missing primary agent and isolates tra
   const first = agents.get("architect")!
   expect(first.mode).toBe("primary")
   expect(first.hidden).toBe(false)
+  expect(first.color).toBe("#6c8cff")
   expect(first.system).toBeTruthy()
   expect(first.steps).toBeUndefined()
   expect(first.model).toBeUndefined()
@@ -61,8 +62,49 @@ test("the packaged definition registers a missing primary agent and isolates tra
   first.request.body.changed = true
   await Effect.runPromise(Effect.scoped(registerArchitect(ctx)))
   expect(agents.size).toBe(1)
-  expect(agents.get("architect")!.permissions).toEqual(
-    architect.permissions.map((rule) => ({ ...rule })),
+  expect(agents.get("architect")!.permissions).toContainEqual({
+    action: "edit",
+    resource: "*",
+    effect: "allow",
+  })
+  expect(agents.get("architect")!.request.body.changed).toBe(true)
+  expect(
+    agents.get("architect")!.system!.match(/<!-- lazers:packaged-agent:architect:start -->/g),
+  ).toHaveLength(1)
+})
+
+test("Architect registration composes the packaged base without resetting native settings", async () => {
+  const agent: Types.DeepMutable<Agent.Info> = structuredClone(
+    Agent.Info.default(Agent.ID.make("architect")),
   )
-  expect(agents.get("architect")!.request.body.changed).toBeUndefined()
+  agent.system = "Use this project's preferred vocabulary."
+  agent.model = { providerID: "custom", id: "chosen", variant: "deep" } as never
+  agent.request.headers["x-native"] = "preserved"
+  agent.request.body.native = { keep: true }
+  agent.permissions = [{ action: "edit", resource: "src/**", effect: "ask" }]
+  const editor: AgentEditor = {
+    list: () => [agent],
+    get: () => agent,
+    default: () => {},
+    remove: () => {},
+    update: (_id, update) => update(agent),
+  }
+  const ctx = {
+    agent: {
+      transform: (callback: (editor: AgentEditor) => void) =>
+        Effect.sync(() => {
+          callback(editor)
+          return { dispose: Effect.void }
+        }),
+    },
+  }
+
+  await Effect.runPromise(Effect.scoped(registerArchitect(ctx)))
+  expect(agent.system).toContain("Use this project's preferred vocabulary.")
+  expect(agent.system).toContain("Runtime owns admission")
+  expect(agent.permissions).toEqual([{ action: "edit", resource: "src/**", effect: "ask" }])
+  expect(agent.request.headers).toEqual({ "x-native": "preserved" })
+  expect(agent.request.body.native).toEqual({ keep: true })
+  expect(agent.model).toMatchObject({ providerID: "custom", id: "chosen", variant: "deep" })
+  expect(agent.color).toBe(architect.color)
 })

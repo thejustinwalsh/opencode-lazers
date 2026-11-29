@@ -70,6 +70,8 @@ import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
 import { registerProjects } from "./projects/rpc.ts"
+import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
+import { registerPackagedAgentRequestComposition } from "./agents/request-composition.ts"
 import { projectsDefaultsOf } from "./projects/overview-store.ts"
 import { taskDatabasePath } from "./storage.ts"
 import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
@@ -197,6 +199,12 @@ export default Plugin.define({
         projectID,
       )
       const sessionAgents = core.sessionAgents
+      yield* sectionEffect("setup:PackagedAgentRequests", () =>
+        registerPackagedAgentRequestComposition(ctx),
+      )
+      yield* sectionEffect("setup:AgentInstructionDelivery", () =>
+        registerProjectAgentInstructionDelivery(ctx, repository, projectID),
+      )
       yield* timedHooks(ctx.session, "session").hook("prompt", (prompt) =>
         Effect.promise(async () => {
           // Recorded and delivered without ever delaying the prompt; a failure here is invisible.

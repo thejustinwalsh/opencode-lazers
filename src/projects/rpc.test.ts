@@ -324,6 +324,116 @@ test("registered capacity RPCs assert session permission before reading or writi
   ).rejects.toThrow("live session in this OpenCode project")
 })
 
+test("agent-instruction Projects RPC reads, compares revisions, and enforces per-agent permissions", async () => {
+  const f = await fixture()
+  const permissionCalls: {
+    action: string
+    resources: string[]
+    sessionID: string
+    agent: string
+  }[] = []
+  let deniedAction: string | undefined
+  let handlers: Record<string, (input: never) => Effect.Effect<unknown>> | undefined
+  const nativeSystem = "Native worker system instructions."
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, registered: Record<string, unknown>) => {
+        handlers = registered as typeof handlers
+        return Effect.succeed({ events: { emit: () => Effect.void }, dispose: () => {} })
+      },
+    },
+    permission: {
+      assert: (input: (typeof permissionCalls)[number]) => {
+        permissionCalls.push(input)
+        return input.action === deniedAction
+          ? Effect.fail(new Error("agent instruction permission denied"))
+          : Effect.void
+      },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({ id: sessionID, projectID: "opencode-a", agent: "architect" }),
+    },
+    agent: {
+      get: () =>
+        Effect.succeed({
+          data: { id: "lazers-implementor", system: nativeSystem },
+        }),
+    },
+  }
+  await Effect.runPromise(
+    Effect.scoped(
+      registerProjects(ctx as never, f.a, {
+        loaded: () => [],
+        projectID: "opencode-a",
+      }),
+    ),
+  )
+  const invoke = (name: string, input: unknown) =>
+    Effect.runPromise(handlers![name]!(input as never))
+  const baseInput = {
+    sessionID: "session-a",
+    key: f.keyA,
+    agentID: "lazers-implementor",
+  }
+
+  expect(await invoke("agentInstructions", baseInput)).toMatchObject({
+    ok: true,
+    view: {
+      projectKey: f.keyA,
+      agentID: "lazers-implementor",
+      revision: 0,
+      nativeSystem,
+      supplement: null,
+    },
+  })
+  expect(
+    await invoke("setAgentInstructions", {
+      ...baseInput,
+      expectedRevision: 0,
+      instructions: "Keep changes local to the task.",
+    }),
+  ).toMatchObject({
+    ok: true,
+    view: { revision: 1, supplement: "Keep changes local to the task." },
+  })
+  expect(
+    await invoke("setAgentInstructions", {
+      ...baseInput,
+      expectedRevision: 0,
+      instructions: "Stale replacement.",
+    }),
+  ).toMatchObject({
+    ok: false,
+    refusal: "REVISION_CONFLICT",
+    current: { revision: 1, supplement: "Keep changes local to the task." },
+  })
+  expect(permissionCalls.map((call) => call.action)).toEqual([
+    "lz-project-agent-instructions-read",
+    "lz-project-agent-instructions-write",
+    "lz-project-agent-instructions-write",
+  ])
+  expect(permissionCalls[0]).toEqual({
+    action: "lz-project-agent-instructions-read",
+    resources: [f.a.projectDirectory],
+    sessionID: "session-a",
+    agent: "architect",
+  })
+
+  deniedAction = "lz-project-agent-instructions-write"
+  await expect(
+    invoke("setAgentInstructions", {
+      ...baseInput,
+      expectedRevision: 1,
+      instructions: "Denied replacement.",
+    }),
+  ).rejects.toThrow("agent instruction permission denied")
+  expect(f.ops.agentInstructionSupplement(f.keyA, "lazers-implementor")).toMatchObject({
+    ok: true,
+    supplement: { revision: 1, instructions: "Keep changes local to the task." },
+  })
+})
+
 test("a project's Architect-contact pause is shown with its reason", async () => {
   const f = await fixture()
   f.storeA.setArchitectContact("paused", "Fallow run")
