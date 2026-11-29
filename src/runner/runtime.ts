@@ -357,6 +357,8 @@ export class TaskRuntime {
       startCheckActivity: (...args) => this.checkActivities.startCheckActivity(...args),
       acceptVerifiedAttempt: (...args) => this.verificationCandidate.acceptVerifiedAttempt(...args),
       captureAutomaticFixes: (...args) => this.verificationCandidate.captureAutomaticFixes(...args),
+      captureFailedWorkspace: (...args) =>
+        this.verificationCandidate.captureFailedWorkspace(...args),
       collectCheckReceipts: (...args) => this.verificationCandidate.collectCheckReceipts(...args),
       commitVerificationCandidate: (...args) =>
         this.verificationCandidate.commitVerificationCandidate(...args),

@@ -18,8 +18,10 @@ import {
   ArtifactScopeViolation,
   artifactUnchanged,
   changedPaths,
+  checkFailureHolds,
   commitArtifact,
   gitAsync,
+  reviewedScopeBase,
   runCheck,
   verificationEnvironmentIdentity,
   workingTreeIdentity,
@@ -32,6 +34,8 @@ import type { FallowReviewResult } from "../audit/review.ts"
 import type { FallowDisposition } from "../audit/contract.ts"
 import { dispositionsAfterRepair } from "../audit/fallow-dispositions.ts"
 import { checkSucceeded } from "./checks.ts"
+import { planIs } from "./identity-read.ts"
+import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { needsMechanicalQualityPreparation } from "./quality-failure.ts"
 import type { EffectRow } from "./store.ts"
 
@@ -147,6 +151,7 @@ export class VerificationCandidate {
     fence: number,
   ): Promise<"ready" | "prepared" | "pending" | "held"> {
     const repairID = this.retainedRepairGeneration(plan.id, attempt.task_id)
+    if (this.candidateUndecided(plan, attempt, proposal, repairID)) return "ready"
     // A write-scope overlap is a warning only: parallel work stays allowed.
     const warnOverlap = () => {
       if (!this.preparationAllowed(attempt))
@@ -481,6 +486,82 @@ export class VerificationCandidate {
       )
     })
   }
+  /**
+   * Whether the attempt's recorded artifact has checks that this input started and no decision has
+   * ended. It stays the candidate until then: what a check writes is captured after its result is
+   * decided, never in place of it. A Reconcile after a hold captures the workspace again.
+   */
+  private candidateUndecided(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    proposal: TaskProposal,
+    repairID: string | undefined,
+  ): boolean {
+    if (!attempt.artifact) return false
+    // The newest run of each declared check on this candidate.
+    const checks = this.store.read((db) => {
+      const newest = db.query<{ state: string; receipt: string | null }, string[]>(
+        `SELECT state,receipt FROM runner_effects WHERE plan_id=? AND attempt_id=? AND kind=?
+           AND json_extract(payload,'$.artifact')=? AND json_extract(payload,'$.workspace')=?
+           AND json_extract(payload,'$.messageID')=?
+           AND coalesce(json_extract(payload,'$.repairID'),'')=? ORDER BY rowid DESC LIMIT 1`,
+      )
+      return proposal.verification.flatMap(
+        (check) =>
+          newest.get(
+            plan.id,
+            attempt.id,
+            `verify:${check.id}`,
+            attempt.artifact!,
+            attempt.workspace,
+            attempt.message_id,
+            repairID ?? "",
+          ) ?? [],
+      )
+    })
+    if (!checks.length) return false
+    const failures = checks.flatMap(({ state, receipt }) => {
+      if (state !== "completed" || !receipt) return []
+      const { check } = JSON.parse(receipt) as { check: RunnerCheckReceipt }
+      return checkSucceeded(check) ? [] : [check]
+    })
+    // A failure that does not hold is always decided on this candidate.
+    if (failures.length && !failures.some(checkFailureHolds)) return true
+    const newest = this.store.read((db) =>
+      db
+        .query<{ result: number | null; reconcile: number | null }, string[]>(
+          `SELECT
+             (SELECT id FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=?
+                AND event='EFFECT_COMPLETED' AND json_extract(payload,'$.kind') LIKE 'verify:%'
+                ORDER BY id DESC LIMIT 1) AS result,
+             (SELECT id FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id IS NULL
+                AND event='RECONCILE_REQUESTED' ORDER BY id DESC LIMIT 1) AS reconcile`,
+        )
+        .get(plan.id, attempt.task_id, plan.id),
+    )
+    return !(newest?.result && newest.reconcile && newest.reconcile > newest.result)
+  }
+  /** The recorded artifact as `commitArtifact` describes it, whatever the workspace holds now. */
+  private async recordedCandidate(plan: PlanRow, attempt: AttemptRow) {
+    const commit = attempt.artifact!
+    const scopeBase = await reviewedScopeBase(
+      attempt.workspace,
+      attempt.base_commit,
+      commit,
+      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
+        ? undefined
+        : await gitAsync(this.store.planGitDirectory(plan.id), ["rev-parse", "HEAD"]),
+    )
+    const changed = await gitAsync(attempt.workspace, [
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "-z",
+      scopeBase,
+      commit,
+    ])
+    return { commit, identity: commit, scopeBase, paths: changed.split("\0").filter(Boolean) }
+  }
   /** Commits the attempt's workspace as the candidate artifact; undefined when verification must stop. */
   async commitVerificationCandidate(
     plan: PlanRow,
@@ -492,6 +573,10 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
+      if (this.candidateUndecided(plan, attempt, proposal, repairID)) {
+        const recorded = await this.recordedCandidate(plan, attempt)
+        return verificationCurrent() ? recorded : undefined
+      }
       const homeDirectory = this.store.planGitDirectory(plan.id)
       const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
       const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
@@ -634,6 +719,7 @@ export class VerificationCandidate {
         authoredCheck: check,
         verificationDeadline: verificationReceiptDeadline(deadline),
         workspace: attempt.workspace,
+        messageID: attempt.message_id,
         artifact: artifact.commit,
         identity: artifact.identity,
         receiptPath,
@@ -777,9 +863,46 @@ export class VerificationCandidate {
       if (updated.commit !== previousHead)
         await gitAsync(attempt.workspace, ["update-ref", "HEAD", updated.commit, previousHead])
       this.recordAttemptArtifact(plan, attempt, updated.commit, fence)
-      return updated.commit !== previousHead ? undefined : updated
+      // Anything but the commit its checks passed on is checked first.
+      return updated.commit !== artifact.commit ? undefined : updated
     } catch (error) {
       this.hold(plan, errorText(error))
+      return undefined
+    }
+  }
+  /**
+   * For a failed pass, before its attempt is ended: commits what its workspace holds, so the repair
+   * starts from fixes and files added while it was checked. Undefined when that is nothing new, the
+   * workspace continues in place (a takeover) or it cannot be captured; the failure stands anyway.
+   */
+  async captureFailedWorkspace(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    artifact: { commit: string },
+  ): Promise<string | undefined> {
+    const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
+    if (isTakeoverAttempt(attempt.policy) || (isHome && !this.preparationAllowed(attempt)))
+      return undefined
+    try {
+      const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+      const { commit } = await commitArtifact(
+        attempt.workspace,
+        attempt.base_commit,
+        this.store.effectiveScope(attempt.task_id),
+        true,
+        isHome
+          ? undefined
+          : await gitAsync(this.store.planGitDirectory(plan.id), ["rev-parse", "HEAD"]),
+      )
+      if (commit !== head) await gitAsync(attempt.workspace, ["update-ref", "HEAD", commit, head])
+      return commit === artifact.commit ? undefined : commit
+    } catch (error) {
+      // The files stay in the workspace; the attempt says why the repair does not start from them.
+      try {
+        this.progress.recordAttemptOutcome(attempt.id, "artifact-error", errorText(error))
+      } catch {
+        // The task state machine remains authoritative if annotation storage is unavailable.
+      }
       return undefined
     }
   }

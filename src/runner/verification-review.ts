@@ -6,7 +6,7 @@ import { fingerprint } from "../identity.ts"
 import { type TaskProposal } from "../task.ts"
 import {
   artifactExists,
-  checkResourcesSettled,
+  checkFailureHolds,
   gitAsync,
   reviewedScopeBase,
   verificationEnvironmentIdentity,
@@ -62,6 +62,7 @@ export type VerificationReviewDeps = {
   startCheckActivity: CheckActivities["startCheckActivity"]
   acceptVerifiedAttempt: VerificationCandidate["acceptVerifiedAttempt"]
   captureAutomaticFixes: VerificationCandidate["captureAutomaticFixes"]
+  captureFailedWorkspace: VerificationCandidate["captureFailedWorkspace"]
   collectCheckReceipts: VerificationCandidate["collectCheckReceipts"]
   commitVerificationCandidate: VerificationCandidate["commitVerificationCandidate"]
   prepareVerificationCandidate: VerificationCandidate["prepareVerificationCandidate"]
@@ -91,6 +92,7 @@ export class VerificationReview {
   private readonly startCheckActivity: VerificationReviewDeps["startCheckActivity"]
   private readonly acceptVerifiedAttempt: VerificationReviewDeps["acceptVerifiedAttempt"]
   private readonly captureAutomaticFixes: VerificationReviewDeps["captureAutomaticFixes"]
+  private readonly captureFailedWorkspace: VerificationReviewDeps["captureFailedWorkspace"]
   private readonly collectCheckReceipts: VerificationReviewDeps["collectCheckReceipts"]
   private readonly commitVerificationCandidate: VerificationReviewDeps["commitVerificationCandidate"]
   private readonly prepareVerificationCandidate: VerificationReviewDeps["prepareVerificationCandidate"]
@@ -116,6 +118,7 @@ export class VerificationReview {
     this.startCheckActivity = (...args) => deps.startCheckActivity(...args)
     this.acceptVerifiedAttempt = (...args) => deps.acceptVerifiedAttempt(...args)
     this.captureAutomaticFixes = (...args) => deps.captureAutomaticFixes(...args)
+    this.captureFailedWorkspace = (...args) => deps.captureFailedWorkspace(...args)
     this.collectCheckReceipts = (...args) => deps.collectCheckReceipts(...args)
     this.commitVerificationCandidate = (...args) => deps.commitVerificationCandidate(...args)
     this.prepareVerificationCandidate = (...args) => deps.prepareVerificationCandidate(...args)
@@ -194,15 +197,22 @@ export class VerificationReview {
     )
     if (!receipts) return
     const failures = receipts.filter((r) => !checkSucceeded(r))
-    const held = failures.find(
-      (r) => r.timedOut || r.exitCode === 126 || r.exitCode === 127 || !checkResourcesSettled(r),
-    )
+    const held = failures.find(checkFailureHolds)
     if (held) {
       this.hold(plan, checkFailureReason(held), ["reconcile", "resume", "audit", "cancel"])
       return
     }
     const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
+    if (this.verificationReasons(attempt, failures, review, scope).length) {
+      const late = await this.captureFailedWorkspace(plan, attempt, artifact)
+      if (!verificationCurrent()) return
+      this.store.fenced(this.owner, fence, () => {
+        if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
+        this.decideVerification(plan, attempt, failures, review, scope)
+      })
+      return
+    }
     if (this.decideVerification(plan, attempt, failures, review, scope)) return
     // No repair is left to carry the divergence, so the Architect decides it before acceptance.
     if (scope.divergences.length) return this.holdScopeDivergence(plan, attempt, scope, fence)
@@ -243,6 +253,18 @@ export class VerificationReview {
         attemptID: attempt.id,
         reason: review.reason ?? "Fallow audit unavailable",
       })
+    const reasons = this.verificationReasons(attempt, failures, review, scope)
+    if (!reasons.length) return false
+    this.failAttempt(plan, attempt, reasons.join("; "))
+    return true
+  }
+  /** Why the attempt is sent back; empty when it is not. */
+  private verificationReasons(
+    attempt: AttemptRow,
+    failures: RunnerCheckReceipt[],
+    review: FallowReviewResult | undefined,
+    scope: ScopeReport,
+  ): string[] {
     const reviewed = review?.package
     const reasons = failures.map(checkFailureReason)
     const reported =
@@ -255,9 +277,7 @@ export class VerificationReview {
       reasons.push(
         `Scope divergence: ${scope.divergences.length} change(s) outside the task's scope`,
       )
-    if (!reasons.length) return false
-    this.failAttempt(plan, attempt, reasons.join("; "))
-    return true
+    return reasons
   }
   /**
    * Classifies every changed path against the task's scope, records the report for the repair and
@@ -731,7 +751,7 @@ export class VerificationReview {
         FALLOW_CHECK_ID,
       ]),
     ]
-    const sections = this.store
+    const failing = this.store
       .read((db) =>
         db
           .query<{ body: string }, [string, string, number]>(
@@ -745,10 +765,10 @@ export class VerificationReview {
       )
       .map((row) => JSON.parse(row.body) as RunnerCheckReceipt)
       .filter((receipt) => !checkSucceeded(receipt))
-      .map(
-        (receipt) =>
-          `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
-      )
+    const sections = failing.map(
+      (receipt) =>
+        `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
+    )
     const reported = this.store.latestTransition<ScopeReport>(
       attempt.plan_id,
       attempt.task_id,
@@ -770,8 +790,8 @@ export class VerificationReview {
             .join("\n\n")
         : ""
     const rebased =
-      retry && previous.artifact && previous.artifact !== attempt.base_commit
-        ? ` Those results checked ${previous.artifact}; this attempt starts from ${attempt.base_commit}, so confirm which still fail.`
+      retry && failing[0] && failing[0].artifact !== attempt.base_commit
+        ? ` Those results checked ${failing[0].artifact}; this attempt starts from ${attempt.base_commit}, so confirm which still fail.`
         : ""
     const checks = sections.length
       ? `\n\n${ownFailure ? "This attempt" : "The previous attempt"} failed verification.${rebased} Fix every failing check:\n${sections.join("\n")}${ownFailure ? `\nCheck output: lz-inspect-plan with planID ${attempt.plan_id} and full=true.` : ""}`
