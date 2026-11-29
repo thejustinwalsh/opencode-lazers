@@ -47,6 +47,21 @@ process-local counters/settings caches authorize oversubscription.
 Keep durable request identity and exactly-once accounting across retries,
 native child binding, idle/release, recovery, resumed execution and restart.
 
+Planning review children are delegated executions too. Route their native
+prompts through this same admission/accounting authority, including helpers
+created directly by `planningHost` rather than a subagent tool call. Queued
+helpers wait without inference and become running only on actual native
+execution. A bound helper inherits its proved root; a project-wide planning
+helper still counts at global/project scope.
+
+Reconcile already-running review children into truthful shared accounting
+without interrupting, restarting, discarding or duplicating their executions.
+If observed live work already exceeds a configured ceiling, let it finish and
+expose over-limit finishing; new work waits for capacity. Preserve durable
+run/session/prompt identities, results and pinned routes across restart, queued
+cancellation, retry and lost native observations. Reuse current XState lifecycles
+and event-driven wakeups, not a separate review limiter.
+
 Preserve priority/fairness among eligible requests. A full root/project at the
 queue head cannot block eligible work for another root/project. Apply the same
 selection to workers and native helpers. Capacity eligibility remains separate
@@ -90,6 +105,15 @@ No native worker edits the GUI in this producer.
 - `src/runner/roles.ts`, `delegated-native-lifecycle.ts` and
   `lifecycle-machines.ts` own helper binding/release and capacity lifecycles.
   Include native custom workers through that same path.
+- `src/planning/host.ts:97-132` creates and prompts native children directly,
+  bypassing admission through subagent-tool hooks. `planning/server.ts:146-174`
+  constructs that host without capacity. `planning/reviews.ts:237-243,297-372`
+  starts selected helpers and observes native execution; integrate queue/recovery
+  without blocking observation of other live children.
+- `src/planning/reviews.test.ts:306-323` currently asserts planning helpers take
+  no delegated admission. Replace that obsolete exemption with shared-accounting
+  coverage. Update the contradictory planning-agent statement in
+  `docs/reference/contributor-contracts.md` as part of LZ-299.
 - Existing Settings surfaces are `src/projects/gui.tsx` (project limit),
   Projects RPC, overview projections and project streams.
 - `src/storage.ts:56-66` provides the shared task database location. Use its
@@ -108,6 +132,12 @@ LZ-296 graph fixtures and independently observed admitted counts; pure
   capacity; PR attachment/ephemeral workers do not reset counts.
 - Bound research/review helpers inherit root; project-wide helpers count toward
   global/project; coordinating Architect is excluded.
+- Exercise actual planning review creation/prompt paths, not only subagent-tool
+  dispatch: five selected reviewers plus an existing runner obey applicable
+  ceilings, queued helpers eventually run, and restart with queued and active
+  children preserves identities without duplicate prompts or leaked/double slots.
+  Include pre-existing uncounted live reviews, over-limit finishing, queued
+  cancellation, review retry and completion/missing-session settlement.
 - Saturated queue head bypass for eligible roots/projects, retaining eligible
   priority/fairness.
 - Live increases wake without reload; decreases do not preempt current work;
