@@ -1,0 +1,151 @@
+{
+  "recordedAt": 1795928092000,
+  "sourceCommit": "49d7c00bfa9c25162ff7347b639b5a6f18b46450",
+  "batched": {
+    "cases": 7,
+    "questions": 15,
+    "repetitions": 2,
+    "requests": 56,
+    "summaries": [
+      {
+        "model": "local-d1",
+        "requests": 14,
+        "successful": 14,
+        "errors": [],
+        "medianMs": 2004.8570205000005,
+        "p95Ms": 4180.327541999999,
+        "inputTokens": 33736,
+        "cachedInputTokens": 0,
+        "marketCostUSD": null,
+        "priceSource": null,
+        "repeatDecisionLabels": {
+          "same": 105,
+          "compared": 105
+        },
+        "maxProbabilityDelta": 0,
+        "nativeConfidenceDiffers": 0,
+        "agreementWithD1": {
+          "agree": 105,
+          "pairs": 105
+        }
+      },
+      {
+        "model": "jev-1.14",
+        "requests": 14,
+        "successful": 14,
+        "errors": [],
+        "medianMs": 198.11762499999986,
+        "p95Ms": 698.6153750000012,
+        "inputTokens": 19694,
+        "cachedInputTokens": 0,
+        "marketCostUSD": 0.000827148,
+        "priceSource": {
+          "provider": "openrouter",
+          "modelID": "typesafe/jev-1.14",
+          "inputUSDPerMillion": 0.042
+        },
+        "repeatDecisionLabels": {
+          "same": 103,
+          "compared": 105
+        },
+        "maxProbabilityDelta": 0.10999999999999993,
+        "nativeConfidenceDiffers": 26,
+        "agreementWithD1": {
+          "agree": 37,
+          "pairs": 105
+        }
+      },
+      {
+        "model": "gemini-decision-1",
+        "requests": 14,
+        "successful": 14,
+        "errors": [],
+        "medianMs": 373.511042000001,
+        "p95Ms": 667.789166999999,
+        "inputTokens": 23234,
+        "cachedInputTokens": 0,
+        "marketCostUSD": 0.0023234,
+        "priceSource": {
+          "provider": "openrouter",
+          "modelID": "google/gemini-decision-1",
+          "inputUSDPerMillion": 0.1
+        },
+        "repeatDecisionLabels": {
+          "same": 105,
+          "compared": 105
+        },
+        "maxProbabilityDelta": 0,
+        "nativeConfidenceDiffers": 0,
+        "agreementWithD1": {
+          "agree": 48,
+          "pairs": 105
+        }
+      },
+      {
+        "model": "gpt-6-luna-decision",
+        "requests": 14,
+        "successful": 14,
+        "errors": [],
+        "medianMs": 331.7002705000025,
+        "p95Ms": 526.1634169999998,
+        "inputTokens": 40684,
+        "cachedInputTokens": 0,
+        "marketCostUSD": 0.0040684,
+        "priceSource": {
+          "provider": "openrouter",
+          "modelID": "openai/gpt-6-luna-decisions",
+          "inputUSDPerMillion": 0.1
+        },
+        "repeatDecisionLabels": {
+          "same": 105,
+          "compared": 105
+        },
+        "maxProbabilityDelta": 0,
+        "nativeConfidenceDiffers": 28,
+        "agreementWithD1": {
+          "agree": 48,
+          "pairs": 105
+        }
+      }
+    ]
+  },
+  "singleQuestion": {
+    "requests": 72,
+    "summaries": [
+      {
+        "model": "local-d1",
+        "requests": 18,
+        "successful": 18,
+        "medianMs": 452.18547900000067,
+        "p95Ms": 3370.85075,
+        "inputTokens": 3132
+      },
+      {
+        "model": "jev-1.14",
+        "requests": 18,
+        "successful": 18,
+        "medianMs": 148.11660449999908,
+        "p95Ms": 484.75904200000014,
+        "inputTokens": 8250
+      },
+      {
+        "model": "gemini-decision-1",
+        "requests": 18,
+        "successful": 18,
+        "medianMs": 280.0661875000005,
+        "p95Ms": 512.5167499999989,
+        "inputTokens": 4638
+      },
+      {
+        "model": "gpt-6-luna-decision",
+        "requests": 18,
+        "successful": 18,
+        "medianMs": 210.75872899999922,
+        "p95Ms": 429.3118340000001,
+        "inputTokens": 4848
+      }
+    ]
+  },
+  "accuracyLabelsAvailable": false,
+  "partialRendererFailureRunIncluded": false
+}
