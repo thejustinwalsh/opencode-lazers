@@ -163,6 +163,42 @@ export class PlanFinish {
     return { verificationPlanVersion, sourceGeneration, input, ...finishInputs }
   }
 
+  /** Where a check of this combined pass has already failed, while that workspace exists. */
+  private failedCombinedWorkspace(
+    planID: string,
+    checks: readonly { id: string }[],
+    artifact: string,
+    sourceGeneration: string | undefined,
+    verificationEpoch: number,
+  ): string | undefined {
+    return this.store.read((db) => {
+      const newest = db.query<
+        { workspace: string; receipt: string },
+        [string, string, string, string, number]
+      >(
+        `SELECT json_extract(payload,'$.workspace') AS workspace,receipt FROM runner_effects
+         WHERE plan_id=? AND kind=? AND state='completed' AND receipt IS NOT NULL
+           AND json_extract(payload,'$.artifact')=?
+           AND coalesce(json_extract(payload,'$.sourceGeneration'),'')=?
+           AND coalesce(json_extract(payload,'$.verificationEpoch'),0)=?
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      for (const check of checks) {
+        const row = newest.get(
+          planID,
+          `graph-verify:${check.id}`,
+          artifact,
+          sourceGeneration ?? "",
+          verificationEpoch,
+        )
+        const result = row && (JSON.parse(row.receipt) as { check: RunnerCheckReceipt }).check
+        if (row && result && !checkSucceeded(result) && existsSync(row.workspace))
+          return row.workspace
+      }
+      return undefined
+    })
+  }
+
   async finish(plan: PlanRow, fence: number) {
     const start = await this.startFinish(plan)
     if (!start) return
@@ -221,7 +257,16 @@ export class PlanFinish {
     // checks run in their own worktree and the user's checkout is left alone.
     const home = this.core.planWorkspaceDirectory(plan.body)
     let workspace = home
-    if (!shared || !existsSync(home) || !(await artifactUnchanged(home, artifact))) {
+    // A failed check is decided where it ran: what it wrote there does not move the pass elsewhere.
+    const failedIn = this.failedCombinedWorkspace(
+      plan.id,
+      input.verification,
+      artifact,
+      sourceGeneration,
+      verificationEpoch,
+    )
+    if (failedIn) workspace = failedIn
+    else if (!shared || !existsSync(home) || !(await artifactUnchanged(home, artifact))) {
       const existing = this.store
         .effects(plan.id)
         .find(

@@ -493,7 +493,7 @@ export async function commitArtifact(
   const commit = await gitAsync(
     directory,
     ["commit-tree", ...(await signingArguments(directory)), tree, "-p", head],
-    "chore: snapshot verified candidate\n",
+    "chore: snapshot candidate\n",
   )
   return { commit, paths, identity: commit, scopeBase }
 }
@@ -1071,6 +1071,16 @@ export function checkResourcesSettled(receipt: RunnerCheckReceipt): boolean {
   return (
     settled(receipt.processCleanup) &&
     !receipt.phases?.some((phase) => !settled(phase.processCleanup))
+  )
+}
+
+/** A failure the Architect decides instead of the repair: no usable result came from the check. */
+export function checkFailureHolds(receipt: RunnerCheckReceipt): boolean {
+  return (
+    receipt.timedOut ||
+    receipt.exitCode === 126 ||
+    receipt.exitCode === 127 ||
+    !checkResourcesSettled(receipt)
   )
 }
 
