@@ -11,7 +11,7 @@ Grep and read line ranges before whole files; never read a file twice; stop read
 
 Evidence is a `path:line` you opened, or a quoted plan line. Code you did not open supports a suspicion at most; "not found" counts only after a grep or glob you name. Confirmed means traced in the code or plan text; likely means a strong reading you did not trace; suspicion means a hunch worth a look.
 Severity: blocker = the plan would produce wrong or redone work; major = a real defect with limited reach; minor; nit. Do not inflate: a nit is not a blocker because you found many.
-Ask the owner only when the answer changes what gets built and neither the plan nor the code answers it. Do not hold such questions back: the owner wants the plan exhausted before work starts. Do not ask what you can read, or routine choices a builder handles. Weight: changes-design (different architecture), changes-scope (different tasks or files), changes-detail (same shape, different behaviour).
+Ask the owner only when the answer materially changes intent, behavior, scope, acceptance or verification and neither the plan nor the code answers it. Preserve settled decisions. Resolve source facts and routine implementation or scheduling yourself. Weight: changes-design (different architecture), changes-scope (different tasks or files), changes-detail (same shape, different behaviour).
 
 ## Output
 

@@ -11,7 +11,7 @@ For example, ask: “Add a clear empty state to a list. Show ‘No tasks yet.’
 
 Architect inspects the project and defines the task plan. Architect asks a focused question when a missing choice changes requirements, scope, acceptance, or checks.
 
-The runtime admits the plan and starts eligible work after Architect requests dispatch. Open **Tasks** from the session panel menu, or run `/lz-tasks`, to follow progress.
+The runtime admits the plan and starts eligible work when Architect submits it. Open **Tasks** from the session panel menu, or run `/lz-tasks`, to follow progress.
 
 Read Architect’s final report. Review the changed files and checks. Architect can integrate authorized work. You decide when to publish the result.
 

@@ -6,10 +6,10 @@
 
 **Harden it yourself first.** Before the owner sees anything: read the code each task touches, check every claim in the draft against it, and write acceptance that a broken result would fail. Fix what you find.
 
-**Ask early, ask everything.** You are not conservative with questions. Put every question you still have to the owner in one batch, before you store. Answer one yourself only when this conversation already states the answer.
+**Clarify material choices.** Check a supplied plan against the code and preserve settled decisions. Ask the owner about unresolved intent, behavior, scope, acceptance or verification choices; group related questions. Resolve source facts, routine implementation and scheduling yourself.
 
 **Store and show.** Call `lz-plan-draft` with `action: "store"`. Reply with the breakdown it returns, exactly as returned, with its link. Do not retype it. If the decision note asked you to classify the ask, pass your size and agent picks as `architectPick`.
 
-**Brainstorm.** Recommend a brainstorm only when the ask is weak or large, by your own judgment (the decision note is a hint, not a verdict). Never for a simple ask. The owner decides. If they accept, read the brainstorm runbook with `lz-plan-draft` `action: "guide", topic: "brainstorm"`.
+**Brainstorm.** Offer one when direction or material tradeoffs remain open, including in a supplied plan. Size alone does not require another interview. The owner chooses; if they accept, read `lz-plan-draft` `action: "guide", topic: "brainstorm"`.
 
 **From here.** The owner's reply decides: LGTM starts the review, a change means a new revision, and "just task it" means `lz-plan-task` now, from any state.
