@@ -3,9 +3,24 @@ import { realpathSync } from "node:fs"
 import type { TaskRepository } from "../storage.ts"
 import { projectSettingsIn } from "../projects/settings.ts"
 import { registerLifecycleTransitions } from "./lifecycle-machines.ts"
-
-const ACTIVE_ATTEMPT_STATES = ["preparing", "running"] as const
-const MAX_SQLITE_INTEGER = 2_147_483_647
+import {
+  ACTIVE_ATTEMPT_STATES,
+  activeCount,
+  capacityWakeSignature,
+  nextAdmissionQueueOrder,
+  queuedAdmissionCount,
+  tryAdmitQueued,
+  type CapacityAdmissionKind,
+  type CapacityAdmissionState,
+} from "./capacity/admissions.ts"
+import { delegatedCapacityEvents } from "./capacity/events.ts"
+import {
+  ensureRunnerAdmissionInTransaction,
+  type RunnerQueueOptions,
+} from "./capacity/runner-queue.ts"
+import { ensureNativeAdmissionInTransaction } from "./capacity/native-queue.ts"
+import type { NativeQueueRequest } from "./capacity/native-queue.ts"
+import { planRootKeyIn } from "./capacity/scopes.ts"
 
 /**
  * The project's limit is the Projects section's `limit` (`src/projects/settings.ts`), read in the
@@ -29,55 +44,34 @@ export type RunnerCandidate = {
   attemptNumber: number
 }
 
-type NativeRequest = {
-  parentSessionID: string
-  toolCallID: string
-  agent: string
-  description: string
-  existingSessionID?: string
-}
+type NativeRequest = NativeQueueRequest
 
 export type NativeExecution = { id: string; key: string; sessionID: string; createdAt: number }
 
 type AdmissionRow = {
   id: string
   request_key: string
-  kind: "runner" | "native"
-  state: "queued" | "admitted" | "released" | "cancelled"
+  kind: CapacityAdmissionKind
+  state: CapacityAdmissionState
   parent_session_id: string | null
   tool_call_id: string | null
   agent: string
   description: string
   session_id: string | null
+  root_key: string | null
 }
 
-type AdmissionState = AdmissionRow["state"]
+type AdmissionState = CapacityAdmissionState
 
 type Clock = {
   now(): number
-  sleep(ms: number, signal: AbortSignal): Promise<void>
 }
 
 const systemClock: Clock = {
   now: Date.now,
-  sleep: (ms, signal) =>
-    new Promise((resolve, reject) => {
-      if (signal.aborted) {
-        reject(signal.reason)
-        return
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", abort)
-        resolve()
-      }, ms)
-      timer.unref?.()
-      function abort() {
-        clearTimeout(timer)
-        reject(signal.reason)
-      }
-      signal.addEventListener("abort", abort, { once: true })
-    }),
 }
+
+const ADMISSION_PAGE_SIZE = 128
 
 function canonicalDirectory(directory: string) {
   try {
@@ -98,42 +92,6 @@ function settingsRow(
   projectDirectory: string,
 ): DelegatedAgentSettings {
   return { projectDirectory, limit: projectSettingsIn(db, projectKey).limit }
-}
-
-function nextQueueOrder(db: Database) {
-  return db
-    .query<{ next: number }, []>(
-      "SELECT COALESCE(MAX(queue_order),0)+1 AS next FROM delegated_agent_admissions",
-    )
-    .get()!.next
-}
-
-function queuedAdmissionCount(db: Database, projectKey: string) {
-  return db
-    .query<{ count: number }, [string]>(
-      "SELECT COUNT(*) AS count FROM delegated_agent_admissions WHERE project_key=? AND state='queued'",
-    )
-    .get(projectKey)!.count
-}
-
-function activeCount(db: Database, projectKey: string) {
-  const runnerStates = ACTIVE_ATTEMPT_STATES.map(() => "?").join(",")
-  const native = db
-    .query<{ count: number }, [string]>(
-      `SELECT COUNT(*) AS count FROM delegated_agent_admissions
-       WHERE project_key=? AND kind='native' AND state='admitted'`,
-    )
-    .get(projectKey)!.count
-  const runners = db
-    .query<{ count: number }, [string, ...string[]]>(
-      `SELECT COUNT(*) AS count
-       FROM delegated_agent_admissions a
-       JOIN runner_attempts r ON r.id=a.attempt_id
-       WHERE a.project_key=? AND a.kind='runner' AND a.state='admitted'
-         AND r.state IN (${runnerStates})`,
-    )
-    .get(projectKey, ...ACTIVE_ATTEMPT_STATES)!.count
-  return native + runners
 }
 
 function reconcileRunnerAdmissions(db: Database, projectKey: string, now: number) {
@@ -165,86 +123,35 @@ function nativeQueueOwnerGone(processID: number | null, currentPID: number) {
   }
 }
 
-function releaseDeadNativeOwners(
-  db: Database,
-  projectKey: string,
-  currentPID: number,
-  now: number,
-) {
-  const rows = db
-    .query<{ id: string; process_id: number | null }, [string]>(
-      `SELECT id,process_id FROM delegated_agent_admissions
-       WHERE project_key=? AND kind='native' AND state='queued'`,
-    )
-    .all(projectKey)
-  for (const row of rows)
-    if (nativeQueueOwnerGone(row.process_id, currentPID))
-      db.query(
-        `UPDATE delegated_agent_admissions SET state=lz_runner_transition('capacity',state,'cancelled'),updated_at=?
-         WHERE id=? AND state='queued'`,
-      ).run(now, row.id)
-}
-
-function nextQueuedAdmission(db: Database, projectKey: string) {
-  return db
-    .query<{ id: string }, [string]>(
-      `SELECT id FROM delegated_agent_admissions
-       WHERE project_key=? AND state='queued'
-       ORDER BY
-         CASE WHEN priority>0 THEN priority ELSE ${MAX_SQLITE_INTEGER + 1} END,
-         CASE WHEN priority>0 THEN plan_order ELSE queue_order END,
-         CASE WHEN priority>0 THEN task_order ELSE 0 END,
-         queue_order
-       LIMIT 1`,
-    )
-    .get(projectKey)?.id
-}
-
-function canAdmit(db: Database, projectKey: string, requestID: string, limit: number | null) {
-  if (limit === null) return true
-  return activeCount(db, projectKey) < limit && nextQueuedAdmission(db, projectKey) === requestID
-}
-
-function tryAdmitQueued(
-  db: Database,
-  input: {
-    requestID: string
-    projectKey: string
-    projectDirectory: string
-    kind: AdmissionRow["kind"]
-    processID: number
-    now: number
-    attemptID?: string
-  },
-) {
-  const request = db
-    .query<{ state: AdmissionState }, [string, string, AdmissionRow["kind"]]>(
-      "SELECT state FROM delegated_agent_admissions WHERE id=? AND project_key=? AND kind=?",
-    )
-    .get(input.requestID, input.projectKey, input.kind)
-  if (!request) return "unavailable" as const
-  if (request.state === "admitted") return "already-admitted" as const
-  if (request.state !== "queued") return "waiting" as const
-  const limit = settingsRow(db, input.projectKey, input.projectDirectory).limit
-  if (!canAdmit(db, input.projectKey, input.requestID, limit)) return "waiting" as const
-
-  const setAttempt = input.attemptID ? "attempt_id=?," : ""
-  const values = [
-    ...(input.attemptID ? [input.attemptID] : []),
-    input.processID,
-    input.now,
-    input.requestID,
-    input.projectKey,
-    input.kind,
-  ]
-  const changed = db
-    .query(
-      `UPDATE delegated_agent_admissions
-       SET state=lz_runner_transition('capacity',state,'admitted'),${setAttempt}process_id=?,updated_at=?
-       WHERE id=? AND project_key=? AND kind=? AND state='queued'`,
-    )
-    .run(...values).changes
-  return changed === 1 ? ("admitted" as const) : ("waiting" as const)
+function releaseDeadNativeOwners(db: Database, currentPID: number, now: number) {
+  let afterQueueOrder = -1
+  for (;;) {
+    const rows = db
+      .query<
+        {
+          id: string
+          process_id: number | null
+          queue_order: number
+          state: "queued" | "admitted"
+        },
+        [number, number]
+      >(
+        `SELECT id,process_id,queue_order,state FROM delegated_agent_admissions
+         WHERE kind='native' AND (state='queued' OR (state='admitted' AND session_id IS NULL))
+           AND queue_order>?
+         ORDER BY queue_order LIMIT ?`,
+      )
+      .all(afterQueueOrder, ADMISSION_PAGE_SIZE)
+    if (rows.length === 0) return
+    for (const row of rows)
+      if (nativeQueueOwnerGone(row.process_id, currentPID))
+        db.query(
+          `UPDATE delegated_agent_admissions
+           SET state=lz_runner_transition('capacity',state,?),updated_at=?
+           WHERE id=? AND state=?`,
+        ).run(row.state === "queued" ? "cancelled" : "released", now, row.id, row.state)
+    afterQueueOrder = rows.at(-1)!.queue_order
+  }
 }
 
 function transitionAdmission(
@@ -288,8 +195,12 @@ export class DelegatedAgentCapacity {
     private readonly processID = () => process.pid,
   ) {
     this.projectKeyPromise = Promise.resolve(projectKey)
-    repository.installSchema("delegated-agent-capacity", 1, ["delegated_agent_admissions"], (db) =>
-      db.exec(`
+    repository.installSchema(
+      "delegated-agent-capacity",
+      2,
+      ["delegated_agent_admissions"],
+      (db) => {
+        db.exec(`
           CREATE TABLE IF NOT EXISTS delegated_agent_admissions (
             id TEXT PRIMARY KEY,
             project_key TEXT NOT NULL,
@@ -310,6 +221,7 @@ export class DelegatedAgentCapacity {
             parent_session_id TEXT,
             tool_call_id TEXT,
             session_id TEXT,
+            root_key TEXT,
             process_id INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
@@ -320,7 +232,18 @@ export class DelegatedAgentCapacity {
             ON delegated_agent_admissions(project_key,session_id,state);
           CREATE INDEX IF NOT EXISTS delegated_agent_admissions_plan
             ON delegated_agent_admissions(project_key,plan_id,task_id,state);
-        `),
+        `)
+        const columns = new Set(
+          db
+            .query<{ name: string }, []>("PRAGMA table_info(delegated_agent_admissions)")
+            .all()
+            .map((row) => row.name),
+        )
+        if (!columns.has("root_key"))
+          db.exec("ALTER TABLE delegated_agent_admissions ADD COLUMN root_key TEXT")
+        db.exec(`CREATE INDEX IF NOT EXISTS delegated_agent_admissions_root_queue
+        ON delegated_agent_admissions(project_key,root_key,state,priority,queue_order)`)
+      },
     )
     this.readyPromise = this.initialize()
   }
@@ -338,8 +261,34 @@ export class DelegatedAgentCapacity {
       registerLifecycleTransitions(db)
       const projectKey = this.projectKeyInTransaction(db)
       this.backfillActiveAttempts(db, projectKey, projectDirectory, now)
+      this.backfillQueuedRootKeys(db, projectKey, projectDirectory, now)
       return projectKey
     })
+  }
+
+  private backfillQueuedRootKeys(
+    db: Database,
+    projectKey: string,
+    projectDirectory: string,
+    now: number,
+  ) {
+    let afterQueueOrder = -1
+    for (;;) {
+      const queued = db
+        .query<{ id: string; plan_id: string; queue_order: number }, [string, number, number]>(
+          `SELECT id,plan_id,queue_order FROM delegated_agent_admissions
+           WHERE project_key=? AND kind='runner' AND state='queued' AND root_key IS NULL
+             AND plan_id IS NOT NULL AND queue_order>?
+           ORDER BY queue_order LIMIT ?`,
+        )
+        .all(projectKey, afterQueueOrder, ADMISSION_PAGE_SIZE)
+      if (queued.length === 0) return
+      for (const request of queued)
+        db.query(
+          "UPDATE delegated_agent_admissions SET root_key=?,updated_at=? WHERE id=? AND state='queued'",
+        ).run(planRootKeyIn(db, request.plan_id, projectDirectory), now, request.id)
+      afterQueueOrder = queued.at(-1)!.queue_order
+    }
   }
 
   private backfillActiveAttempts(
@@ -410,6 +359,7 @@ export class DelegatedAgentCapacity {
     now: number,
   ) {
     const requestKey = `runner:${attempt.plan_id}:${attempt.task_id}:${attempt.number}`
+    const rootKey = planRootKeyIn(db, attempt.plan_id, projectDirectory)
     const canonical = db
       .query<{ id: string; state: AdmissionState }, [string]>(
         "SELECT id,state FROM delegated_agent_admissions WHERE request_key=?",
@@ -423,15 +373,16 @@ export class DelegatedAgentCapacity {
     if (canonical) {
       db.query(
         `UPDATE delegated_agent_admissions
-         SET project_key=?,project_directory=?,attempt_id=?,agent='lazers-implementor',
+         SET project_key=?,project_directory=?,attempt_id=?,root_key=?,agent='lazers-implementor',
              priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,attempt_number=?,
              state=CASE WHEN state IN ('released','cancelled') THEN 'admitted' ELSE state END,
-             updated_at=?
+             updated_at=CASE WHEN state IN ('released','cancelled') THEN ? ELSE updated_at END
          WHERE id=?`,
       ).run(
         projectKey,
         attempt.project_directory || projectDirectory,
         attempt.id,
+        rootKey,
         attempt.priority,
         attempt.plan_order,
         attempt.task_order,
@@ -451,7 +402,7 @@ export class DelegatedAgentCapacity {
     if (legacy) {
       db.query(
         `UPDATE delegated_agent_admissions
-         SET request_key=?,project_key=?,project_directory=?,state=lz_runner_transition('capacity',state,'admitted'),
+          SET request_key=?,project_key=?,project_directory=?,root_key=?,state=lz_runner_transition('capacity',state,'admitted'),
              agent='lazers-implementor',priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,
              attempt_number=?,attempt_id=?,updated_at=?
          WHERE id=?`,
@@ -459,6 +410,7 @@ export class DelegatedAgentCapacity {
         requestKey,
         projectKey,
         attempt.project_directory || projectDirectory,
+        rootKey,
         attempt.priority,
         attempt.plan_order,
         attempt.task_order,
@@ -473,9 +425,9 @@ export class DelegatedAgentCapacity {
     }
     db.query(
       `INSERT INTO delegated_agent_admissions
-       (id,project_key,project_directory,request_key,kind,state,agent,priority,plan_order,
-        task_order,queue_order,plan_id,task_id,attempt_number,attempt_id,created_at,updated_at)
-       VALUES(?,?,?,?,'runner','admitted','lazers-implementor',?,?,?,?,?,?,?,?,?,?)`,
+        (id,project_key,project_directory,request_key,kind,state,agent,priority,plan_order,
+         task_order,queue_order,plan_id,task_id,attempt_number,attempt_id,root_key,created_at,updated_at)
+        VALUES(?,?,?,?,'runner','admitted','lazers-implementor',?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       attempt.id,
       projectKey,
@@ -484,11 +436,12 @@ export class DelegatedAgentCapacity {
       attempt.priority,
       attempt.plan_order,
       attempt.task_order,
-      nextQueueOrder(db),
+      nextAdmissionQueueOrder(db),
       attempt.plan_id,
       attempt.task_id,
       attempt.number,
       attempt.id,
+      rootKey,
       attempt.started_at,
       now,
     )
@@ -548,7 +501,7 @@ export class DelegatedAgentCapacity {
 
   private settle(db: Database, projectKey: string) {
     const now = this.clock.now()
-    releaseDeadNativeOwners(db, projectKey, this.processID(), now)
+    releaseDeadNativeOwners(db, this.processID(), now)
     reconcileRunnerAdmissions(db, projectKey, now)
   }
 
@@ -606,6 +559,12 @@ export class DelegatedAgentCapacity {
     })
   }
 
+  /** Changes only when admission states, active attempts or capacity ceilings change. */
+  wakeSignature() {
+    if (this.repository.isClosed) return undefined
+    return this.repository.read(capacityWakeSignature)
+  }
+
   async ensureRunnerQueued(candidate: RunnerCandidate) {
     const projectKey = await this.projectKey()
     return this.repository.atomic((db) => {
@@ -618,97 +577,15 @@ export class DelegatedAgentCapacity {
     db: Database,
     candidate: RunnerCandidate,
     projectKey: string,
-    options: { attemptID?: string; requeueAdmitted?: boolean } = {},
+    options: RunnerQueueOptions = {},
   ) {
-    const ordering = db
-      .query<
-        { project_directory: string; priority: number; plan_order: number; task_order: number },
-        [string, string, string]
-      >(
-        `SELECT p.project_directory,COALESCE(json_extract(p.body,'$.priority'),0) AS priority,
-                p.rowid AS plan_order,n.ordinal AS task_order
-         FROM runner_plans p JOIN runner_nodes n ON n.plan_id=p.id
-         WHERE p.id=? AND n.task_id=? AND p.project_directory=?`,
-      )
-      .get(candidate.planID, candidate.taskID, this.repository.projectDirectory)
-    if (!ordering) throw new Error("Runner candidate is no longer available for admission")
-
-    const requestKey = `runner:${candidate.planID}:${candidate.taskID}:${candidate.attemptNumber}`
-    const existing = db
-      .query<{ id: string; state: AdmissionRow["state"] }, [string]>(
-        "SELECT id,state FROM delegated_agent_admissions WHERE request_key=?",
-      )
-      .get(requestKey)
-    if (existing?.state === "queued") {
-      db.query(
-        `UPDATE delegated_agent_admissions
-         SET project_key=?,project_directory=?,attempt_id=COALESCE(?,attempt_id),updated_at=?
-         WHERE id=? AND state='queued'`,
-      ).run(
-        projectKey,
-        ordering.project_directory,
-        options.attemptID ?? null,
-        this.clock.now(),
-        existing.id,
-      )
-      return existing.id
-    }
-    if (existing?.state === "admitted" && !options.requeueAdmitted) {
-      db.query(
-        "UPDATE delegated_agent_admissions SET project_key=?,project_directory=?,updated_at=? WHERE id=? AND state='admitted'",
-      ).run(projectKey, ordering.project_directory, this.clock.now(), existing.id)
-      return existing.id
-    }
-
-    const now = this.clock.now()
-    const id = existing?.id ?? crypto.randomUUID()
-    const attemptID = options.attemptID ?? null
-    if (existing) {
-      db.query(
-        `UPDATE delegated_agent_admissions
-         SET project_key=?,project_directory=?,state=lz_runner_transition('capacity',state,'queued'),priority=?,plan_order=?,task_order=?,
-             queue_order=?,plan_id=?,task_id=?,attempt_number=?,attempt_id=?,process_id=NULL,
-             created_at=?,updated_at=?
-         WHERE id=?`,
-      ).run(
-        projectKey,
-        ordering.project_directory,
-        ordering.priority,
-        ordering.plan_order,
-        ordering.task_order,
-        nextQueueOrder(db),
-        candidate.planID,
-        candidate.taskID,
-        candidate.attemptNumber,
-        attemptID,
-        now,
-        now,
-        id,
-      )
-    } else {
-      db.query(
-        `INSERT INTO delegated_agent_admissions
-         (id,project_key,project_directory,request_key,kind,state,agent,priority,plan_order,
-          task_order,queue_order,plan_id,task_id,attempt_number,attempt_id,created_at,updated_at)
-         VALUES(?,?,?,?,'runner','queued','lazers-implementor',?,?,?,?,?,?,?,?,?,?)`,
-      ).run(
-        id,
-        projectKey,
-        ordering.project_directory,
-        requestKey,
-        ordering.priority,
-        ordering.plan_order,
-        ordering.task_order,
-        nextQueueOrder(db),
-        candidate.planID,
-        candidate.taskID,
-        candidate.attemptNumber,
-        attemptID,
-        now,
-        now,
-      )
-    }
-    return id
+    return ensureRunnerAdmissionInTransaction(db, {
+      candidate,
+      projectKey,
+      projectDirectory: this.repository.projectDirectory,
+      options,
+      now: () => this.clock.now(),
+    })
   }
 
   /** Queue a reused attempt in the command transaction before it returns to preparing. */
@@ -771,7 +648,6 @@ export class DelegatedAgentCapacity {
         tryAdmitQueued(db, {
           requestID,
           projectKey,
-          projectDirectory: this.repository.projectDirectory,
           kind: "runner",
           processID: this.processID(),
           now: this.clock.now(),
@@ -875,7 +751,6 @@ export class DelegatedAgentCapacity {
       tryAdmitQueued(db, {
         requestID,
         projectKey,
-        projectDirectory: this.repository.projectDirectory,
         kind: "runner",
         processID: this.processID(),
         now: this.clock.now(),
@@ -887,93 +762,15 @@ export class DelegatedAgentCapacity {
   async ensureNativeQueued(input: NativeRequest) {
     const projectKey = await this.projectKey()
     const now = this.clock.now()
-    return this.repository.atomic((db) => {
-      let existing: { id: string; state: AdmissionRow["state"] } | null | undefined
-      if (input.existingSessionID)
-        existing = db
-          .query<{ id: string; state: AdmissionRow["state"] }, [string, string, string]>(
-            `SELECT id,state FROM delegated_agent_admissions
-              WHERE project_key=? AND kind='native' AND session_id=? AND parent_session_id=?
-                AND state='admitted'`,
-          )
-          .get(projectKey, input.existingSessionID, input.parentSessionID)
-      existing ??= db
-        .query<{ id: string; state: AdmissionRow["state"] }, [string]>(
-          `SELECT id,state FROM delegated_agent_admissions WHERE request_key=?`,
-        )
-        .get(`native:${input.parentSessionID}:${input.toolCallID}`)
-      const id = existing?.id ?? crypto.randomUUID()
-      const requestKey = `native:${input.parentSessionID}:${input.toolCallID}`
-      if (existing?.state === "admitted") {
-        // Renew callback ownership, not the execution's start boundary. A
-        // followup can join the very first loop, with no prior native idle time.
-        db.query(
-          `UPDATE delegated_agent_admissions
-            SET request_key=?,parent_session_id=?,tool_call_id=?,agent=?,description=?,process_id=?,updated_at=?
-           WHERE id=?`,
-        ).run(
-          requestKey,
-          input.parentSessionID,
-          input.toolCallID,
-          input.agent,
-          input.description,
-          this.processID(),
-          now,
-          id,
-        )
-        return id
-      }
-      if (existing) {
-        db.query(
-          `UPDATE delegated_agent_admissions
-            SET request_key=?,project_key=?,project_directory=?,state=lz_runner_transition('capacity',state,'queued'),agent=?,description=?,
-                priority=0,plan_order=?,task_order=?,queue_order=?,parent_session_id=?,tool_call_id=?,
-                session_id=?,process_id=?,created_at=?,updated_at=?
-           WHERE id=?`,
-        ).run(
-          requestKey,
-          projectKey,
-          canonicalDirectory(this.repository.projectDirectory),
-          input.agent,
-          input.description,
-          MAX_SQLITE_INTEGER,
-          MAX_SQLITE_INTEGER,
-          nextQueueOrder(db),
-          input.parentSessionID,
-          input.toolCallID,
-          input.existingSessionID ?? null,
-          this.processID(),
-          now,
-          now,
-          id,
-        )
-      } else {
-        db.query(
-          `INSERT INTO delegated_agent_admissions
-           (id,project_key,project_directory,request_key,kind,state,agent,description,priority,
-            plan_order,task_order,queue_order,parent_session_id,tool_call_id,session_id,process_id,
-            created_at,updated_at)
-           VALUES(?,?,?,?,'native','queued',?,?,0,?,?,?,?,?,?,?,?,?)`,
-        ).run(
-          id,
-          projectKey,
-          canonicalDirectory(this.repository.projectDirectory),
-          requestKey,
-          input.agent,
-          input.description,
-          MAX_SQLITE_INTEGER,
-          MAX_SQLITE_INTEGER,
-          nextQueueOrder(db),
-          input.parentSessionID,
-          input.toolCallID,
-          input.existingSessionID ?? null,
-          this.processID(),
-          now,
-          now,
-        )
-      }
-      return id
-    })
+    return this.repository.atomic((db) =>
+      ensureNativeAdmissionInTransaction(db, {
+        projectKey,
+        projectDirectory: canonicalDirectory(this.repository.projectDirectory),
+        processID: this.processID(),
+        now,
+        request: input,
+      }),
+    )
   }
 
   async waitForNative(requestID: string, signal: AbortSignal) {
@@ -989,13 +786,13 @@ export class DelegatedAgentCapacity {
     try {
       for (;;) {
         signal.throwIfAborted()
+        const revision = delegatedCapacityEvents.revision(this.repository.path)
         const admitted = this.repository.atomic((db) => {
           const projectKey = this.projectKeyInTransaction(db)
           this.settle(db, projectKey)
           const result = tryAdmitQueued(db, {
             requestID,
             projectKey,
-            projectDirectory: this.repository.projectDirectory,
             kind,
             processID: this.processID(),
             now: this.clock.now(),
@@ -1013,7 +810,7 @@ export class DelegatedAgentCapacity {
           return result === "admitted" || result === "already-admitted"
         })
         if (admitted) return
-        await this.clock.sleep(150, signal)
+        await delegatedCapacityEvents.wait(this.repository.path, revision, signal)
       }
     } catch (error) {
       this.repository.atomic((db) =>

@@ -10,6 +10,10 @@ import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { selectSchedulingCandidates } from "./scheduling-selection.ts"
 import type { SchedulingReservation } from "./scheduling-selection.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
+import {
+  dispatchSelectedRunnerCandidates,
+  type RunnerDispatchResult,
+} from "./capacity/runner-dispatch.ts"
 import type { AttemptAdvance } from "./attempt-advance.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { CheckActivities } from "./check-activities.ts"
@@ -577,18 +581,8 @@ export class PlanStep {
       await this.delegatedAgentCapacity.cancelRunnerQueue(plan.id, [
         ...new Set([...selected.map((node) => node.task_id), ...activeTaskIDs]),
       ])
-      await Promise.all(
-        selected.map(async (node) => {
-          try {
-            await this.timed("step:dispatch", () =>
-              this.dispatch(plan!, node, fence, admissionRequests.get(node.task_id)!),
-            )
-          } catch (error) {
-            const current = this.store.plan(plan!.id)
-            if (current && current.state !== "blocked")
-              this.hold(current, `Dispatch failed for ${node.task_id}: ${errorText(error)}`)
-          }
-        }),
+      await dispatchSelectedRunnerCandidates(selected, (node) =>
+        this.dispatchCandidate(plan!, node, fence, admissionRequests.get(node.task_id)!),
       )
       return
     }
@@ -629,6 +623,24 @@ export class PlanStep {
         (hold) => hold.reservationTaskIDs,
       )
       return { planID: plan.id, reservationTaskIDs: [...new Set(reservationTaskIDs)].sort() }
+    }
+  }
+
+  private async dispatchCandidate(
+    plan: PlanRow,
+    node: NodeRow,
+    fence: number,
+    admissionRequestID: string,
+  ): Promise<RunnerDispatchResult> {
+    try {
+      return await this.timed("step:dispatch", () =>
+        this.dispatch(plan, node, fence, admissionRequestID),
+      )
+    } catch (error) {
+      const current = this.store.plan(plan.id)
+      if (current && current.state !== "blocked")
+        this.hold(current, `Dispatch failed for ${node.task_id}: ${errorText(error)}`)
+      return undefined
     }
   }
 }

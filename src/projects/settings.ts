@@ -33,6 +33,7 @@ const builtInGlobal = builtInsOf<GlobalSettings>(globalSettingDefs)
 const builtInProject = builtInsOf<ProjectSettings>(projectSettingDefs)
 
 type Controls = Pick<TaskRepository, "read" | "atomic" | "changed">
+const rootLimitName = (rootKey: string) => `rootLimit:${rootKey}`
 
 export function installProjectControlsSchema(repository: TaskRepository): void {
   const module = schemaModules["project-controls"]
@@ -194,6 +195,59 @@ export function setProjectSetting<K extends keyof ProjectSettings>(
 ): void {
   if (!key || key === GLOBAL_SCOPE) throw new Error("A project setting needs a project key")
   write(repository, key, projectSchema, name, value)
+}
+
+/**
+ * A root override shares the project's durable settings scope but has its own stable key. `null`
+ * explicitly removes the root ceiling; `undefined` clears the override and restores rootSlots.
+ */
+export function setRootCapacityLimit(
+  repository: Controls,
+  key: string,
+  rootKey: string,
+  value: number | null,
+): void {
+  if (!key || key === GLOBAL_SCOPE) throw new Error("A root setting needs a project key")
+  if (!rootKey) throw new Error("A root setting needs a stable root key")
+  const name = rootLimitName(rootKey)
+  const schema = z.int().min(1).nullable()
+  const parsed = schema.safeParse(value)
+  if (!parsed.success)
+    throw new Error(`Invalid root limit: ${parsed.error.issues[0]?.message ?? "invalid value"}`)
+  write(repository, key, { [name]: schema }, name, value)
+}
+
+/** Clear the selected root's override so it inherits the current global root default. */
+export function clearRootCapacityLimit(repository: Controls, key: string, rootKey: string): void {
+  if (!key || key === GLOBAL_SCOPE) throw new Error("A root setting needs a project key")
+  if (!rootKey) throw new Error("A root setting needs a stable root key")
+  write(
+    repository,
+    key,
+    { [rootLimitName(rootKey)]: z.int().min(1).nullable() },
+    rootLimitName(rootKey),
+    undefined,
+  )
+}
+
+/** Stored root override, including explicit `null`; absence and invalid legacy values inherit. */
+export function rootCapacityOverrideIn(
+  db: Database,
+  key: string,
+  rootKey: string,
+): { present: boolean; value: number | null } {
+  const value = db
+    .query<{ value: string }, [string, string]>(
+      "SELECT value FROM lazers_settings WHERE scope=? AND name=?",
+    )
+    .get(key, rootLimitName(rootKey))?.value
+  if (value === undefined) return { present: false, value: null }
+  try {
+    const parsed = z.int().min(1).nullable().safeParse(JSON.parse(value))
+    return parsed.success ? { present: true, value: parsed.data } : { present: false, value: null }
+  } catch {
+    return { present: false, value: null }
+  }
 }
 
 /** The worker spend ceiling for a checkout: a stored value, else the plugin option, else none. */

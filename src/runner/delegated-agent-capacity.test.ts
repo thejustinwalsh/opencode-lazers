@@ -175,6 +175,25 @@ test("with no limit set every request is admitted at once, as before capacity ex
   })
 })
 
+test("with no limit set a later request does not wait behind an older queued request", async () => {
+  // Concurrent dispatch admits selected tasks in any order; with every ceiling unset none waits.
+  const f = fixture()
+  setProjectSetting(f.repository, "github.com/example/project", "limit", undefined)
+  const older = submitCandidate(f.store, f.repository, f.projectDirectory, 1)
+  const later = submitCandidate(f.store, f.repository, f.projectDirectory, 2)
+  const olderRequest = await f.capacity.ensureRunnerQueued({ ...older, attemptNumber: 1 })
+  const laterRequest = await f.capacity.ensureRunnerQueued({ ...later, attemptNumber: 1 })
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, laterRequest, later)).toBe("string")
+  const helper = await f.capacity.ensureNativeQueued({
+    parentSessionID: "parent",
+    toolCallID: "behind-unadmitted-runner",
+    agent: "research",
+    description: "helper",
+  })
+  await f.capacity.waitForNative(helper, AbortSignal.timeout(1_000))
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, olderRequest, older)).toBe("string")
+})
+
 test("a changed limit applies to the next admission without touching admitted work", async () => {
   const f = fixture()
   await setLimit(f.capacity, f.repository, 1)
@@ -455,7 +474,7 @@ test("native helper waiters share the same three slots and release on observed c
   expect(await f.capacity.settings()).toMatchObject({ active: 0, queued: 0 })
 })
 
-test("process loss alone does not release a native admission that may have executed", async () => {
+test("process loss releases unbound native admissions but retains bound children", async () => {
   const f = fixture()
   const prior = new DelegatedAgentCapacity(
     f.repository,
@@ -471,9 +490,35 @@ test("process loss alone does not release a native admission that may have execu
     description: "Native execution still needs fresh observation",
   })
   await prior.waitForNative(request, new AbortController().signal)
+  const boundRequest = await prior.ensureNativeQueued({
+    parentSessionID: "prior-parent",
+    toolCallID: "bound-call",
+    agent: "research",
+    description: "Bound child survives owner loss",
+  })
+  await prior.waitForNative(boundRequest, new AbortController().signal)
+  await prior.bindNativeChild(boundRequest, "ses_bound_child")
   const reopened = new DelegatedAgentCapacity(f.repository, "github.com/example/project")
   await reopened.ready()
   expect(await reopened.settings()).toMatchObject({ active: 1 })
+  expect(
+    f.repository.read((db) =>
+      db
+        .query<{ id: string; state: string }, [string]>(
+          "SELECT id,state FROM delegated_agent_admissions WHERE id=?",
+        )
+        .get(request),
+    ),
+  ).toEqual({ id: request, state: "released" })
+  expect(
+    f.repository.read((db) =>
+      db
+        .query<{ id: string; state: string }, [string]>(
+          "SELECT id,state FROM delegated_agent_admissions WHERE id=?",
+        )
+        .get(boundRequest),
+    ),
+  ).toEqual({ id: boundRequest, state: "admitted" })
 })
 
 test("ambiguous creation metadata cannot bind the wrong admitted helper", async () => {
@@ -614,16 +659,7 @@ test("a queued native waiter keeps its request through a project identity change
   const f = fixture()
   const pathKey = `path:${f.projectDirectory}`
   setProjectSetting(f.repository, pathKey, "limit", 1)
-  let wake!: () => void
-  const sleeping = Promise.withResolvers<void>()
-  const fallback = new DelegatedAgentCapacity(f.repository, pathKey, {
-    now: Date.now,
-    sleep: async () =>
-      new Promise<void>((resolve) => {
-        wake = resolve
-        sleeping.resolve()
-      }),
-  })
+  const fallback = new DelegatedAgentCapacity(f.repository, pathKey)
   const blocker = await fallback.ensureNativeQueued({
     parentSessionID: "architect",
     toolCallID: "first",
@@ -638,7 +674,6 @@ test("a queued native waiter keeps its request through a project identity change
     description: "Second",
   })
   const waiting = fallback.waitForNative(request, new AbortController().signal)
-  await sleeping.promise
   f.repository.atomic((db) => {
     db.query("INSERT INTO lazers_projects(key,created_at) VALUES(?,?)").run(
       "github.com/example/project",
@@ -653,7 +688,6 @@ test("a queued native waiter keeps its request through a project identity change
   const canonical = new DelegatedAgentCapacity(f.repository, "github.com/example/project")
   await canonical.ready()
   await canonical.releaseNativeRequest(blocker)
-  wake()
   await waiting
   expect(await fallback.settings()).toMatchObject({ limit: 3, active: 1, queued: 0 })
   expect(
@@ -722,4 +756,51 @@ test("task submission and queueing remain available at the active-worker limit",
     await f.capacity.ensureRunnerQueued({ ...candidate, attemptNumber: 1 })
   }
   expect(await f.capacity.settings()).toMatchObject({ limit: 1, active: 1, queued: 5 })
+})
+
+test("the generation-2 reinstall keeps generation-1 admissions and is idempotent", async () => {
+  const f = fixture()
+  await f.capacity.ready()
+  await setLimit(f.capacity, f.repository, 1)
+  const active = submitCandidate(f.store, f.repository, f.projectDirectory, 1)
+  const waiting = submitCandidate(f.store, f.repository, f.projectDirectory, 2)
+  const activeRequest = await f.capacity.ensureRunnerQueued({ ...active, attemptNumber: 1 })
+  const waitingRequest = await f.capacity.ensureRunnerQueued({ ...waiting, attemptNumber: 1 })
+  expect(typeof insertAdmittedAttempt(f.repository, f.capacity, activeRequest, active)).toBe(
+    "string",
+  )
+  // Restore the generation-1 shape: no root column, module recorded at generation 1.
+  f.repository.atomic((db) => {
+    db.exec("DROP INDEX delegated_agent_admissions_root_queue")
+    db.exec("ALTER TABLE delegated_agent_admissions DROP COLUMN root_key")
+    db.query("UPDATE schema_modules SET generation=1 WHERE module='delegated-agent-capacity'").run()
+  })
+  const rows = () =>
+    f.repository.read((db) =>
+      db
+        .query<{ id: string; state: string; root_key: string | null }, []>(
+          "SELECT id,state,root_key FROM delegated_agent_admissions ORDER BY queue_order",
+        )
+        .all(),
+    )
+
+  for (let start = 0; start < 2; start++) {
+    const reopened = new DelegatedAgentCapacity(f.repository, "github.com/example/project")
+    await reopened.ready()
+    expect(rows()).toEqual([
+      { id: activeRequest, state: "admitted", root_key: expect.any(String) },
+      { id: waitingRequest, state: "queued", root_key: expect.any(String) },
+    ])
+    expect(await reopened.settings()).toMatchObject({ limit: 1, active: 1, queued: 1 })
+  }
+  expect(
+    f.repository.read(
+      (db) =>
+        db
+          .query<{ generation: number }, []>(
+            "SELECT generation FROM schema_modules WHERE module='delegated-agent-capacity'",
+          )
+          .get()!.generation,
+    ),
+  ).toBe(2)
 })

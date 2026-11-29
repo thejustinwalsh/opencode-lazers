@@ -6,6 +6,32 @@ const Scope = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("global") }),
   z.strictObject({ kind: z.literal("project"), key: z.string().min(1) }),
 ])
+const CapacityScope = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("global") }),
+  z.strictObject({ kind: z.literal("project"), projectKey: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("root"),
+    projectKey: z.string().min(1),
+    rootKey: z.string().min(1).max(4096),
+  }),
+])
+const CapacitySetting = z.enum(["globalSlots", "rootSlots", "limit"])
+const CapacityStatus = z.strictObject({
+  scopeID: z.string(),
+  scopeKind: z.enum(["global", "project", "root"]),
+  projectKey: z.string(),
+  rootKey: z.string().nullable(),
+  configuredLimit: z.int().nullable(),
+  configuredSource: z.enum(["stored", "built-in", "root-override", "root-default"]),
+  inheritedFrom: z.string().nullable(),
+  active: z.int(),
+  queued: z.int(),
+  effectiveLimit: z.int().nullable(),
+  remaining: z.int().nullable(),
+  limitingScope: z.enum(["global", "project", "root"]).nullable(),
+  overLimit: z.boolean(),
+  blocked: z.int(),
+})
 type Pause = { reason: string; by: string; at: number }
 const ProofView = z.strictObject({
   key: z.string(),
@@ -161,6 +187,8 @@ export const ProjectSetupSummarySchema = z.strictObject({
 export type ProjectSetupSummary = z.infer<typeof ProjectSetupSummarySchema>
 export type ProjectsOutcome = z.infer<typeof Outcome>
 export type ProjectScope = z.infer<typeof Scope>
+export type CapacityScope = z.infer<typeof CapacityScope>
+export type CapacityStatusView = z.infer<typeof CapacityStatus>
 
 /**
  * Owner controls for the project registry: codes, dispatch pause and per-project limits. The
@@ -213,6 +241,39 @@ export const Projects = Rpc.define({
         scope: Scope,
         name: z.string().min(1),
         value: z.json(),
+      }),
+      output: Outcome,
+    },
+    capacityStatus: {
+      input: z.strictObject({ sessionID: z.string().min(1).max(200), scope: CapacityScope }),
+      output: z.union([
+        z.strictObject({ ok: z.literal(true), status: CapacityStatus }),
+        z.strictObject({ ok: z.literal(false), refusal: Refusal, message: z.string() }),
+      ]),
+    },
+    setCapacitySetting: {
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        scope: Scope,
+        name: CapacitySetting,
+        value: z.int().min(1).nullable(),
+      }),
+      output: Outcome,
+    },
+    setRootCapacity: {
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        projectKey: z.string().min(1),
+        rootKey: z.string().min(1).max(4096),
+        limit: z.int().min(1).nullable(),
+      }),
+      output: Outcome,
+    },
+    clearRootCapacity: {
+      input: z.strictObject({
+        sessionID: z.string().min(1).max(200),
+        projectKey: z.string().min(1),
+        rootKey: z.string().min(1).max(4096),
       }),
       output: Outcome,
     },

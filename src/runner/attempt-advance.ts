@@ -1,4 +1,5 @@
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
+import { runnerAdmissionIn } from "./capacity/admissions.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import type { HostSession } from "./host.ts"
 import { attemptIs } from "./identity-read.ts"
@@ -314,6 +315,9 @@ export class AttemptAdvance {
    * command keeps a shell running forever, silent.
    */
   private lastWorkerProgressAt(attempt: AttemptRow, session: HostSession) {
+    const admission = this.store.read((db) => runnerAdmissionIn(db, attempt.id))
+    // A turn held for a delegated-agent slot has not started; its window opens at admission.
+    if (admission?.state === "queued") return this.now()
     const row = this.store.read((db) =>
       db
         .query<{ at: number | null }, [string, string]>(
@@ -327,6 +331,7 @@ export class AttemptAdvance {
       session.activityAt ?? 0,
       session.shellOutputAt ?? 0,
       row?.at ?? 0,
+      admission?.updated_at ?? 0,
     )
   }
 

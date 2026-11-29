@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { realpathSync } from "node:fs"
 import { Agent } from "@opencode/plugin/effect"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Queue, Stream } from "effect"
@@ -237,6 +238,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
   let beforeHook: ((call: never) => Effect.Effect<void>) | undefined
   let afterHook: ((call: never) => Effect.Effect<void>) | undefined
   const capacity = {
+    wakeSignature: () => "unchanged",
     admittedNativeExecutions: async () => [],
     nativeExecution: async (sessionID: string) => ({
       id: "native-admission",
@@ -267,10 +269,18 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
     },
   } as unknown as DelegatedAgentCapacity
   const store = {
-    repository: { path: "/synthetic/roles-capacity.sqlite", projectDirectory: "/work" },
+    repository: {
+      path: realpathSync(new URL("./roles.test.ts", import.meta.url)),
+      projectDirectory: "/work",
+    },
     atomic: (run: (db: never) => unknown) =>
       run({
-        query: () => ({ get: () => null }),
+        query: (sql: string) => ({
+          get: (...params: string[]) =>
+            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "scheduled-worker"
+              ? { id: "attempt", task_id: "task", tool_count: 0, retry_count: 0 }
+              : null,
+        }),
       } as never),
   } as unknown as RunnerStore
   const ctx = {
@@ -315,9 +325,32 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
         } as never)
         expect(admitted).toHaveLength(0)
 
+        // Scheduled workers never delegate: the call is refused and takes no admission.
+        const denied = yield* Effect.flip(
+          beforeHook!({
+            sessionID: "scheduled-worker",
+            agent: Agent.ID.make("lazers-implementor"),
+            tool: "subagent",
+            id: "worker-call",
+            input: { agent: "research", description: "worker helper" },
+          } as never),
+        )
+        expect(String((denied as { message?: string }).message)).toContain(
+          "Only the LAZERS runtime may dispatch agents",
+        )
+        // The coordinating Architect's direct helper runs exempt, even on a LAZERS parent.
         yield* beforeHook!({
           sessionID: "lazers-parent",
           agent: Agent.ID.make("architect"),
+          tool: "subagent",
+          id: "architect-call",
+          input: { agent: "research", description: "architect helper" },
+        } as never)
+        expect(admitted).toHaveLength(0)
+
+        yield* beforeHook!({
+          sessionID: "lazers-parent",
+          agent: Agent.ID.make("build"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },
@@ -352,7 +385,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
 
         yield* afterHook!({
           sessionID: "lazers-parent",
-          agent: Agent.ID.make("architect"),
+          agent: Agent.ID.make("build"),
           tool: "subagent",
           id: "native-call",
           input: { agent: "research", description: "background helper", background: true },
@@ -378,7 +411,7 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
           id: "fresh-call",
           input: { agent: "research", description: "pre-plan research" },
         } as never)
-        expect(admitted).toHaveLength(2)
+        expect(admitted).toHaveLength(1)
       }),
     ),
   )

@@ -266,6 +266,7 @@ export class TaskRuntime {
     this.delegatedAgentCapacity = new DelegatedAgentCapacity(
       store.repository,
       options.delegatedAgentProjectKey,
+      { now: () => this.now() },
     )
     this.autoResumeInterrupted = options.autoResumeInterrupted ?? true
     this.fallowReviewEnabled = (options.fallowReview ?? "on") === "on"

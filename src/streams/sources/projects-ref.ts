@@ -4,7 +4,8 @@ import { sourceRef } from "../source.ts"
 /**
  * The Projects section's sources (`project_overview`, `project_global`): names and columns for
  * the GUI. Like the `list` read they replace, they take no session and check none (owner
- * decision, 2026-11-21: carry over today's checks unchanged).
+ * decision, 2026-11-21: carry over today's checks unchanged). `capacity` is the exception: its
+ * filter carries a live `sessionID` checked for `lz-project-capacity-read`.
  */
 export const PROJECTS_SOURCES = {
   list: "projects.list",
@@ -12,6 +13,7 @@ export const PROJECTS_SOURCES = {
   revisions: "projects.revisions",
   proofs: "projects.proofs",
   setup: "projects.setup",
+  capacity: "projects.capacity",
 } as const
 
 export type ProjectsFilter = Record<string, never>
@@ -21,6 +23,29 @@ export type ProjectRevisionsFilter = { key: string; state?: "active" | "supersed
 export type ProjectProofsFilter = { revisionID: number }
 /** The setup summary of one registered project. */
 export type ProjectSetupFilter = { key: string }
+export type ProjectCapacityFilter = {
+  sessionID: string
+  scopeKind?: "global" | "project" | "root"
+  projectKey?: string
+  rootKey?: string
+}
+
+export const projectCapacityColumns = {
+  scope_id: "text",
+  scope_kind: "text",
+  project_key: "text",
+  root_key: "text",
+  configured_limit: "int",
+  configured_source: "text",
+  inherited_from: "text",
+  active: "int",
+  queued: "int",
+  effective_limit: "int",
+  remaining: "int",
+  limiting_scope: "text",
+  over_limit: "bool",
+  blocked: "int",
+} as const satisfies Columns
 
 export const projectListColumns = {
   id: "int",
@@ -110,4 +135,5 @@ export const projectsRefs = {
   }),
   proofs: sourceRef({ name: PROJECTS_SOURCES.proofs, columns: projectProofColumns }),
   setup: sourceRef({ name: PROJECTS_SOURCES.setup, columns: projectSetupColumns }),
+  capacity: sourceRef({ name: PROJECTS_SOURCES.capacity, columns: projectCapacityColumns }),
 }

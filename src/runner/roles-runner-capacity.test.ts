@@ -76,3 +76,40 @@ test("native idle releases the task slot and a primary model request waits for a
     ),
   )
 })
+
+test("a scheduler pass that frees no capacity does not wake the scheduler again", async () => {
+  const f = fixture({ independent: true, delayed: true })
+  await capacityLimit(f, 1)
+  await runPlan(f)
+  await f.runtime.tick()
+  const ctx = {
+    agent: { transform: () => Effect.void },
+    tool: { hook: () => Effect.void },
+    session: { hook: () => Effect.void, get: () => Effect.succeed({ time: {} }) },
+    event: { subscribe: () => Stream.never },
+  } as unknown as Plugin.Context
+  let wakes = 0
+  const turn = () => new Promise((resolve) => setImmediate(resolve))
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* registerWorker(ctx, f.store, undefined, f.runtime.delegatedAgentCapacity, () => {
+          wakes++
+        })
+        yield* Effect.promise(turn)
+        wakes = 0
+        // A saturated pass rewrites unchanged rows; waking on that would rerun the pass forever.
+        for (let pass = 0; pass < 3; pass++) {
+          yield* Effect.promise(() => f.runtime.tick())
+          yield* Effect.promise(turn)
+        }
+        expect(wakes).toBe(0)
+        expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
+        // Raising the limit frees a slot: that wakes the scheduler.
+        yield* Effect.promise(() => capacityLimit(f, 2))
+        yield* Effect.promise(turn)
+        expect(wakes).toBeGreaterThan(0)
+      }),
+    ),
+  )
+})
