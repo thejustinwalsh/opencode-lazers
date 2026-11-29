@@ -256,6 +256,24 @@ No full-window reload call exists in production `src/` or `scripts/`; none was
 added or used. These probes close the named plugin lifetimes. They do not repair
 the separate OpenCode host observer and request-queue defects below.
 
+### Closed database-reader handles
+
+`ReaderPool.attach()` returned a handle that retained its `Tracked` record after
+stream close, pool shutdown, or permanent worker failure. Removing the record
+from `tracked` did not release `request.filter`, `listener`, the last anchor or
+unanswered commands while that public handle remained reachable.
+
+`retireStream()` now clears those references through all three existing close
+paths. The failed-worker path saves the listener only long enough to deliver its
+terminal failure; closed handles cannot restart the failed stream. Active streams
+keep their callbacks and worker-restart behavior.
+
+Two collection regressions failed before the correction. All three retirement
+regressions now collect both a 1 MiB listener owner and a 1 MiB filter while keeping
+the handle alive. The complete stream suite passes 149 tests / 3,311 assertions.
+`bun run verify` passes with 119 existing warnings and no errors. No window reload
+is part of this correction.
+
 ## OpenCode host correction
 
 The strong retainer path is:

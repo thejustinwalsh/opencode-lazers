@@ -7,6 +7,51 @@ import { readerPool } from "./pool.ts"
 import { itemSource } from "./test-source.ts"
 import { openHarness, seedItems, testPool } from "./test-harness.ts"
 
+for (const retire of ["stream", "pool", "failure"] as const) {
+  test(`a retained handle releases its listener and filter after ${retire}`, async () => {
+    const seeded = seedItems(5)
+    const script = join(seeded.directory, "bad-worker.js")
+    if (retire === "failure") writeFileSync(script, "throw new Error('cannot start')\n")
+    const pool =
+      retire === "failure"
+        ? readerPool(seeded.path, { workers: 1, workerURL: pathToFileURL(script) })
+        : testPool(seeded.path)
+    const create = () => {
+      const owner = { bytes: new Uint8Array(1024 * 1024), deliveries: 0 }
+      const filter = { group: "g1", context: new Uint8Array(1024 * 1024) }
+      let ready!: () => void
+      const frame = new Promise<void>((resolve) => {
+        ready = resolve
+      })
+      const stream = pool.attach(
+        { source: itemSource.name, filter, order: "id", anchor: "head", window: 5, tier: "copy" },
+        (message) => {
+          owner.deliveries++
+          if (message.type === "frame" || message.type === "failed") ready()
+        },
+      )
+      return { stream, frame, owner: new WeakRef(owner), filter: new WeakRef(filter) }
+    }
+    const retained = create()
+    try {
+      await retained.frame
+      if (retire === "pool") await pool.close()
+      else if (retire === "stream") retained.stream.close()
+      for (let round = 0; round < 10; round++) {
+        await Bun.sleep(10)
+        Bun.gc(true)
+      }
+      expect(retained.owner.deref()).toBeUndefined()
+      expect(retained.filter.deref()).toBeUndefined()
+      expect(retained.stream.post({ type: "slide", delta: 1 })).toBe(0)
+      retained.stream.close()
+    } finally {
+      await pool.close()
+      seeded.close()
+    }
+  })
+}
+
 test("streams are assigned to workers round-robin and close() leaves none behind", async () => {
   const seeded = seedItems(50)
   const pool = testPool(seeded.path, 2)
