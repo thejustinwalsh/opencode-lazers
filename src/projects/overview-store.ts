@@ -133,13 +133,34 @@ function installProjectOverviewTriggers(db: Database) {
     db.exec(`DROP TRIGGER IF EXISTS ${trigger.name}; ${trigger.sql};`)
 }
 
+const PRESENCE_COLUMNS = "path,canonical,instance,loaded_at"
+
+/** Live cores of this process (a reload's refcount holds them) are not re-acquired by a reinstall. */
+function holdPresence(db: Database): boolean {
+  const exists = db
+    .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_presence'")
+    .get()
+  if (exists)
+    db.exec(`CREATE TEMP TABLE project_presence_held AS
+      SELECT ${PRESENCE_COLUMNS} FROM project_presence`)
+  return Boolean(exists)
+}
+
+function restorePresence(db: Database) {
+  db.exec(`INSERT INTO project_presence(${PRESENCE_COLUMNS})
+      SELECT ${PRESENCE_COLUMNS} FROM temp.project_presence_held;
+    DROP TABLE temp.project_presence_held;`)
+}
+
 function installProjectOverviewSchema(db: Database) {
   for (const trigger of TRIGGERS)
     for (const [suffix] of EVENTS)
       db.exec(`DROP TRIGGER IF EXISTS ${triggerName(trigger.on, suffix)}`)
+  const heldPresence = holdPresence(db)
   db.exec(`DROP TABLE IF EXISTS project_overview; DROP TABLE IF EXISTS project_global;
     DROP TABLE IF EXISTS project_presence; DROP TABLE IF EXISTS ${QUEUE};`)
   db.exec(TABLES_SQL)
+  if (heldPresence) restorePresence(db)
   resetProjectionState(db, PROJECT_OVERVIEW)
   installProjectOverviewTriggers(db)
 }
