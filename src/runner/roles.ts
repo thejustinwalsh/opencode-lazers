@@ -224,6 +224,20 @@ export function registerWorker(
               new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
             )
           if (
+            call.agent === "auditor" &&
+            store.repository.read((db) =>
+              db
+                .query("SELECT 1 AS present FROM runner_attempts WHERE session_id=? LIMIT 1")
+                .get(call.sessionID),
+            )
+          )
+            return Effect.fail(
+              new Tool.Error({
+                message:
+                  "Auditor runtime assignment is no longer active; ask Architect to resume it",
+              }),
+            )
+          if (
             capacity &&
             /(?:^|[._/])subagent(?:$|[._/])/.test(call.tool) &&
             typeof call.input === "object" &&

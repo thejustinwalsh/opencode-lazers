@@ -20,8 +20,16 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   let contextHook: ((context: never) => Effect.Effect<void>) | undefined
   let executeHook: ((call: never) => Effect.Effect<void>) | undefined
   let activeAssignment = true
+  let recordedAssignment = false
   const store = {
-    repository: { path: "/synthetic/roles.sqlite", projectDirectory: "/work" },
+    repository: {
+      path: "/synthetic/roles.sqlite",
+      projectDirectory: "/work",
+      read: (run: (db: never) => unknown) =>
+        run({
+          query: () => ({ get: () => (recordedAssignment ? { present: 1 } : null) }),
+        } as never),
+    },
     atomic: (run: (db: never) => unknown) =>
       run({
         query: () => ({
@@ -191,6 +199,16 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
         } as never),
       ),
     ).resolves.toBeUndefined()
+  recordedAssignment = true
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_completed_auditor",
+        agent: Agent.ID.make("auditor"),
+        tool: "edit",
+      } as never),
+    ),
+  ).rejects.toThrow("Auditor runtime assignment is no longer active")
 })
 
 test("registered native helper hooks admit only LAZERS parents and bind failed children by identity", async () => {
