@@ -1392,15 +1392,18 @@ export class RunnerStore {
     )
     installPrioritySchema(repository)
     // Not generation-gated: existing databases lack these and large tables build off-thread.
-    this.transitionIndexes = new Promise((resolve, reject) => {
-      repository.afterCommit(() => {
-        try {
-          void ensureTransitionIndexes(repository).then(resolve, reject)
-        } catch (error) {
-          reject(error)
-          throw error
-        }
-      })
+    // The build starts after the outer commit. A synchronous failure surfaces where the activation
+    // runs (this constructor, or the installation's commit), not as an unobserved rejection.
+    const indexes = Promise.withResolvers<void>()
+    this.transitionIndexes = indexes.promise
+    indexes.promise.catch(() => {})
+    repository.afterCommit(() => {
+      try {
+        ensureTransitionIndexes(repository).then(indexes.resolve, indexes.reject)
+      } catch (error) {
+        indexes.reject(error)
+        throw error
+      }
     })
     // An older still-loaded plugin can recreate its table after the generation was installed.
     if (
