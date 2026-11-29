@@ -1,5 +1,5 @@
 > Historical snapshot. Current integration and release status is in
-> `.agents/plans/handoff-2026-11-24.md`. Recheck runtime state before acting on any item below.
+> `.agents/plans/handoff-2026-11-29.md`. Recheck runtime state before acting on any item below.
 
 # Current dogfood handoff
 

@@ -43,3 +43,13 @@ ordered result without duplicates, and an empty continuation after the last task
 The existing state-union and complete-list tests cover selection binding, filters,
 retired tasks and counters. These are task-tool checks, not a new claim about
 pixel-position retention in the Tasks panel.
+
+## Native observation
+
+After the integrated server build, Architect used Code Mode to page the registered
+`lz-query-tasks` tool with `state: "all"` and `limit: 37`, following its returned
+cursors. Each ordering, `recent` and `schedule`, returned seven pages containing
+250 distinct tasks against a reported count of 250, with no repeated task,
+repeated cursor or tool failure. No task payloads were printed and no queue state
+was changed by this check. A separate read-only source-level probe of the live
+database returned the same counts; it is distinct from the registered-tool result.
