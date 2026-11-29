@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-test("task event projection excludes a legacy integration for a task outside the plan's current nodes", () => {
+test("a legacy landing outlives its plan node in the projection and the registered window", async () => {
   const fixture = makeCodeReviewFixture(resources)
   const otherID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   fixture.repository.insert({ ...fixture.repository.get(fixture.taskID)!, id: otherID })
@@ -57,7 +57,54 @@ test("task event projection excludes a legacy integration for a task outside the
   )
   const actual = new CodeReviewIntegrationStore(fixture.repository).integrations(otherID, 10)
   expect(actual.integrations).toHaveLength(1)
-  expect(projectedForOther()).toEqual([])
+  expect(projectedForOther()).toHaveLength(1)
+  const { transport } = setupNativeConsumers(fixture, { pools, streamServices })
+  const reader = transport.integrations!.pages(otherID, new AbortController().signal, 50)
+  try {
+    const page = await reader.next()
+    expect(page.rows.map((row) => CodeReviewIntegrationSchema.parse(row.integration_json))).toEqual(
+      actual.integrations,
+    )
+  } finally {
+    await reader.close()
+  }
+})
+
+test("only landings outlive a plan node; its other transitions leave the projection", () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const otherID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+  fixture.repository.insert({ ...fixture.repository.get(fixture.taskID)!, id: otherID })
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version)
+     SELECT plan_id,?,spec_revision,ordinal+1,state,version,reason,artifact,snapshot,machine_version
+     FROM runner_nodes WHERE plan_id=? AND task_id=?`,
+      )
+      .run(otherID, fixture.planID, fixture.taskID),
+  )
+  fixture.runner.record(fixture.planID, otherID, "NOTE", { reason: "not a landing" })
+  fixture.runner.record(fixture.planID, otherID, "TASK_INTEGRATION_RECORDED", {
+    artifact: fixture.first,
+    head: fixture.second,
+  })
+  fixture.repository.atomic((db) =>
+    db.query("DELETE FROM runner_nodes WHERE plan_id=? AND task_id=?").run(fixture.planID, otherID),
+  )
+  expect(
+    fixture.repository.read((db) =>
+      db.query("SELECT event FROM task_events WHERE task_id=?").all(otherID),
+    ),
+  ).toEqual([{ event: "TASK_INTEGRATION_RECORDED" }])
+  // The landing still goes with its own transition (retention, a removed plan history).
+  fixture.repository.atomic((db) =>
+    db.query("DELETE FROM runner_transitions WHERE task_id=?").run(otherID),
+  )
+  expect(
+    fixture.repository.read((db) =>
+      db.query("SELECT event FROM task_events WHERE task_id=?").all(otherID),
+    ),
+  ).toEqual([])
 })
 
 test("stream rows reflect current canonical target", async () => {
