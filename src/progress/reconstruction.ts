@@ -129,6 +129,7 @@ export function sameProgressAssignment(
     left.planID === right.planID &&
     left.attemptID === right.attemptID &&
     left.attemptState === right.attemptState &&
+    left.agentID === right.agentID &&
     left.sessionID === right.sessionID &&
     left.assignedMessageID === right.assignedMessageID &&
     left.workspace === right.workspace,

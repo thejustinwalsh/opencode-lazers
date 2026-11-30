@@ -844,7 +844,7 @@ test("registered selected full inspection reads retained verification without ru
           `INSERT INTO runner_attempts(
           id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,
           base_commit,policy,state,started_at,tool_count,retry_count
-        ) VALUES(?,?,?,?,1,?,?,? ,?,'{}','running',?,0,0)`,
+        ) VALUES(?,?,?,?,1,?,?,?,?,?,'running',?,0,0)`,
         )
         .run(
           "unrelated-progress-attempt",
@@ -855,6 +855,7 @@ test("registered selected full inspection reads retained verification without ru
           "msg-unrelated-progress",
           projectDirectory,
           "b".repeat(40),
+          JSON.stringify({ agent: "lazers-implementor" }),
           Date.now(),
         ),
     )

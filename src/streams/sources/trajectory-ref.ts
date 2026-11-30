@@ -106,6 +106,8 @@ export const trajectoryAttemptColumns = {
   tool_count: "int",
   token_count: "int",
   retry_count: "int",
+  /** Exact selected native agent ID from the attempt's frozen policy. */
+  agent_id: "text",
   /** The admitted model, `{ providerID, id, variant? }`, from the attempt's policy. */
   model: "json",
   takeover: "bool",

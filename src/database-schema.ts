@@ -286,7 +286,7 @@ export const schemaModules = {
     ],
   },
   "model-mappings": {
-    generation: 2,
+    generation: 3,
     source: "src/models/assignment-view.ts",
     tables: ["model_mappings", "model_assignment_view"],
   },

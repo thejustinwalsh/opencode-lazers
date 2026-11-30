@@ -38,7 +38,8 @@ function input(
     projectDirectory?: string
     taskID?: string
     explicitOverride?: DispatchRouteInput["explicitOverride"]
-    configuredImplementor?: DispatchRouteInput["configuredImplementor"]["route"]
+    agentID?: string
+    configuredAgent?: DispatchRouteInput["configuredAgent"]["route"]
   } = {},
 ): DispatchRouteInput {
   return {
@@ -48,9 +49,10 @@ function input(
     ...(options.taskID === undefined ? {} : { taskID: options.taskID }),
     explicitOverride: options.explicitOverride ?? null,
     mappingResolution: { source: "model-mapping-resolver", resolution },
-    configuredImplementor: {
-      source: "native-implementor-selection",
-      route: options.configuredImplementor ?? null,
+    configuredAgent: {
+      source: "native-agent-selection",
+      agentID: options.agentID ?? "lazers-implementor",
+      route: options.configuredAgent ?? null,
     },
   }
 }
@@ -113,7 +115,7 @@ test("dispatch decisions preserve explicit override, mapping precedence, and exa
       input(resolver.resolve({ persona: "systems", taskID }), {
         taskID,
         explicitOverride: { source: "explicit-plan-selection", route: explicit },
-        configuredImplementor: configured,
+        configuredAgent: configured,
       }),
     ),
   ).toEqual({
@@ -129,7 +131,7 @@ test("dispatch decisions preserve explicit override, mapping precedence, and exa
     resolveDispatchRoute(
       input(resolver.resolve({ persona: "systems", taskID }), {
         taskID,
-        configuredImplementor: configured,
+        configuredAgent: configured,
       }),
     ),
   ).toEqual({
@@ -154,7 +156,7 @@ test("dispatch decisions preserve explicit override, mapping precedence, and exa
     resolveDispatchRoute(
       input(resolver.resolve({ persona: "systems", taskID }), {
         taskID,
-        configuredImplementor: configured,
+        configuredAgent: configured,
       }),
     ),
   ).toEqual({
@@ -176,7 +178,7 @@ test("dispatch decisions preserve explicit override, mapping precedence, and exa
     resolveDispatchRoute(
       input(resolver.resolve({ persona: "systems", taskID }), {
         taskID,
-        configuredImplementor: configured,
+        configuredAgent: configured,
       }),
     ),
   ).toEqual({
@@ -198,14 +200,15 @@ test("dispatch decisions preserve explicit override, mapping precedence, and exa
     resolveDispatchRoute(
       input(resolver.resolve({ persona: "systems", taskID }), {
         taskID,
-        configuredImplementor: configured,
+        configuredAgent: configured,
       }),
     ),
   ).toEqual({
     schemaVersion: 1,
     status: "resolved",
     persona: "systems",
-    source: "native-implementor-selection",
+    source: "native-agent-selection",
+    agentID: "lazers-implementor",
     route: configured,
     provenance: null,
   })
@@ -230,21 +233,26 @@ test("configured implementor is fallback, never an intentional override", () => 
   const configured = route("inherited-default")
   const request = input(resolver.resolve({ persona: "systems", taskID }), {
     taskID,
-    configuredImplementor: configured,
+    configuredAgent: configured,
   })
 
   expect(resolveDispatchRoute(request)).toEqual({
     schemaVersion: 1,
     status: "resolved",
     persona: "systems",
-    source: "native-implementor-selection",
+    source: "native-agent-selection",
+    agentID: "lazers-implementor",
     route: configured,
     provenance: null,
   })
   expect(() =>
     resolveDispatchRoute({
       ...request,
-      explicitOverride: { source: "native-implementor-selection", route: configured },
+      explicitOverride: {
+        source: "native-agent-selection",
+        agentID: "lazers-implementor",
+        route: configured,
+      },
     }),
   ).toThrow()
   expect(() =>
@@ -292,20 +300,20 @@ test("legacy and foreign mapping snapshots cannot select a route or borrow prove
       input(foreignProject, {
         taskID,
         projectDirectory: "/project",
-        configuredImplementor: fallback,
+        configuredAgent: fallback,
       }),
     ),
   ).toThrow()
 
   const foreignTask = localResolver.resolve({ persona: "systems", taskID: otherTaskID })
   expect(() =>
-    resolveDispatchRoute(input(foreignTask, { taskID, configuredImplementor: fallback })),
+    resolveDispatchRoute(input(foreignTask, { taskID, configuredAgent: fallback })),
   ).toThrow()
 
   const foreignPersona = localResolver.resolve({ persona: "ui", taskID })
   expect(() =>
     resolveDispatchRoute(
-      input(foreignPersona, { taskID, persona: "systems", configuredImplementor: fallback }),
+      input(foreignPersona, { taskID, persona: "systems", configuredAgent: fallback }),
     ),
   ).toThrow()
 
@@ -320,9 +328,7 @@ test("legacy and foreign mapping snapshots cannot select a route or borrow prove
     },
   }
   expect(() =>
-    resolveDispatchRoute(
-      input(legacyPersonaLess as never, { taskID, configuredImplementor: fallback }),
-    ),
+    resolveDispatchRoute(input(legacyPersonaLess as never, { taskID, configuredAgent: fallback })),
   ).toThrow()
 })
 
@@ -343,7 +349,7 @@ test("decisions are deterministic, detached snapshots and do not mutate runtime 
   })
   const request = input(resolver.resolve({ persona: "systems", taskID }), {
     taskID,
-    configuredImplementor: route("unused-fallback"),
+    configuredAgent: route("unused-fallback"),
   })
   const versionBefore = repository.version()
   const tasksBefore = repository.list()
@@ -373,8 +379,7 @@ test("decisions are deterministic, detached snapshots and do not mutate runtime 
   const resolvedInput = request.mappingResolution.resolution
   if (resolvedInput.status !== "assigned") throw new Error("Expected an assigned mapping snapshot")
   resolvedInput.route.variant = "mutated-input"
-  if (request.configuredImplementor.route)
-    request.configuredImplementor.route.variant = "mutated-fallback"
+  if (request.configuredAgent.route) request.configuredAgent.route.variant = "mutated-fallback"
   mappings.update({
     target: { scope: "project" },
     persona: "systems",

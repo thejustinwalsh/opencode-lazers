@@ -9,6 +9,7 @@ import { Worktree } from "@opencode/schema/worktree"
 import { AbsolutePath } from "@opencode/schema/schema"
 import type { Plugin } from "@opencode/plugin/effect"
 import { TaskRepository } from "../storage.ts"
+import { ModelMappingStore } from "../models/mapping-store.ts"
 import workerInstructions from "../implementor.md" with { type: "text" }
 import { latestContextTokens, nativeHost, nativeProviderFailure } from "./native.ts"
 import type { NativeInboxClient, NativeInboxDependencies } from "./native.ts"
@@ -17,6 +18,70 @@ import { registerWorker } from "./roles.ts"
 import type { RunnerStore } from "./store.ts"
 import { nativeLivenessFixture } from "../../test/runner-native-liveness/fixture.ts"
 import { makeFixture as makeTrajectoryFixture } from "../../test/trajectory/fixture.ts"
+
+function assignedWorkerRepository(sessionID = "ses_worker", agent = "lazers-implementor") {
+  return {
+    projectDirectory: "/project",
+    read: (read: (db: unknown) => unknown) =>
+      read({
+        query: () => ({
+          get: (attemptID: string, assignedSessionID: string) =>
+            attemptID === "attempt" && assignedSessionID === sessionID
+              ? { policy: JSON.stringify({ agent }) }
+              : null,
+        }),
+      }),
+  } as unknown as TaskRepository
+}
+
+test("native worker routing consumes a configured custom mapping at the canonical location", async () => {
+  const f = makeTrajectoryFixture()
+  const model = { providerID: "native", id: "configured", variant: "native-effort" }
+  const mapped = { providerID: "mapped", id: "explicit", variant: "mapped-effort" }
+  const agentID = "systems"
+  const host = nativeHost(
+    {
+      agent: {
+        get: (input: unknown) =>
+          Effect.sync(() => {
+            expect(input).toEqual({ agentID, location: { directory: f.directory } })
+            return { data: { model } }
+          }),
+      },
+    } as unknown as Plugin.Context,
+    f.repository,
+  )
+  try {
+    const mappings = new ModelMappingStore(f.repository)
+    expect(await host.workerModel!(agentID)).toEqual(model)
+    const target = { scope: "project" as const }
+    mappings.update({
+      target,
+      persona: agentID,
+      expectedRevision: 0,
+      route: { ...mapped, id: "persona-not-agent" },
+    })
+    expect(await host.workerModel!(agentID)).toEqual(model)
+    mappings.update({
+      target,
+      persona: agentID,
+      subjectKind: "native-agent",
+      expectedRevision: 0,
+      route: mapped,
+    })
+    expect(await host.workerModel!(agentID)).toEqual(mapped)
+    mappings.update({
+      target,
+      persona: agentID,
+      subjectKind: "native-agent",
+      expectedRevision: 1,
+      route: null,
+    })
+    expect(await host.workerModel!(agentID)).toEqual(model)
+  } finally {
+    f.close()
+  }
+})
 
 type NativeRevalidationOptions = {
   messages?: unknown[]
@@ -598,7 +663,7 @@ test("scope instructions use native durable keyed entries with lost-reply recove
         },
       },
     } as unknown as Plugin.Context,
-    {} as TaskRepository,
+    assignedWorkerRepository(),
   )
   const input = {
     sessionID: "ses_worker",
@@ -621,6 +686,7 @@ test("scope instruction ownership rejects foreign, moved, replaced and archived 
   for (const mismatch of [
     "session",
     "agent",
+    "assignment",
     "project",
     "directory",
     "attempt",
@@ -635,7 +701,7 @@ test("scope instruction ownership rejects foreign, moved, replaced and archived 
           get: () =>
             Effect.succeed({
               id: mismatch === "session" ? "ses_foreign" : "ses_worker",
-              agent: mismatch === "agent" ? "architect" : "lazers-implementor",
+              agent: mismatch === "agent" ? "auditor" : "lazers-implementor",
               projectID: mismatch === "project" ? "foreign" : "project",
               location: { directory: mismatch === "directory" ? "/elsewhere" : "/worker" },
               metadata: { lazersAttemptID: mismatch === "attempt" ? "replaced" : "attempt" },
@@ -656,7 +722,7 @@ test("scope instruction ownership rejects foreign, moved, replaced and archived 
           },
         },
       } as unknown as Plugin.Context,
-      {} as TaskRepository,
+      assignedWorkerRepository(mismatch === "assignment" ? "ses_other" : undefined),
     )
     await expect(
       host.updateInstruction({
@@ -698,7 +764,7 @@ test("scope instructions require matching readback rather than trusting a succes
         },
       },
     } as unknown as Plugin.Context,
-    {} as TaskRepository,
+    assignedWorkerRepository(),
   )
   await expect(
     host.updateInstruction({
@@ -1900,7 +1966,7 @@ test("Auditor prompt accepts native default readback and still rejects changed e
           }),
       },
     } as unknown as Plugin.Context,
-    {} as TaskRepository,
+    assignedWorkerRepository("ses_auditor", "auditor"),
   )
   const input = {
     sessionID: "ses_auditor",
@@ -2376,7 +2442,7 @@ test("the assistant text before the current turn is one assistant-only page that
 
 test("a steered worker message keeps its own description and metadata, never resumes, and refuses another worker", async () => {
   const sent: Record<string, unknown>[] = []
-  const session = { agent: "lazers-implementor", attempt: "attempt" }
+  const session = { agent: "project-reviewer", attempt: "attempt" }
   const host = nativeHost(
     {
       app: { version: "2.2.5" },
@@ -2393,7 +2459,7 @@ test("a steered worker message keeps its own description and metadata, never res
           }),
       },
     } as unknown as Plugin.Context,
-    { projectDirectory: "/project" } as TaskRepository,
+    assignedWorkerRepository("ses_worker", "project-reviewer"),
     {
       discover: async () => ({ url: "https://opencode.localhost", auth: undefined }),
       make: () =>
@@ -2411,7 +2477,7 @@ test("a steered worker message keeps its own description and metadata, never res
     sessionID: "ses_worker",
     attemptID: "attempt",
     directory: "/worker",
-    agent: "lazers-implementor",
+    agent: "project-reviewer",
     id: "msg_status",
     text: "Status?",
     description: "LAZERS status request",
@@ -2435,7 +2501,7 @@ test("a steered worker message keeps its own description and metadata, never res
   await expect(host.steerWorker!({ ...input, confirm: refused })).rejects.toThrow("replaced")
   session.agent = "auditor"
   await expect(host.steerWorker!(input)).rejects.toThrow("not the owned worker attempt")
-  session.agent = "lazers-implementor"
+  session.agent = "project-reviewer"
   session.attempt = "another"
   await expect(host.steerWorker!(input)).rejects.toThrow("not the owned worker attempt")
   expect(sent).toHaveLength(1)

@@ -2,6 +2,7 @@ import { timedHooks } from "../diagnostics/stall-probe.ts"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
+import type { AgentEditor } from "@opencode/plugin/effect/agent"
 import { Agent } from "@opencode/schema/agent"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Predicate } from "effect"
@@ -288,6 +289,52 @@ export function applyWorkerModel(
     agent.model ??= Schema.decodeUnknownSync(Model.Ref)(AUDITOR_DEFAULT_MODEL)
 }
 
+function registerPackagedWorker(
+  editor: AgentEditor,
+  id: PackagedAgentID,
+  routes?: AgentRouteReader,
+) {
+  editor.update(Agent.ID.make(id), (agent) => {
+    agent.name = Agent.Name.make(id === "auditor" ? "Auditor" : "Implementor")
+    agent.description =
+      id === "auditor"
+        ? "Adversarial code review, repairs and simplification; Architect integrates"
+        : "Runtime-managed task implementation"
+    agent.mode = "subagent"
+    agent.hidden = true
+    agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
+    applyWorkerModel(id, agent, routes)
+    const permissions: typeof agent.permissions = [
+      ...Agent.Info.default(Agent.ID.make(id)).permissions,
+      ...agent.permissions,
+      { action: "subagent", resource: "*", effect: "deny" },
+      { action: "lz-research", resource: "*", effect: "deny" },
+      { action: "lz-submit-plan", resource: "*", effect: "deny" },
+      { action: "lz-plan-command", resource: "*", effect: "deny" },
+      { action: "lz-submit-task", resource: "*", effect: "deny" },
+      { action: "lz-fallow-config-set", resource: "*", effect: "deny" },
+      { action: "lz-project-profile", resource: "*", effect: "deny" },
+      { action: "lz-plan-draft", resource: "*", effect: "deny" },
+      { action: "lz-plan-review", resource: "*", effect: "deny" },
+      { action: "lz-plan-resolve", resource: "*", effect: "deny" },
+      { action: "lz-plan-task", resource: "*", effect: "deny" },
+    ]
+    agent.permissions = permissions.filter(
+      (rule, index) =>
+        !permissions
+          .slice(index + 1)
+          .some(
+            (later) =>
+              later.action === rule.action &&
+              later.resource === rule.resource &&
+              later.effect === rule.effect,
+          ),
+    )
+    delete agent.steps
+    // Preserve native request settings, model/effort and ordinary tools.
+  })
+}
+
 export function registerWorker(
   ctx: Plugin.Context,
   store: RunnerStore,
@@ -296,59 +343,10 @@ export function registerWorker(
   wakeScheduler?: () => void,
 ) {
   return Effect.gen(function* () {
-    yield* ctx.agent.transform((editor) =>
-      ["lazers-implementor", "auditor"].forEach((id) =>
-        editor.update(Agent.ID.make(id), (agent) => {
-          agent.name = Agent.Name.make(id === "auditor" ? "Auditor" : "Implementor")
-          agent.description =
-            id === "auditor"
-              ? "Adversarial code review, repairs and simplification; Architect integrates"
-              : "Runtime-managed task implementation"
-          agent.mode = "subagent"
-          agent.hidden = true
-          const packagedID = id as PackagedAgentID
-          agent.system = composePackagedAgentSystem(
-            packagedID,
-            PACKAGED_AGENT_INSTRUCTIONS[packagedID],
-            agent.system,
-          )
-          applyWorkerModel(id, agent, routes)
-          // Preserve native defaults and configured rules before our delegation denials.
-          const permissions: typeof agent.permissions = [
-            ...Agent.Info.default(Agent.ID.make(id)).permissions,
-            ...agent.permissions,
-            { action: "subagent", resource: "*", effect: "deny" },
-            { action: "lz-research", resource: "*", effect: "deny" },
-            { action: "lz-submit-plan", resource: "*", effect: "deny" },
-            { action: "lz-plan-command", resource: "*", effect: "deny" },
-            { action: "lz-submit-task", resource: "*", effect: "deny" },
-            // lz-fallow-config stays read/suggest/dry-run for workers; only the set effect is denied.
-            { action: "lz-fallow-config-set", resource: "*", effect: "deny" },
-            // The profile is proposed by the Architect and confirmed by the owner, never by a worker.
-            { action: "lz-project-profile", resource: "*", effect: "deny" },
-            // A plan is stored and revised by the Architect alone.
-            { action: "lz-plan-draft", resource: "*", effect: "deny" },
-            { action: "lz-plan-review", resource: "*", effect: "deny" },
-            { action: "lz-plan-resolve", resource: "*", effect: "deny" },
-            { action: "lz-plan-task", resource: "*", effect: "deny" },
-          ]
-          agent.permissions = permissions.filter(
-            (rule, index) =>
-              !permissions
-                .slice(index + 1)
-                .some(
-                  (later) =>
-                    later.action === rule.action &&
-                    later.resource === rule.resource &&
-                    later.effect === rule.effect,
-                ),
-          )
-          // Managed workers retain the existing uncapped execution policy.
-          delete agent.steps
-          // Preserve native request settings, model/effort and ordinary tools.
-        }),
-      ),
-    )
+    yield* ctx.agent.transform((editor) => {
+      registerPackagedWorker(editor, "lazers-implementor", routes)
+      registerPackagedWorker(editor, "auditor", routes)
+    })
     const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>
         db

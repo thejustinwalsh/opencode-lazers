@@ -173,7 +173,11 @@ function configureFailedAttemptRoute(
       fixture.receipt.planID,
     )
     db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
-      JSON.stringify({ model: nativeModel, repairAttempt: false }),
+      JSON.stringify({
+        agent: "lazers-implementor",
+        model: nativeModel,
+        repairAttempt: false,
+      }),
       firstAttemptID,
     )
   })
@@ -216,6 +220,11 @@ function recordUnavailableRouteOccurrences(
       return `${prefix}${"x".repeat(300 - prefix.length)}PRIVATE_ROUTE_TAIL_${String(index).padStart(2, "0")}`
     }),
   ]
+  fixture.store.atomic((db) =>
+    db
+      .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?) WHERE id=?")
+      .run("lazers-implementor", firstAttemptID),
+  )
   const session = fixture.sessions.get("ses-failed")!
   session.model = null as never
   session.messages = [] as never
@@ -247,6 +256,11 @@ function recordIDlessUnavailableRouteOccurrences(
     `${"A".repeat(300)}${"C".repeat(101)}`,
     `${"B".repeat(300)}${"D".repeat(101)}`,
   ]
+  fixture.store.atomic((db) =>
+    db
+      .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?) WHERE id=?")
+      .run("lazers-implementor", firstAttemptID),
+  )
   const session = fixture.sessions.get("ses-failed")!
   session.model = null as never
   session.messages = [] as never
@@ -310,7 +324,11 @@ test("trajectory presents commentary separately from automatic worker facts with
   const fixture = makeFixture()
   try {
     fixture.store.atomic((db) =>
-      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(firstAttemptID),
+      db
+        .query(
+          "UPDATE runner_attempts SET state='running',policy=json_set(policy,'$.agent',?) WHERE id=?",
+        )
+        .run("lazers-implementor", firstAttemptID),
     )
     const executionBefore = fixture.store.execution(taskID)
     const recorder = new ProgressRecorder(fixture.store, "project")
@@ -513,6 +531,11 @@ test("read-only trajectory access tolerates a pre-recorded_at progress table wit
 test("task reports include unsuccessful and accepted attempts, usage categories, checks and unknown cost", async () => {
   const fixture = makeFixture()
   try {
+    fixture.store.atomic((db) =>
+      db
+        .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?)")
+        .run("native-reviewer"),
+    )
     const report = await inspectTrajectory(
       fixture.store,
       fixture.host,
@@ -533,6 +556,10 @@ test("task reports include unsuccessful and accepted attempts, usage categories,
     expect(report.effort.ongoing).toBe(false)
     expect(report.effort.wallClockSpanMs).toBe(3000)
     expect(report.attempts.map((attempt) => attempt.state)).toEqual(["failed", "accepted"])
+    expect(report.attempts.map((attempt) => attempt.agentID)).toEqual([
+      "native-reviewer",
+      "native-reviewer",
+    ])
     expect(report.attempts[0]?.admittedModel).toEqual({
       providerID: "openai",
       id: "gpt-6-luna",
@@ -1726,6 +1753,11 @@ test.each(["cumulative", "additive", "missing"])(
   async (basis) => {
     const fixture = makeFixture()
     try {
+      fixture.store.atomic((db) =>
+        db
+          .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?)")
+          .run("lazers-implementor"),
+      )
       const recorder = new ProgressRecorder(fixture.store, "project")
       if (basis !== "missing")
         for (const attempt of fixture.attempts) {

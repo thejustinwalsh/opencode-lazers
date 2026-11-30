@@ -145,14 +145,16 @@ try {
     sessionID: session.id,
     projectID: info.project.id,
     directory: project,
-    owner: { kind: "attempt" as const, id: ownerID },
+    owner: { kind: "attempt" as const, id: ownerID, agentID: "auditor" },
     inputID: before.turn.inputID,
     from,
     to,
     confirm: async () => {},
   }
   const callsBeforeSwitch = calls.length
-  await assert.rejects(host.switchModel!({ ...binding, owner: { kind: "attempt", id: "foreign" } }))
+  await assert.rejects(
+    host.switchModel!({ ...binding, owner: { ...binding.owner, id: "foreign" } }),
+  )
   await assert.rejects(host.switchModel!({ ...binding, from: to }))
   await host.switchModel!(binding)
   const after = await host.session(session.id, { messages: true })

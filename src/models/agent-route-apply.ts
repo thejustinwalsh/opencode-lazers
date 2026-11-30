@@ -38,7 +38,7 @@ export function applyAgentRoute(agent: { model?: unknown }, route: ModelPolicy) 
   agent.model = Schema.decodeUnknownSync(Model.Ref)({
     providerID: route.providerID,
     id: route.id,
-    ...(route.variant ? { variant: route.variant } : {}),
+    ...(route.variant !== undefined ? { variant: route.variant } : {}),
   })
 }
 

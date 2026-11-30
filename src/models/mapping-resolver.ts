@@ -1,10 +1,4 @@
-import { workerPersonaLabels } from "../personas/index.ts"
-import { agentLabels, isAgentSubject } from "./agent-ids.ts"
-
-const subjectLabel = (subject: string) =>
-  isAgentSubject(subject)
-    ? agentLabels[subject]
-    : workerPersonaLabels[subject as keyof typeof workerPersonaLabels]
+import { modelSubjectLabel } from "./agent-ids.ts"
 import {
   ModelMappingResolutionInputSchema,
   ModelMappingResolutionSchema,
@@ -24,15 +18,19 @@ export class ModelMappingResolver {
 
   resolve(input: unknown): ModelMappingResolution {
     const request = ModelMappingResolutionInputSchema.parse(input)
-    const layers = this.mappings.layers(request.persona, request.taskID)
+    const layers = this.mappings.layers(request.persona, request.taskID, request.subjectKind)
     const winner = [layers.task, layers.project, layers.shared].find(hasRoute)
+    const subject = {
+      persona: request.persona,
+      ...(request.subjectKind ? { subjectKind: request.subjectKind } : {}),
+      personaLabel: modelSubjectLabel(request.persona, request.subjectKind),
+    }
 
     if (!winner)
       return ModelMappingResolutionSchema.parse({
         schemaVersion: 1,
         status: "unassigned",
-        persona: request.persona,
-        personaLabel: subjectLabel(request.persona),
+        ...subject,
         route: null,
         provenance: null,
       })
@@ -40,8 +38,7 @@ export class ModelMappingResolver {
     return ModelMappingResolutionSchema.parse({
       schemaVersion: 1,
       status: "assigned",
-      persona: request.persona,
-      personaLabel: subjectLabel(request.persona),
+      ...subject,
       route: winner.route,
       provenance: { target: winner.target, revision: winner.revision },
     })

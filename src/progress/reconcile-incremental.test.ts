@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { makeFixture } from "../../test/trajectory/fixture.ts"
+import { makeFixture } from "./test-fixture.ts"
 import { ProgressRecorder } from "./recorder.ts"
 
 const workerSession = "ses-failed"

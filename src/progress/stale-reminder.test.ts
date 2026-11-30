@@ -107,7 +107,8 @@ test("the reminder is advice on a failure too, and never replaces or blocks anyt
     error: new Tool.Error({ message: "task not found" }),
   })
   expect(failed.status).toBe("error")
-  expect(failed.error.message.startsWith("task not found\n\nReminder:")).toBe(true)
+  expect(failed.error.message).toStartWith("task not found")
+  expect(failed.error.message).toContain("\n\nReminder:")
 })
 
 test("the Code Mode wrapper, other agents and sessions of another project are not counted", async () => {

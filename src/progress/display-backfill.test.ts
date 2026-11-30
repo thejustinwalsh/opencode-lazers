@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { firstAttemptID, makeFixture } from "../../test/trajectory/fixture.ts"
+import { firstAttemptID, makeFixture } from "./test-fixture.ts"
 import { meterRepository } from "../runner/read-meter.fixture.ts"
 import {
   backfillProgressDisplayPage,

@@ -10,7 +10,6 @@ import {
   type RunnerHost,
 } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
 
 /** Both delivery and reconciliation require the same positively idle, owned native session. */
 export function assertModelSwitchSession(session: HostSession | null, input: OwnedModelSwitch) {
@@ -23,7 +22,7 @@ export function assertModelSwitchSession(session: HostSession | null, input: Own
     session.archived ||
     session.turn?.inputID !== input.inputID ||
     session.metadata?.[key] !== input.owner.id ||
-    (input.owner.kind === "review" ? session.agent !== "auditor" : !isWorkerAgent(session.agent))
+    session.agent !== (input.owner.kind === "review" ? "auditor" : input.owner.agentID)
   )
     throw new Error("Model change requires the exact owned native worker session and workspace")
   if (
