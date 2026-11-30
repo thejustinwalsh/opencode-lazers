@@ -43,6 +43,7 @@
   box-sizing: border-box;
 }
 .lazers-dashboard {
+  --dashboard-tasks-min-height: 240px;
   flex: 1;
   height: 100%;
   min-width: 0;
@@ -67,7 +68,7 @@
 @container lazers-dashboard (width < 720px) {
   .lazers-dashboard-split {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(180px, 1fr) minmax(240px, 1fr);
+    grid-template-rows: minmax(180px, 1fr) minmax(var(--dashboard-tasks-min-height), 1fr);
     overflow-y: auto;
   }
   .lazers-dashboard-divider {
@@ -116,6 +117,10 @@
 .lazers-dashboard-companion .lazers-details {
   flex: 1;
   min-height: 0;
+}
+.lazers-dashboard-companion {
+  /* Let the region scroll when the inspector cannot fit in a short, wide window. */
+  min-height: var(--dashboard-tasks-min-height);
 }
 .lazers-dashboard-list {
   overflow: auto;

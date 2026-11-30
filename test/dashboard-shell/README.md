@@ -15,6 +15,9 @@ reachable. The 1280×800 probe narrows and then shortens the same open dialog.
 The fixture includes a visible 64px header-shaped reservation, not the actual
 Desktop chrome. Dashboard starts at 80px, with 16px side and bottom margins;
 the probe checks clearance and fill at each viewport and during resize.
+The 800×400 probe checks mirrored pane placement and arrow keys in RTL, then
+shortens the wide dialog to 240px to check that the inspector remains reachable
+through user-scrollable regions.
 
 Run the check with `bun test --timeout 120000 test/dashboard-shell`. To regenerate
 captures, run `DASHBOARD_SCREENSHOTS=1 bun test/dashboard-shell/browser-probe.ts`.

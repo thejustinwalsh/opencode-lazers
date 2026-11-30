@@ -1,7 +1,9 @@
 import { render } from "solid-js/web"
 import {
+  checkInspector,
   checkLayout,
   checkResize,
+  checkRTL,
   checkShortStack,
   find,
   measureModal,
@@ -43,6 +45,13 @@ function probe(frame: HTMLIFrameElement) {
     requireLayout(other === JSON.stringify(otherDialogGeometry()), "another dialog changed on open")
     checkLayout()
     if (width === 360 && height === 400) checkShortStack()
+    if (width === 800 && height === 400) {
+      checkRTL()
+      frame.style.height = "240px"
+      checkLayout()
+      checkInspector()
+      frame.style.height = `${height}px`
+    }
     if (width === 1280 && height === 800) checkResize(frame)
     find<HTMLButtonElement>(`#dashboard ${slot("close-button")}`).click()
     requireLayout(!document.getElementById("dashboard"), "Close did not dismiss Dashboard")

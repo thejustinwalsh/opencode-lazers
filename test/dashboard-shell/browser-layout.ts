@@ -44,8 +44,8 @@ export function checkLayout() {
   if (modal.top < chrome.bottom) throw new Error("Dashboard overlaps the standard header")
   if (split.height < innerHeight - 184) throw new Error("Collapsed modal body")
 
-  const primary = find(".lazers-dashboard-flow")
-  const companion = find(".lazers-dashboard-companion")
+  const primary = find(".lazers-dashboard-region:has(> .lazers-dashboard-flow)")
+  const companion = find(".lazers-dashboard-region:has(> .lazers-dashboard-companion)")
   const p = primary.getBoundingClientRect()
   const c = companion.getBoundingClientRect()
   if (p.width < 100 || c.width < 100) throw new Error("Collapsed pane width")
@@ -70,8 +70,10 @@ function checkHeader(header: DOMRect) {
   requireLayout(title.textContent === "LAZERS Dashboard", "Missing Dashboard title")
   requireLayout(/sample data/i.test(sample.textContent ?? ""), "Missing sample data label")
   requireLayout(close.getAttribute("aria-label") === "Close", "Missing accessible Close")
+  const elements = [title, sample, close]
+  if (getComputedStyle(title).direction === "rtl") elements.reverse()
   let previousRight = header.left
-  for (const element of [title, sample, close]) {
+  for (const element of elements) {
     const { left, right, top, bottom, width } = element.getBoundingClientRect()
     if (
       width <= 0 ||
@@ -88,15 +90,42 @@ function checkHeader(header: DOMRect) {
   reachable(close)
 }
 
+export function checkRTL() {
+  const root = document.documentElement
+  root.dir = "rtl"
+  try {
+    checkLayout()
+    const primary = find(".lazers-dashboard-flow")
+    const companion = find(".lazers-dashboard-companion")
+    const divider = find('[role="separator"][aria-label="Resize dashboard panes"]')
+    const original = Number(divider.getAttribute("aria-valuenow"))
+    near(primary.getBoundingClientRect().left, divider.getBoundingClientRect().right, "RTL Radar")
+    near(companion.getBoundingClientRect().right, divider.getBoundingClientRect().left, "RTL Tasks")
+    divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+    near(Number(divider.getAttribute("aria-valuenow")), original + 5, "RTL ArrowLeft")
+    divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    near(Number(divider.getAttribute("aria-valuenow")), original, "RTL ArrowRight")
+  } finally {
+    root.removeAttribute("dir")
+  }
+}
+
 export function checkShortStack() {
   const split = find(".lazers-dashboard-split")
   const flow = find(".lazers-radar-flow-session")
-  const task = find<HTMLButtonElement>(".lazers-dashboard-list button:nth-child(2)")
-  const chevron = find<HTMLButtonElement>(".lazers-details-chevron")
   requireLayout(split.scrollHeight > split.clientHeight, "short stack needs an internal scroll")
   reachable(flow)
-  task.scrollIntoView({ block: "center" })
+  checkInspector()
   requireLayout(split.scrollTop > 0, "did not scroll from Radar to Tasks")
+  find(".lazers-dashboard-flow").scrollIntoView({ block: "start" })
+  near(split.scrollTop, 0, "scroll back to Radar")
+  reachable(flow)
+}
+
+export function checkInspector() {
+  const task = find<HTMLButtonElement>(".lazers-dashboard-list button:nth-child(2)")
+  const chevron = find<HTMLButtonElement>(".lazers-details-chevron")
+  task.scrollIntoView({ block: "center" })
   reachable(task)
   task.click()
   requireLayout(task.getAttribute("aria-pressed") === "true", "task not selected")
@@ -105,15 +134,15 @@ export function checkShortStack() {
     detail.textContent?.includes("Example task waiting for review"),
     "wrong inspector content",
   )
-  find(".lazers-dashboard-detail", detail).scrollIntoView({ block: "end" })
-  reachable(find(".lazers-dashboard-detail", detail))
+  const lastDetail = find(".lazers-dashboard-detail:last-child", detail)
+  lastDetail.scrollIntoView({ block: "end" })
+  near(find(".lazers-dashboard-companion").scrollTop, 0, "inspector needs no hidden scrolling")
+  reachable(lastDetail)
+  chevron.scrollIntoView({ block: "nearest" })
   reachable(chevron)
   reachable(find(`#dashboard ${slot("close-button")}`))
   chevron.click()
   requireLayout(!document.querySelector(".lazers-details-body"), "inspector did not collapse")
-  find(".lazers-dashboard-flow").scrollIntoView({ block: "start" })
-  near(split.scrollTop, 0, "scroll back to Radar")
-  reachable(flow)
 }
 
 export function checkResize(frame: HTMLIFrameElement) {
