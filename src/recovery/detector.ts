@@ -195,10 +195,10 @@ export function evaluateRules(
   if (tail.tokensWithoutFileChange >= t.tokensWithoutFileChange)
     add(
       "spend-without-file-change",
-      `${tokenLabel(tail.tokensWithoutFileChange)} tokens since the last file change`,
+      `${tokenLabel(tail.tokensWithoutFileChange)} tokens since the last observed edit/patch`,
       million(tail.tokensWithoutFileChange),
-      "assess",
-      `Spend without an observed edit; research and shell edits look the same. ${ASSESS}`,
+      "steer",
+      "Research and shell edits look the same to this counter; lz-checkpoint-recovery-worker for progress and remaining work.",
       "step token counts since the last edit or patch call in the progress journal",
     )
   if (facts.tokens >= t.tokens)
@@ -206,8 +206,8 @@ export function evaluateRules(
       "token-spend-high",
       `${tokenLabel(facts.tokens)} tokens across ${facts.attempts} attempt(s)`,
       million(facts.tokens),
-      "assess",
-      `Spend is far past any landed task; size alone is not failure. ${ASSESS}`,
+      "steer",
+      "Token use alone is not failure; lz-checkpoint-recovery-worker for progress and remaining work.",
       "attempt token counts, summed",
     )
   if (facts.attemptMs >= t.attemptMs)
@@ -216,7 +216,7 @@ export function evaluateRules(
       `${durationLabel(facts.attemptMs)} of worker time`,
       Math.floor(facts.attemptMs / 3_600_000),
       "steer",
-      "No healthy task ran this long; lz-checkpoint-recovery-worker to find out whether the worker is stuck.",
+      "Long-running work needs a progress account, not a failure assumption; lz-checkpoint-recovery-worker.",
       "worker start or resume to stop, summed",
     )
   if (facts.interruptions >= t.interruptions)
@@ -267,10 +267,10 @@ export function evaluateRules(
   if (tail.callsWithoutFileChange >= t.callsWithoutFileChange)
     add(
       "no-file-changes",
-      `${tail.callsWithoutFileChange} tool calls since the last file change`,
+      `${tail.callsWithoutFileChange} tool calls since the last observed edit/patch`,
       tail.callsWithoutFileChange,
       "steer",
-      "The worker keeps reading without changing a file; lz-checkpoint-recovery-worker to ask what is blocking it.",
+      "Ask for a progress account with lz-checkpoint-recovery-worker; shell edits are not covered by this counter.",
       "newest tool calls in the progress journal",
     )
   if (options.spendCeilingTokens !== undefined && facts.tokens >= options.spendCeilingTokens)
