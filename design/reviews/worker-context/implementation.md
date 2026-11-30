@@ -173,12 +173,12 @@ recovery and model commits preceding `04efd7904`. This repair does not rewrite
 that history or silently waive those findings; the attribution/scope mismatch
 was reported to Architect.
 
-| Finding in this task's boundary | Repair and preserved behavior |
-| --- | --- |
-| `namedReferences` nesting | Extract range validation; repeated valid ranges accumulate, invalid ranges are ignored without dropping the named path |
-| `hostSessionView` nested clock selection | Extract the existing clock rule; Architect uses model activity (including zero), other/missing agents use positive native lifecycle activity |
-| `taskInstructions` scope branching | Extract amendment parsing and scope rendering into `instruction-sections.ts`, still using the enforcing scope model and byte-identical authorization prose |
-| Unused `authoredEditScope` export | Keep the sole internal caller; make the helper private |
+| Finding in this task's boundary          | Repair and preserved behavior                                                                                                                              |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namedReferences` nesting                | Extract range validation; repeated valid ranges accumulate, invalid ranges are ignored without dropping the named path                                     |
+| `hostSessionView` nested clock selection | Extract the existing clock rule; Architect uses model activity (including zero), other/missing agents use positive native lifecycle activity               |
+| `taskInstructions` scope branching       | Extract amendment parsing and scope rendering into `instruction-sections.ts`, still using the enforcing scope model and byte-identical authorization prose |
+| Unused `authoredEditScope` export        | Keep the sole internal caller; make the helper private                                                                                                     |
 
 The scope renderer now owns the scope section as one unit instead of splitting
 its parsing and prose across the general task renderer. No new state, storage,
