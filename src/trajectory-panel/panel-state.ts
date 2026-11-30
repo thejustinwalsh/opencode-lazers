@@ -21,6 +21,7 @@ import {
   trajectoryTranscriptRef,
 } from "./streams.ts"
 import { checkKey, detailedChecks, reportEffortSchema } from "./projection.ts"
+import { idleStreamsReady } from "./idle-coverage.ts"
 import type {
   RecordedAttempt,
   RecordedCheck,
@@ -81,6 +82,8 @@ export type PanelData = {
   partial: boolean
   /** The selected attempt's message text has not arrived yet. */
   loadingTranscript: boolean
+  /** Every stored track is loaded/current; native per-session idle proof is still required. */
+  idleCoverageReady?: boolean
   loading: boolean
   stale: boolean
   error: string
@@ -512,6 +515,8 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
         count(value?.timeline.after() ?? 0),
       partial: value ? value.timeline.before() !== 0 || value.timeline.after() !== 0 : false,
       loadingTranscript: transcript ? !transcript.loaded() : false,
+      idleCoverageReady:
+        !error && idleStreamsReady([value?.timeline, value?.attempts, value?.checks, transcript]),
       // Before a task is chosen the panel is loading until the task choices answer, so it never
       // says "no tasks" for a list that has not arrived.
       loading:

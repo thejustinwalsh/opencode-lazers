@@ -314,16 +314,14 @@ export function nearestMark<T extends { left: number; width?: number }>(
   return bestDistance <= tolerance ? best : undefined
 }
 
-/** Recorded tool and gap times that the shared axis must cover. */
+/** Every recorded event endpoint that the shared axis must cover, including model activity. */
 export function trackTimes(events: readonly TrajectoryEvent[]) {
   const times: number[] = []
   for (const event of events) {
-    if (event.kind !== "tool" && event.kind !== "worker-tool" && event.kind !== "worker-gap")
-      continue
-    const start = startOf(event)
-    const end = endOf(event)
-    if (start) times.push(start.at)
-    if (end) times.push(end.at)
+    for (const at of [event.at, event.completedAt, event.idleCoverage?.endAt])
+      if (typeof at === "number" && Number.isFinite(at)) times.push(at)
+    for (const endpoint of Object.values(event.timing?.endpoints ?? {}))
+      if (typeof endpoint?.at === "number" && Number.isFinite(endpoint.at)) times.push(endpoint.at)
   }
   return times
 }

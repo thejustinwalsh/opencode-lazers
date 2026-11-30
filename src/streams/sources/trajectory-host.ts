@@ -17,6 +17,7 @@ import {
   type HostPageResult,
 } from "../host-source.ts"
 import { authorizeTask } from "./trajectory.ts"
+import { nativeIdleCoverage } from "./trajectory-idle.ts"
 import {
   TRAJECTORY_SOURCES,
   trajectoryEffortColumns,
@@ -64,7 +65,7 @@ const runtimeOf = (projectDirectory: string) => {
 // ---------------------------------------------------------------------------------------------
 
 /** The old read's events for one message, as rows in `trajectoryTranscriptColumns` order. */
-export function messageRows(message: HostMessage, position = 0): unknown[][] {
+export function messageRows(message: HostMessage, position = 0, next?: HostMessage): unknown[][] {
   const raw = message as unknown as Record<string, unknown>
   const messageID = typeof raw.id === "string" ? raw.id : `unknown-${position}`
   const stats = privacyStats()
@@ -81,6 +82,7 @@ export function messageRows(message: HostMessage, position = 0): unknown[][] {
   })
   return events.map((event, ordinal) => {
     const { id, at, kind, text, command, status, tool, ...rest } = event
+    const idleCoverage = nativeIdleCoverage(message, next)
     return [
       id,
       ordinal,
@@ -90,7 +92,7 @@ export function messageRows(message: HostMessage, position = 0): unknown[][] {
       typeof text === "string" ? text : typeof command === "string" ? command : "",
       typeof status === "string" ? status : null,
       typeof tool === "string" ? tool : null,
-      Object.keys(rest).length > 0 ? rest : null,
+      idleCoverage ? { ...rest, idleCoverage } : Object.keys(rest).length > 0 ? rest : null,
     ]
   })
 }
@@ -154,7 +156,7 @@ function messagePager(
       let at = i
       let skip = k
       while (at < page.messages.length) {
-        const events = messageRows(page.messages[at]!, at).slice(skip)
+        const events = messageRows(page.messages[at]!, at, page.messages[at + 1]).slice(skip)
         const room = need - rows.length
         if (events.length > room) {
           rows.push(...events.slice(0, room))
@@ -202,7 +204,7 @@ function messagePager(
     let page: Page = read ?? (await list(c, signal))
     for (;;) {
       for (let at = Math.min(k > 0 ? i : i - 1, page.messages.length - 1); at >= 0; at--) {
-        const events = messageRows(page.messages[at]!, at)
+        const events = messageRows(page.messages[at]!, at, page.messages[at + 1])
         const slice = events.slice(0, at === i ? k : events.length)
         const room = need - taken
         if (slice.length > room) {
