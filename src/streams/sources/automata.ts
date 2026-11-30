@@ -2,6 +2,8 @@ import { defineSource, type StreamContext } from "../source.ts"
 import {
   AUTOMATA_SOURCES,
   automataArtifactColumns,
+  automataContentColumns,
+  automataFileColumns,
   automataDetailCold,
   automataLinkColumns,
   automataListColumns,
@@ -10,6 +12,8 @@ import {
   automataRunCold,
   automataRunColumns,
   type AutomataArtifactsFilter,
+  type AutomataContentFilter,
+  type AutomataFilesFilter,
   type AutomataLinksFilter,
   type AutomataListFilter,
   type AutomataRevisionsFilter,
@@ -73,7 +77,7 @@ defineSource({
       r.requested_model_json AS requested_model, r.model_json AS model,
       r.created_at AS created_at, r.started_at AS started_at, r.ended_at AS ended_at,
       r.tokens_in AS tokens_in, r.tokens_out AS tokens_out, r.tokens_cache_read AS tokens_cache_read,
-      l.state AS location_state, l.reason AS location_reason,
+      l.directory AS location_directory, l.state AS location_state, l.reason AS location_reason,
       ${LINKED("plan")} AS plans, ${LINKED("task")} AS tasks,
       (SELECT COUNT(*) FROM automata_artifact_revisions x WHERE x.run_id=r.id) AS artifacts,
       r.result AS result, r.input AS input, json_extract(c.config_json,'$.prompt') AS prompt
@@ -104,24 +108,48 @@ defineSource({
   detail: automataRunCold,
 })
 
-/** What a run produced, artifact revisions included (their keys are negative). Labels and states are the owning tables' own, read by key. */
+/**
+ * What a run produced, artifact revisions included (their keys are negative). Labels, states and the
+ * project that owns each are the owning tables' own, read by key: an Architect in another repository
+ * produces that repository's plans and tasks.
+ */
+const CASE = (values: Record<string, string>) =>
+  `CASE k.kind ${Object.entries(values)
+    .map(([kind, sql]) => `WHEN '${kind}' THEN (${sql})`)
+    .join(" ")} END`
 defineSource({
   name: AUTOMATA_SOURCES.links,
   table: `(SELECT k.seq AS seq, k.run_id AS run_id, r.project_directory AS project_directory,
       k.kind AS kind, k.target_id AS target_id,
-      CASE k.kind
-        WHEN 'task' THEN (SELECT t.reference || '  ' || t.title FROM task_schedule t WHERE t.task_id=k.target_id)
-        WHEN 'plan' THEN (SELECT p.title FROM task_schedule_plans p WHERE p.plan_id=k.target_id)
-        WHEN 'planning' THEN (SELECT d.title FROM planning_plannings d WHERE d.id=k.target_id)
-      END AS label,
-      CASE k.kind
-        WHEN 'task' THEN (SELECT t.bucket FROM task_schedule t WHERE t.task_id=k.target_id)
-        WHEN 'plan' THEN (SELECT p.state FROM runner_plans p WHERE p.id=k.target_id)
-        WHEN 'planning' THEN (SELECT d.state FROM planning_plannings d WHERE d.id=k.target_id)
-      END AS state
+      ${CASE({
+        task: "SELECT t.reference || '  ' || t.title FROM task_schedule t WHERE t.task_id=k.target_id",
+        plan: "SELECT p.title FROM task_schedule_plans p WHERE p.plan_id=k.target_id",
+        planning: "SELECT d.title FROM planning_plannings d WHERE d.id=k.target_id",
+      })} AS label,
+      ${CASE({
+        task: "SELECT t.bucket FROM task_schedule t WHERE t.task_id=k.target_id",
+        plan: "SELECT p.state FROM runner_plans p WHERE p.id=k.target_id",
+        planning: "SELECT d.state FROM planning_plannings d WHERE d.id=k.target_id",
+      })} AS state,
+      COALESCE(${CASE({
+        task: "SELECT t.project_directory FROM tasks t WHERE t.id=k.target_id",
+        plan: "SELECT p.project_directory FROM runner_plans p WHERE p.id=k.target_id",
+        planning: "SELECT d.project_directory FROM planning_plannings d WHERE d.id=k.target_id",
+      })}, r.project_directory) AS owner_directory,
+      ${CASE({
+        session: "SELECT k.target_id",
+        task: "SELECT json_extract(t.body,'$.provenance.sessionID') FROM tasks t WHERE t.id=k.target_id",
+        plan: "SELECT p.owner FROM runner_plans p WHERE p.id=k.target_id",
+        planning: "SELECT d.session_id FROM planning_plannings d WHERE d.id=k.target_id",
+      })} AS owner_session,
+      ${CASE({
+        task: "SELECT k.target_id",
+        plan: "SELECT n.task_id FROM runner_nodes n WHERE n.plan_id=k.target_id ORDER BY n.ordinal LIMIT 1",
+      })} AS task_id
     FROM automata_links k JOIN automata_runs r ON r.id=k.run_id
     UNION ALL
-    SELECT -v.seq, v.run_id, a.project_directory, 'artifact', a.id, a.name, 'r' || v.revision
+    SELECT -v.seq, v.run_id, a.project_directory, 'artifact', a.id, a.name, 'r' || v.revision,
+      a.project_directory, v.session_id, NULL
     FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id)
     AS automata_linked`,
   tables: [
@@ -129,9 +157,11 @@ defineSource({
     "automata_artifact_revisions",
     "automata_links",
     "automata_runs",
+    "tasks",
     "task_schedule",
     "task_schedule_plans",
     "runner_plans",
+    "runner_nodes",
     "planning_plannings",
   ],
   key: ["seq"],
@@ -188,4 +218,41 @@ defineSource({
   }),
   columns: automataRevisionColumns,
   detail: automataRevisionCold,
+})
+
+/** The bytes of one revision, whatever its type. */
+defineSource({
+  name: AUTOMATA_SOURCES.content,
+  table: `(SELECT v.seq AS seq, v.artifact_id AS artifact_id, v.revision AS revision,
+      a.project_directory AS project_directory, a.name AS name, a.media_type AS media_type,
+      hex(v.content) AS hex
+    FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id)
+    AS automata_artifact_content`,
+  tables: ["automata_artifact_revisions", "automata_artifacts"],
+  key: ["seq"],
+  orders: { key: [{ column: "seq", direction: "asc" }] },
+  authorize: ownProject<AutomataContentFilter>,
+  filter: (input: AutomataContentFilter) => ({
+    where: "project_directory=? AND artifact_id=? AND revision=?",
+    params: [input.projectDirectory ?? "", input.artifactID, input.revision],
+  }),
+  columns: automataContentColumns,
+})
+
+/** The files that keep a run's folder, a page at a time. */
+defineSource({
+  name: AUTOMATA_SOURCES.files,
+  table: `(SELECT f.seq AS seq, f.run_id AS run_id, f.path AS path,
+      l.project_directory AS project_directory
+    FROM automata_location_files f JOIN automata_locations l ON l.run_id=f.run_id)
+    AS automata_folder_files`,
+  tables: ["automata_location_files", "automata_locations"],
+  key: ["seq"],
+  orders: { found: [{ column: "seq", direction: "asc" }] },
+  authorize: ownProject<AutomataFilesFilter>,
+  filter: (input: AutomataFilesFilter) => ({
+    where: "project_directory=? AND run_id=?",
+    params: [input.projectDirectory ?? "", input.runID],
+  }),
+  columns: automataFileColumns,
 })

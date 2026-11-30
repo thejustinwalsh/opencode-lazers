@@ -174,8 +174,8 @@ export default Plugin.define({
       openTasks: (session) => ctx.layout.open(`${ctx.id}:tasks`, session, { tab: "select" }),
     })
     setupTaskPanel(ctx, openTaskTrajectory, undefined, openReview)
-    setupPlanningPanel(ctx)
-    setupAutomataPanel(ctx, { openTask })
+    const openPlanning = setupPlanningPanel(ctx)
+    setupAutomataPanel(ctx, { openTask, openPlanning })
     setupModelsPanel(ctx, openTaskTrajectory)
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })

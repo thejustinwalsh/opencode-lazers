@@ -148,8 +148,18 @@ function PlanBody(props: { view: PlanningView | null | undefined; error: string 
   )
 }
 
-export function setupPlanningPanel(ctx: PlanningContext) {
+/** Opens the Plan tab of a session on one plan of that session's project. */
+export type PlanningOpener = (session: PanelProps["session"], planningID: string) => void
+
+export function setupPlanningPanel(ctx: PlanningContext): PlanningOpener {
   const Ui = ctx.ui
+  const openPlanning = (
+    session: { key: string; id: string; server: { id: string } },
+    planningID: string,
+  ) => {
+    setSelected((all) => ({ ...all, [sessionKey(session)]: planningID }))
+    ctx.layout.open(`${ctx.id}:plan`, session as PanelProps["session"], { tab: "select" })
+  }
   ctx.add(
     LinkHandler,
     createPlanLinkHandler({
@@ -177,8 +187,7 @@ export function setupPlanningPanel(ctx: PlanningContext) {
       open(target) {
         const session = linkedSession(ctx, target)
         if (!session) return
-        setSelected((all) => ({ ...all, [sessionKey(session)]: target.planningID }))
-        ctx.layout.open(`${ctx.id}:plan`, session, { tab: "select" })
+        openPlanning(session, target.planningID)
       },
     }),
   )
@@ -219,4 +228,5 @@ export function setupPlanningPanel(ctx: PlanningContext) {
     order: 80,
     run: open,
   })
+  return openPlanning
 }

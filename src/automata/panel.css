@@ -321,3 +321,17 @@
 .lz-automata-wide {
   width: 100%;
 }
+.lz-automata-image {
+  max-width: 100%;
+  border: 1px solid var(--border-weak-base);
+}
+.lz-automata-files {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  font-size: 12px;
+}
+.lz-automata-files code {
+  overflow-wrap: anywhere;
+}

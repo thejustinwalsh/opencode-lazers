@@ -1,9 +1,11 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Callout, Disclosure, Identifiers, Row, Rows, Section } from "../details/index.ts"
 import { durationText } from "../details/index.ts"
-import { createStream } from "../streams/gui.ts"
+import { createStream, readWindow } from "../streams/gui.ts"
 import { automataRefs } from "../streams/sources/automata-ref.ts"
+import { bytesOfHex, downloadBytes } from "./content.ts"
 import type { AutomataConfig, AutomataModel } from "./contract.ts"
+import { opensLink, type LinkTarget } from "./navigation.ts"
 import {
   StateGlyph,
   createGrowingWindow,
@@ -16,10 +18,12 @@ import { modelText, relativeTime, runStateView, zonedTime } from "./view-model.t
 
 /** Runs a person reads at once; the next page loads when they ask for it. */
 const RUN_PAGE = 20
+/** Files listed at once for a kept folder. */
+const FILE_PAGE = 50
 
 export type RunCommands = {
   openSession(sessionID: string): void
-  openTask(taskID: string): void
+  openLink(target: LinkTarget): void
   runAgain(runID: string): void
   discard(runID: string): void
 }
@@ -62,6 +66,7 @@ function RunCallout(props: {
   run: Cell
   commands: RunCommands
   busy: boolean
+  runnable: boolean
 }) {
   const Ui = props.ctx.ui
   const state = () => text(props.run.state)
@@ -93,7 +98,7 @@ function RunCallout(props: {
               Open session
             </Ui.Button>
           </Show>
-          <Show when={state() !== "waiting"}>
+          <Show when={state() !== "waiting" && props.runnable}>
             <Ui.Button
               size="small"
               busy={props.busy}
@@ -115,6 +120,8 @@ function RunDetail(props: {
   run: Cell
   timezone: string
   commands: RunCommands
+  /** An archived Automata runs nothing until it is restored. */
+  runnable: boolean
   showArtifact(id: string): void
 }) {
   const Ui = props.ctx.ui
@@ -166,12 +173,19 @@ function RunDetail(props: {
           <Rows columns="64px minmax(0, 1fr) auto" items={produced.keys()} label="Produced">
             {(key) => {
               const link = () => produced.row(key)
+              const target = (): LinkTarget => ({
+                kind: text(link().kind),
+                targetID: text(link().target_id),
+                taskID: link().task_id == null ? null : text(link().task_id),
+                ownerDirectory: text(link().owner_directory),
+                ownerSession: link().owner_session == null ? null : text(link().owner_session),
+              })
               return (
                 <Row
-                  {...(text(link().kind) === "task"
-                    ? { onSelect: () => props.commands.openTask(text(link().target_id)) }
-                    : text(link().kind) === "artifact"
-                      ? { onSelect: () => props.showArtifact(text(link().target_id)) }
+                  {...(text(link().kind) === "artifact"
+                    ? { onSelect: () => props.showArtifact(text(link().target_id)) }
+                    : opensLink(target())
+                      ? { onSelect: () => props.commands.openLink(target()) }
                       : {})}
                 >
                   <span class="lz-automata-weak">{LINK_NAMES[text(link().kind)]}</span>
@@ -199,7 +213,11 @@ function RunDetail(props: {
             )}
           </For>
         </Show>
-        <Show when={["failed", "interrupted", "cancelled"].includes(text(run().state))}>
+        <Show
+          when={
+            props.runnable && ["failed", "interrupted", "cancelled"].includes(text(run().state))
+          }
+        >
           <Ui.Button
             size="small"
             variant="ghost-muted"
@@ -209,27 +227,34 @@ function RunDetail(props: {
           </Ui.Button>
         </Show>
       </div>
-      <Show when={text(run().location_state) === "retained"}>
+      <Show when={text(run().location_reason)}>
         <div class="lz-automata-folder">
           <p class="lz-automata-note">{text(run().location_reason)}</p>
+          <Show when={text(run().location_state) === "retained"}>
+            <Disclosure label="Files in the folder">
+              <FolderFiles connection={props.connection} runID={text(run().id)} ui={Ui} />
+            </Disclosure>
+          </Show>
           <div class="lz-automata-inline">
             <Show when={props.ctx.desktop}>
               {(desktop) => (
                 <Ui.Button
                   size="small"
-                  onClick={() => void desktop().reveal(text(run().directory))}
+                  onClick={() => void desktop().reveal(text(run().location_directory))}
                 >
                   Show folder
                 </Ui.Button>
               )}
             </Show>
-            <Ui.Button
-              size="small"
-              variant="danger"
-              onClick={() => props.commands.discard(text(run().id))}
-            >
-              Delete folder
-            </Ui.Button>
+            <Show when={text(run().location_state) !== "discarding"}>
+              <Ui.Button
+                size="small"
+                variant="danger"
+                onClick={() => props.commands.discard(text(run().id))}
+              >
+                Delete folder
+              </Ui.Button>
+            </Show>
           </div>
         </div>
       </Show>
@@ -247,6 +272,13 @@ function RunDetail(props: {
             { label: "Run", value: text(run().id) },
             { label: "Session", value: text(run().session_id) },
             { label: "Folder", value: text(run().directory) },
+            {
+              label: "Own folder",
+              value:
+                text(run().location_directory) === text(run().directory)
+                  ? ""
+                  : text(run().location_directory),
+            },
             {
               label: "Model",
               value: model() ? `${model()!.providerID}/${modelText(model())}` : "",
@@ -266,12 +298,34 @@ function RunDetail(props: {
   )
 }
 
+/** The files that keep a run's folder, a page at a time. */
+function FolderFiles(props: { connection: Connection; runID: string; ui: AutomataContext["ui"] }) {
+  const Ui = props.ui
+  const [pages, setPages] = createSignal(1)
+  const files = createStream(props.connection.transport, automataRefs.files, () => ({
+    filter: { sessionID: props.connection.session, runID: props.runID },
+    order: "found",
+    window: FILE_PAGE * pages(),
+  }))
+  return (
+    <div class="lz-automata-files">
+      <For each={files.items().map((file) => text(file.path))}>{(path) => <code>{path}</code>}</For>
+      <Show when={files.after() !== 0}>
+        <Ui.Button size="small" variant="ghost-muted" onClick={() => setPages(pages() + 1)}>
+          More files
+        </Ui.Button>
+      </Show>
+    </div>
+  )
+}
+
 function ArtifactView(props: {
   ctx: AutomataContext
   connection: Connection
   artifact: Cell
   timezone: string
   openTask(taskID: string): void
+  onFailure(message: string): void
 }) {
   const Ui = props.ctx.ui
   const [revision, setRevision] = createSignal<number>()
@@ -294,6 +348,33 @@ function ArtifactView(props: {
   historyWindow.follow(history)
   const row = () => content.items()[0] as Cell | undefined
   const media = () => text(props.artifact.media_type)
+  const [image, setImage] = createSignal<string>()
+  const dropImage = () => {
+    const shownImage = image()
+    if (shownImage) URL.revokeObjectURL(shownImage)
+    setImage(undefined)
+  }
+  onCleanup(dropImage)
+  // Another revision or artifact: the picture is of the one before.
+  createEffect(on([shown, () => text(props.artifact.id)], dropImage, { defer: true }))
+  /** The shown revision's exact bytes. */
+  const read = async () => {
+    const [found] = await readWindow(props.connection.transport, automataRefs.content, {
+      filter: {
+        sessionID: props.connection.session,
+        artifactID: text(props.artifact.id),
+        revision: shown(),
+      },
+      order: "key",
+      window: 1,
+    })
+    if (!found) throw new Error("This revision is gone.")
+    return bytesOfHex(text(found.hex))
+  }
+  const withBytes = (use: (bytes: Uint8Array<ArrayBuffer>) => void) =>
+    void read().then(use, (error: unknown) =>
+      props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
+    )
   return (
     <div class="lz-automata-artifact">
       <div class="lz-automata-inline">
@@ -331,6 +412,35 @@ function ArtifactView(props: {
           </Ui.Button>
         </Show>
       </div>
+      <div class="lz-automata-inline">
+        <Show when={media().startsWith("image/") && !image()}>
+          <Ui.Button
+            size="small"
+            onClick={() =>
+              withBytes((bytes) =>
+                setImage(URL.createObjectURL(new Blob([bytes], { type: media() }))),
+              )
+            }
+          >
+            Show image
+          </Ui.Button>
+        </Show>
+        <Ui.Button
+          size="small"
+          variant="ghost-muted"
+          icon="download"
+          onClick={() =>
+            withBytes((bytes) => downloadBytes(text(props.artifact.name), media(), bytes))
+          }
+        >
+          Save file
+        </Ui.Button>
+      </div>
+      <Show when={image()}>
+        {(source) => (
+          <img class="lz-automata-image" src={source()} alt={text(props.artifact.name)} />
+        )}
+      </Show>
       <Show when={text(row()?.note)}>
         <p class="lz-automata-note">{text(row()?.note)}</p>
       </Show>
@@ -339,7 +449,7 @@ function ArtifactView(props: {
         fallback={
           <Show when={content.loaded()}>
             <p class="lz-automata-note">
-              {media()}, {number(row()?.bytes)} bytes. A later run can write it to its folder.
+              {media()}, {number(row()?.bytes)} bytes.
             </p>
           </Show>
         }
@@ -367,6 +477,7 @@ export function AutomataDetail(props: {
   now: number
   busy: boolean
   commands: RunCommands
+  onFailure(message: string): void
 }) {
   const Ui = props.ctx.ui
   const [pages, setPages] = createSignal(1)
@@ -430,7 +541,13 @@ export function AutomataDetail(props: {
     <div class="lz-automata-detail">
       <Show when={newest()}>
         {(run) => (
-          <RunCallout ctx={props.ctx} run={run()} commands={props.commands} busy={props.busy} />
+          <RunCallout
+            ctx={props.ctx}
+            run={run()}
+            commands={props.commands}
+            busy={props.busy}
+            runnable={props.automata.state !== "archived"}
+          />
         )}
       </Show>
       <dl class="lz-automata-facts">
@@ -465,7 +582,16 @@ export function AutomataDetail(props: {
                       connection={props.connection}
                       artifact={artifact()}
                       timezone={props.automata.timezone}
-                      openTask={props.commands.openTask}
+                      openTask={(taskID) =>
+                        props.commands.openLink({
+                          kind: "task",
+                          targetID: taskID,
+                          taskID,
+                          ownerDirectory: props.connection.project,
+                          ownerSession: null,
+                        })
+                      }
+                      onFailure={props.onFailure}
                     />
                   </Show>
                 </>
@@ -518,6 +644,7 @@ export function AutomataDetail(props: {
                         run={run()}
                         timezone={props.automata.timezone}
                         commands={props.commands}
+                        runnable={props.automata.state !== "archived"}
                         showArtifact={setOpenArtifact}
                       />
                     </Show>

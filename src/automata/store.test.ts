@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
+import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { validProposal } from "../../test/proposal.ts"
+import { keyedProposal, validProposal } from "../../test/proposal.ts"
 import { schemaModules } from "../database-schema.ts"
+import { RunnerStore } from "../runner/store.ts"
+import { verificationTimeoutDefaults } from "../runner/verification-timeout.ts"
+import { TaskRepository } from "../storage.ts"
+import { taskSubmitter } from "../tools.ts"
 import { openStream } from "../streams/client.ts"
 import { readerPool } from "../streams/pool.ts"
 import { findSource, type StreamContext } from "../streams/source.ts"
@@ -9,6 +14,7 @@ import { AUTOMATA_SOURCES, automataRefs } from "../streams/sources/automata-ref.
 import "../streams/sources/index.ts"
 import { streamColumns } from "../streams/source.ts"
 import { at, automataFixture, config, START } from "./automata.fixture.ts"
+import { bytesOfHex } from "./content.ts"
 import { installAutomataSchema } from "./schema.ts"
 import { automataToolOperations } from "./tool.ts"
 
@@ -193,6 +199,143 @@ test("what an Architect's session submits is linked, and a renewed session conti
   const text = f.host.sessions.get(next.session_id)!.messages[0]!.text
   expect(text).toContain("Planned two fixes.")
   expect(text).toContain(`- plan ${first.planID}`)
+})
+
+test("an on-demand Architect submits through the registered task tool, and the folder waits for it", async () => {
+  const f = fixture()
+  for (const args of [
+    ["init", "-q", "-b", "main"],
+    ["commit", "-q", "--allow-empty", "-m", "base"],
+  ])
+    expect(Bun.spawnSync(["git", "-C", f.project, ...args]).exitCode).toBe(0)
+  const id = await f.create({ kind: "architect", location: { kind: "on-demand" } })
+  f.clock.now = NINE
+  await f.engine.tick()
+  const run = f.runs(id)[0]!
+  const scratch = f.store.location(run.id)!.directory
+  // The tool as registered in the location OpenCode placed the session in.
+  const directory = f.host.sessions.get(run.session_id)!.directory
+  const submit = taskSubmitter(
+    {
+      location: { directory, project: { id: "prj", canonical: f.project, directory: f.project } },
+    } as never,
+    f.repository,
+    verificationTimeoutDefaults({}),
+  )
+  const receipt = (await submit(keyedProposal("from-automata"), run.session_id)) as {
+    status: string
+    taskID: string
+  }
+  expect(receipt.status).toBe("submitted")
+  expect(f.store.links(run.id)).toContainEqual({ kind: "task", target_id: receipt.taskID })
+  f.host.finish(run.session_id, "succeeded", "Tasked.")
+  await f.engine.tick()
+  expect(f.runs(id)[0]).toMatchObject({ state: "succeeded" })
+  // Its task is open: neither cleanup nor a requested delete removes the folder yet.
+  expect(f.store.location(run.id)).toMatchObject({
+    state: "active",
+    reason: "Kept until the plan or task this run produced is finished.",
+  })
+  expect(await f.operations.discardLocation(run.id)).toEqual({ ok: true })
+  expect(existsSync(scratch)).toBe(true)
+  expect(f.store.location(run.id)!.state).toBe("discarding")
+  const [link] = (await rows(f, AUTOMATA_SOURCES.links, { runID: run.id }, "created")).rows.filter(
+    (row) => row.kind === "task",
+  )
+  expect(link).toMatchObject({
+    owner_directory: f.project,
+    owner_session: run.session_id,
+    task_id: receipt.taskID,
+  })
+  f.repository.atomic((db) =>
+    db.query("UPDATE task_schedule SET bucket='cancelled' WHERE task_id=?").run(receipt.taskID),
+  )
+  await f.engine.tick()
+  expect(existsSync(scratch)).toBe(false)
+  expect(f.store.location(run.id)!.state).toBe("removed")
+}, 60_000)
+
+test("links name the project that owns each target, whichever repository the run worked in", async () => {
+  const f = fixture()
+  const { run, plan } = await architectRun(f)
+  const elsewhere = new TaskRepository(f.path, join(f.root, "elsewhere"))
+  cleanups.push(() => elsewhere.close())
+  const runner = new RunnerStore(elsewhere)
+  const task = elsewhere.insert({
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    revision: 1,
+    status: "submitted",
+    createdAt: new Date(NINE).toISOString(),
+    provenance: {
+      projectID: "other",
+      projectDirectory: join(f.root, "elsewhere"),
+      workspaceDirectory: join(f.root, "elsewhere"),
+      sessionID: run.session_id,
+      startingRevision: { kind: "unborn" },
+    },
+    proposal: validProposal(),
+  })
+  const submitted = runner.submit(
+    {
+      requestID: "foreign",
+      objective: "Execute operational work and verify its outcome",
+      baseCommit: "b".repeat(40),
+      nodes: [{ taskID: task.id, revision: 1 as const }],
+      dependencies: [],
+      integrationOrder: [task.id],
+      verification: validProposal().verification,
+      acceptance: validProposal().acceptance,
+    },
+    run.session_id,
+  )
+  void plan
+  const linked = (await rows(f, AUTOMATA_SOURCES.links, { runID: run.id }, "created")).rows
+  for (const kind of ["task", "plan"])
+    expect(linked.find((row) => row.kind === kind)).toMatchObject({
+      owner_directory: join(f.root, "elsewhere"),
+      owner_session: run.session_id,
+      task_id: task.id,
+    })
+  expect(linked.find((row) => row.kind === "plan")!.target_id).toBe(submitted.planID)
+})
+
+test("a binary artifact's exact bytes and a kept folder's files are read on demand", async () => {
+  const f = fixture()
+  const id = await f.create({ location: { kind: "on-demand" } })
+  f.clock.now = NINE
+  await f.engine.tick()
+  const run = f.runs(id)[0]!
+  const bytes = Uint8Array.from({ length: 256 }, (_, i) => i)
+  const saved = f.store.saveArtifact({
+    run,
+    sessionID: run.session_id,
+    name: "chart.png",
+    mediaType: "image/png",
+    content: bytes,
+    expectedRevision: 0,
+    now: NINE,
+  })
+  if ("conflict" in saved) throw new Error("conflict")
+  const [content] = (
+    await rows(f, AUTOMATA_SOURCES.content, { artifactID: saved.id, revision: 1 }, "key", 1)
+  ).rows
+  expect(content).toMatchObject({ name: "chart.png", media_type: "image/png" })
+  expect(bytesOfHex(String(content!.hex))).toEqual(bytes)
+  for (let i = 0; i < 120; i++)
+    writeFileSync(join(f.store.location(run.id)!.directory, `f${i}`), String(i))
+  f.host.finish(run.session_id, "succeeded")
+  await f.engine.tick()
+  const [shown] = (
+    await rows(f, AUTOMATA_SOURCES.runs, { automataID: id, runID: run.id }, "newest", 1)
+  ).rows
+  expect(shown).toMatchObject({
+    location_state: "retained",
+    location_reason: "120 files are not saved as artifacts.",
+  })
+  const page = await rows(f, AUTOMATA_SOURCES.files, { runID: run.id }, "found", 50)
+  expect(page.rows).toHaveLength(50)
+  expect(page.after).toBe("more")
 })
 
 function context(f: ReturnType<typeof fixture>, allowed = true): StreamContext {

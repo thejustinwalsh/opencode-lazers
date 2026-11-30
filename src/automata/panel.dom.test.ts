@@ -42,7 +42,7 @@ await build({
     rolldownOptions: { output: { codeSplitting: false } },
   },
 })
-const { mountAutomata } = (await import(
+const { mountAutomata, navigate } = (await import(
   pathToFileURL(`${outputDirectory}/entry.js`).href
 )) as typeof import("../fixtures/automata-panel-entry.tsx")
 
@@ -77,6 +77,7 @@ view.mounted = mountAutomata(container as unknown as HTMLElement, {
     } as never,
   },
   openTask: (target) => opened.push(target.taskID),
+  openPlanning: (id) => opened.push(id),
 })
 afterAll(async () => {
   view.mounted!.dispose()
@@ -163,6 +164,22 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   artifact.click()
   await until(() => shown().includes("# Two outdated packages"), "the artifact's text")
 
+  // What the run produced opens from it: its task, its plan and its draft plan.
+  f.repository.atomic((db) => {
+    db.query(
+      "INSERT INTO planning_plannings VALUES('draft-1','prj',?,?,NULL,'Upgrade drafts','drafted',1,1,1,NULL)",
+    ).run(f.project, run.session_id)
+  })
+  const draft = (await until(
+    () =>
+      [...container.querySelectorAll(".lz-automata-run-detail .lazers-kit-row")].find((element) =>
+        element.textContent?.includes("Upgrade drafts"),
+      ),
+    "the linked draft",
+  )) as HTMLButtonElement
+  draft.click()
+  expect(opened).toEqual(["draft-1"])
+
   // Another run starts and fails: the open report stays open and the same element.
   const report = container.querySelector(".lz-automata-report")
   await click("Run now")
@@ -183,3 +200,47 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await until(() => f.runs(id)[0]!.state === "cancelled", "the stopped run")
   await until(() => shown().includes("Stopped"), "the stopped row")
 }, 60_000)
+
+const target = (change: object) => ({
+  kind: "task",
+  targetID: "task-1",
+  taskID: "task-1" as string | null,
+  ownerDirectory: "/here",
+  ownerSession: "ses_there" as string | null,
+  ...change,
+})
+
+test("a link of this project opens here; a plan opens on its first task, a draft on the Plan tab", () => {
+  const from = { project: "/here" }
+  expect(navigate(target({}), from).calls).toEqual([
+    ["task", "ses_here", { projectDirectory: "/here", taskID: "task-1" }],
+  ])
+  expect(
+    navigate(target({ kind: "plan", targetID: "plan-1", taskID: "first" }), from).calls,
+  ).toEqual([["task", "ses_here", { projectDirectory: "/here", taskID: "first" }]])
+  expect(
+    navigate(target({ kind: "planning", targetID: "draft-1", taskID: null }), from).calls,
+  ).toEqual([["planning", "ses_here", "draft-1"]])
+})
+
+test("a link of another repository opens the session that made it there, then its panel", async () => {
+  const opened = navigate(target({ ownerDirectory: "/there" }), { project: "/here" })
+  expect(opened.calls).toEqual([["tab", "ses_there"]])
+  // Listed before the host has read it: the panel waits for its location.
+  opened.list({ id: "ses_there", server: { id: "s" } })
+  expect(opened.calls).toHaveLength(1)
+  opened.list({ id: "ses_there", server: { id: "other" }, location: { directory: "/there" } })
+  expect(opened.calls).toHaveLength(1)
+  const session = { id: "ses_there", server: { id: "s" }, location: { directory: "/there" } }
+  opened.list(session)
+  await Bun.sleep(0)
+  opened.list({ ...session })
+  expect(opened.calls).toEqual([
+    ["tab", "ses_there"],
+    ["task", "ses_there", { projectDirectory: "/there", taskID: "task-1" }],
+  ])
+  const left = navigate(target({ ownerDirectory: "/there" }), { project: "/here" })
+  left.abort.abort()
+  left.list(session)
+  expect(left.calls).toEqual([["tab", "ses_there"]])
+})

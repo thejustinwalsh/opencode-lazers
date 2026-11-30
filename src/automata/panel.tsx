@@ -20,6 +20,7 @@ import { automataRefs } from "../streams/sources/automata-ref.ts"
 import { AutomataRpc, type AutomataConfig } from "./contract.ts"
 import { AutomataDetail, type AutomataRowView, type RunCommands } from "./detail.tsx"
 import { AutomataEditor } from "./editor.tsx"
+import { openLink, type LinkOpeners } from "./navigation.ts"
 import css from "./panel.css?inline"
 import {
   StateGlyph,
@@ -31,10 +32,7 @@ import type { AutomataView } from "./panel-stores.ts"
 import { describeSchedule, type AutomataSchedule } from "./schedule.ts"
 import { automataStateView, isLiveRun, rowTime, zonedTime } from "./view-model.ts"
 
-type TaskOpener = (
-  session: PanelProps["session"],
-  target: { projectDirectory: string; taskID: string },
-) => void
+type Openers = LinkOpeners<PanelProps["session"]>
 
 const initial: AutomataView = {
   selectedID: null,
@@ -45,7 +43,7 @@ const initial: AutomataView = {
 /** Automata shown before "Show more"; every one is listed. */
 const LIST_PAGE = 100
 
-function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openTask: TaskOpener }) {
+function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Openers }) {
   const ctx = props.ctx
   const frame = usePanel()
   const source = createMemo(
@@ -109,7 +107,7 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openTask: Tas
             <AutomataBody
               ctx={ctx}
               session={props.session}
-              openTask={props.openTask}
+              openers={props.openers}
               connection={{ ...value, transport }}
             />
           )
@@ -122,7 +120,7 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openTask: Tas
 function AutomataBody(props: {
   ctx: AutomataContext
   session: PanelProps["session"]
-  openTask: TaskOpener
+  openers: Openers
   connection: Connection
 }) {
   const { ctx, connection } = props
@@ -239,8 +237,8 @@ function AutomataBody(props: {
     ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
   const commands: RunCommands = {
     openSession,
-    openTask: (taskID) =>
-      props.openTask(props.session, { projectDirectory: connection.project, taskID }),
+    openLink: (target) =>
+      openLink(ctx, { session: props.session, project: connection.project }, target, props.openers),
     runAgain: (runID) => {
       const id = selectedID()
       if (id) void runNow(id, runID)
@@ -506,6 +504,7 @@ function AutomataBody(props: {
               now={now()}
               busy={busy()}
               commands={commands}
+              onFailure={setFailure}
             />
           )}
         </Show>
@@ -514,7 +513,7 @@ function AutomataBody(props: {
   )
 }
 
-export function setupAutomataPanel(ctx: AutomataContext, openers: { openTask: TaskOpener }) {
+export function setupAutomataPanel(ctx: AutomataContext, openers: Openers) {
   const Ui = ctx.ui
   const tab = {
     id: "automata",
@@ -537,7 +536,7 @@ export function setupAutomataPanel(ctx: AutomataContext, openers: { openTask: Ta
     region: "side",
     list: (input) => (input.open.includes(tab.id) ? [tab] : []),
     render: bindPlugin((props: PanelProps) => (
-      <AutomataPanel {...props} ctx={ctx} openTask={openers.openTask} />
+      <AutomataPanel {...props} ctx={ctx} openers={openers} />
     )),
   })
   ctx.add(Command, {
