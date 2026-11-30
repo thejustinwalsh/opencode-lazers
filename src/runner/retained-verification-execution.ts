@@ -41,6 +41,7 @@ import {
 } from "./retained-verification/store.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
 import type { RetainedVerification } from "./retained-verification/schema.ts"
+import { externalRetainedCandidateCurrent } from "./retained-verification/external-candidate.ts"
 import {
   createRetainedCheckContext,
   observeRetainedCheckContext,
@@ -206,7 +207,16 @@ export class RetainedVerificationExecution {
         .at(-1)
       return Boolean(
         plan &&
-        ["blocked", "accepted", "cleanup-blocked"].includes(plan.state) &&
+        (current.external
+          ? latestAttempt &&
+            externalRetainedCandidateCurrent(
+              this.runtime.store,
+              plan,
+              latestAttempt,
+              current.external,
+              current.id,
+            )
+          : ["blocked", "accepted", "cleanup-blocked"].includes(plan.state)) &&
         plan.revision === current.planRevision &&
         task &&
         task.revision === current.taskRevision &&
@@ -2242,43 +2252,26 @@ export class RetainedVerificationExecution {
     const workspaceCleanup = await this.removeRetainedVerificationWorkspace(initial, "task", fence)
     const cleanupState = workspaceCleanup === "complete" && contextCleanup ? "complete" : "failed"
     this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
-      const current = retainedVerification(db, initial.id)
-      const currentPlan = this.runtime.store.plan(initial.planID)
-      const currentTask = this.runtime.store.repository.get(initial.taskID)
+      // Same live binding at advancement and publication, inside the write transaction.
+      if (!this.retainedVerificationLive(initial.id)) return
+      const current = retainedVerification(db, initial.id)!
+      const currentPlan = this.runtime.store.plan(initial.planID)!
       const latestAttempt = this.runtime.store
         .attempts(initial.planID)
         .filter((candidate) => candidate.task_id === initial.taskID)
-        .at(-1)
+        .at(-1)!
       const currentNode = this.runtime.store
         .nodes(initial.planID)
         .find((candidate) => candidate.task_id === initial.taskID)
       if (
-        !current ||
-        !["pending", "task-checks"].includes(current.state) ||
-        !currentPlan ||
-        currentPlan.revision !== initial.planRevision ||
-        !["blocked", "accepted", "cleanup-blocked"].includes(currentPlan.state) ||
-        !currentTask ||
-        currentTask.revision !== initial.taskRevision ||
-        !sameProject(currentTask.provenance.projectID, this.runtime.projectID) ||
-        currentTask.provenance.projectDirectory !== this.runtime.directory ||
-        this.runtime.store.repository.taskDisposition(initial.taskID) !== undefined ||
-        latestAttempt?.id !== initial.attemptID ||
-        latestAttempt.session_id !== initial.originalSessionID ||
-        latestAttempt.message_id !== initial.originalMessageID ||
-        realpathSync(latestAttempt.workspace) !== initial.originalWorkspace ||
         !currentNode ||
         !["accepted", "blocked", "failed", "verifying", "running", "ready"].includes(
           currentNode.state,
         ) ||
-        (currentNode.artifact !== null && currentNode.artifact !== initial.artifact) ||
-        (initial.repair &&
-          (latestAttempt.artifact !== initial.repair.previousArtifact ||
-            !this.runtime.retainedRepairCandidateCurrent(
-              currentPlan,
-              latestAttempt,
-              initial.repair,
-            )))
+        (!initial.external &&
+          currentNode.artifact !== null &&
+          currentNode.artifact !== initial.artifact) ||
+        (initial.repair && latestAttempt.artifact !== initial.repair.previousArtifact)
       )
         return
       const failureOwnsBlock = Boolean(
@@ -2293,9 +2286,10 @@ export class RetainedVerificationExecution {
             latestAttempt.state === "verifying" &&
             currentPlan.reason.startsWith("Required evidence missing:"))),
       )
-      db.query(
-        "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'accepted'),artifact=? WHERE id=? AND state IN ('running','verifying')",
-      ).run(initial.artifact, initial.attemptID)
+      if (!initial.external)
+        db.query(
+          "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'accepted'),artifact=? WHERE id=? AND state IN ('running','verifying')",
+        ).run(initial.artifact, initial.attemptID)
       if (currentNode.state !== "accepted") {
         db.query(
           "UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=? AND state=?",
@@ -2421,7 +2415,15 @@ export class RetainedVerificationExecution {
       fence,
       signal,
     )
-    if (!receipts || !this.retainedVerificationLive(operation.id)) return
+    if (!this.retainedVerificationLive(operation.id)) {
+      await this.failRetainedVerification(
+        operation,
+        "Retained verification plan, task, attempt or external binding changed during checks",
+        fence,
+      )
+      return
+    }
+    if (!receipts) return
     const failed = receipts.find(
       (receipt) => !checkSucceeded(receipt) || receipt.inputIdentity !== artifact,
     )
