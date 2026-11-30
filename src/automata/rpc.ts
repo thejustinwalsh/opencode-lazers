@@ -17,6 +17,7 @@ export function registerAutomataRpc(
       return run()
     })
   return timedRpc(ctx.rpc).register(AutomataRpc, {
+    materialize: ({ sessionID, ...input }) => as(sessionID, () => operations.materialize(input)),
     save: ({ sessionID, ...input }) => as(sessionID, () => operations.save(input)),
     setState: ({ sessionID, ...input }) => as(sessionID, () => operations.setState(input)),
     run: ({ sessionID, ...input }) =>

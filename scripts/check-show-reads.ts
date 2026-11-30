@@ -26,6 +26,7 @@ export const ALLOWED: Record<string, string> = {
   "Budget.read":
     "budget widget status: today's spend and ceiling of one project, a few counter rows",
   "AutomataRpc.save": "write: create or edit one Automata",
+  "AutomataRpc.materialize": "command: materialize one selected artifact revision on demand",
   "AutomataRpc.setState": "write: pause, resume, archive or restore one Automata",
   "AutomataRpc.run": "command: start one run, answered by its identity",
   "AutomataRpc.stop": "command: stop one run",

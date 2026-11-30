@@ -9,6 +9,7 @@ import {
 } from "@opencode/plugin/gui"
 import type { PanelProps } from "@opencode/plugin/gui"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { DetailsPane } from "../details-pane.tsx"
 import { DETAILS_DEFAULT_SIZE } from "../details-pane.ts"
 import { panelErrorMessage } from "../panel-error.ts"
@@ -71,7 +72,11 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Open
   }))
   const connected = createMemo(() => {
     const value = location.latest
-    return value && value.session === source()?.session && value.server === source()?.server
+    return value &&
+      value.session === source()?.session &&
+      value.server === source()?.server &&
+      value.directory === source()?.directory &&
+      unwrap(value.client) === unwrap(source()!.client)
       ? value
       : undefined
   })
