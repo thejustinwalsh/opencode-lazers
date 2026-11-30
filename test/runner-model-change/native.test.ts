@@ -7,22 +7,26 @@ test("pinned native host preserves old generation attribution and switches only 
   const root = mkdtempSync(join(tmpdir(), "lazers-native-model-change-"))
   for (const leaf of ["data", "cache", "config"]) mkdirSync(join(root, leaf))
   try {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "native.probe.ts"), root], {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "native.fixture.ts"), root], {
       env: {
-        ...process.env,
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        HOME: root,
         XDG_DATA_HOME: join(root, "data"),
         XDG_CACHE_HOME: join(root, "cache"),
         XDG_CONFIG_HOME: join(root, "config"),
-        OPENCODE_CONFIG_CONTENT: "{}",
+        XDG_STATE_HOME: join(root, "data"),
       },
       stdout: "pipe",
       stderr: "pipe",
     })
+    const deadline = setTimeout(() => child.kill(), 30_000)
     const [exit, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
+    clearTimeout(deadline)
     expect({ exit, stdout, stderr }).toMatchObject({
       exit: 0,
       stdout: expect.stringContaining("PASS native same-session"),

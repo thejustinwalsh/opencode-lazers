@@ -1,12 +1,68 @@
 import { expect, test } from "bun:test"
-import { fixture, holdFailedAttempt, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import {
+  fixture,
+  holdFailedAttempt,
+  reopenRuntime,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "./runtime.fixture.ts"
 import { assertModelSwitchSession } from "./owned-model-switch.ts"
 import { attemptModel } from "./attempt-model.ts"
 import type { HostSession } from "./host.ts"
+import { retainedRepairVerificationFailure } from "./retained-repair-recovery/verification-failure-fixture.ts"
 
 useRuntimeFixtureCleanup()
 const from = { providerID: "anthropic", id: "old-worker", variant: "max" }
 const to = { providerID: "openai", id: "gpt-6.1-sol", variant: "high" }
+
+test("a failed retained repair changes its current route without rewriting its repair authorization history", async () => {
+  const state = await retainedRepairVerificationFailure()
+  const { f, worker, failed, planID, task } = state
+  const originalRepair = f.store.latestRetainedRepair(planID, task.id)
+  const routes: unknown[] = []
+  const prompt = f.host.prompt
+  f.host.prompt = async (input) => {
+    routes.push(input.model)
+    await prompt(input)
+  }
+  f.host.switchModel = async (input) => {
+    await input.confirm()
+    assertModelSwitchSession(worker, input)
+    worker.model = input.to
+  }
+  expect(
+    await f.runtime.command(
+      {
+        requestID: "retained-repair-route",
+        planID,
+        action: "change-model",
+        taskID: task.id,
+        attemptID: failed.id,
+        expectedModel: worker.model,
+        model: to,
+        reason: "Explicit route recovery for this failed retained repair",
+      },
+      "owner",
+    ),
+  ).toMatchObject({ status: "retained-model-changed" })
+  expect(f.store.latestRetainedRepair(planID, task.id)).toEqual(originalRepair)
+  state.breakCheck(false)
+  await f.runtime.command(
+    {
+      requestID: "resume-retained-repair-route",
+      planID,
+      action: "resume",
+      taskID: task.id,
+      attemptID: failed.id,
+      reason: "Continue the same authorized repair",
+    },
+    "owner",
+  )
+  await f.runtime.tick()
+  expect(routes).toEqual([to])
+  expect(f.store.attempts(planID)).toHaveLength(1)
+  expect(f.store.attempts(planID)[0]!.policy).toBe(failed.policy)
+})
 
 async function stopped() {
   const f = fixture({
@@ -124,10 +180,33 @@ test("uncertain delivery survives exact replay, blocks continuation and never re
   ).rejects.toThrow()
   // A later native read proves the already-requested target, not a second delivery.
   worker.model = to
-  expect(await f.runtime.command(command, "owner")).toMatchObject({
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  expect(await reopened.runtime.command(command, "owner")).toMatchObject({
     status: "retained-model-changed",
   })
   expect(sends).toBe(1)
+})
+
+test("changing the future plan snapshot does not rewrite the failed worker's admission route", async () => {
+  const { f, attempt, worker, command } = await stopped()
+  await f.runtime.command(
+    {
+      requestID: "future-before-retained",
+      planID: command.planID,
+      action: "change-model",
+      expectedModel: from,
+      model: to,
+      reason: "User authorized the future plan route as well",
+    },
+    "owner",
+  )
+  expect(worker.model).toEqual(from)
+  expect(f.store.attempts(command.planID)[0]!.policy).toBe(attempt.policy)
+  expect(await f.runtime.command(command, "owner")).toMatchObject({
+    status: "retained-model-changed",
+  })
+  expect(worker.model).toEqual(to)
 })
 
 const refusals: [string, (worker: HostSession) => void][] = [

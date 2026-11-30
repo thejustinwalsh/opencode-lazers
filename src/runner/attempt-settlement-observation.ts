@@ -73,7 +73,7 @@ export function completedIdleAttemptSettlementObservation(input: {
     return undefined
 
   try {
-    const policy = ModelPolicy.safeParse(input.model ?? JSON.parse(attempt.policy).model)
+    const policy = settlementModel(input)
     if (!policy.success || !input.sameModel(session.model, policy.data)) return undefined
   } catch {
     return undefined
@@ -98,4 +98,8 @@ export function completedIdleAttemptSettlementObservation(input: {
     runningShells,
     activeChildren,
   }
+}
+
+function settlementModel(input: { model?: ModelPolicy; attempt: AttemptRow }) {
+  return ModelPolicy.safeParse(input.model ?? JSON.parse(input.attempt.policy).model)
 }

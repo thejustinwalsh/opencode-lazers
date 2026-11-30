@@ -1,5 +1,5 @@
 import type { RetainedRepairRecord } from "./runtime-helpers.ts"
-import { changedAttemptModel } from "./attempt-model.ts"
+import { changedAttemptModel, retainedRepairModel } from "./attempt-model.ts"
 import { sameModelSnapshot, sameNativeModel } from "./model-route.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import { fingerprint } from "../identity.ts"
@@ -210,7 +210,9 @@ export class RetainedRepairRecords {
       return undefined
     const plan = this.store.plan(attempt.plan_id)
     if (!plan) return undefined
-    const repairRoute = ModelPolicy.safeParse(repair.route)
+    const repairRoute = ModelPolicy.safeParse(
+      retainedRepairModel(this.store, attempt, repair.operationID, repair.route),
+    )
     const attemptRoute = this.retainedAttemptModel(plan, attempt)
     if (!repairRoute.success || !attemptRoute || !sameModelSnapshot(repairRoute.data, attemptRoute))
       return undefined
@@ -228,7 +230,7 @@ export class RetainedRepairRecords {
       owner: repair.owner,
       sessionID: attempt.session_id,
       workspace: attempt.workspace,
-      route: repair.route,
+      route: repairRoute.data,
       defect: repair.defect,
     }
   }

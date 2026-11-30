@@ -1,13 +1,11 @@
 import { existsSync } from "node:fs"
-import { changedAttemptModel } from "./attempt-model.ts"
-import { sameModelSnapshot } from "./model-route.ts"
+import { retainedContinuationRoute } from "./attempt-model.ts"
 
 import type { HostSession } from "./host.ts"
-import { ModelPolicy, PlanInput } from "./schema.ts"
+import { PlanInput } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import type { PlanRow, AttemptRow, EffectRow, NodeRow } from "./store.ts"
 import { terminalWorkerContinuationProblem as checkTerminalWorkerContinuation } from "./interrupted-continuation.ts"
-import { DispatchRouteDecisionSchema } from "../models/dispatch-resolution.ts"
 import type { CommandContext } from "./runtime-helpers.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { Dispatch } from "./dispatch.ts"
@@ -93,30 +91,7 @@ export class ContinuationPreparation {
       worker?.turn?.inputID,
       this.matchesWorkerInput,
     )
-    let continuationPlan = plan
-    const changedModel = attempt ? changedAttemptModel(this.store, attempt) : undefined
-    if (attempt) {
-      try {
-        const attemptPolicy = JSON.parse(attempt.policy) as {
-          model?: unknown
-          routeDecision?: unknown
-        }
-        const decision = DispatchRouteDecisionSchema.safeParse(attemptPolicy.routeDecision)
-        const route = ModelPolicy.safeParse(attemptPolicy.model)
-        if (
-          decision.success &&
-          decision.data.status === "resolved" &&
-          route.success &&
-          sameModelSnapshot(decision.data.route, route.data)
-        )
-          continuationPlan = { ...plan, model: JSON.stringify(route.data) }
-      } catch {
-        // The retained attempt remains fail-closed if its route snapshot is malformed.
-      }
-      if (changedModel) continuationPlan = { ...plan, model: JSON.stringify(changedModel) }
-      else if (this.store.latestTransition(plan.id, null, "PLAN_MODEL_CHANGED"))
-        continuationPlan = { ...plan, model: JSON.stringify(JSON.parse(attempt.policy).model) }
-    }
+    const continuation = retainedContinuationRoute(this.store, plan, attempt)
     const effects = this.store.effects(plan.id)
     const stoppedRepair = Boolean(attempt && this.stoppedRepair(plan, node, attempt))
     // Every input the journal shows delivered to this attempt's own session and workspace.
@@ -168,10 +143,10 @@ export class ContinuationPreparation {
       }
     }
     return checkTerminalWorkerContinuation({
-      plan: continuationPlan,
+      plan: continuation.plan,
       node,
       attempt,
-      model: changedModel,
+      model: continuation.model,
       latestAttemptID: attempt?.id,
       commandTaskID: command.taskID,
       commandAttemptID: command.attemptID,
