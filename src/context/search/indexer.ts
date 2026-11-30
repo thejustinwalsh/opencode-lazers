@@ -203,16 +203,37 @@ function stopForByteLimit(run: IndexRun, remainingFiles: number): void {
   run.stop = true
 }
 
-async function readSelectedFile(
+function omitSource(
+  run: IndexRun,
+  reason: "permission-denied" | "unreadable-source" | "byte-limit",
+) {
+  run.omittedFiles++
+  run.omittedWithinLimit++
+  run.reason ??= reason
+}
+
+function recordSourceReadFailure(
+  run: IndexRun,
+  error: unknown,
+  remainingBytes: number,
+  remainingFiles: number,
+): void {
+  run.input.principal.signal?.throwIfAborted()
+  if (error instanceof SourceSizeLimitError && remainingBytes < MAX_SOURCE_BYTES) {
+    stopForByteLimit(run, remainingFiles)
+    return
+  }
+  omitSource(run, error instanceof SourceSizeLimitError ? "byte-limit" : "unreadable-source")
+}
+
+async function readPermittedSource(
   run: IndexRun,
   path: string,
   remainingFiles: number,
-): Promise<FileWork | undefined> {
+): Promise<{ source: string; remainingBytes: number } | undefined> {
   const { input } = run
   if (!(await input.allow(path, input.principal, input.root))) {
-    run.omittedFiles++
-    run.omittedWithinLimit++
-    run.reason ??= "permission-denied"
+    omitSource(run, "permission-denied")
     return
   }
   const remainingBytes = MAX_TOTAL_SOURCE_BYTES - run.metrics.bytesRead
@@ -220,30 +241,29 @@ async function readSelectedFile(
     stopForByteLimit(run, remainingFiles)
     return
   }
-  let source: string
   try {
-    source = await readSource(input.root, path, Math.min(MAX_SOURCE_BYTES, remainingBytes))
-  } catch (error) {
-    input.principal.signal?.throwIfAborted()
-    if (error instanceof SourceSizeLimitError) {
-      if (remainingBytes < MAX_SOURCE_BYTES) {
-        stopForByteLimit(run, remainingFiles)
-        return
-      }
-      run.omittedFiles++
-      run.omittedWithinLimit++
-      run.reason ??= "byte-limit"
-      return
+    return {
+      source: await readSource(input.root, path, Math.min(MAX_SOURCE_BYTES, remainingBytes)),
+      remainingBytes,
     }
-    run.omittedFiles++
-    run.omittedWithinLimit++
-    run.reason ??= "unreadable-source"
+  } catch (error) {
+    recordSourceReadFailure(run, error, remainingBytes, remainingFiles)
     return
   }
+}
+
+async function readSelectedFile(
+  run: IndexRun,
+  path: string,
+  remainingFiles: number,
+): Promise<FileWork | undefined> {
+  const read = await readPermittedSource(run, path, remainingFiles)
+  if (!read) return
+  const { source } = read
   run.metrics.filesRead++
   const bytes = Buffer.byteLength(source, "utf8")
   run.metrics.bytesRead += bytes
-  if (run.metrics.bytesRead <= MAX_TOTAL_SOURCE_BYTES) {
+  if (bytes <= read.remainingBytes) {
     const hash = contentHash(source)
     return { path, source, contentHash: hash, factID: fileFactID(hash, path) }
   }
