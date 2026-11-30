@@ -2,10 +2,16 @@ import { afterEach, expect, test } from "bun:test"
 import { Agent } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Schema } from "effect"
-import { firstAttemptID, makeFixture, taskID } from "../../test/trajectory/fixture.ts"
+import {
+  firstAttemptID,
+  secondAttemptID,
+  makeFixture,
+  taskID,
+} from "../../test/trajectory/fixture.ts"
 import { taskEventsProjection } from "../events/task-events-refresh.ts"
 import { startProjection } from "../projections/owner.ts"
 import { ensureTranscriptMetaSchema } from "../transcript-meta/schema.ts"
+import { readerPoolSnapshot } from "../streams/pool.ts"
 import { registerTrajectoryTools } from "./tools.ts"
 
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
@@ -29,7 +35,14 @@ function callContext() {
 
 type Page = {
   taskID: string
-  trajectory: { events: { ref: string; attempt_id: string | null }[]; nextCursor: string | null }
+  trajectory: {
+    events: { ref: string; attempt_id: string | null }[]
+    nextCursor: string | null
+    totalEvents: number
+    page: number
+    limit: number
+    hasMore: boolean
+  }
 }
 
 async function setup(permission: (action: string) => Effect.Effect<void, Error>) {
@@ -109,6 +122,68 @@ test("an attempt's view keeps its rows and the plan-level ones; the task must be
   ).toBe(true)
   await expect(call({ taskID: "11111111-1111-4111-8111-111111111111", limit: 5 })).rejects.toThrow(
     "No observation in this scope",
+  )
+})
+
+test("short tail windows discard backfill, preserve both tiebreakers and count every page exactly", async () => {
+  const { fixture, call } = await setup(() => Effect.void)
+  // Deliberately insert out of order, including equal times AND equal sort keys. Exercise the
+  // real source/frame/tool boundary rather than mocking a pager that always starts on its key.
+  const rows = [
+    ["tr:z", 2000, "b"],
+    ["tr:c", 2000, "a"],
+    ["tr:first", 1000, "z"],
+    ["tr:a", 2000, "a"],
+    ["tr:last", 3000, "a"],
+    ["tr:b", 2000, "a"],
+    ["tr:y", 2000, "b"],
+  ] as const
+  fixture.store.atomic((db) => {
+    db.run("DELETE FROM task_events")
+    for (const [ref, at, key] of rows)
+      db.query(
+        `INSERT INTO task_events(project_directory,task_id,attempt_id,origin,at,sort_at,sort_key,kind,detail)
+         VALUES(?,?,?,?,?,?,?,'transition',?)`,
+      ).run(
+        fixture.directory,
+        taskID,
+        firstAttemptID,
+        ref,
+        at,
+        at,
+        key,
+        JSON.stringify({ private: "PRIVATE DETAIL MUST NOT EXPORT" }),
+      )
+  })
+  const expected = ["tr:first", "tr:a", "tr:b", "tr:c", "tr:y", "tr:z", "tr:last"]
+  const all = await call({ taskID, limit: 50 })
+  expect(all.trajectory.events.map((row) => row.ref)).toEqual(expected)
+  expect(JSON.stringify(all)).not.toContain("PRIVATE DETAIL MUST NOT EXPORT")
+
+  for (const limit of [1, 2, 3, 7, 8]) {
+    // Head, every possible continuation (including an already exhausted last-row cursor).
+    for (let before = 0; before <= expected.length; before++) {
+      const cursor = before ? expected[before - 1] : undefined
+      const page = (await call({ taskID, limit, ...(cursor ? { cursor } : {}) })).trajectory
+      const events = expected.slice(before, before + limit)
+      const hasMore = before + events.length < expected.length
+      expect(page.events.map((row) => row.ref)).toEqual(events)
+      expect(page.totalEvents).toBe(expected.length)
+      expect(page.page).toBe(Math.floor(before / limit) + 1)
+      expect(page.limit).toBe(limit)
+      expect(page.hasMore).toBe(hasMore)
+      expect(page.nextCursor).toBe(hasMore ? events.at(-1)! : null)
+    }
+  }
+  await expect(call({ taskID, limit: 2, cursor: "tr:missing" })).rejects.toThrow(
+    "Invalid trajectory cursor",
+  )
+  // A real key that is outside this attempt's filter is invalid, not an alias for its head.
+  await expect(call({ attemptID: secondAttemptID, limit: 2, cursor: expected[0] })).rejects.toThrow(
+    "Invalid trajectory cursor",
+  )
+  expect(readerPoolSnapshot().filter((pool) => pool.key.includes(fixture.repository.path))).toEqual(
+    [],
   )
 })
 

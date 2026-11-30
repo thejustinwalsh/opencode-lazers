@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { discoverRecordedTransitions } from "./recorded-transitions.ts"
+import { tokensOf } from "./source-tokens.ts"
 
 const fixture = async (name: string) => ({
   path: name,
@@ -58,6 +59,32 @@ test("JSX text with a standalone hash does not hide later persistence producers"
   }
 
   expect(discoverRecordedTransitions([source])).toContain("AFTER_JSX_HASH_EVENT")
+})
+
+test("a standalone hash in JSX text is emitted and scanning continues", () => {
+  const { tokens } = tokensOf("const line = <span>PR #{pull().number}</span>;")
+
+  expect(tokens.map((token) => token.text)).toEqual([
+    "const",
+    "line",
+    "=",
+    "<",
+    "span",
+    ">",
+    "PR",
+    "#",
+    "{",
+    "pull",
+    "(",
+    ")",
+    ".",
+    "number",
+    "}",
+    "</",
+    "span",
+    ">",
+    ";",
+  ])
 })
 
 test("constant lookup respects source and lexical bindings", async () => {
