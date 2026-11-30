@@ -1,4 +1,5 @@
 import { sameNativeModel } from "./model-route.ts"
+import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
@@ -813,6 +814,7 @@ export function nativeHost(
       return runNative(client, () => operation(client))
     },
     messages,
+    switchModel: (input) => switchOwnedNativeModel(ctx, host, input),
     retainedInputID,
     nativeProjectCanonicalDirectory,
     async workerModel(agentID = "lazers-implementor") {

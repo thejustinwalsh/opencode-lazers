@@ -98,6 +98,16 @@ export const IntegrationReviewInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     requestID: RequestID,
+    action: z.literal("change-model"),
+    reviewID: ReviewID,
+    expectedModel: ModelPolicy,
+    model: ModelPolicy,
+    reason: Reason.describe(
+      "Explicit authorization for changing this stopped review's exact route; does not resume it.",
+    ),
+  }),
+  z.strictObject({
+    requestID: RequestID,
     action: z.literal("reject"),
     reviewID: ReviewID,
     reason: Reason,
@@ -155,7 +165,13 @@ export const IntegrationReviewRecordSchema = z.object({
 })
 export type IntegrationReviewRecord = z.infer<typeof IntegrationReviewRecordSchema>
 
-export const IntegrationReviewAction = z.enum(["inspect", "start", "resume", "reject"])
+export const IntegrationReviewAction = z.enum([
+  "inspect",
+  "start",
+  "resume",
+  "reject",
+  "change-model",
+])
 
 /** What the Architect may do next; landing is `lz-plan-command` integrated. */
 export function integrationReviewActions(state: IntegrationReviewState) {
@@ -163,5 +179,6 @@ export function integrationReviewActions(state: IntegrationReviewState) {
   if (state === "staged") actions.push("start")
   if (["reported", "stopped", "rejected"].includes(state)) actions.push("resume")
   if (["staged", "running", "reported", "stopped"].includes(state)) actions.push("reject")
+  if (state === "stopped") actions.push("change-model")
   return actions
 }

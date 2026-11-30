@@ -1,4 +1,5 @@
 import { sameModelSnapshot } from "./model-route.ts"
+import { attemptModel } from "./attempt-model.ts"
 import { existsSync, realpathSync } from "node:fs"
 
 import { commitIsAncestor, gitAsync } from "./artifacts.ts"
@@ -121,7 +122,7 @@ export class RetainedVerificationPreparation {
     binding: NonNullable<RetainedVerification["repair"]>,
     observeOwner?: () => Promise<void>,
   ) {
-    const model = ModelPolicy.parse(JSON.parse(attempt.policy).model)
+    const model = attemptModel(this.store, attempt)
     const validate = (worker: HostSession | null | undefined) => {
       const problem = this.retainedRepairWorkerProblem(
         plan,

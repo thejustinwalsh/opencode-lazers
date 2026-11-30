@@ -349,6 +349,7 @@ export const CommandInput = z
         "retained-repair",
         "verify-retained",
         "takeover-submit",
+        "change-model",
       ])
       .describe(
         "Plan controls include schedule/run/cancel and pause/unpause. Pause stops new dispatch while active workers finish; resumeAfterPlans optionally unpauses after integration. Use integration-target before landing to bind selected tasks to an existing local branch created or inspected through configured repository tooling, its reviewed base, exact observed head and optional external PR metadata; integrated records reviewed target ranges without switching checkouts or merging into the default branch. For a reviewed branch rewrite, integration-target with reconcileTargetHead=true explicitly acknowledges the new head against the prior observation without claiming the intervening range was integrated. Cancellation is an intentional stop, not temporary coordination. Other controls include audit/reconcile, evidence, and reviewed integration. A held cleanup retries by itself when its observed facts change; it never forces removal. resume continues the exact retained terminal worker; it also narrowly recovers the original cancelled retained-repair attempt only when durable/native evidence proves the runtime's unprompted repair-fence failure. Supply exact taskID and attemptID; resume does not silently override intentional cancellation or unrelated holds; resolve the reason and choose explicit resume/retry, reconciliation or replanning as appropriate. Without taskID, resume re-runs the combined check of a blocked, unaccepted plan on its current candidate; it never prompts accepted workers. verify-retained binds projectID, planRevision, taskID/taskRevision, latest attemptID and exact artifact; it verifies that commit in a temporary worktree with the task's ordinary checks, without an implementation turn, and records pass or fail. Run it again after a failure; combined acceptance is the ordinary combined check. takeover-submit (taskID, reason) sends a task you took over with lz-request-handoff, as committed in its workspace, to the ordinary verification. See each field description for the narrow retained-repair, descendant-adoption and startup-settlement bindings.",
@@ -359,6 +360,12 @@ export const CommandInput = z
       .max(2000)
       .describe("Brief user-facing explanation; keep detailed evidence in linked notes.")
       .optional(),
+    model: ModelPolicy.optional().describe(
+      "For change-model only: exact explicitly authorized replacement provider/model/effort. Does not resume or unpause work.",
+    ),
+    expectedModel: ModelPolicy.optional().describe(
+      "For change-model only: exact route being replaced. With taskID, attemptID is required and the same stopped attempt/session/workspace is retained.",
+    ),
     priority: PlanPriority.optional().describe(PRIORITY_DESCRIPTION),
     afterPlans: z.array(z.uuid()).optional(),
     resumeAfterPlans: z
@@ -488,6 +495,25 @@ export const CommandInput = z
       .describe("Current task revision for retained verification."),
   })
   .superRefine((input, context) => {
+    if (input.action === "change-model") {
+      if (
+        !input.model ||
+        !input.expectedModel ||
+        !input.reason?.trim() ||
+        Boolean(input.taskID) !== Boolean(input.attemptID)
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["action"],
+          message:
+            "change-model requires model, expectedModel, explicit authorization reason and either both taskID/attemptID or neither",
+        })
+    } else if (input.model || input.expectedModel)
+      context.addIssue({
+        code: "custom",
+        path: ["model"],
+        message: "Model changes require change-model",
+      })
     for (const issue of integrationCommandIssues(input))
       context.addIssue({ code: "custom", path: issue.path, message: issue.message })
   })

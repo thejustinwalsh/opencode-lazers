@@ -1,4 +1,5 @@
 import { workerHasBackgroundWork } from "../host.ts"
+import { changeReviewModel } from "./model-change.ts"
 import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { existsSync } from "node:fs"
 import { ModelMappingStore } from "../../models/mapping-store.ts"
@@ -128,6 +129,8 @@ export class IntegrationReviewExecution {
     const request = { integrationReview: input, caller }
     const prior = this.store.priorCommand<{ reviewID: string }>(input.requestID, request)
     if (prior) return this.response(prior.reviewID)
+    if (input.action === "change-model")
+      return changeReviewModel(this.core, input, caller, this.deps.validArchitect)
     if (input.action === "stage") return this.stage(input, caller, request)
     if (input.action === "reject") return this.reject(input, caller, request)
     return this.begin(input, caller, request)

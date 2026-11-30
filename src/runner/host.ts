@@ -139,6 +139,8 @@ export interface RunnerHost {
    * needed to prove a receipt or count completed tools.
    */
   session(id: string, options?: { messages?: boolean }): Promise<HostSession | null>
+  /** Explicit stopped-owner route change; never prompts or moves the session. */
+  switchModel?(input: OwnedModelSwitch & { confirm(): Promise<void> }): Promise<void>
   /**
    * One message of a session by ID: a point read that does not depend on how much history the
    * session holds. Absent means the host has no such message. Older injected hosts without it
@@ -253,6 +255,16 @@ export interface RunnerHost {
    * completed assistant step after it. Read-only.
    */
   steeredMessage?(sessionID: string, messageID: string): Promise<SteeredMessage | undefined>
+}
+
+export type OwnedModelSwitch = {
+  sessionID: string
+  projectID: string
+  directory: string
+  owner: { kind: "attempt" | "review"; id: string }
+  inputID: string
+  from: ModelPolicy
+  to: ModelPolicy
 }
 
 export type SteerWorkerInput = {

@@ -1,6 +1,7 @@
 import { workerAgent } from "./worker-agent.ts"
+import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded } from "./runtime-helpers.ts"
-import { ModelPolicy, WorkerPersona } from "./schema.ts"
+import { WorkerPersona } from "./schema.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { workerPersonaLabels, workerPersonaOverlay } from "../personas/index.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -184,7 +185,7 @@ export class WorkerPreparation {
           id: attempt.session_id,
           parentID: plan.owner,
           agent: workerAgent(JSON.parse(attempt.policy).agent),
-          model: ModelPolicy.parse(JSON.parse(attempt.policy).model),
+          model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
           title: this.sessionTitle(
             this.store.repository.get(attempt.task_id)!.proposal.objective.slice(0, 100),
@@ -312,7 +313,7 @@ export class WorkerPreparation {
           id: attempt.message_id,
           directory: attempt.workspace,
           attemptID: attempt.id,
-          model: ModelPolicy.parse(JSON.parse(attempt.policy).model),
+          model: attemptModel(this.store, attempt),
           ...(retainedRepair ? { moveIfNeeded: false } : {}),
           text: retainedRepair
             ? `${repairInstruction} Continue in the same retained workspace ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role and task guidance. Preserve all valid prior work, usage, session, workspace and route; do not create or move a worker. Concrete defect to repair: ${retainedRepair.defect}. Commit the repair and report concise results.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`

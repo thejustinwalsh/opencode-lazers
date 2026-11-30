@@ -35,6 +35,7 @@ export function completedIdleAttemptSettlementObservation(input: {
   projectID: string
   matchesWorkerInput: (inputID: string) => boolean
   sameModel: (left: ModelPolicy | undefined, right: ModelPolicy | undefined) => boolean
+  model?: ModelPolicy
 }): AttemptSettlementObservation | undefined {
   const { attempt, session, projectID } = input
   const idleAt = session.idleAt
@@ -72,7 +73,7 @@ export function completedIdleAttemptSettlementObservation(input: {
     return undefined
 
   try {
-    const policy = ModelPolicy.safeParse(JSON.parse(attempt.policy).model)
+    const policy = settlementModel(input)
     if (!policy.success || !input.sameModel(session.model, policy.data)) return undefined
   } catch {
     return undefined
@@ -97,4 +98,8 @@ export function completedIdleAttemptSettlementObservation(input: {
     runningShells,
     activeChildren,
   }
+}
+
+function settlementModel(input: { model?: ModelPolicy; attempt: AttemptRow }) {
+  return ModelPolicy.safeParse(input.model ?? JSON.parse(input.attempt.policy).model)
 }

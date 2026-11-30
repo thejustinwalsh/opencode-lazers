@@ -39,6 +39,8 @@ export type TerminalWorkerContinuationFacts = {
       >
     | undefined
   latestAttemptID: string | undefined
+  /** Committed explicit route change; admission policy remains immutable. */
+  model?: ModelPolicy
   commandTaskID: string | undefined
   commandAttemptID: string | undefined
   caller: string
@@ -80,6 +82,11 @@ function policyModel(policy: string): unknown {
   }
 }
 
+const continuationModel = (
+  facts: TerminalWorkerContinuationFacts,
+  attempt: NonNullable<TerminalWorkerContinuationFacts["attempt"]>,
+) => facts.model ?? policyModel(attempt.policy)
+
 /** Return the fail-closed reason, or undefined when the exact terminal assignment may continue. */
 export function terminalWorkerContinuationProblem(
   facts: TerminalWorkerContinuationFacts,
@@ -101,6 +108,7 @@ export function terminalWorkerContinuationProblem(
     return "Terminal worker continuation requires the exact attemptID"
   if (facts.latestAttemptID !== attempt.id)
     return "Terminal worker continuation must name the exact latest task attempt"
+  const model = continuationModel(facts, attempt)
   const nativeOutcome = worker?.outcome
   // A stopped retained repair leaves no running-turn hold to compare; current native facts decide.
   const stoppedRepair =
@@ -164,11 +172,7 @@ export function terminalWorkerContinuationProblem(
     worker.metadata?.lazersAttemptID !== attempt.id
   )
     return "Native worker session is not the owned attempt"
-  if (
-    !plan.model ||
-    !sameRoute(policyModel(attempt.policy), storedRoute(plan.model)) ||
-    !sameRoute(worker.model, policyModel(attempt.policy))
-  )
+  if (!plan.model || !sameRoute(model, storedRoute(plan.model)) || !sameRoute(worker.model, model))
     return "Native worker route does not match the retained attempt policy"
   if (
     worker.busy ||

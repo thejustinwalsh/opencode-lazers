@@ -12,6 +12,7 @@ import type {
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
 import { workerAgent } from "./worker-agent.ts"
+import { changePlanModel } from "./plan-model-change.ts"
 import {
   baseReachable,
   proofForArtifact,
@@ -265,6 +266,19 @@ export class CommandPipeline {
     const command = CommandInput.parse(withoutLegacyVersion(input))
     if (admission && command.action !== "run")
       throw new Error("Only admission runs without an Architect caller")
+    if (command.action === "change-model") {
+      const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
+      if (prior !== undefined) return prior
+      const plan = await this.admitCommandPlan(command, caller, admission)
+      return changePlanModel(
+        this.core,
+        command,
+        caller,
+        plan,
+        this.validArchitect,
+        this.prepareResumeContinuation,
+      )
+    }
     // The runtime samples host and Git facts asynchronously, then commits only
     // against the plan version it read first. A scheduler tick that moved the
     // plan in between sends the command back through the machine against the

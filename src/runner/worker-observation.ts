@@ -1,4 +1,5 @@
 import { planWaitOf } from "./plan-machine.ts"
+import { attemptModel } from "./attempt-model.ts"
 import { workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
@@ -99,6 +100,7 @@ export class WorkerObservation {
       projectID: this.projectID,
       matchesWorkerInput: (inputID) => this.matchesWorkerInput(attempt, inputID),
       sameModel: (left, right) => this.sameModel(left, right),
+      model: attemptModel(this.store, attempt),
     })
   }
 
@@ -351,8 +353,7 @@ export class WorkerObservation {
     )
       return false
     try {
-      const policy = ModelPolicy.safeParse(JSON.parse(attempt.policy).model)
-      return policy.success && this.sameModel(session.model, policy.data)
+      return this.sameModel(session.model, attemptModel(this.store, attempt))
     } catch {
       return false
     }
