@@ -21,6 +21,13 @@ test("every registered tool renders full usage with a valid example", () => {
   }
 })
 
+test("local source search and expansion are registered as direct, schema-bound tools", () => {
+  expect(tools.get("lz-source-search")?.input).toBeDefined()
+  expect(tools.get("lz-source-expand")?.input).toBeDefined()
+  expect(tools.get("lz-source-search")?.options).toMatchObject({ codemode: true, pinned: true })
+  expect(tools.get("lz-source-expand")?.options).toMatchObject({ codemode: true, pinned: true })
+})
+
 test("usage names every top-level field and marks it required or optional", () => {
   const usage = usageFor("lz-submit-task", tools.get("lz-submit-task")!.input)!
   expect(usage).toMatch(/idempotencyKey {2}string, required/)
