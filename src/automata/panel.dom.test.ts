@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test"
 import { Window } from "happy-dom"
 import { mkdir, rm } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
+import { dirname } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
@@ -62,10 +64,30 @@ const streams = createStreamsService({
   },
 })
 const opened: string[] = []
+const actions: unknown[][] = []
+let holdMaterialize: (() => void) | undefined
+let materializeWaiting = false
 const container = dom.document.createElement("div")
 dom.document.body.append(container)
 view.mounted = mountAutomata(container as unknown as HTMLElement, {
   project: { canonical: f.project, id: "prj" },
+  local: true,
+  desktop: {
+    os: "macos",
+    zoom: () => 1,
+    installed: async (app) => ["Visual Studio Code", "Terminal"].includes(app),
+    launch: async (path, app) => {
+      actions.push(["launch", path, app])
+    },
+    reveal: async (path) => {
+      actions.push(["reveal", path])
+      return true
+    },
+    pick: async () => [],
+  },
+  copy: async (path) => {
+    actions.push(["copy", path])
+  },
   rpc: {
     "lazers.streams": streams as never,
     "lz.automata": {
@@ -74,6 +96,14 @@ view.mounted = mountAutomata(container as unknown as HTMLElement, {
       run: f.operations.run as never,
       stop: ({ runID }: { runID: string }) => f.operations.stop(runID),
       discardLocation: ({ runID }: { runID: string }) => f.operations.discardLocation(runID),
+      materialize: async (input: Parameters<typeof f.operations.materialize>[0]) => {
+        if (holdMaterialize)
+          await new Promise<void>((resolve) => {
+            materializeWaiting = true
+            holdMaterialize = resolve
+          })
+        return f.operations.materialize(input)
+      },
     } as never,
   },
   openTask: (target) => opened.push(target.taskID),
@@ -141,7 +171,7 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await until(() => shown().includes("Running") && button("Stop"), "the running run")
 
   const run = f.runs(id)[0]!
-  await f.store.saveArtifact({
+  const savedArtifact = await f.store.saveArtifact({
     run,
     sessionID: run.session_id,
     name: "report.md",
@@ -163,6 +193,143 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   ) as unknown as HTMLButtonElement
   artifact.click()
   await until(() => shown().includes("# Two outdated packages"), "the artifact's text")
+  expect(button("Save file")).toBeUndefined()
+  await click("Open in")
+  expect(button("Finder")).toBeDefined()
+  await until(() => button("Visual Studio Code") && button("Terminal"), "installed apps")
+  expect(button("Cursor")).toBeUndefined()
+  await click("Finder")
+  await until(() => actions.length === 1, "reveal")
+  const path = String(actions[0]![1])
+  expect(await readFile(path, "utf8")).toBe("# Two outdated packages")
+  for (const label of ["Visual Studio Code", "Terminal", "Copy path"]) {
+    await click("Open in")
+    await click(label)
+    await until(
+      () => actions.length === ["Visual Studio Code", "Terminal", "Copy path"].indexOf(label) + 2,
+      label,
+    )
+  }
+  expect(actions).toEqual([
+    ["reveal", path],
+    ["launch", path, "Visual Studio Code"],
+    ["launch", dirname(path), "Terminal"],
+    ["copy", path],
+  ])
+  if ("conflict" in savedArtifact) throw new Error("conflict")
+  await f.store.saveArtifact({
+    run,
+    sessionID: run.session_id,
+    name: "report.md",
+    mediaType: "text/markdown",
+    content: new TextEncoder().encode("# New revision"),
+    expectedRevision: 1,
+    now: Date.now(),
+  })
+  await until(() => button("Revision 2"), "new revision")
+  await click("Revision 2")
+  const oldRevision = (await until(
+    () =>
+      [...container.querySelectorAll("button")].find((item) =>
+        item.textContent?.includes("Revision 1 ·"),
+      ),
+    "revision 1",
+  )) as unknown as HTMLButtonElement
+  oldRevision.click()
+  await until(() => button("Revision 1"), "selected old revision")
+  await click("Open in")
+  await click("Finder")
+  await until(() => actions.length === 5, "old revision reveal")
+  expect(actions[4]).toEqual(["reveal", path])
+  holdMaterialize = () => {}
+  materializeWaiting = false
+  await click("Open in")
+  await click("Finder")
+  await until(() => materializeWaiting, "pending old revision")
+  await click("Revision 1")
+  const newRevision = (await until(
+    () =>
+      [...container.querySelectorAll("button")].find((item) =>
+        item.textContent?.includes("Revision 2 ·"),
+      ),
+    "revision 2",
+  )) as unknown as HTMLButtonElement
+  newRevision.click()
+  holdMaterialize!()
+  holdMaterialize = undefined
+  await until(() => button("Revision 2"), "changed revision")
+  await Bun.sleep(100)
+  expect(actions).toHaveLength(5)
+  await click("Revision 2")
+  ;(
+    (await until(
+      () =>
+        [...container.querySelectorAll("button")].find((item) =>
+          item.textContent?.includes("Revision 1 ·"),
+        ),
+      "revision 1 again",
+    )) as unknown as HTMLButtonElement
+  ).click()
+  holdMaterialize = () => {}
+  materializeWaiting = false
+  await click("Open in")
+  await click("Finder")
+  await until(() => materializeWaiting, "pending materialization")
+  view.mounted!.setLocal(false)
+  holdMaterialize!()
+  holdMaterialize = undefined
+  await until(() => shown().includes("Remote artifact") && button("Download"), "remote artifact")
+  await Bun.sleep(100)
+  expect(actions).toHaveLength(5)
+  expect(button("Open in")).toBeUndefined()
+  const originalCreate = URL.createObjectURL
+  const originalRevoke = URL.revokeObjectURL
+  let downloaded: Blob | undefined
+  URL.createObjectURL = (blob) => {
+    downloaded = blob as Blob
+    return "blob:automata-test"
+  }
+  URL.revokeObjectURL = () => {}
+  try {
+    await click("Download")
+    await until(() => downloaded, "remote download")
+    expect(await downloaded!.text()).toBe("# Two outdated packages")
+    expect(actions).toHaveLength(5)
+  } finally {
+    URL.createObjectURL = originalCreate
+    URL.revokeObjectURL = originalRevoke
+  }
+  const webContainer = dom.document.createElement("div")
+  dom.document.body.append(webContainer)
+  const web = mountAutomata(webContainer as unknown as HTMLElement, {
+    project: { canonical: f.project, id: "prj" },
+    selected: id,
+    local: true,
+    rpc: { "lazers.streams": streams as never },
+  })
+  try {
+    const webArtifact = (await until(
+      () =>
+        [...webContainer.querySelectorAll(".lazers-kit-row")].find((element) =>
+          element.textContent?.includes("report.md"),
+        ),
+      "web artifact",
+    )) as unknown as HTMLButtonElement
+    webArtifact.click()
+    await until(
+      () =>
+        [...webContainer.querySelectorAll("button")].some(
+          (element) => element.textContent?.trim() === "Download",
+        ),
+      "web download",
+    )
+    expect(webContainer.textContent).not.toContain("Remote artifact")
+    expect(webContainer.textContent).not.toContain("Open in")
+  } finally {
+    web.dispose()
+    webContainer.remove()
+  }
+  view.mounted!.setLocal(true)
 
   // What the run produced opens from it: its task, its plan and its draft plan.
   f.repository.atomic((db) => {

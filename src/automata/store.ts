@@ -753,6 +753,19 @@ export class AutomataStore {
     )
   }
 
+  /** Resolve a panel artifact only within this store's project. */
+  artifactByID(id: string): ArtifactRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<ArtifactRow, [string, string]>(
+            `SELECT ${ARTIFACT_COLUMNS} FROM automata_artifacts WHERE id=? AND project_directory=?`,
+          )
+          .get(id, this.repository.projectDirectory),
+      ) ?? undefined
+    )
+  }
+
   hasRevision(artifactID: string, revision: number): boolean {
     return this.repository.read(
       (db) =>

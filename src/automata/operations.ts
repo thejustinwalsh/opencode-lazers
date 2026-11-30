@@ -1,4 +1,5 @@
 import { isDirectory } from "./location.ts"
+import { materializeArtifact } from "./materialize.ts"
 import { AutomataConfig, type AutomataRefusal } from "./contract.ts"
 import type { AutomataEngine } from "./engine.ts"
 import {
@@ -30,12 +31,33 @@ export function automataOperations(deps: {
   store: AutomataStore
   engine: Pick<AutomataEngine, "stop" | "discard">
   projectID: string
+  databasePath: string
   wake: () => void
   now?: () => number
 }) {
   const { store, engine } = deps
   const now = deps.now ?? Date.now
   return {
+    async materialize(input: { artifactID: string; revision: number }) {
+      try {
+        if (
+          !store.artifactByID(input.artifactID) ||
+          !store.hasRevision(input.artifactID, input.revision)
+        )
+          return refuse("NOT_FOUND", "That artifact revision is gone.")
+        return {
+          ok: true as const,
+          path: await materializeArtifact(
+            store,
+            deps.databasePath,
+            input.artifactID,
+            input.revision,
+          ),
+        }
+      } catch (error) {
+        return refused(error)
+      }
+    },
     async save(input: { id: string; expectedRevision: number; config: unknown }) {
       const parsed = AutomataConfig.safeParse(input.config)
       if (!parsed.success) {
