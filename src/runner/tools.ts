@@ -8,6 +8,7 @@ import { InspectPlanInput, inspectPlan } from "./inspection.ts"
 import { ArchitectContinuityInput, CommandInput, PlanSubmissionInput } from "./schema.ts"
 import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
+import { IntegrationReviewInput } from "./integration-review/contract.ts"
 
 /** Submits a plan and captures its repository map: the body of `lz-submit-plan`, shared with tasking a stored plan. */
 export async function submitPlanReceipt(
@@ -45,6 +46,13 @@ export function registerRunnerTools(
           "Use a stable requestID; the plan's state decides what applies and a refusal lists the available actions. Resume without taskID re-runs the combined check on the current candidate. A check has no deadline unless its task or project sets one. retained-repair recovers runtime-fenced retained repair; user cancellation is excluded. verify-retained verifies the given commit in a temporary worktree without an implementation turn and records pass or fail; run it again after a failure; handles startup settlement.",
         schema: CommandInput,
         run: (input: unknown, sessionID: string) => runtime.command(input, sessionID),
+      },
+      {
+        name: "lz-integration-review",
+        description:
+          "Architect-only review control for coherent integration candidates. First stage the exact accepted task/plan/batch artifact and target; start or resume the registered Auditor; inspect its findings, fixes and check coverage; retain and repair failures; then explicitly finalize after the Auditor's final commit is on the selected target. Reconcile unrelated target movement only with a reason. This is required before `lz-plan-command` action=integrated; selecting or reconciling a target does not complete review.",
+        schema: IntegrationReviewInput,
+        run: (input: unknown, sessionID: string) => runtime.integrationReview(input, sessionID),
       },
       {
         name: "lz-request-handoff",
@@ -117,6 +125,7 @@ export function registerRunnerTools(
                       [
                         "lz-submit-plan",
                         "lz-plan-command",
+                        "lz-integration-review",
                         "lz-record-architect-continuity",
                         "lz-request-handoff",
                       ].includes(definition.name)

@@ -2,7 +2,13 @@ import { expect, test } from "bun:test"
 import { CodeReviewResolver } from "../../code-review/comparisons/resolver.ts"
 import { CodeReviewIntegrationStore } from "../../code-review/integrations/store.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { drive, fixture, runPlan, useRuntimeFixtureCleanup } from "../runtime.fixture.ts"
+import {
+  acceptIntegrationReview,
+  drive,
+  fixture,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "../runtime.fixture.ts"
 import { git } from "../artifacts.ts"
 
 useRuntimeFixtureCleanup()
@@ -84,7 +90,7 @@ test("a selected feature target records its exact range and retained integrated 
   const targetAfter = commitWithFile(
     f.root,
     node.artifact!,
-    "a.txt",
+    "target-resolution.txt",
     "target resolution\n",
     "Resolve the landed task on the target",
   )
@@ -116,6 +122,14 @@ test("a selected feature target records its exact range and retained integrated 
       "owner",
     ),
   ).rejects.toThrow("Expected target head is stale")
+  await expect(f.runtime.command(integrated, "owner")).rejects.toThrow(
+    "No complete accepted Auditor review",
+  )
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: node.task_id,
+    targetBranch: "feature/review",
+  })
   const receipt = (await f.runtime.command(integrated, "owner")) as {
     integrationIDs: string[]
   }
@@ -172,7 +186,7 @@ test("a selected feature target records its exact range and retained integrated 
   const comparisonID = integrationStore.comparisonID(integration.id)!
   const resolver = new CodeReviewResolver(f.repository, f.store, f.runtime.projectID)
   const comparison = resolver.store.comparison(comparisonID)!
-  const source = resolver.sourceIdentity(comparison, "head", "a.txt")
+  const source = resolver.sourceIdentity(comparison, "head", "target-resolution.txt")
   const window = await resolver.sourceWindow(
     { sessionID: "owner", source, startLine: 1, endLine: 1 },
     new AbortController().signal,
@@ -180,6 +194,7 @@ test("a selected feature target records its exact range and retained integrated 
   expect(window.text).toBe("target resolution\n")
 
   const planArtifact = f.store.plan(planID)!.artifact!
+  await acceptIntegrationReview(f, { planID, targetBranch: "feature/review" })
   await f.runtime.command(
     {
       requestID: "record-target-plan-integration",
@@ -220,7 +235,7 @@ test("a selected feature target records its exact range and retained integrated 
     new AbortController().signal,
   )
   expect(originalAttemptWindow.text).toBe("a")
-  const integratedSource = resolver.sourceIdentity(comparison, "head", "a.txt")
+  const integratedSource = resolver.sourceIdentity(comparison, "head", "target-resolution.txt")
   const integratedWindow = await resolver.sourceWindow(
     { sessionID: "owner", source: integratedSource, startLine: 1, endLine: 1 },
     new AbortController().signal,
@@ -274,20 +289,29 @@ test("a batch records one actual target range for each accepted task without cla
   git(f.root, ["update-ref", "refs/heads/feature/batch", head])
   const first = nodes[0]!
   const batchTaskIDs = nodes.map((node) => node.task_id)
-  const receipt = (await f.runtime.command(
-    {
-      requestID: "record-batch-target-range",
-      planID,
-      action: "integrated",
-      taskID: first.task_id,
-      batchTaskIDs,
-      artifact: first.artifact!,
-      targetBranch: "feature/batch",
-      expectedTargetHead: head,
-      reason: "Record the shared reviewed landing range.",
-    },
-    "owner",
-  )) as { integrationIDs: string[] }
+  const batchCommand = {
+    requestID: "record-batch-target-range",
+    planID,
+    action: "integrated" as const,
+    taskID: first.task_id,
+    batchTaskIDs,
+    artifact: first.artifact!,
+    targetBranch: "feature/batch",
+    expectedTargetHead: head,
+    reason: "Record the shared reviewed landing range.",
+  }
+  await expect(f.runtime.command(batchCommand, "owner")).rejects.toThrow(
+    "No complete accepted Auditor review",
+  )
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: first.task_id,
+    taskIDs: batchTaskIDs,
+    targetBranch: "feature/batch",
+  })
+  const receipt = (await f.runtime.command(batchCommand, "owner")) as {
+    integrationIDs: string[]
+  }
   expect(receipt.integrationIDs).toHaveLength(2)
 
   const store = new CodeReviewIntegrationStore(f.repository)
@@ -400,6 +424,12 @@ test("a managed shared batch spans plans and records each task's real source lin
   ])
   git(f.root, ["update-ref", "refs/heads/feature/cross-plan", head])
 
+  await acceptIntegrationReview(f, {
+    planID: firstPlanID,
+    taskID: accepted[0]!.taskID,
+    taskIDs: accepted.map(({ taskID }) => taskID),
+    targetBranch: "feature/cross-plan",
+  })
   const receipt = (await f.runtime.command(
     {
       requestID: "record-cross-plan-batch",
@@ -478,11 +508,16 @@ test("dependent task dispatch proves and starts from the managed target, not can
   const resolvedHead = commitWithFile(
     f.root,
     nodes[0]!.artifact!,
-    "a.txt",
+    "target-resolution.txt",
     "resolved on target\n",
     "Resolve the prerequisite on the target",
   )
   git(f.root, ["update-ref", "refs/heads/feature/dependent", resolvedHead])
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: nodes[0]!.task_id,
+    targetBranch: "feature/dependent",
+  })
   await f.runtime.command(
     {
       requestID: "integrate-dependent-prerequisite",
@@ -524,7 +559,9 @@ test("dependent task dispatch proves and starts from the managed target, not can
       dependentPrompt = true
       expect(dependent.base_commit).toBe(resolvedHead)
       expect(git(input.directory, ["rev-parse", "HEAD"])).toBe(resolvedHead)
-      expect(git(input.directory, ["show", "HEAD:a.txt"])).toBe("resolved on target")
+      expect(git(input.directory, ["show", "HEAD:target-resolution.txt"])).toBe(
+        "resolved on target",
+      )
     }
     await originalPrompt(input)
   }
@@ -540,6 +577,11 @@ test("dependent task dispatch proves and starts from the managed target, not can
   const dependentNode = f.store.node(planID, nodes[1]!.task_id)!
   expect(dependentNode.state).toBe("accepted")
   git(f.root, ["update-ref", "refs/heads/feature/dependent", dependentNode.artifact!])
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: dependentNode.task_id,
+    targetBranch: "feature/dependent",
+  })
   await f.runtime.command(
     {
       requestID: "integrate-dependent-task",
@@ -625,6 +667,11 @@ test("reviewed target rewrites reconcile without replacing old lineage before a 
   )) as { target: { id: string } }
   git(f.root, ["update-ref", `refs/heads/${branch}`, accepted[0]!.artifact])
   const firstHead = accepted[0]!.artifact
+  await acceptIntegrationReview(f, {
+    planID: firstPlanID,
+    taskID: accepted[0]!.taskID,
+    targetBranch: branch,
+  })
   await f.runtime.command(
     {
       requestID: "integrate-before-rewrite",
@@ -739,6 +786,11 @@ test("reviewed target rewrites reconcile without replacing old lineage before a 
     "Land the next task after target reconciliation",
   ])
   git(f.root, ["update-ref", `refs/heads/${branch}`, nextHead])
+  await acceptIntegrationReview(f, {
+    planID: secondPlan.planID,
+    taskID: accepted[1]!.taskID,
+    targetBranch: branch,
+  })
   await f.runtime.command(
     {
       requestID: "integrate-after-rewrite",
@@ -814,6 +866,12 @@ test("ambiguous accepted attempt identity refuses guessing and accepts an exact 
     "multiple matching attempts; specify integrationAttempts",
   )
 
+  await acceptIntegrationReview(f, {
+    planID,
+    taskID: node.task_id,
+    targetBranch: "feature/ambiguous",
+    attemptIDs: [{ taskID: node.task_id, attemptID: attempt.id }],
+  })
   const receipt = (await f.runtime.command(
     {
       ...integrated,

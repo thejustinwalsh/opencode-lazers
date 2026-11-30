@@ -145,6 +145,19 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
   },
   // Review annotations can be resolved and reopened without changing task workflow.
   discussion: { observable: ["open", "resolved"], architect: [], terminal: [] },
+  integrationReview: {
+    observable: [
+      "reviewing",
+      "uncertain",
+      "interrupted",
+      "report-ready",
+      "failed",
+      "accepted",
+      "landed",
+    ],
+    architect: ["queued", "starting", "repair-needed", "rejected", "reconciling", "staged"],
+    terminal: ["landed"],
+  },
   // The backfill reaches the last row, the integer indexes are built, the text indexes are dropped.
   identityKeys: {
     observable: ["backfilling", "indexing", "keyed", "text-retired"],

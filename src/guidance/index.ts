@@ -1,5 +1,6 @@
 import fallowConfig from "./fallow-config.md" with { type: "text" }
 import fallowSuppressions from "./fallow-suppressions.md" with { type: "text" }
+import integrationReview from "./integration-review.md" with { type: "text" }
 import planningBrainstorm from "./planning-brainstorm.md" with { type: "text" }
 import planningDraft from "./planning-draft.md" with { type: "text" }
 import planningResolve from "./planning-resolve.md" with { type: "text" }
@@ -20,6 +21,7 @@ import workerTakeoverNotice from "./worker-takeover-notice.md" with { type: "tex
 export const runbooks = {
   "fallow-config": fallowConfig,
   "fallow-suppressions": fallowSuppressions,
+  "integration-review": integrationReview,
   "planning-brainstorm": planningBrainstorm,
   "planning-draft": planningDraft,
   "planning-resolve": planningResolve,

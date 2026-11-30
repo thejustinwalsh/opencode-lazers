@@ -85,6 +85,7 @@ import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
 import type { StartTaskInput, StartTaskResult } from "../tasks/contract.ts"
+import type { TaskSpec } from "../task.ts"
 
 import { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
@@ -93,6 +94,8 @@ import { ProgressRecorder } from "../progress/recorder.ts"
 import { sharedScheduler } from "./scheduler-coordinator.ts"
 
 import { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
+import { IntegrationReviewExecution } from "./integration-review/execution.ts"
+import type { IntegrationReviewContext } from "./integration-review/context.ts"
 
 import { activeRetainedVerifications } from "./retained-verification/store.ts"
 import {
@@ -822,6 +825,20 @@ export class TaskRuntime {
     return this.commandPipeline.runCommand(input, caller, false)
   }
 
+  /** Architect-controlled Auditor review, repair, reconciliation and final judgment. */
+  async integrationReview(input: unknown, caller: string): Promise<unknown> {
+    const context: IntegrationReviewContext = {
+      store: this.store,
+      host: this.host,
+      capacity: this.delegatedAgentCapacity,
+      projectID: this.projectID,
+      directory: this.directory,
+      now: this.now,
+      validArchitect: this.validArchitect.bind(this),
+    }
+    return new IntegrationReviewExecution(context).execute(input, caller)
+  }
+
   /**
    * Admission is the scheduler's act, not an Architect command: a plan is
    * admitted when it is submitted or started, whoever submitted it.
@@ -875,9 +892,31 @@ export class TaskRuntime {
     })
   }
 
+  private assertManualStartActive() {
+    if (this.stopped) throw new Error("Scheduler registration was disposed")
+  }
+
   /** The creator's native session, not task provenance or the participant shell's cwd. */
   async creatorPlanWorkspace(sessionID: string) {
     return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
+  }
+
+  private async createManualStartPlan(input: StartTaskInput, task: TaskSpec) {
+    const refused = await this.fallowGate()
+    this.assertManualStartActive()
+    if (refused) throw new FallowConfigRequiredError(refused)
+    if (task.status !== "submitted") throw new Error("Task cannot be started")
+    if (task.provenance.startingRevision.kind !== "git")
+      throw new Error("Task has no committed starting revision")
+    const creator = await this.creatorPlanWorkspace(input.sessionID)
+    this.assertManualStartActive()
+    const receipt = this.store.submit(
+      taskStartPlanInput(task, creator.observation.head),
+      task.provenance.sessionID,
+      this.verificationTimeoutDefaults,
+      { ...creator.binding, sourceMode: "home-head" },
+    )
+    return this.store.plan(receipt.planID)!
   }
 
   async submitPlan(input: unknown, owner: string) {
@@ -908,7 +947,9 @@ export class TaskRuntime {
   }
 
   async startTask(input: StartTaskInput): Promise<StartTaskResult> {
+    this.assertManualStartActive()
     const actor = await this.host.session(input.sessionID)
+    this.assertManualStartActive()
     if (!actor || actor.projectID !== this.projectID)
       throw new Error("Start requires a live session in this project")
     if (actor.archived) throw new ArchivedSessionError()
@@ -930,6 +971,7 @@ export class TaskRuntime {
     let workerModel: ModelPolicy | undefined
     if (!existing) {
       workerModel = await this.host.workerModel?.()
+      this.assertManualStartActive()
       existing = this.store.execution(task.id)
       if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
     }
@@ -943,24 +985,14 @@ export class TaskRuntime {
         return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
       }
     } else {
-      const refused = await this.fallowGate()
-      if (refused) throw new FallowConfigRequiredError(refused)
-      if (task.status !== "submitted") throw new Error("Task cannot be started")
-      if (task.provenance.startingRevision.kind !== "git")
-        throw new Error("Task has no committed starting revision")
-      const creator = await this.creatorPlanWorkspace(input.sessionID)
-      const receipt = this.store.submit(
-        taskStartPlanInput(task, creator.observation.head),
-        task.provenance.sessionID,
-        this.verificationTimeoutDefaults,
-        { ...creator.binding, sourceMode: "home-head" },
-      )
-      plan = this.store.plan(receipt.planID)!
+      plan = await this.createManualStartPlan(input, task)
       created = true
     }
 
     if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${task.id}:1`)
+    this.assertManualStartActive()
     await this.requestTick()
+    this.assertManualStartActive()
     const execution = this.store.execution(task.id)
     if (!execution) throw new Error("Runtime did not record task execution")
     return {

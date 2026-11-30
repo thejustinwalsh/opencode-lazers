@@ -17,6 +17,7 @@ import type {
   RunnerHost,
   WorktreeLocationRetirement,
 } from "./host.ts"
+import type { ModelPolicy } from "./schema.ts"
 import type { TaskRepository } from "../storage.ts"
 import {
   HOST_MESSAGE_PAGE_SIZE,
@@ -78,6 +79,38 @@ const nativeInboxDependencies: NativeInboxDependencies = {
 }
 
 class NativeProcessMismatchError extends Error {}
+
+async function createNativeRunnerSession(
+  ctx: Plugin.Context,
+  input: {
+    id: string
+    parentID: string
+    agent: string
+    model: ModelPolicy
+    directory: string
+    title: string
+    metadata: Record<string, string>
+  },
+) {
+  const model = {
+    id: Model.ID.make(input.model.id),
+    providerID: Provider.ID.make(input.model.providerID),
+    ...(input.model.variant !== undefined
+      ? { variant: Model.VariantID.make(input.model.variant) }
+      : {}),
+  }
+  await Effect.runPromise(
+    ctx.session.create({
+      id: Session.ID.make(input.id),
+      parentID: Session.ID.make(input.parentID),
+      agent: Agent.ID.make(input.agent),
+      model,
+      location: { directory: AbsolutePath.make(input.directory) },
+      title: input.title,
+      metadata: input.metadata,
+    }),
+  )
+}
 
 async function assertNativeProcess(
   ctx: Plugin.Context,
@@ -1189,24 +1222,17 @@ export function nativeHost(
     async create(input) {
       // Preserve the admitted native ref verbatim. Catalog metadata is advisory;
       // session.create decides whether OpenCode can use this provider/model/variant.
-      const model = {
-        id: Model.ID.make(input.model.id),
-        providerID: Provider.ID.make(input.model.providerID),
-        ...(input.model.variant !== undefined
-          ? { variant: Model.VariantID.make(input.model.variant) }
-          : {}),
-      }
-      await Effect.runPromise(
-        ctx.session.create({
-          id: Session.ID.make(input.id),
-          parentID: Session.ID.make(input.parentID),
-          agent: Agent.ID.make(input.agent),
-          model,
-          location: { directory: AbsolutePath.make(input.directory) },
-          title: input.title,
-          metadata: { lazersAttemptID: input.attemptID },
-        }),
-      )
+      await createNativeRunnerSession(ctx, {
+        ...input,
+        metadata: { lazersAttemptID: input.attemptID },
+      })
+    },
+    async createIntegrationReview(input) {
+      await createNativeRunnerSession(ctx, {
+        ...input,
+        agent: "auditor",
+        metadata: { lazersIntegrationReviewID: input.reviewID },
+      })
     },
     async createArchitect(input) {
       // The runtime chose this model (the configured Architect route, else the carried one) and
@@ -1299,6 +1325,29 @@ export function nativeHost(
       await Effect.runPromise(
         ctx.session.prompt({
           sessionID: Session.ID.make(input.sessionID),
+          id: SessionMessage.ID.make(input.id),
+          text: input.text,
+        }),
+      )
+    },
+    async promptIntegrationReview(input) {
+      const id = Session.ID.make(input.sessionID)
+      const session = await Effect.runPromise(ctx.session.get({ sessionID: id }))
+      if (
+        session.id !== input.sessionID ||
+        session.projectID !== ctx.location.project.id ||
+        session.agent !== Agent.ID.make("auditor") ||
+        session.location.directory !== input.directory ||
+        session.metadata?.lazersIntegrationReviewID !== input.reviewID ||
+        session.time.archived !== undefined ||
+        !sameNativeModel(session.model, input.model)
+      )
+        throw new Error(
+          "Integration review prompt target is not the exact registered Auditor session",
+        )
+      await Effect.runPromise(
+        ctx.session.prompt({
+          sessionID: id,
           id: SessionMessage.ID.make(input.id),
           text: input.text,
         }),

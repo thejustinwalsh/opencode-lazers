@@ -63,7 +63,12 @@ test("shared scheduler routes manual Start through its elected runtime instead o
 })
 
 test("a disposed follower Start cannot read or reopen its store after the elected drain finishes", async () => {
-  const f = fixture({ shared: true, startOnly: true, delayed: true })
+  const f = fixture({
+    shared: true,
+    startOnly: true,
+    delayed: true,
+    fallowReview: "off",
+  })
   const followerRepository = new TaskRepository(f.repository.path, f.root)
   const followerStore = new RunnerStore(followerRepository)
   const leader = new TaskRuntime(f.store, f.host, "project", undefined, {
@@ -91,6 +96,7 @@ test("a disposed follower Start cannot read or reopen its store after the electe
   })
   const follower = new TaskRuntime(followerStore, f.host, "project", undefined, {
     autoResumeInterrupted: false,
+    fallowReview: "off",
     requestTick: () => followerRegistration.runNow(),
   })
   let closed = false,
@@ -111,6 +117,9 @@ test("a disposed follower Start cannot read or reopen its store after the electe
     )
   try {
     await running
+    for (let attempt = 0; attempt < 100 && !f.store.execution(f.tasks[0]!.id); attempt++)
+      await Bun.sleep(10)
+    expect(f.store.execution(f.tasks[0]!.id)).toBeDefined()
     await followerRegistration.dispose()
     await follower.stop()
     followerRepository.close()
@@ -119,7 +128,7 @@ test("a disposed follower Start cannot read or reopen its store after the electe
     release()
     await leaderRegistration.dispose()
     expect(postCloseReads).toBe(0)
-    expect((followerRepository as unknown as { connection?: unknown }).connection).toBeUndefined()
+    expect(followerRepository.isClosed).toBe(true)
     expect(f.store.attempts(f.store.execution(f.tasks[0]!.id)!.planID)).toHaveLength(1)
     expect(f.events.filter((event) => event.startsWith("start:"))).toHaveLength(1)
   } finally {
