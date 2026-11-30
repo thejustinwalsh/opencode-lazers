@@ -20,6 +20,7 @@ import { automataWake, bootLocation } from "./wake.ts"
 
 /** Host events that can move a run of one of this project's Automata. */
 const EVENTS = [
+  "session.inbox.enqueued",
   "session.execution.started",
   "session.execution.succeeded",
   "session.execution.failed",

@@ -20,6 +20,8 @@ type Seen = Extract<AutomataObservation, { found: true }>
 export type FakeSession = Omit<Seen, "pending" | "children"> & {
   pendingInput: boolean
   background: number
+  /** A person's message taken after the run's own. */
+  continuedBy?: string
   agent: string
   model?: { providerID: string; id: string; variant?: string }
   directory: string
@@ -54,6 +56,7 @@ export class FakeHost implements AutomataHost {
         background: 0,
         cutOff: false,
         shells: [],
+        notices: [],
         agent: input.agent,
         ...(input.model ? { model: input.model } : {}),
         directory: input.directory,
@@ -80,13 +83,25 @@ export class FakeHost implements AutomataHost {
     const { pendingInput, background, ...seen } = session
     return {
       ...seen,
-      pending: pendingInput ? [session.messages.at(-1)?.id ?? "msg_other"] : [],
+      pending: [
+        ...(pendingInput ? [session.messages.at(-1)?.id ?? "msg_other"] : []),
+        ...session.notices,
+      ],
       children: Array.from({ length: background }, (_, i) => `ses_child_${i}`),
     }
   }
   async cancelInput(id: string, inputID: string) {
     this.calls.push(`cancel ${inputID}`)
-    this.sessions.get(id)!.pendingInput = false
+    const session = this.sessions.get(id)!
+    if (session.notices.includes(inputID))
+      session.notices = session.notices.filter((notice) => notice !== inputID)
+    else session.pendingInput = false
+  }
+  async newestInput(id: string) {
+    const session = this.sessions.get(id)
+    if (session?.continuedBy === "host") return "host" as const
+    const messageID = session?.continuedBy ?? session?.messages.at(-1)?.id
+    return messageID ? { messageID } : undefined
   }
   async stopShell(shell: { id: string }) {
     this.calls.push(`shell ${shell.id}`)

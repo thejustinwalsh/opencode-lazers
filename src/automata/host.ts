@@ -39,6 +39,8 @@ export type AutomataObservation =
       cutOff: boolean
       /** Input the session has admitted and not taken, by id. */
       pending: string[]
+      /** Those of them the host wrote itself: results of commands and subagents it started. */
+      notices: string[]
       /** Open permission requests and forms of the family. */
       permissions: number
       forms: number
@@ -86,6 +88,8 @@ export interface AutomataHost {
   /** Withdraw admitted input the session has not taken. */
   cancelInput(sessionID: string, inputID: string): Promise<void>
   stopShell(shell: OwnedShell): Promise<void>
+  /** Who wrote the newest input the session took. */
+  newestInput(sessionID: string): Promise<"host" | { messageID: string } | undefined>
   /** Unload a folder's location; anything but `evicted` or `not-loaded` leaves it in use. */
   retire(directory: string): Promise<WorktreeLocationRetirement>
   /** Where a session is placed now; undefined when it is gone. */
@@ -95,6 +99,13 @@ export interface AutomataHost {
   /** Place a session in another folder, so it stays openable after its own is removed. */
   move(sessionID: string, directory: string): Promise<void>
 }
+
+/**
+ * Input the host writes for work it was running: a background command's or subagent's result, or the
+ * notice that resumes a turn after a restart. Such input starts a turn nobody asked for.
+ */
+const isHostNotice = (metadata: Readonly<Record<string, unknown>> | undefined) =>
+  metadata?.source === "shell" || metadata?.source === "subagent" || metadata?.notice === "restart"
 
 type Member = { id: string; directory: string }
 
@@ -200,6 +211,11 @@ export function automataHost(
             ...inventory,
             active: Object.hasOwn(active, sessionID),
             pending: inbox.map((entry) => String(entry.id)),
+            notices: inbox.flatMap((entry) =>
+              entry.type === "synthetic" && isHostNotice(entry.payload.metadata)
+                ? [String(entry.id)]
+                : [],
+            ),
             children: children
               .filter((child) => Object.hasOwn(active, child.id))
               .map(({ id }) => id),
@@ -280,6 +296,13 @@ export function automataHost(
       await runner.connected((client) =>
         client.shell.remove({ id: shell.id, location: { directory: shell.directory } }),
       )
+    },
+    async newestInput(sessionID) {
+      for (const message of [...(await latestMessages(messages, sessionID))].reverse()) {
+        if (message.type === "user") return { messageID: String(message.id) }
+        if (message.type === "synthetic" && isHostNotice(message.metadata)) return "host"
+      }
+      return undefined
     },
     // A host without the method cannot say the folder is free.
     retire: async (directory) =>

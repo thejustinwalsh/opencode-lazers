@@ -468,6 +468,7 @@ test("a turn that began before the prompt, or work still in the background, neve
     idleAt: 60,
     outcome: "succeeded" as const,
     pending: [] as string[],
+    notices: [] as string[],
     permissions: 0,
     forms: 0,
     children: [] as string[],
@@ -849,16 +850,38 @@ describe("stopping a run's own work", () => {
     Object.assign(session, { busy: false, cutOff: true, outcome: "interrupted" })
     await f.operations.stop(run.id)
     expect(f.runs(id)[0]!.state).toBe("cancelled")
-    Object.assign(session, { busy: true, cutOff: false })
+    Object.assign(session, { busy: true, cutOff: false, continuedBy: "host" })
+    expect(f.engine.watched()).toContain(run.session_id)
     await f.engine.tick()
     expect(session.busy).toBe(false)
-    const interrupts = f.host.calls.length
-    // Once it ended, a person may continue the session.
-    await f.engine.tick()
-    session.busy = true
+    // A person may continue the session.
+    Object.assign(session, { busy: true, continuedBy: "msg_person" })
     await f.engine.tick()
     expect(session.busy).toBe(true)
-    expect(f.host.calls.slice(interrupts).some((call) => call.startsWith("interrupt"))).toBe(false)
+    expect(f.engine.watched()).not.toContain(run.session_id)
+  })
+
+  test("the result of a command stopped with the run is withdrawn, whenever it arrives", async () => {
+    const f = fixture()
+    const id = await f.create({ location: { kind: "on-demand" } })
+    const run = await dispatch(f, id)
+    const session = f.host.sessions.get(run.session_id)!
+    session.shells = [{ id: "sh", command: "sleep 300", directory: session.directory }]
+    const stopShell = f.host.stopShell.bind(f.host)
+    f.host.stopShell = async (shell) => {
+      await stopShell(shell)
+      session.notices = ["msg_notice"]
+    }
+    await f.operations.stop(run.id)
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
+    expect(session.notices).toEqual([])
+    // A later one wakes the session: it is withdrawn, and the turn it started interrupted.
+    session.notices = ["msg_late"]
+    Object.assign(session, { busy: true, continuedBy: "host" })
+    await f.engine.tick()
+    expect(session).toMatchObject({ busy: false, notices: [] })
+    await f.engine.tick()
+    expect(f.store.location(run.id)!.state).toBe("removed")
   })
 })
 

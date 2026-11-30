@@ -66,8 +66,11 @@ type Placement = { directory: string; scratch?: string }
 export class AutomataEngine {
   /** Runs whose launch is between its host calls here; a stop leaves finishing to that launch. */
   private readonly launching = new Set<string>()
-  /** Runs stopped while their turn was cut off: a restarted server may still resume that turn. */
-  private readonly resumable = new Set<string>()
+  /**
+   * Stopped runs whose session the host may still wake itself: a turn cut off by a restart, or a
+   * result of a command or subagent that was stopped with the run.
+   */
+  private readonly wakeable = new Set<string>()
 
   constructor(private readonly deps: AutomataEngineDeps) {}
 
@@ -81,7 +84,7 @@ export class AutomataEngine {
         store.note(run.id, { error: message(error) })
         this.deps.onError?.(error, run.id)
       })
-    for (const id of this.resumable)
+    for (const id of this.wakeable)
       await this.stayStopped(id).catch((error) => this.deps.onError?.(error, id))
     for (const location of store.locationsToClean()) await this.cleanNoted(location.run_id)
   }
@@ -92,7 +95,7 @@ export class AutomataEngine {
     return [
       ...store.openRuns().map((run) => run.session_id),
       ...store.locationsToClean().map((location) => location.session_id),
-      ...[...this.resumable].flatMap((id) => store.run(id)?.session_id ?? []),
+      ...[...this.wakeable].flatMap((id) => store.run(id)?.session_id ?? []),
     ]
   }
 
@@ -363,34 +366,41 @@ export class AutomataEngine {
   /**
    * Stop the run's own work: withdraw its message if the session has not taken it, then interrupt
    * the sessions it started, the commands they left running and its turn. Says whether the host
-   * reports any of it left.
+   * reports any of it left, and whether the host may still wake the session by itself.
    */
-  private async halt(run: AutomataRunRow): Promise<{ clear: boolean; cutOff: boolean }> {
+  private async halt(run: AutomataRunRow): Promise<{ clear: boolean; wakeable: boolean }> {
     const { host } = this.deps
-    const gone = { clear: true, cutOff: false }
+    const gone = { clear: true, wakeable: false }
+    let stopped = false
     let seen = await host.observe(run.session_id)
     for (;;) {
       if (!seen.found) return gone
-      const held = seen.pending.includes(run.message_id)
+      const own = (pending: readonly string[], notices: readonly string[]) =>
+        pending.filter((id) => id === run.message_id || notices.includes(id))
+      const held = own(seen.pending, seen.notices)
       let refused: unknown
-      if (held)
-        await host.cancelInput(run.session_id, run.message_id).catch((error: unknown) => {
+      for (const id of held)
+        await host.cancelInput(run.session_id, id).catch((error: unknown) => {
           // Taken meanwhile, or the host refused: what it reports next says which.
           refused = error
         })
+      stopped ||= seen.children.length > 0 || seen.shells.length > 0 || seen.notices.length > 0
       const working = seen.busy || seen.children.length > 0 || seen.shells.length > 0
       for (const child of seen.children) await host.interrupt(child)
       for (const shell of seen.shells) await host.stopShell(shell)
       if (working) await host.interrupt(run.session_id)
-      if (held || working) seen = await host.observe(run.session_id)
+      if (held.length || working) seen = await host.observe(run.session_id)
       if (!seen.found) return gone
-      const left = seen.pending.includes(run.message_id)
-      if (left && refused) throw refused
-      // An interrupted turn can leave behind the message it had not taken.
-      if (left && !held) continue
+      const left = own(seen.pending, seen.notices)
+      if (left.some((id) => held.includes(id))) {
+        if (refused) throw refused
+        return { clear: false, wakeable: stopped }
+      }
+      // An interrupted turn can leave the message it had not taken, or a result, behind.
+      if (left.length) continue
       return {
-        clear: !left && !seen.busy && seen.children.length === 0 && seen.shells.length === 0,
-        cutOff: seen.cutOff,
+        clear: !seen.busy && seen.children.length === 0 && seen.shells.length === 0,
+        wakeable: stopped || seen.cutOff,
       }
     }
   }
@@ -398,9 +408,9 @@ export class AutomataEngine {
   /** A stopped run is cancelled once the host reports none of its work left; until then it is asked again. */
   private async finishStop(run: AutomataRunRow) {
     const { store, now } = this.deps
-    const { clear, cutOff } = await this.halt(run)
+    const { clear, wakeable } = await this.halt(run)
     if (!clear || run.state !== "stopping") return
-    if (cutOff) this.resumable.add(run.id)
+    if (wakeable) this.wakeable.add(run.id)
     store.move(run.id, "stopping", "cancelled", {
       ...(await this.facts(run)),
       attention: null,
@@ -409,11 +419,21 @@ export class AutomataEngine {
     })
   }
 
-  /** A turn cut off by a restart and stopped before the server resumed it stays stopped. */
+  /** Keep a stopped run stopped when the host wakes its session; a person's message ends that. */
   private async stayStopped(id: string) {
-    const run = this.deps.store.run(id)
-    const { clear, cutOff } = run ? await this.halt(run) : { clear: true, cutOff: false }
-    if (clear && !cutOff) this.resumable.delete(id)
+    const { store, host } = this.deps
+    const run = store.run(id)
+    const seen = run ? await host.observe(run.session_id) : undefined
+    if (!run || !seen?.found) {
+      this.wakeable.delete(id)
+      return
+    }
+    for (const notice of seen.notices) await host.cancelInput(run.session_id, notice)
+    const input = await host.newestInput(run.session_id)
+    if (input === "host") {
+      if (seen.busy) await host.interrupt(run.session_id)
+    } else if (input && input.messageID !== run.message_id) this.wakeable.delete(id)
+    else if (seen.busy) await host.interrupt(run.session_id)
   }
 
   /** A person's request to delete a run's folder with whatever it holds, kept until it is done. */

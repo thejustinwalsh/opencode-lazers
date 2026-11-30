@@ -75,7 +75,19 @@ function scripted(
       },
       get: async ({ sessionID }: { sessionID: string }) => info(sessionID),
       inbox: {
-        list: async () => state.inbox.map((id) => ({ id, type: "user", delivery: "steer" })),
+        list: async () =>
+          state.inbox.map((id) =>
+            id.startsWith("msg_notice")
+              ? {
+                  id,
+                  type: "synthetic",
+                  delivery: "steer",
+                  payload: { text: "", metadata: { source: "shell", shellID: "sh" } },
+                }
+              : id.startsWith("msg_outcome")
+                ? { id, type: "synthetic", delivery: "queue", payload: { text: "", metadata: {} } }
+                : { id, type: "user", delivery: "steer", payload: { text: "" } },
+          ),
         cancel: async ({ inboxID }: { inboxID: string }) => {
           calls.push(`cancel ${inboxID}`)
           state.inbox = state.inbox.filter((id) => id !== inboxID)
@@ -246,7 +258,7 @@ describe("stopping through the native session, inbox and shell controls", () => 
       run: [busy],
       active: ["ses_run", "ses_child", "ses_other"],
       children: { ses_run: [{ id: "ses_child" }] },
-      inbox: ["msg_run", "msg_person"],
+      inbox: ["msg_run", "msg_person", "msg_notice", "msg_outcome"],
       shells: [
         { id: "sh_own", sessionID: "ses_child" },
         { id: "sh_other", sessionID: "ses_other" },
@@ -256,7 +268,9 @@ describe("stopping through the native session, inbox and shell controls", () => 
     if (!seen.found) throw new Error("missing")
     expect(seen).toMatchObject({
       busy: true,
-      pending: ["msg_run", "msg_person"],
+      pending: ["msg_run", "msg_person", "msg_notice", "msg_outcome"],
+      // A LAZERS outcome for an Architect is not the host's own notice.
+      notices: ["msg_notice"],
       children: ["ses_child"],
       shells: [{ id: "sh_own" }],
     })
@@ -264,7 +278,7 @@ describe("stopping through the native session, inbox and shell controls", () => 
     for (const child of seen.children) await s.host.interrupt(child)
     for (const shell of seen.shells) await s.host.stopShell(shell)
     expect(s.calls).toEqual(["cancel msg_run", "interrupt ses_child", "shell sh_own"])
-    expect(s.state.inbox).toEqual(["msg_person"])
+    expect(s.state.inbox).toEqual(["msg_person", "msg_notice", "msg_outcome"])
   })
 })
 
@@ -322,6 +336,15 @@ test("a turn's model, usage and text are read with or without closing text", asy
     ...usage,
   })
   expect(await reply([user])).toBeUndefined()
+})
+
+test("who woke a session is read from its newest input", async () => {
+  const newest = (messages: unknown[]) => scripted({ messages }).host.newestInput("ses_run")
+  const user = { id: "msg_run", type: "user" }
+  const restart = { id: "m", type: "synthetic", metadata: { notice: "restart" } }
+  expect(await newest([user, restart, { type: "assistant" }])).toBe("host")
+  expect(await newest([restart, user, { type: "idle" }])).toEqual({ messageID: "msg_run" })
+  expect(await newest([])).toBeUndefined()
 })
 
 test("failure reads the newest turn's own error, not an earlier turn's", async () => {
