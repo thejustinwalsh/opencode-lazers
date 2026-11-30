@@ -36,6 +36,11 @@ function scripted(
     evict?: () => void
     /** Sessions other than the run's. */
     sessions?: Record<string, object>
+    /** Every session of the service, newest change first. */
+    inventory?: { id: string; directory: string; updated: number }[]
+    /** Inputs the run's session took. */
+    taken?: string[]
+    lookupFails?: boolean
   } = {},
 ) {
   const f = automataFixture()
@@ -75,7 +80,13 @@ function scripted(
       },
       list: async ({ parentID, cursor }: { parentID?: string; cursor?: string }) => {
         // One child per page: every page is read.
-        const all = input.children?.[parentID ?? ""] ?? []
+        const all: { id: string; directory?: string; time?: object }[] = parentID
+          ? (input.children?.[parentID] ?? [])
+          : (input.inventory ?? []).map(({ updated, ...entry }) => ({
+              ...entry,
+              time: { updated },
+            }))
+        if (!parentID) calls.push(`page ${cursor ?? 0}`)
         const index = cursor ? Number(cursor) : 0
         return {
           data: all.slice(index, index + 1).map(({ id, directory, time }) => ({
@@ -87,6 +98,14 @@ function scripted(
         }
       },
       get: async ({ sessionID }: { sessionID: string }) => info(sessionID),
+      message: {
+        get: async ({ messageID }: { messageID: string }) => {
+          if (input.lookupFails) throw new Error("unreachable")
+          if (!input.taken?.includes(messageID))
+            throw Object.assign(new Error("missing"), { _tag: "MessageNotFoundError" })
+          return { id: messageID }
+        },
+      },
       inbox: {
         list: async () =>
           state.inbox.map((id) =>
@@ -465,6 +484,32 @@ test("what continued a session after a stop is someone else's input, never the h
   ).toBe(120)
   // An outcome LAZERS delivers to an Architect.
   expect(await after([own, synthetic(140, { lazersMessageID: "m" })])).toBe(140)
+})
+
+test("an input is taken when the conversation holds it; an unanswered lookup says neither", async () => {
+  const { host } = scripted({ taken: ["msg_run"] })
+  expect(await host.took("ses_run", "msg_run")).toBe(true)
+  expect(await host.took("ses_run", "msg_other")).toBe(false)
+  const { host: unreachable } = scripted({ lookupFails: true })
+  await expect(unreachable.took("ses_run", "msg_run")).rejects.toThrow("unreachable")
+})
+
+test("a folder's sessions and locations are those in it or below, of any project", async () => {
+  const folder = "/data/automata/a/r"
+  const { host, calls } = scripted({
+    inventory: [
+      { id: "ses_below", directory: `${folder}/nested/repo`, updated: 300 },
+      { id: "ses_elsewhere", directory: `${folder}-other`, updated: 250 },
+      { id: "ses_in", directory: folder, updated: 200 },
+      { id: "ses_older", directory: "/repo", updated: 90 },
+      { id: "ses_unread", directory: folder, updated: 80 },
+    ],
+    loaded: [folder, `${folder}/nested/repo`, `${folder}-other`, "/repo"],
+  })
+  expect(await host.sessionsWithin(folder, 100)).toEqual(["ses_below", "ses_in"])
+  // Reading ends at the first session that last changed before the folder was made.
+  expect(calls.filter((call) => call.startsWith("page "))).toHaveLength(4)
+  expect(await host.loadedWithin(folder)).toEqual([folder, `${folder}/nested/repo`])
 })
 
 test("failure reads the newest turn's own error, not an earlier turn's", async () => {
