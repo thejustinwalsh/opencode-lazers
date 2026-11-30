@@ -9,16 +9,27 @@
   --dialog-height: calc(100vh - 32px);
   width: calc(100vw - 32px);
 }
-[data-component="dialog-v2"]:has(.lazers-dashboard) [data-slot="dialog-container"] [data-slot="dialog-content"] [data-slot="dialog-header"] {
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"] {
   align-items: center;
   padding: 8px 16px;
 }
-[data-component="dialog-v2"]:has(.lazers-dashboard) [data-slot="dialog-container"] [data-slot="dialog-content"] [data-slot="dialog-header"] [data-slot="dialog-title-group"] {
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"]
+  [data-slot="dialog-title-group"] {
   flex-direction: row;
   align-items: baseline;
   gap: 12px;
 }
-[data-component="dialog-v2"]:has(.lazers-dashboard) [data-slot="dialog-container"] [data-slot="dialog-content"] [data-slot="dialog-header"] [data-slot="dialog-description"] {
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"]
+  [data-slot="dialog-description"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
