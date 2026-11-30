@@ -815,6 +815,11 @@ test("cancelled same-plan prerequisites no longer hold their descendants", async
     ),
   }
   await runPlan(f)
+  // A deliberate cancellation: its intent precedes the move, as `requestTaskCancel` records it.
+  f.store.record(f.receipt.planID, f.tasks[0]!.id, "TASK_CANCEL_REQUESTED", {
+    caller: "owner",
+    attemptID: null,
+  })
   f.store.move(f.receipt.planID, f.tasks[0]!.id, "CANCEL")
   await f.runtime.tick()
   expect(f.store.nodes(f.receipt.planID).map((node) => node.state)).toEqual([

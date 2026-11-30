@@ -1,9 +1,17 @@
 import type { RunnerStore } from "./store.ts"
+import { planWorkNodes } from "./task-cancel.ts"
 
 type SharedSource = { taskID: string; attemptID: string; workspace: string; startingCommit: string }
 
 /** Current cancelled shared attempts only; cancellation preserves the checkout's existing changes. */
 export function cancelledSharedSources(store: RunnerStore, planID: string): SharedSource[] {
+  // A runtime-released reservation is unfinished work, not a cancelled source.
+  const dropped = new Set(
+    planWorkNodes(store, planID)
+      .filter((node) => node.state === "cancelled")
+      .map((node) => node.task_id),
+  )
+  if (!dropped.size) return []
   return store
     .read((db) =>
       db
@@ -18,5 +26,7 @@ export function cancelledSharedSources(store: RunnerStore, planID: string): Shar
         )
         .all(planID),
     )
-    .filter((source) => store.isPlanHomeWorkspace(planID, source.workspace))
+    .filter(
+      (source) => store.isPlanHomeWorkspace(planID, source.workspace) && dropped.has(source.taskID),
+    )
 }

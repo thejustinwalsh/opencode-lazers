@@ -191,7 +191,8 @@ export class PlanStep {
       const input = PlanInput.parse(JSON.parse(plan.body))
       const cancelledPlan = (id: string) =>
         ["cancelling", "cancelled"].includes(this.store.plan(id)?.state ?? "")
-      const nodes = this.store.nodes(planID)
+      // Only requested cancellations drop edges; a runtime-released reservation keeps them.
+      const nodes = planWorkNodes(this.store, planID)
       const planEdges = (input.afterPlans ?? []).filter(cancelledPlan)
       const pause = this.store.dispatchPause(planID)
       const pausedUntil = (pause?.untilPlans ?? []).filter(cancelledPlan)
@@ -255,7 +256,7 @@ export class PlanStep {
         )
       const current = this.store.plan(planID)!
       const next = reconcilePlanWork(current.state, {
-        nodes: planWorkNodes(this.store, planID),
+        nodes,
         reason: current.reason,
         selected: 0,
         outstanding: 0,
