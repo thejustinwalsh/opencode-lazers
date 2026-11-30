@@ -146,6 +146,7 @@ function registeredEditor() {
 function modelContext(options: {
   actor?: NativeSession | null
   denied?: () => boolean
+  permissionError?: () => Error
   catalogFailure?: () => boolean
   onModelList?: () => void
   permissionCalls?: unknown[]
@@ -206,7 +207,7 @@ function modelContext(options: {
       assert: (input: unknown) => {
         permissionCalls.push(input)
         return options.denied?.()
-          ? Effect.fail(new Error("native permission denied"))
+          ? Effect.fail(options.permissionError?.() ?? new Error("native permission denied"))
           : (options.permissionWait?.() ?? Effect.void)
       },
     },
@@ -993,6 +994,38 @@ test("RPC validates live native session and permission before any settings acces
       "desktop-settings-user",
       "desktop-settings-user",
     ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("blank native permission errors still return an actionable typed refusal", async () => {
+  const root = directory()
+  const path = join(root, "tasks.sqlite")
+  const repository = new TaskRepository(path, projectDirectory)
+  const harness = await register(repository, {
+    denied: () => true,
+    permissionError: () => new Error(),
+  })
+  repository.close()
+  try {
+    const error = await rejects(
+      harness.methods().configure({
+        sessionID: "ses-native",
+        target: { scope: "project" },
+        persona: "ui",
+        expectedRevision: 0,
+        route: { providerID: "private", id: "private-model" },
+      }),
+    )
+    expect(error).toMatchObject({
+      type: "not_written",
+      data: { reason: "authorization", written: false },
+    })
+    expect((error as { message: string }).message).toBe(
+      "Settings were not changed. Reopen Models from this project and retry.",
+    )
+    expect(tableExists(path, "model_mappings")).toBe(false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

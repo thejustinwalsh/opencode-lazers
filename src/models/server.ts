@@ -24,6 +24,7 @@ import { readAgentRoutes, readHostAgentFacts } from "./agent-routes.ts"
 import { writeHostAgentFacts } from "./assignment-view.ts"
 import { LAZERS_AGENTS, isAgentSubject } from "./agent-ids.ts"
 import { ModelEvidenceRefresher, createRefreshGate } from "./source-refresh.ts"
+import { panelErrorMessage } from "../panel-error.ts"
 
 /** A background refresh gives up after this long. */
 const BACKGROUND_REFRESH_TIMEOUT_MS = 120_000
@@ -359,6 +360,11 @@ export function registerModelsServer(
     }
   }
   const failure = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+  const writeRefusalMessage = (error: unknown) =>
+    panelErrorMessage(
+      error,
+      "Settings were not changed. Reopen Models from this project and retry.",
+    )
 
   /**
    * Price sources are global, so every project's decision read prices with whichever location
@@ -486,7 +492,7 @@ export function registerModelsServer(
           request = ModelConfigureRPCInputSchema.parse(input)
         } catch (error) {
           return Effect.fail(
-            context.error("not_written", failure(error).message, {
+            context.error("not_written", writeRefusalMessage(error), {
               reason: "validation",
               written: false,
             }),
@@ -508,7 +514,7 @@ export function registerModelsServer(
         }).pipe(
           Effect.catch((error) =>
             Effect.fail(
-              context.error("not_written", failure(error).message, {
+              context.error("not_written", writeRefusalMessage(error), {
                 reason: "authorization",
                 written: false,
               }),
@@ -586,7 +592,7 @@ export function registerModelsServer(
           request = ModelPriceSourceConfigureRPCInputSchema.parse(input)
         } catch (error) {
           return Effect.fail(
-            context.error("not_written", failure(error).message, {
+            context.error("not_written", writeRefusalMessage(error), {
               reason: "validation",
               written: false,
             }),
@@ -607,7 +613,7 @@ export function registerModelsServer(
         }).pipe(
           Effect.catch((error) =>
             Effect.fail(
-              context.error("not_written", failure(error).message, {
+              context.error("not_written", writeRefusalMessage(error), {
                 reason: "authorization",
                 written: false,
               }),
