@@ -120,8 +120,8 @@ export function routeArchitectStream(
     .filter(
       (candidate) =>
         !candidate.session.busy &&
+        candidate.session.providerFailure === undefined &&
         ((candidate.initial ?? false) ||
-          candidate.session.providerFailure !== undefined ||
           cacheWarm(candidate.session, now, options.architectCacheWindowMs) ||
           streamInitial(candidate.session)),
     )
@@ -137,11 +137,9 @@ export function routeArchitectStream(
     return {
       action: "reuse",
       sessionID: selected.id,
-      reason: matching.find((candidate) => candidate.session.id === selected.id)?.session
-        .providerFailure
-        ? "provider-failure"
-        : matching.find((candidate) => candidate.session.id === selected.id)?.initial ||
-            streamInitial(selected)
+      reason:
+        matching.find((candidate) => candidate.session.id === selected.id)?.initial ||
+        streamInitial(selected)
           ? "initial"
           : "warm",
     }
@@ -157,6 +155,16 @@ export function routeArchitectStream(
         left.session.id.localeCompare(right.session.id),
     )[0]?.session
   if (active) return { action: "queue", sessionID: active.id, reason: "active" }
+  const failed = matching
+    .filter(({ session }) => !session.busy && session.providerFailure !== undefined)
+    .toSorted(
+      (left, right) =>
+        right.direct - left.direct ||
+        right.dependent - left.dependent ||
+        (right.session.activityAt ?? 0) - (left.session.activityAt ?? 0) ||
+        left.session.id.localeCompare(right.session.id),
+    )[0]?.session
+  if (failed) return { action: "reuse", sessionID: failed.id, reason: "provider-failure" }
   return {
     action: "fresh",
     sessionID: null,

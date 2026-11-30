@@ -168,6 +168,54 @@ test("a provider admission failure reuses the same cold Architect for retry", ()
   })
 })
 
+test("a warm stream outranks a colder failed stream even with less overlap", () => {
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({
+            id: "failed",
+            activityAt: now - 10 * 60_000,
+            providerFailure: { type: "provider.auth", message: "offline" },
+          }),
+          taskIDs: ["task-1", "task-2"],
+        },
+        {
+          session: architect({ id: "warm", activityAt: now - 1_000 }),
+          taskIDs: ["task-1"],
+        },
+      ],
+      { projectID: "project", directory: "/project", taskIDs: ["task-1", "task-2"] },
+      now,
+      options,
+    ),
+  ).toEqual({ action: "reuse", sessionID: "warm", reason: "warm" })
+})
+
+test("an active stream queues before a failed cold stream", () => {
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({ id: "active", busy: true, activityAt: now - 10 * 60_000 }),
+          taskIDs: ["task-1"],
+        },
+        {
+          session: architect({
+            id: "failed",
+            activityAt: now - 10 * 60_000,
+            providerFailure: { type: "provider.auth", message: "offline" },
+          }),
+          taskIDs: ["task-2"],
+        },
+      ],
+      { projectID: "project", directory: "/project", taskIDs: ["task-1", "task-2"] },
+      now,
+      options,
+    ),
+  ).toEqual({ action: "queue", sessionID: "active", reason: "active" })
+})
+
 test("stream routing prefers the warm Architect with the most direct task overlap", () => {
   const stream = {
     projectID: "project",
