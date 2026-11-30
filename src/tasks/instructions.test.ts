@@ -5,6 +5,8 @@ import { taskInstructions } from "./instructions.ts"
 import { TaskAdviceRecord } from "./advice.ts"
 import { parseProfile } from "../projects/profile.ts"
 import type { ActiveProfile } from "../projects/profile-store.ts"
+import { effectiveScopeModel } from "../runner/scope-narrowing/model.ts"
+import { classifyChange } from "../runner/scope.ts"
 
 const detail = GetOutput.parse({
   status: "found",
@@ -320,6 +322,90 @@ test("task instructions show the scope model: edit, create with purpose, and pro
   )
   expect(instructions).toContain("## Protected (do not touch)\n- src/audit/**")
   expect(instructions).toContain("say why in one line in your final message")
+})
+
+test("exact protected-path releases agree with enforcement without releasing the rest of a glob", () => {
+  if (detail.status !== "found") throw new Error("fixture task missing")
+  const proposal = {
+    ...detail.task.proposal,
+    writeScope: ["src/app.ts"],
+    protectedScope: ["src/private/**", "src/blocked.ts"],
+  }
+  const amendment = { writeScope: ["src/app.ts", "src/private/allowed.ts", "src/blocked.ts"] }
+  const scoped = GetOutput.parse({
+    ...detail,
+    task: { ...detail.task, proposal },
+    activity: [
+      {
+        id: 1,
+        taskID: detail.task.id,
+        event: "SCOPE_AMENDED",
+        payload: JSON.stringify(amendment),
+        createdAt: 1,
+      },
+    ],
+  })
+  const text = taskInstructions(scoped)
+  const protectedText = text
+    .split("## Protected (except the exact paths below)")[1]!
+    .split("## Protected-path exceptions")[0]!
+  expect(protectedText).toContain("src/private/**")
+  expect(protectedText).not.toContain("src/blocked.ts")
+  expect(text).toContain(
+    "## Protected-path exceptions (authorized exact paths)\n- src/private/allowed.ts\n- src/blocked.ts",
+  )
+  expect(text).toContain(
+    "Protected paths are off limits except the exact protected-path exceptions listed above.",
+  )
+  const model = effectiveScopeModel(
+    {
+      writeScope: proposal.writeScope,
+      protectedScope: proposal.protectedScope,
+      createScope: proposal.createScope ?? [],
+    },
+    amendment,
+  )
+  expect(classifyChange({ path: "src/private/allowed.ts", status: "modified" }, model).class).toBe(
+    "in-scope",
+  )
+  expect(classifyChange({ path: "src/private/other.ts", status: "modified" }, model).class).toBe(
+    "protected",
+  )
+  expect(scoped.status === "found" && scoped.task.proposal.protectedScope).toEqual(
+    proposal.protectedScope,
+  )
+})
+
+test("a later narrowing removes a released path from the readable current contract", () => {
+  if (detail.status !== "found") throw new Error("fixture task missing")
+  const proposal = {
+    ...detail.task.proposal,
+    writeScope: ["src/**"],
+    protectedScope: ["src/private/**"],
+  }
+  const events = [
+    { writeScope: ["src/**", "src/private/allowed.ts"] },
+    { writeScope: ["src/app.ts"], baseline: ["src/app.ts"] },
+  ].map((payload, index) => ({
+    id: index + 1,
+    taskID: detail.task.id,
+    event: "SCOPE_AMENDED",
+    payload: JSON.stringify(payload),
+    createdAt: index + 1,
+  }))
+  const scoped = GetOutput.parse({
+    ...detail,
+    task: { ...detail.task, proposal },
+    activity: events,
+  })
+  const text = taskInstructions(scoped)
+  expect(text).toContain(
+    "## Write scope (narrowed by the Architect; replaces the original write scope; specification unchanged)\n- src/app.ts",
+  )
+  expect(text).not.toContain("src/private/allowed.ts")
+  expect(text).not.toContain("Protected-path exceptions")
+  expect(text).toContain("## Protected (do not touch)\n- src/private/**")
+  expect(proposal.writeScope).toEqual(["src/**"])
 })
 
 function activeCargoProfile(unprovenFix = false): ActiveProfile {

@@ -3,6 +3,8 @@ import { TaskProposalSchema } from "../task.ts"
 import { workerVerificationSection } from "../projects/profile-guidance.ts"
 import type { ActiveProfile } from "../projects/profile-store.ts"
 import { taskPersonaInstructions } from "./persona-instructions.ts"
+import { effectiveScopeModel, type ScopeAmendmentRecord } from "../runner/scope-narrowing/model.ts"
+import { patternMatches } from "../runner/scope.ts"
 
 /** Human-readable task instructions for the implementor's readable fetch path. */
 export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): string {
@@ -27,17 +29,38 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
     )
   }
   const amendment = detail.activity?.findLast((event) => event.event === "SCOPE_AMENDED")
-  let amendedScope: string[] = []
-  let narrowed = false
+  let currentAmendment: ScopeAmendmentRecord | undefined
   if (amendment) {
     try {
       const payload = JSON.parse(amendment.payload)
-      amendedScope = TaskProposalSchema.shape.writeScope.parse(payload.writeScope)
-      narrowed = Array.isArray(payload.baseline)
+      currentAmendment = {
+        writeScope: TaskProposalSchema.shape.writeScope.parse(payload.writeScope),
+        ...(payload.baseline === undefined
+          ? {}
+          : {
+              baseline: TaskProposalSchema.shape.writeScope.parse(payload.baseline),
+            }),
+      }
     } catch {
       // Malformed historical metadata must not invent an execution authorization.
     }
   }
+  const scope = effectiveScopeModel(
+    {
+      writeScope: proposal.writeScope,
+      createScope: proposal.createScope ?? [],
+      protectedScope: proposal.protectedScope ?? [],
+    },
+    currentAmendment,
+  )
+  const released = (scope.released ?? []).filter((path) =>
+    scope.protected.some((pattern) => patternMatches(pattern, path)),
+  )
+  const protectedScope = scope.protected.filter((pattern) => !released.includes(pattern))
+  const protection = released.length
+    ? "Protected paths are off limits except the exact protected-path exceptions listed above."
+    : "Protected paths are off limits."
+  const narrowed = scope.strict === true
   const section = (name: string, items: string[]) =>
     items.length ? `\n\n## ${name}\n${items.map((item) => `- ${item}`).join("\n")}` : ""
   const skills = proposal.requirements.skills.map((suggestion) => {
@@ -84,27 +107,25 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
     (narrowed
       ? section(
           "Write scope (narrowed by the Architect; replaces the original write scope; specification unchanged)",
-          amendedScope,
+          [...scope.edit],
         )
-      : section("Write scope", proposal.writeScope)) +
+      : section("Write scope", [...scope.edit])) +
     section(
       "Expected new files and folders (create)",
       (proposal.createScope ?? []).map((entry) => `${entry.path} — ${entry.purpose}`),
     ) +
-    section("Protected (do not touch)", proposal.protectedScope ?? []) +
+    section(
+      released.length ? "Protected (except the exact paths below)" : "Protected (do not touch)",
+      [...protectedScope],
+    ) +
+    section("Protected-path exceptions (authorized exact paths)", released) +
     (narrowed
-      ? "\n\nScope: Only the narrowed write scope and the expected new files and folders above are authorized; nothing beside them is implied. Protected paths are off limits. Ask the Architect to widen the scope before touching anything else."
+      ? `\n\nScope: Only the narrowed write scope and the expected new files and folders above are authorized; nothing beside them is implied. ${protection} Ask the Architect to widen the scope before touching anything else.`
       : proposal.createScope?.length ||
           proposal.protectedScope?.length ||
           proposal.writeScope.length
-        ? "\n\nScope: Write scope lists the existing files you may edit. New files beside them, or in the expected folders above, are fine; put new behavior in a well-named new file instead of growing a large one. Protected paths are off limits. If you must change an existing file outside the write scope, do it only when necessary and say why in one line in your final message."
+        ? `\n\nScope: Write scope lists the existing files you may edit. New files beside them, or in the expected folders above, are fine; put new behavior in a well-named new file instead of growing a large one. ${protection} If you must change an existing file outside the write scope, do it only when necessary and say why in one line in your final message.`
         : "") +
-    (narrowed
-      ? ""
-      : section(
-          "Authorized execution scope (additive amendment; specification unchanged)",
-          amendedScope,
-        )) +
     section("Exclusions", proposal.exclusions) +
     section("Constraints", proposal.constraints) +
     section("Assumptions", proposal.assumptions) +

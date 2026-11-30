@@ -756,9 +756,12 @@ test("scope amendments preserve the specification and recover dependency edits i
   } finally {
     reopenedRepository.close()
   }
-  expect(taskInstructions(await getTaskDetail(f.repository, { taskID: task.id }))).toContain(
-    "Authorized execution scope",
+  const currentInstructions = taskInstructions(
+    await getTaskDetail(f.repository, { taskID: task.id }),
   )
+  // The current scope replaces conflicting original-plus-amendment prose.
+  expect(currentInstructions).toContain("## Write scope\n- a.txt\n- escape.txt")
+  expect(currentInstructions.match(/^- escape\.txt$/gm)).toHaveLength(1)
   expect(
     f.store.activity(planID, task.id).filter((event) => event.event === "SCOPE_AMENDED"),
   ).toHaveLength(1)

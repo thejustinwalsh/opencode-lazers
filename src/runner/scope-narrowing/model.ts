@@ -1,5 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { patternMatches } from "../scope.ts"
+import type { ScopeModel } from "../scope.ts"
+import { TaskProposalSchema } from "../../task.ts"
 
 /**
  * The cumulative `SCOPE_AMENDED` payload fields that decide the edit scope in force. An additive
@@ -31,6 +33,30 @@ export function authoredEditScope(
   amendment: ScopeAmendmentRecord | undefined,
 ): readonly string[] {
   return amendment?.baseline ?? original
+}
+
+/** The same current scope for enforcement, reservations and worker-facing instructions. */
+export function effectiveScopeModel(
+  fields: {
+    writeScope: readonly string[]
+    createScope: readonly { path: string; purpose: string }[]
+    protectedScope: readonly string[]
+  },
+  amendment?: ScopeAmendmentRecord,
+): ScopeModel {
+  const edit = TaskProposalSchema.shape.writeScope.parse(
+    amendedEditScope(fields.writeScope, amendment),
+  )
+  const original = new Set(authoredEditScope(fields.writeScope, amendment))
+  const amended = edit.filter((pattern) => !original.has(pattern))
+  return {
+    edit,
+    amended,
+    create: fields.createScope,
+    protected: fields.protectedScope,
+    released: amended.filter((pattern) => !/[*?{}[\]!]/.test(pattern)),
+    ...(amendment?.baseline ? { strict: true } : {}),
+  }
 }
 
 /**

@@ -51,7 +51,7 @@ import { assertAdoptionReservationAvailable } from "./adoption-reservations.ts"
 import { reservationPatterns, type ScopeModel } from "./scope.ts"
 import {
   amendedEditScope,
-  authoredEditScope,
+  effectiveScopeModel,
   heldReservation,
   narrowingDelivered,
   type ScopeAmendmentRecord,
@@ -3708,20 +3708,7 @@ export class RunnerStore {
         }
       : this.taskScopeFields(taskID)
     const amendment = this.scopeAmendment(taskID)
-    const edit = TaskProposalSchema.shape.writeScope.parse(
-      amendedEditScope(fields.writeScope, amendment),
-    )
-    const original = new Set(authoredEditScope(fields.writeScope, amendment))
-    const amended = edit.filter((pattern) => !original.has(pattern))
-    const protectedScope = fields.protectedScope
-    return {
-      edit,
-      amended,
-      create: fields.createScope,
-      protected: protectedScope,
-      released: amended.filter((pattern) => !/[*?{}[\]!]/.test(pattern)),
-      ...(amendment?.baseline ? { strict: true } : {}),
-    }
+    return effectiveScopeModel(fields, amendment)
   }
   /**
    * Edit plus create: what the task reserves against concurrent work. After a narrowing, the
