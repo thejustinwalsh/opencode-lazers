@@ -1,8 +1,8 @@
 # Ranked source search
 
 Measured 2026-11-30 UTC on Darwin arm64, 10 cores, Bun 1.4.4-canary.1 and ripgrep 16.0.0. The
-working tree was based on `87f4861c7` and included the LZ-316 implementation. These are local
-retrieval measurements, not OpenCode Desktop timings or end-to-end task outcomes.
+working tree was `a5816e248`, including the LZ-316 implementation and bounded-read fixes. These
+are local retrieval measurements, not OpenCode Desktop timings or end-to-end task outcomes.
 
 ## Source reconciliation
 
@@ -20,7 +20,7 @@ relationships, or history retrieval.
 
 ## Fixed-repository measurements
 
-The selected source set contained 899 files and 8,509,321 bytes. The permission callback in this
+The selected source set contained 900 files and 8,519,822 bytes. The permission callback in this
 measurement allowed every path; production calls additionally pay for the host's per-file
 permission check. Search output token counts use Repomix's `o200k_base` tokenizer. Native output
 counts include all `rg` match lines plus a read of the first match's file around that line (up to 20
@@ -28,25 +28,26 @@ lines on each side). The native baseline is intentionally unranked.
 
 | Query                                                           | Ranked search: calls / hits / context tokens / elapsed | Native grep + read: calls / matches / context tokens / elapsed |
 | --------------------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------------------------- |
-| `currentSourceFiles` (cold index)                               | 1 / 5 / 2,445 / 10,275 ms                              | 2 / 5 lines / 410 / 17.1 ms                                    |
-| `Source fact identity conflicts with stored facts` (warm facts) | 1 / 5 / 3,364 / 722 ms                                 | 2 / 1 line / 326 / 18.3 ms                                     |
-| `active profile` (warm facts)                                   | 1 / 5 / 1,768 / 724 ms                                 | 2 / 11 lines / 793 / 18.2 ms                                   |
+| `currentSourceFiles` (cold index)                               | 1 / 7 / 1,699 / 9,042 ms                               | 2 / 5 lines / 413 / 18.6 ms                                    |
+| `Source fact identity conflicts with stored facts` (warm facts) | 1 / 5 / 3,144 / 630 ms                                 | 2 / 1 line / 326 / 17.0 ms                                     |
+| `active profile` (warm facts)                                   | 1 / 8 / 2,828 / 568 ms                                 | 2 / 11 lines / 793 / 16.2 ms                                   |
 
 The search returns ranked declaration and body context immediately; expansion is optional and adds
 one call. The measured native path used `rg -n -F` over the same selected file list, then read the
 first matching file. This comparison is not an apples-to-apples context-quality score: native grep
-is unranked, and its one read is narrower than five ranked contexts. It does establish that this
-implementation is not a grep-latency optimization. Even warm searches reread and hash the full
-selected source set to detect current overlays and check permissions.
+is unranked, and its one read is narrower than the cold call's seven ranked contexts. It does
+establish that this implementation is not a grep-latency optimization. Even warm searches reread
+and hash the full selected source set to detect current overlays and check permissions.
 
-The cold call reported 10,275 ms total elapsed, 25,473 ms process CPU, 9,559 ms in parser/index
-batches, 24,582 ms indexing CPU, 899 parsed files, and 20,931,024 serialized fact-payload bytes.
-A separate cold storage-size pass over the same source set measured the temporary TaskRepository
-database from 425,984 to 51,032,064 bytes: 50,606,080 bytes of SQLite page growth. This is about
-2.4 times the serialized fact payload. Index RSS snapshots in the cold call were 152,552,432 and
-133,481,864 bytes; they are before/after samples, not a peak or a worker-specific memory bound.
+The cold call reported 9,042 ms total elapsed, 22,704 ms process CPU, 8,434 ms in parser/index
+batches, 21,916 ms indexing CPU, 900 parsed files, and 20,974,218 serialized fact-payload bytes.
+The temporary TaskRepository database plus WAL measured 613,888 bytes before indexing; after the
+repository closed, `tasks.sqlite` measured 51,032,064 bytes, a net increase of 50,418,176 bytes.
+That is about 2.4 times the serialized fact payload. Index RSS snapshots in the cold call were
+153,928,616 and 143,639,896 bytes; they are before/after samples, not a peak or a worker-specific
+memory bound.
 
-Warm queries still read 8,509,321 source bytes and hit all 899 parser-fact entries, with zero
+Warm queries still read 8,519,822 source bytes and hit all 900 parser-fact entries, with zero
 reparsed files. The index avoids repeat parsing, but the current implementation does not avoid the
 freshness read/hash pass. Do not infer fewer model tokens, cheaper tasks, or improved completion
 from these retrieval figures.
@@ -68,10 +69,10 @@ from these retrieval figures.
 - Syntax errors, missing grammars and parser failures remain explicit. A symbol-name match is not
   a resolved call/reference edge. Search excludes confidential paths, traversal, symlinks, files
   with binary NUL bytes, invalid UTF-8 and files outside the current source selection.
-- The cold index took about 10.3 seconds on this checkout; a warm query took about 0.72 seconds
-  versus 17–18 ms for the measured native grep/read path. The value delivered here is ranked, source-linked
-  context and direct expansion, not lower latency. Larger repositories and host permission costs
-  may worsen these figures.
+- The cold index took about 9.0 seconds on this checkout; warm queries took about 0.57–0.63 seconds
+  versus 16–19 ms for the measured native grep/read path. The value delivered here is ranked,
+  source-linked context and direct expansion, not lower latency. Larger repositories and host
+  permission costs may worsen these figures.
 
 Production-wired regressions cover ranking, direct expansion, immutable map separation, parser-fact
 reuse, current worktree overlays, revision/filter/worktree staleness, permission revocation,
