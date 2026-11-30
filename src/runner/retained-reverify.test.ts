@@ -26,8 +26,6 @@ import { activateRevision, pinnedProfileRevision } from "../projects/profile-sto
 import { setPause } from "../projects/pause.ts"
 import { registerProject, resetProjectAliasCache } from "../project-key.ts"
 import { TaskRepository } from "../storage.ts"
-import { installExtensions } from "../storage/installation/contract.ts"
-import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { git } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import {
