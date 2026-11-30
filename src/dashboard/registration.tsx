@@ -22,11 +22,7 @@ export function setupDashboard(ctx: Pick<SetupContext<unknown>, "add" | "dialogs
         dialog = undefined
       })
       return (
-        <ctx.ui.Dialog
-          title="LAZERS Dashboard"
-          description="Layout preview · sample data, not live activity"
-          size="x-large"
-        >
+        <ctx.ui.Dialog title="LAZERS Dashboard" description="Sample data" size="x-large">
           <DashboardShell ui={ctx.ui} preferences={preferences} />
         </ctx.ui.Dialog>
       )

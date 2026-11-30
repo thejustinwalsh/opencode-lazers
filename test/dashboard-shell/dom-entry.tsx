@@ -11,9 +11,10 @@ import { render } from "solid-js/web"
 import { setupDashboard } from "../../src/dashboard/registration.tsx"
 import { detailsPaneStyles } from "../../src/details-pane.css.ts"
 import radarStyles from "../../src/radar/panel.css?inline"
+import { NativeDialog } from "./native-dialog.tsx"
 
 /** Browser fixture for the public host seam: deferred mount, dialog chrome and disposal. */
-export function mountDashboard(container: HTMLElement) {
+export function mountDashboard(container: HTMLElement, baselineCss?: string) {
   let mount: (() => void) | undefined
   let unmount: (() => void) | undefined
   let command!: CommandEntry
@@ -39,29 +40,28 @@ export function mountDashboard(container: HTMLElement) {
   }
   const ui: Pick<Ui, "Dialog" | "Icon"> = {
     Dialog: (props) => (
-      <div
-        role="dialog"
-        aria-label={props.title}
-        data-size={props.size}
-        on:keydown={(event) => {
-          if (event.key === "Escape") close()
-        }}
-      >
-        <p>{props.description}</p>
-        <button type="button" onClick={close}>
-          Close
-        </button>
-        {props.children}
-      </div>
+      <NativeDialog
+        {...props}
+        id="dashboard"
+        close={close}
+        description={
+          baselineCss ? "Layout preview · sample data, not live activity" : props.description
+        }
+      />
     ),
-    Icon: () => <span />,
+    // Dashboard's only Ui.Icon is the DetailsPane chevron.
+    Icon: () => (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="m4 6 4 4 4-4" stroke="currentColor" />
+      </svg>
+    ),
   }
   const dispose = createRoot((dispose) => {
     setupDashboard({
       add: (kind: unknown, value: unknown) => {
         if (kind === Command) command = value as CommandEntry
         if (kind === TitlebarItem) titlebar = value as TitlebarEntry
-        if (kind === Style) styles.textContent += String(value)
+        if (kind === Style) styles.textContent += baselineCss ?? String(value)
       },
       dialogs: { open },
       ui,
