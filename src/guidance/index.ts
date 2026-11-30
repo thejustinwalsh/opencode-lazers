@@ -110,7 +110,7 @@ export class GuidanceLedger {
     return `${topic}\u0000${scope}`
   }
 
-  private nativeBoundary(db: Database, sessionID: string): string | undefined {
+  private nativeBoundary(sessionID: string): string | undefined {
     if (this.nativeBoundaries.has(sessionID)) return this.nativeBoundaries.get(sessionID)
     return undefined
   }
@@ -124,7 +124,8 @@ export class GuidanceLedger {
         db
           .query<{ session_id: string }, []>(
             `SELECT session_id FROM guidance_contexts
-             UNION SELECT session_id FROM guidance_deliveries`,
+             UNION SELECT session_id FROM guidance_deliveries
+             LIMIT 32`,
           )
           .all()
           .map((row) => row.session_id),
@@ -159,19 +160,33 @@ export class GuidanceLedger {
   }
 
   private reconcile(db: Database, sessionID: string): { generation: number; known: boolean } {
-    const current = this.nativeBoundary(db, sessionID)
+    const current = this.nativeBoundary(sessionID)
     const row = db
       .query<{ generation: number; boundary: string | null }, [string]>(
         "SELECT generation,boundary FROM guidance_contexts WHERE session_id=?",
       )
       .get(sessionID)
-    if (current === undefined) return { generation: row?.generation ?? 0, known: false }
     const deliveries =
       db
         .query<{ count: number }, [string]>(
           "SELECT count(*) AS count FROM guidance_deliveries WHERE session_id=?",
         )
         .get(sessionID)?.count ?? 0
+    if (current === undefined) {
+      // A session with no persisted delivery is new to this ledger. Its first runbook can be
+      // treated as the current context; sessions with persisted delivery remain unknown until the
+      // host confirms their native boundary.
+      if (!row && deliveries === 0) {
+        this.nativeBoundaries.set(sessionID, NO_COMPACTION)
+        db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(
+          sessionID,
+          0,
+          NO_COMPACTION,
+        )
+        return { generation: 0, known: true }
+      }
+      return { generation: row?.generation ?? 0, known: false }
+    }
     if (!row) {
       const generation = deliveries > 0 ? 1 : 0
       db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(

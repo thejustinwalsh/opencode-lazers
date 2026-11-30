@@ -154,6 +154,10 @@ test("durable delivery knowledge survives restart and follows the native context
   const delivery = new Delivery("architect-1", first)
   expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
   delivery.commit()
+  const newSessionDelivery = new Delivery("new-session", first)
+  expect(newSessionDelivery.once("project-setup")).toBe(runbook("project-setup"))
+  newSessionDelivery.commit()
+  expect(new Delivery("new-session", first).once("project-setup")).toBe(pointer("project-setup"))
   firstRepository.close()
 
   const reopenedRepository = new TaskRepository(path, directory)

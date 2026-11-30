@@ -417,7 +417,9 @@ export function registerProgress(
   refreshBoundaries?: () => Promise<void>,
 ) {
   return Effect.gen(function* () {
-    if (refreshBoundaries) yield* Effect.promise(refreshBoundaries)
+    // Boundary reconciliation is a best-effort startup refresh. It must not delay native hooks or
+    // scheduler work; an unknown session safely renders its full guidance until it is refreshed.
+    if (refreshBoundaries) void refreshBoundaries().catch(() => undefined)
     const listenerID = crypto.randomUUID()
     let observing = true
     let sourceStreamGap = false
