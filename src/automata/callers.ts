@@ -2,8 +2,8 @@ import { processShared } from "../core/process-shared.ts"
 
 type Lookup = (sessionIDs: readonly string[]) => boolean
 
-/** Per OpenCode project id: whether any of these sessions is a run's of one of its Automata. */
-const lookups = () => processShared("automata-callers.v1", () => new Map<string, Lookup>())
+/** Per OpenCode project id, which clones of one repository share: each live core's answer. */
+const lookups = () => processShared("automata-callers.v2", () => new Map<string, Set<Lookup>>())
 
 /**
  * A run in a folder of its own is placed in that folder's OpenCode project, while its panels read the
@@ -12,11 +12,13 @@ const lookups = () => processShared("automata-callers.v1", () => new Map<string,
  */
 export function admitAutomataCallers(projectID: string, lookup: Lookup): () => void {
   const all = lookups()
-  all.set(projectID, lookup)
+  const held = all.get(projectID) ?? new Set()
+  all.set(projectID, held.add(lookup))
   return () => {
-    if (all.get(projectID) === lookup) all.delete(projectID)
+    held.delete(lookup)
+    if (held.size === 0 && all.get(projectID) === held) all.delete(projectID)
   }
 }
 
 export const isAutomataCaller = (projectID: string, sessionIDs: readonly string[]): boolean =>
-  lookups().get(projectID)?.(sessionIDs) ?? false
+  [...(lookups().get(projectID) ?? [])].some((lookup) => lookup(sessionIDs))

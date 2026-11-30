@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { callerSession } from "../projects/read-access.ts"
 import { at, automataFixture } from "./automata.fixture.ts"
-import { admitAutomataCallers } from "./callers.ts"
+import { admitAutomataCallers, isAutomataCaller } from "./callers.ts"
 
 const open: { close(): void }[] = []
 afterEach(() => {
@@ -54,4 +54,16 @@ test("a run's own sessions act for its Automata's project; a claimed or unrelate
   expect(await admitted("prj")).toContain(run)
   replacement()
   expect(await admitted("prj")).toEqual(["ses_local"])
+})
+
+test("two clones that share an OpenCode project id each admit their own runs", () => {
+  const leave = ["ses_a", "ses_b"].map((own) =>
+    admitAutomataCallers("clones", (ids) => ids.includes(own)),
+  )
+  const admits = () => ["ses_a", "ses_b"].map((id) => isAutomataCaller("clones", [id]))
+  expect(admits()).toEqual([true, true])
+  leave[1]!()
+  expect(admits()).toEqual([true, false])
+  leave[0]!()
+  expect(admits()).toEqual([false, false])
 })

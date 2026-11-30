@@ -1,6 +1,6 @@
 type ProjectRecord = { id: string; canonical: string; sandboxes?: readonly string[] }
 /** The shape of a run's folder and what is in it: `<data>/automata/<automata id>/<run id>`. */
-const AUTOMATA_FOLDER = /\/automata\/[0-9a-f-]{36}\/[0-9a-f-]{36}(?:\/|$)/
+const AUTOMATA_FOLDER = /[\\/]automata[\\/][0-9a-f-]{36}[\\/][0-9a-f-]{36}(?:[\\/]|$)/
 const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path)
 
 export function panelProjectIdentity(project: { id: string; canonical: string }) {

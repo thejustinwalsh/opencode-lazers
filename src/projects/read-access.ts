@@ -9,7 +9,7 @@ const isNotFound = (error: unknown) =>
   "_tag" in error &&
   error._tag === "SessionNotFoundError"
 
-const read = (ctx: Pick<Plugin.Context, "session">, sessionID: string) =>
+export const readSession = (ctx: Pick<Plugin.Context, "session">, sessionID: string) =>
   Effect.runPromise(
     ctx.session
       .get({ sessionID: Session.ID.make(sessionID) })
@@ -23,7 +23,7 @@ const read = (ctx: Pick<Plugin.Context, "session">, sessionID: string) =>
  * a run's of one of its Automata, whose own folder is another OpenCode project.
  */
 export async function actsForProject(
-  ctx: Pick<Plugin.Context, "session">,
+  read: (id: string) => Promise<{ parentID?: string | undefined } | null>,
   session: { id: string; projectID: string; parentID?: string | undefined },
   projectID: string,
 ): Promise<boolean> {
@@ -31,7 +31,7 @@ export async function actsForProject(
   const chain = [session.id]
   for (let parentID = session.parentID; parentID && !chain.includes(parentID);) {
     chain.push(parentID)
-    parentID = (await read(ctx, parentID))?.parentID
+    parentID = (await read(parentID))?.parentID
   }
   return isAutomataCaller(projectID, chain)
 }
@@ -42,8 +42,8 @@ export async function callerSession(
   sessionID: string,
   projectID: string,
 ) {
-  const session = await read(ctx, sessionID)
+  const session = await readSession(ctx, sessionID)
   if (!session || session.id !== sessionID || !session.agent) return undefined
-  if (!(await actsForProject(ctx, session, projectID))) return undefined
+  if (!(await actsForProject((id) => readSession(ctx, id), session, projectID))) return undefined
   return { id: session.id, agent: session.agent }
 }

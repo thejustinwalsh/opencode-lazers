@@ -58,6 +58,7 @@ test("a session in a run's folder reads its Automata's project, and no other fol
   const owner = { project: "/repo", projectID: "project" }
   expect(await resolve(folder, named)).toEqual(owner)
   expect(await resolve(`${folder}/nested`, named)).toEqual(owner)
+  expect(await resolve(`C:${folder.replaceAll("/", "\\")}\\nested`, named)).toEqual(owner)
   const own = { project: folder, projectID: "scratch" }
   expect(await resolve(folder)).toEqual(own)
   expect(await resolve(folder, { lazersAutomataProject: "/unknown" })).toEqual(own)
