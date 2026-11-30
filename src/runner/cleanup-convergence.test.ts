@@ -1,3 +1,5 @@
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { allPlans } from "./store-plans.fixture.ts"
 import { expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
@@ -57,6 +59,7 @@ test("a retained verification with recorded complete cleanup is never probed aga
     ])
     const base = git(root, ["rev-parse", "HEAD"])
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     const store = new RunnerStore(repository)
     const proposal = validProposal()
     const task = repository.insert({
@@ -139,6 +142,7 @@ test("a retained verification with recorded complete cleanup is never probed aga
     runtime = undefined
     repository.close()
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     const reopened = new RunnerStore(repository)
     runtime = new TaskRuntime(withFallowConfig(reopened), host, "project", undefined, {
       now: () => clock,
@@ -208,6 +212,7 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
     git(root, ["worktree", "remove", allWorkspaces[38]!])
 
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     let store = new RunnerStore(repository)
     for (let index = 0; index < 38; index++) {
       const proposal = validProposal()
@@ -459,6 +464,7 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
     await runtime.stop()
     repository.close()
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     repository.atomic((db) => {
       db.query("UPDATE runner_leases SET expires_at=0 WHERE project_directory=?").run(root)
     })
@@ -576,6 +582,7 @@ test("bounded native fallback detects an external dirty edit without deleting th
     git(root, ["worktree", "add", "--detach", workspace, base])
 
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     let store = new RunnerStore(repository)
     const proposal = validProposal()
     proposal.objective = "Keep fallback probing bounded while protecting dirty workspaces"
@@ -762,14 +769,15 @@ test("bounded native fallback detects an external dirty edit without deleting th
     expect(existsSync(workspace)).toBe(true)
     expect(removeCalls).toBe(0)
 
-    // F-S4-3: fallback probes must not turn an unchanged hold into new decisions.
+    // F-S4-3: unchanged cleanup must not create new cleanup decisions.
+    // Five-minute QUEUE_REVIEW_REQUESTED notices are a separate required cadence.
     const counts = () => ({
       version: store.plan(planID)!.version,
       transitions: repository!.atomic(
         (db) =>
           db
             .query<{ count: number }, [string]>(
-              "SELECT count(*) count FROM runner_transitions WHERE plan_id=?",
+              "SELECT count(*) count FROM runner_transitions WHERE plan_id=? AND event='CLEANUP_BLOCKED'",
             )
             .get(planID)!.count,
       ),
@@ -777,7 +785,7 @@ test("bounded native fallback detects an external dirty edit without deleting th
         (db) =>
           db
             .query<{ count: number }, [string]>(
-              "SELECT count(*) count FROM runner_outbox WHERE plan_id=?",
+              "SELECT count(*) count FROM runner_outbox WHERE plan_id=? AND json_extract(payload,'$.status')='cleanup-blocked'",
             )
             .get(planID)!.count,
       ),
@@ -794,6 +802,7 @@ test("bounded native fallback detects an external dirty edit without deleting th
     await runtime.stop()
     repository.close()
     repository = new TaskRepository(databasePath, root)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     store = new RunnerStore(repository)
     // The replacement runtime acquires the expired lease of the stopped process.
     repository.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())

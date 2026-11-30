@@ -1,3 +1,4 @@
+import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { existsSync } from "node:fs"
 import { ModelMappingStore } from "../../models/mapping-store.ts"
 import { runbook } from "../../guidance/index.ts"
@@ -54,13 +55,25 @@ export function reviewSessionUnsettled(session: HostSession) {
   )
 }
 
-function reviewPrompt(review: IntegrationReviewRecord) {
+function reviewPrompt(
+  review: IntegrationReviewRecord,
+  shared: ReturnType<typeof cancelledSharedSources>,
+) {
   return [
     "Conduct a fresh adversarial review of this staged integration candidate.",
     `Review ${review.id}, round ${review.round}. Plan ${review.planID}; ${review.scope} scope.`,
     `Target branch ${review.targetBranch}. Reviewed range ${review.baselineHead}..${review.candidateHead}.`,
     `Review worktree: ${review.workspace}`,
     `Participants:\n${JSON.stringify(review.participants, null, 2)}`,
+    ...(shared.length
+      ? [
+          "Cancelled shared tasks retain their existing checkout changes. Review the complete shared candidate, including retained changes outside surviving task scopes. Cancellation is not a request to finish the cancelled task.",
+          ...shared.map(
+            (source) =>
+              `Cancelled task ${source.taskID}; attempt ${source.attemptID}; shared checkout ${source.workspace}; starting commit ${source.startingCommit}.`,
+          ),
+        ]
+      : []),
     `Architect's staging reason: ${review.reason}`,
     ...(review.instructions
       ? [`Architect's instructions for this round: ${review.instructions}`]
@@ -424,7 +437,7 @@ export class IntegrationReviewExecution {
         reviewID: review.id,
         directory,
         model,
-        text: reviewPrompt(review),
+        text: reviewPrompt(review, cancelledSharedSources(this.core.store, review.planID)),
       })
     } catch (error) {
       // A lost response may still have created the session or admitted the prompt: the next tick

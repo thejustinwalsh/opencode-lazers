@@ -47,6 +47,42 @@ completed command to become uncertain when subprocess settlement changes;
 command results and cleanup are retained separately. There is no
 `retry-authorized` check state: a check is re-run by a new retained verification.
 
+## Plan work decisions
+
+`planMachine` (`src/runner/plan-machine.ts`) also evaluates `EVALUATE_WORK` against
+observed nodes, selected candidates, outstanding attempts, reservations and dispatch
+pause. Its ordered guards choose dispatch, active work, reservation wait, failed-task
+review, all-cancelled plan cancellation, combined verification, or a named wait.
+`PlanStep.step` executes this decision through the existing capacity, effect,
+verification and Architect paths. The decision is transient; persisted lifecycle
+states, task history and the database format do not change.
+
+Cancelled nodes do not block their siblings. `remainingIntegrationOrder` omits their
+artifact entries. Isolated work is not merged merely because it was cancelled; shared
+checkout commits remain in later history, per the user's decision. `PLAN_ACCEPTED`
+and the Auditor prompt disclose cancelled shared attempts, and the review range
+includes the full shared delta from the plan base. Cancellation does not require
+finishing the cancelled feature. Declared combined checks and acceptance still run
+on the surviving candidate. When all nodes are cancelled, the existing plan cancellation
+command runs instead of attempting to manufacture an accepted artifact.
+
+`RECONCILE_WORK` releases a current `Task <id>:` plan hold only when that task is
+currently cancelled. It does not release another hold, change a dispatch pause or
+restore an old owner. No historical receipt is required. A residual unpaused queue
+wait goes to the existing `QueueReview`, rather than returning without a review
+request. A cancelled middle task's surviving prerequisites pass to its successors;
+incoming edges remain available if that task is retried. Independent cleanup continues
+past retained work, with one stable plan notice after per-resource observations.
+Existing native events and the shared five-minute fallback drive subsequent
+passes; there is no new polling timer.
+
+`plan-work.test.ts` generates paths with the installed `xstate/graph` and checks
+all work decisions. `plan-work-runtime.test.ts` exercises actual runtime commands,
+SQLite, Git, checks and registered Auditor review using the existing scripted
+`RunnerHost`. It covers cancellation, pause, restart, capacity, dispatch, combined
+verification and integration. Retained unmerged cancelled work remains protected;
+its cleanup wait is not an integration failure.
+
 ## Deleted-worker cancellation defect
 
 Previously, both missing-session branches in `Cancellation.cancelWorkers()` set

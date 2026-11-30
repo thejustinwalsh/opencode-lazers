@@ -1,3 +1,5 @@
+import { installExtensions } from "../../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../../storage/installation/integration-review.ts"
 import { recordCompletedReview } from "../../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -35,6 +37,7 @@ async function cleanupFixture() {
   ])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(dataDirectory, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const task = validProposal()
   task.objective = "Verify cleanup after native project identity drift"

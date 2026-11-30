@@ -8,6 +8,11 @@ import {
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
 import { PlanInput } from "./schema.ts"
+import {
+  planWorkDecision,
+  reconcilePlanWork,
+  withoutCancelledDependencies,
+} from "./plan-machine.ts"
 import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { selectSchedulingCandidates } from "./scheduling-selection.ts"
 import { pendingTaskCancel } from "./task-cancel.ts"
@@ -41,6 +46,7 @@ import type { RuntimeCore } from "./runtime-core.ts"
 
 /** What `PlanStep` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type PlanStepDeps = {
+  cancelPlan: CommandsControl["cancelPlan"]
   advanceAttempt: AttemptAdvance["advanceAttempt"]
   architectRoute: ArchitectOwnership["architectRoute"]
   recordArchitectRoute: ArchitectOwnership["recordArchitectRoute"]
@@ -82,6 +88,7 @@ export type PlanStepDeps = {
  * became `this.requestRetick()`; the private aliases below keep the member bodies identical.
  */
 export class PlanStep {
+  private readonly cancelPlan: PlanStepDeps["cancelPlan"]
   private readonly advanceAttempt: PlanStepDeps["advanceAttempt"]
   private readonly architectRoute: PlanStepDeps["architectRoute"]
   private readonly recordArchitectRoute: PlanStepDeps["recordArchitectRoute"]
@@ -138,6 +145,7 @@ export class PlanStep {
     this.taskDependencyIDs = (...args) => deps.taskDependencyIDs(...args)
     this.taskDependencyIntegration = (...args) => deps.taskDependencyIntegration(...args)
     this.finish = (...args) => deps.finish(...args)
+    this.cancelPlan = (...args) => deps.cancelPlan(...args)
     this.hold = (...args) => deps.hold(...args)
     this.outcome = (...args) => deps.outcome(...args)
     this.holdAbandonedTakeover = (...args) => deps.holdAbandonedTakeover(...args)
@@ -187,20 +195,28 @@ export class PlanStep {
       const planEdges = (input.afterPlans ?? []).filter(cancelledPlan)
       const pause = this.store.dispatchPause(planID)
       const pausedUntil = (pause?.untilPlans ?? []).filter(cancelledPlan)
-      const taskEdges = input.dependencies.filter(
-        (edge) => nodes.find((node) => node.task_id === edge.prerequisite)?.state === "cancelled",
+      const taskEdges = input.dependencies.filter((edge) =>
+        nodes.some((node) => node.state === "cancelled" && node.task_id === edge.prerequisite),
       )
+      const dependencies = withoutCancelledDependencies(input.dependencies, nodes)
       if (planEdges.length || taskEdges.length) {
         this.store.revisePlan(
           plan,
           PlanInput.parse({
             ...input,
             afterPlans: (input.afterPlans ?? []).filter((id) => !planEdges.includes(id)),
-            dependencies: input.dependencies.filter((edge) => !taskEdges.includes(edge)),
+            dependencies,
           }),
           "DEPENDENCY_EDGE_DROPPED",
           {
             planPrerequisites: planEdges,
+            inheritedTaskEdges: dependencies.filter(
+              (edge) =>
+                !input.dependencies.some(
+                  (prior) =>
+                    prior.prerequisite === edge.prerequisite && prior.successor === edge.successor,
+                ),
+            ),
             taskEdges: taskEdges.map((edge) => ({
               prerequisite: edge.prerequisite,
               successor: edge.successor,
@@ -210,6 +226,10 @@ export class PlanStep {
         for (const edge of taskEdges)
           db.query(
             "DELETE FROM runner_dependencies WHERE plan_id=? AND prerequisite=? AND successor=?",
+          ).run(planID, edge.prerequisite, edge.successor)
+        for (const edge of dependencies)
+          db.query(
+            "INSERT OR IGNORE INTO runner_dependencies(plan_id,prerequisite,successor) VALUES(?,?,?)",
           ).run(planID, edge.prerequisite, edge.successor)
       }
       if (pause && pausedUntil.length) {
@@ -233,6 +253,27 @@ export class PlanStep {
           },
           true,
         )
+      const current = this.store.plan(planID)!
+      const next = reconcilePlanWork(current.state, {
+        nodes,
+        reason: current.reason,
+        selected: 0,
+        outstanding: 0,
+        reservations: 0,
+        paused: Boolean(this.store.effectiveDispatchPause(planID)),
+      })
+      if (next !== current.state) {
+        db.query(
+          "UPDATE runner_plans SET state=lz_runner_transition('plan',state,?),reason=NULL,version=version+1 WHERE id=?",
+        ).run(next, planID)
+        this.store.record(planID, null, "CANCELLED_TASK_HOLD_RELEASED", {
+          taskID: nodes.find(
+            (node) =>
+              node.state === "cancelled" && current.reason?.startsWith(`Task ${node.task_id}: `),
+          )?.task_id,
+          previousReason: current.reason,
+        })
+      }
       this.releaseLegacyDependencyHold(plan.id)
       return this.store.plan(planID)!
     })
@@ -314,6 +355,28 @@ export class PlanStep {
       )
     })
   }
+  private cancelSettledPlan(planID: string, fence: number) {
+    return this.store.fenced(this.owner, fence, (db) => {
+      const current = this.store.plan(planID)!
+      const decision = planWorkDecision(
+        {
+          nodes: this.store.nodes(planID),
+          selected: 0,
+          outstanding: this.store
+            .attempts(planID)
+            .filter((a) => ["preparing", "running", "verifying"].includes(a.state)).length,
+          reservations: 0,
+          paused: Boolean(this.store.effectiveDispatchPause(planID)),
+        },
+        current.state,
+      )
+      if (decision?.kind !== "cancel") return false
+      this.cancelPlan(db, current, "runtime", "Every task in this plan was cancelled")
+      this.requestRetick()
+      return true
+    })
+  }
+
   async step(initialPlan: PlanRow, fence: number) {
     let plan = this.store.plan(initialPlan.id)
     if (!plan) return
@@ -510,6 +573,9 @@ export class PlanStep {
         return
       }
     }
+    // Attempt advancement may have settled a cancellation since the first edge reconciliation.
+    plan = this.reconcileCancelledDependencies(plan.id, fence)
+    if (this.cancelSettledPlan(plan.id, fence)) return
     if (plan.state === "blocked") return
 
     let rawInput = JSON.parse(plan.body)
@@ -609,7 +675,21 @@ export class PlanStep {
       const node = ready.find((candidate) => candidate.task_id === taskID)
       return node ? [node] : []
     })
-    if (selected.length) {
+    const outstanding = this.store
+      .attempts(plan.id)
+      .filter((attempt) => ["preparing", "running", "verifying"].includes(attempt.state))
+    let decision = planWorkDecision(
+      {
+        nodes,
+        selected: selected.length,
+        outstanding: outstanding.length,
+        reservations: selection.holds.size,
+        paused: Boolean(held),
+      },
+      plan.state,
+    )
+    if (!decision) return
+    if (decision.kind === "dispatch") {
       const admissionRequests = new Map<string, string>()
       for (const node of selected) {
         const attemptNumber =
@@ -640,9 +720,6 @@ export class PlanStep {
       )
       return
     }
-    const outstanding = this.store
-      .attempts(plan.id)
-      .filter((attempt) => ["preparing", "running", "verifying"].includes(attempt.state))
     await this.delegatedAgentCapacity.cancelRunnerQueue(
       plan.id,
       outstanding
@@ -653,7 +730,25 @@ export class PlanStep {
         )
         .map((attempt) => attempt.task_id),
     )
-    if (outstanding.length) {
+    const current = this.store.plan(plan.id)!
+    if (current.version !== plan.version || current.state !== "running") {
+      this.requestRetick()
+      return
+    }
+    decision = planWorkDecision(
+      {
+        nodes: this.store.nodes(plan.id),
+        selected: 0,
+        outstanding: this.store
+          .attempts(plan.id)
+          .filter((a) => ["preparing", "running", "verifying"].includes(a.state)).length,
+        reservations: selection.holds.size,
+        paused: Boolean(this.store.effectiveDispatchPause(plan.id)),
+      },
+      current.state,
+    )
+    if (!decision) return
+    if (decision.kind === "active") {
       // A takeover moves only while its Architect works: the queue review wakes an idle one.
       const takenOver = outstanding.some(
         (attempt) => attempt.state === "running" && isTakeoverAttempt(attempt.policy),
@@ -667,23 +762,34 @@ export class PlanStep {
         }
       return
     }
-    const failed = nodes.find((n) =>
-      ["failed", "cancelled", "exhausted", "blocked"].includes(n.state),
-    )
-    if (failed) {
-      this.hold(plan, `Task ${failed.task_id}: ${failed.reason ?? failed.state}`)
+    if (decision.kind === "blocked") {
+      const blocked = decision
+      this.store.fenced(this.owner, fence, () => {
+        const latest = this.store.plan(plan!.id)!
+        if (latest.version !== current.version || latest.state !== "running") {
+          this.requestRetick()
+          return
+        }
+        this.hold(latest, `Task ${blocked.taskID}: ${blocked.reason}`)
+      })
       return
     }
-    if (nodes.every((n) => n.state === "accepted" || n.state === "incorporated")) {
+    if (decision.kind === "cancel") {
+      this.cancelSettledPlan(plan.id, fence)
+      return
+    }
+    if (decision.kind === "finish") {
       await this.timed("step:finish", () => this.finish(plan!, fence))
       return
     }
-    if (selection.holds.size) {
+    if (decision.kind === "reservations") {
       const reservationTaskIDs = [...selection.holds.values()].flatMap(
         (hold) => hold.reservationTaskIDs,
       )
       return { planID: plan.id, reservationTaskIDs: [...new Set(reservationTaskIDs)].sort() }
     }
+    if (decision.kind === "wait" && decision.wake === "queue-review")
+      return { planID: plan.id, state: plan.state }
   }
 
   private async dispatchCandidate(

@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite"
-import { terminalPlanStates as terminal } from "./plan-control.ts"
 import type { CommandInput } from "./schema.ts"
 import type { PlanRow, RunnerStore } from "./store.ts"
 
@@ -62,7 +61,7 @@ export function requestTaskCancel(
     )
   const node = store.nodes(plan.id).find((candidate) => candidate.task_id === taskID)
   if (!node) throw new Error(`Task ${taskID} is not part of this plan`)
-  if (terminal.has(node.state))
+  if (["accepted", "incorporated", "cancelled"].includes(node.state))
     throw new Error(`Task ${taskID} is already ${node.state}; there is nothing to cancel`)
   const latest = store
     .attempts(plan.id)
@@ -79,6 +78,12 @@ export function requestTaskCancel(
   })
   cancelTakeovers(taskID, reason)
   if (!active) {
+    if (plan.state === "blocked" && node.reason && plan.reason === node.reason) {
+      db.query(
+        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+      ).run(plan.id)
+      store.record(plan.id, taskID, "CANCELLED_TASK_HOLD_RELEASED", { previousReason: plan.reason })
+    }
     store.move(plan.id, taskID, "CANCEL")
     store.record(plan.id, taskID, TASK_CANCEL_SETTLED, { attemptID: null })
   }

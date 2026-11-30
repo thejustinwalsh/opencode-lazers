@@ -65,7 +65,15 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
     terminal: ["superseded"],
   },
   plan: {
-    observable: ["blocked", "accepted", "cancelled", "cleanup-blocked", "integrated"],
+    observable: [
+      "blocked",
+      "accepted",
+      "cancelled",
+      "cleanup-blocked",
+      "integrated",
+      "EVALUATE_WORK",
+      "RECONCILE_WORK",
+    ],
     architect: ["running", "cancelling", "cleaning"],
     terminal: ["integrated"],
   },

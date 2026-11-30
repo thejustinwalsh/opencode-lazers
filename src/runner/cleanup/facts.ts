@@ -111,7 +111,7 @@ function readCleanupFacts(
   }
   const removalsByWorkspace = new Map<string, EffectRow[]>()
   for (const effect of effects) {
-    if (effect.kind !== "worktree-remove") continue
+    if (effect.kind !== "worktree-remove" || effect.state === "failed") continue
     const workspace = jsonWorkspace(effect.payload)
     if (workspace === undefined) continue
     const entries = removalsByWorkspace.get(workspace) ?? []

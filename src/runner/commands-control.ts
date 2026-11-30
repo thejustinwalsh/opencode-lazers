@@ -269,8 +269,12 @@ export class CommandsControl {
       return requestTaskCancel(db, this.store, plan, command, caller, (taskID, reason) =>
         this.takeovers.cancelForTask(plan.id, taskID, reason),
       )
+    return this.cancelPlan(db, plan, caller, command.reason)
+  }
+  /** Shared transactional cancellation; runtime does not impersonate an Architect. */
+  cancelPlan(db: Database, plan: PlanRow, caller: string, reason?: string) {
     this.store.cancelAdoptions(plan.id, "Cancellation requested")
-    this.takeovers.cancelForPlan(plan.id, command.reason ?? "Cancellation requested")
+    this.takeovers.cancelForPlan(plan.id, reason ?? "Cancellation requested")
     for (const operation of activeRetainedVerifications(db, this.directory, plan.id)) {
       saveRetainedVerification(db, {
         ...operation,
@@ -295,11 +299,11 @@ export class CommandsControl {
     // Stop admission now. In-flight work remains running until interruption is proven.
     db.query(
       "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cancelling'),reason=?,version=version+1 WHERE id=?",
-    ).run(command.reason ?? "Cancellation requested", plan.id)
+    ).run(reason ?? "Cancellation requested", plan.id)
     for (const node of this.store.nodes(plan.id))
       if (!terminal.has(node.state) && node.state !== "running" && node.state !== "verifying")
         this.store.move(plan.id, node.task_id, "CANCEL")
-    this.store.record(plan.id, null, "CANCEL_REQUESTED", { caller, reason: command.reason })
+    this.store.record(plan.id, null, "CANCEL_REQUESTED", { caller, reason: reason })
     return { status: "cancelling", version: this.store.plan(plan.id)!.version }
   }
   commandRun(db: Database, ctx: CommandContext, plan: PlanRow) {
