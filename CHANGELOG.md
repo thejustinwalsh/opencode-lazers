@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 - Prepared, unpublished
+
+### Added
+
+- Changes comparisons with pinned source, symbol-backed sections, anchored discussions,
+  and integration history. Structural diff, complexity, duplication and secret analysis
+  run from shipped WebAssembly producers.
+- Native Auditor integration review before Architect records a landing.
+- Automatic transactional startup upgrades, with retained task, attempt, review, audit,
+  comparison and settings history.
+- Project setup, agent supplements and assignments, hierarchical delegated-agent
+  capacity, and updated Settings, Tasks, Radar and Trajectory controls.
+- Installed-package upgrade, rollback/retry and Fallow mutation smoke qualification.
+
+### Release status
+
+This is preparation, not publication or a completed live qualification. See
+[the prepared release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.0.md) for installation boundaries
+and outstanding Desktop, audio and private-copy preservation checks.
+
 ## 0.2.1 - 2026-11-28
 
 ### Fixed

@@ -16,6 +16,21 @@ The publish job grants `id-token: write`, runs on a GitHub-hosted Ubuntu runner,
 
 ## Cut a version
 
+For preparation without publication, stop before creating a tag. After setting
+the manifest and notes, run:
+
+```sh
+bun run package:release v0.3.0 .cache/release-qualification-0.3.0
+```
+
+The existing packer builds server/GUI, stages the pinned dependencies, packs and
+clean-installs with `--ignore-scripts`, then verifies the staged inventory and
+installed producer/upgrade contracts. It writes `qualification.json` beside the
+archive, including installed test output; a failed run records failure and does
+not deliver a newly qualified archive. Use a fresh output directory per run.
+Neither a successful pack nor the receipt qualifies live Desktop/audio behavior.
+Record those observations separately before a release decision.
+
 1. Integrate the intended changes. Set `package.json` to the release version.
 2. Write human-facing notes in `docs/releases/VERSION.md` or the matching `CHANGELOG.md` section. The workflow falls back to grouped Git history when neither exists.
 3. Run `bun run verify` and the relevant behavior tests, then commit the version and notes.

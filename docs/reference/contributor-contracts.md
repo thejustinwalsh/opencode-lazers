@@ -1,6 +1,8 @@
 # Contributor contracts
 
-Use this reference when you change LAZERS. It describes the current package contracts for v0.1.0. Read the linked source and design records before changing a contract.
+Use this reference when you change LAZERS. It describes current package contracts,
+including the prepared, unpublished 0.3.0 candidate. Read the linked source and
+design records before changing a contract.
 
 ## Package boundary
 
