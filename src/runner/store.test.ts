@@ -985,7 +985,8 @@ test("F-S4-2 live reservations and runnable pages survive more than 1000 retaine
   const receipt = f.store.submit(f.input, "owner")
   const taskID = f.input.nodes[0]!.taskID
   f.store.atomic((db) => {
-    const clone = db.query(`INSERT INTO runner_plans
+    const clone =
+      db.query(`INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
       SELECT ?,project_directory,owner,revision,version,?,json_set(body,'$.priority',?),model,reason,artifact
       FROM runner_plans WHERE id=?`)
     for (let i = 0; i < 1005; i++) clone.run(`history-${i}`, "integrated", 100, receipt.planID)
@@ -1025,7 +1026,8 @@ test("F-S4-2 transitive dependent ownership is found outside the display window"
     id: crypto.randomUUID(),
   })
   f.store.atomic((db) => {
-    const clone = db.query(`INSERT INTO runner_plans
+    const clone =
+      db.query(`INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
       SELECT ?,project_directory,owner,revision,version,'integrated',json_set(body,'$.priority',100),model,reason,artifact
       FROM runner_plans WHERE id=?`)
     for (let i = 0; i < 1005; i++) clone.run(`history-${i}`, receipt.planID)
@@ -1062,7 +1064,7 @@ test("terminal cleanup discovery includes plans outside the display limit", () =
   const cancelled = crypto.randomUUID()
   f.repository.atomic((db) => {
     const insert = db.query(
-      "INSERT INTO runner_plans VALUES(?,?,?,1,1,'accepted',?,NULL,NULL,NULL)",
+      "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'accepted',?,NULL,NULL,NULL)",
     )
     for (let index = 0; index < 1_001; index++)
       insert.run(crypto.randomUUID(), f.projectDirectory, "owner", JSON.stringify({ priority: 1 }))
@@ -1120,7 +1122,7 @@ test("delivery reads pending notices in insertion order, scoped to the project, 
   f.store.atomic((db) => {
     for (const id of [second.planID, foreign.planID])
       db.query(
-        `INSERT INTO runner_plans
+        `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
         SELECT ?,project_directory,owner,revision,version,state,body,model,reason,artifact
         FROM runner_plans WHERE id=?`,
       ).run(id, first.planID)
@@ -1265,12 +1267,9 @@ function revisions(store: RunnerStore, planID: string) {
 function seedLegacyPlan(store: RunnerStore, projectDirectory: string, body: string) {
   const planID = crypto.randomUUID()
   store.atomic((db) => {
-    db.query("INSERT INTO runner_plans VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)").run(
-      planID,
-      projectDirectory,
-      "legacy-owner",
-      body,
-    )
+    db.query(
+      "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
+    ).run(planID, projectDirectory, "legacy-owner", body)
     db.query("INSERT INTO runner_plan_revisions VALUES(?,1,?,?,?)").run(
       planID,
       body,
@@ -1581,7 +1580,8 @@ test("runnable plan paging returns scheduling columns, not plan bodies", () => {
   const f = fixture("runnable-heads")
   const receipt = f.store.submit(f.input, "owner")
   f.store.atomic((db) => {
-    const clone = db.query(`INSERT INTO runner_plans
+    const clone =
+      db.query(`INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
       SELECT ?,project_directory,owner,revision,version,'running',json_set(body,'$.padding',?),model,reason,artifact
       FROM runner_plans WHERE id=?`)
     for (let index = 0; index < 30; index++)

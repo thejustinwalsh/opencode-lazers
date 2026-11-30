@@ -15,6 +15,8 @@ export function GambitDeliveryControls(props: {
   const [open, setOpen] = createSignal(false)
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
+  const isCurrentSession = (session: ReturnType<typeof props.context.sessions.current>) =>
+    !lifetime.signal.aborted && props.context.sessions.current() === session
   const configure = async (policy: { enabled: boolean; trials: boolean }) => {
     const session = props.context.sessions.current()
     if (!session?.location || busy()) return
@@ -31,13 +33,12 @@ export function GambitDeliveryControls(props: {
           ]),
         },
       )
-      if (lifetime.signal.aborted || props.context.sessions.current() !== session) return
+      if (!isCurrentSession(session)) return
       if (!result.ok) throw new Error(result.message)
       await props.refresh()
       setError("")
     } catch (cause) {
-      if (!lifetime.signal.aborted && props.context.sessions.current() === session)
-        setError(String(cause))
+      if (isCurrentSession(session)) setError(String(cause))
     } finally {
       setBusy(false)
     }

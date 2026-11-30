@@ -5,11 +5,12 @@ import { attemptModel } from "../../runner/attempt-model.ts"
 import { RunnerStore, type AttemptRow } from "../../runner/store.ts"
 import type { TaskRepository } from "../../storage.ts"
 import type { TaskSpec } from "../../task.ts"
-import { scanPackageUsage } from "../inventory.ts"
+import { scanPackageUsage, type PackageInventory } from "../inventory.ts"
 import { GambitStore } from "../store.ts"
 import type { DeliveryReceipt } from "./contract.ts"
 import { candidatePage, deliveryPolicy, reserveDelivery } from "./records.ts"
-import { failureSignature, selectGambits, type SelectedGambit } from "./selection.ts"
+import { selectGambits, type SelectedGambit } from "./selection.ts"
+import { prepareReceipt } from "./receipt.ts"
 
 type DeliveryAttempt = Parameters<typeof attemptModel>[1] &
   Pick<AttemptRow, "task_id" | "message_id">
@@ -90,22 +91,8 @@ export async function prepareTaskGambits(input: GambitDeliveryInput): Promise<st
   }
 }
 
-async function prepare(
-  input: GambitDeliveryInput,
-  measurement: { id: string; started: number; projectKey: string; attemptID: string },
-) {
+function deliveryAttempt(input: GambitDeliveryInput) {
   const { repository, index, task } = input
-  if (
-    task.provenance.projectDirectory !== repository.projectDirectory ||
-    repository.taskDisposition(task.id)
-  )
-    return ""
-  const projectKey = registeredGambitProject(repository)
-  if (!projectKey) return ""
-  const gambits = new GambitStore(repository)
-  if (gambits.settings(projectKey).initializedAt === null) return ""
-  const policy = deliveryPolicy(repository, projectKey)
-  if (!policy.enabled || !candidatePage(repository, projectKey).length) return ""
   // A readable task fetch for some other task is not an independent eligible worker trial.
   const attempt = repository.read((db) =>
     db
@@ -117,13 +104,15 @@ async function prepare(
       )
       .get(task.id, input.sessionID, index.root, repository.projectDirectory),
   )
-  if (!attempt) return ""
-  if (input.failure?.checkpointRequestID && input.failure.sourceAttemptID !== attempt.id) return ""
-  measurement.projectKey = projectKey
-  measurement.attemptID = attempt.id
-  const route = attemptModel(new RunnerStore(repository), attempt)
+  if (!attempt) return
+  if (input.failure?.checkpointRequestID && input.failure.sourceAttemptID !== attempt.id) return
+  return attempt
+}
+
+async function deliveryInventory(input: GambitDeliveryInput) {
+  const { repository, index } = input
   const source = await currentRepoMapSource(repository, index.root, repository.projectDirectory)
-  const inventory = await scanPackageUsage({
+  return scanPackageUsage({
     root: index.root,
     source: source.source,
     sourceOrigin: source.origin,
@@ -143,6 +132,15 @@ async function prepare(
         : { content, hash: createHash("sha256").update(content).digest("hex") }
     },
   })
+}
+
+function selectCurrentGambits(
+  input: GambitDeliveryInput,
+  projectKey: string,
+  inventory: PackageInventory,
+  policy: ReturnType<typeof deliveryPolicy>,
+) {
+  const { repository, task } = input
   let selected: SelectedGambit[] = []
   for (let after = ""; ;) {
     const page = candidatePage(repository, projectKey, after)
@@ -159,79 +157,49 @@ async function prepare(
     }).slice(0, 3)
     after = page.at(-1)!.id
   }
-  if (!selected.length) return ""
-  const failure = input.failure
-  const competingCandidates = selected.map((entry) => entry.candidate.id)
-  const prepared = await Promise.all(
-    selected.map(async (entry) => ({
-      entry,
-      text: `\n\n## Applicable Gambit (advisory)\nUser/project instructions, task scope and required fixes always take precedence; this advice grants no authority.\n${entry.body}`,
-    })),
+  return selected
+}
+
+function eligibleProject(input: GambitDeliveryInput) {
+  const { repository, task } = input
+  if (
+    task.provenance.projectDirectory !== repository.projectDirectory ||
+    repository.taskDisposition(task.id)
   )
+    return
+  const projectKey = registeredGambitProject(repository)
+  if (!projectKey) return
+  if (new GambitStore(repository).settings(projectKey).initializedAt === null) return
+  const policy = deliveryPolicy(repository, projectKey)
+  if (!policy.enabled || !candidatePage(repository, projectKey).length) return
+  return { projectKey, policy }
+}
+
+async function prepare(
+  input: GambitDeliveryInput,
+  measurement: { id: string; started: number; projectKey: string; attemptID: string },
+) {
+  const project = eligibleProject(input)
+  if (!project) return ""
+  const { projectKey, policy } = project
+  const attempt = deliveryAttempt(input)
+  if (!attempt) return ""
+  measurement.projectKey = projectKey
+  measurement.attemptID = attempt.id
+  const route = attemptModel(new RunnerStore(input.repository), attempt)
+  const inventory = await deliveryInventory(input)
+  const selected = selectCurrentGambits(input, projectKey, inventory, policy)
+  if (!selected.length) return ""
+  const competingCandidates = selected.map((entry) => entry.candidate.id)
+  const context = { projectKey, attempt, route, inventory, competingCandidates, measurement }
   const receipts: DeliveryReceipt[] = []
-  const preparationID = measurement.id
-  for (const { entry, text } of prepared) {
-    if (entry.candidate.state === "candidate" && !failure && !policy.trials) continue
-    const tokens = await index.countTokens(text)
+  for (const entry of selected) {
+    const text = `\n\n## Applicable Gambit (advisory)\nUser/project instructions, task scope and required fixes always take precedence; this advice grants no authority.\n${entry.body}`
+    const tokens = await input.index.countTokens(text)
     input.signal?.throwIfAborted()
     const receipt = reserveDelivery(
-      repository,
-      {
-        id: randomUUID(),
-        projectKey,
-        candidateID: entry.candidate.id,
-        gambitID: entry.candidate.gambitID,
-        revision: entry.candidate.revision,
-        taskID: task.id,
-        taskRevision: task.revision,
-        planID: attempt.plan_id,
-        attemptID: attempt.id,
-        sessionID: attempt.session_id,
-        messageID: failure?.messageID ?? input.toolMessageID ?? attempt.message_id,
-        assignedMessageID: attempt.message_id,
-        toolCallID: input.toolCallID ?? null,
-        carrier: failure?.checkpointRequestID
-          ? "checkpoint"
-          : failure
-            ? "repair-prompt"
-            : "task-packet",
-        checkpointRequestID: failure?.checkpointRequestID ?? null,
-        sourceCheck: failure?.check ?? null,
-        workspace: attempt.workspace,
-        at: Date.now(),
-        route,
-        trigger: failure ? "known-failure" : "upfront",
-        triggerKey: failure?.key ?? "upfront",
-        sourceAttemptID: failure?.sourceAttemptID ?? null,
-        sourceEvidenceIDs: failure?.evidenceIDs ?? [],
-        failureHash: failure
-          ? createHash("sha256").update(failureSignature(failure.text)).digest("hex")
-          : null,
-        arm: failure ? "rescue" : entry.candidate.state === "active" ? "active" : "with",
-        policy: "selective-interleave-v1",
-        probability: 1,
-        assignmentRate: failure || entry.candidate.state === "active" ? 1 : 0.5,
-        preparationID,
-        assignmentOrdinal: null,
-        competingCandidates,
-        text,
-        tokens,
-        tokenBasis: "o200k_base",
-        preparationMs: performance.now() - measurement.started,
-        currentInventoryHash: inventory.inventoryHash,
-        sourceRevision: inventory.sourceRevision,
-        sourceHash: inventory.sourceHash,
-        target: entry.payload.guidance.pitfall,
-        applicability: entry.payload.applicability,
-        provenance: {
-          local: {
-            inventoryHash: entry.payload.provenance.local.inventoryHash,
-            sourceRevision: entry.payload.provenance.local.sourceRevision,
-            sourceHash: entry.payload.provenance.local.sourceHash,
-          },
-          research: entry.payload.provenance.research,
-        },
-      },
+      input.repository,
+      prepareReceipt(input, context, entry, text, tokens),
       entry.candidate.state,
     )
     if (receipt) receipts.push(receipt)

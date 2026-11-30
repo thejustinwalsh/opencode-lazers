@@ -1,4 +1,5 @@
 import type { TaskRepository } from "../../storage.ts"
+import type { Database } from "bun:sqlite"
 import type { GambitCandidate } from "../store.ts"
 import { DeliveryReceipt } from "./contract.ts"
 
@@ -122,6 +123,54 @@ export function lookupPage(
   )
 }
 
+function currentCandidate(
+  db: Database,
+  receipt: DeliveryReceipt,
+  candidateState: GambitCandidate["state"],
+) {
+  const current = db
+    .query<{ state: string }, [string]>(
+      `SELECT c.state FROM gambit_candidates c WHERE c.id=? AND NOT EXISTS(
+        SELECT 1 FROM gambit_candidates n WHERE n.project_key=c.project_key AND n.gambit_id=c.gambit_id AND n.revision>c.revision)`,
+    )
+    .get(receipt.candidateID)
+  return current && current.state === candidateState && current.state !== "retired"
+}
+
+function alreadyReserved(db: Database, receipt: DeliveryReceipt) {
+  return db
+    .query(
+      "SELECT 1 FROM gambit_deliveries WHERE candidate_id=? AND task_id=? AND task_revision=? AND attempt_id=? AND (trigger_key=? OR ?='upfront') LIMIT 1",
+    )
+    .get(
+      receipt.candidateID,
+      receipt.taskID,
+      receipt.taskRevision,
+      receipt.attemptID,
+      receipt.triggerKey,
+      receipt.trigger,
+    )
+}
+
+function assignArm(db: Database, receipt: DeliveryReceipt) {
+  const assigned = { ...receipt }
+  if (assigned.arm !== "with") return assigned
+  const count = db
+    .query<{ count: number }, [string]>(
+      "SELECT COUNT(*) AS count FROM gambit_deliveries WHERE candidate_id=? AND json_extract(receipt_json,'$.trigger')='upfront'",
+    )
+    .get(receipt.candidateID)!.count
+  assigned.assignmentOrdinal = count
+  // Alternation is explicit, not randomized evidence; evaluation must account for time/order.
+  assigned.arm = count % 2 === 0 ? "with" : "without"
+  assigned.probability = assigned.arm === "with" ? 1 : 0
+  if (assigned.arm === "without") {
+    assigned.text = ""
+    assigned.tokens = 0
+  }
+  return assigned
+}
+
 /** One transaction assigns eligible real work and reserves exact exposure across rereads/reloads. */
 export function reserveDelivery(
   repository: TaskRepository,
@@ -129,49 +178,14 @@ export function reserveDelivery(
   candidateState: GambitCandidate["state"],
 ) {
   return repository.atomic((db) => {
-    const current = db
-      .query<{ state: string }, [string]>(
-        `SELECT c.state FROM gambit_candidates c WHERE c.id=? AND NOT EXISTS(
-        SELECT 1 FROM gambit_candidates n WHERE n.project_key=c.project_key AND n.gambit_id=c.gambit_id AND n.revision>c.revision)`,
-      )
-      .get(receipt.candidateID)
-    if (!current || current.state !== candidateState || current.state === "retired")
-      return undefined
-    const present = db
-      .query(
-        "SELECT 1 FROM gambit_deliveries WHERE candidate_id=? AND task_id=? AND task_revision=? AND attempt_id=? AND (trigger_key=? OR ?='upfront') LIMIT 1",
-      )
-      .get(
-        receipt.candidateID,
-        receipt.taskID,
-        receipt.taskRevision,
-        receipt.attemptID,
-        receipt.triggerKey,
-        receipt.trigger,
-      )
-    if (present) return undefined
+    if (!currentCandidate(db, receipt, candidateState) || alreadyReserved(db, receipt)) return
     const policy = deliveryPolicy(repository, receipt.projectKey)
     if (
       !policy.enabled ||
       (candidateState === "candidate" && receipt.trigger === "upfront" && !policy.trials)
     )
       return undefined
-    const assigned = { ...receipt }
-    if (assigned.arm === "with") {
-      const count = db
-        .query<{ count: number }, [string]>(
-          "SELECT COUNT(*) AS count FROM gambit_deliveries WHERE candidate_id=? AND json_extract(receipt_json,'$.trigger')='upfront'",
-        )
-        .get(receipt.candidateID)!.count
-      assigned.assignmentOrdinal = count
-      // Alternation is explicit, not randomized evidence; evaluation must account for time/order.
-      assigned.arm = count % 2 === 0 ? "with" : "without"
-      assigned.probability = assigned.arm === "with" ? 1 : 0
-      if (assigned.arm === "without") {
-        assigned.text = ""
-        assigned.tokens = 0
-      }
-    }
+    const assigned = assignArm(db, receipt)
     db.query(
       `INSERT INTO gambit_deliveries
       (id,project_key,candidate_id,task_id,task_revision,attempt_id,session_id,message_id,trigger_key,created_at,receipt_json)

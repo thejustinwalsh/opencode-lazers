@@ -300,9 +300,7 @@ export class TaskRuntime {
       dataDirectory: this.dataDirectory,
       now: this.now,
       progress: this.progress,
-      ...(options.gambitRepairGuidance
-        ? { gambitRepairGuidance: options.gambitRepairGuidance }
-        : {}),
+      gambitRepairGuidance: options.gambitRepairGuidance,
       ...this.planWorkspaceCoreDependencies(),
     }
     this.journal = new RuntimeJournal(this.core, {

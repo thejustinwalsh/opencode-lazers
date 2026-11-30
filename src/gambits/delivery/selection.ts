@@ -99,48 +99,64 @@ function instructionConflict(task: TaskSpec, action: string) {
 }
 
 /** Applicability and authority filter BEFORE lexical ranking. No model call or catalog fallback. */
-export function selectGambits(input: {
+type SelectionInput = {
   candidates: GambitCandidate[]
   projectKey: string
   inventory: PackageInventory
   task: TaskSpec
   instructions: string
   failure?: string
-}): SelectedGambit[] {
+}
+
+function guidanceAllowed(input: SelectionInput, payload: DeliveryPayload) {
+  const { action, pitfall } = payload.guidance
+  if (
+    !action.trim() ||
+    normalized(input.instructions).includes(normalized(action)) ||
+    instructionConflict(input.task, action)
+  )
+    return false
+  return !input.failure || targetMatches(pitfall, input.failure)
+}
+
+function selectCandidate(
+  input: SelectionInput,
+  candidate: GambitCandidate,
+  query: Set<string>,
+): SelectedGambit | undefined {
+  if (candidate.projectKey !== input.projectKey || candidate.state === "retired") return
+  const parsed = DeliveryPayload.safeParse(candidate.payload)
+  if (!parsed.success || !applicable(candidate, parsed.data, input.inventory, input.task)) return
+  const payload = parsed.data
+  const { situation, pitfall, action } = payload.guidance
+  if (!guidanceAllowed(input, payload)) return
+  const score = overlap(query, words(`${situation} ${pitfall} ${action}`))
+  if (
+    !score &&
+    !payload.applicability.apis.some((api) => input.task.proposal.objective.includes(api))
+  )
+    return
+  return {
+    candidate,
+    payload,
+    score,
+    body: `${candidate.gambitID} r${candidate.revision} (${candidate.packageName}@${candidate.packageVersion}; APIs: ${payload.applicability.apis.join(", ") || "package"}): ${situation}\nPitfall: ${pitfall}\nAction: ${action}\nOriginal/example/sources: lz-read-gambit with candidateID "${candidate.id}" and taskID "${input.task.id}".`,
+  }
+}
+
+export function selectGambits(input: SelectionInput): SelectedGambit[] {
   const query = words(
     input.failure ?? `${input.task.proposal.objective} ${input.task.proposal.guidance ?? ""}`,
   )
   const seen = new Set<string>()
   const selected: SelectedGambit[] = []
   for (const candidate of input.candidates) {
-    if (candidate.projectKey !== input.projectKey || candidate.state === "retired") continue
-    const parsed = DeliveryPayload.safeParse(candidate.payload)
-    if (!parsed.success || !applicable(candidate, parsed.data, input.inventory, input.task))
-      continue
-    const payload = parsed.data
-    const { situation, pitfall, action } = payload.guidance
-    if (
-      !action.trim() ||
-      normalized(input.instructions).includes(normalized(action)) ||
-      instructionConflict(input.task, action)
-    )
-      continue
-    if (input.failure && !targetMatches(pitfall, input.failure)) continue
-    const score = overlap(query, words(`${situation} ${pitfall} ${action}`))
-    if (
-      !score &&
-      !payload.applicability.apis.some((api) => input.task.proposal.objective.includes(api))
-    )
-      continue
-    const key = normalized(action)
+    const entry = selectCandidate(input, candidate, query)
+    if (!entry) continue
+    const key = normalized(entry.payload.guidance.action)
     if (seen.has(key)) continue
     seen.add(key)
-    selected.push({
-      candidate,
-      payload,
-      score,
-      body: `${candidate.gambitID} r${candidate.revision} (${candidate.packageName}@${candidate.packageVersion}; APIs: ${payload.applicability.apis.join(", ") || "package"}): ${situation}\nPitfall: ${pitfall}\nAction: ${action}\nOriginal/example/sources: lz-read-gambit with candidateID "${candidate.id}" and taskID "${input.task.id}".`,
-    })
+    selected.push(entry)
   }
   return selected.sort((a, b) => b.score - a.score || a.candidate.id.localeCompare(b.candidate.id))
 }

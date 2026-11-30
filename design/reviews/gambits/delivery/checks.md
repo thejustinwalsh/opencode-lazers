@@ -22,3 +22,17 @@ All commands ran in the assigned isolated checkout, without exported setup varia
 - `bun run verify && git diff --check && bun test --timeout 120000 ./test/gambits/delivery/ src/recovery/`: third run passed completely, 88 tests / 0 failures. Existing repository lint warnings remain; no new delivery-file lint warning was emitted.
 
 Full runtime acceptance and integrated Desktop observation remain separate; no live service/window reload was performed.
+
+## Fallow repair
+
+The previous feature commit is preserved. The repair separates eligibility, inventory lookup, selection, receipt construction, transactional assignment and evidence presentation. Outcome routing keeps its existing owner and reconciliation boundary; delivery and stored Architect affinity now share task-ID extraction. Added regressions cover source fences/cancellation and transitive outcome partitioning. No suppressions were added.
+
+| Exact command | Observed result |
+| --- | --- |
+| `bun check` | Passed before the new tests (1,895 files). |
+| `bun test --timeout 120000 ./test/gambits/delivery/` | 12 pass / 0 fail before the final extraction and new source-packet tests. |
+| `git ls-files --modified --others --exclude-standard -z \| xargs -0 bun fmt && bun check && git diff --check` | Formatting passed; typecheck failed on two unchecked array accesses in the new partition test. Diff check was not reached. Both accesses were corrected. |
+| `bun check && git diff --check && bun test --timeout 120000 ./test/gambits/delivery/ src/runner/outcome-streams.test.ts src/runner/runtime-delivery.test.ts src/runner/runtime-architect-renewal.test.ts src/runner/store.test.ts src/context/tools.test.ts` | Typecheck (1,898 files) and diff check passed. Tests: 119 pass / 6 fail. All six failures came from existing store fixtures inserting ten values into the current eleven-column `runner_plans` table. Fixed by naming the ten intended columns; production schema unchanged. |
+| `bun fmt src/runner/store.ts src/runner/store.test.ts && bun test --timeout 120000 src/runner/store.test.ts` | Formatting passed; affected store suite passed: 32 pass / 0 fail. |
+
+`lz-fallow-audit {}`: initial run reproduced 5 errors / 8 warnings; intermediate run had 1 error / 3 warnings; after extraction, 0 errors / 0 warnings (36 inherited findings). Final audit after the fixture correction also passed with 0 errors / 0 warnings and 36 inherited findings. Native service/Desktop behavior was not re-probed during this refactor.

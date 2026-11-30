@@ -138,6 +138,19 @@ export class WorkerPreparation {
     })
     return adopted
   }
+  private async repairGambits(
+    attempt: AttemptRow,
+    retainedRepair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+    failureBrief: string,
+  ) {
+    if (!retainedRepair && !failureBrief) return ""
+    return (
+      (await this.core
+        .gambitRepairGuidance?.(attempt, retainedRepair?.defect ?? failureBrief)
+        .catch(() => "")) ?? ""
+    )
+  }
+
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
     if (!admissionPlan || admissionPlan.state !== "running") return
@@ -309,12 +322,7 @@ export class WorkerPreparation {
             ? `Continue the interrupted repair of task ${attempt.task_id}.`
             : `Repair task ${attempt.task_id}`
         const failureBrief = this.repairFailureBrief(attempt)
-        const gambits =
-          retainedRepair || failureBrief
-            ? ((await this.core
-                .gambitRepairGuidance?.(attempt, retainedRepair?.defect ?? failureBrief)
-                .catch(() => "")) ?? "")
-            : ""
+        const gambits = await this.repairGambits(attempt, retainedRepair, failureBrief)
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,

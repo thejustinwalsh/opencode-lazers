@@ -5,33 +5,25 @@ import { privacyStats, safeText } from "../../trajectory/privacy.ts"
 import type { DeliveryReceipt } from "./contract.ts"
 import { targetMatches } from "./selection.ts"
 
-/** Joins durable runner records, never transcripts or a second outcome authority. */
-export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryReceipt, after = 0) {
-  const rows = repository.read((db) =>
-    db
-      .query<
-        {
-          rowid: number
-          id: string
-          attempt_id: string
-          body: string
-          artifact: string
-          created_at: number
-        },
-        [string, string, number, number, string]
-      >(
-        `SELECT e.rowid,e.id,e.attempt_id,e.body,e.artifact,e.created_at FROM runner_evidence e
-     JOIN runner_attempts a ON a.id=e.attempt_id
-     WHERE e.plan_id=? AND e.task_id=? AND e.created_at>=? AND e.rowid>? AND e.kind='verification'
-       AND a.number>=(SELECT number FROM runner_attempts WHERE id=?)
-     ORDER BY e.rowid LIMIT 50`,
-      )
-      .all(receipt.planID, receipt.taskID, receipt.at, after, receipt.attemptID),
-  )
-  const checks = rows.flatMap((row) => {
+type EvidenceRow = {
+  rowid: number
+  id: string
+  attempt_id: string
+  body: string
+  artifact: string
+  created_at: number
+}
+
+function targetFailure(receipt: DeliveryReceipt, check: RunnerCheckReceipt) {
+  const text = `${check.stdout ?? ""}\n${check.stderr ?? ""}`
+  if (!checkSucceeded(check) && targetMatches(receipt.target, text)) return "observed"
+  return text.trim() ? "not-observed" : "unavailable"
+}
+
+function subsequentChecks(rows: EvidenceRow[], receipt: DeliveryReceipt) {
+  return rows.flatMap((row) => {
     const check = JSON.parse(row.body) as RunnerCheckReceipt
     if (!Number.isFinite(check.startedAt) || check.startedAt < receipt.at) return []
-    const text = `${check.stdout ?? ""}\n${check.stderr ?? ""}`
     return [
       {
         evidenceID: row.id,
@@ -40,15 +32,45 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
         artifact: row.artifact,
         at: check.endedAt,
         passed: checkSucceeded(check),
-        targetFailure:
-          !checkSucceeded(check) && targetMatches(receipt.target, text)
-            ? "observed"
-            : text.trim()
-              ? "not-observed"
-              : "unavailable",
+        targetFailure: targetFailure(receipt, check),
       },
     ]
   })
+}
+
+function exposure(
+  receipt: DeliveryReceipt,
+  checkpoint: { state: string; message_id: string } | null | undefined,
+  prompt: { state: string } | null | undefined,
+) {
+  if (receipt.arm === "without") return "withheld-optional-candidate"
+  if (receipt.trigger === "upfront") return "tool-result-prepared; model consumption unproven"
+  if (checkpoint?.state === "admitted" && checkpoint.message_id === receipt.messageID)
+    return "checkpoint-admitted; model consumption unproven"
+  return prompt?.state === "completed"
+    ? "native-prompt-acknowledged; model consumption unproven"
+    : "native-prompt-unconfirmed"
+}
+
+function evidenceClass(receipt: DeliveryReceipt, simultaneous: number, corrections: number) {
+  if (receipt.trigger === "known-failure") return "rescue-observational"
+  return simultaneous > 1 || corrections ? "confounded" : "interleaved-observational"
+}
+
+/** Joins durable runner records, never transcripts or a second outcome authority. */
+export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryReceipt, after = 0) {
+  const rows = repository.read((db) =>
+    db
+      .query<EvidenceRow, [string, string, number, number, string]>(
+        `SELECT e.rowid,e.id,e.attempt_id,e.body,e.artifact,e.created_at FROM runner_evidence e
+     JOIN runner_attempts a ON a.id=e.attempt_id
+     WHERE e.plan_id=? AND e.task_id=? AND e.created_at>=? AND e.rowid>? AND e.kind='verification'
+       AND a.number>=(SELECT number FROM runner_attempts WHERE id=?)
+     ORDER BY e.rowid LIMIT 50`,
+      )
+      .all(receipt.planID, receipt.taskID, receipt.at, after, receipt.attemptID),
+  )
+  const checks = subsequentChecks(rows, receipt)
   const task = repository.read((db) =>
     db
       .query<{ state: string; artifact: string | null }, [string, string]>(
@@ -107,24 +129,10 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
   }
   return {
     receipt: safeReceipt,
-    exposure:
-      receipt.arm === "without"
-        ? "withheld-optional-candidate"
-        : receipt.trigger === "upfront"
-          ? "tool-result-prepared; model consumption unproven"
-          : checkpoint?.state === "admitted" && checkpoint.message_id === receipt.messageID
-            ? "checkpoint-admitted; model consumption unproven"
-            : prompt?.state === "completed"
-              ? "native-prompt-acknowledged; model consumption unproven"
-              : "native-prompt-unconfirmed",
+    exposure: exposure(receipt, checkpoint, prompt),
     checkpoint: checkpoint ?? null,
     promptEffect: prompt ?? null,
-    evidenceClass:
-      receipt.trigger === "known-failure"
-        ? "rescue-observational"
-        : simultaneous > 1 || corrections.length
-          ? "confounded"
-          : "interleaved-observational",
+    evidenceClass: evidenceClass(receipt, simultaneous, corrections.length),
     checks,
     nextEvidenceAfter: rows.length === 50 ? rows.at(-1)!.rowid : null,
     corrections,

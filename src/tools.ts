@@ -20,7 +20,8 @@ import {
 import { enrollScheduleConnection } from "./tasks/schedule/hook.ts"
 import { getTaskDetail, queryTaskPage } from "./tasks/stream-query.ts"
 import { taskInstructions } from "./tasks/instructions.ts"
-import { prepareTaskGambits } from "./gambits/delivery/prepare.ts"
+import { taskSourcePacket } from "./tasks/source-packet.ts"
+import { prepareWorkerPacketGambits } from "./gambits/delivery/task-packet.ts"
 import { addGambitReadTool } from "./gambits/delivery/tool.ts"
 import type { ProjectIndex } from "./context/index.ts"
 import {
@@ -473,27 +474,17 @@ export function registerTaskTools(
                     activeProfile(repository, repository.projectDirectory),
                   )
                   if (detail.status === "found") {
-                    if (
-                      index?.root &&
-                      index.readPackageFile &&
-                      index.countTokens &&
-                      isWorkerAgent(context.agent)
-                    )
-                      instructions += await prepareTaskGambits({
-                        repository,
-                        index: {
-                          root: index.root,
-                          readPackageFile: index.readPackageFile.bind(index),
-                          countTokens: index.countTokens.bind(index),
-                        },
-                        task: detail.task,
-                        sessionID: context.sessionID,
-                        agent: context.agent,
-                        instructions,
-                        signal,
-                        toolCallID: context.id,
-                        toolMessageID: context.messageID,
-                      })
+                    instructions += await prepareWorkerPacketGambits({
+                      repository,
+                      index,
+                      task: detail.task,
+                      sessionID: context.sessionID,
+                      agent: context.agent,
+                      instructions,
+                      signal,
+                      toolCallID: context.id,
+                      toolMessageID: context.messageID,
+                    })
                     // One orientation map per plan, captured when the plan was submitted, so every
                     // worker of the plan carries identical bytes ahead of the task's own source.
                     const planID = planOfSession(repository, context.sessionID)
@@ -511,36 +502,12 @@ export function registerTaskTools(
                         signal.throwIfAborted()
                       }
                     }
-                    let sourceTokens: number | undefined
-                    if (index) {
-                      try {
-                        const advice = detail.advice?.current
-                        const source = await index.taskContext(
-                          { sessionID: context.sessionID, agent: context.agent, signal },
-                          detail.task.proposal,
-                          [
-                            ...(advice?.findings ?? []),
-                            ...(advice?.implementationAdvice ?? []),
-                            ...(advice?.references.map((ref) => ref.reference) ?? []),
-                          ],
-                        )
-                        sourceTokens = source.tokens
-                        instructions += `\n\n## Source context\nWorkspace ${source.workspace}. Read now from the checkout; outlines list declarations, so read the file for bodies.\n`
-                        for (const entry of source.entries) {
-                          let fence = "```"
-                          for (const match of entry.text.matchAll(/`+/g))
-                            if (match[0].length >= fence.length)
-                              fence = "`".repeat(match[0].length + 1)
-                          instructions += `\n### ${entry.path} (${entry.level})\n\n${fence}\n${entry.text}\n${fence}\n`
-                        }
-                        if (source.deferred.length)
-                          instructions += `\nAdditional source paths: ${source.deferred.join(", ")}. Read directly as needed.\n`
-                      } catch {
-                        signal.throwIfAborted()
-                        instructions +=
-                          "\n\nSource context is unavailable. Read the referenced source directly."
-                      }
-                    }
+                    const source = await taskSourcePacket(index, detail, {
+                      sessionID: context.sessionID,
+                      agent: context.agent,
+                      signal,
+                    })
+                    instructions += source.text
                     await withRepository((connection) =>
                       recordMapDelivery(connection, {
                         sessionID: context.sessionID,
@@ -548,8 +515,8 @@ export function registerTaskTools(
                         role: "worker",
                         ...(planID ? { planID } : {}),
                         ...(map ? { map } : {}),
-                        ...(sourceTokens !== undefined
-                          ? { sourceContextTokens: sourceTokens }
+                        ...(source.tokens !== undefined
+                          ? { sourceContextTokens: source.tokens }
                           : {}),
                       }),
                     )

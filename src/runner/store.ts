@@ -1,4 +1,5 @@
 import { settledPlanWorkStates } from "./plan-machine.ts"
+import { outcomeTaskIDs } from "./outcome-streams.ts"
 import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
@@ -3536,31 +3537,7 @@ export class RunnerStore {
         )
         .all(this.repository.projectDirectory, sessionID),
     )
-    const taskIDs = new Set<string>()
-    for (const row of rows) {
-      try {
-        const payload = JSON.parse(row.payload) as {
-          taskID?: unknown
-          taskIDs?: unknown
-          reviewableTasks?: unknown
-        }
-        if (typeof payload.taskID === "string") taskIDs.add(payload.taskID)
-        if (Array.isArray(payload.taskIDs))
-          for (const taskID of payload.taskIDs) if (typeof taskID === "string") taskIDs.add(taskID)
-        if (Array.isArray(payload.reviewableTasks))
-          for (const task of payload.reviewableTasks)
-            if (
-              typeof task === "object" &&
-              task &&
-              "taskID" in task &&
-              typeof task.taskID === "string"
-            )
-              taskIDs.add(task.taskID)
-      } catch {
-        // A malformed historical notice cannot establish stream affinity.
-      }
-    }
-    return [...taskIDs]
+    return [...new Set(rows.flatMap(outcomeTaskIDs))]
   }
   /** Native Architect recipients that still have task-scoped notices for live plans. */
   architectStreamSessionIDs(): string[] {
