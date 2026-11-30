@@ -26,6 +26,7 @@ export function IntegrationWindowSelect(props: {
       () => props.options.map((option) => option.value).join("\n"),
       () => {
         settling = true
+        select.value = props.value
         if (asked) select.scrollTop = asked > 0 ? 0 : select.scrollHeight
         asked = 0
         requestAnimationFrame(() => (settling = false))
@@ -39,9 +40,9 @@ export function IntegrationWindowSelect(props: {
       <select
         ref={select}
         aria-label={props.label}
+        class="lz-review-integration-window"
         size={5}
         value={props.value}
-        style={{ "max-width": "22rem" }}
         onChange={(event) => props.change(event.currentTarget.value)}
         onKeyDown={(event) => {
           const list = event.currentTarget

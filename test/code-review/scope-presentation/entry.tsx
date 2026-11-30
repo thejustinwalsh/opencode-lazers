@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import { render } from "solid-js/web"
 import type { CodeReviewComparison } from "../../../src/code-review/contract.ts"
 import type {
@@ -25,10 +25,25 @@ export function mount(
   entries: CodeReviewIntegration[],
 ) {
   const [selected, setSelected] = createSignal("")
+  const [windowEntries, setWindowEntries] = createSignal(entries)
+  const [source, setSource] = createSignal(comparison)
   const [association, setAssociation] = createSignal<PlanScopeAssociation>()
   const [loading, setLoading] = createSignal(false)
   const [error, setError] = createSignal<string>()
-  const [landed, setLanded] = createSignal(false)
+  const selectedIntegration = () => entries.find((entry) => entry.id === selected())
+  const currentComparison = () => {
+    const entry = selectedIntegration()
+    return entry
+      ? {
+          ...source(),
+          identity: {
+            ...source().identity,
+            baseRevision: entry.targetBeforeRevision,
+            headRevision: entry.targetAfterRevision,
+          },
+        }
+      : source()
+  }
   let slides = 0
   const dispose = render(
     () => (
@@ -37,16 +52,23 @@ export function mount(
           <div class="lz-review-controls">
             <IntegrationWindowSelect
               label="Actual integration"
-              options={integrationOptions(entries, selected())}
+              options={integrationOptions(windowEntries(), selected())}
               value={selected()}
               change={setSelected}
               slide={(n) => {
                 slides += n
+                setWindowEntries(n > 0 ? entries.slice(0, 1) : entries)
               }}
             />
           </div>
-          <ScopeLine comparison={comparison} landed={landed()} />
-          {landed() && <IntegratedTargetLine result={{ comparison, integration: entries[0]! }} />}
+          <ScopeLine comparison={currentComparison()} landed={Boolean(selectedIntegration())} />
+          <Show when={selectedIntegration()}>
+            {(entry) => (
+              <IntegratedTargetLine
+                result={{ comparison: currentComparison(), integration: entry() }}
+              />
+            )}
+          </Show>
           <PlanTargetLine
             association={association()}
             loading={loading()}
@@ -62,7 +84,8 @@ export function mount(
     dispose,
     selected,
     slides: () => slides,
-    setLanded,
+    setSource,
+    setWindowEntries,
     async resolve(input: {
       taskID?: string
       planID?: string

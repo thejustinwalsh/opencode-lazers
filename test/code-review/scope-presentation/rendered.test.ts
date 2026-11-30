@@ -85,7 +85,21 @@ test("pinned scope, proven fallback and selectable integration render as visible
       batch: { batchID: "batch-full", taskIDs: ["task", "other"] },
       lineage: "proven",
     } as Parameters<typeof mount>[2][number]
-    const other = { ...integration, id: "22222222-2222-4222-8222-222222222223" }
+    const other = {
+      ...integration,
+      id: "22222222-2222-4222-8222-222222222223",
+      targetBeforeRevision: "e".repeat(40),
+      targetAfterRevision: "f".repeat(40),
+      target: {
+        ...integration.target!,
+        pullRequest: {
+          number: 123456789012345,
+          id: "pr",
+          url: "https://example.test",
+          title: null,
+        },
+      },
+    }
     const view = mount(root as unknown as HTMLElement, comparison, [integration, other])
     expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
       "plan source · aaaaaaa → bbbbbbb",
@@ -125,11 +139,42 @@ test("pinned scope, proven fallback and selectable integration render as visible
     select.value = other.id
     select.dispatchEvent(new dom.Event("change"))
     expect(view.selected()).toBe(other.id)
+    expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
+      "Landed target · plan · eeeeeee → fffffff",
+    )
     select.selectedIndex = select.options.length - 1
     select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
     expect(view.slides()).toBe(1)
-    view.setLanded(true)
-    expect(root.textContent).toContain("Landed target · plan")
+    expect(select.value).toBe(other.id)
+    expect(select.options[0]?.value).toBe(other.id)
+    expect(root.textContent).toContain("eeeeeee → fffffff")
+    select.selectedIndex = 0
+    select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))
+    expect(view.slides()).toBe(0)
+    expect(select.value).toBe(other.id)
+    expect(select.options[2]?.value).toBe(other.id)
+    select.value = ""
+    select.dispatchEvent(new dom.Event("change"))
+    for (const [mode, base, head] of [
+      ["task", "1", "2"],
+      ["attempt", "3", "4"],
+      ["plan", "a", "b"],
+    ] as const) {
+      view.setSource({
+        ...comparison,
+        identity: {
+          ...comparison.identity,
+          mode,
+          baseRevision: base.repeat(40),
+          headRevision: head.repeat(40),
+        },
+      })
+      expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
+        `${mode} source · ${base.repeat(7)} → ${head.repeat(7)}`,
+      )
+    }
+    select.value = integration.id
+    select.dispatchEvent(new dom.Event("change"))
     for (const fact of [
       integration.attemptID,
       integration.sourceArtifactRevision,
@@ -144,6 +189,8 @@ test("pinned scope, proven fallback and selectable integration render as visible
       const target = root.querySelector(".lz-review-target")!
       expect(dom.getComputedStyle(target).whiteSpace).toBe("normal")
       expect(dom.getComputedStyle(target).overflowWrap).toBe("anywhere")
+      expect(select.style.maxWidth).toBe("")
+      expect(dom.getComputedStyle(select).maxWidth).toBe("min(352px, 100%)")
     }
     expect(
       root.querySelector('[aria-label="Plan and pull request scope"]')?.getAttribute("title"),

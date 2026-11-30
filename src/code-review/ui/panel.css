@@ -121,6 +121,9 @@
   min-width: 0;
   max-width: 100%;
 }
+.lz-review-controls .lz-review-integration-window {
+  max-width: min(22rem, 100%);
+}
 .lz-review-plan-refresh,
 .lz-review-plan-pull {
   flex: none;
