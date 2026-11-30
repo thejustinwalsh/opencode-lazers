@@ -1,8 +1,51 @@
+.lazers-dashboard {
+  height: 100%;
+}
+
+/* OpenCode 2.4.2, pinned fc31a485: Ui.Dialog wraps children in this
+   dialog-v2/container/content/header/body/scrollable structure. :has keeps
+   these host overrides local to the dialog containing our marker. */
+[data-component="dialog-v2"]:has(.lazers-dashboard) [data-slot="dialog-container"] {
+  --dialog-height: calc(100vh - 32px);
+  width: calc(100vw - 32px);
+}
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"] {
+  align-items: center;
+  padding: 8px 16px;
+}
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"]
+  [data-slot="dialog-title-group"] {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 12px;
+}
+[data-component="dialog-v2"]:has(.lazers-dashboard)
+  [data-slot="dialog-container"]
+  [data-slot="dialog-content"]
+  [data-slot="dialog-header"]
+  [data-slot="dialog-description"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-component="dialog-v2"]:has(.lazers-dashboard) [data-slot="dialog-body"] > [data-scrollable] {
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 16px 16px;
+}
 .lazers-dashboard,
 .lazers-dashboard * {
   box-sizing: border-box;
 }
 .lazers-dashboard {
+  flex: 1;
   min-width: 0;
   container: lazers-dashboard / inline-size;
   color: var(--text-strong);
@@ -12,8 +55,8 @@
   display: grid;
   grid-template-columns: minmax(0, var(--dashboard-split)) 8px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  height: min(440px, 65vh);
-  min-height: 240px;
+  height: 100%;
+  min-height: 0;
 }
 .lazers-dashboard-region {
   min-width: 0;
@@ -26,7 +69,7 @@
   .lazers-dashboard-split {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(180px, 1fr) minmax(240px, 1fr);
-    height: max(460px, min(520px, 75vh));
+    overflow-y: auto;
   }
   .lazers-dashboard-divider {
     display: none;
