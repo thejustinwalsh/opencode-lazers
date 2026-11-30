@@ -117,6 +117,7 @@ const TaskTarget = Schema.Struct({
   reference: Schema.String,
   projectID: Schema.String,
   projectDirectory: Schema.String,
+  attemptID: Schema.optional(Schema.String),
 })
 const View = Schema.Struct({
   scope: Schema.Literals(["session", "project"]),

@@ -31,7 +31,11 @@ function historyChanges(persona: {
   )
 }
 
-export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Element }) {
+export function AssignmentsView(props: {
+  ctl: ModelsController
+  header: JSX.Element
+  openAgentSettings?: (agentID: string) => void
+}) {
   const ctl = props.ctl
   const {
     Ui,
@@ -44,6 +48,7 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
     assignmentLayer,
     assignmentLayerLabel,
     assignmentPersona,
+    assignmentNative,
     assignmentPendingElsewhere,
     assignmentPinIntent,
     assignmentPrefill,
@@ -96,6 +101,15 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
         skeleton="rows"
       />
       <Show when={assignStatus.showContent()}>
+        <Show
+          when={
+            assignmentPersona() && assignmentPersona() !== "lazers-planning" && assignmentNative()
+          }
+        >
+          <button type="button" onClick={() => props.openAgentSettings?.(assignmentPersona()!)}>
+            Configure this agent
+          </button>
+        </Show>
         <div
           class="lazers-models-assignment-rows"
           role="group"
@@ -109,13 +123,20 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                   type="button"
                   class="lazers-models-assignment-row"
                   data-agent={agent.agentID}
-                  aria-pressed={assignmentPersona() === agent.agentID}
+                  aria-pressed={assignmentNative() && assignmentPersona() === agent.agentID}
                   onClick={() => {
                     revealDetails(ctl)
-                    selectAssignmentPersona(agent.agentID)
+                    selectAssignmentPersona(agent.agentID, true)
                   }}
                 >
-                  <Ui.Icon name={agentIcons[agent.agentID]} size="small" />
+                  <Ui.Icon
+                    name={
+                      Object.hasOwn(agentIcons, agent.agentID)
+                        ? agentIcons[agent.agentID as keyof typeof agentIcons]
+                        : "code"
+                    }
+                    size="small"
+                  />
                   <strong>{agent.label}</strong>
                   <Show
                     when={agentModelText(agent)}
@@ -138,10 +159,12 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                         type="button"
                         class="lazers-models-assignment-row"
                         data-persona-row
-                        aria-pressed={assignmentPersona() === persona.persona}
+                        aria-pressed={
+                          !assignmentNative() && assignmentPersona() === persona.persona
+                        }
                         onClick={() => {
                           revealDetails(ctl)
-                          selectAssignmentPersona(persona.persona)
+                          selectAssignmentPersona(persona.persona, false)
                         }}
                       >
                         <Ui.Icon
@@ -299,7 +322,8 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                   { value: "shared", label: "All projects" },
                   { value: "project", label: "This project" },
                   // An agent is the same agent in every task: only personas have a task override.
-                  ...(visible()?.selectedTaskID && !isAgentSubject(persona().persona)
+                  ...(visible()?.selectedTaskID &&
+                  !isAgentSubject(persona().persona, persona().subjectKind)
                     ? [{ value: "task" as const, label: "This task" }]
                     : []),
                 ]}
@@ -481,7 +505,7 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                   ? "Removed"
                   : "Not set"}
             </p>
-            <Show when={!isAgentSubject(persona().persona)}>
+            <Show when={!isAgentSubject(persona().persona, persona().subjectKind)}>
               <p>{assignmentLayerLabel("Task override", persona().layers.task)}</p>
             </Show>
             <p>{assignmentLayerLabel("Project override", persona().layers.project)}</p>

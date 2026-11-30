@@ -23,6 +23,11 @@ const STREAMS_CONTRACT = "Streams"
 
 /** `Contract.method` → why GUI code may call it outside the streams. */
 export const ALLOWED: Record<string, string> = {
+  "Projects.agentInstructions": "one selected agent's project instruction composition and revision",
+  "Projects.setAgentInstructions": "write: compare-and-set one project agent supplement",
+  "Projects.setCapacitySetting": "write: global or project delegated capacity setting",
+  "Projects.setRootCapacity": "write: one physical root capacity override",
+  "Projects.clearRootCapacity": "write: restore inheritance for one physical root",
   "Budget.read":
     "budget widget status: today's spend and ceiling of one project, a few counter rows",
   "AutomataRpc.save": "write: create or edit one Automata",

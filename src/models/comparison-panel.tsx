@@ -195,7 +195,11 @@ function PanelHeader(props: { ctl: ModelsController }) {
 }
 
 function ModelPanel(
-  props: PanelProps & { ctx: ModelsContext; openTrajectory: TaskTrajectoryOpener },
+  props: PanelProps & {
+    ctx: ModelsContext
+    openTrajectory: TaskTrajectoryOpener
+    openAgentSettings?: (session: PanelProps["session"], agentID: string) => void
+  },
 ) {
   const ctl = createModelsController(props)
   const { refs, prefs } = ctl
@@ -212,19 +216,32 @@ function ModelPanel(
         when={prefs().tab === "assignments"}
         fallback={<CompareView ctl={ctl} header={header} />}
       >
-        <AssignmentsView ctl={ctl} header={header} />
+        <AssignmentsView
+          ctl={ctl}
+          header={header}
+          openAgentSettings={(id) => props.openAgentSettings?.(props.session, id)}
+        />
       </Show>
     </div>
   )
 }
 
-export function setupModelsPanel(ctx: ModelsContext, openTrajectory: TaskTrajectoryOpener) {
+export function setupModelsPanel(
+  ctx: ModelsContext,
+  openTrajectory: TaskTrajectoryOpener,
+  openAgentSettings?: (session: PanelProps["session"], agentID: string) => void,
+) {
   const Ui = ctx.ui
   registerModelsPanel(
     ctx,
     css,
     bindPlugin((props: PanelProps) => (
-      <ModelPanel {...props} ctx={ctx} openTrajectory={openTrajectory} />
+      <ModelPanel
+        {...props}
+        ctx={ctx}
+        openTrajectory={openTrajectory}
+        openAgentSettings={openAgentSettings}
+      />
     )),
     () => (
       <div class="flex min-w-0 items-center gap-1.5">

@@ -95,11 +95,16 @@ function recordFixture(service: ModelSettingsService, other: ModelSettingsServic
 }
 
 /** The rows `models.assignments` reads, through the source's own filter and order. */
-function streamRows(repository: TaskRepository, taskID: string | null): AssignmentLayerRow[] {
+function streamRows(
+  repository: TaskRepository,
+  taskID: string | null,
+  agentID?: string,
+): AssignmentLayerRow[] {
   const { where, params } = modelAssignmentsSource.filter({
     projectDirectory: repository.projectDirectory,
     sessionID: "session",
     taskID,
+    ...(agentID ? { agentID } : {}),
   })
   return repository.read((db) =>
     db
@@ -110,6 +115,39 @@ function streamRows(repository: TaskRepository, taskID: string | null): Assignme
       .map((row) => ({ ...row, record: JSON.parse(row.record) })),
   )
 }
+
+test("selected native ID remains distinct from the same-named persona and other projects", () => {
+  const directory = mkdtempSync(join(tmpdir(), "lazers-assignment-selected-"))
+  directories.push(directory)
+  const path = join(directory, "tasks.sqlite")
+  const repository = open(path, "/project")
+  const other = open(path, "/other")
+  const service = new ModelSettingsService(repository)
+  const otherService = new ModelSettingsService(other)
+  ensureModelAssignmentViewSchema(repository)
+  service.configureCurrent({ target: { scope: "project" }, persona: "ui", route: route("persona") })
+  service.configureCurrent({
+    target: { scope: "project" },
+    persona: "ui",
+    subjectKind: "native-agent",
+    route: route("agent", "high"),
+  })
+  otherService.configureCurrent({
+    target: { scope: "project" },
+    persona: "ui",
+    subjectKind: "native-agent",
+    route: route("other"),
+  })
+  const result = assignmentSettingsOf(streamRows(repository, null, "ui"), "/project", null, "ui")
+  const matches = result.personas.filter((item) => item.persona === "ui")
+  expect(matches).toHaveLength(2)
+  expect(
+    matches.find((item) => item.subjectKind === "native-agent")?.layers.project?.route,
+  ).toEqual(route("agent", "high"))
+  expect(
+    matches.find((item) => item.subjectKind !== "native-agent")?.layers.project?.route,
+  ).toEqual(route("persona"))
+})
 
 test("assignments parity: the stored layer rows give the old settings read for every task", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-assignment-view-"))

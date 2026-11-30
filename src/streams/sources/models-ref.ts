@@ -169,7 +169,7 @@ export const modelContributorColumns = {
 } as const satisfies Columns
 
 /** The assignments of the project, plus the task layer of `taskID` when one is selected. */
-export type ModelAssignmentsFilter = Scoped & { taskID?: string | null }
+export type ModelAssignmentsFilter = Scoped & { taskID?: string | null; agentID?: string }
 
 /** One layer row (`model_assignment_view`): a mapping record, or an agent's host fact. */
 export const modelAssignmentColumns = {
@@ -177,6 +177,7 @@ export const modelAssignmentColumns = {
   layer: "text",
   task_id: "text",
   subject: "text",
+  subject_kind: "text",
   revision: "int",
   record: "json",
 } as const satisfies Columns
@@ -192,7 +193,8 @@ export const modelPricePolicyColumns = {
 export const MODEL_ASSIGNMENTS_WINDOW =
   2 * MODEL_ASSIGNMENT_SUBJECTS.length +
   MODEL_ASSIGNMENT_SUBJECTS.filter((subject) => !isAgentSubject(subject)).length +
-  LAZERS_AGENTS.length
+  LAZERS_AGENTS.length +
+  3
 
 export const modelCandidatesRef: SourceRef<ModelCandidatesFilter, typeof candidateColumns> =
   sourceRef({ name: MODELS_SOURCES.candidates, columns: candidateColumns, detail: candidateDetail })

@@ -11,6 +11,45 @@ type LazersAgentID = (typeof LAZERS_AGENTS)[number]["agentID"]
 
 export type AgentRoute = AgentRouteView
 
+async function hostAgentFact(
+  ctx: Pick<Plugin.Context, "agent">,
+  agentID: string,
+  signal?: AbortSignal,
+): Promise<HostAgentFact> {
+  try {
+    const hostID = agentID === "lazers-planning" ? "lazers-planning-comprehension" : agentID
+    const { data } = await Effect.runPromise(
+      ctx.agent.get({ agentID: Agent.ID.make(hostID) }),
+      signal ? { signal } : undefined,
+    )
+    const ref = data.model
+    const model: ModelPolicy | null = ref
+      ? {
+          providerID: String(ref.providerID),
+          id: String(ref.id),
+          ...(ref.variant !== undefined ? { variant: String(ref.variant) } : {}),
+        }
+      : null
+    return {
+      reachable: true,
+      model,
+      pluginDefault:
+        agentID === "auditor" &&
+        model !== null &&
+        model.providerID === AUDITOR_DEFAULT_MODEL.providerID &&
+        model.id === AUDITOR_DEFAULT_MODEL.id,
+    }
+  } catch {
+    return { reachable: false, model: null, pluginDefault: false }
+  }
+}
+
+export async function readSelectedHostAgentFact(
+  ctx: Pick<Plugin.Context, "agent">,
+  agentID: string,
+) {
+  return { agentID, fact: await hostAgentFact(ctx, agentID) }
+}
 /**
  * What the host resolves for each LAZERS agent (`agent.get`), read after LAZERS' registration so
  * the Auditor default is already applied; a model equal to it is the plugin default. An agent the
@@ -21,32 +60,10 @@ export async function readHostAgentFacts(
   signal?: AbortSignal,
 ): Promise<Array<{ agentID: LazersAgentID; fact: HostAgentFact }>> {
   return Promise.all(
-    LAZERS_AGENTS.map(async ({ agentID }) => {
-      try {
-        // The planning route is shared by five host agents; one of them shows its effect.
-        const hostID = agentID === "lazers-planning" ? "lazers-planning-comprehension" : agentID
-        const { data } = await Effect.runPromise(
-          ctx.agent.get({ agentID: Agent.ID.make(hostID) }),
-          signal ? { signal } : undefined,
-        )
-        const ref = data.model
-        const model: ModelPolicy | null = ref
-          ? {
-              providerID: String(ref.providerID),
-              id: String(ref.id),
-              ...(ref.variant !== undefined ? { variant: String(ref.variant) } : {}),
-            }
-          : null
-        const pluginDefault =
-          agentID === "auditor" &&
-          model !== null &&
-          model.providerID === AUDITOR_DEFAULT_MODEL.providerID &&
-          model.id === AUDITOR_DEFAULT_MODEL.id
-        return { agentID, fact: { reachable: true, model, pluginDefault } }
-      } catch {
-        return { agentID, fact: { reachable: false, model: null, pluginDefault: false } }
-      }
-    }),
+    LAZERS_AGENTS.map(async ({ agentID }) => ({
+      agentID,
+      fact: await hostAgentFact(ctx, agentID, signal),
+    })),
   )
 }
 

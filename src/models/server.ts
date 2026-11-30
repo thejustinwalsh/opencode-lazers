@@ -20,7 +20,7 @@ import {
   Models,
 } from "./contract.ts"
 import { ModelEvidenceOutputSchema } from "./source-schema.ts"
-import { readAgentRoutes, readHostAgentFacts } from "./agent-routes.ts"
+import { readAgentRoutes, readHostAgentFacts, readSelectedHostAgentFact } from "./agent-routes.ts"
 import { writeHostAgentFacts } from "./assignment-view.ts"
 import { LAZERS_AGENTS, isAgentSubject } from "./agent-ids.ts"
 import { ModelEvidenceRefresher, createRefreshGate } from "./source-refresh.ts"
@@ -453,7 +453,17 @@ export function registerModelsServer(
     const releaseOpener = registerDecisionViewOpener(projectDirectory, {
       open: (request) => lease.openView(projectDirectory, DecisionViewRequestSchema.parse(request)),
       release: (viewID) => lease.releaseView(viewID),
-      refreshHostAgents: () => void refreshHostAgents(),
+      refreshHostAgents: (agentID) => {
+        void refreshHostAgents()
+        if (agentID)
+          void readSelectedHostAgentFact(ctx, agentID)
+            .then((fact) =>
+              withService((service) => writeHostAgentFacts(service.repository, [fact])),
+            )
+            .catch(() => {
+              // The next assignment stream open retries the selected host fact.
+            })
+      },
     })
     yield* Effect.addFinalizer(() => Effect.sync(releaseOpener))
     const decisionReader = lease.reader(projectDirectory)

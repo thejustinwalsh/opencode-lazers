@@ -248,6 +248,7 @@ export function harness(
   const sourceCalls: { method: string; input: Record<string, unknown> }[] = []
   /** What the panel handed its trajectory opener. */
   const trajectories: { session: unknown; target: Record<string, unknown> }[] = []
+  const agentSettings: { session: unknown; agentID: string }[] = []
   const known = new Map<string, OpenRecord>()
   let emit: ((type: string, data: unknown) => void) | undefined
   let heldFrames = 0
@@ -338,10 +339,14 @@ export function harness(
     tabTitle: "Models",
     project: PROJECT,
     setup: (ctx, host) =>
-      setupModelsPanel(ctx as never, (session, target) => {
-        trajectories.push({ session, target: structuredClone(target) as never })
-        host.openPanel("trajectory")
-      }),
+      setupModelsPanel(
+        ctx as never,
+        (session, target) => {
+          trajectories.push({ session, target: structuredClone(target) as never })
+          host.openPanel("trajectory")
+        },
+        (session, agentID) => agentSettings.push({ session, agentID }),
+      ),
     rpc: () => table,
     changed: (_data, send) => {
       emit = send
@@ -364,6 +369,7 @@ export function harness(
     calls,
     sourceCalls,
     trajectories,
+    agentSettings,
     /** How many frames were answered as backfilling. */
     heldFrames: () => heldFrames,
     /** The newest open of a source whose filter matches. */

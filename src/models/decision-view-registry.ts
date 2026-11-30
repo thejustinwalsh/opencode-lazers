@@ -8,7 +8,7 @@ type Opener = {
   open(request: unknown): number
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
-  refreshHostAgents?(): void
+  refreshHostAgents?(agentID?: string): void
 }
 const key = Symbol.for("lazers.models.decisionViewOpeners.v1")
 const host = globalThis as typeof globalThis & { [key]?: Map<string, Opener[]> }
@@ -45,6 +45,6 @@ export function releaseDecisionViewFor(projectDirectory: string, viewID: number)
  * An assignments stream opened: the host's agent routes are read again in the background, as the
  * replaced `settings` read did on every open, and a changed route reaches the stream as a write.
  */
-export function refreshHostAgentsFor(projectDirectory: string) {
-  openers().get(projectDirectory)?.at(-1)?.refreshHostAgents?.()
+export function refreshHostAgentsFor(projectDirectory: string, agentID?: string) {
+  openers().get(projectDirectory)?.at(-1)?.refreshHostAgents?.(agentID)
 }

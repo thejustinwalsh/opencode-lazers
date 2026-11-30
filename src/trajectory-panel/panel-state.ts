@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createRoot,
@@ -62,6 +63,7 @@ export type TaskTrajectoryTarget = {
   reference: string
   projectID: string
   projectDirectory: string
+  attemptID?: string
 }
 
 export type PanelData = {
@@ -226,6 +228,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
   const [selection, setSelection] = createSignal<Selection | null>(
     input.preferences.target ? null : input.preferences.selection,
   )
+  const [missingTargetAttempt, setMissingTargetAttempt] = createSignal("")
   // Equal by content: `data()` rebuilds every event object, and the effect below writes the
   // selected one back here; a fresh but equal object must not re-run `data()` (an endless loop).
   const [snapshot, setSnapshot] = createSignal<TrajectoryEvent | undefined>(undefined, {
@@ -314,7 +317,11 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
         attemptID = row ? (rowOf(row).attempt_id as string | undefined) : undefined
       }
       const list = attempts.items().map(rowOf)
-      const attempt = attemptID ? list.find((item) => item.id === attemptID) : list.at(-1)
+      const attempt = attemptID
+        ? list.find((item) => item.id === attemptID)
+        : target()?.attemptID
+          ? undefined
+          : list.at(-1)
       return attempt && !attempt.takeover && attempt.session_id
         ? { attemptID: String(attempt.id), sessionID: String(attempt.session_id) }
         : undefined
@@ -475,7 +482,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       transcript?.error(),
       value?.detail()?.error(),
     ].filter((error): error is Error => error !== undefined)
-    const error = failure() || messageOf(errors[0])
+    const error = failure() || missingTargetAttempt() || messageOf(errors[0])
     const revision = [
       value?.schedule.revision(),
       value?.attempts.revision(),
@@ -546,21 +553,45 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     input.selected?.({ taskID: taskID() ?? null, selection: next })
   }
   const begin = (id: string) => {
+    setMissingTargetAttempt("")
     setSelection(null)
     setSnapshot(undefined)
     setPinned(id)
     input.selected?.({ taskID: id, selection: null })
   }
+  let handledTarget = ""
+  createEffect(() => {
+    const pin = target()
+    const current = bundle()
+    if (
+      !pin?.attemptID ||
+      failure() ||
+      handledTarget === pin.requestID ||
+      !current?.attempts.loaded()
+    )
+      return
+    if (current.attempts.items().some((row) => String(rowOf(row).id) === pin.attemptID)) {
+      handledTarget = pin.requestID
+      choose({ kind: "attempt", id: pin.attemptID })
+    } else if (current.attempts.after() === 0) {
+      handledTarget = pin.requestID
+      setMissingTargetAttempt(`Attempt ${pin.attemptID} is unavailable for this task.`)
+    }
+  })
   return {
     data,
     selectTask(id) {
       if (id === taskID() || !data().tasks.some((task) => task.taskID === id)) return
-      setTarget(undefined)
-      begin(id)
+      batch(() => {
+        setTarget(undefined)
+        begin(id)
+      })
     },
     selectTarget(next) {
-      setTarget(next)
-      begin(next.taskID)
+      batch(() => {
+        setTarget(next)
+        begin(next.taskID)
+      })
     },
     selectAttempt(id) {
       if (data().report?.attempts.some((attempt) => attempt.id === id))
