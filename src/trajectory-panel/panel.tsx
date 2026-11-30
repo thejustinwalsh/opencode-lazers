@@ -498,7 +498,7 @@ function PanelView(
       },
       capturedAt(),
       trackTimes(loadedEvents()),
-      coveredIdle(value),
+      props.session.server.connected ? coveredIdle(value) : [],
     )
   })
   const attemptStates = createMemo(

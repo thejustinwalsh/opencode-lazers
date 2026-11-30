@@ -201,8 +201,8 @@ test("the RPC transport forwards events, and resyncs only after a lost subscript
   const transport = rpcStreamsTransport(() => rpc, controller.signal, { resubscribeMs: 10 })
   const seen: ChangedEvent[] = []
   const off = transport.onChanged((event) => seen.push(event))
-  for (let i = 0; i < 100 && seen.length < 3; i++) await Bun.sleep(10)
-  expect(seen).toEqual([{ stream: "s", seq: 1 }, "resync", { stream: "s", seq: 2 }])
+  for (let i = 0; i < 100 && seen.length < 4; i++) await Bun.sleep(10)
+  expect(seen).toEqual([{ stream: "s", seq: 1 }, "disconnected", "resync", { stream: "s", seq: 2 }])
   await transport.open({ stream: "s", source: "x", filter: {}, order: "id", window: 1 })
   expect((await transport.read("s")).seq).toBe(4)
   off()

@@ -4,7 +4,13 @@ import type { TrajectoryEvent } from "./projection.ts"
 import { buildTracks } from "./tracks.ts"
 
 const UNKNOWN: IdleSpan = { startMs: -Infinity, endMs: Infinity }
-const OPERATIONS = new Set(["assistant-step", "worker-step", "shell", "runner-effect"])
+const OPERATIONS = new Set([
+  "assistant-step",
+  "worker-step",
+  "shell",
+  "worker-shell",
+  "runner-effect",
+])
 
 function block(start: number | null, end: number | null): IdleSpan {
   if (start !== null && end !== null && end < start) return UNKNOWN
@@ -22,6 +28,11 @@ function endpoint(event: TrajectoryEvent, keys: string[], fallback: number | nul
 function operationSpan(event: TrajectoryEvent): IdleSpan {
   // Effects without receipt intervals cannot be dated by their displayed attempt-start point.
   if (event.kind === "runner-effect") return UNKNOWN
+  if (event.kind === "shell" || event.kind === "worker-shell")
+    return block(
+      endpoint(event, ["startedAt"], null),
+      endpoint(event, ["completedAt"], event.completedAt),
+    )
   return block(
     endpoint(event, ["startedAt", "createdAt"], event.at),
     endpoint(event, ["completedAt"], event.completedAt),
@@ -88,7 +99,7 @@ export function coveredIdle(
 }
 
 type CoverageStream = {
-  loaded(): boolean
+  fresh(): boolean
   before(): number | "more"
   after(): number | "more"
   error(): Error | undefined
@@ -98,6 +109,6 @@ type CoverageStream = {
 export function idleStreamsReady(streams: (CoverageStream | undefined)[]) {
   return streams.every(
     (stream) =>
-      stream && stream.loaded() && !stream.error() && stream.before() === 0 && stream.after() === 0,
+      stream && stream.fresh() && !stream.error() && stream.before() === 0 && stream.after() === 0,
   )
 }

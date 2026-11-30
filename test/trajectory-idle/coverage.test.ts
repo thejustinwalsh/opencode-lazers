@@ -81,11 +81,11 @@ test("native page edges, missing and reversed next times do not fabricate covera
 })
 
 test("unloaded, failed or reconnecting stored tracks are unknown even with native idle", () => {
-  const complete = { loaded: () => true, before: () => 0, after: () => 0, error: () => undefined }
+  const complete = { fresh: () => true, before: () => 0, after: () => 0, error: () => undefined }
   expect(idleStreamsReady([complete, complete, complete, complete])).toBe(true)
   for (const stream of [
     undefined,
-    { ...complete, loaded: () => false },
+    { ...complete, fresh: () => false },
     { ...complete, before: () => "more" as const },
     { ...complete, after: () => 1 },
     { ...complete, error: () => new Error("reconnect") },
@@ -100,7 +100,7 @@ test("unloaded, failed or reconnecting stored tracks are unknown even with nativ
 
 test("overlapping tool/model work and checks veto session idle across tracks", () => {
   const proof = fromMessages(idleMessages())
-  for (const kind of ["tool", "worker-tool", "assistant-step", "shell"]) {
+  for (const kind of ["tool", "worker-tool", "assistant-step", "shell", "worker-shell"]) {
     const data = panelData([
       ...proof,
       {
@@ -150,6 +150,26 @@ test("recording gaps, compaction and undatable runner effects remain unknown", (
   const data = panelData(fromMessages(idleMessages()))
   data.recorded.attempts.push({ ...data.recorded.attempts[0]!, id: "other", startedAt: ORIGIN })
   expect(timeline(data).breaks).toEqual([])
+})
+
+test("a stored shell fact is not a point of activity when its process interval is unavailable", () => {
+  const shell = eventFromRow(
+    { ref: "pr:shell", kind: "progress", event: "worker-shell", at: ORIGIN + 8 * MINUTE },
+    "t",
+  )
+  expect(shell.kind).toBe("worker-shell")
+  expect(timeline(panelData([...fromMessages(idleMessages()), shell])).breaks).toEqual([])
+})
+
+test("retained shell creation is not proof that the process had not started earlier", () => {
+  const [idle] = idleMessages()
+  const shell = message("shell", "shell", 9 * MINUTE, {
+    time: { created: ORIGIN + 9 * MINUTE, completed: ORIGIN + 10 * MINUTE },
+    status: "completed",
+  })
+  const events = fromMessages([idle!, shell])
+  expect(events[1]?.completedAt).toBe(ORIGIN + 10 * MINUTE)
+  expect(timeline(panelData(events)).breaks).toEqual([])
 })
 
 test("points split idle; overlapping and out-of-range explicit spans stay bounded", () => {
