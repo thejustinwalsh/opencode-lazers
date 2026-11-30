@@ -1264,8 +1264,18 @@ export function nativeHost(
         !sameCanonicalProjectDirectory(repository.projectDirectory, ctx.location.project.canonical)
       )
         throw new Error("Integrated worker cleanup is not bound to this canonical project")
-      const policy = recordedWorkerPolicy(input.attemptID, input.sessionID)
-      if (!policy || attemptWorkerAgent(policy) !== input.agentID)
+      const assignment = repository.read((db) =>
+        db
+          .query<{ policy: string; plan_body: string }, [string, string]>(
+            `SELECT a.policy,p.body AS plan_body FROM runner_attempts a
+             JOIN runner_plans p ON p.id=a.plan_id WHERE a.id=? AND a.session_id=?`,
+          )
+          .get(input.attemptID, input.sessionID),
+      )
+      if (
+        !assignment ||
+        attemptWorkerAgent(assignment.policy, assignment.plan_body) !== input.agentID
+      )
         throw new Error("Integrated worker cleanup does not match the attempt's recorded agent")
       const client = await connectedClient()
       await runNative(client, () => assertNativeProcess(ctx, client, dependencies))

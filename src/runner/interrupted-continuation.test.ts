@@ -60,7 +60,7 @@ function facts(): TerminalWorkerContinuationFacts {
       session_id: sessionID,
       message_id: inputID,
       workspace,
-      policy: JSON.stringify({ model: route }),
+      policy: JSON.stringify({ agent: "lazers-implementor", model: route }),
     },
     latestAttemptID: attemptID,
     commandTaskID: taskID,
@@ -102,6 +102,14 @@ function facts(): TerminalWorkerContinuationFacts {
 
 test("an idle worker with the exact interrupted assignment may continue", () => {
   expect(terminalWorkerContinuationProblem(facts())).toBeUndefined()
+})
+
+test("continuation cannot infer ownership when the attempt omits the agent", () => {
+  const value = facts()
+  value.attempt!.policy = JSON.stringify({ model: route })
+  expect(terminalWorkerContinuationProblem(value)).toBe(
+    "Native worker session is not the owned attempt",
+  )
 })
 
 test("an exact failed input can resume after an older adapter recorded its hold as pending", () => {

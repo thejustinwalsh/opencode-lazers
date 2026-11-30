@@ -128,7 +128,7 @@ export class CleanupAudit {
     pass("project-id")
     if (session.directory !== attempt.workspace) return fail("directory", "directory-mismatch")
     pass("directory")
-    if (!matchesAttemptWorkerAgent(session.agent, attempt.policy))
+    if (!matchesAttemptWorkerAgent(session.agent, attempt.policy, plan.body))
       return fail("agent", "agent-mismatch")
     pass("agent")
     if (session.metadata?.lazersAttemptID !== attempt.id)

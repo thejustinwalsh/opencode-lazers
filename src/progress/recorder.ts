@@ -27,6 +27,7 @@ import {
   type SessionStamp,
 } from "./session-stamps.ts"
 import { attemptIs } from "../runner/identity-read.ts"
+import { attemptWorkerAgent } from "../runner/worker-agent.ts"
 
 type ProgressSource =
   "tool-commentary" | "tool-hook" | "native-event" | "runtime" | "recovery" | "reminder"
@@ -186,7 +187,8 @@ type AssignmentRow = {
   task_id: string
   attempt_id: string
   attempt_state: string
-  agent_id: string | null
+  policy: string
+  plan_body: string
   session_id: string
   message_id: string
   workspace: string
@@ -1166,7 +1168,7 @@ function toolTimingOf({ type, eventAt }: NativeContext) {
 }
 
 function nativeToolFact(ctx: NativeContext): Fact | undefined {
-  const { type, sessionID, data, eventID, eventAt, at, messageID, stats } = ctx
+  const { type, sessionID, data, eventID, at, messageID, stats } = ctx
   const callID = text(data.id)
   if (!callID) return undefined
   const toolName =
@@ -1562,12 +1564,9 @@ export class ProgressRecorder {
   }
 
   private assignmentFromRow(db: Database, row: AssignmentRow): ProgressAssignment | undefined {
-    if (
-      row.project_directory !== this.store.repository.projectDirectory ||
-      !row.agent_id ||
-      row.agent_id.length > 200
-    )
-      return undefined
+    if (row.project_directory !== this.store.repository.projectDirectory) return undefined
+    const agentID = attemptWorkerAgent(row.policy, row.plan_body)
+    if (!agentID) return undefined
     const projectID = this.taskProject(db, row)
     if (projectID === false) return undefined
     return {
@@ -1576,7 +1575,7 @@ export class ProgressRecorder {
       planID: row.plan_id,
       attemptID: row.attempt_id,
       attemptState: row.attempt_state,
-      agentID: row.agent_id,
+      agentID,
       sessionID: row.session_id,
       assignedMessageID: row.message_id,
       workspace: row.workspace,
@@ -1586,22 +1585,9 @@ export class ProgressRecorder {
   private assignmentQuery(db: Database, where: "session" | "attempt", value: string) {
     const condition = where === "session" ? "a.session_id=?" : "a.id=?"
     const row = db
-      .query<
-        {
-          plan_id: string
-          task_id: string
-          attempt_id: string
-          attempt_state: string
-          agent_id: string | null
-          session_id: string
-          message_id: string
-          workspace: string
-          project_directory: string
-        },
-        [string, string, string]
-      >(
+      .query<AssignmentRow, [string, string, string]>(
         `SELECT a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
-                json_extract(a.policy,'$.agent') AS agent_id,
+                a.policy,p.body AS plan_body,
                 a.session_id,a.message_id,a.workspace,p.project_directory
          FROM runner_attempts a
          JOIN runner_plans p ON p.id=a.plan_id
@@ -1698,7 +1684,7 @@ export class ProgressRecorder {
       const rows = db
         .query<AssignmentRow & { rowid: number }, [number, string, string, number]>(
           `SELECT a.rowid,a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
-                  json_extract(a.policy,'$.agent') AS agent_id,
+                  a.policy,p.body AS plan_body,
                   a.session_id,a.message_id,a.workspace,p.project_directory
            FROM runner_attempts a
            JOIN runner_plans p ON p.id=a.plan_id

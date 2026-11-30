@@ -163,12 +163,13 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
     make: () => client,
     processID: () => 42,
   }
+  const assignment = { policy: "{}", plan_body: "{}" }
   const repository = {
     projectDirectory,
     read: (run: (db: never) => unknown) =>
       run({
         query: () => ({
-          get: () => ({ policy: JSON.stringify({ agent: "lazers-implementor" }) }),
+          get: () => assignment,
         }),
       } as never),
   } as unknown as TaskRepository
@@ -185,15 +186,25 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
   )
 
   try {
-    await host.retireIntegratedWorker!({
+    const input = {
       projectID: "current-project",
       attemptID: "attempt-1",
       agentID: "lazers-implementor",
       sessionID: "ses_worker",
       workspace,
-    })
+    }
+    for (const workerAgent of ["auditor", "project-reviewer"]) {
+      assignment.plan_body = JSON.stringify({ workerAgent })
+      await expect(host.retireIntegratedWorker!(input)).rejects.toThrow(
+        "does not match the attempt's recorded agent",
+      )
+      expect(archived).toBe(false)
+    }
+    assignment.plan_body = "{}"
+    await host.retireIntegratedWorker!(input)
     expect(archived).toBe(true)
 
+    assignment.policy = JSON.stringify({ agent: input.agentID })
     archived = false
     activateDuringProjectLookup = true
     await expect(

@@ -1,7 +1,7 @@
 import type { HostSession } from "../host.ts"
 import type { TaskRuntime } from "../runtime.ts"
 import type { AttemptRow, EffectRow, PlanRow } from "../store.ts"
-import { attemptWorkerAgent, matchesAttemptWorkerAgent } from "../worker-agent.ts"
+import { attemptWorkerAgent } from "../worker-agent.ts"
 import { cleanupWorkerOwnershipBlockers } from "./canonical-ownership.ts"
 
 type WorkerCleanupRuntime = Pick<
@@ -9,9 +9,9 @@ type WorkerCleanupRuntime = Pick<
   "backgroundBlockReason" | "directory" | "host" | "projectID" | "store"
 >
 
-function workerSessionBlockers(session: HostSession, attempt: AttemptRow) {
+function workerSessionBlockers(session: HostSession, agentID: string | undefined) {
   const blockers: string[] = []
-  if (!matchesAttemptWorkerAgent(session.agent, attempt.policy))
+  if (!agentID || session.agent !== agentID)
     blockers.push("session agent no longer matches the recorded worker")
   if (session.busy !== false) blockers.push("worker session is busy")
   if (session.pendingInput === true) blockers.push("worker has pending input")
@@ -30,10 +30,10 @@ function workerPendingInteractionBlockers(session: HostSession) {
 function workerActivityBlockers(
   runtime: WorkerCleanupRuntime,
   session: HostSession,
-  attempt: AttemptRow,
+  agentID: string | undefined,
 ) {
   const blockers = [
-    ...workerSessionBlockers(session, attempt),
+    ...workerSessionBlockers(session, agentID),
     ...workerPendingInteractionBlockers(session),
   ]
   const background = runtime.backgroundBlockReason(session)
@@ -61,16 +61,17 @@ function shouldRetireIntegratedWorker(input: {
 export async function cleanupWorkerActivityBlockers(input: {
   runtime: WorkerCleanupRuntime
   attempt: AttemptRow
+  plan: PlanRow
   session: HostSession
   workspace: string
   ownershipBlockers: string[]
   mergedCheckout: boolean
   allowCancelled: boolean
 }) {
-  const agentID = attemptWorkerAgent(input.attempt.policy)
+  const agentID = attemptWorkerAgent(input.attempt.policy, input.plan.body)
   const blockers = [
     ...input.ownershipBlockers,
-    ...workerActivityBlockers(input.runtime, input.session, input.attempt),
+    ...workerActivityBlockers(input.runtime, input.session, agentID),
   ]
   if (!agentID) blockers.push("recorded worker agent is unavailable")
   if (agentID && shouldRetireIntegratedWorker({ ...input, blockers }))
