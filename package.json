@@ -47,7 +47,9 @@
     "vendor/runntime/*.tgz",
     "CHANGELOG.md"
   ],
-  "bundledDependencies": ["runntime"],
+  "bundledDependencies": [
+    "runntime"
+  ],
   "scripts": {
     "package:release": "bun scripts/release-package.ts",
     "code-review:package:verify": "bun scripts/code-review-package/verify.ts",
