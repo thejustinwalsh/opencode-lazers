@@ -1470,7 +1470,7 @@ test.each(["get", "context", "identity"] as const)(
   },
 )
 
-test.each(["get", "context"] as const)(
+test.each(["get", "context", "empty-context"] as const)(
   "replacement recovery takes ownership during a suspended %s read and fences its late continuation",
   async (stage) => {
     const fixture = makeFixture()
@@ -1513,12 +1513,13 @@ test.each(["get", "context"] as const)(
           })
         },
         readContext: (sessionID) => {
-          if (stage !== "context" || sessionID !== "ses-failed") return Effect.succeed([])
+          if (stage === "get" || sessionID !== "ses-failed") return Effect.succeed([])
           return Effect.promise(async () => {
             oldReadStarted = true
             await releaseOld.promise
             oldResolved = true
             oldReturned.resolve()
+            if (stage === "empty-context") return []
             return [
               {
                 id: "msg-retired-read",
