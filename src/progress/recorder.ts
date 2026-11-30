@@ -1,4 +1,5 @@
 import { refreshProgressDisplay } from "./display-store.ts"
+import { commandPrograms } from "./command-programs.ts"
 import { commandOutcome } from "./command-outcome.ts"
 import { installHostMessageSchema } from "../core/host-messages.ts"
 import { observationRevisionStamp, StampGate } from "../core/stamp-gate.ts"
@@ -14,7 +15,7 @@ import { privacyStats, safeError, safeText } from "../trajectory/privacy.ts"
 import { publicProgressError, visibleProgressText } from "./privacy.ts"
 import { ProgressInput, type NativeLineageRejection } from "./schema.ts"
 import { observeFileTargets } from "./file-target.ts"
-import { toolDetail } from "./tool-detail.ts"
+import { toolDetail, redactCommand } from "./tool-detail.ts"
 import type { PathScope } from "./tool-detail.ts"
 import { homedir } from "node:os"
 import { sameProject } from "../project-key.ts"
@@ -207,8 +208,8 @@ const RECONCILE_SLICE_MS = 20
 const RECONCILE_CHUNK_MESSAGES = 25
 /** Messages whose full content fingerprint is re-verified per run (rolling window). */
 const RECONCILE_VERIFY_PER_RUN = 20
-// Reproject retained messages once to include command outcomes and corrected patch targets.
-const RECONCILE_STAMP_VERSION = "m2"
+// Reproject retained messages once to include declared shell programs.
+const RECONCILE_STAMP_VERSION = "m3"
 
 type ReconciledStamp = { light: string; full?: string }
 
@@ -1383,7 +1384,12 @@ function nativeShellFact(ctx: NativeContext): Fact | undefined {
     shellID,
     status: text(shell.status) ?? (type.endsWith("started") ? "running" : "unknown"),
   }
-  if (text(shell.command)) payload.command = safeText(text(shell.command)!, stats)
+  if (text(shell.command)) {
+    payload.command = safeText(redactCommand(text(shell.command)!), stats)
+    payload.programs = commandPrograms(payload.command as string)
+    payload.programSource = "command-text"
+  }
+  if (text(shell.shell)) payload.interpreter = safeText(text(shell.shell)!, stats)
   if (number(shell.exit) !== undefined) payload.exit = number(shell.exit)
   const output = object(data.output)
   const shellOutput = text(output?.output)
@@ -2846,7 +2852,13 @@ export class ProgressRecorder {
       payload: {
         shellID,
         status: text(message.status) ?? "unknown",
-        ...(text(message.command) ? { command: safeText(text(message.command)!, stats) } : {}),
+        ...(text(message.command)
+          ? {
+              command: safeText(redactCommand(text(message.command)!), stats),
+              programs: commandPrograms(safeText(redactCommand(text(message.command)!), stats)),
+              programSource: "command-text",
+            }
+          : {}),
         ...(number(message.exit) !== undefined ? { exit: number(message.exit) } : {}),
         ...(shellOutput ? { output: safeText(shellOutput, stats) } : {}),
         ...(output?.truncated === true ? { truncated: true } : {}),
