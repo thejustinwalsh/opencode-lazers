@@ -91,11 +91,16 @@ test("each rule advises one action from the recovery vocabulary and names the to
   for (const sized of [
     evaluate({ repairsAndResumes: 3, tokens: t.repairCycleTokens })[0],
     evaluate({ reopenedAfterAccept: 3 })[0],
-    evaluate({}, { tokensWithoutFileChange: 13_000_000 })[0],
-    evaluate({ tokens: t.tokens })[0],
   ]) {
     expect(sized?.action).toBe("assess")
     expect(sized?.because).toContain("name the cause")
+  }
+  for (const sized of [
+    evaluate({}, { tokensWithoutFileChange: 13_000_000 })[0],
+    evaluate({ tokens: t.tokens })[0],
+  ]) {
+    expect(sized?.action).toBe("steer")
+    expect(sized?.because).toContain("progress and remaining work")
   }
   expect(evaluate({}, { trailingToolFailures: 6 })[0]).toMatchObject({ action: "steer" })
   expect(evaluate({}, { callsWithoutFileChange: 200 })[0]?.action).toBe("steer")

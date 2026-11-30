@@ -346,7 +346,7 @@ export function renderRecoveryBrief(brief: RecoveryBrief): string[] {
   else if (brief.statusRequests) lines.push("Worker's account: asked for, not given yet.")
   if (brief.edited.length)
     lines.push(
-      `Edited${brief.corrections.some((c) => c.seenAt) ? " since the last correction was seen" : ""}: ${brief.edited.slice(0, 6).join(", ")}${brief.edited.length > 6 ? ` and ${brief.edited.length - 6} more` : ""} (attempts, not progress)`,
+      `Observed edits${brief.corrections.some((c) => c.seenAt) ? " since the last correction was seen" : ""}: ${brief.edited.slice(0, 6).join(", ")}${brief.edited.length > 6 ? ` and ${brief.edited.length - 6} more` : ""} (edit/patch tools; attempts, not progress)`,
     )
   lines.push(
     [
