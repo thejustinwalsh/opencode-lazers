@@ -113,6 +113,39 @@ async function createNativeRunnerSession(
   )
 }
 
+/**
+ * A child session is created at its parent's location, whatever location the create request
+ * names. Before a prompt, the exact session is checked, moved with the native API, waited for,
+ * then read back and checked again in the requested directory.
+ */
+async function placeNativeSession(
+  ctx: Plugin.Context,
+  input: {
+    sessionID: string
+    directory: string
+    matches: (session: NativeSessionInfo) => boolean
+    identityError: string
+    locationError: string
+    /** Message for a session that must already be in place; omitted when moving is allowed. */
+    unmovableError?: string
+  },
+) {
+  const sessionID = Session.ID.make(input.sessionID)
+  const before = await Effect.runPromise(ctx.session.get({ sessionID }))
+  if (!input.matches(before)) throw new Error(input.identityError)
+  if (before.location.directory !== input.directory) {
+    if (input.unmovableError) throw new Error(input.unmovableError)
+    await Effect.runPromise(
+      ctx.session.move({ sessionID, directory: AbsolutePath.make(input.directory) }),
+    )
+    await Effect.runPromise(ctx.session.wait({ sessionID }))
+  }
+  const located = await Effect.runPromise(ctx.session.get({ sessionID }))
+  if (located.location.directory !== input.directory || !input.matches(located))
+    throw new Error(input.locationError)
+  return sessionID
+}
+
 async function assertNativeProcess(
   ctx: Plugin.Context,
   client: NativeInboxClient,
@@ -1297,29 +1330,26 @@ export function nativeHost(
         )
     },
     async prompt(input) {
-      const id = Session.ID.make(input.sessionID)
-      const before = await Effect.runPromise(ctx.session.get({ sessionID: id }))
-      const matchesAttempt = (session: typeof before) =>
-        input.attemptID === undefined ||
-        (session.id === input.sessionID &&
-          session.projectID === ctx.location.project.id &&
-          isWorkerAgent(session.agent) &&
-          session.metadata?.lazersAttemptID === input.attemptID &&
-          session.time.archived === undefined &&
-          (!input.model || sameNativeModel(session.model, input.model)))
-      if (!matchesAttempt(before))
-        throw new Error("Worker prompt target is not the exact assigned session and route")
-      if (before.location.directory !== input.directory) {
-        if (input.moveIfNeeded === false)
-          throw new Error("Retained worker is not in its assigned worktree; refusing to move it")
-        await Effect.runPromise(
-          ctx.session.move({ sessionID: id, directory: AbsolutePath.make(input.directory) }),
-        )
-        await Effect.runPromise(ctx.session.wait({ sessionID: id }))
-      }
-      const located = await Effect.runPromise(ctx.session.get({ sessionID: id }))
-      if (located.location.directory !== input.directory || !matchesAttempt(located))
-        throw new Error("Worker session is not in its assigned worktree")
+      const id = await placeNativeSession(ctx, {
+        sessionID: input.sessionID,
+        directory: input.directory,
+        matches: (session) =>
+          input.attemptID === undefined ||
+          (session.id === input.sessionID &&
+            session.projectID === ctx.location.project.id &&
+            isWorkerAgent(session.agent) &&
+            session.metadata?.lazersAttemptID === input.attemptID &&
+            session.time.archived === undefined &&
+            (!input.model || sameNativeModel(session.model, input.model))),
+        identityError: "Worker prompt target is not the exact assigned session and route",
+        locationError: "Worker session is not in its assigned worktree",
+        ...(input.moveIfNeeded === false
+          ? {
+              unmovableError:
+                "Retained worker is not in its assigned worktree; refusing to move it",
+            }
+          : {}),
+      })
       // Remove only the entry written by the former eager skill adapter. Missing-key removal is safe.
       await Effect.runPromise(
         ctx.session.instructions.entry.remove({ sessionID: id, key: "lazers-required-skills" }),
@@ -1333,20 +1363,22 @@ export function nativeHost(
       )
     },
     async promptIntegrationReview(input) {
-      const id = Session.ID.make(input.sessionID)
-      const session = await Effect.runPromise(ctx.session.get({ sessionID: id }))
-      if (
-        session.id !== input.sessionID ||
-        session.projectID !== ctx.location.project.id ||
-        session.agent !== Agent.ID.make("auditor") ||
-        session.location.directory !== input.directory ||
-        session.metadata?.lazersIntegrationReviewID !== input.reviewID ||
-        session.time.archived !== undefined ||
-        !sameNativeModel(session.model, input.model)
-      )
-        throw new Error(
+      // The registered Auditor is created as the Architect's child, so it starts at the
+      // Architect's location and is moved to the review worktree before its prompt.
+      const id = await placeNativeSession(ctx, {
+        sessionID: input.sessionID,
+        directory: input.directory,
+        matches: (session) =>
+          session.id === input.sessionID &&
+          session.projectID === ctx.location.project.id &&
+          session.agent === Agent.ID.make("auditor") &&
+          session.metadata?.lazersIntegrationReviewID === input.reviewID &&
+          session.time.archived === undefined &&
+          sameNativeModel(session.model, input.model),
+        identityError:
           "Integration review prompt target is not the exact registered Auditor session",
-        )
+        locationError: "Integration review Auditor session is not in its review worktree",
+      })
       await Effect.runPromise(
         ctx.session.prompt({
           sessionID: id,

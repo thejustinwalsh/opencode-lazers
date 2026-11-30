@@ -24,6 +24,7 @@ import { dirname, join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
 import { git } from "./artifacts.ts"
+import { sameNativeModel } from "./model-route.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { UNCERTAIN_EFFECT_RECEIPT_SCHEMA } from "./startup-recovery.ts"
 import { TaskRuntime as ProductionTaskRuntime } from "./runtime.ts"
@@ -364,13 +365,17 @@ export function fixture(
     },
     createIntegrationReview: async (input) => {
       events.push(`create-auditor:${input.id}`)
+      // Native child creation keeps the parent's location, whatever directory was requested,
+      // and reads an omitted effort back as its explicit default.
+      const parent = sessions.get(input.parentID)
+      if (!parent) throw new Error("Fixture Auditor parent session is missing")
       sessions.set(input.id, {
         id: input.id,
         parentID: input.parentID,
         projectID: "project",
-        directory: input.directory,
+        directory: parent.directory,
         agent: "auditor",
-        model: input.model,
+        model: { ...input.model, variant: input.model.variant ?? "default" },
         metadata: { lazersIntegrationReviewID: input.reviewID },
         archived: false,
         busy: false,
@@ -469,17 +474,23 @@ export function fixture(
       } else session.outcome = "succeeded"
     },
     promptIntegrationReview: async (input) => {
-      events.push(`prompt-auditor:${input.id}`)
       const session = sessions.get(input.sessionID)
       const review = new IntegrationReviewStore(repository).get(input.reviewID)
       if (
         !session ||
         session.agent !== "auditor" ||
-        session.directory !== input.directory ||
+        session.archived ||
         session.metadata?.lazersIntegrationReviewID !== input.reviewID ||
+        !sameNativeModel(session.model, input.model) ||
         !review
       )
         throw new Error("Fixture Auditor prompt identity does not match the staged review")
+      // The native adapter moves the exact session into its worktree before prompting.
+      if (session.directory !== input.directory) {
+        events.push(`move-auditor:${input.sessionID}`)
+        session.directory = input.directory
+      }
+      events.push(`prompt-auditor:${input.id}`)
       const checks = review.checks.map((check) => {
         const result = spawnSync("sh", ["-c", check.command], {
           cwd: input.directory,
