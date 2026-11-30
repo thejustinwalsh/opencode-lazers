@@ -716,6 +716,9 @@ test("idle workers release slots and the same session reacquires before resuming
   const secondRequest = await f.capacity.ensureRunnerQueued({ ...second, attemptNumber: 1 })
   expect(insertAdmittedAttempt(f.repository, f.capacity, secondRequest, second)).toBe(false)
   expect(await f.capacity.releaseRunnerSlot(firstAttempt, firstSession)).toBe(true)
+  const reloaded = new DelegatedAgentCapacity(f.repository)
+  await reloaded.ready()
+  expect(await reloaded.settings()).toMatchObject({ active: 0 })
   const secondAttempt = insertAdmittedAttempt(
     f.repository,
     f.capacity,
