@@ -21,5 +21,6 @@ test("Builder admission, queued-input cancellation and result reads use the publ
     nativeSourceTool: true,
     nativeSupplement: true,
     nativeExactVariant: true,
+    rejectedCreationReleased: true,
   })
 })

@@ -832,14 +832,18 @@ test("weekly no-parent review settles as visible deferral without acquiring capa
   ).toBe(0)
 })
 
-test("weekly review researches unchanged package use and Off prevents the next dispatch", async () => {
+test("weekly review skips unchanged data and Off prevents the next dispatch", async () => {
   const fixture = await serviceFixture({ autoFinish: true })
   await fixture.service.initialize({ sessionID: "parent" })
   await fixture.service.tick()
   await fixture.service.tick()
   fixture.service.store.setSettings(PROJECT_KEY, { nextDueAt: NOW - 1 })
   await fixture.service.tick()
-  expect(fixture.service.store.openRun(PROJECT_KEY)?.purpose).toBe("review")
+  expect(fixture.service.store.latestRun(PROJECT_KEY)).toMatchObject({
+    purpose: "review",
+    state: "completed",
+    replyText: expect.stringContaining("skipped inference"),
+  })
   await fixture.service.setReviewInterval({ sessionID: "parent", interval: "off" })
   expect(fixture.service.store.openRun(PROJECT_KEY)).toBeUndefined()
   await fixture.service.tick()

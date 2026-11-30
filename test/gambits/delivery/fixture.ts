@@ -16,6 +16,7 @@ import { GambitStore } from "../../../src/gambits/store.ts"
 import { scanPackageUsage } from "../../../src/gambits/inventory.ts"
 import { candidatePayload, parseBuilderResult } from "../../../src/gambits/candidate.ts"
 import { validProposal } from "../../proposal.ts"
+import { fingerprint } from "../../../src/identity.ts"
 
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
 const cleanups: Array<() => void> = []
@@ -170,23 +171,46 @@ export async function fixture() {
   } as unknown as Plugin.Context
   await Effect.runPromise(Effect.scoped(registerTaskTools(ctx, repository, index)))
   const { gambits, inventory, candidate, run } = await seedGambits(root, repository, projectKey)
-  const taskAndAttempt = async (name = "worker", agent = "lazers-implementor") => {
+  const taskAndAttempt = async (
+    name = "worker",
+    agent = "lazers-implementor",
+    trialArm: "with" | "without" = "with",
+  ) => {
     const attemptID = crypto.randomUUID()
-    const submitted = await Effect.runPromise(
-      tools.get("lz-submit-task")!.execute(
-        {
-          ...validProposal(),
-          idempotencyKey: name,
-          objective: "Fix signal ownership for createSignal",
-          constraints: [],
-          exclusions: [],
-          writeScope: ["src/main.ts"],
-          context: [{ reference: "src/main.ts", revision: null }],
-        },
-        callContext("owner", "architect"),
-      ),
-    )
-    const taskID = (JSON.parse(String(submitted.content)) as { taskID: string }).taskID
+    // Choose an input in the requested deterministic partition. This is delivery
+    // fixture setup, not outcome sampling or evidence of efficacy.
+    let taskID = ""
+    for (let partition = 0; partition < 100; partition++) {
+      const submitted = await Effect.runPromise(
+        tools.get("lz-submit-task")!.execute(
+          {
+            ...validProposal(),
+            idempotencyKey: `${name}-${partition}`,
+            objective: "Fix signal ownership for createSignal",
+            constraints: [],
+            exclusions: [],
+            writeScope: ["src/main.ts"],
+            context: [{ reference: "src/main.ts", revision: null }],
+          },
+          callContext("owner", "architect"),
+        ),
+      )
+      taskID = (JSON.parse(String(submitted.content)) as { taskID: string }).taskID
+      const assigned =
+        Number.parseInt(
+          fingerprint({
+            project: projectKey,
+            candidate: candidate.id,
+            task: taskID,
+            revision: 1,
+          }).slice(0, 8),
+          16,
+        ) < 0x80000000
+          ? "with"
+          : "without"
+      if (assigned === trialArm) break
+      if (partition === 99) throw new Error("Could not prepare requested trial partition")
+    }
     const { planID } = runner.submit(
       {
         requestID: `plan-${name}`,
