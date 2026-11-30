@@ -128,6 +128,12 @@ test("assignments parity: the stored layer rows give the old settings read for e
     persona: "000-custom-agent",
     route: route("custom"),
   })
+  service.configureCurrent({
+    target: { scope: "shared" },
+    persona: "ui",
+    subjectKind: "native-agent",
+    route: route("custom-ui"),
+  })
   writeHostAgentFacts(repository, await readHostAgentFacts(fakeHost))
 
   for (const taskID of [null, first, second, third]) {
@@ -141,6 +147,9 @@ test("assignments parity: the stored layer rows give the old settings read for e
     const agents = await readAgentRoutes(fakeHost, undefined, (id) => set.get(id) ?? null)
     const rows = streamRows(repository, taskID)
     expect(rows.some((row) => row.subject === "000-custom-agent")).toBe(false)
+    expect(
+      rows.some((row) => (row.record as { subjectKind?: string }).subjectKind === "native-agent"),
+    ).toBe(false)
     expect(rows.length).toBeLessThanOrEqual(MODEL_ASSIGNMENTS_WINDOW)
     expect(assignmentSettingsOf(rows, "/project", taskID)).toEqual({ ...old, agents })
   }

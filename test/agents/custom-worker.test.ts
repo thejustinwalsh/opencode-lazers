@@ -18,6 +18,7 @@ import {
   projectCanonicalWorkerAgents,
 } from "../../src/runner/agents/native.ts"
 import { fixture, runPlan, useRuntimeFixtureCleanup } from "../../src/runner/runtime.fixture.ts"
+import { nativeHost } from "../../src/runner/native.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -123,6 +124,48 @@ test("custom-worker persona mappings outrank its current native route", async ()
     },
   })
   expect(JSON.parse(f.store.plan(f.receipt.planID)!.model!)).toEqual(admitted)
+})
+
+test("the exact systems agent and the systems task persona route independently at dispatch", async () => {
+  const selected = "systems"
+  const native = route("agent-shared")
+  const mapped = route("task-persona")
+  const f = fixture({
+    shared: true,
+    workerAgent: selected,
+    personas: ["systems"],
+    taskFiles: [{ name: "worker", path: "worker.txt" }],
+  })
+  const mappings = new ModelMappingStore(f.repository)
+  mappings.overwrite({
+    target: { scope: "shared" },
+    persona: selected,
+    subjectKind: "native-agent",
+    route: native,
+  })
+  const taskID = f.tasks[0]!.id
+  mappings.overwrite({ target: { scope: "task", taskID }, persona: selected, route: mapped })
+  f.host.workerModel = nativeHost(
+    {
+      agent: {
+        get: (input: { agentID: string }) => {
+          expect(input.agentID).toBe(selected)
+          return Effect.succeed({ data: definition(selected) })
+        },
+      },
+    } as unknown as Plugin.Context,
+    f.repository,
+  ).workerModel
+  await runPlan(f)
+  expect(JSON.parse(f.store.plan(f.receipt.planID)!.model!)).toEqual(native)
+  await f.runtime.tick()
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  expect(f.sessions.get(attempt.session_id)?.agent).toBe(selected)
+  expect(JSON.parse(attempt.policy)).toMatchObject({
+    agent: selected,
+    model: mapped,
+    routeDecision: { source: "task-mapping", route: mapped },
+  })
 })
 
 test("canonical native definitions, routes and supplements project into a worktree unchanged", async () => {

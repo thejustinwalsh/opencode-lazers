@@ -27,8 +27,11 @@ const NativeAgentID = z.string().min(1).max(200)
 export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID])
 export type ModelMappingSubject = z.infer<typeof ModelMappingSubject>
 
-export const isAgentSubject = (subject: string): boolean =>
-  !WorkerPersona.safeParse(subject).success
+export const ModelMappingSubjectKind = z.enum(["persona", "native-agent"])
+export type ModelMappingSubjectKind = z.infer<typeof ModelMappingSubjectKind>
+
+export const isAgentSubject = (subject: string, kind?: ModelMappingSubjectKind): boolean =>
+  kind === undefined ? !WorkerPersona.safeParse(subject).success : kind === "native-agent"
 
 const agentLabels: Record<string, string> = {
   architect: "Architect",
@@ -38,8 +41,11 @@ const agentLabels: Record<string, string> = {
   "gambit-builder": "Gambit Builder",
 }
 
-export function modelSubjectLabel(subject: ModelMappingSubject): string {
-  if (WorkerPersona.safeParse(subject).success) {
+export function modelSubjectLabel(
+  subject: ModelMappingSubject,
+  kind?: ModelMappingSubjectKind,
+): string {
+  if (!isAgentSubject(subject, kind)) {
     return {
       ui: "UI",
       systems: "Systems",

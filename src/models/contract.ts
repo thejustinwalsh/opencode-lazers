@@ -1,11 +1,11 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
 import { ModelPolicy } from "../runner/schema.ts"
-import { ModelMappingSubject } from "./agent-ids.ts"
 import {
   ModelMappingRecordSchema,
   ModelMappingResolutionSchema,
   ModelMappingUpdateSchema,
+  mappingSubjectFields,
 } from "./mapping-schema.ts"
 import { ModelEvidenceOutputSchema } from "./source-schema.ts"
 import {
@@ -41,7 +41,7 @@ export const ModelPriceSourceConfigureRPCInputSchema = z.strictObject({
 
 const ModelPersonaSettingsSchema = z.strictObject({
   /** A worker persona, or an agent id: both are routes in the one mapping store. */
-  persona: ModelMappingSubject,
+  ...mappingSubjectFields,
   personaLabel: z.string().min(1),
   layers: z.strictObject({
     task: ModelMappingRecordSchema.nullable(),

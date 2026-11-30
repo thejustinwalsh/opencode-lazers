@@ -2,7 +2,6 @@ import { sameNativeModel } from "./model-route.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { attemptWorkerAgent, isWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
-import { isAgentSubject } from "../models/agent-ids.ts"
 import { requireCanonicalWorkerAgent } from "./agents/native.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
@@ -924,8 +923,7 @@ export function nativeHost(
       )
       // Canonical native config can override transforms, and the canonical location does not
       // project custom definitions at all. Pass the configured route explicitly to dispatch.
-      const customRoute =
-        !isWorkerAgent(agentID) && isAgentSubject(agentID) ? mappings.agentRoute(agentID) : null
+      const customRoute = !isWorkerAgent(agentID) ? mappings.agentRoute(agentID) : null
       return customRoute?.route ?? agent.data.model
     },
     async workerAgentDefinition(agentID) {

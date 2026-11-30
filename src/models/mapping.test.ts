@@ -10,6 +10,7 @@ import { ModelMappingStore } from "./mapping-store.ts"
 import { ModelMappingSubject, isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
 import { modelPersonaLabels } from "./panel-shared.ts"
 import { ModelSettingsService } from "./service.ts"
+import { validProposal } from "../../test/proposal.ts"
 
 const directories: string[] = []
 const repositories: TaskRepository[] = []
@@ -35,6 +36,105 @@ function route(name: string) {
 }
 
 const personas: WorkerPersona[] = ["ui", "systems", "small-refactoring"]
+
+test.each(personas)(
+  "upgrades legacy %s history without merging the same-named native agent",
+  (persona) => {
+    const path = databasePath()
+    const repository = open(path)
+    const project = { scope: "project" as const }
+    const shared = { scope: "shared" as const }
+    const task = repository.insert({
+      schemaVersion: 1,
+      id: crypto.randomUUID(),
+      revision: 1,
+      status: "submitted",
+      createdAt: new Date().toISOString(),
+      provenance: {
+        projectID: "project",
+        projectDirectory: repository.projectDirectory,
+        workspaceDirectory: repository.projectDirectory,
+        sessionID: "ses_mapping",
+        startingRevision: { kind: "unborn" },
+      },
+      proposal: validProposal(),
+    })
+    const legacyRecord = {
+      schemaVersion: 1 as const,
+      persona,
+      revision: 1,
+      updatedAt: 1,
+      target: shared,
+      route: route("legacy"),
+    }
+    repository.installSchema(
+      "model-mappings",
+      2,
+      ["model_mappings", "model_assignment_view"],
+      (db) => {
+        db.exec(`CREATE TABLE model_mappings (
+      scope TEXT, project_directory TEXT, task_id TEXT, persona TEXT, revision INTEGER, payload TEXT,
+      PRIMARY KEY(scope,project_directory,task_id,persona,revision));
+      CREATE TABLE model_assignment_view (obsolete TEXT);`)
+        db.query("INSERT INTO model_mappings VALUES('shared','','',?,?,?)").run(
+          persona,
+          1,
+          JSON.stringify(legacyRecord),
+        )
+      },
+    )
+
+    const service = new ModelSettingsService(open(path))
+    const native = { persona, subjectKind: "native-agent" as const }
+    expect(service.mappings.history(shared, persona)).toEqual([legacyRecord])
+    expect(service.mappings.agentRoute(persona)).toBeNull()
+    expect(
+      service.configure({
+        ...native,
+        target: shared,
+        expectedRevision: 0,
+        route: route("agent-shared"),
+      }),
+    ).toMatchObject({ status: "updated", mapping: { revision: 1, ...native } })
+    expect(
+      service.configure({
+        ...native,
+        target: project,
+        expectedRevision: 0,
+        route: route("agent-project"),
+      }),
+    ).toMatchObject({ status: "updated", mapping: { revision: 1, ...native } })
+    expect(
+      service.configure({ ...native, target: project, expectedRevision: 0, route: null }),
+    ).toMatchObject({ status: "conflict", currentRevision: 1, current: native })
+    const taskScope = { scope: "task" as const, taskID: task.id }
+    expect(() =>
+      service.configure({ ...native, target: taskScope, expectedRevision: 0, route: null }),
+    ).toThrow("not task-scoped")
+    service.configureCurrent({ persona, target: taskScope, route: route("task-persona") })
+    const subjects = service
+      .settings({ agentID: persona, taskID: task.id })
+      .personas.filter((row) => row.persona === persona)
+    expect(subjects).toMatchObject([
+      { resolution: { route: route("task-persona") } },
+      {
+        ...native,
+        personaLabel: persona,
+        layers: { task: null },
+        resolution: { route: route("agent-project") },
+      },
+    ])
+    expect(service.mappings.agentRoute(persona)?.route).toEqual(route("agent-project"))
+    const other = new ModelMappingStore(open(path, "/other"))
+    expect(other.agentRoute(persona)?.route).toEqual(route("agent-shared"))
+    service.configure({ ...native, target: project, expectedRevision: 1, route: null })
+    expect(service.mappings.agentRoute(persona)?.route).toEqual(route("agent-shared"))
+    expect(
+      service.mappings.history(project, persona, "native-agent").map(({ revision }) => revision),
+    ).toEqual([1, 2])
+    expect(service.mappings.history(shared, persona)).toEqual([legacyRecord])
+  },
+)
 
 afterEach(() => {
   for (const repository of repositories.splice(0)) repository.close()

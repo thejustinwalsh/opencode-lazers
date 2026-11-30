@@ -332,9 +332,13 @@ have a task layer.
 The registered tools are `lz-configure-models` and `lz-get-model-settings`, installed by
 [`registerModelTools`](../../src/models/tools.ts). Configure accepts the exact native ID in
 `persona`, writes into the existing shared/project mapping layers, and returns the saved mapping.
+Pass `subjectKind: "native-agent"` to distinguish an agent named `ui`, `systems`, or
+`small-refactoring` from a worker persona. Omitted `subjectKind` retains the historical
+interpretation, and existing revisions keep their identity. Both keys can coexist in the same layer.
 Get accepts `{ taskID?: string, agentID?: string }`; supplying `agentID` includes that exact
 subject beside the historical persona and built-in entries, with the same revision, layers,
-resolution and provenance. `ModelMappingResolver.resolve({ persona })` and
+resolution and provenance. A requested custom subject includes `subjectKind: "native-agent"`;
+read rows by both fields when an ID collides. `ModelMappingResolver.resolve({ persona })` and
 `ModelMappingStore.agentRoute(agentID)` are the code consumers for dispatch and native agent
 transforms. Unknown IDs receive their literal ID as the stable display label; inherited object
 property names such as `constructor` are ordinary IDs, not labels.

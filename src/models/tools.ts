@@ -67,7 +67,7 @@ export function registerModelTools(ctx: ModelToolContext, repository: TaskReposi
     editor.add({
       name: "lz-configure-models",
       description:
-        "Architect-only exact route update for a shared, project or existing project-task persona mapping, or a shared or project route for any exact native agent ID. Agent IDs are never rewritten or substituted; agent routes cannot be task-scoped. Writes against the current mapping (last write wins; earlier revisions stay in history). Use route null to remove an override and reveal inheritance.",
+        "Architect-only exact route update. Use persona for a worker persona or exact native agent ID; set subjectKind to native-agent to address an agent named ui, systems, or small-refactoring independently. Native agent mappings are shared or project only. Writes against the current mapping; use route null to remove an override and reveal inheritance.",
       input: ModelMappingToolInput,
       output: ModelMappingWriteOutputSchema,
       options: { codemode: true, permission: "lz-configure-models" },
@@ -90,7 +90,11 @@ export function registerModelTools(ctx: ModelToolContext, repository: TaskReposi
                   const output = await withRepository((connection) =>
                     new ModelSettingsService(connection).configureCurrent(input),
                   )
-                  if (ctx.agent && output.status === "updated" && isAgentSubject(input.persona))
+                  if (
+                    ctx.agent &&
+                    output.status === "updated" &&
+                    isAgentSubject(input.persona, input.subjectKind)
+                  )
                     await Effect.runPromise(ctx.agent.reload())
                   return { content: JSON.stringify(output), output }
                 },

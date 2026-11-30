@@ -165,4 +165,16 @@ test("registered Code Mode tools permission-check, restrict writes to Architect 
     "lz-configure-models",
     "lz-configure-models",
   ])
+  const route = { ...input.route, id: "exact-native-ui" }
+  const subjectKind = "native-agent"
+  const custom = await Effect.runPromise(
+    configure.execute({ ...input, route, subjectKind }, context("architect")),
+  )
+  expect(custom.output).toMatchObject({ mapping: { persona: "ui", subjectKind, revision: 1 } })
+  const both = await Effect.runPromise(settings.execute({ agentID: "ui" }, context("architect")))
+  const subjects = (both.output as { personas: Array<{ persona: string }> }).personas
+  expect(subjects.filter(({ persona }) => persona === "ui")).toMatchObject([
+    { personaLabel: "UI", resolution: { route: input.route } },
+    { personaLabel: "ui", subjectKind, resolution: { route } },
+  ])
 })

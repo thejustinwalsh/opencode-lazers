@@ -38,7 +38,7 @@ test("native worker routing consumes a configured custom mapping at the canonica
   const f = makeTrajectoryFixture()
   const model = { providerID: "native", id: "configured", variant: "native-effort" }
   const mapped = { providerID: "mapped", id: "explicit", variant: "mapped-effort" }
-  const agentID = "project-reviewer"
+  const agentID = "systems"
   const host = nativeHost(
     {
       agent: {
@@ -55,9 +55,28 @@ test("native worker routing consumes a configured custom mapping at the canonica
     const mappings = new ModelMappingStore(f.repository)
     expect(await host.workerModel!(agentID)).toEqual(model)
     const target = { scope: "project" as const }
-    mappings.update({ target, persona: agentID, expectedRevision: 0, route: mapped })
+    mappings.update({
+      target,
+      persona: agentID,
+      expectedRevision: 0,
+      route: { ...mapped, id: "persona-not-agent" },
+    })
+    expect(await host.workerModel!(agentID)).toEqual(model)
+    mappings.update({
+      target,
+      persona: agentID,
+      subjectKind: "native-agent",
+      expectedRevision: 0,
+      route: mapped,
+    })
     expect(await host.workerModel!(agentID)).toEqual(mapped)
-    mappings.update({ target, persona: agentID, expectedRevision: 1, route: null })
+    mappings.update({
+      target,
+      persona: agentID,
+      subjectKind: "native-agent",
+      expectedRevision: 1,
+      route: null,
+    })
     expect(await host.workerModel!(agentID)).toEqual(model)
   } finally {
     f.close()

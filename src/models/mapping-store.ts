@@ -1,13 +1,14 @@
 import type { Database } from "bun:sqlite"
 import { z } from "zod"
-import { ModelMappingSubject as WorkerPersona } from "./agent-ids.ts"
-import type { ModelMappingSubject as WorkerPersonaType } from "./agent-ids.ts"
+import { ModelMappingSubject, ModelMappingSubjectKind } from "./agent-ids.ts"
+import { ensureModelAssignmentViewSchema } from "./assignment-view.ts"
 import type { TaskRepository } from "../storage.ts"
 import {
   ModelMappingRecordSchema,
   ModelMappingTargetInputSchema,
   ModelMappingToolInput,
   ModelMappingUpdateSchema,
+  mappingSubjectKind,
 } from "./mapping-schema.ts"
 import type { ModelMappingRecord, ModelMappingTargetInput } from "./mapping-schema.ts"
 
@@ -15,7 +16,8 @@ type MappingKey = {
   scope: ModelMappingTargetInput["scope"]
   projectDirectory: string
   taskID: string
-  persona: WorkerPersonaType
+  persona: ModelMappingSubject
+  subjectKind: ModelMappingSubjectKind
 }
 
 export type ModelMappingLayers = {
@@ -33,21 +35,6 @@ export type ModelMappingWrite =
       current: ModelMappingRecord | null
     }
 
-/** The versioned mapping table; also created by the assignment view's install (`assignment-view.ts`). */
-export function ensureModelMappingTables(db: Database): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS model_mappings (
-      scope TEXT NOT NULL CHECK(scope IN ('shared','project','task')),
-      project_directory TEXT NOT NULL,
-      task_id TEXT NOT NULL,
-      persona TEXT NOT NULL,
-      revision INTEGER NOT NULL CHECK(revision > 0),
-      payload TEXT NOT NULL,
-      PRIMARY KEY(scope,project_directory,task_id,persona,revision)
-    );
-  `)
-}
-
 function decode(payload: string): ModelMappingRecord {
   return ModelMappingRecordSchema.parse(JSON.parse(payload))
 }
@@ -55,15 +42,17 @@ function decode(payload: string): ModelMappingRecord {
 function keyFor(
   target: ModelMappingTargetInput,
   projectDirectory: string,
-  persona: WorkerPersonaType,
+  persona: ModelMappingSubject,
+  subjectKind: ModelMappingSubjectKind,
 ): MappingKey {
+  const subject = { persona, subjectKind }
   switch (target.scope) {
     case "shared":
-      return { scope: "shared", projectDirectory: "", taskID: "", persona }
+      return { scope: "shared", projectDirectory: "", taskID: "", ...subject }
     case "project":
-      return { scope: "project", projectDirectory, taskID: "", persona }
+      return { scope: "project", projectDirectory, taskID: "", ...subject }
     case "task":
-      return { scope: "task", projectDirectory, taskID: target.taskID, persona }
+      return { scope: "task", projectDirectory, taskID: target.taskID, ...subject }
   }
 }
 
@@ -78,14 +67,23 @@ function storedTarget(target: ModelMappingTargetInput, projectDirectory: string)
   }
 }
 
+const bind = (key: MappingKey): [string, string, string, string, string] => [
+  key.scope,
+  key.projectDirectory,
+  key.taskID,
+  key.persona,
+  key.subjectKind,
+]
+const KEY = "scope=? AND project_directory=? AND task_id=? AND persona=? AND subject_kind=?"
+
 function currentIn(db: Database, key: MappingKey): ModelMappingRecord | null {
   const row = db
-    .query<{ payload: string }, [string, string, string, string]>(
+    .query<{ payload: string }, ReturnType<typeof bind>>(
       `SELECT payload FROM model_mappings
-       WHERE scope=? AND project_directory=? AND task_id=? AND persona=?
+       WHERE ${KEY}
        ORDER BY revision DESC LIMIT 1`,
     )
-    .get(key.scope, key.projectDirectory, key.taskID, key.persona)
+    .get(...bind(key))
   return row ? decode(row.payload) : null
 }
 
@@ -97,16 +95,10 @@ function currentIn(db: Database, key: MappingKey): ModelMappingRecord | null {
 export class ModelMappingStore {
   constructor(readonly repository: TaskRepository) {}
 
-  /** Reads run on a deferred read transaction; only a missing table takes the write lock. */
+  /** Reads use a deferred transaction after checking the mapping schema generation. */
   private view<T>(run: (db: Database) => T): T {
-    try {
-      return this.repository.read(run)
-    } catch (error) {
-      if (!(error instanceof Error) || !error.message.includes("no such table: model_mappings"))
-        throw error
-      this.repository.atomic(ensureModelMappingTables)
-      return this.repository.read(run)
-    }
+    ensureModelAssignmentViewSchema(this.repository)
+    return this.repository.read(run)
   }
 
   /** GUI path: guarded by the revision the editor last read. */
@@ -126,10 +118,13 @@ export class ModelMappingStore {
     update: ReturnType<typeof ModelMappingUpdateSchema.parse>,
     guard: number | undefined,
   ): ModelMappingWrite {
-    const key = keyFor(update.target, this.repository.projectDirectory, update.persona)
+    const kind = mappingSubjectKind(update.persona, update.subjectKind)
+    if (kind === "native-agent" && update.target.scope === "task")
+      throw new Error("An agent route is not task-scoped")
+    const key = keyFor(update.target, this.repository.projectDirectory, update.persona, kind)
 
+    ensureModelAssignmentViewSchema(this.repository)
     return this.repository.atomic((db) => {
-      ensureModelMappingTables(db)
       const current = currentIn(db, key)
       const currentRevision = current?.revision ?? 0
       if (guard !== undefined && currentRevision !== guard)
@@ -144,44 +139,52 @@ export class ModelMappingStore {
         schemaVersion: 1,
         target: storedTarget(update.target, this.repository.projectDirectory),
         persona: update.persona,
+        ...(update.subjectKind ? { subjectKind: update.subjectKind } : {}),
         revision: currentRevision + 1,
         route: update.route,
         updatedAt: Date.now(),
       })
       db.query(
         `INSERT INTO model_mappings
-         (scope,project_directory,task_id,persona,revision,payload) VALUES(?,?,?,?,?,?)`,
-      ).run(
-        key.scope,
-        key.projectDirectory,
-        key.taskID,
-        key.persona,
-        mapping.revision,
-        JSON.stringify(mapping),
-      )
+         (scope,project_directory,task_id,persona,subject_kind,revision,payload) VALUES(?,?,?,?,?,?,?)`,
+      ).run(...bind(key), mapping.revision, JSON.stringify(mapping))
       return { status: "updated" as const, mapping }
     })
   }
 
-  current(targetInput: unknown, personaInput: unknown): ModelMappingRecord | null {
-    const target = ModelMappingTargetInputSchema.parse(targetInput)
-    const persona = WorkerPersona.parse(personaInput)
-    const key = keyFor(target, this.repository.projectDirectory, persona)
+  private selection(targetInput: unknown, personaInput: unknown, kind?: ModelMappingSubjectKind) {
+    const persona = ModelMappingSubject.parse(personaInput)
+    return keyFor(
+      ModelMappingTargetInputSchema.parse(targetInput),
+      this.repository.projectDirectory,
+      persona,
+      mappingSubjectKind(persona, kind),
+    )
+  }
+
+  current(
+    targetInput: unknown,
+    personaInput: unknown,
+    kind?: ModelMappingSubjectKind,
+  ): ModelMappingRecord | null {
+    const key = this.selection(targetInput, personaInput, kind)
     return this.view((db) => currentIn(db, key))
   }
 
-  history(targetInput: unknown, personaInput: unknown): ModelMappingRecord[] {
-    const target = ModelMappingTargetInputSchema.parse(targetInput)
-    const persona = WorkerPersona.parse(personaInput)
-    const key = keyFor(target, this.repository.projectDirectory, persona)
+  history(
+    targetInput: unknown,
+    personaInput: unknown,
+    kind?: ModelMappingSubjectKind,
+  ): ModelMappingRecord[] {
+    const key = this.selection(targetInput, personaInput, kind)
     return this.view((db) =>
       db
-        .query<{ payload: string }, [string, string, string, string]>(
+        .query<{ payload: string }, ReturnType<typeof bind>>(
           `SELECT payload FROM model_mappings
-           WHERE scope=? AND project_directory=? AND task_id=? AND persona=?
+           WHERE ${KEY}
            ORDER BY revision`,
         )
-        .all(key.scope, key.projectDirectory, key.taskID, key.persona)
+        .all(...bind(key))
         .map((row) => decode(row.payload)),
     )
   }
@@ -195,7 +198,7 @@ export class ModelMappingStore {
     scope: "project" | "shared"
     revision: number
   } | null {
-    const layers = this.layers(WorkerPersona.parse(agentID))
+    const layers = this.layers(agentID, undefined, "native-agent")
     for (const scope of ["project", "shared"] as const) {
       const record = layers[scope]
       if (record?.route) return { route: record.route, scope, revision: record.revision }
@@ -204,30 +207,22 @@ export class ModelMappingStore {
   }
 
   /** Read all applicable layers in one SQLite transaction for a consistent resolution snapshot. */
-  layers(persona: WorkerPersonaType, taskID?: string): ModelMappingLayers {
-    const parsedPersona = WorkerPersona.parse(persona)
-    const parsedTaskID = taskID === undefined ? undefined : z.uuid().parse(taskID)
-    return this.view((db) => {
-      return {
-        task: parsedTaskID
-          ? currentIn(
-              db,
-              keyFor(
-                { scope: "task", taskID: parsedTaskID },
-                this.repository.projectDirectory,
-                parsedPersona,
-              ),
-            )
+  layers(
+    persona: ModelMappingSubject,
+    taskID?: string,
+    subjectKind?: ModelMappingSubjectKind,
+  ): ModelMappingLayers {
+    const parsedPersona = ModelMappingSubject.parse(persona)
+    const kind = mappingSubjectKind(parsedPersona, subjectKind)
+    const read = (db: Database, target: ModelMappingTargetInput) =>
+      currentIn(db, keyFor(target, this.repository.projectDirectory, parsedPersona, kind))
+    return this.view((db) => ({
+      task:
+        taskID !== undefined && kind === "persona"
+          ? read(db, { scope: "task", taskID: z.uuid().parse(taskID) })
           : null,
-        project: currentIn(
-          db,
-          keyFor({ scope: "project" }, this.repository.projectDirectory, parsedPersona),
-        ),
-        shared: currentIn(
-          db,
-          keyFor({ scope: "shared" }, this.repository.projectDirectory, parsedPersona),
-        ),
-      }
-    })
+      project: read(db, { scope: "project" }),
+      shared: read(db, { scope: "shared" }),
+    }))
   }
 }
