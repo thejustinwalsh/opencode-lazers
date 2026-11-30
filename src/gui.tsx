@@ -55,6 +55,7 @@ import { setupProjects } from "./projects/gui.tsx"
 import { setupRetention } from "./retention/gui.tsx"
 import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
+import { setupDashboard } from "./dashboard/registration.tsx"
 
 /** "Never" only for -1; any other persisted value is shown exactly. */
 const keepAliveLabel = (ms: number | undefined) => {
@@ -181,6 +182,7 @@ export default Plugin.define({
     setupModelsPanel(ctx, openTaskTrajectory)
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
+    setupDashboard(ctx)
     const Ui = ctx.ui
     const pageLede =
       "Architect, tasks and panels work without local inference. Everything below is optional."
