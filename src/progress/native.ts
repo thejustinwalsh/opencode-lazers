@@ -369,7 +369,7 @@ async function dispatchNativeEvent(
   hub: EventHub,
   leader: HubMember,
   event: unknown,
-  contextReplaced?: (sessionID: string, boundary?: string) => void,
+  contextReplaced?: (sessionID: string) => void,
 ) {
   const rawType = object(event)?.type
   const type = typeof rawType === "string" ? rawType : undefined
@@ -385,10 +385,7 @@ async function dispatchNativeEvent(
     endObservedSession(sessionID)
     endStalenessSession(sessionID)
   }
-  if (sessionID && type === "session.compaction.ended") {
-    const id = object(event)?.id
-    contextReplaced?.(sessionID, typeof id === "string" ? id : undefined)
-  }
+  if (sessionID && type === "session.compaction.ended") contextReplaced?.(sessionID)
   if (sessionID) leader.reconstruction.changed(sessionID)
   try {
     let toolSession = false
@@ -413,13 +410,9 @@ export function registerProgress(
   sourceChanged: ((sessionID?: string, eventType?: string) => void) | undefined,
   workerIdle: (() => void) | undefined,
   messages: HostMessageClient,
-  contextReplaced?: (sessionID: string, boundary?: string) => void,
-  refreshBoundaries?: () => Promise<void>,
+  contextReplaced?: (sessionID: string) => void,
 ) {
   return Effect.gen(function* () {
-    // Boundary reconciliation is a best-effort startup refresh. It must not delay native hooks or
-    // scheduler work; an unknown session safely renders its full guidance until it is refreshed.
-    if (refreshBoundaries) void refreshBoundaries().catch(() => undefined)
     const listenerID = crypto.randomUUID()
     let observing = true
     let sourceStreamGap = false

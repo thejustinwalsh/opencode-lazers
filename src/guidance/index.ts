@@ -103,6 +103,9 @@ export class GuidanceLedger {
   private readonly seen = new Map<string, Set<string>>()
   private readonly generations = new Map<string, number>()
   private readonly nativeBoundaries = new Map<string, string | undefined>()
+  private readonly boundaryReads = new Map<string, number>()
+  private readonly nativeResets = new Set<string>()
+  private readonly freshBoundaries = new Set<string>()
 
   constructor(private readonly repository?: GuidanceStorage) {}
 
@@ -115,47 +118,32 @@ export class GuidanceLedger {
     return undefined
   }
 
-  /** Refresh persisted sessions from the host's latest compaction message, without transcript scans. */
-  async refreshNativeBoundaries(client: HostMessageClient): Promise<void> {
-    if (!this.repository) return
-    let sessions: string[]
+  /** Refresh one session immediately before a prompt or other guidance-bearing request. */
+  async refreshNativeBoundary(client: HostMessageClient, sessionID: string): Promise<void> {
+    const read = (this.boundaryReads.get(sessionID) ?? 0) + 1
+    this.boundaryReads.set(sessionID, read)
     try {
-      sessions = this.repository.read((db) =>
-        db
-          .query<{ session_id: string }, []>(
-            `SELECT session_id FROM guidance_contexts
-             UNION SELECT session_id FROM guidance_deliveries
-             LIMIT 32`,
-          )
-          .all()
-          .map((row) => row.session_id),
-      )
+      const page = await client.message.list({
+        sessionID: sessionID as never,
+        type: "compaction",
+        order: "desc",
+        limit: 1,
+      })
+      const compaction = page.data[0] as { id?: unknown; time?: { created?: unknown } } | undefined
+      const boundary =
+        typeof compaction?.id === "string"
+          ? compaction.id
+          : compaction?.time?.created !== undefined
+            ? String(compaction.time.created)
+            : NO_COMPACTION
+      if (this.boundaryReads.get(sessionID) !== read) return
+      this.nativeBoundaries.set(sessionID, boundary)
+      this.freshBoundaries.add(sessionID)
+      this.contextGeneration(sessionID)
     } catch {
-      // A schema that is not installed yet must not delay plugin startup or native work.
-      return
-    }
-    for (const sessionID of sessions) {
-      try {
-        const page = await client.message.list({
-          sessionID: sessionID as never,
-          type: "compaction",
-          order: "desc",
-          limit: 1,
-        })
-        const compaction = page.data[0] as
-          { id?: unknown; time?: { created?: unknown } } | undefined
-        const boundary =
-          typeof compaction?.id === "string"
-            ? compaction.id
-            : compaction?.time?.created !== undefined
-              ? String(compaction.time.created)
-              : NO_COMPACTION
-        this.nativeBoundaries.set(sessionID, boundary)
-        this.contextGeneration(sessionID)
-      } catch {
-        // An unavailable native read leaves the session unknown; has() sends full guidance.
+      // An unavailable native read leaves the session unknown; has() sends full guidance.
+      if (this.boundaryReads.get(sessionID) === read)
         this.nativeBoundaries.set(sessionID, undefined)
-      }
     }
   }
 
@@ -197,6 +185,18 @@ export class GuidanceLedger {
       if (generation > 0)
         db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
       return { generation, known: true }
+    }
+    if (this.nativeResets.has(sessionID)) {
+      db.query("UPDATE guidance_contexts SET boundary=? WHERE session_id=?").run(current, sessionID)
+      this.nativeResets.delete(sessionID)
+      this.freshBoundaries.delete(sessionID)
+      return { generation: row.generation, known: true }
+    }
+    if (row.boundary === null && deliveries === 0 && this.freshBoundaries.has(sessionID)) {
+      db.query("UPDATE guidance_contexts SET boundary=? WHERE session_id=?").run(current, sessionID)
+      this.nativeResets.delete(sessionID)
+      this.freshBoundaries.delete(sessionID)
+      return { generation: row.generation, known: true }
     }
     if (row.boundary !== current) {
       const generation = row.generation + 1
@@ -310,6 +310,9 @@ export class GuidanceLedger {
     this.seen.clear()
     this.generations.clear()
     this.nativeBoundaries.clear()
+    this.boundaryReads.clear()
+    this.nativeResets.clear()
+    this.freshBoundaries.clear()
     this.repository?.atomic((db) => {
       if (
         db
@@ -321,10 +324,13 @@ export class GuidanceLedger {
   }
 
   /** Forget this session's delivery knowledge after a native context replacement. */
-  clearSession(sessionID: string, boundary?: string): void {
+  clearSession(sessionID: string): void {
     this.seen.delete(sessionID)
     this.generations.set(sessionID, (this.generations.get(sessionID) ?? 0) + 1)
-    this.nativeBoundaries.set(sessionID, boundary)
+    this.boundaryReads.set(sessionID, (this.boundaryReads.get(sessionID) ?? 0) + 1)
+    this.nativeBoundaries.set(sessionID, undefined)
+    this.nativeResets.add(sessionID)
+    this.freshBoundaries.delete(sessionID)
     try {
       this.repository?.atomic((db) => {
         const table = db
@@ -340,7 +346,7 @@ export class GuidanceLedger {
         const generation = current + 1
         db.query(
           "INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,boundary=excluded.boundary",
-        ).run(sessionID, generation, boundary ?? null)
+        ).run(sessionID, generation, null)
         db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
         this.generations.set(sessionID, generation)
       })

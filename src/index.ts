@@ -250,6 +250,10 @@ export default Plugin.define({
               agent,
             })
           })().catch(() => undefined)
+          await guidanceLedgerFor(repository).refreshNativeBoundary(
+            core.host.messages,
+            String(prompt.sessionID),
+          )
           await runtime.observeArchitectPrompt(prompt.sessionID, prompt.messageID)
           // The map joins the Architect's cached prefix at its first prompt; orientation must
           // never block the prompt, so a failure leaves the session without it.
@@ -477,8 +481,7 @@ export default Plugin.define({
               (sessionID, type) => runtime.observeArchitectSourceEvent(sessionID, type),
               () => core.wake(),
               core.host.messages,
-              (sessionID, boundary) => guidanceLedger.clearSession(sessionID, boundary),
-              () => guidanceLedger.refreshNativeBoundaries(core.host.messages),
+              (sessionID) => guidanceLedger.clearSession(sessionID),
             ),
           ),
         ),

@@ -499,7 +499,10 @@ export class OutcomeDelivery {
     // The pause may be set while this tick is already delivering: check again at the send.
     if (this.runtime.store.architectContactPaused()) return false
     const ownership = this.ownership(carrier) ?? this.createOwnership(carrier, sessionID)
-    const guidance = new Delivery(sessionID, guidanceLedgerFor(this.runtime.store.repository))
+    const ledger = guidanceLedgerFor(this.runtime.store.repository)
+    if (this.runtime.host.messages)
+      await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
+    const guidance = new Delivery(sessionID, ledger)
     try {
       await host.notify({
         sessionID,

@@ -2,6 +2,7 @@ import type { WorkerAgent } from "./worker-agent.ts"
 import type { ModelPolicy } from "./schema.ts"
 import type { OutcomeOwnership, OutcomeInboxEntry } from "./inbox.ts"
 import type { PrivacyStats } from "../trajectory/privacy.ts"
+import type { HostMessageClient } from "../core/host-messages.ts"
 
 export type RunnerHostMessage = {
   id: string
@@ -125,6 +126,8 @@ export type WorktreeLocationRetirement =
   "evicted" | "not-loaded" | "active-session" | "current-location" | "unavailable"
 /** All host uncertainty is an error. null means authoritative not-found only. */
 export interface RunnerHost {
+  /** Native message reads used for per-session context-boundary reconciliation. */
+  messages?: HostMessageClient
   /** Current native implementor-agent selection; never inferred from Architect identity. */
   workerModel?(agent?: WorkerAgent): Promise<ModelPolicy | undefined>
   /** Native adapters preserve only pinned typed creation failures; all other throws remain uncertain. */

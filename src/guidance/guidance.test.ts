@@ -150,7 +150,7 @@ test("durable delivery knowledge survives restart and follows the native context
     },
   } as unknown as HostMessageClient
   const first = guidanceLedgerFor(firstRepository)
-  await first.refreshNativeBoundaries(native)
+  await first.refreshNativeBoundary(native, "architect-1")
   const delivery = new Delivery("architect-1", first)
   expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
   delivery.commit()
@@ -164,19 +164,29 @@ test("durable delivery knowledge survives restart and follows the native context
   const reopened = new GuidanceLedger(reopenedRepository)
   const secondRepository = new TaskRepository(path, directory)
   const secondView = new GuidanceLedger(secondRepository)
-  await reopened.refreshNativeBoundaries(native)
-  await secondView.refreshNativeBoundaries(native)
+  await reopened.refreshNativeBoundary(native, "architect-1")
+  await secondView.refreshNativeBoundary(native, "architect-1")
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
   // A second ledger observes the DB boundary after the first facade handles native compaction.
-  reopened.clearSession("architect-1", "compaction-1")
+  reopened.clearSession("architect-1")
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(runbook("project-setup"))
   expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
     runbook("project-setup"),
   )
+  const afterEvent = new Delivery("architect-1", reopened)
+  expect(afterEvent.once("project-setup")).toBe(runbook("project-setup"))
+  afterEvent.commit()
+  boundary = "compaction-1"
+  await reopened.refreshNativeBoundary(native, "architect-1")
+  expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
+  await secondView.refreshNativeBoundary(native, "architect-1")
+  expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
+    pointer("project-setup"),
+  )
   // A service restart reads the native compaction message, not our stale projection.
   boundary = "compaction-2"
   const afterOfflineCompaction = new GuidanceLedger(secondRepository)
-  await afterOfflineCompaction.refreshNativeBoundaries(native)
+  await afterOfflineCompaction.refreshNativeBoundary(native, "architect-1")
   expect(new Delivery("architect-1", afterOfflineCompaction).once("project-setup")).toBe(
     runbook("project-setup"),
   )
@@ -187,17 +197,25 @@ test("durable delivery knowledge survives restart and follows the native context
     }),
   ).toBe(true)
   const unavailable = new GuidanceLedger(secondRepository)
-  await unavailable.refreshNativeBoundaries({
-    message: { list: async () => Promise.reject(new Error("host unavailable")) },
-  } as unknown as HostMessageClient)
+  await unavailable.refreshNativeBoundary(
+    {
+      message: { list: async () => Promise.reject(new Error("host unavailable")) },
+    } as unknown as HostMessageClient,
+    "architect-1",
+  )
   expect(new Delivery("architect-1", unavailable).once("project-setup")).toBe(
     runbook("project-setup"),
   )
   const delayed = new Delivery("late-session", reopened)
   expect(delayed.once("project-setup")).toBe(runbook("project-setup"))
-  reopened.clearSession("late-session", "compaction-late")
+  reopened.clearSession("late-session")
   delayed.commit()
   expect(new Delivery("late-session", secondView).once("project-setup")).toBe(
+    runbook("project-setup"),
+  )
+  const restartedAfterPendingReset = new GuidanceLedger(secondRepository)
+  await restartedAfterPendingReset.refreshNativeBoundary(native, "late-session")
+  expect(new Delivery("late-session", restartedAfterPendingReset).once("project-setup")).toBe(
     runbook("project-setup"),
   )
   reopenedRepository.close()
