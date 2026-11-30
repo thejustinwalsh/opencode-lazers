@@ -13,6 +13,11 @@ import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents } from "./planning/register.ts"
+import { registerAutomataAgent } from "./automata/agent.ts"
+import { registerRunLocation, runOfLocation } from "./automata/run-location.ts"
+import { registerAutomataRpc } from "./automata/rpc.ts"
+import { registerStoppedTurns } from "./automata/stopped-turns.ts"
+import { registerAutomataTool } from "./automata/tool.ts"
 import {
   createPlanningDecisions,
   createPlanningReviews,
@@ -69,6 +74,7 @@ import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnosti
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
+import { actsForProject } from "./projects/read-access.ts"
 import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
 import { registerPackagedAgentRequestComposition } from "./agents/request-composition.ts"
@@ -91,6 +97,10 @@ export default Plugin.define({
       const dataDirectory = ctx.options.dataDirectory
       if (dataDirectory !== undefined && typeof dataDirectory !== "string") {
         return yield* Effect.die(new Error("LAZERS dataDirectory must be an absolute path string"))
+      }
+      if (runOfLocation(taskDatabasePath(dataDirectory), ctx.location.directory)) {
+        yield* registerRunLocation(ctx, taskDatabasePath(dataDirectory))
+        return
       }
       const probe = stallProbe()
       probe.locations++
@@ -394,7 +404,12 @@ export default Plugin.define({
           projectID: ctx.location.project.id,
           sessionOf: async (id) => {
             const session = await runtime.host.session(id, { messages: false })
-            return session && session.projectID === ctx.location.project.id
+            return session &&
+              (await actsForProject(
+                (id) => runtime.host.session(id, { messages: false }),
+                session,
+                projectID,
+              ))
               ? {
                   id: session.id,
                   archived: session.archived,
@@ -403,7 +418,10 @@ export default Plugin.define({
               : null
           },
           loaded: loadedProjectDirectories,
-          wake: () => core.wake(),
+          wake: () => {
+            core.wake()
+            core.automata.wake()
+          },
           dataDirectory: dirname(taskDatabasePath(dataDirectory)),
           proofWorkspace: {
             create: ({ base, name }) =>
@@ -415,6 +433,17 @@ export default Plugin.define({
           },
           defaults: projectsDefaultsOf(ctx.options),
         }).pipe(Effect.orDie),
+      )
+      yield* sectionEffect("setup:Automata", () =>
+        Effect.gen(function* () {
+          yield* registerAutomataAgent(ctx)
+          yield* registerStoppedTurns(ctx, repository, core.host.messages)
+          yield* registerAutomataTool(ctx, core.automata.store)
+          yield* registerAutomataRpc(ctx, core.automata.operations, {
+            id: projectID,
+            directory: repository.projectDirectory,
+          }).pipe(Effect.orDie)
+        }),
       )
       yield* sectionEffect("setup:RunnerTools", () =>
         registerRunnerTools(ctx, runtime, async (planID) => {

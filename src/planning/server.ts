@@ -171,6 +171,7 @@ export function createPlanningReviews(
           resume: true,
           delivery: "queue",
           description: "LAZERS planning review",
+          metadata: { lazersKind: "planning-review", lazersMessageID: id },
         }),
       )
     },

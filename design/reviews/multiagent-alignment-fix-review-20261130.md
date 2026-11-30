@@ -2,7 +2,7 @@
 
 ## Current result
 
-The four source findings in `anthropic-multiagent-alignment-20261130.md` are corrected in main (`c2970a42`, `4a851d7b`, `37d8dfa8`). Automata remains a separate, unintegrated candidate with its own native recheck.
+The four source findings in `anthropic-multiagent-alignment-20261130.md` are corrected in main (`c2970a42`, `4a851d7b`, `37d8dfa8`). Automata correction details and native checks are recorded in [its implementation record](automata/implementation.md).
 
 | Finding                                                 | Correction                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

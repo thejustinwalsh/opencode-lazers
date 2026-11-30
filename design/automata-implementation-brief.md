@@ -39,6 +39,9 @@ Support both forms of work:
 
 - Create or update artifacts associated with the Automata and, where applicable,
   a task. Each run receives relevant prior-run information and its linked artifacts.
+  Scheduled artifact agents decide from the available information and previous runs,
+  continue without asking questions, and include consequential decisions and
+  assumptions in their result. Architect runs retain normal Architect guidance.
 - Start an Architect to investigate, plan and task work from the configured prompt,
   supplied inputs or previous results. Link the resulting Architect session,
   plans/tasks as the artifacts; do not copy downstream agents' outputs into a

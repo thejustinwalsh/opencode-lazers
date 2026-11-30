@@ -19,6 +19,7 @@ import {
   setProjectOverviewDefaults,
 } from "../projects/overview-store.ts"
 import { acquirePresence } from "../projects/presence.ts"
+import { startAutomata, type AutomataCore } from "../automata/core.ts"
 import { realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { Effect } from "effect"
@@ -73,6 +74,7 @@ export type LazersCore = {
   readonly usageCache: UsageCache
   readonly retention: RetentionService
   readonly inferenceBroker: InferenceBroker
+  readonly automata: AutomataCore
   readonly verificationDefaults: ReturnType<typeof verificationTimeoutDefaults>
   /** Scheduler tick wake-up for this project (exactly one participant). */
   wake(): void
@@ -370,6 +372,17 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
         ),
     },
   )
+  // Scheduled agent work: its own participant, so a long runner tick never delays a due run.
+  const automata = startAutomata({
+    repository,
+    runnerStore,
+    owner: runtime.owner,
+    ctx: host,
+    host: nativeRunnerHost,
+    projectID,
+    directory: info.directory,
+    generation: info.generation ?? moduleGeneration(),
+  })
   // Joining a live group must not wait an interval: the next drain turn picks up handoff work.
   scheduler.request()
   const registration = scheduler
@@ -384,6 +397,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     usageCache,
     retention,
     inferenceBroker,
+    automata,
     verificationDefaults,
     wake: () => scheduler?.request(),
     indexFor,
@@ -403,6 +417,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     overviewLease.release()
     presence.release()
     scheduleLease.release()
+    await automata.dispose()
     await registration.dispose()
     await schedulerStatus.stop()
     await runtime.stop()

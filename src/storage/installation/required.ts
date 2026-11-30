@@ -1,3 +1,4 @@
+import { installAutomataSchema } from "../../automata/schema.ts"
 import { installAuditHistorySchema } from "../../audit/history.ts"
 import { installRepositorySnapshotSchema } from "../../context/repository-snapshots.ts"
 import { installHostMessageSchema } from "../../core/host-messages.ts"
@@ -118,6 +119,7 @@ function installRuntimeSchemas(repository: TaskRepository) {
     installDelegatedAgentCapacitySchema,
   )
   installRetentionSchema(repository)
+  installAutomataSchema(repository)
   new ManagedUsageStore(repository)
   repository.installSchema(
     "recovery-handoff",

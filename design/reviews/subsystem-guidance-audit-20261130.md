@@ -23,6 +23,7 @@ Before this change, `src/` contained no `AGENTS.md`. The files below give neares
 | Directory              | TS/TSX files | Guidance                         |
 | ---------------------- | -----------: | -------------------------------- |
 | `src/agents`           |            7 | `src/agents/AGENTS.md`           |
+| `src/automata`         |           43 | `src/automata/AGENTS.md`         |
 | `src/audit`            |           97 | `src/audit/AGENTS.md`            |
 | `src/budget`           |            6 | `src/AGENTS.md (inherited)`      |
 | `src/code-review`      |          252 | `src/code-review/AGENTS.md`      |
@@ -57,7 +58,7 @@ Before this change, `src/` contained no `AGENTS.md`. The files below give neares
 | `src/verification`     |           23 | `src/verification/AGENTS.md`     |
 | `src/webgpu`           |           87 | `src/webgpu/AGENTS.md`           |
 
-There are **27 source guidance files, 1572 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` is owned by the separate candidate and is reviewed with it.
+There are **28 source guidance files, 1642 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` names the shared Stop/input ownership helpers and pinned native tests. Its 70 words replace the earlier candidate guidance; it contains no review history.
 
 Distinct nested guidance: `runner/plan-workspace`, `runner/integration-review`, `runner/cleanup`, `audit/test-quality`. All other nested directories inherit. `details`, `review`, `fixtures`, `personas`, `guidance` and `studies` need no duplicated lifecycle policy. `budget`, `managed-usage`, `observability`, `events`, and `transcript-meta` inherit host/data rules and retain their existing typed contracts.
 

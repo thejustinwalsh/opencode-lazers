@@ -1,3 +1,4 @@
+import { actsForProject, readSession } from "../projects/read-access.ts"
 import { routedModels } from "./catalog-inputs.ts"
 import { registerDecisionViewOpener } from "./decision-view-registry.ts"
 import { DecisionViewRequestSchema } from "./decision-view-build.ts"
@@ -145,8 +146,8 @@ async function eligibleSession(
   if (
     !session ||
     String(session.id) !== sessionID ||
-    session.projectID !== projectID ||
-    !session.agent
+    !session.agent ||
+    !(await actsForProject((id) => readSession(ctx, id), session, projectID))
   )
     throw new Error("Models scope is unavailable")
   if (!reading && session.time.archived !== undefined) throw new ArchivedSessionError()
