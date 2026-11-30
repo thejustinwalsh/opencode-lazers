@@ -89,7 +89,7 @@ function AttemptRows(props: {
     <Ui.SettingsRow
       title="Recorded attempts"
       description={
-            <div style={{ "overflow-wrap": "anywhere" }}>
+        <div style={{ "overflow-wrap": "anywhere" }}>
           <Show when={attempts.error()}>
             <span role="alert">Could not load attempts: {String(attempts.error()?.message)}</span>
           </Show>
