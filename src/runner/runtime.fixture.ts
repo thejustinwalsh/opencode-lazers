@@ -395,6 +395,7 @@ export function fixture(
         agent: "architect",
         metadata: {
           lazersContinuation: true,
+          lazersTitle: input.title,
           lazersPlanID: input.planID,
           ...(input.planIDs ? { lazersPlanIDs: input.planIDs } : {}),
           ...(input.streamTaskIDs ? { lazersStreamTaskIDs: input.streamTaskIDs } : {}),

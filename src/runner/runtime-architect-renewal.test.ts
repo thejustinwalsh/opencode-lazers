@@ -228,6 +228,7 @@ test("production stream routing preserves independent Architect affinity within 
   ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
   const created = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
   expect(created?.model).toEqual(configured)
+  expect(created?.metadata?.lazersTitle).toContain(f.repository.referenceFor(taskA))
   expect(created?.metadata?.lazersStreamTaskIDs).toEqual([taskA])
   const retryRoute = await ownership.architectRouteForPlan(
     plan,
@@ -250,6 +251,9 @@ test("production stream routing preserves independent Architect affinity within 
   const next = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-b"))
   expect(next?.id).not.toBe(created?.id)
   f.host.createArchitect = originalCreate
+  const other = await ownership.createArchitectStream(plan, created!, stream(taskB, "delivery-c"))
+  expect(other?.metadata?.lazersTitle).toContain(f.repository.referenceFor(taskB))
+  expect(other?.metadata?.lazersTitle).not.toBe(created?.metadata?.lazersTitle)
 })
 
 test("a cold small-context Architect renews once when a notice needs judgment", async () => {

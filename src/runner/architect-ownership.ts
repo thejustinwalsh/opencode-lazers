@@ -323,6 +323,10 @@ export class ArchitectOwnership {
     }
     const id = `ses_${fingerprint(streamKey).slice(0, 32)}`
     const model = this.architectSessionModel(source.model)
+    const taskReference = streamKey.taskIDs[0]
+      ? (this.store.repository.referenceFor(streamKey.taskIDs[0]) ??
+        streamKey.taskIDs[0].slice(0, 8))
+      : plan.id.slice(0, 8)
     let created = await this.host.session(id)
     if (!created) {
       try {
@@ -330,7 +334,7 @@ export class ArchitectOwnership {
           id,
           directory: source.directory,
           ...(model ? { model } : {}),
-          title: this.sessionTitle(`stream ${plan.id.slice(0, 8)}`),
+          title: this.sessionTitle(`stream ${taskReference}`),
           planID: plan.id,
           streamTaskIDs: streamKey.taskIDs,
           ...(streamKey.dependentTaskIDs.length
