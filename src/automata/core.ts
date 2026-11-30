@@ -57,7 +57,7 @@ export function startAutomata(input: {
   runnerStore: RunnerStore
   /** The runtime's lease owner: the core holds one lease for all its work. */
   owner: string
-  ctx: Pick<Plugin.Context, "session" | "event" | "app">
+  ctx: Pick<Plugin.Context, "session" | "event">
   host: Parameters<typeof automataHost>[1] & { messages: HostMessageClient }
   projectID: string
   directory: string
@@ -92,7 +92,7 @@ export function startAutomata(input: {
     onError: warn("LAZERS Automata run could not advance"),
   })
   const processWake = automataWake(repository.path, input.generation, {
-    boot: bootLocation(input.ctx.app.version),
+    boot: bootLocation,
     onError: warn("LAZERS could not wake a project for its Automata"),
   })
   let watched = new Set<string>()

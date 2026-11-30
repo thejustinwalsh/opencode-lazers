@@ -165,6 +165,26 @@ function scripted(
   return { f, calls, created, state, host: automataHost(ctx as never, runner, runner.messages) }
 }
 
+test("every call uses the location that is live then, and none is read before one", async () => {
+  const s = scripted()
+  const live = { reads: 0, session: undefined as unknown }
+  const ctx = {
+    get session() {
+      live.reads++
+      return live.session
+    },
+  }
+  const host = automataHost(ctx as never, { connected: async () => null as never }, {} as never)
+  expect(live.reads).toBe(0)
+  const seen: string[] = []
+  for (const name of ["first", "second"]) {
+    live.session = { interrupt: () => Effect.sync(() => seen.push(name)) }
+    await host.interrupt("ses_run")
+  }
+  expect(seen).toEqual(["first", "second"])
+  expect(s.calls).toEqual([])
+})
+
 test("create sends the exact model and effort, the folder and a parentless session", async () => {
   const { host, created } = scripted()
   await host.create({

@@ -159,16 +159,14 @@ export class AutomataWake {
 }
 
 /** Boot a location in this OpenCode process: its location services load LAZERS, whose core claims. */
-export function bootLocation(version: string) {
-  return async (directory: string) => {
-    const endpoint = await Service.discover({ version })
-    if (!endpoint) throw new Error(`No OpenCode ${version} service to load ${directory}`)
-    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
-    const info = await client.server.info()
-    if (info.pid !== process.pid)
-      throw new Error("The discovered OpenCode service is another process")
-    await client.location.get({ location: { directory } })
-  }
+export async function bootLocation(directory: string) {
+  const endpoint = await Service.discover()
+  if (!endpoint) throw new Error(`No OpenCode service to load ${directory}`)
+  const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+  const info = await client.server.info()
+  if (info.pid !== process.pid)
+    throw new Error("The discovered OpenCode service is another process")
+  await client.location.get({ location: { directory } })
 }
 
 type Held = { generation: string; wake: AutomataWake }

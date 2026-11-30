@@ -172,7 +172,8 @@ export function automataHost(
   },
   messages: HostMessageClient,
 ): AutomataHost {
-  const native = planningHost(ctx, messages)
+  // Built per call: the context delegates to a live location, and one captured here could be disposed.
+  const native = () => planningHost(ctx, messages)
   return {
     async create(input) {
       const model = input.model
@@ -193,10 +194,10 @@ export function automataHost(
         }),
       )
     },
-    prompt: (input) => native.prompt(input),
+    prompt: (input) => native().prompt(input),
     async observe(sessionID) {
       for (;;) {
-        const before = await native.observe(sessionID)
+        const before = await native().observe(sessionID)
         if (!before.found) return { found: false }
         const directory = await this.directoryOf(sessionID)
         if (directory === undefined) return { found: false }
@@ -221,7 +222,7 @@ export function automataHost(
               .map(({ id }) => id),
           }
         })
-        const after = await native.observe(sessionID)
+        const after = await native().observe(sessionID)
         if (!after.found) return { found: false }
         // A turn that began or ended between the reads makes them one mixed answer: read again.
         if (executionOf(before) !== executionOf(after)) continue
@@ -286,7 +287,7 @@ export function automataHost(
       }
       return undefined
     },
-    interrupt: (sessionID) => native.interrupt(sessionID),
+    interrupt: (sessionID) => native().interrupt(sessionID),
     async cancelInput(sessionID, inputID) {
       await runner.connected((client) =>
         client.session.inbox.cancel({ sessionID, inboxID: inputID }),
