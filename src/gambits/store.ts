@@ -5,6 +5,9 @@ import type { TaskRepository } from "../storage.ts"
 import type { PackageInventory } from "./inventory.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
 import { installDeliverySchema } from "./delivery/schema.ts"
+import { installEvaluationSchema } from "./evaluation/schema.ts"
+import { fingerprint } from "../identity.ts"
+import { DeliveryPayload } from "./delivery/contract.ts"
 
 export type GambitReviewInterval = "off" | "weekly"
 export type GambitRunPurpose = "initialize" | "review"
@@ -236,6 +239,7 @@ function installGambitsSchema(db: Database) {
       END;
   `)
   installDeliverySchema(db)
+  installEvaluationSchema(db)
   void MODULE
 }
 
@@ -655,6 +659,26 @@ export class GambitStore {
         .get(input.runID, input.gambitID)
       if (existing) {
         storedID = existing.id
+        return
+      }
+      const previous = db
+        .query<{ id: string; payload_json: string }, [string, string]>(
+          `SELECT id,payload_json FROM gambit_candidates WHERE project_key=? AND gambit_id=?
+         ORDER BY revision DESC LIMIT 1`,
+        )
+        .get(input.projectKey, input.gambitID)
+      const incoming = DeliveryPayload.safeParse(input.payload)
+      const prior = previous && DeliveryPayload.safeParse(JSON.parse(previous.payload_json))
+      if (
+        incoming.success &&
+        prior?.success &&
+        fingerprint({
+          applicability: incoming.data.applicability,
+          guidance: incoming.data.guidance,
+        }) ===
+          fingerprint({ applicability: prior.data.applicability, guidance: prior.data.guidance })
+      ) {
+        storedID = previous!.id
         return
       }
       const revision =

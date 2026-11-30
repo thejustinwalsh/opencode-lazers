@@ -138,7 +138,7 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 2,
+    generation: 3,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",
@@ -150,6 +150,13 @@ export const schemaModules = {
       "gambit_delivery_policy",
       "gambit_deliveries",
       "gambit_delivery_lookups",
+      "gambit_observation_facts",
+      "gambit_observation_current",
+      "gambit_evaluations",
+      "gambit_evaluation_sources",
+      "gambit_evaluation_cursor",
+      "gambit_review_inputs",
+      "gambit_regressions",
     ],
   },
   "recovery-handoff": {

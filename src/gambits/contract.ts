@@ -165,5 +165,14 @@ export const Gambits = Rpc.define({
       input: z.strictObject({ sessionID: SessionID, enabled: z.boolean(), trials: z.boolean() }),
       output: Operation,
     },
+    attributeRegression: {
+      input: z.strictObject({
+        sessionID: SessionID,
+        candidateID: z.string().min(1),
+        evidenceID: z.string().min(1),
+        reason: z.string().trim().min(1).max(4000),
+      }),
+      output: Operation,
+    },
   },
 })

@@ -335,6 +335,32 @@ try {
   assert.equal(replacement.store.latestRun("probe")?.state, "completed")
   assert.equal(calls, 7)
   assert.ok(nativeSourceReplies >= 3)
+  // Inject a rejected creation at the effect boundary. Absence/input ownership
+  // and admission release are read through the actual pinned native SDK.
+  await replacement.initialize({ sessionID: String(parent.id) })
+  const rejected = replacement.store.openRun("probe")!
+  host.create = async () => {
+    throw new Error("Injected creation rejection")
+  }
+  await replacement.tick()
+  assert.equal((await host.observe(rejected.sessionID, rejected.messageID)).found, false)
+  assert.equal(replacement.store.run(rejected.id)?.state, "failed")
+  assert.equal(await capacity.nativeExecution(rejected.sessionID), undefined)
+  assert.equal(
+    repository.read(
+      (db) =>
+        db
+          .query<{ state: string }, [string]>(
+            "SELECT state FROM delegated_agent_admissions WHERE id=?",
+          )
+          .get(replacement.store.run(rejected.id)!.capacityRequestID!)?.state,
+    ),
+    "released",
+  )
+  assert.equal(calls, 7)
+  host.create = create
+  await replacement.dispose()
+  await service.dispose()
   console.log(
     JSON.stringify({
       nativePrompt: true,
@@ -346,6 +372,7 @@ try {
       nativeSourceTool: true,
       nativeSupplement: true,
       nativeExactVariant: true,
+      rejectedCreationReleased: true,
       parentReports,
     }),
   )
