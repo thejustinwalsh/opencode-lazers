@@ -178,7 +178,7 @@ bun test --timeout 120000 src/runner/model-change.test.ts src/runner/runtime-sta
 | Run    | Result                             | Conditions                                                                                                           |
 | ------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | First  | 197 pass, 24 fail, exit 1, 80.08 s | Old fixtures lacked review schema / used an obsolete positional insert; two legacy lifecycle failures also appeared. |
-| Second | 219 pass, 3 fail, exit 1, 101.77 s | Fixture setup repaired; one additional test now reaches its stale lifecycle expectation.                             |
+| Second | 219 pass, 3 fail, exit 1, 101.77 s | Fixture setup repaired; one additional test now reaches the same cancellation-classification defect.                 |
 | Final  | 220 pass, 3 fail, exit 1, 100.97 s | Includes same-attempt retained-repair route recovery, restart reconciliation, and expanded pinned-host checks.       |
 
 Remaining failures, not filtered, skipped or weakened:
@@ -202,8 +202,9 @@ bun test --timeout 120000 src/runner/retained-repair-recovery/failed-check-resum
 Result: 20 pass, the same two failures, exit 1, 33.23 s. The third failure was
 exposed by installing the missing review schema in its fixture; the unmodified
 baseline fixture cannot reach that assertion. No lifecycle behavior was changed
-to make these older expectations pass. Architect must resolve this red evidence;
-there is no all-green combined receipt.
+in the standalone recovery candidate. These expectations are valid: the follow-up
+below confirms the product defect and the existing 305 owner's repair. There is
+no all-green **standalone** receipt.
 
 `git diff --check 4e217901d5527e811a41362f8cd4307c8bb5773f HEAD`: passed.
 `git verify-commit HEAD`: passed for implementation commit `11a2fbb2`.
@@ -236,4 +237,140 @@ base and `.worktrees` parent. No worktree was forcibly removed.
 
 No affected worker or review was resumed live: that requires integrating/loading
 this control and Architect's current ownership and quiescence observations.
-The three red legacy tests and host observation race limitation remain disclosed.
+The three standalone red tests and host observation race limitation remain disclosed.
+
+## Follow-up: the three reds are a pending 305 prerequisite
+
+The original recovery checkout remains on its original source base. No Root
+file, managed 305 review, worker, route, cancellation intent or workspace was
+altered. No 305 implementation was copied into the delivered recovery source.
+
+### Source proof
+
+All three tests deliberately strand an **unprompted retained-repair reservation**:
+
+- `retained-repair.test.ts:695–709` intercepts the repair lookup, runs two ticks,
+  and requires a blocked plan with the same cancelled reservation.
+- `retained-repair-recovery/fixture.ts:78–102`, called by
+  `failed-check-resume.test.ts:222`, also requires the original fence-failure
+  reason, attempt identity and accounting to survive.
+- `failed-check-resume.test.ts:234–247` reproduces the older generic-resume
+  reservation and likewise requires a blocked plan with a cancelled reservation.
+
+The source violates those valid expectations:
+
+1. `worker-preparation.ts:151–153` holds for the missing repair fence.
+2. `cancellation.ts:450–461` releases the reservation through existing attempt
+   and node cancellation transitions. It records **no** task/plan cancel request.
+3. `plan-step.ts:361–374` supplies raw nodes to `planWorkDecision`.
+   `plan-machine.ts:41–45,74` treats all raw cancelled nodes as dropped work.
+   `cancelSettledPlan` then invokes whole-plan cancellation as `"runtime"`.
+   Cleanup can consequently replace the useful hold with an unmerged-worktree
+   preservation reason.
+4. The raw-node assumption at `plan-step.ts:194–201` can also drop dependency
+   edges. That is the second manifestation of the same cause.
+
+Existing owner 305 already supplies the repair:
+
+- `3dc535e4cebb0deba1418a9b3392a45a4ba8a96c`: shared
+  `task-cancel.ts:planWorkNodes` classification at plan-step, finish and outcome
+  boundaries preserves runtime-released reservations as unfinished work.
+- `482934cc6c1cedacddb1401ed418e8857db1d143`: cancellation-epoch classification
+  and its use for dependency edges, shared sources and adoption preserve both
+  recovery and intentional task/plan cancellation.
+- `89d0fd5feee67186b138b643512fbb7a1bc68b48` independently includes the same
+  review-schema fixture installation in `retained-repair.test.ts`. Compose that
+  overlapping hunk once.
+- Final 305 commit `69ddafb91eea8ca66d55171eff51c7c858e0f0d5` retains unlanded
+  **review** fixes through cleanup. It is not the worker-reservation cause
+  correction and was not needed to prove these three failures.
+
+### Isolated causal proof
+
+Native creation returned
+`/Users/tjw/Documents/ChatGPT/opencode-lazers.worktrees/auditor-route-305-causality`,
+starting at recovery handoff `136f73c2f`, not moving Root/main.
+Only the exact patches from 305 commits `3dc535e4c` and `482934cc6` were initially
+applied. Both `git apply --check` calls passed. No merge or commit was made there.
+
+The **exact original 13-file broad command above**, with every selected test
+source unchanged and no filter or skipped assertion, passed:
+**223 pass, 0 fail**, exit 0, 2,869 assertions, **105.91 s**.
+
+That diagnostic composition proves all three reds are corrected by the existing
+owner's product fixes. It does not replace the standalone `220 pass / 3 fail`
+receipt, accept 305, or authorize a Root merge.
+
+### Route-guard compatibility with the shared classification
+
+After 305 keeps the plan blocked, the released attempt and node correctly remain
+raw `cancelled` history. This candidate's `plan-model-change.ts:174–177` still
+rejects both raw cancelled values. Existing terminal preparation admits that exact
+runtime-released repair, but the new guard then refuses it.
+
+A temporary production-wired diagnostic demonstrated:
+
+```text
+plan.state                       blocked
+attempt.state                    cancelled
+planWorkNodes(...)[task].state    blocked
+TASK_CANCEL_REQUESTED present    false
+change-model                     refused; no native switch sent
+```
+
+```sh
+bun test --timeout 120000 test/runner-model-change/released-reservation.diagnostic.test.ts
+```
+
+Under 305 F1/F2 alone, the diagnostic asserting that refusal passed:
+1 pass, 16 assertions, 1.074 s. That proves a compatibility gap, not successful
+route recovery.
+
+The smallest follow-up replaces the raw checks with **305's existing shared
+`planWorkNodes` classification**, preserving every other ownership, quiescence,
+revision, policy and native-input guard. It changes no stored lifecycle state.
+The exact bounded patch is
+[`route-recovery-305-compatibility.patch`](route-recovery-305-compatibility.patch).
+It is **not applied to standalone source**: its shared API belongs to pending 305.
+There is no optional-API shim or duplicate cancellation classifier.
+
+The patch was tested only in the diagnostic composition. Its temporary test then
+required a real authorized same-attempt route change, unchanged historical
+cancellation/policy records, ordinary same-attempt resume, and correct later
+explicit-cancellation classification.
+
+Receipts with **305 F1/F2 plus that proposed guard follow-up**:
+
+```sh
+bun run verify
+```
+
+Exit 0; 1,811 files typechecked. Existing lint warnings remain.
+
+```sh
+bun test --timeout 120000 test/runner-model-change/released-reservation.diagnostic.test.ts src/runner/plan-work-release.test.ts src/runner/model-change.test.ts
+```
+
+22 pass, 0 fail, 267 assertions, 6.95 s.
+`bun fmt test/runner-model-change/released-reservation.diagnostic.test.ts` and
+`bun lint --fix test/runner-model-change/released-reservation.diagnostic.test.ts`
+also passed before the initial diagnostic.
+
+The **exact original broad command**, still excluding the temporary diagnostic
+and with its selected test sources unchanged, was rerun after the guard change:
+**223 pass, 0 fail**, exit 0, 2,869 assertions, **98.53 s**.
+
+### Architect's compatible composition path
+
+The standalone reds are a concrete prerequisite conflict, not stale assertions
+or permission to weaken cancellation guards. Compose the existing 305 F1/F2
+sequence with the recovery candidate in Architect's staged candidate; include the
+bounded guard follow-up using that shared export. Resolve the duplicate fixture
+installation once. Keep 305's final review-retention change under its existing
+owner's review. The diagnostic checkout retains the exact source combination and
+temporary regression; it is not a new task or replacement review.
+
+Once reviewed, integrated and loaded, use the explicit route controls above and
+the existing retained-worker / same-review resume controls. Preserve the credit
+pause, review IDs, attempts, workspaces and historical policies. No live switch,
+resume, new dispatch or native form dismissal occurred during this investigation.
