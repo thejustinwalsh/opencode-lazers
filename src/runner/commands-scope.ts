@@ -5,12 +5,13 @@ import type { CommandContext } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { schedulingConflict } from "./scheduling-selection.ts"
+import { attemptReservationYields } from "./attempt-reservations.ts"
 import { classifyChanges } from "./scope.ts"
 import { proveNarrowing } from "./scope-narrowing/command.ts"
 import { narrowedInstruction } from "./scope-narrowing/instruction.ts"
 import { unconfirmedScopeAttempts } from "./scope-narrowing/model.ts"
 import type { WorkerInstruction } from "./host.ts"
-import type { PlanRow } from "./store.ts"
+import type { AttemptRow, PlanRow } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { VerificationReview } from "./verification-review.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
@@ -51,19 +52,20 @@ export class CommandsScope {
   private assertAmendmentReservations(
     planID: string,
     taskID: string,
-    writeScope: string[],
-    writers: readonly { workspace: string }[],
+    additions: string[],
+    writers: readonly AttemptRow[],
   ): void {
     const workspaceKey = this.store.planWorkspaceKey(planID)
     const candidate = {
       shared: writers.some((attempt) => this.store.isPlanHomeWorkspace(planID, attempt.workspace)),
-      scopes: writeScope,
+      scopes: additions,
       workspaceKey,
     }
     const conflictingAttempt = this.store.activeProjectAttempts().find(
       (other) =>
         other.task_id !== taskID &&
         ACTIVE_RESERVATION_STATES.includes(other.state) &&
+        !writers.every((writer) => attemptReservationYields(this.store, other, writer)) &&
         schedulingConflict(candidate, {
           shared: this.store.isPlanHomeWorkspace(other.plan_id, other.workspace),
           scopes: this.store.effectiveReservationScope(other.task_id),
@@ -125,7 +127,9 @@ export class CommandsScope {
       .filter((a) => a.task_id === node.task_id && ACTIVE_RESERVATION_STATES.includes(a.state))
     if (removals.length && writers.length)
       throw new Error("Scope removal requires stopped task writers")
-    if (writers.length) this.assertAmendmentReservations(plan.id, node.task_id, writeScope, writers)
+    // Recheck only new authorization, not already-held overlapping scope. A waiting preparer
+    // yields exactly as it does at prompt admission; prompted/running writers still reserve.
+    if (writers.length) this.assertAmendmentReservations(plan.id, node.task_id, additions, writers)
     // Until this update reaches the live writers, what they hold is the reservation in force now,
     // which still includes a narrowing's original only while that narrowing is undelivered.
     const reservationBefore = amendment?.narrowing

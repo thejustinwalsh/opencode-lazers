@@ -22,7 +22,8 @@ import {
 } from "./integration/task-prerequisites.ts"
 import { projectTaskPrerequisiteIntegrationRows } from "./integration/task-prerequisite-rows.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
-import { schedulingConflict, unsentAttemptYields } from "./scheduling-selection.ts"
+import { schedulingConflict } from "./scheduling-selection.ts"
+import { attemptReservationYields } from "./attempt-reservations.ts"
 import { resolveDispatchSource } from "./plan-workspace/dispatch-source.ts"
 import type { AdmissionTurn } from "./capacity/runner-dispatch.ts"
 
@@ -365,43 +366,11 @@ export class Dispatch {
     )
   }
 
-  private hasPromptForAttempt(attempt: AttemptRow): boolean {
-    return this.store
-      .effects(attempt.plan_id)
-      .some(
-        (effect) =>
-          effect.attempt_id === attempt.id &&
-          effect.kind === "prompt" &&
-          JSON.parse(effect.payload).messageID === attempt.message_id &&
-          effect.state !== "failed",
-      )
-  }
-
-  private unsentAttemptYields(other: AttemptRow, attempt: AttemptRow): boolean {
-    return (
-      other.state === "preparing" &&
-      !this.hasPromptForAttempt(other) &&
-      unsentAttemptYields(
-        {
-          attemptID: other.id,
-          startedAt: other.started_at,
-          priority: JSON.parse(this.store.plan(other.plan_id)!.body).priority,
-        },
-        {
-          attemptID: attempt.id,
-          startedAt: attempt.started_at,
-          priority: JSON.parse(this.store.plan(attempt.plan_id)!.body).priority,
-          admitted: attempt.state !== "preparing" || this.hasPromptForAttempt(attempt),
-        },
-      )
-    )
-  }
-
   private hasConflictingProjectAttempt(candidate: PlanReservation, attempt: AttemptRow): boolean {
     return this.store.activeProjectAttempts().some((other) => {
       if (other.id === attempt.id || !["preparing", "running", "verifying"].includes(other.state))
         return false
-      if (this.unsentAttemptYields(other, attempt)) return false
+      if (attemptReservationYields(this.store, other, attempt)) return false
       return schedulingConflict(candidate, this.planReservation(other))
     })
   }
