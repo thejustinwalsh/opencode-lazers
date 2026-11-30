@@ -1,4 +1,4 @@
-import { createComponent, createRoot } from "solid-js"
+import { createComponent, createRoot, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { PluginContext } from "../../node_modules/@opencode/plugin/dist/gui/internal.js"
@@ -23,7 +23,7 @@ export function mountCapacity(root: HTMLElement, options?: { deferred?: boolean 
       active: 3,
       queued: 2,
       effective_limit: 8,
-      over_limit: false,
+      over_limit: true,
     },
     {
       scope_id: "project",
@@ -121,9 +121,11 @@ export function mountCapacity(root: HTMLElement, options?: { deferred?: boolean 
   }
   const client = { rpc: () => methods }
   const session = { id: "s", server: { id: "server", client }, location: { directory: "/repo" } }
+  const alternate = { ...session, id: "s2", location: { directory: "/repo.worktrees/other" } }
+  const [current, setCurrent] = createSignal(session)
   const ctx = {
     signal: new AbortController().signal,
-    sessions: { current: () => session },
+    sessions: { current },
     ui: {
       SettingsSection: (props: { children: JSX.Element }) => <section>{props.children}</section>,
       SettingsRow: (props: {
@@ -172,6 +174,9 @@ export function mountCapacity(root: HTMLElement, options?: { deferred?: boolean 
   )
   return {
     writes,
+    switchCheckout(other: boolean) {
+      setCurrent(other ? alternate : session)
+    },
     finish(ok: boolean) {
       finish?.({ ok })
     },

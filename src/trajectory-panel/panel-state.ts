@@ -62,6 +62,7 @@ export type TaskTrajectoryTarget = {
   reference: string
   projectID: string
   projectDirectory: string
+  attemptID?: string
 }
 
 export type PanelData = {
@@ -226,6 +227,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
   const [selection, setSelection] = createSignal<Selection | null>(
     input.preferences.target ? null : input.preferences.selection,
   )
+  const [missingTargetAttempt, setMissingTargetAttempt] = createSignal("")
   // Equal by content: `data()` rebuilds every event object, and the effect below writes the
   // selected one back here; a fresh but equal object must not re-run `data()` (an endless loop).
   const [snapshot, setSnapshot] = createSignal<TrajectoryEvent | undefined>(undefined, {
@@ -475,7 +477,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       transcript?.error(),
       value?.detail()?.error(),
     ].filter((error): error is Error => error !== undefined)
-    const error = failure() || messageOf(errors[0])
+    const error = failure() || missingTargetAttempt() || messageOf(errors[0])
     const revision = [
       value?.schedule.revision(),
       value?.attempts.revision(),
@@ -546,11 +548,29 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     input.selected?.({ taskID: taskID() ?? null, selection: next })
   }
   const begin = (id: string) => {
+    setMissingTargetAttempt("")
     setSelection(null)
     setSnapshot(undefined)
     setPinned(id)
     input.selected?.({ taskID: id, selection: null })
   }
+  let handledTarget = ""
+  createEffect(() => {
+    const pin = target()
+    const current = bundle()
+    if (
+      !pin?.attemptID ||
+      failure() ||
+      handledTarget === pin.requestID ||
+      !current?.attempts.loaded() ||
+      current.attempts.after() !== 0
+    )
+      return
+    handledTarget = pin.requestID
+    if (current.attempts.items().some((row) => String(rowOf(row).id) === pin.attemptID))
+      choose({ kind: "attempt", id: pin.attemptID })
+    else setMissingTargetAttempt(`Attempt ${pin.attemptID} is unavailable for this task.`)
+  })
   return {
     data,
     selectTask(id) {

@@ -1,5 +1,6 @@
 import { Plugin, bindPlugin } from "@opencode/plugin/gui"
 import { createSignal, Show } from "solid-js"
+import { SelectedProject } from "./selected-project.tsx"
 
 type Ctx = Parameters<Plugin.Setup>[0]
 
@@ -28,6 +29,9 @@ export function setupSettingsSelection(ctx: Ctx) {
             />
           </Show>
         </Ui.SettingsRow>
+        <Show when={session()?.location && session()} keyed>
+          {(selected) => <SelectedProject ctx={ctx} session={selected} />}
+        </Show>
       </Ui.SettingsSection>
     )
   })

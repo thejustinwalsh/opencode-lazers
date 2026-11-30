@@ -3,6 +3,8 @@ import { Window } from "happy-dom"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { Database } from "bun:sqlite"
+import { installAttemptAgentSchema } from "../../src/trajectory/attempt-agent-schema.ts"
 
 const dom = new Window({ url: "https://capacity.localhost" })
 const globals = [
@@ -21,6 +23,9 @@ const globals = [
 const previous = new Map<string, PropertyDescriptor | undefined>()
 let mountCapacity: typeof import("./capacity-entry.tsx").mountCapacity
 let mountAgents: typeof import("./agents-entry.tsx").mountAgents
+let mountTrajectory: typeof import("./trajectory-entry.ts").mountTrajectory
+let mountAttempts: typeof import("./attempts-entry.tsx").mountAttempts
+let mountSelectedProject: typeof import("./selected-entry.tsx").mountSelectedProject
 beforeAll(async () => {
   for (const name of globals) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
@@ -65,6 +70,61 @@ beforeAll(async () => {
     },
   })
   mountAgents = (await import(pathToFileURL(`${outDir}/agents.js`).href)).mountAgents
+  await build({
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["browser", "development", "module"] },
+    plugins: [solid()],
+    build: {
+      outDir,
+      emptyOutDir: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL("./trajectory-entry.ts", import.meta.url)),
+        formats: ["es"],
+        fileName: "trajectory",
+      },
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  })
+  mountTrajectory = (await import(pathToFileURL(`${outDir}/trajectory.js`).href)).mountTrajectory
+  await build({
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["browser", "development", "module"] },
+    plugins: [solid()],
+    build: {
+      outDir,
+      emptyOutDir: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL("./attempts-entry.tsx", import.meta.url)),
+        formats: ["es"],
+        fileName: "attempts",
+      },
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  })
+  mountAttempts = (await import(pathToFileURL(`${outDir}/attempts.js`).href)).mountAttempts
+  await build({
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["browser", "development", "module"] },
+    plugins: [solid()],
+    build: {
+      outDir,
+      emptyOutDir: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(new URL("./selected-entry.tsx", import.meta.url)),
+        formats: ["es"],
+        fileName: "selected",
+      },
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  })
+  mountSelectedProject = (await import(pathToFileURL(`${outDir}/selected.js`).href))
+    .mountSelectedProject
 })
 
 test("agent supplement retains a conflicted draft for retry and clear", async () => {
@@ -177,6 +237,147 @@ test("agent save preserves text entered while its write is pending", async () =>
   expect(input.value).toBe("newer")
   ui.dispose()
 })
+
+test("an agent conflict remains visible after hiding and reopening Settings", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never, { deferWrite: true })
+  await tick()
+  let input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  input.value = "sent"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  ;[...root.querySelectorAll("button")].find((button) => button.textContent === "Save")!.click()
+  ui.reopen()
+  await tick()
+  expect(root.textContent).toContain("Saving agent supplement")
+  input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  input.value = "newer local text"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  ui.conflict()
+  ui.finishWrite()
+  await tick()
+  expect(root.textContent).toContain("Conflict")
+  expect(input.value).toBe("newer local text")
+  ui.dispose()
+})
+
+test("trajectory target selects only an actual attempt belonging to its task", async () => {
+  const found = mountTrajectory("real-attempt")
+  await tick()
+  expect(found.model.data().selection).toEqual({ kind: "attempt", id: "real-attempt" })
+  found.dispose()
+  const missing = mountTrajectory("missing-attempt")
+  await tick()
+  expect(missing.model.data().selection).toBeNull()
+  expect(missing.model.data().error).toContain("Attempt missing-attempt is unavailable")
+  missing.dispose()
+  const foreign = mountTrajectory("real-attempt", "another-project")
+  await tick()
+  expect(foreign.model.data().selection).toBeNull()
+  expect(foreign.model.data().error).toContain("unavailable in this project or scope")
+  foreign.dispose()
+})
+
+test("a projected agent row opens its exact recorded attempt in the trajectory model", async () => {
+  const db = new Database(":memory:")
+  db.exec(
+    "CREATE TABLE tasks(id TEXT PRIMARY KEY, project_directory TEXT); CREATE TABLE runner_plans(id TEXT PRIMARY KEY, project_directory TEXT, body TEXT); CREATE TABLE runner_attempts(id TEXT PRIMARY KEY, project_directory TEXT, task_id TEXT, plan_id TEXT, started_at INTEGER, policy TEXT)",
+  )
+  installAttemptAgentSchema(db)
+  db.query("INSERT INTO tasks VALUES(?,?)").run("real-task", "/project")
+  db.query("INSERT INTO runner_plans VALUES(?,?,?)").run("plan", "/project", "{}")
+  db.query("INSERT INTO runner_attempts VALUES(?,?,?,?,?,?)").run(
+    "real-attempt",
+    "/project",
+    "real-task",
+    "plan",
+    10,
+    '{"agent":"custom"}',
+  )
+  const rows = db
+    .query<Record<string, unknown>, []>(
+      "SELECT * FROM trajectory_attempt_agent WHERE agent_id='custom'",
+    )
+    .all()
+  db.close()
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAttempts(root as never, rows)
+  await tick()
+  const button = [...root.querySelectorAll("button")].find(
+    (item) => item.textContent === "Open attempt trajectory",
+  )
+  expect(button).toBeDefined()
+  button!.click()
+  await tick()
+  expect(ui.model.data().taskID).toBe("real-task")
+  expect(ui.model.data().selection).toEqual({ kind: "attempt", id: "real-attempt" })
+  ui.dispose()
+})
+
+test("agent attempts show an honest empty state", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAttempts(root as never, [])
+  await tick()
+  expect(root.textContent).toContain("No recorded attempts for this agent")
+  expect(root.querySelector("button")).toBeNull()
+  ui.dispose()
+})
+
+test("an unfinished attempt index does not claim that no history exists", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAttempts(root as never, [], "backfilling")
+  await tick()
+  expect(root.textContent).toContain("Indexing earlier attempts")
+  expect(root.textContent).not.toContain("No recorded attempts")
+  ui.dispose()
+})
+
+test("selected setup summary uses canonical project and dated historical proof", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const dispose = mountSelectedProject(root as never, {
+    key: "project-key",
+    code: "PRJ",
+    name: "Project",
+    checkouts: ["/canonical"],
+    state: "active",
+    revision: 4,
+    proofDate: 1700000000000,
+    proofCounts: { total: 1, proven: 0, failed: 1, notRun: 0 },
+  })
+  await tick()
+  expect(root.textContent).toContain("PRJ · /canonical · server")
+  expect(root.textContent).toContain("Active profile · revision 4")
+  expect(root.textContent).toContain("historical evidence, not current health")
+  expect(root.textContent).not.toContain("worker")
+  dispose()
+})
+
+test("selected setup distinguishes optional absence from unreadable active profile", async () => {
+  for (const [state, revision, expected] of [
+    ["no-profile", null, "No profile · setup is optional"],
+    ["invalid-unreadable", 9, "Profile unreadable · revision 9"],
+  ] as const) {
+    const root = dom.document.createElement("main")
+    dom.document.body.append(root)
+    const dispose = mountSelectedProject(root as never, {
+      key: "project-key",
+      code: "PRJ",
+      name: "Project",
+      checkouts: ["/canonical"],
+      state,
+      revision,
+      proofDate: null,
+      proofCounts: { total: 0, proven: 0, failed: 0, notRun: 0 },
+    })
+    await tick()
+    expect(root.textContent).toContain(expected)
+    dispose()
+  }
+})
 afterAll(() => {
   for (const [name, descriptor] of previous)
     descriptor
@@ -270,5 +471,68 @@ test("a pending capacity write cannot erase a newer draft or be submitted twice"
   expect(ui.writes[1]?.input).toMatchObject({ value: 6 })
   ui.finish(true)
   await tick()
+  ui.dispose()
+})
+
+test("capacity drafts follow the canonical project across its worktrees", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountCapacity(root as never)
+  await tick()
+  let input = root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')!
+  input.value = "7"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  ui.switchCheckout(true)
+  await tick()
+  input = root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')!
+  expect(input.value).toBe("7")
+  ui.dispose()
+})
+
+test("a refused capacity write remains visible after switching worktrees", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountCapacity(root as never, { deferred: true })
+  await tick()
+  const input = root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')!
+  input.value = "9"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  const projectRow = () =>
+    [...root.querySelectorAll("[data-row]")].find(
+      (row) => row.querySelector("h3")?.textContent === "Project total",
+    )!
+  projectRow().querySelector("button")!.click()
+  ui.switchCheckout(true)
+  await tick()
+  expect(root.textContent).toContain("Saving capacity")
+  projectRow().querySelector("button")!.click()
+  expect(ui.writes).toHaveLength(1)
+  ui.finish(false)
+  await tick()
+  expect(root.textContent).toContain("Could not save capacity")
+  expect(root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')?.value).toBe("9")
+  ui.dispose()
+})
+
+test("capacity shows parent bounds and refuses invalid limits without writing", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountCapacity(root as never)
+  await tick()
+  const inherited = [...root.querySelectorAll("[data-row]")].find(
+    (row) => row.querySelector("h3")?.textContent === "Branch root: /other",
+  )!
+  expect(inherited.textContent).toContain("Configured: 5")
+  expect(inherited.textContent).toContain("Effective: 3")
+  expect(root.textContent).toContain("Over limit: admitted work is finishing.")
+  const input = root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')!
+  input.value = "0"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  const project = [...root.querySelectorAll("[data-row]")].find(
+    (row) => row.querySelector("h3")?.textContent === "Project total",
+  )!
+  project.querySelector("button")!.click()
+  expect(root.textContent).toContain("Enter a positive whole number.")
+  expect(ui.writes).toEqual([])
   ui.dispose()
 })

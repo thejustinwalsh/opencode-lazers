@@ -5,6 +5,7 @@ import {
   type ProjectAgentInstructionOutcome,
   type ProjectAgentInstructionView,
 } from "../../projects/contract.ts"
+import { AgentAttempts } from "./attempts.tsx"
 
 type Ctx = Parameters<Plugin.Setup>[0]
 type Session = ReturnType<Ctx["sessions"]["list"]>[number]
@@ -37,9 +38,32 @@ export function setupAgents(
   selectedSession: () => Session | undefined = () => ctx.sessions.current(),
   openModels?: (session: Session, agentID: string) => void,
   focusAgent?: () => { sessionKey: string; agentID: string; nonce: string } | undefined,
+  openAttempt?: (
+    session: Session,
+    target: { projectDirectory: string; projectID: string; taskID: string; attemptID: string },
+  ) => void,
 ) {
   const drafts = new Map<string, Draft>()
-  const pending = new Set<string>()
+  const [draftVersion, setDraftVersion] = createSignal(0)
+  const statuses = new Map<
+    string,
+    {
+      busy: ReturnType<typeof createSignal<boolean>>
+      error: ReturnType<typeof createSignal<string>>
+    }
+  >()
+  const statusFor = (key: string) => {
+    let status = statuses.get(key)
+    if (!status) {
+      status = { busy: createSignal(false), error: createSignal("") }
+      statuses.set(key, status)
+    }
+    return status
+  }
+  const storeDraft = (key: string, value: Draft) => {
+    drafts.set(key, value)
+    setDraftVersion((current) => current + 1)
+  }
   const Ui = ctx.ui
   return bindPlugin(() => {
     const [project, setProject] = createSignal<{ key: string; code: string }>()
@@ -47,7 +71,6 @@ export function setupAgents(
     const [selected, setSelected] = createSignal("")
     const [draft, setDraft] = createSignal<Draft>()
     const [error, setError] = createSignal("")
-    const [busy, setBusy] = createSignal(false)
     let epoch = 0
     let readEpoch = 0
     onCleanup(() => {
@@ -59,6 +82,7 @@ export function setupAgents(
       const s = session()
       return s?.location ? JSON.stringify([s.server.id, project()?.key ?? "", selected()]) : ""
     }
+    const busy = () => statusFor(identity()).busy[0]()
     const options = (s: NonNullable<ReturnType<typeof session>>) => ({
       location: { directory: s.location!.directory },
       signal: ctx.signal,
@@ -114,7 +138,7 @@ export function setupAgents(
           if (generation !== epoch) return
           if (!result.ok) return setError(result.message)
           if (!drafts.get(key)?.dirty) {
-            drafts.set(key, {
+            storeDraft(key, {
               text: result.view.supplement ?? "",
               revision: result.view.revision,
               view: result.view,
@@ -126,6 +150,10 @@ export function setupAgents(
         .catch((cause) => {
           if (generation === epoch) setError(`Could not load instructions: ${String(cause)}`)
         })
+    })
+    createEffect(() => {
+      draftVersion()
+      setDraft(drafts.get(identity()))
     })
     createEffect(() => {
       const target = focusAgent?.()
@@ -141,7 +169,7 @@ export function setupAgents(
       const current = draft()
       if (!current) return
       const next = { ...current, text, dirty: text !== (current.view.supplement ?? "") }
-      drafts.set(identity(), next)
+      storeDraft(identity(), next)
       setDraft(next)
     }
     const save = async (clear: boolean) => {
@@ -150,11 +178,12 @@ export function setupAgents(
         current = draft(),
         agentID = selected(),
         key = identity()
-      if (!s?.location || !p || !current || busy() || pending.has(key)) return
+      if (!s?.location || !p || !current || busy()) return
       epoch++
       const text = clear ? "" : current.text
-      pending.add(key)
-      setBusy(true)
+      const status = statusFor(key)
+      status.busy[1](true)
+      status.error[1]("")
       setError("")
       try {
         const result = await s.server.client.rpc(Projects).setAgentInstructions(
@@ -169,15 +198,14 @@ export function setupAgents(
         )
         const next = savedDraft(result, drafts.get(key), current, text)
         if (next) {
-          drafts.set(key, next)
+          storeDraft(key, next)
           if (identity() === key) setDraft(next)
         }
-        if (!result.ok && identity() === key) setError(result.message)
+        if (!result.ok) status.error[1](result.message)
       } catch (cause) {
-        if (identity() === key) setError(`Could not save instructions: ${String(cause)}`)
+        status.error[1](`Could not save instructions: ${String(cause)}`)
       } finally {
-        pending.delete(key)
-        setBusy(false)
+        status.busy[1](false)
       }
     }
     return (
@@ -197,6 +225,14 @@ export function setupAgents(
               onChange={setSelected}
             />
           </Ui.SettingsRow>
+          <Show when={Boolean(session()?.location && session() && selected() && openAttempt)}>
+            <AgentAttempts
+              ctx={ctx}
+              session={session()!}
+              agentID={selected()}
+              open={openAttempt!}
+            />
+          </Show>
           <Ui.SettingsRow
             title="Related views"
             description="Models owns route configuration; Trajectory shows recorded attempts."
@@ -299,6 +335,12 @@ export function setupAgents(
         </Show>
         <Show when={error()}>
           <p role="alert">{error()}</p>
+        </Show>
+        <Show when={statusFor(identity()).error[0]()}>
+          {(message) => <p role="alert">{message()}</p>}
+        </Show>
+        <Show when={busy()}>
+          <p role="status">Saving agent supplement…</p>
         </Show>
       </Ui.SettingsSection>
     )

@@ -30,7 +30,8 @@ import { setupTaskPanel, taskStores } from "./tasks/panel.tsx"
 import { setupPlanningPanel } from "./planning/panel.tsx"
 import { setupAutomataPanel } from "./automata/panel.tsx"
 import { automataStores } from "./automata/panel-stores.ts"
-import type { TaskTrajectoryOpener } from "./tasks/panel.tsx"
+import type { TaskTrajectoryOpener, TaskTrajectoryRequest } from "./tasks/panel.tsx"
+import type { SessionRef } from "@opencode/plugin/gui"
 import { setupModelsPanel, modelsStores } from "./models/comparison-panel.tsx"
 import { modelsInitialPreference } from "./models/panel-shared.ts"
 import { resolvePanelProject } from "./panel-project.ts"
@@ -164,6 +165,12 @@ export default Plugin.define({
           })
       },
       agentFocus,
+      (session, target) => {
+        openTaskTrajectory(session, {
+          ...target,
+          reference: target.taskID,
+        })
+      },
     )
     const CapacitySection = setupCapacity(ctx, settingsSelection.session)
     const RetentionSection = setupRetention(ctx)
@@ -173,7 +180,7 @@ export default Plugin.define({
     ctx.add(Style, panelStatusStyles)
     ctx.add(Style, detailsPaneStyles)
     ctx.add(Style, detailsKitStyles)
-    const openTaskTrajectory: TaskTrajectoryOpener = (session, request) => {
+    const openTaskTrajectory = (session: SessionRef, request: TaskTrajectoryRequest) => {
       const target = { ...request, requestID: crypto.randomUUID() }
       ctx.stores.trajectoryView(session).update((draft) => {
         const previous = draft.projects[request.projectDirectory] ?? {
