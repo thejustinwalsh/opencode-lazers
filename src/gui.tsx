@@ -54,6 +54,7 @@ import { setupNotice } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
 import { setupAgents } from "./agents/gui/section.tsx"
 import { setupCapacity } from "./settings/capacity.tsx"
+import { setupSettingsSelection } from "./settings/selection.tsx"
 import { setupRetention } from "./retention/gui.tsx"
 import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
@@ -124,8 +125,9 @@ export default Plugin.define({
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
-    const AgentsSection = setupAgents(ctx)
-    const CapacitySection = setupCapacity(ctx)
+    const settingsSelection = setupSettingsSelection(ctx)
+    const AgentsSection = setupAgents(ctx, settingsSelection.session)
+    const CapacitySection = setupCapacity(ctx, settingsSelection.session)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
     setupNotice(ctx)
@@ -202,6 +204,7 @@ export default Plugin.define({
           >
             <BudgetSection />
             <ProjectsSection />
+            <settingsSelection.Selector />
             <AgentsSection />
             <CapacitySection />
             <RetentionSection />
@@ -637,6 +640,7 @@ export default Plugin.define({
           </Ui.SettingsSection>
           <BudgetSection />
           <ProjectsSection />
+          <settingsSelection.Selector />
           <AgentsSection />
           <CapacitySection />
           <RetentionSection />

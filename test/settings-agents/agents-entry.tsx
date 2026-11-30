@@ -1,11 +1,16 @@
-import { createComponent, createRoot } from "solid-js"
+import { createComponent, createRoot, createSignal } from "solid-js"
 import type { JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { PluginContext } from "../../node_modules/@opencode/plugin/dist/gui/internal.js"
 import { setupAgents } from "../../src/agents/gui/section.tsx"
 
-export function mount(root: HTMLElement) {
+export function mountAgents(
+  root: HTMLElement,
+  options?: { deferRead?: boolean; deferWrite?: boolean },
+) {
   const writes: Record<string, unknown>[] = []
+  let finishRead: (() => void) | undefined
+  let finishWrite: (() => void) | undefined
   let revision = 1
   let supplement: string | null = "saved"
   const view = () => ({
@@ -26,12 +31,23 @@ export function mount(root: HTMLElement) {
     },
     rpc: () => ({
       setupStatus: async () => ({ ok: true, key: "p", code: "PRJ" }),
-      agentInstructions: async () => ({ ok: true, view: view() }),
+      agentInstructions: async () => {
+        const snapshot = view()
+        if (options?.deferRead)
+          await new Promise<void>((resolve) => {
+            finishRead = resolve
+          })
+        return { ok: true, view: snapshot }
+      },
       setAgentInstructions: async (input: {
         expectedRevision: number
         instructions: string | null
       }) => {
         writes.push(input)
+        if (options?.deferWrite)
+          await new Promise<void>((resolve) => {
+            finishWrite = resolve
+          })
         if (input.expectedRevision !== revision)
           return { ok: false, refusal: "REVISION_CONFLICT", message: "Conflict", current: view() }
         supplement = input.instructions
@@ -41,10 +57,25 @@ export function mount(root: HTMLElement) {
     }),
   }
   const session = { id: "s", server: { id: "server", client }, location: { directory: "/repo" } }
+  const otherView = () => ({ ...view(), projectKey: "q", supplement: "other", revision: 7 })
+  const otherClient = {
+    agent: client.agent,
+    rpc: () => ({
+      setupStatus: async () => ({ ok: true, key: "q", code: "OTHER" }),
+      agentInstructions: async () => ({ ok: true, view: otherView() }),
+      setAgentInstructions: async () => ({ ok: true, view: otherView() }),
+    }),
+  }
+  const other = {
+    id: "t",
+    server: { id: "other-server", client: otherClient },
+    location: { directory: "/other" },
+  }
+  const [current, setCurrent] = createSignal<typeof session>(session)
   const ctx = {
     id: "lazers",
     signal: new AbortController().signal,
-    sessions: { current: () => session },
+    sessions: { current },
     layout: { open: () => {} },
     ui: {
       SettingsSection: (props: { children: JSX.Element }) => <section>{props.children}</section>,
@@ -93,18 +124,37 @@ export function mount(root: HTMLElement) {
     })
     return dispose
   })
-  const dispose = render(
-    () =>
-      createComponent(PluginContext.Provider, {
-        value: ctx as never,
-        get children() {
-          return <Section />
-        },
-      }),
-    root,
-  )
+  const show = () =>
+    render(
+      () =>
+        createComponent(PluginContext.Provider, {
+          value: ctx as never,
+          get children() {
+            return <Section />
+          },
+        }),
+      root,
+    )
+  let dispose = show()
   return {
     writes,
+    finishRead() {
+      finishRead?.()
+    },
+    finishWrite() {
+      finishWrite?.()
+    },
+    switchProject(otherProject: boolean) {
+      setCurrent(otherProject ? other : session)
+    },
+    reopen() {
+      dispose()
+      dispose = show()
+    },
+    external(value: string) {
+      supplement = value
+      revision++
+    },
     conflict() {
       revision++
     },

@@ -19,8 +19,8 @@ const globals = [
   "navigator",
 ] as const
 const previous = new Map<string, PropertyDescriptor | undefined>()
-let mount: typeof import("./capacity-entry.tsx").mount
-let mountAgents: typeof import("./agents-entry.tsx").mount
+let mountCapacity: typeof import("./capacity-entry.tsx").mountCapacity
+let mountAgents: typeof import("./agents-entry.tsx").mountAgents
 beforeAll(async () => {
   for (const name of globals) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
@@ -46,7 +46,7 @@ beforeAll(async () => {
       rolldownOptions: { output: { codeSplitting: false } },
     },
   })
-  mount = (await import(pathToFileURL(`${outDir}/entry.js`).href)).mount
+  mountCapacity = (await import(pathToFileURL(`${outDir}/entry.js`).href)).mountCapacity
   await build({
     configFile: false,
     logLevel: "silent",
@@ -64,7 +64,7 @@ beforeAll(async () => {
       rolldownOptions: { output: { codeSplitting: false } },
     },
   })
-  mountAgents = (await import(pathToFileURL(`${outDir}/agents.js`).href)).mount
+  mountAgents = (await import(pathToFileURL(`${outDir}/agents.js`).href)).mountAgents
 })
 
 test("agent supplement retains a conflicted draft for retry and clear", async () => {
@@ -99,6 +99,84 @@ test("agent supplement retains a conflicted draft for retry and clear", async ()
   expect(ui.writes[2]).toMatchObject({ expectedRevision: 3, instructions: null })
   ui.dispose()
 })
+
+test("agent reopen refreshes clean content but retains an unsaved draft", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never)
+  await tick()
+  ui.external("external")
+  ui.reopen()
+  await tick()
+  let input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  expect(input.value).toBe("external")
+  input.value = "local draft"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  ui.external("newer remote")
+  ui.reopen()
+  await tick()
+  input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  expect(input.value).toBe("local draft")
+  ui.dispose()
+})
+
+test("agent drafts stay with their server and canonical project", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never)
+  await tick()
+  let input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  input.value = "first project"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  ui.switchProject(true)
+  await tick()
+  input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  expect(input.value).toBe("other")
+  expect(root.textContent).toContain("OTHER")
+  ui.switchProject(false)
+  await tick()
+  input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  expect(input.value).toBe("first project")
+  ui.dispose()
+})
+
+test("late agent reads do not replace the selected project's view", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never, { deferRead: true })
+  await tick()
+  ui.switchProject(true)
+  await tick()
+  expect(root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')?.value).toBe(
+    "other",
+  )
+  ui.finishRead()
+  await tick()
+  expect(root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')?.value).toBe(
+    "other",
+  )
+  ui.dispose()
+})
+
+test("agent save preserves text entered while its write is pending", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never, { deferWrite: true })
+  await tick()
+  const input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+  input.value = "sent"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  const save = [...root.querySelectorAll("button")].find((button) => button.textContent === "Save")!
+  save.click()
+  input.value = "newer"
+  input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  save.click()
+  expect(ui.writes).toHaveLength(1)
+  ui.finishWrite()
+  await tick()
+  expect(input.value).toBe("newer")
+  ui.dispose()
+})
 afterAll(() => {
   for (const [name, descriptor] of previous)
     descriptor
@@ -112,7 +190,7 @@ const tick = async () => {
 test("untouched saves preserve ceilings and inherited roots", async () => {
   const root = dom.document.createElement("main")
   dom.document.body.append(root)
-  const ui = mount(root as never)
+  const ui = mountCapacity(root as never)
   await tick()
   for (const title of [
     "Global total",
@@ -163,5 +241,34 @@ test("untouched saves preserve ceilings and inherited roots", async () => {
     method: "clearRootCapacity",
     input: { sessionID: "s", projectKey: "p", rootKey: "/other" },
   })
+  ui.dispose()
+})
+
+test("a pending capacity write cannot erase a newer draft or be submitted twice", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountCapacity(root as never, { deferred: true })
+  await tick()
+  const input = root.querySelector<HTMLInputElement>('[aria-label="Limit project"]')!
+  const row = [...root.querySelectorAll("[data-row]")].find(
+    (item) => item.querySelector("h3")?.textContent === "Project total",
+  )!
+  const type = (value: string) => {
+    input.value = value
+    input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+  }
+  type("4")
+  row.querySelector("button")!.click()
+  type("6")
+  row.querySelector("button")!.click()
+  expect(ui.writes).toHaveLength(1)
+  ui.finish(true)
+  await tick()
+  expect(input.value).toBe("6")
+  row.querySelector("button")!.click()
+  expect(ui.writes).toHaveLength(2)
+  expect(ui.writes[1]?.input).toMatchObject({ value: 6 })
+  ui.finish(true)
+  await tick()
   ui.dispose()
 })

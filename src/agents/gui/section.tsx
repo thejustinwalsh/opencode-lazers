@@ -7,8 +7,9 @@ import {
 } from "../../projects/contract.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
+type Session = ReturnType<Ctx["sessions"]["list"]>[number]
 type Agent = { id: string; name: string; mode: string; hidden: boolean; instructions?: unknown }
-type Draft = { text: string; revision: number; view: ProjectAgentInstructionView }
+type Draft = { text: string; revision: number; view: ProjectAgentInstructionView; dirty: boolean }
 
 function savedDraft(
   result: ProjectAgentInstructionOutcome,
@@ -16,11 +17,14 @@ function savedDraft(
   previous: Draft,
   text: string,
 ): Draft | undefined {
+  const incoming = result.ok ? result.view : result.current
+  if (incoming && latest && latest.revision > incoming.revision) return latest
   if (result.ok)
     return {
       text: latest?.text === previous.text ? text : (latest?.text ?? text),
       revision: result.view.revision,
       view: result.view,
+      dirty: latest?.text !== previous.text,
     }
   if (result.current && latest)
     return { ...latest, revision: result.current.revision, view: result.current }
@@ -28,8 +32,12 @@ function savedDraft(
 }
 
 /** Drafts are window-local, never an alternative persistence authority. */
-export function setupAgents(ctx: Ctx) {
+export function setupAgents(
+  ctx: Ctx,
+  selectedSession: () => Session | undefined = () => ctx.sessions.current(),
+) {
   const drafts = new Map<string, Draft>()
+  const pending = new Set<string>()
   const Ui = ctx.ui
   return bindPlugin(() => {
     const [project, setProject] = createSignal<{ key: string; code: string }>()
@@ -44,7 +52,7 @@ export function setupAgents(ctx: Ctx) {
       epoch++
       readEpoch++
     })
-    const session = () => ctx.sessions.current()
+    const session = selectedSession
     const identity = () => {
       const s = session()
       return s?.location ? JSON.stringify([s.server.id, project()?.key ?? "", selected()]) : ""
@@ -103,11 +111,12 @@ export function setupAgents(ctx: Ctx) {
         .then((result) => {
           if (generation !== epoch) return
           if (!result.ok) return setError(result.message)
-          if (!drafts.has(key)) {
+          if (!drafts.get(key)?.dirty) {
             drafts.set(key, {
               text: result.view.supplement ?? "",
               revision: result.view.revision,
               view: result.view,
+              dirty: false,
             })
           }
           setDraft(drafts.get(key))
@@ -119,7 +128,7 @@ export function setupAgents(ctx: Ctx) {
     const update = (text: string) => {
       const current = draft()
       if (!current) return
-      const next = { ...current, text }
+      const next = { ...current, text, dirty: text !== (current.view.supplement ?? "") }
       drafts.set(identity(), next)
       setDraft(next)
     }
@@ -129,8 +138,10 @@ export function setupAgents(ctx: Ctx) {
         current = draft(),
         agentID = selected(),
         key = identity()
-      if (!s?.location || !p || !current || busy()) return
+      if (!s?.location || !p || !current || busy() || pending.has(key)) return
+      epoch++
       const text = clear ? "" : current.text
+      pending.add(key)
       setBusy(true)
       setError("")
       try {
@@ -153,6 +164,7 @@ export function setupAgents(ctx: Ctx) {
       } catch (cause) {
         if (identity() === key) setError(`Could not save instructions: ${String(cause)}`)
       } finally {
+        pending.delete(key)
         setBusy(false)
       }
     }

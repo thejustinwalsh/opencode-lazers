@@ -9,8 +9,9 @@ import {
   projectGlobalColumns,
 } from "../../src/streams/sources/projects-ref.ts"
 
-export function mount(root: HTMLElement) {
+export function mountCapacity(root: HTMLElement, options?: { deferred?: boolean }) {
   const writes: { method: string; input: unknown }[] = []
+  let finish: ((value: { ok: boolean }) => void) | undefined
   const streams = new Map<string, string>()
   let seq = 0
   const rows = [
@@ -94,6 +95,10 @@ export function mount(root: HTMLElement) {
     touch: async () => ({ alive: true }),
     setCapacitySetting: async (input: unknown) => {
       writes.push({ method: "setCapacitySetting", input })
+      if (options?.deferred)
+        return await new Promise<{ ok: boolean }>((resolve) => {
+          finish = resolve
+        })
       return { ok: true }
     },
     setRootCapacity: async (input: unknown) => {
@@ -167,6 +172,9 @@ export function mount(root: HTMLElement) {
   )
   return {
     writes,
+    finish(ok: boolean) {
+      finish?.({ ok })
+    },
     dispose() {
       dispose()
       setupDispose()

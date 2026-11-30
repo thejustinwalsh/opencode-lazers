@@ -1,20 +1,39 @@
 import { Plugin, bindPlugin } from "@opencode/plugin/gui"
-import { createEffect, createSignal, For, Show } from "solid-js"
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 import { Projects } from "../projects/contract.ts"
 import { Streams } from "../streams/contract.ts"
 import { createStream, rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import { projectsRefs } from "../streams/sources/projects-ref.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
-type Session = NonNullable<ReturnType<Ctx["sessions"]["current"]>>
+type Session = ReturnType<Ctx["sessions"]["list"]>[number]
 
-export function setupCapacity(ctx: Ctx) {
+export function setupCapacity(
+  ctx: Ctx,
+  selectedSession: () => Session | undefined = () => ctx.sessions.current(),
+) {
   const Ui = ctx.ui
+  const retained = new Map<string, ReturnType<typeof createSignal<Record<string, string>>>>()
+  const pending = new Set<string>()
   const Capacity = (props: { session: Session }) => {
     const s = props.session
+    const identity = JSON.stringify([s.server.id, s.location!.directory])
     const [project, setProject] = createSignal("")
     const [error, setError] = createSignal("")
-    const [drafts, setDrafts] = createSignal<Record<string, string>>({})
+    let state = retained.get(identity)
+    if (!state) {
+      state = createSignal<Record<string, string>>({})
+      retained.set(identity, state)
+    }
+    const [drafts, updateDrafts] = state
+    const [busy, setBusy] = createSignal(false)
+    let alive = true
+    onCleanup(() => {
+      alive = false
+    })
+    const setDrafts = (update: (all: Record<string, string>) => Record<string, string>) => {
+      updateDrafts(update)
+    }
     const options = { location: { directory: s.location!.directory }, signal: ctx.signal }
     const rpc = () => s.server.client.rpc(Projects)
     const transport = rpcStreamsTransport(
@@ -42,19 +61,31 @@ export function setupCapacity(ctx: Ctx) {
       void rpc()
         .setupStatus({ sessionID: s.id }, options)
         .then((outcome) => {
+          if (!alive) return
           if (outcome.ok) setProject(outcome.key)
           else setError(outcome.message)
         })
-        .catch((cause) => setError(String(cause)))
+        .catch((cause) => {
+          if (alive) setError(String(cause))
+        })
     })
-    const write = async (call: () => Promise<{ ok: boolean; message?: string }>) => {
+    const write = async (key: string, call: () => Promise<{ ok: boolean; message?: string }>) => {
+      const operation = identity
+      if (pending.has(operation)) return false
+      const submitted = drafts()[key]
+      pending.add(operation)
+      setBusy(true)
       try {
         const result = await call()
-        setError(result.ok ? "" : (result.message ?? "Could not save capacity."))
+        if (alive) setError(result.ok ? "" : (result.message ?? "Could not save capacity."))
+        if (result.ok && drafts()[key] === submitted) forgetDraft(key)
         return result.ok
       } catch (cause) {
-        setError(`Could not save capacity: ${String(cause)}`)
+        if (alive) setError(`Could not save capacity: ${String(cause)}`)
         return false
+      } finally {
+        pending.delete(operation)
+        if (alive) setBusy(false)
       }
     }
     const forgetDraft = (key: string) =>
@@ -99,7 +130,7 @@ export function setupCapacity(ctx: Ctx) {
               if (drafts()[key] === undefined) return
               const value = parse(key)
               if (value === undefined) return
-              void write(() =>
+              void write(key, () =>
                 root
                   ? rpc().setRootCapacity(
                       {
@@ -145,15 +176,14 @@ export function setupCapacity(ctx: Ctx) {
                 }
               >
                 <div>
-                  <Ui.Button size="small" onClick={save}>
+                  <Ui.Button size="small" disabled={busy()} onClick={save}>
                     Save
                   </Ui.Button>
                   <Show when={root}>
                     <Ui.Button
                       size="small"
                       onClick={() => {
-                        const before = drafts()[key]
-                        void write(() =>
+                        void write(key, () =>
                           rpc().clearRootCapacity(
                             {
                               sessionID: s.id,
@@ -162,9 +192,7 @@ export function setupCapacity(ctx: Ctx) {
                             },
                             options,
                           ),
-                        ).then((ok) => {
-                          if (ok && drafts()[key] === before) forgetDraft(key)
-                        })
+                        )
                       }}
                     >
                       Inherit
@@ -191,7 +219,7 @@ export function setupCapacity(ctx: Ctx) {
                 if (drafts().rootDefault === undefined) return
                 const value = parse("rootDefault")
                 if (value !== undefined)
-                  void write(() =>
+                  void write("rootDefault", () =>
                     rpc().setCapacitySetting(
                       { sessionID: s.id, scope: { kind: "global" }, name: "rootSlots", value },
                       options,
@@ -224,7 +252,7 @@ export function setupCapacity(ctx: Ctx) {
                 const value = parse("newLimit")
                 const rootKey = drafts().newRoot?.trim()
                 if (value !== undefined && rootKey && project())
-                  void write(() =>
+                  void write("newLimit", () =>
                     rpc().setRootCapacity(
                       { sessionID: s.id, projectKey: project(), rootKey, limit: value },
                       options,
@@ -241,7 +269,7 @@ export function setupCapacity(ctx: Ctx) {
     )
   }
   return bindPlugin(() => (
-    <Show when={ctx.sessions.current()?.location && ctx.sessions.current()} keyed>
+    <Show when={selectedSession()?.location && selectedSession()} keyed>
       {(session) => <Capacity session={session} />}
     </Show>
   ))
