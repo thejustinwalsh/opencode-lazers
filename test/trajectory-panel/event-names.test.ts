@@ -105,6 +105,16 @@ test("every runner transition has a display name", async () => {
 })
 
 test("row titles are words: raw names never reach the display", () => {
+  for (const [name, label] of [
+    ["INTEGRATION_TARGET_RECONCILED", "Integration target reconciled"],
+    ["INTEGRATION_TARGET_RECORDED", "Integration target recorded"],
+    ["PLAN_HOME_OBSERVED", "Plan home observed"],
+    ["SCOPE_INSTRUCTION_RENEWED", "Scope instruction renewed"],
+  ] as const) {
+    expect(runnerTransitions[name]).toBe(label)
+    expect(transitionName(name)).toBe(label)
+    expect(eventLabel(event({ kind: "runner-transition", event: name }))).toBe(label)
+  }
   expect(eventLabel(event({ kind: "runner-transition", event: "EFFECT_INTENDED" }))).toBe(
     "Action started",
   )
