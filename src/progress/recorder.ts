@@ -207,7 +207,8 @@ const RECONCILE_SLICE_MS = 20
 const RECONCILE_CHUNK_MESSAGES = 25
 /** Messages whose full content fingerprint is re-verified per run (rolling window). */
 const RECONCILE_VERIFY_PER_RUN = 20
-const RECONCILE_STAMP_VERSION = "m1"
+// Reproject retained messages once to include command outcomes and corrected patch targets.
+const RECONCILE_STAMP_VERSION = "m2"
 
 type ReconciledStamp = { light: string; full?: string }
 

@@ -2422,6 +2422,16 @@ test("shell process exit survives hook, native and retained replay independently
     ]
     recorder.reconcileMessages(workerSession, retained)
     recorder.reconcileMessages(workerSession, retained)
+    // Upgrade a cached projection from before process outcomes were recorded.
+    fixture.store.atomic((db) => {
+      db.query(
+        "UPDATE runner_progress SET payload=json_remove(payload,'$.command') WHERE call_id=?",
+      ).run(call.callID)
+      db.query(
+        "UPDATE runner_progress_reconciled SET light='previous-projection' WHERE message_id=?",
+      ).run(call.messageID)
+    })
+    new ProgressRecorder(fixture.store, "project").reconcileMessages(workerSession, retained)
     recorder.recordToolHook({
       ...call,
       status: "completed",
