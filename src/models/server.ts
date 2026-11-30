@@ -113,8 +113,9 @@ function isSessionNotFound(error: unknown): boolean {
 
 /**
  * The Models actions that only read. An archived session of this project reads as a live one
- * (`src/session-archived.ts`); writes (`lz-configure-models`) and a forced refresh from an
- * archived session are refused with the plain reason.
+ * (`src/session-archived.ts`); model-issued writes and a forced refresh from an archived session
+ * are refused with the plain reason. Direct settings RPCs explicitly allow an archived viewed
+ * session because the host owns session archive state.
  */
 const READ_ACTIONS: ReadonlySet<string> = new Set([
   "lz-read-model-decision",
@@ -124,7 +125,8 @@ const READ_ACTIONS: ReadonlySet<string> = new Set([
 
 /**
  * The caller's session: it exists, belongs to this project and has an agent. A change from an
- * archived session is refused with the plain reason (`ArchivedSessionError`).
+ * archived session is refused with the plain reason (`ArchivedSessionError`) unless a direct
+ * settings RPC explicitly allows the archived view.
  */
 async function eligibleSession(
   ctx: ModelsContext,
@@ -132,6 +134,7 @@ async function eligibleSession(
   projectID: string,
   signal: AbortSignal,
   reading: boolean,
+  allowArchivedWrite: boolean,
 ) {
   const session = await Effect.runPromise(
     ctx.session
@@ -150,7 +153,8 @@ async function eligibleSession(
     !(await actsForProject((id) => readSession(ctx, id), session, projectID))
   )
     throw new Error("Models scope is unavailable")
-  if (!reading && session.time.archived !== undefined) throw new ArchivedSessionError()
+  if (!reading && !allowArchivedWrite && session.time.archived !== undefined)
+    throw new ArchivedSessionError()
   return { session, agent: session.agent }
 }
 
@@ -161,10 +165,12 @@ export async function authorizeModels(
   action: string,
   resources: string[],
   signal: AbortSignal,
-  options: { reading?: boolean } = {},
+  options: { reading?: boolean; allowArchivedWrite?: boolean } = {},
 ) {
   const reading = options.reading ?? READ_ACTIONS.has(action)
-  const readEligibleSession = () => eligibleSession(ctx, sessionID, projectID, signal, reading)
+  const allowArchivedWrite = options.allowArchivedWrite ?? false
+  const readEligibleSession = () =>
+    eligibleSession(ctx, sessionID, projectID, signal, reading, allowArchivedWrite)
 
   const eligible = await readEligibleSession()
 
@@ -487,6 +493,7 @@ export function registerModelsServer(
               "lz-configure-models",
               [resource],
               signal,
+              { allowArchivedWrite: true },
             )
             signal.throwIfAborted()
             const update = {
@@ -557,6 +564,7 @@ export function registerModelsServer(
               "lz-configure-models",
               [projectDirectory],
               signal,
+              { allowArchivedWrite: true },
             )
             signal.throwIfAborted()
             const result = await priceSourceSettings.configure(

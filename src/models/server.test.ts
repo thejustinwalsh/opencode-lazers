@@ -968,6 +968,7 @@ test("RPC validates live native session and permission before any settings acces
       "desktop-settings-user",
       "desktop-settings-user",
       "desktop-settings-user",
+      "desktop-settings-user",
     ])
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -1599,10 +1600,10 @@ test("price-source RPCs authorize the live project session before storage or hos
   repository.close()
   const methods = harness.methods()
   const read = () => methods.priceSources({ sessionID: "ses-native" })
-  const write = () =>
+  const write = (expectedRevision = 0) =>
     methods.configurePriceSources({
       sessionID: "ses-native",
-      expectedRevision: 0,
+      expectedRevision,
       sources: ["opencode"],
     })
 
@@ -1615,28 +1616,32 @@ test("price-source RPCs authorize the live project session before storage or hos
       expect(await rejects(read())).toBeInstanceOf(Error)
       expect(await rejects(write())).toBeInstanceOf(Error)
     }
-    // An archived session writes nothing (its read is covered by the archived-session test).
+    // Direct project settings remain editable when the currently viewed chat is archived.
     harness.setActor({
       id: "ses-native",
       projectID,
       agent: "desktop-settings-user",
       time: { archived: 10 },
     })
-    expect(await rejects(write())).toBeInstanceOf(Error)
+    expect(await Effect.runPromise(write())).toMatchObject({
+      status: "updated",
+      policy: { revision: 1 },
+    })
 
     harness.setActor({ id: "ses-native", projectID, agent: "desktop-settings-user", time: {} })
     denied = true
     expect(await rejects(read())).toMatchObject({ message: "native permission denied" })
     expect(await rejects(write())).toMatchObject({ message: "native permission denied" })
-    expect(storageCalls).toEqual({ get: 0, set: 0 })
+    expect(storageCalls).toEqual({ get: 1, set: 1 })
     expect(sourceAccessCalls).toEqual({ active: 0, resolve: 0 })
 
     denied = false
-    expect(await Effect.runPromise(write())).toMatchObject({
+    expect(await Effect.runPromise(write(1))).toMatchObject({
       status: "updated",
-      policy: { revision: 1 },
+      policy: { revision: 2 },
     })
     expect(permissionCalls.map((entry) => (entry as { action: string }).action)).toEqual([
+      "lz-configure-models",
       "lz-get-model-settings",
       "lz-configure-models",
       "lz-configure-models",
@@ -1645,7 +1650,7 @@ test("price-source RPCs authorize the live project session before storage or hos
       resources: [projectDirectory],
       action: "lz-configure-models",
     })
-    expect(harness.storageCalls.set).toBe(1)
+    expect(harness.storageCalls.set).toBe(2)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -1870,6 +1875,20 @@ test("an archived session of this project reads Models as a live one; a change g
     expect(
       await rejects(methods.refreshSources({ sessionID: "ses-native", force: true })),
     ).toMatchObject({ message: ARCHIVED_SESSION_MESSAGE })
+    // The Models panel is a direct project-settings RPC. Its viewed chat may be archived while
+    // the host still lets the user edit the project mapping; model-issued calls keep the default
+    // archive refusal through authorizeModels.
+    expect(
+      await Effect.runPromise(
+        methods.configure({
+          sessionID: "ses-native",
+          target: { scope: "project" },
+          persona: "ui",
+          expectedRevision: 0,
+          route: { providerID: "openai", id: "archived-panel-route" },
+        }),
+      ),
+    ).toMatchObject({ status: "updated", mapping: { revision: 1 } })
     // A change gets the plain reason, not a scope error.
     await expect(authorize("lz-configure-models")).rejects.toThrow(ARCHIVED_SESSION_MESSAGE)
     // Unarchiving in OpenCode takes effect on the next call without LAZERS state repair.
