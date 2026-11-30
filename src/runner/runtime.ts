@@ -1021,9 +1021,8 @@ export class TaskRuntime {
     return task
   }
 
-  private async startTaskNow(input: StartTaskInput): Promise<StartTaskResult> {
-    const task = await this.startableTask(input)
-    this.assertManualStartActive()
+  /** Reuse an execution, or validate a manual Start's native route before creating one. */
+  private async startExecution(task: TaskSpec) {
     let existing = this.store.execution(task.id)
     // Read the native implementor selection, not the Architect's model. A plan
     // already carrying an explicit route keeps that route unchanged.
@@ -1034,6 +1033,14 @@ export class TaskRuntime {
       existing = this.store.execution(task.id)
       if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
     }
+    return existing
+  }
+
+  private async startTaskNow(input: StartTaskInput): Promise<StartTaskResult> {
+    const task = await this.startableTask(input)
+    this.assertManualStartActive()
+    const existing = await this.startExecution(task)
+    this.assertManualStartActive()
     let plan: PlanRow
     let created = false
     if (existing) {
