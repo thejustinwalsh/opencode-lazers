@@ -1106,6 +1106,7 @@ type NativeContext = {
   at: number
   messageID: string | undefined
   stats: ReturnType<typeof privacyStats>
+  scope?: PathScope
 }
 
 /** 0 input-started, 1 called, 2 terminal: the order a tool call's events arrive in. */
@@ -1155,7 +1156,7 @@ function nativeToolFact(ctx: NativeContext): Fact | undefined {
       ? { tool: safeText(text(data.name)!, stats, 160) }
       : {}
   const payload: Record<string, unknown> = { ...toolName, status: toolStatus(type, data) }
-  Object.assign(payload, commandOutcome(text(data.name), data.input, data.metadata, {}, at))
+  Object.assign(payload, commandOutcome(text(data.name), data.input, data.metadata, ctx.scope, at))
   if (type !== "session.tool.input.started") payload.callStatus = "called"
   if (typeof data.executed === "boolean")
     payload.execution = {
@@ -2370,7 +2371,17 @@ export class ProgressRecorder {
         : undefined
     // Unowned sessions have nothing to record: skip fact building and privacy scrubbing.
     if (verifiedToolSession !== true && !this.mayBeAssigned(sessionID)) return undefined
-    const fact = nativeFact({ type, sessionID, data, eventID, eventAt, at, messageID, stats })
+    const fact = nativeFact({
+      type,
+      sessionID,
+      data,
+      eventID,
+      eventAt,
+      at,
+      messageID,
+      stats,
+      scope: type.startsWith("session.tool.") ? this.pathScope(sessionID) : undefined,
+    })
     return fact ? this.appendForSession(sessionID, fact, verifiedToolSession) : undefined
   }
 

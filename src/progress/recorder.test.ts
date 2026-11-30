@@ -2450,7 +2450,13 @@ test("native-only shell call and result retain the command when the terminal eve
         "called",
         "session.tool.called",
         1100,
-        { input: { command: "bun test suite", workdir: "." }, executed: true },
+        {
+          input: {
+            command: `bun test ${fixture.directory}/src/a.test.ts`,
+            workdir: fixture.directory,
+          },
+          executed: true,
+        },
       ],
       ["done", "session.tool.success", 1200, { metadata: { status: "completed", exit: 1 } }],
     ] as const)
@@ -2470,7 +2476,7 @@ test("native-only shell call and result retain the command when the terminal eve
       .filter((row) => row.call_id === "native-command" && row.kind === "tool")
     expect(rows).toHaveLength(1)
     expect(JSON.parse(rows[0]!.payload)).toMatchObject({
-      command: { text: "bun test suite", workdir: ".", exit: 1, observedAt: 1200 },
+      command: { text: "bun test src/a.test.ts", workdir: ".", exit: 1, observedAt: 1200 },
       timing: { endpoints: { calledAt: { at: 1100 }, completedAt: { at: 1200 } } },
     })
   } finally {
