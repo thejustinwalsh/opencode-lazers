@@ -168,6 +168,27 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
   },
   // The backfill passes the last source row; a newer derivation generation starts it again.
   projection: { observable: ["backfilling", "ready"], architect: [], terminal: [] },
+  // Owner controls: an Automata is paused, resumed, archived and restored by hand.
+  automata: { observable: [], architect: ["active", "paused", "archived"], terminal: [] },
+  automataRun: {
+    observable: [
+      "queued",
+      "launching",
+      "running",
+      "waiting",
+      "interrupted",
+      "succeeded",
+      "failed",
+      "skipped",
+    ],
+    architect: ["cancelled"],
+    terminal: ["succeeded", "failed", "cancelled", "skipped"],
+  },
+  automataLocation: {
+    observable: ["creating", "active", "retained", "removed"],
+    architect: [],
+    terminal: ["removed"],
+  },
 }
 
 type StateConfig = { on?: Record<string, unknown>; type?: string }

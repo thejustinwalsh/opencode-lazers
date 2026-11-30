@@ -1,0 +1,738 @@
+import { createHash, randomUUID } from "node:crypto"
+import type { Database } from "bun:sqlite"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { outerPauseIn } from "../projects/pause.ts"
+import {
+  registerLifecycleTransitions,
+  type AutomataLocationState,
+  type AutomataRunState,
+  type AutomataState,
+} from "../runner/lifecycle-machines.ts"
+import type { TaskRepository } from "../storage.ts"
+import { AutomataConfig, type AutomataModel } from "./contract.ts"
+import { AUTOMATA_AGENT } from "./agent-id.ts"
+import { AutomataSchedule, coalesceMissed, nextOccurrence } from "./schedule.ts"
+
+type Storage = Pick<TaskRepository, "read" | "atomic" | "projectDirectory">
+
+export type AutomataRow = {
+  id: string
+  project_directory: string
+  project_id: string
+  name: string
+  kind: "artifact" | "architect"
+  state: AutomataState
+  revision: number
+  schedule_json: string
+  timezone: string
+  next_due_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+export type RunTrigger = "scheduled" | "manual" | "retry"
+export type AutomataRunRow = {
+  seq: number
+  id: string
+  automata_id: string
+  project_directory: string
+  revision: number
+  occurrence: string
+  trigger: RunTrigger
+  state: AutomataRunState
+  due_at: number
+  /** Occurrences this run stands in for, besides its own: it ran late, or it was skipped with them. */
+  missed: number
+  input: string | null
+  retry_of: string | null
+  blocked_by: string | null
+  session_id: string
+  message_id: string
+  agent: string
+  directory: string | null
+  requested_model_json: string | null
+  model_json: string | null
+  attention: string | null
+  error: string | null
+  result: string | null
+  tokens_in: number | null
+  tokens_out: number | null
+  tokens_cache_read: number | null
+  created_at: number
+  prompted_at: number | null
+  started_at: number | null
+  ended_at: number | null
+}
+
+export type AutomataLocationRow = {
+  run_id: string
+  directory: string
+  state: AutomataLocationState
+  reason: string | null
+}
+
+export type ArtifactRow = {
+  id: string
+  automata_id: string
+  name: string
+  media_type: string
+  task_id: string | null
+  revision: number
+  bytes: number
+  run_id: string
+  updated_at: number
+}
+
+const AUTOMATA_COLUMNS =
+  "id,project_directory,project_id,name,kind,state,revision,schedule_json,timezone,next_due_at,created_at,updated_at"
+const RUN_COLUMNS =
+  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,ended_at"
+const ARTIFACT_COLUMNS = "id,automata_id,name,media_type,task_id,revision,bytes,run_id,updated_at"
+
+/** Open states a new occurrence must not overlap. An interrupted run does not hold its Automata. */
+const LIVE = "('queued','launching','running','waiting')"
+const OPEN = "('queued','launching','running','waiting','interrupted')"
+
+/** Rows a scan reads per statement; scans repeat until a page is short. */
+const PAGE = 100
+
+export class AutomataConflictError extends Error {
+  constructor(readonly revision: number) {
+    super("This Automata was changed elsewhere")
+  }
+}
+export class AutomataMissingError extends Error {
+  constructor(id: string) {
+    super(`No Automata ${id} in this project`)
+  }
+}
+
+const automataIn = (db: Database, project: string, id: string) =>
+  db
+    .query<AutomataRow, [string, string]>(
+      `SELECT ${AUTOMATA_COLUMNS} FROM automata WHERE id=? AND project_directory=?`,
+    )
+    .get(id, project)
+
+const runIn = (db: Database, id: string) =>
+  db.query<AutomataRunRow, [string]>(`SELECT ${RUN_COLUMNS} FROM automata_runs WHERE id=?`).get(id)
+
+const configIn = (db: Database, id: string, revision: number): AutomataConfig => {
+  const row = db
+    .query<{ config_json: string }, [string, number]>(
+      "SELECT config_json FROM automata_revisions WHERE automata_id=? AND revision=?",
+    )
+    .get(id, revision)
+  if (!row) throw new Error(`Automata ${id} has no revision ${revision}`)
+  return JSON.parse(row.config_json) as AutomataConfig
+}
+
+/**
+ * Automata of one project. Writes are single transactions: an occurrence is claimed and its next
+ * due time advanced together, and every state moves through `lz_runner_transition`.
+ */
+export class AutomataStore {
+  constructor(private readonly repository: Storage) {}
+
+  private get project() {
+    return this.repository.projectDirectory
+  }
+
+  private write<T>(run: (db: Database) => T): T {
+    return this.repository.atomic((db) => {
+      registerLifecycleTransitions(db)
+      return run(db)
+    })
+  }
+
+  get(id: string): AutomataRow | undefined {
+    return this.repository.read((db) => automataIn(db, this.project, id)) ?? undefined
+  }
+
+  config(id: string, revision: number): AutomataConfig {
+    return this.repository.read((db) => configIn(db, id, revision))
+  }
+
+  run(id: string): AutomataRunRow | undefined {
+    return this.repository.read((db) => runIn(db, id)) ?? undefined
+  }
+
+  /** `expectedRevision` 0 creates. Throws `AutomataConflictError` when another edit landed first. */
+  save(input: {
+    id: string
+    projectID: string
+    expectedRevision: number
+    config: AutomataConfig
+    now: number
+  }): { id: string; revision: number } {
+    const { id, config, now } = input
+    const body = JSON.stringify(config)
+    const schedule = JSON.stringify(config.schedule)
+    return this.write((db) => {
+      const current = automataIn(db, this.project, id)
+      if (!current) {
+        if (input.expectedRevision !== 0) throw new AutomataMissingError(id)
+        db.query(
+          `INSERT INTO automata(id,project_directory,project_id,name,kind,state,revision,schedule_json,timezone,next_due_at,created_at,updated_at)
+           VALUES(?,?,?,?,?,'active',1,?,?,?,?,?)`,
+        ).run(
+          id,
+          this.project,
+          input.projectID,
+          config.name,
+          config.kind,
+          schedule,
+          config.timezone,
+          nextOccurrence(config.schedule, config.timezone, now),
+          now,
+          now,
+        )
+        db.query("INSERT INTO automata_revisions VALUES(?,1,?,?)").run(id, body, now)
+        return { id, revision: 1 }
+      }
+      const same = JSON.stringify(configIn(db, id, current.revision)) === body
+      if (same) return { id, revision: current.revision }
+      if (current.revision !== input.expectedRevision)
+        throw new AutomataConflictError(current.revision)
+      const revision = current.revision + 1
+      const moved = current.schedule_json !== schedule || current.timezone !== config.timezone
+      db.query("INSERT INTO automata_revisions VALUES(?,?,?,?)").run(id, revision, body, now)
+      db.query(
+        `UPDATE automata SET name=?,kind=?,revision=?,schedule_json=?,timezone=?,next_due_at=?,updated_at=?
+         WHERE id=?`,
+      ).run(
+        config.name,
+        config.kind,
+        revision,
+        schedule,
+        config.timezone,
+        // An edit that leaves the schedule alone keeps an occurrence that is already due.
+        current.state === "active" && moved
+          ? nextOccurrence(config.schedule, config.timezone, now)
+          : current.next_due_at,
+        now,
+        id,
+      )
+      return { id, revision }
+    })
+  }
+
+  /** A paused or archived Automata has no next occurrence; resuming counts from now, with no catch-up. */
+  setState(id: string, state: AutomataState, now: number): AutomataRow {
+    return this.write((db) => {
+      const current = automataIn(db, this.project, id)
+      if (!current) throw new AutomataMissingError(id)
+      if (current.state === state) return current
+      const next =
+        state === "active"
+          ? nextOccurrence(
+              AutomataSchedule.parse(JSON.parse(current.schedule_json)),
+              current.timezone,
+              now,
+            )
+          : null
+      return db
+        .query<AutomataRow, [string, number | null, number, string]>(
+          `UPDATE automata SET state=lz_runner_transition('automata',state,?),next_due_at=?,updated_at=?
+           WHERE id=? RETURNING ${AUTOMATA_COLUMNS}`,
+        )
+        .get(state, next, now, id)!
+    })
+  }
+
+  /** The earliest due time of this project's active Automata. */
+  nextDueAt(): number | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<{ due: number | null }, [string]>(
+            "SELECT min(next_due_at) AS due FROM automata WHERE next_due_at IS NOT NULL AND project_directory=?",
+          )
+          .get(this.project),
+      )?.due ?? undefined
+    )
+  }
+
+  /**
+   * Claim every due occurrence as a run row. Claim and the next due time commit together under the
+   * write lock, so a second participant finds nothing due. Occurrences missed while nothing ran
+   * become one run for the newest of them. A project or global dispatch pause leaves them due.
+   */
+  claimDue(now: number): AutomataRunRow[] {
+    const due = this.repository.read((db) =>
+      db
+        .query<{ id: string }, [string, number]>(
+          `SELECT id FROM automata WHERE project_directory=? AND state='active' AND next_due_at<=?
+           ORDER BY next_due_at,seq LIMIT ${PAGE}`,
+        )
+        .all(this.project, now),
+    )
+    const claimed: AutomataRunRow[] = []
+    for (const { id } of due) {
+      const run = this.write((db) => {
+        if (outerPauseIn(db, this.project)) return undefined
+        const row = automataIn(db, this.project, id)
+        if (!row || row.state !== "active" || row.next_due_at === null || row.next_due_at > now)
+          return undefined
+        const schedule = AutomataSchedule.parse(JSON.parse(row.schedule_json))
+        const { latest, missed, next } = coalesceMissed(
+          schedule,
+          row.timezone,
+          row.next_due_at,
+          now,
+        )
+        db.query("UPDATE automata SET next_due_at=?,updated_at=? WHERE id=?").run(next, now, id)
+        return this.claim(db, row, {
+          occurrence: `due:${latest}`,
+          trigger: "scheduled",
+          dueAt: latest,
+          missed,
+          now,
+        })
+      })
+      if (run) claimed.push(run)
+    }
+    return claimed
+  }
+
+  /** A person's run. The same request id is the same run; a live run refuses a second one. */
+  claimManual(input: {
+    id: string
+    requestID: string
+    input?: string
+    retryOf?: string
+    now: number
+  }): { run: AutomataRunRow } | { busy: AutomataRunRow } {
+    return this.write((db) => {
+      const row = automataIn(db, this.project, input.id)
+      if (!row) throw new AutomataMissingError(input.id)
+      const occurrence = `request:${input.requestID}`
+      const same = db
+        .query<AutomataRunRow, [string, string]>(
+          `SELECT ${RUN_COLUMNS} FROM automata_runs WHERE automata_id=? AND occurrence=?`,
+        )
+        .get(row.id, occurrence)
+      if (same) return { run: same }
+      const live = this.liveRun(db, row.id)
+      if (live) return { busy: live }
+      const retried = input.retryOf ? runIn(db, input.retryOf) : undefined
+      if (input.retryOf && retried?.automata_id !== row.id)
+        throw new AutomataMissingError(input.retryOf)
+      return {
+        run: this.claim(db, row, {
+          occurrence,
+          trigger: input.retryOf ? "retry" : "manual",
+          dueAt: input.now,
+          missed: 0,
+          now: input.now,
+          ...((input.input ?? retried?.input) ? { input: input.input ?? retried!.input! } : {}),
+          ...(input.retryOf ? { retryOf: input.retryOf } : {}),
+        })!,
+      }
+    })
+  }
+
+  private liveRun(db: Database, automataID: string) {
+    return db
+      .query<AutomataRunRow, [string, string]>(
+        `SELECT ${RUN_COLUMNS} FROM automata_runs
+         WHERE project_directory=? AND automata_id=? AND state IN ${LIVE} LIMIT 1`,
+      )
+      .get(this.project, automataID)
+  }
+
+  private claim(
+    db: Database,
+    row: AutomataRow,
+    input: {
+      occurrence: string
+      trigger: RunTrigger
+      dueAt: number
+      missed: number
+      now: number
+      input?: string
+      retryOf?: string
+    },
+  ): AutomataRunRow | undefined {
+    const live = input.trigger === "scheduled" ? this.liveRun(db, row.id) : null
+    if (live) {
+      // A run that outlasts several occurrences is one skipped row, counting them.
+      const last = db
+        .query<AutomataRunRow, [string]>(
+          `SELECT ${RUN_COLUMNS} FROM automata_runs WHERE automata_id=? ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(row.id)
+      if (last?.state === "skipped" && last.blocked_by === live.id)
+        return db
+          .query<AutomataRunRow, [string, number, number, number, string]>(
+            `UPDATE automata_runs SET occurrence=?,due_at=?,missed=missed+?+1,ended_at=?
+             WHERE id=? RETURNING ${RUN_COLUMNS}`,
+          )
+          .get(input.occurrence, input.dueAt, input.missed, input.now, last.id)!
+    } else this.endInterrupted(db, row.id, input.now)
+    const config = configIn(db, row.id, row.revision)
+    const inserted = db
+      .query<AutomataRunRow, (string | number | null)[]>(
+        `INSERT INTO automata_runs(id,automata_id,project_directory,revision,occurrence,trigger,state,
+           due_at,missed,input,retry_of,session_id,message_id,agent,requested_model_json,created_at)
+         VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(automata_id,occurrence) DO NOTHING RETURNING ${RUN_COLUMNS}`,
+      )
+      .get(
+        randomUUID(),
+        row.id,
+        this.project,
+        row.revision,
+        input.occurrence,
+        input.trigger,
+        input.dueAt,
+        input.missed,
+        input.input ?? null,
+        input.retryOf ?? null,
+        Session.ID.create(),
+        SessionMessage.ID.create(),
+        config.kind === "architect" ? "architect" : AUTOMATA_AGENT,
+        config.model ? JSON.stringify(config.model) : null,
+        input.now,
+      )
+    if (!inserted) return undefined
+    if (live) {
+      db.query("UPDATE automata_runs SET blocked_by=? WHERE id=?").run(live.id, inserted.id)
+      return this.moveIn(db, inserted.id, "queued", "skipped", {
+        ended_at: input.now,
+        error: "The previous run was still working.",
+      })
+    }
+    db.query(
+      "INSERT INTO automata_links(run_id,kind,target_id,created_at) VALUES(?,'session',?,?)",
+    ).run(inserted.id, inserted.session_id, input.now)
+    return inserted
+  }
+
+  private endInterrupted(db: Database, automataID: string, now: number) {
+    const rows = db
+      .query<{ id: string }, [string, string]>(
+        `SELECT id FROM automata_runs WHERE project_directory=? AND automata_id=? AND state='interrupted' LIMIT ${PAGE}`,
+      )
+      .all(this.project, automataID)
+    for (const { id } of rows)
+      this.moveIn(db, id, "interrupted", "failed", {
+        ended_at: now,
+        error: "Interrupted; a later run took over.",
+      })
+  }
+
+  private moveIn(
+    db: Database,
+    id: string,
+    from: AutomataRunState,
+    to: AutomataRunState,
+    set: Partial<AutomataRunRow>,
+  ): AutomataRunRow | undefined {
+    const entries = Object.entries(set)
+    return (
+      db
+        .query<AutomataRunRow, (string | number | null)[]>(
+          `UPDATE automata_runs SET state=lz_runner_transition('automataRun',state,?)
+             ${entries.map(([key]) => `,${key}=?`).join("")}
+           WHERE id=? AND state=? RETURNING ${RUN_COLUMNS}`,
+        )
+        .get(to, ...entries.map(([, value]) => value as string | number | null), id, from) ??
+      undefined
+    )
+  }
+
+  /** Undefined when the run is no longer in `from`: another participant moved it first. */
+  move(
+    id: string,
+    from: AutomataRunState,
+    to: AutomataRunState,
+    set: Partial<
+      Omit<AutomataRunRow, "seq" | "id" | "automata_id" | "state" | "session_id" | "message_id">
+    > = {},
+  ): AutomataRunRow | undefined {
+    return this.write((db) => this.moveIn(db, id, from, to, set))
+  }
+
+  /** A fact about a run that is not a state change; written only when it differs. */
+  note(
+    id: string,
+    set: Partial<
+      Pick<AutomataRunRow, "attention" | "error" | "started_at" | "prompted_at" | "directory">
+    >,
+  ) {
+    const entries = Object.entries(set)
+    this.repository.atomic((db) =>
+      db
+        .query(
+          `UPDATE automata_runs SET ${entries.map(([key]) => `${key}=?`).join(",")}
+           WHERE id=? AND (${entries.map(([key]) => `${key} IS NOT ?`).join(" OR ")})`,
+        )
+        .run(
+          ...entries.map(([, value]) => value as string | number | null),
+          id,
+          ...entries.map(([, value]) => value as string | number | null),
+        ),
+    )
+  }
+
+  openRuns(): AutomataRunRow[] {
+    return this.paged((db, after) =>
+      db
+        .query<AutomataRunRow, [string, number]>(
+          `SELECT ${RUN_COLUMNS} FROM automata_runs
+           WHERE project_directory=? AND state IN ${OPEN} AND seq>? ORDER BY seq LIMIT ${PAGE}`,
+        )
+        .all(this.project, after),
+    )
+  }
+
+  private paged<T extends { seq: number }>(page: (db: Database, after: number) => T[]): T[] {
+    return this.repository.read((db) => {
+      const rows: T[] = []
+      for (;;) {
+        const next = page(db, rows.at(-1)?.seq ?? 0)
+        rows.push(...next)
+        if (next.length < PAGE) return rows
+      }
+    })
+  }
+
+  /** Runs before `beforeSeq`, newest first: a page of history for an agent. */
+  runsBefore(automataID: string, beforeSeq: number, limit: number): AutomataRunRow[] {
+    return this.repository.read((db) =>
+      db
+        .query<AutomataRunRow, [string, number, number]>(
+          `SELECT ${RUN_COLUMNS} FROM automata_runs
+           WHERE automata_id=? AND seq<? ORDER BY seq DESC LIMIT ?`,
+        )
+        .all(automataID, beforeSeq, limit),
+    )
+  }
+
+  /** The newest settled run before this one, and the newest that succeeded when it is another. */
+  priorRuns(run: Pick<AutomataRunRow, "automata_id" | "seq">) {
+    const newest = (states: string) =>
+      this.repository.read((db) =>
+        db
+          .query<AutomataRunRow, [string, number]>(
+            `SELECT ${RUN_COLUMNS} FROM automata_runs
+             WHERE automata_id=? AND seq<? AND state IN ${states} ORDER BY seq DESC LIMIT 1`,
+          )
+          .get(run.automata_id, run.seq),
+      ) ?? undefined
+    const latest = newest("('succeeded','failed','cancelled')")
+    const succeeded = latest?.state === "succeeded" ? latest : newest("('succeeded')")
+    return { latest, succeeded }
+  }
+
+  /** The run a session belongs to, in any project: an on-demand folder is its own OpenCode project. */
+  runOfSession(sessionID: string): AutomataRunRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<AutomataRunRow, [string]>(
+            `SELECT ${RUN_COLUMNS.split(",")
+              .map((column) => `r.${column}`)
+              .join(",")} FROM automata_links l JOIN automata_runs r ON r.id=l.run_id
+             WHERE l.kind='session' AND l.target_id=? ORDER BY r.seq DESC LIMIT 1`,
+          )
+          .get(sessionID),
+      ) ?? undefined
+    )
+  }
+
+  links(runID: string): { kind: string; target_id: string }[] {
+    return this.repository.read((db) =>
+      db
+        .query<{ kind: string; target_id: string }, [string]>(
+          `SELECT kind,target_id FROM automata_links WHERE run_id=? ORDER BY seq LIMIT ${PAGE}`,
+        )
+        .all(runID),
+    )
+  }
+
+  // Locations
+
+  reserveLocation(runID: string, directory: string, now: number) {
+    this.repository.atomic((db) =>
+      db
+        .query(
+          `INSERT INTO automata_locations(run_id,project_directory,directory,state,created_at)
+           VALUES(?,?,?,'creating',?) ON CONFLICT(run_id) DO NOTHING`,
+        )
+        .run(runID, this.project, directory, now),
+    )
+  }
+
+  location(runID: string): AutomataLocationRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<AutomataLocationRow, [string]>(
+            "SELECT run_id,directory,state,reason FROM automata_locations WHERE run_id=?",
+          )
+          .get(runID),
+      ) ?? undefined
+    )
+  }
+
+  moveLocation(
+    runID: string,
+    from: AutomataLocationState,
+    to: AutomataLocationState,
+    set: { reason?: string | null; removed_at?: number } = {},
+  ): boolean {
+    const entries = Object.entries(set)
+    return this.write(
+      (db) =>
+        db
+          .query(
+            `UPDATE automata_locations SET state=lz_runner_transition('automataLocation',state,?)
+               ${entries.map(([key]) => `,${key}=?`).join("")} WHERE run_id=? AND state=?`,
+          )
+          .run(to, ...entries.map(([, value]) => value as string | number | null), runID, from)
+          .changes === 1,
+    )
+  }
+
+  /** Folders of ended runs that cleanup has not decided yet. */
+  locationsToClean(): (AutomataLocationRow & { session_id: string; automata_id: string })[] {
+    return this.repository.read((db) =>
+      db
+        .query<AutomataLocationRow & { session_id: string; automata_id: string }, [string]>(
+          `SELECT l.run_id,l.directory,l.state,l.reason,r.session_id,r.automata_id
+           FROM automata_locations l JOIN automata_runs r ON r.id=l.run_id
+           WHERE l.project_directory=? AND l.state IN ('creating','active') AND l.state<>'removed'
+             AND r.state NOT IN ${OPEN} ORDER BY l.seq LIMIT ${PAGE}`,
+        )
+        .all(this.project),
+    )
+  }
+
+  // Artifacts
+
+  artifacts(automataID: string): ArtifactRow[] {
+    return this.repository.read((db) =>
+      db
+        .query<ArtifactRow, [string]>(
+          `SELECT ${ARTIFACT_COLUMNS} FROM automata_artifacts WHERE automata_id=? ORDER BY name LIMIT 1000`,
+        )
+        .all(automataID),
+    )
+  }
+
+  artifact(automataID: string, name: string): ArtifactRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<ArtifactRow, [string, string]>(
+            `SELECT ${ARTIFACT_COLUMNS} FROM automata_artifacts WHERE automata_id=? AND name=?`,
+          )
+          .get(automataID, name),
+      ) ?? undefined
+    )
+  }
+
+  artifactContent(artifactID: string, revision: number): Uint8Array | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<{ content: Uint8Array }, [string, number]>(
+            "SELECT content FROM automata_artifact_revisions WHERE artifact_id=? AND revision=?",
+          )
+          .get(artifactID, revision),
+      )?.content ?? undefined
+    )
+  }
+
+  /** Whether these bytes are a kept revision of one of the Automata's artifacts. */
+  holdsContent(automataID: string, sha256: string): boolean {
+    return this.repository.read(
+      (db) =>
+        db
+          .query(
+            `SELECT 1 FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id
+             WHERE v.sha256=? AND a.automata_id=? LIMIT 1`,
+          )
+          .get(sha256, automataID) !== null,
+    )
+  }
+
+  /**
+   * Append a revision. `expectedRevision` is the revision the author read (0 creates): when another
+   * landed since, nothing is written. Unchanged content is not a new revision.
+   */
+  saveArtifact(input: {
+    run: Pick<AutomataRunRow, "id" | "automata_id" | "project_directory">
+    sessionID: string
+    name: string
+    mediaType: string
+    content: Uint8Array
+    expectedRevision: number
+    taskID?: string | null
+    sourcePath?: string
+    note?: string
+    now: number
+  }): { id: string; revision: number; changed: boolean } | { conflict: number } {
+    const sha256 = createHash("sha256").update(input.content).digest("hex")
+    return this.repository.atomic((db) => {
+      const current = db
+        .query<{ id: string; revision: number }, [string, string]>(
+          "SELECT id,revision FROM automata_artifacts WHERE automata_id=? AND name=?",
+        )
+        .get(input.run.automata_id, input.name)
+      const held = current
+        ? db
+            .query<{ sha256: string }, [string, number]>(
+              "SELECT sha256 FROM automata_artifact_revisions WHERE artifact_id=? AND revision=?",
+            )
+            .get(current.id, current.revision)?.sha256
+        : undefined
+      if (current && held === sha256)
+        return { id: current.id, revision: current.revision, changed: false }
+      if ((current?.revision ?? 0) !== input.expectedRevision)
+        return { conflict: current?.revision ?? 0 }
+      const id = current?.id ?? randomUUID()
+      const revision = (current?.revision ?? 0) + 1
+      db.query(
+        `INSERT INTO automata_artifacts(id,automata_id,project_directory,name,media_type,task_id,revision,bytes,run_id,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(automata_id,name) DO UPDATE SET media_type=excluded.media_type,
+           task_id=COALESCE(excluded.task_id,task_id),revision=excluded.revision,
+           bytes=excluded.bytes,run_id=excluded.run_id,updated_at=excluded.updated_at`,
+      ).run(
+        id,
+        input.run.automata_id,
+        input.run.project_directory,
+        input.name,
+        input.mediaType,
+        input.taskID ?? null,
+        revision,
+        input.content.byteLength,
+        input.run.id,
+        input.now,
+        input.now,
+      )
+      db.query(
+        `INSERT INTO automata_artifact_revisions(artifact_id,revision,run_id,session_id,content,sha256,source_path,note,created_at)
+         VALUES(?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        id,
+        revision,
+        input.run.id,
+        input.sessionID,
+        input.content,
+        sha256,
+        input.sourcePath ?? null,
+        input.note ?? null,
+        input.now,
+      )
+      return { id, revision, changed: true }
+    })
+  }
+}
+
+export const modelOf = (json: string | null): AutomataModel | undefined =>
+  json ? (JSON.parse(json) as AutomataModel) : undefined

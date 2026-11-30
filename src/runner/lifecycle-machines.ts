@@ -222,6 +222,36 @@ const projectionMachine = defineLifecycle("lazers-projection", "backfilling", {
   backfilling: ["ready"],
   ready: ["backfilling"],
 })
+/** An Automata's schedule. A paused or archived one has no next occurrence; resuming counts from now. */
+const automataMachine = defineLifecycle("lazers-automata", "active", {
+  active: ["paused", "archived"],
+  paused: ["active", "archived"],
+  archived: ["paused"],
+})
+/**
+ * One occurrence of an Automata. Every open state exits on a native fact: the session and prompt
+ * were admitted, the turn went busy or idle, a permission or form opened or closed, the session is
+ * gone. An interrupted run is still watched, because the host or the person can continue its turn;
+ * the next occurrence ends it.
+ */
+const automataRunMachine = defineLifecycle("lazers-automata-run", "queued", {
+  queued: ["launching", "skipped", "failed", "cancelled"],
+  launching: ["running", "failed", "cancelled"],
+  running: ["waiting", "interrupted", "succeeded", "failed", "cancelled"],
+  waiting: ["running", "interrupted", "succeeded", "failed", "cancelled"],
+  interrupted: ["running", "waiting", "succeeded", "failed", "cancelled"],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+  skipped: [],
+})
+/** The folder a run owns. It is removed once the run ended and nothing unsaved is left in it. */
+const automataLocationMachine = defineLifecycle("lazers-automata-location", "creating", {
+  creating: ["active", "removed"],
+  active: ["retained", "removed"],
+  retained: ["removed"],
+  removed: [],
+})
 export const lifecycleMachines = {
   task: taskMachine,
   dispatch: dispatchControlMachine,
@@ -248,6 +278,9 @@ export const lifecycleMachines = {
   capacity: capacityMachine,
   identityKeys: identityKeysMachine,
   projection: projectionMachine,
+  automata: automataMachine,
+  automataRun: automataRunMachine,
+  automataLocation: automataLocationMachine,
 } as const
 
 /** SQL invokes the same XState transition against the row's current persisted value. */
@@ -278,5 +311,17 @@ export type PlanningState =
 export type PlanningRunState = "starting" | "running" | "reviewed" | "failed" | "cancelled"
 /** Every plan state, for a read that names the states it does not want. */
 export const planStateNames = Object.keys(planMachine.config.states!) as PlanLifecycleState[]
+export type AutomataState = "active" | "paused" | "archived"
+export type AutomataRunState =
+  | "queued"
+  | "launching"
+  | "running"
+  | "waiting"
+  | "interrupted"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "skipped"
+export type AutomataLocationState = "creating" | "active" | "retained" | "removed"
 export type AttemptLifecycleState = keyof typeof attemptStates
 export type EffectLifecycleState = keyof typeof effectStates
