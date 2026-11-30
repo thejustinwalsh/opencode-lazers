@@ -380,30 +380,60 @@ function ArtifactView(props: {
   const row = () => revisionRow.items()[0] as Cell | undefined
   const media = () => text(props.artifact.media_type)
   const [image, setImage] = createSignal<string>()
+  let disposed = false
+  let selectionVersion = 0
+  createEffect(
+    on([shown, artifactID, () => props.connection], () => selectionVersion++, { defer: true }),
+  )
   const dropImage = () => {
     const shownImage = image()
     if (shownImage) URL.revokeObjectURL(shownImage)
     setImage(undefined)
   }
-  onCleanup(dropImage)
+  onCleanup(() => {
+    disposed = true
+    dropImage()
+  })
   // Another revision or artifact: the picture is of the one before.
   createEffect(on([shown, artifactID], dropImage, { defer: true }))
   /** The shown revision's exact bytes, read a few pieces at a time. */
   const read = async () => {
+    const connection = props.connection
+    const id = artifactID()
+    const selected = shown()
+    const type = media()
+    const version = selectionVersion
+    const current = () =>
+      !disposed &&
+      selectionVersion === version &&
+      props.connection === connection &&
+      artifactID() === id &&
+      shown() === selected
     const parts: Blob[] = []
     for (;;) {
-      const rows = await readWindow(props.connection.transport, automataRefs.content, {
-        filter: contentFilter(parts.length),
+      if (!current()) return undefined
+      const rows = await readWindow(connection.transport, automataRefs.content, {
+        filter: {
+          sessionID: connection.session,
+          artifactID: id,
+          revision: selected,
+          from: parts.length,
+        },
         order: "content",
         window: SAVE_PIECES,
       })
+      if (!current()) return undefined
       for (const piece of rows) parts.push(new Blob([bytesOfHex(text(piece.hex))]))
-      if (rows.length < SAVE_PIECES) return new Blob(parts, { type: media() })
+      if (rows.length < SAVE_PIECES) return new Blob(parts, { type })
     }
   }
   const withBytes = (use: (content: Blob) => void) =>
-    void read().then(use, (error: unknown) =>
-      props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
+    void read().then(
+      (content) => {
+        if (content) use(content)
+      },
+      (error: unknown) =>
+        props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
     )
   return (
     <div class="lz-automata-artifact">
