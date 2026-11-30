@@ -11,7 +11,7 @@ Subject: [PATCH] fix(core): copy weight chunks incrementally and fence uploads
  4 files changed, 129 insertions(+), 9 deletions(-)
 
 diff --git a/packages/runntime/src/core/nn/loadStateDict.ts b/packages/runntime/src/core/nn/loadStateDict.ts
-index 9c9e9243173ff0e2761075c93b4591b7dc57bf1e..5b516341484dfca65a782cb38945531d34de57ac 100644
+index 9c9e924..5b51634 100644
 --- a/packages/runntime/src/core/nn/loadStateDict.ts
 +++ b/packages/runntime/src/core/nn/loadStateDict.ts
 @@ -1,6 +1,7 @@
@@ -31,7 +31,7 @@ index 9c9e9243173ff0e2761075c93b4591b7dc57bf1e..5b516341484dfca65a782cb38945531d
 +    bindStateDict(model, sd, gpuUpload(root), opts, () => root.device.queue.onSubmittedWorkDone()),
    );
  }
- 
+
 @@ -110,6 +111,7 @@ async function bindStateDict(
    sd: LazyStateDict,
    upload: UploadFn,
@@ -58,11 +58,11 @@ index 9c9e9243173ff0e2761075c93b4591b7dc57bf1e..5b516341484dfca65a782cb38945531d
    }
  }
 diff --git a/packages/runntime/src/core/weights/safetensors.ts b/packages/runntime/src/core/weights/safetensors.ts
-index 0e245f166242ac6fce6bd61516dfd24184fe6b9a..473d6e9e738e0530d9fa01044dfbe654d9a41ae4 100644
+index 0e245f1..473d6e9 100644
 --- a/packages/runntime/src/core/weights/safetensors.ts
 +++ b/packages/runntime/src/core/weights/safetensors.ts
 @@ -229,7 +229,7 @@ export const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
- 
+
  /** Coalesces small reads into aligned `chunkBytes` windows, so a checkpoint
   *  costs about ceil(size/chunk) requests rather than one per tensor. Only the
 - *  two most recent chunks are kept. `totalBytes` clamps the last one, which
@@ -96,12 +96,12 @@ index 0e245f166242ac6fce6bd61516dfd24184fe6b9a..473d6e9e738e0530d9fa01044dfbe654
        }
        return out;
 diff --git a/packages/runntime/test/core/nn/loadStateDict.test.ts b/packages/runntime/test/core/nn/loadStateDict.test.ts
-index 8c251269e80a04fbcccd8ee52b3c782bc13d3369..58352b63d11ac62079f082189ad929715a9dbaec 100644
+index 8c25126..58352b6 100644
 --- a/packages/runntime/test/core/nn/loadStateDict.test.ts
 +++ b/packages/runntime/test/core/nn/loadStateDict.test.ts
 @@ -160,6 +160,94 @@ describe('strict key check', () => {
  });
- 
+
  describe('binding', () => {
 +  it.each(['success', 'device failure', 'source cancellation'] as const)(
 +    'fences default GPU uploads before the next tensor or buffer: %s',
@@ -195,13 +195,13 @@ index 8c251269e80a04fbcccd8ee52b3c782bc13d3369..58352b63d11ac62079f082189ad92971
      const m = new Pair();
      const upload = recorder();
 diff --git a/packages/runntime/test/core/weights/safetensors.test.ts b/packages/runntime/test/core/weights/safetensors.test.ts
-index 3c7376edfb35b0dc01ec99f92e47d9a823bad105..0824885c24c060d9b6503ddcdf6b9f06269e7c26 100644
+index 3c7376e..0824885 100644
 --- a/packages/runntime/test/core/weights/safetensors.test.ts
 +++ b/packages/runntime/test/core/weights/safetensors.test.ts
 @@ -741,6 +741,33 @@ describe('httpRangeSource', () => {
  describe('chunkedSource', () => {
    const file = sequence(10);
- 
+
 +  it('copies each chunk before fetching the next, without retaining all parts', async () => {
 +    let previous: Uint8Array | undefined;
 +    const source: RangeSource = {
@@ -232,6 +232,3 @@ index 3c7376edfb35b0dc01ec99f92e47d9a823bad105..0824885c24c060d9b6503ddcdf6b9f06
    it.each([
      { name: 'inside one chunk', begin: 1, end: 3, inner: [[0, 4]] },
      {
--- 
-2.54.0
-

@@ -393,6 +393,31 @@ function readManifest(stageDirectory: string): Manifest {
   }
 }
 
+type EvidenceKind = EvidenceRecord["kind"]
+
+const QUANTIZED_MODEL_EVIDENCE = [
+  "unit",
+  "gpu",
+  "typecheck",
+  "lint",
+  "build",
+  "conversion",
+  "parity",
+  "package",
+  "resource",
+] as const
+
+const REQUIRED_EVIDENCE: Partial<Record<ContributionStage, readonly EvidenceKind[]>> = {
+  "bounded-staging": ["unit", "typecheck", "lint", "build", "package", "resource"],
+  "d1-safety-correction": ["unit", "gpu", "typecheck", "lint"],
+  "lfm3-voice": ["unit", "typecheck", "build", "package"],
+  "d1-q8": QUANTIZED_MODEL_EVIDENCE,
+  "lfm3-base-chat": QUANTIZED_MODEL_EVIDENCE,
+  "lfm3-base-audio": QUANTIZED_MODEL_EVIDENCE,
+  "omni-published-chat": QUANTIZED_MODEL_EVIDENCE,
+  "omni-published-audio": QUANTIZED_MODEL_EVIDENCE,
+}
+
 function verifyEvidence(
   stageDirectory: string,
   stage: ContributionStage,
@@ -409,47 +434,13 @@ function verifyEvidence(
       throw new Error(`check evidence digest mismatch: ${check.path}`)
     kinds.add(check.kind)
   }
-  if (stage === "bounded-staging") {
-    const required = ["unit", "typecheck", "lint", "build", "package", "resource"] as const
-    if (required.some((kind) => !kinds.has(kind)))
-      throw new Error(`retained checks must include passing ${required.join(", ")} evidence`)
-    return checks.map((check) => check.kind)
-  }
-  const required: EvidenceRecord["kind"][] =
-    stage === "d1-safety-correction"
-      ? ["unit", "gpu", "typecheck", "lint"]
-      : stage === "lfm3-voice"
-        ? ["unit", "typecheck", "build", "package"]
-        : stage === "d1-q8" ||
-            stage === "lfm3-base-chat" ||
-            stage === "lfm3-base-audio" ||
-            stage === "omni-published-chat" ||
-            stage === "omni-published-audio"
-          ? [
-              "unit",
-              "gpu",
-              "typecheck",
-              "lint",
-              "build",
-              "conversion",
-              "parity",
-              "package",
-              "resource",
-            ]
-          : ["unit", "gpu"]
+  const required = REQUIRED_EVIDENCE[stage] ?? ["unit", "gpu"]
   if (required.some((kind) => !kinds.has(kind))) {
+    const labels = required.map((kind) => (kind === "gpu" ? "GPU" : kind))
     const expected =
-      stage === "d1-safety-correction"
-        ? "unit, GPU, typecheck and lint"
-        : stage === "lfm3-voice"
-          ? "unit, typecheck, build and package"
-          : stage === "d1-q8" ||
-              stage === "lfm3-base-chat" ||
-              stage === "lfm3-base-audio" ||
-              stage === "omni-published-chat" ||
-              stage === "omni-published-audio"
-            ? "unit, GPU, typecheck, lint, build, conversion, parity, package and resource"
-            : "unit and GPU"
+      stage === "bounded-staging"
+        ? labels.join(", ")
+        : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`
     throw new Error(`retained checks must include passing ${expected} evidence`)
   }
   return checks.map((check) => check.kind)

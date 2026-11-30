@@ -16,7 +16,7 @@
       "parent": "625c05e0834753302aef41a122e7121f6c6e3276",
       "tree": "2ee930c649995b2aa5dd3e9ae0a5d83bf054ede8",
       "path": "patches/0001-bounded-staging.patch",
-      "sha256": "a35ef05dfe4c62671426f9c5dbfc8eacb76fb8851cacd558e2a73ea52e7db25f"
+      "sha256": "b96acb8295dea8f3333852ad190efc45c4bed1a14a0ee582de934ba5b43a2dd7"
     }
   ],
   "checks": [
@@ -25,7 +25,7 @@
       "command": "pnpm --filter runntime exec vitest run --project unit test/core/nn/loadStateDict.test.ts test/core/nn/module.test.ts test/core/nn/layers.test.ts test/core/weights/safetensors.test.ts test/core/weights/gguf.test.ts test/core/weights/transforms.test.ts --reporter=verbose",
       "exitCode": 0,
       "path": "evidence/unit.log",
-      "sha256": "27e06218d336f32fff8b5146524223e9fd36b9e713f11d9c919ec56093d5aee7"
+      "sha256": "6947073cfabfbeb8cdb152e6e88ea44b82ec6224bff22a33cc7c8a57fec17522"
     },
     {
       "kind": "typecheck",
