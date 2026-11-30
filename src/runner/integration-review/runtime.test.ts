@@ -15,6 +15,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import type { HostSession } from "../host.ts"
 import { IntegrationReviewStore } from "./store.ts"
 
 useRuntimeFixtureCleanup()
@@ -243,6 +244,59 @@ test("a lost prompt response is observed by its ID, never sent twice", async () 
     detail: "The Auditor's turn ended without a report for this round",
   })
   expect(prompts(f)).toHaveLength(1)
+})
+
+/** A first round whose prompt never reached the Auditor, so its session stays where it was created. */
+async function strandedRound() {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  const prompt = f.host.promptIntegrationReview!
+  f.host.promptIntegrationReview = async () => {
+    throw new Error("simulated refused prompt")
+  }
+  await review.round("start")
+  await advanceIntegrationReviews(f)
+  expect(review.current()).toMatchObject({ state: "stopped" })
+  f.host.promptIntegrationReview = prompt
+  const sessionID = review.current().sessionID!
+  return { f, review, sessionID, session: f.sessions.get(sessionID)! }
+}
+
+const creations = (f: F) => f.events.filter((event) => event.startsWith("create-auditor:"))
+
+test("a resumed review keeps its Auditor at the inherited location and default effort, moving it before the prompt", async () => {
+  const { f, review, sessionID, session } = await strandedRound()
+  // Native child creation kept the Architect's location and read the omitted effort as default.
+  expect(session.directory).toBe(f.root)
+  expect(review.current().model?.variant).toBeUndefined()
+  expect(session.model?.variant).toBe("default")
+  const resumed = await review.round("resume", "Retry the stranded round.")
+  expect(resumed).toMatchObject({ sessionID, state: "reported", round: 2 })
+  expect(creations(f)).toEqual([`create-auditor:${sessionID}`])
+  expect(f.events.filter((event) => event.includes("-auditor:"))).toEqual([
+    `create-auditor:${sessionID}`,
+    `move-auditor:${sessionID}`,
+    `prompt-auditor:${resumed.promptID}`,
+  ])
+  expect(f.sessions.get(sessionID)!.directory).toBe(resumed.workspace!)
+})
+
+test("a resumed review replaces an Auditor with a foreign identity, route or location", async () => {
+  const changes: ((session: HostSession) => void)[] = [
+    (session) => (session.metadata = { lazersIntegrationReviewID: "other" }),
+    (session) => (session.model = { ...session.model!, variant: "high" }),
+    (session) => (session.directory = "/foreign"),
+  ]
+  for (const change of changes) {
+    const { f, review, sessionID, session } = await strandedRound()
+    change(session)
+    const resumed = await review.round("resume", "Retry with a fresh Auditor.")
+    expect(resumed.sessionID).not.toBe(sessionID)
+    expect(creations(f)).toEqual([
+      `create-auditor:${sessionID}`,
+      `create-auditor:${resumed.sessionID}`,
+    ])
+  }
 })
 
 test("a round cut short after its worktree or its session continues from what exists", async () => {

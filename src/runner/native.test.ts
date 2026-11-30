@@ -1881,6 +1881,143 @@ test("Auditor prompt accepts native default readback and still rejects changed e
   expect(prompts).toBe(1)
 })
 
+/** A native host whose child sessions start at their parent's location, as OpenCode 2.4.2 does. */
+function inheritingReviewHost() {
+  const calls: string[] = []
+  const sessions = new Map<string, Record<string, unknown> & { location: { directory: string } }>()
+  sessions.set("ses_architect", { id: "ses_architect", location: { directory: "/canonical" } })
+  let landing = (directory: string) => directory
+  const host = nativeHost(
+    {
+      location: { project: { id: "project" } },
+      session: {
+        create: (input: {
+          id: string
+          parentID: string
+          agent: string
+          model: { providerID: string; id: string; variant?: string }
+          metadata: Record<string, string>
+          location: { directory: string }
+        }) =>
+          Effect.sync(() => {
+            calls.push(`create:${input.location.directory}`)
+            sessions.set(input.id, {
+              id: input.id,
+              parentID: input.parentID,
+              projectID: "project",
+              agent: input.agent,
+              // An omitted effort is read back as the explicit native default.
+              model: { ...input.model, variant: input.model.variant ?? "default" },
+              metadata: input.metadata,
+              time: {},
+              location: { directory: sessions.get(input.parentID)!.location.directory },
+            })
+          }),
+        get: (input: { sessionID: string }) => Effect.sync(() => sessions.get(input.sessionID)!),
+        move: (input: { sessionID: string; directory: string }) =>
+          Effect.sync(() => {
+            calls.push(`move:${input.directory}`)
+            sessions.get(input.sessionID)!.location = { directory: landing(input.directory) }
+          }),
+        wait: () => Effect.sync(() => calls.push("wait")),
+        prompt: (input: { sessionID: string }) =>
+          Effect.sync(() => {
+            calls.push(`prompt:${sessions.get(input.sessionID)!.location.directory}`)
+          }),
+      },
+    } as unknown as Plugin.Context,
+    {} as TaskRepository,
+  )
+  const model = { providerID: "opencode-go", id: "muse-spark-1.3-contributor" }
+  const prompt = {
+    sessionID: "ses_review",
+    id: "msg_review",
+    reviewID: "review",
+    directory: "/review",
+    model,
+    text: "Review the candidate.",
+  }
+  const create = () =>
+    host.createIntegrationReview!({
+      id: "ses_review",
+      parentID: "ses_architect",
+      model,
+      directory: "/review",
+      title: "Review",
+      reviewID: "review",
+    })
+  return {
+    host,
+    calls,
+    model,
+    prompt,
+    create,
+    session: () => sessions.get("ses_review")!,
+    land: (next: (directory: string) => string) => {
+      landing = next
+    },
+  }
+}
+
+test("a registered Auditor created at its Architect's location is moved before its prompt", async () => {
+  const f = inheritingReviewHost()
+  await f.create()
+  expect(f.session().location.directory).toBe("/canonical")
+  await f.host.promptIntegrationReview!(f.prompt)
+  expect(f.calls).toEqual(["create:/review", "move:/review", "wait", "prompt:/review"])
+  await f.host.promptIntegrationReview!({ ...f.prompt, id: "msg_next" })
+  expect(f.calls.slice(4)).toEqual(["prompt:/review"])
+})
+
+test("a registered Auditor prompt refuses a foreign identity or changed route before moving it", async () => {
+  const cases: [string, (session: Record<string, unknown>) => void][] = [
+    ["foreign review", (session) => (session.metadata = { lazersIntegrationReviewID: "other" })],
+    ["foreign project", (session) => (session.projectID = "other")],
+    ["worker agent", (session) => (session.agent = "implementor")],
+    ["archived", (session) => (session.time = { archived: 1 })],
+    [
+      "explicit nondefault effort",
+      (session) => (session.model = { ...(session.model as object), variant: "high" }),
+    ],
+  ]
+  for (const [, change] of cases) {
+    const f = inheritingReviewHost()
+    await f.create()
+    change(f.session())
+    await expect(f.host.promptIntegrationReview!(f.prompt)).rejects.toThrow(
+      "exact registered Auditor session",
+    )
+    expect(f.calls).toEqual(["create:/review"])
+  }
+  const f = inheritingReviewHost()
+  await f.create()
+  await expect(
+    f.host.promptIntegrationReview!({ ...f.prompt, model: { ...f.model, variant: "high" } }),
+  ).rejects.toThrow("exact registered Auditor session")
+  expect(f.calls).toEqual(["create:/review"])
+})
+
+test("a registered Auditor that does not land in its worktree, or changes there, gets no prompt", async () => {
+  const stranded = inheritingReviewHost()
+  await stranded.create()
+  stranded.land(() => "/elsewhere")
+  await expect(stranded.host.promptIntegrationReview!(stranded.prompt)).rejects.toThrow(
+    "not in its review worktree",
+  )
+  expect(stranded.calls).toEqual(["create:/review", "move:/review", "wait"])
+
+  const replaced = inheritingReviewHost()
+  await replaced.create()
+  replaced.land((directory) => {
+    replaced.session().metadata = { lazersIntegrationReviewID: "other" }
+    return directory
+  })
+  await expect(replaced.host.promptIntegrationReview!(replaced.prompt)).rejects.toThrow(
+    "not in its review worktree",
+  )
+  expect(replaced.calls).toEqual(["create:/review", "move:/review", "wait"])
+})
+
 test("an unloaded worker location is observed without booting it", async () => {
   const fixture = nativeLivenessFixture({ idle: DateTime.nowUnsafe(), unloadedLocation: true })
   const session = await fixture.host.session("ses_worker")

@@ -8,6 +8,7 @@ import type { HostSession } from "../host.ts"
 import type { RuntimeCore } from "../runtime-core.ts"
 import { errorText, messageID, sessionID } from "../runtime-helpers.ts"
 import type { RuntimeJournal } from "../runtime-journal.ts"
+import { sameNativeModel } from "../model-route.ts"
 import { ModelPolicy } from "../schema.ts"
 import type { EffectRow } from "../store.ts"
 import { canonicalProjectWorktreePath } from "../workspace-location.ts"
@@ -50,14 +51,6 @@ export function reviewSessionUnsettled(session: HostSession) {
     session.observationUnstable ||
     session.runningShells ||
     session.activeChildren,
-  )
-}
-
-function sameModel(left: ModelPolicy | null | undefined, right: ModelPolicy | null) {
-  return (
-    left?.providerID === right?.providerID &&
-    left?.id === right?.id &&
-    left?.variant === right?.variant
   )
 }
 
@@ -173,11 +166,7 @@ export class IntegrationReviewExecution {
     const session = review.sessionID ? await this.core.host.session(review.sessionID) : null
     const workspace = review.workspace && existsSync(review.workspace) ? review.workspace : null
     const usable = Boolean(
-      session &&
-      !session.archived &&
-      session.agent === "auditor" &&
-      workspace === session.directory &&
-      sameModel(session.model, review.model),
+      session && workspace && (await this.reusableSession(review, session, workspace)),
     )
     // A session keeps its route; a replacement uses the current Auditor assignment.
     const model = usable ? review.model : await this.auditorRoute()
@@ -207,6 +196,29 @@ export class IntegrationReviewExecution {
       return { reviewID: input.reviewID }
     })
     return this.response(input.reviewID)
+  }
+
+  /**
+   * The review's own live Auditor on the same route (native readback reports an omitted effort as
+   * its explicit default), in its worktree or still where native creation put it: a child starts
+   * at its parent's location, and the prompt moves it into the worktree.
+   */
+  private async reusableSession(
+    review: IntegrationReviewRecord,
+    session: HostSession,
+    workspace: string,
+  ) {
+    if (
+      session.archived ||
+      session.agent !== "auditor" ||
+      session.metadata?.lazersIntegrationReviewID !== review.id ||
+      !sameNativeModel(session.model, review.model)
+    )
+      return false
+    if (session.directory === workspace) return true
+    if (!session.parentID) return false
+    const parent = await this.core.host.session(session.parentID)
+    return parent?.directory === session.directory
   }
 
   /** `lz-report-integration-review`: the review session's own typed report. */
