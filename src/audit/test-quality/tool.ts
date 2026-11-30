@@ -12,7 +12,7 @@ import { runTestQualityAudit, testQualityScratch } from "./run.ts"
 const text = z.string().min(1)
 const range = z.tuple([z.int().positive(), z.int().positive()])
 
-export const TestQualityToolInput = z.strictObject({
+const TestQualityToolInput = z.strictObject({
   files: z.array(text).min(1).describe("root-relative source files to mutate"),
   lines: z
     .record(z.string(), z.array(range))

@@ -109,6 +109,9 @@ class WorkerError extends Error {
   }
 }
 
+/** Kinds that never use Fallow's cache: the in-memory operations and mutation instrumentation. */
+const UNCACHED: ReadonlySet<FallowWorkerKind> = new Set(["complexity", "duplication", "mutate"])
+
 const isSource = (path: string) => SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf(".") + 1))
 
 async function walk(root: string, directory = ""): Promise<string[]> {
@@ -210,8 +213,7 @@ async function run(
     // The cache costs memory (its file is held decoded and encoded), so big projects skip it.
     cached =
       request.cache !== false &&
-      !inMemory &&
-      request.kind !== "mutate" &&
+      !UNCACHED.has(request.kind) &&
       (await enumerate(request.root)).length <= CACHE_MAX_FILES
     const cache = cached
     if (cache && request.cacheSeed) await seedCache(request.root, request.cacheSeed).catch(() => 0)

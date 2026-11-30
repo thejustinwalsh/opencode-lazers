@@ -174,6 +174,38 @@ const item = (m: Classified) => ({
   ...(m.durationMs === undefined ? {} : { durationMs: m.durationMs }),
 })
 
+/** The outcome one finished trial receipt establishes. */
+function classify(mutant: Mutant, receipt: RunnerCheckReceipt): Classified {
+  const durationMs = receipt.endedAt - receipt.startedAt
+  if (receipt.aborted) return { ...mutant, outcome: "incomplete", reason: "cancelled", durationMs }
+  if (receipt.processCleanup?.state === "uncertain")
+    return {
+      ...mutant,
+      outcome: "incomplete",
+      reason: `test processes may outlive the trial: ${receipt.processCleanup.detail ?? "uncertain cleanup"}`,
+      durationMs,
+    }
+  if (receipt.timedOut) return { ...mutant, outcome: "timeout", durationMs }
+  if (receipt.exitCode === 0) return { ...mutant, outcome: "survived", durationMs }
+  const tests = failedTests(`${receipt.stdout}\n${receipt.stderr}`)
+  return { ...mutant, outcome: "killed", tests, durationMs }
+}
+
+async function trial(
+  context: Context,
+  mutant: Mutant,
+  index: number,
+  limitMs: number,
+): Promise<Classified> {
+  if (context.signal?.aborted) return { ...mutant, outcome: "incomplete", reason: "cancelled" }
+  try {
+    const env = { [MUTANT_ENV]: mutant.id, [HITS_ENV]: "" }
+    return classify(mutant, await run(context, `trial-${index}`, context.command, env, limitMs))
+  } catch (error) {
+    return { ...mutant, outcome: "incomplete", reason: message(error) }
+  }
+}
+
 /** Trials, one per mutant, until the limit or a cancel; the rest stay `not-run` or `incomplete`. */
 async function trials(
   context: Context,
@@ -182,48 +214,12 @@ async function trials(
 ): Promise<{ classified: Classified[]; cancelled?: unknown }> {
   const classified: Classified[] = []
   const max = context.input.maxMutants ?? DEFAULT_MAX_MUTANTS
-  for (const [index, mutant] of queue.entries()) {
-    if (index >= max) {
-      classified.push({ ...mutant, outcome: "not-run", reason: `beyond maxMutants ${max}` })
-      continue
-    }
-    if (context.signal?.aborted) {
-      classified.push({ ...mutant, outcome: "incomplete", reason: "cancelled" })
-      continue
-    }
-    let receipt: RunnerCheckReceipt
-    try {
-      receipt = await run(
-        context,
-        `trial-${index}`,
-        context.command,
-        { [MUTANT_ENV]: mutant.id, [HITS_ENV]: "" },
-        limitMs,
-      )
-    } catch (error) {
-      classified.push({ ...mutant, outcome: "incomplete", reason: message(error) })
-      continue
-    }
-    const durationMs = receipt.endedAt - receipt.startedAt
-    if (receipt.aborted)
-      classified.push({ ...mutant, outcome: "incomplete", reason: "cancelled", durationMs })
-    else if (receipt.processCleanup?.state === "uncertain")
-      classified.push({
-        ...mutant,
-        outcome: "incomplete",
-        reason: `test processes may outlive the trial: ${receipt.processCleanup.detail ?? "uncertain cleanup"}`,
-        durationMs,
-      })
-    else if (receipt.timedOut) classified.push({ ...mutant, outcome: "timeout", durationMs })
-    else if (receipt.exitCode === 0) classified.push({ ...mutant, outcome: "survived", durationMs })
-    else
-      classified.push({
-        ...mutant,
-        outcome: "killed",
-        tests: failedTests(`${receipt.stdout}\n${receipt.stderr}`),
-        durationMs,
-      })
-  }
+  for (const [index, mutant] of queue.entries())
+    classified.push(
+      index >= max
+        ? { ...mutant, outcome: "not-run", reason: `beyond maxMutants ${max}` }
+        : await trial(context, mutant, index, limitMs),
+    )
   return context.signal?.aborted ? { classified, cancelled: context.signal.reason } : { classified }
 }
 
@@ -356,17 +352,10 @@ function storeBaselineFailure(context: Context, stage: string, receipt: RunnerCh
   )
 }
 
-async function audit(context: Context): Promise<void> {
-  const tracked = (await gitAsync(context.root, ["ls-files"])).split("\n").filter(Boolean)
-  const reach = await staticReach(context.root, tracked, context.input.files)
-  storeStaticReach(context, reach)
-
-  const installed = await install(context)
-  if (installed) return storeBaselineFailure(context, "install", installed)
-  const original = await run(context, "baseline-original", context.command)
-  if (!checkSucceeded(original)) return storeBaselineFailure(context, "baseline", original)
-
+/** Instruments the selected files in the worktree; returns their mutants and skipped files. */
+async function instrument(context: Context) {
   const mutate = context.dependencies.mutate ?? fallowMutate
+  const { operators, lines } = context.input
   const mutated = await mutate(
     {
       root: context.root,
@@ -375,10 +364,7 @@ async function audit(context: Context): Promise<void> {
       priority: "background",
       ...(context.signal ? { signal: context.signal } : {}),
     },
-    {
-      ...(context.input.operators ? { operators: context.input.operators } : {}),
-      ...(context.input.lines ? { lines: context.input.lines } : {}),
-    },
+    { ...(operators ? { operators } : {}), ...(lines ? { lines } : {}) },
   )
   const skipped: Array<{ path: string; reason: string }> = []
   const mutants: Mutant[] = []
@@ -392,7 +378,36 @@ async function audit(context: Context): Promise<void> {
     await context.files.write(file.path, code)
     mutants.push(...file.mutants.map((m) => ({ ...m, path: file.path })))
   }
+  return { mutants, skipped }
+}
 
+/** Mutants the instrumented baseline executed; `unavailable` when the runtime recorded nothing. */
+async function measured(hitsPath: string, mutants: readonly Mutant[]) {
+  const hits = await readHits(hitsPath)
+  const status = hits.loaded || hits.ids.size > 0 ? ("measured" as const) : ("unavailable" as const)
+  if (status === "unavailable")
+    return { covered: { status, ids: hits.ids }, queue: mutants, uncovered: [] }
+  const uncovered: Classified[] = mutants
+    .filter((m) => !hits.ids.has(m.id))
+    .map((m) => ({ ...m, outcome: "uncovered" }))
+  return {
+    covered: { status, ids: hits.ids },
+    queue: mutants.filter((m) => hits.ids.has(m.id)),
+    uncovered,
+  }
+}
+
+async function audit(context: Context): Promise<void> {
+  const tracked = (await gitAsync(context.root, ["ls-files"])).split("\n").filter(Boolean)
+  const reach = await staticReach(context.root, tracked, context.input.files)
+  storeStaticReach(context, reach)
+
+  const installed = await install(context)
+  if (installed) return storeBaselineFailure(context, "install", installed)
+  const original = await run(context, "baseline-original", context.command)
+  if (!checkSucceeded(original)) return storeBaselineFailure(context, "baseline", original)
+
+  const { mutants, skipped } = await instrument(context)
   const hitsPath = join(context.scratch, "hits-instrumented.txt")
   const instrumented = await run(context, "baseline-instrumented", context.command, {
     [HITS_ENV]: hitsPath,
@@ -400,21 +415,9 @@ async function audit(context: Context): Promise<void> {
   })
   if (!checkSucceeded(instrumented))
     return storeBaselineFailure(context, "instrumented-baseline", instrumented)
-  const hits = await readHits(hitsPath)
-  const covered = {
-    status: hits.loaded || hits.ids.size > 0 ? ("measured" as const) : ("unavailable" as const),
-    ids: hits.ids,
-  }
-  const uncovered: Classified[] =
-    covered.status === "measured"
-      ? mutants.filter((m) => !hits.ids.has(m.id)).map((m) => ({ ...m, outcome: "uncovered" }))
-      : []
-  const queue = covered.status === "measured" ? mutants.filter((m) => hits.ids.has(m.id)) : mutants
-  const { classified, cancelled } = await trials(
-    context,
-    queue,
-    trialLimit(instrumented.endedAt - instrumented.startedAt),
-  )
+  const { covered, queue, uncovered } = await measured(hitsPath, mutants)
+  const limitMs = trialLimit(instrumented.endedAt - instrumented.startedAt)
+  const { classified, cancelled } = await trials(context, queue, limitMs)
   storeResults(context, {
     mutants,
     skipped,
