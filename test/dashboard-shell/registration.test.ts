@@ -3,7 +3,12 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Window } from "happy-dom"
-import type { setupDashboard as SetupDashboard, Command as CommandKind, TitlebarItem as TitlebarItemKind, createRoot as CreateRoot } from "./entry.ts"
+import type {
+  setupDashboard as SetupDashboard,
+  Command as CommandKind,
+  TitlebarItem as TitlebarItemKind,
+  createRoot as CreateRoot,
+} from "./entry.ts"
 const dom = new Window()
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
 Object.defineProperty(globalThis, "window", { configurable: true, value: dom })
