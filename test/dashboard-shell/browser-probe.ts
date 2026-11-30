@@ -39,14 +39,15 @@ const wrapper = (
   <div data-slot="dialog-header"><div data-slot="dialog-title-group">
   <div data-slot="dialog-title">LAZERS Dashboard</div><div data-slot="dialog-description">Layout preview · sample data, not live activity</div>
   </div><button data-slot="dialog-close-button" aria-label="Close">×</button></div>
-  <div data-slot="dialog-body"><div data-scrollable class="scrollable">${contents}</div></div></div></div></div>`
+  <div data-slot="dialog-body"><div data-scrollable class="scrollable" ${id === "dashboard" ? 'id="dashboard-root"' : ""}>${contents}</div></div></div></div></div>`
 try {
-  for (const [width, height] of [
+  const viewports: [number, number][] = [
     [1280, 800],
     [1920, 1080],
     [360, 640],
     [800, 400],
-  ]) {
+  ]
+  for (const [width, height] of viewports) {
     for (const before of [true, false]) {
       const legacy = before
         ? `<style>
@@ -57,8 +58,8 @@ try {
         </style>`
         : ""
       const inner = `<!doctype html><html><head><style>${theme}\n${host}
-        *{box-sizing:border-box}body{margin:0}.scrollable{min-height:0;flex:1;overflow-y:auto;padding:0 16px 16px}
-        </style></head><body>${wrapper("other", "Other dialog")}${wrapper("dashboard", '<div id="dashboard-root"></div>')}
+        *{box-sizing:border-box}body{margin:0;--v2-background-bg-base:#171720;--v2-background-bg-layer-01:#171720}.scrollable{min-height:0;flex:1;overflow-y:auto;padding:0 16px 16px}
+        </style></head><body>${wrapper("other", "Other dialog")}${wrapper("dashboard", "")}
         <script>${code.replaceAll("</script", "<\\/script")}</script>${legacy}
         <script>
         const d=document.querySelector('#dashboard [data-slot="dialog-container"]');
@@ -66,6 +67,7 @@ try {
         const h=document.querySelector('#dashboard [data-slot="dialog-header"]');
         const split=document.querySelector('.lazers-dashboard-split');
         const body=document.querySelector('#dashboard [data-scrollable]');
+        const regions=[...document.querySelectorAll('.lazers-dashboard-region')];
         const rect=e=>e.getBoundingClientRect();
         const r=rect(d), s=rect(split), b=rect(body), o=rect(other);
         const errors=[];
@@ -73,6 +75,10 @@ try {
           if(Math.abs(r.width-(innerWidth-32))>1 || Math.abs(r.height-(innerHeight-32))>1) errors.push('modal bounds');
           if(rect(h).height>44) errors.push('header');
           if(Math.abs(s.height-(b.height-16))>2) errors.push('pane fill');
+          if(s.height<innerHeight-120 || regions.length!==2 || regions.some(e=>rect(e).height<100 || rect(e).width<100)) errors.push('collapsed panes');
+          if(!split.textContent.includes('Radar') || !split.textContent.includes('Tasks')) errors.push('missing pane content');
+          const close=rect(document.querySelector('#dashboard [data-slot="dialog-close-button"]'));
+          if(close.left<r.left || close.right>r.right || close.top<r.top || close.bottom>r.bottom) errors.push('close unreachable');
           if(r.left<0||r.top<0||r.right>innerWidth||r.bottom>innerHeight) errors.push('outside overflow');
           if(Math.abs(o.width-Math.min(innerWidth-32,880))>1 || Math.abs(o.height-Math.min(innerHeight-96,680))>1) errors.push('isolation');
           const frame=window.frameElement;
