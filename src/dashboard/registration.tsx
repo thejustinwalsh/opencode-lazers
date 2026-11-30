@@ -5,14 +5,14 @@ import { DashboardShell } from "./shell.tsx"
 import type { FlowSelection } from "../radar/flow-model.ts"
 import css from "./style.css?inline"
 
-export function setupDashboard(ctx: SetupContext<{}>) {
+export function setupDashboard(ctx: Pick<SetupContext<unknown>, "add" | "dialogs" | "ui">) {
   const preferences: {
     split: number
     selected: string
     detailOpen: boolean
     detailSize: number
     flow: FlowSelection
-  } = { split: 55, selected: "one", detailOpen: true, detailSize: 0.4, flow: null }
+  } = { split: 55, selected: "one", detailOpen: false, detailSize: 0.4, flow: null }
   let dialog: ReturnType<typeof ctx.dialogs.open> | undefined
   let disposed = false
   const open = () => {

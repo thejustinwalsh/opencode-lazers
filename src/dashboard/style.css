@@ -3,12 +3,34 @@
   box-sizing: border-box;
 }
 .lazers-dashboard {
-  display: grid;
-  grid-template-columns: minmax(0, var(--dashboard-split)) 8px minmax(0, 1fr);
-  height: min(440px, 65vh);
-  min-height: 240px;
+  min-width: 0;
+  container: lazers-dashboard / inline-size;
   color: var(--text-strong);
   font: inherit;
+}
+.lazers-dashboard-split {
+  display: grid;
+  grid-template-columns: minmax(0, var(--dashboard-split)) 8px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: min(440px, 65vh);
+  min-height: 240px;
+}
+.lazers-dashboard-region {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+@container lazers-dashboard (width < 720px) {
+  .lazers-dashboard-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(180px, 1fr) minmax(240px, 1fr);
+    height: max(460px, min(520px, 75vh));
+  }
+  .lazers-dashboard-divider {
+    display: none;
+  }
 }
 .lazers-dashboard h2 {
   font-size: 13px;
@@ -23,6 +45,7 @@
 }
 .lazers-dashboard-flow,
 .lazers-dashboard-companion {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -33,6 +56,11 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+.lazers-dashboard-canvas > .lazers-radar-flowcanvas {
+  /* Keep connections and destination labels legible at the smallest split.
+     The canvas scrolls locally rather than forcing the dialog wider. */
+  min-width: 280px;
 }
 .lazers-dashboard-divider {
   cursor: col-resize;

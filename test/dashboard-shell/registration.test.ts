@@ -3,15 +3,9 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Window } from "happy-dom"
-import type {
-  setupDashboard as SetupDashboard,
-  Command as CommandKind,
-  TitlebarItem as TitlebarItemKind,
-  createRoot as CreateRoot,
-} from "./entry.ts"
+import { previewFlow } from "../../src/dashboard/preview.ts"
+
 const dom = new Window()
-const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
-Object.defineProperty(globalThis, "window", { configurable: true, value: dom })
 const output = fileURLToPath(
   new URL("../../node_modules/.cache/dashboard-shell-test", import.meta.url),
 )
@@ -25,66 +19,185 @@ await build({
     emptyOutDir: true,
     minify: false,
     lib: {
-      entry: fileURLToPath(new URL("./entry.ts", import.meta.url)),
+      entry: fileURLToPath(new URL("./entry.tsx", import.meta.url)),
       formats: ["es"],
       fileName: "entry",
     },
     rolldownOptions: { output: { codeSplitting: false } },
   },
 })
-const { setupDashboard, Command, TitlebarItem, createRoot } = (await import(
-  pathToFileURL(`${output}/entry.js`).href
-)) as {
-  setupDashboard: typeof SetupDashboard
-  Command: typeof CommandKind
-  TitlebarItem: typeof TitlebarItemKind
-  createRoot: typeof CreateRoot
-}
-if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow)
-else delete (globalThis as Record<string, unknown>).window
-import { previewFlow } from "../../src/dashboard/preview.ts"
-
-test("global launchers share one dialog without consulting a session", () => {
-  const entries: Array<{ kind: unknown; value: unknown }> = []
-  let opens = 0
-  let closes = 0
-  const context = {
-    add: (kind: unknown, value: unknown) => entries.push({ kind, value }),
-    dialogs: {
-      open: () => {
-        opens++
-        return {
-          close: () => {
-            closes++
-          },
-        }
-      },
-    },
-    sessions: {
-      current: () => {
-        throw new Error("session must not be read")
-      },
-    },
+function installDom() {
+  const globals = { window: dom, document: dom.document }
+  const previous = Object.keys(globals).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
+  )
+  for (const [name, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value })
+  return () => {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else Reflect.deleteProperty(globalThis, name)
+    }
   }
-  createRoot((dispose) => {
-    setupDashboard(context as never)
-    const button = entries.find((entry) => entry.kind === TitlebarItem)?.value as {
-      run: () => void
+}
+
+const restoreDom = installDom()
+const { mountDashboard } = await (
+  import(pathToFileURL(`${output}/entry.js`).href) as Promise<typeof import("./entry.tsx")>
+).finally(restoreDom)
+
+function withDashboard(
+  run: (fixture: ReturnType<typeof mountDashboard>, container: HTMLElement) => void,
+) {
+  const restore = installDom()
+  const container = dom.document.createElement("div")
+  dom.document.body.append(container)
+  const fixture = mountDashboard(container as unknown as HTMLElement)
+  try {
+    run(fixture, container as unknown as HTMLElement)
+  } finally {
+    fixture.dispose()
+    container.remove()
+    restore()
+  }
+}
+
+function key(element: Element, value: string) {
+  return element.dispatchEvent(
+    new dom.KeyboardEvent("keydown", {
+      key: value,
+      bubbles: true,
+      cancelable: true,
+    }) as unknown as Event,
+  )
+}
+
+test("global launchers share one mounted dialog and reopen after Escape and header close", () => {
+  withDashboard((fixture, container) => {
+    expect(fixture.command.section).toBe("general")
+    expect(fixture.command.slash).toBeUndefined()
+    fixture.titlebar.run!()
+    fixture.command.run()
+    fixture.show()
+    fixture.command.run()
+    expect(fixture.counts.opens).toBe(1)
+    const dialog = () => container.querySelector('[role="dialog"]')
+    expect(dialog()?.getAttribute("aria-label")).toBe("LAZERS Dashboard")
+    expect(dialog()?.getAttribute("data-size")).toBe("x-large")
+    expect(dialog()?.textContent).toContain("sample data, not live activity")
+    const task = () =>
+      container.querySelector<HTMLButtonElement>(".lazers-dashboard-list button:nth-child(2)")!
+    expect(container.querySelector(".lazers-details-body")).toBeNull()
+    task().click()
+    expect(task().getAttribute("aria-pressed")).toBe("true")
+    expect(container.querySelector(".lazers-details-body")?.textContent).toContain(
+      "Example task waiting for review.",
+    )
+    const flow = () => container.querySelector(".lazers-radar-flow-session")!
+    key(flow(), "Enter")
+    expect(flow().getAttribute("aria-pressed")).toBe("true")
+    container.querySelector<HTMLButtonElement>(".lazers-details-chevron")!.click()
+    key(task(), "Escape")
+    expect(dialog()).toBeNull()
+
+    fixture.command.run()
+    fixture.show()
+    expect(task().getAttribute("aria-pressed")).toBe("true")
+    expect(flow().getAttribute("aria-pressed")).toBe("true")
+    expect(container.querySelector(".lazers-details-body")).toBeNull()
+    task().click()
+    expect(container.querySelector(".lazers-details-body")).not.toBeNull()
+    dialog()!.querySelector<HTMLButtonElement>("button")!.click()
+    expect(dialog()).toBeNull()
+    fixture.titlebar.run!()
+    fixture.show()
+    expect(dialog()).not.toBeNull()
+    fixture.dispose()
+    expect(dialog()).toBeNull()
+    fixture.titlebar.run!()
+    expect(fixture.counts).toEqual({ opens: 3, closes: 3 })
+  })
+})
+
+test("the rendered split tracks repeated input, cancels capture, and persists on reopen", () => {
+  withDashboard((fixture, container) => {
+    fixture.command.run()
+    fixture.show()
+    const divider = () => container.querySelector<HTMLElement>(".lazers-dashboard-divider")!
+    const grid = () => container.querySelector<HTMLElement>(".lazers-dashboard-split")!
+    const value = () => divider().getAttribute("aria-valuenow")
+    expect(value()).toBe("55")
+    expect(key(divider(), "ArrowRight")).toBe(false)
+    key(divider(), "ArrowRight")
+    expect(value()).toBe("65")
+    key(divider(), "ArrowLeft")
+    expect(value()).toBe("60")
+    key(divider(), "Home")
+    key(divider(), "ArrowLeft")
+    expect(value()).toBe("25")
+    key(divider(), "End")
+    expect(value()).toBe("75")
+
+    // Supply geometry only for event math, not as evidence of CSS sizing.
+    grid().getBoundingClientRect = () => ({ left: 20, width: 800 }) as DOMRect
+    divider().getBoundingClientRect = () => ({ left: 620 }) as DOMRect
+    let capture: number | undefined
+    divider().setPointerCapture = (id) => {
+      capture = id
     }
-    const command = entries.find((entry) => entry.kind === Command)?.value as {
-      run: () => void
-      section: string
-      slash?: unknown
+    divider().hasPointerCapture = (id) => capture === id
+    divider().releasePointerCapture = () => {
+      capture = undefined
     }
-    expect(command.section).toBe("general")
-    expect(command.slash).toBeUndefined()
-    button.run()
-    command.run()
-    expect(opens).toBe(1)
-    dispose()
-    expect(closes).toBe(1)
-    button.run()
-    expect(opens).toBe(1)
+    const pointer = (type: string, x: number, pointerId = 1) =>
+      divider().dispatchEvent(
+        new dom.PointerEvent(type, {
+          bubbles: true,
+          button: 0,
+          clientX: x,
+          pointerId,
+        }) as unknown as Event,
+      )
+    pointer("pointerdown", 624)
+    pointer("pointermove", 624)
+    expect(value()).toBe("75")
+    pointer("pointermove", 424)
+    expect(value()).toBe("50")
+    pointer("pointermove", 264)
+    expect(value()).toBe("30")
+    expect(grid().style.getPropertyValue("--dashboard-split")).toBe("30%")
+    pointer("pointermove", 800, 2)
+    expect(value()).toBe("30")
+    pointer("pointercancel", 264)
+    expect(capture).toBeUndefined()
+    pointer("pointermove", 800)
+    expect(value()).toBe("30")
+
+    pointer("pointerdown", 264)
+    pointer("pointerup", 264)
+    expect(capture).toBeUndefined()
+    pointer("pointerdown", 264)
+    capture = undefined
+    pointer("lostpointercapture", 264)
+    pointer("pointermove", 800)
+    expect(value()).toBe("30")
+    pointer("pointerdown", 264)
+    expect(divider().hasPointerCapture(1)).toBe(true)
+    key(divider(), "Escape")
+    expect(capture).toBeUndefined()
+    fixture.command.run()
+    fixture.show()
+    expect(value()).toBe("30")
+  })
+})
+
+test("disposal cancels a dialog before the host mounts it", () => {
+  withDashboard((fixture, container) => {
+    fixture.command.run()
+    fixture.dispose()
+    fixture.show()
+    expect(container.childElementCount).toBe(0)
+    expect(fixture.counts).toEqual({ opens: 1, closes: 1 })
   })
 })
 
