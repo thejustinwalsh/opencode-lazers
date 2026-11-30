@@ -706,6 +706,42 @@ test("a missing explicit native agent blocks dispatch without starting Implement
   expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(0)
 })
 
+test("an effective native definition refusal holds before any worker prompt intent", async () => {
+  const f = fixture({
+    workerAgent: "custom-reviewer",
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  let observedAttempt: string | undefined
+  let compatible = false
+  f.host.prepareWorkerAgent = async (input) => {
+    observedAttempt = input.attemptID
+    expect(f.sessions.get(input.sessionID)?.directory).toBe(input.directory)
+    if (!compatible)
+      throw new Error("Native worker definition differs from the canonical configuration")
+  }
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  const attempt = f.store.attempts(planID)[0]!
+  expect(observedAttempt).toBe(attempt.id)
+  expect(f.store.plan(planID)).toMatchObject({
+    state: "blocked",
+    reason: "Native worker definition differs from the canonical configuration",
+  })
+  expect(f.store.effects(planID).filter(({ kind }) => kind === "prompt")).toEqual([])
+
+  compatible = true
+  await f.runtime.command(
+    { planID, requestID: "recheck-worker-definition", action: "reconcile" },
+    "owner",
+  )
+  await f.runtime.tick()
+  expect(f.store.attempts(planID).map(({ id }) => id)).toEqual([attempt.id])
+  expect(f.store.effects(planID).filter(({ kind }) => kind === "prompt")).toMatchObject([
+    { attempt_id: attempt.id, state: "completed" },
+  ])
+})
+
 test("a route removed after admission blocks dispatch before creating a worker", async () => {
   const f = fixture({
     shared: true,

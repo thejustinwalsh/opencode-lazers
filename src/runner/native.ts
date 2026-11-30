@@ -2,7 +2,7 @@ import { sameNativeModel } from "./model-route.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { attemptWorkerAgent, isWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
-import { requireCanonicalWorkerAgent } from "./agents/native.ts"
+import { assertNativeWorkerDefinition, requireCanonicalWorkerAgent } from "./agents/native.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
@@ -1466,6 +1466,27 @@ export function nativeHost(
           `Native Architect archive response was uncertain but archived state was confirmed by public readback: ${String(updateError)}`,
           { cause: updateError },
         )
+    },
+    async prepareWorkerAgent(input) {
+      const policy = recordedWorkerPolicy(input.attemptID, input.sessionID)
+      const agent = policy && attemptWorkerAgent(policy)
+      if (!agent)
+        throw new Error("Native worker definition check requires the exact assigned agent")
+      if (isWorkerAgent(agent)) return
+      await placeNativeSession(ctx, {
+        sessionID: input.sessionID,
+        directory: input.directory,
+        matches: (session) => promptMatchesAttempt(session, input, ctx.location.project.id, policy),
+        identityError: "Worker definition check target is not the exact assigned session and route",
+        locationError: "Worker definition check target is not in its assigned worktree",
+        ...(input.moveIfNeeded
+          ? {}
+          : {
+              unmovableError:
+                "Retained worker is not in its assigned worktree; refusing to move it",
+            }),
+      })
+      await assertNativeWorkerDefinition(ctx, agent, repository.projectDirectory, input.directory)
     },
     async prompt(input) {
       const attemptPolicy =

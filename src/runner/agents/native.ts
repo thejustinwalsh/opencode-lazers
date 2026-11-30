@@ -3,6 +3,7 @@ import type { Agent as AgentSchema } from "@opencode/schema/agent"
 import type { AgentEditor } from "@opencode/plugin/effect/agent"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import type { AgentRouteReader } from "../../models/agent-route-apply.ts"
 import { applyAgentRoute } from "../../models/agent-route-apply.ts"
 
@@ -54,6 +55,47 @@ export async function requireCanonicalWorkerAgent(
   const refusal = nativeWorkerEligibility(definition, selectedID)
   if (refusal) throw new Error(refusal)
   return definition
+}
+
+/** Native permission evaluation is last-match. Earlier copies of an identical rule are inert. */
+function effectiveRules(rules: AgentSchema.Info["permissions"]) {
+  const seen = new Set<string>()
+  return rules
+    .toReversed()
+    .filter((rule) => {
+      const key = JSON.stringify([rule.action, rule.resource, rule.effect])
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .reverse()
+}
+
+/** Validate the effective registry, not the transform input. The admitted session owns its model. */
+export async function assertNativeWorkerDefinition(
+  ctx: Pick<Plugin.Context, "agent">,
+  agentID: string,
+  canonicalDirectory: string,
+  workspace: string,
+) {
+  const canonical = await requireCanonicalWorkerAgent(ctx, agentID, canonicalDirectory)
+  if (canonicalDirectory === workspace) return
+  const local = (await canonicalNativeAgents(ctx, workspace)).find((agent) => agent.id === agentID)
+  const mismatches = local
+    ? (["mode", "system", "instructions", "steps", "request", "permissions"] as const).filter(
+        (key) =>
+          key === "permissions"
+            ? !isDeepStrictEqual(
+                effectiveRules(canonical.permissions),
+                effectiveRules(local.permissions),
+              )
+            : !isDeepStrictEqual(canonical[key], local[key]),
+      )
+    : ["definition missing or disabled"]
+  if (mismatches.length)
+    throw new Error(
+      `Native worker agent "${agentID}" does not match the canonical project in ${workspace} (${mismatches.join(", ")}). No worker prompt was sent. Use a base with matching native agent configuration and reload the worktree location, or schedule new work in the canonical checkout.`,
+    )
 }
 
 function replaceDefinition(target: AgentSchema.Info, source: AgentSchema.Info) {

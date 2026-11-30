@@ -216,6 +216,14 @@ export interface RunnerHost {
     sessionID: string
     workspace: string
   }): Promise<void>
+  /** Place an exact custom worker and check the effective location definition before prompt intent. */
+  prepareWorkerAgent?(input: {
+    sessionID: string
+    directory: string
+    attemptID: string
+    model: ModelPolicy
+    moveIfNeeded: boolean
+  }): Promise<void>
   prompt(input: {
     sessionID: string
     id: string

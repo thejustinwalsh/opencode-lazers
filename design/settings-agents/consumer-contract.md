@@ -312,6 +312,15 @@ explicit ID is never substituted: the canonical native definition must exist, be
 `subagent` or `all` mode. Primary-only, missing, disabled, or unavailable custom definitions fail
 dispatch before an attempt starts.
 
+Before sending a managed custom-worker prompt, the runtime also compares the registered agent at
+its assigned location with the current canonical agent. The session's explicit route is checked
+separately; mode, system, instructions, request settings, step limit, and permission rules must
+match. OpenCode 2.4.2 applies location config after package transforms and has no session-local
+agent definition override. If a loaded worktree still has an older or conflicting definition, the
+runtime holds the attempt before sending the prompt. Use compatible native configuration and reload
+that location, or schedule new work in the canonical checkout. The runtime does not override
+worktree-local rules for other sessions.
+
 The registered Code Mode tool is `lz-worker-catalog`
 ([`registerWorkerTools`](../../src/runner/tools.ts)); its read implementation is
 [`nativeWorkerOptions`](../../src/runner/catalog.ts). Input `{ agentID?: string }` reads that exact

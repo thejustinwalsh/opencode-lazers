@@ -22,6 +22,7 @@ import { nativeChildLifecycle } from "./delegated-native-lifecycle.ts"
 import { delegatedCapacityEvents } from "./capacity/events.ts"
 import { resolve } from "node:path"
 import { canonicalNativeAgents, projectCanonicalWorkerAgents } from "./agents/native.ts"
+import { attemptWorkerAgent, isWorkerAgent } from "./worker-agent.ts"
 
 /** The Auditor's model when native OpenCode configuration pins none. */
 export const AUDITOR_DEFAULT_MODEL = {
@@ -354,7 +355,22 @@ async function canonicalWorkerDefinitions(
   const nativeDirectory = ctx.location?.directory ?? store.repository.projectDirectory
   const canonicalDirectory = ctx.location?.project?.canonical ?? store.repository.projectDirectory
   if (resolve(nativeDirectory) === resolve(store.repository.projectDirectory)) return []
-  return canonicalNativeAgents(ctx, String(canonicalDirectory))
+  // Opening an ordinary worktree must not rewrite its helper catalog. Project only the
+  // agent reserved by LAZERS in this location; prompt admission checks native readback.
+  const selected = store.repository.read((db) =>
+    db
+      .query<{ policy: string }, [string, string]>(
+        `SELECT policy FROM runner_attempts
+       WHERE project_directory=? AND workspace=? AND state IN ('preparing','running','verifying')
+       ORDER BY started_at DESC LIMIT 1`,
+      )
+      .get(store.repository.projectDirectory, nativeDirectory),
+  )
+  const agentID = selected && attemptWorkerAgent(selected.policy)
+  if (!agentID || isWorkerAgent(agentID)) return []
+  return (await canonicalNativeAgents(ctx, String(canonicalDirectory)).catch(() => [])).filter(
+    (agent) => agent.id === agentID,
+  )
 }
 
 export function registerWorker(

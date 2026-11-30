@@ -1,6 +1,6 @@
-import { workerAgent } from "./worker-agent.ts"
+import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
 import { attemptModel } from "./attempt-model.ts"
-import { effectSuperseded } from "./runtime-helpers.ts"
+import { effectSuperseded, errorText } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { workerPersonaLabels, workerPersonaOverlay } from "../personas/index.ts"
@@ -138,6 +138,22 @@ export class WorkerPreparation {
     })
     return adopted
   }
+  private async prepareNativeWorkerAgent(plan: PlanRow, attempt: AttemptRow, retained: boolean) {
+    try {
+      await this.host.prepareWorkerAgent?.({
+        sessionID: attempt.session_id,
+        directory: attempt.workspace,
+        attemptID: attempt.id,
+        model: attemptModel(this.store, attempt),
+        moveIfNeeded: !retained,
+      })
+      return true
+    } catch (error) {
+      this.hold(plan, errorText(error))
+      return false
+    }
+  }
+
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
     if (!admissionPlan || admissionPlan.state !== "running") return
@@ -269,6 +285,13 @@ export class WorkerPreparation {
       if (repairState === "changed") {
         this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
         return
+      }
+      if (
+        this.host.prepareWorkerAgent &&
+        !isWorkerAgent(workerAgent(JSON.parse(attempt.policy).agent))
+      ) {
+        if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(retainedRepair)))) return
+        if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       }
       const effect = this.effect(
         plan.id,
