@@ -10,6 +10,7 @@ import { checkResourcesSettled } from "./artifacts.ts"
 import { PlanInput } from "./schema.ts"
 import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { selectSchedulingCandidates } from "./scheduling-selection.ts"
+import { pendingTaskCancel } from "./task-cancel.ts"
 import type { SchedulingReservation } from "./scheduling-selection.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import {
@@ -49,6 +50,7 @@ export type PlanStepDeps = {
   recoverCancelledRetainedChecks: CheckActivities["recoverCancelledRetainedChecks"]
   cancelReservedAttempt: Cancellation["cancelReservedAttempt"]
   cancelWorkers: Cancellation["cancelWorkers"]
+  cancelTaskAttempt: Cancellation["cancelTaskAttempt"]
   command: TaskRuntime["command"]
   continueArchitectRenewal: ArchitectRenewal["continueArchitectRenewal"]
   dispatch: Dispatch["dispatch"]
@@ -89,6 +91,7 @@ export class PlanStep {
   private readonly recoverCancelledRetainedChecks: PlanStepDeps["recoverCancelledRetainedChecks"]
   private readonly cancelReservedAttempt: PlanStepDeps["cancelReservedAttempt"]
   private readonly cancelWorkers: PlanStepDeps["cancelWorkers"]
+  private readonly cancelTaskAttempt: PlanStepDeps["cancelTaskAttempt"]
   private readonly command: PlanStepDeps["command"]
   private readonly continueArchitectRenewal: PlanStepDeps["continueArchitectRenewal"]
   private readonly dispatch: PlanStepDeps["dispatch"]
@@ -126,6 +129,7 @@ export class PlanStep {
     this.recoverCancelledRetainedChecks = (...args) => deps.recoverCancelledRetainedChecks(...args)
     this.cancelReservedAttempt = (...args) => deps.cancelReservedAttempt(...args)
     this.cancelWorkers = (...args) => deps.cancelWorkers(...args)
+    this.cancelTaskAttempt = (...args) => deps.cancelTaskAttempt(...args)
     this.command = (...args) => deps.command(...args)
     this.continueArchitectRenewal = (...args) => deps.continueArchitectRenewal(...args)
     this.dispatch = (...args) => deps.dispatch(...args)
@@ -449,6 +453,11 @@ export class PlanStep {
     if (active.length) {
       await Promise.all(
         active.map((attempt) => {
+          // A task-scoped cancel stops and settles only its own attempt, never advancing it.
+          if (pendingTaskCancel(this.store, plan!.id, attempt.task_id)?.attemptID === attempt.id)
+            return this.timed("step:cancelTaskAttempt", () =>
+              this.cancelTaskAttempt(this.store.plan(plan!.id)!, attempt, fence),
+            )
           // The Architect works its own attempt; it is verified once submitted.
           if (isTakeoverAttempt(attempt.policy)) {
             if (attempt.state !== "verifying")
