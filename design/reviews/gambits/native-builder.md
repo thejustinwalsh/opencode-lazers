@@ -37,8 +37,14 @@ persistence, admission/release, immutable provenance without a score, RPC author
 Off cancellation, restart recovery with partial provider failure, no-parent deferral and Builder
 supplement delivery.
 
-The native provider/model execution itself is not contacted in automated tests. The host adapter
-uses the installed OpenCode V2 session/message APIs, while feature tests supply deterministic
-native-session observations and replies. Citation URLs are required to be HTTPS and version-linked,
-but an LLM's factual accuracy cannot be mechanically proven by inventory parsing; evaluations and
-positive outcomes remain outside this initialization task.
+`test/gambits/native.test.ts` additionally launches the public pinned `@opencode/sdk/effect`
+host in an isolated process. The production coordinator, native adapter, index permissions,
+capacity and SQLite use real native sessions. Only the provider transport is scripted: no paid
+model or external research service is contacted. The probe exercises a native source-read tool,
+exact variant, project supplement, queued-input withdrawal, native restart notice, lost prompt
+acknowledgement and replacement of an unprompted coordinator. See
+[the integration review](integration-06cdd825.md) for failures, repairs and exact checks.
+
+Citation URLs are required to be HTTPS and version-linked, but an LLM's factual accuracy cannot
+be mechanically proven by inventory parsing. External web research and paid-provider behavior
+remain unverified; evaluations and positive outcomes remain outside this initialization task.
