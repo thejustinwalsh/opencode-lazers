@@ -5,9 +5,8 @@ import { databaseChanges } from "../database-events.ts"
 /**
  * Process-wide session -> assignment membership for one project database.
  *
- * Native events arrive for every session visible to a location, but only runner-assigned
- * worker sessions have anything to record. This answers "could this session be assigned?"
- * in O(1) so unowned events never build facts, open transactions or enqueue reconstruction.
+ * Native capture records all agent roles independently. This cache answers only "could this
+ * session have a runner assignment?" for attempt attribution; it must not gate native capture.
  *
  * - Positive entries are permanent: attempt rows are never reassigned to another session.
  * - Negative entries expire (TTL) and are dropped on every observed database change, so a
