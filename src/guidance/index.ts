@@ -72,8 +72,6 @@ export function installGuidanceSchema(db: Database): void {
       delivered_at INTEGER NOT NULL,
       PRIMARY KEY (session_id, topic, scope)
     );
-    CREATE INDEX IF NOT EXISTS guidance_deliveries_session
-      ON guidance_deliveries(session_id);
   `)
 }
 

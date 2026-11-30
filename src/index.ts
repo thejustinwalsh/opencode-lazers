@@ -475,6 +475,7 @@ export default Plugin.define({
           (sessionID, type) => runtime.observeArchitectSourceEvent(sessionID, type),
           () => core.wake(),
           core.host.messages,
+          (sessionID) => guidanceLedgerFor(repository).clearSession(sessionID),
         ),
       )
       yield* sectionEffect("setup:TrajectoryTools", () =>
