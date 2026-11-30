@@ -25,7 +25,10 @@ test("the public synthetic typed corpus is frozen, balanced and independently la
   expect(createHash("sha256").update(JSON.stringify(SYSTEM_ONE_CORPUS)).digest("hex")).toBe(
     SYSTEM_ONE_CORPUS_SHA256,
   )
-  expect(SYSTEM_ONE_CORPUS_SHA256).toMatch(/^[0-9a-f]{64}$/)
+  // Pinned to the revision recorded in design/reviews/studies/system-one/results.json.
+  expect(SYSTEM_ONE_CORPUS_SHA256).toBe(
+    "b3395a4e6c327ad035b5030cd8571d4ef2c0131fa0e713e72c236224bef180a4",
+  )
 })
 
 test("the corpus contains binary, choice and ordinal score questions", () => {
