@@ -17,7 +17,6 @@ type CleanupPlanFacts = {
   id: string
   state: string
   revision: number
-  owner: string
   artifact: string | null
 }
 
@@ -60,7 +59,7 @@ type CleanupAttemptFact = Pick<
   "id" | "plan_id" | "task_id" | "session_id" | "message_id" | "workspace" | "artifact" | "state"
 >
 
-type RetryPlan = Pick<CleanupPlanFacts, "id" | "revision" | "owner" | "artifact">
+type RetryPlan = Pick<CleanupPlanFacts, "id" | "revision" | "artifact">
 const READ_PAGE = 200
 
 /**
@@ -95,7 +94,7 @@ function readCleanupFacts(
 ): CleanupFacts {
   const plan = db
     .query<CleanupPlanFacts, [string, string]>(
-      "SELECT id,state,revision,owner,artifact FROM runner_plans WHERE id=? AND project_directory=?",
+      "SELECT id,state,revision,artifact FROM runner_plans WHERE id=? AND project_directory=?",
     )
     .get(planID, directory)
   if (!plan) return { plan: undefined, pending: false, retries: [] }
@@ -202,7 +201,7 @@ export function currentWorktreeCleanupRetryFacts(
 ): string {
   const plan = db
     .query<CleanupPlanFacts, [string, string]>(
-      "SELECT id,state,revision,owner,artifact FROM runner_plans WHERE id=? AND project_directory=?",
+      "SELECT id,state,revision,artifact FROM runner_plans WHERE id=? AND project_directory=?",
     )
     .get(planID, directory)
   if (!plan) throw new Error("Cleanup plan no longer exists")
@@ -240,7 +239,9 @@ function retryFactsForRows(
   const owners = rows.owners ?? readAttemptOwners(db, directory, workspace)
   const adoptionFacts = readAdoptionFacts(db, source)
   return fingerprint({
-    plan: { id: plan.id, revision: plan.revision, owner: plan.owner, artifact: plan.artifact },
+    // Notice routing can hand the plan to another Architect without changing a worktree's
+    // native owner. Attempts, assignments, source receipts and competing owners below do.
+    plan: { id: plan.id, revision: plan.revision, artifact: plan.artifact },
     workspace: target,
     workspaceExists: existsSync(workspace),
     attempts: attempts.map((attempt) => ({

@@ -368,14 +368,16 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
         if (options?.messages) messageSessionReads++
         return sessions.get(_id) ?? null
       },
-      createArchitect: async (input: { id: string; directory: string; planID: string }) => {
-        sessions.set(
-          input.id,
-          architectSession(input.id, input.directory, {
+      createArchitect: async (input: Parameters<RunnerHost["createArchitect"]>[0]) => {
+        sessions.set(input.id, {
+          ...architectSession(input.id, input.directory, {
             lazersContinuation: true,
             lazersPlanID: input.planID,
+            lazersStreamTaskIDs: input.streamTaskIDs,
+            lazersStreamDependentTaskIDs: input.streamDependentTaskIDs,
           }),
-        )
+          model: input.model,
+        })
       },
       outcomeInbox: async () => [],
       notify: async () => {},
@@ -460,6 +462,9 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
     expect(inventoryReads).toBe(0)
     expect(messageSessionReads).toBe(0)
     expect(gitCalls()).toBe(0)
+    expect(
+      records.some((record) => store.plan(record.planID)?.owner !== "ses-cleanup-scale-owner"),
+    ).toBe(true)
 
     await runtime.stop()
     repository.close()
@@ -703,6 +708,10 @@ test("bounded native fallback detects an external dirty edit without deleting th
       cost: null,
       messages: [],
     }
+    const sessions = new Map([
+      [sessionID, workerSession],
+      [ownerSession.id, ownerSession],
+    ])
     const host = {
       worktrees: async () => {
         inventoryReads++
@@ -710,7 +719,21 @@ test("bounded native fallback detects an external dirty edit without deleting th
       },
       session: async (id: string, options?: { messages?: boolean }) => {
         if (options?.messages) detailedSessionReads++
-        return id === sessionID ? workerSession : id === ownerSession.id ? ownerSession : null
+        return sessions.get(id) ?? null
+      },
+      createArchitect: async (input: Parameters<RunnerHost["createArchitect"]>[0]) => {
+        sessions.set(input.id, {
+          ...ownerSession,
+          id: input.id,
+          directory: input.directory,
+          model: input.model,
+          metadata: {
+            lazersContinuation: true,
+            lazersPlanID: input.planID,
+            lazersStreamTaskIDs: input.streamTaskIDs,
+            lazersStreamDependentTaskIDs: input.streamDependentTaskIDs,
+          },
+        })
       },
       outcomeInbox: async () => [],
       notify: async () => {},
@@ -813,6 +836,7 @@ test("bounded native fallback detects an external dirty edit without deleting th
     clock += 60_000
     await runtime.tick()
     expect(counts()).toEqual(held)
+    expect(store.latestTransition(planID, null, "PLAN_DELIVERY_FAILED")).toBeUndefined()
     expect(
       store.latestTransition<{ requestedAt: number }>(planID, null, "QUEUE_REVIEW_REQUESTED")
         ?.requestedAt,
