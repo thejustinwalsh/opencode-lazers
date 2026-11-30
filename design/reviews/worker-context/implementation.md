@@ -153,11 +153,11 @@ Read current durable baseline `c184274e-1345-423d-8429-36645a42ec1d` for this
 helper. Its existing function-size finding is unchanged by the projection repair.
 Runtime owns the follow-up audit and full acceptance pipeline.
 
-| Command | Result |
-| --- | --- |
-| `bun scripts/check-unbounded-reads.ts && git diff --check` | Passed; 201 existing listed reads, 0 todo |
+| Command                                                                                                                          | Result                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `bun scripts/check-unbounded-reads.ts && git diff --check`                                                                       | Passed; 201 existing listed reads, 0 todo                                                          |
 | `bun test --timeout 120000 ./test/worker-context/ src/runner/scope-narrowing/narrowing.test.ts src/runner/runtime-scope.test.ts` | 40 pass, 0 fail; restart/lost acknowledgement, narrowing reservation and native SDK probe included |
-| `bun check` | Passed; 1,885 files |
+| `bun check`                                                                                                                      | Passed; 1,885 files                                                                                |
 
 The continuation probe measured 200 → 100 map-symbol occurrences and
 2,244 → 1,400 serialized-request tokens in this run. No external setup, live
