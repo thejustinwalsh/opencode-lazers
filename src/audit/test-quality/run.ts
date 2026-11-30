@@ -1,0 +1,528 @@
+import { mkdir, readFile, realpath, rm } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import { gitAsync, runCheck, type RunnerCheckReceipt } from "../../runner/artifacts.ts"
+import { checkSucceeded } from "../../runner/checks.ts"
+import type { ProjectProfile } from "../../projects/profile.ts"
+import type { ProofWorkspace } from "../../projects/profile-proof.ts"
+import { checkRunProfile, runnableInstall } from "../../projects/profile-runtime.ts"
+import type { ActiveProfile } from "../../projects/profile-store.ts"
+import type { AuditActor, AuditHistory, AuditRun } from "../history.ts"
+import { fallowMutate, type MutatedFile } from "../wasm-analyzer.ts"
+import { HITS_ENV, MUTANT_ENV, ScopedSourceFiles, withRuntime } from "./instrumentation.ts"
+import { failedTests, matrixRows, redundancyCandidates, type KilledTrial } from "./kill-matrix.ts"
+import { staticReach } from "./static-reach.ts"
+
+/**
+ * The test-quality audit (design/auditor-tooling.md, step 3). In one owned native worktree at the
+ * checkout's HEAD it installs as the profile does, runs the project's own verify command on the
+ * original source (the baseline must pass), instruments the selected files with the bundled
+ * WebAssembly mutator, runs the same command again to measure which mutants the tests reach, then
+ * once per reached mutant with only that mutant active. Every outcome is stored in audit history
+ * before the originals are restored and the worktree is removed, on success, failure or cancel.
+ * Scores are advisory: they never gate a task, and an incomplete or failed run reports none.
+ */
+export type TestQualityInput = {
+  requestID: string
+  /** The checkout whose HEAD is audited; it is only read. */
+  workspace: string
+  /** Root-relative source files to mutate. */
+  files: string[]
+  /** 1-based inclusive line ranges per file; a file without ranges is mutated whole. */
+  lines?: Record<string, Array<[number, number]>>
+  operators?: string[]
+  /** The profile verify entry to run; default the single entry whose id names tests. */
+  checkID?: string
+  /** Paths appended to the verify command, as a profile proof appends them. */
+  testTargets?: string[]
+  /** Most mutant trials to run; mutants beyond it are reported not run, and no score is given. */
+  maxMutants?: number
+  taskID?: string
+  phase?: AuditRun["phase"]
+  baselineRunID?: string
+}
+
+export type TestQualityDependencies = {
+  workspace: ProofWorkspace
+  /** The active project profile: its verify command, toolchains and proven installs. */
+  profile: ActiveProfile
+  /** The bundled module by default; tests inject failures. */
+  mutate?: typeof fallowMutate
+  /** Where receipts and hit files live while the run lasts (outside the worktree). */
+  scratchDirectory: string
+}
+
+const DEFAULT_MAX_MUTANTS = 40
+/** A trial's limit, from the measured instrumented baseline: a mutant that loops is a timeout. */
+const trialLimit = (baselineMs: number) => Math.max(30_000, baselineMs * 3 + 10_000)
+const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const tail = (text: string) => (text.length <= 2000 ? text : text.slice(-2000))
+
+export function selectTestCheck(
+  profile: Pick<ProjectProfile, "verify">,
+  checkID: string | undefined,
+): { id: string; command: string } {
+  if (checkID) {
+    const found = profile.verify.find((entry) => entry.id === checkID)
+    if (!found) throw new Error(`No profile verify entry ${checkID}`)
+    return found
+  }
+  const tests = profile.verify.filter((entry) => /test/i.test(entry.id))
+  if (tests.length === 1) return tests[0]!
+  throw new Error(
+    `Name the profile verify entry that runs the tests (checkID); entries: ${profile.verify.map((e) => e.id).join(", ")}`,
+  )
+}
+
+type Mutant = NonNullable<MutatedFile["mutants"]>[number] & { path: string }
+type Outcome = "killed" | "survived" | "timeout" | "uncovered" | "not-run" | "incomplete"
+type Classified = Mutant & {
+  outcome: Outcome
+  tests?: string[]
+  reason?: string
+  durationMs?: number
+}
+
+type Context = {
+  history: AuditHistory
+  runID: string
+  root: string
+  head: string
+  command: string
+  input: TestQualityInput
+  dependencies: TestQualityDependencies
+  scratch: string
+  signal: AbortSignal | undefined
+  files: ScopedSourceFiles
+}
+
+function receiptFacts(receipt: RunnerCheckReceipt) {
+  return {
+    exitCode: receipt.exitCode,
+    timedOut: receipt.timedOut,
+    aborted: receipt.aborted === true,
+    durationMs: receipt.endedAt - receipt.startedAt,
+    stdoutTail: tail(receipt.stdout),
+    stderrTail: tail(receipt.stderr),
+    processCleanup: receipt.processCleanup?.state ?? null,
+  }
+}
+
+async function run(
+  context: Context,
+  id: string,
+  command: string,
+  extra: Record<string, string> = {},
+  hardTimeoutMs?: number,
+): Promise<RunnerCheckReceipt> {
+  const environment = Object.fromEntries(
+    Object.entries({ ...process.env, ...extra }).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  )
+  return runCheck(
+    context.root,
+    context.head,
+    { id, command, ...(hardTimeoutMs === undefined ? {} : { hardTimeoutMs }) },
+    join(context.scratch, `${id}.json`),
+    {
+      environment,
+      profile: checkRunProfile(context.dependencies.profile),
+      ...(context.signal ? { signal: context.signal } : {}),
+    },
+  )
+}
+
+async function install(context: Context): Promise<RunnerCheckReceipt | undefined> {
+  // Only proven installs run unattended, as for every other profile consumer.
+  for (const [index, entry] of runnableInstall(
+    context.dependencies.profile,
+    context.root,
+  ).entries()) {
+    if (entry.source === "none") continue
+    const command = entry.source === "profile" ? entry.command : entry.argv.map(quote).join(" ")
+    const receipt = await run(context, `install-${index}`, command)
+    if (!checkSucceeded(receipt)) return receipt
+  }
+  return undefined
+}
+
+async function readHits(path: string): Promise<{ loaded: boolean; ids: Set<string> }> {
+  const text = await readFile(path, "utf8").catch(() => "")
+  const lines = text.split("\n").filter(Boolean)
+  return { loaded: lines.includes("#loaded"), ids: new Set(lines.filter((l) => l !== "#loaded")) }
+}
+
+function scoreOf(classified: readonly Classified[], complete: boolean) {
+  if (!complete) return null
+  const detected = classified.filter((m) => m.outcome === "killed" || m.outcome === "timeout")
+  return classified.length === 0 ? null : detected.length / classified.length
+}
+
+const item = (m: Classified) => ({
+  mutantID: m.id,
+  path: m.path,
+  line: m.line,
+  column: m.column,
+  operator: m.operator,
+  change: m.change,
+  function: m.function,
+  original: m.original,
+  replacement: m.replacement,
+  ...(m.tests ? { tests: m.tests } : {}),
+  ...(m.reason ? { reason: m.reason } : {}),
+  ...(m.durationMs === undefined ? {} : { durationMs: m.durationMs }),
+})
+
+/** Trials, one per mutant, until the limit or a cancel; the rest stay `not-run` or `incomplete`. */
+async function trials(
+  context: Context,
+  queue: readonly Mutant[],
+  limitMs: number,
+): Promise<{ classified: Classified[]; cancelled?: unknown }> {
+  const classified: Classified[] = []
+  const max = context.input.maxMutants ?? DEFAULT_MAX_MUTANTS
+  for (const [index, mutant] of queue.entries()) {
+    if (index >= max) {
+      classified.push({ ...mutant, outcome: "not-run", reason: `beyond maxMutants ${max}` })
+      continue
+    }
+    if (context.signal?.aborted) {
+      classified.push({ ...mutant, outcome: "incomplete", reason: "cancelled" })
+      continue
+    }
+    let receipt: RunnerCheckReceipt
+    try {
+      receipt = await run(
+        context,
+        `trial-${index}`,
+        context.command,
+        { [MUTANT_ENV]: mutant.id, [HITS_ENV]: "" },
+        limitMs,
+      )
+    } catch (error) {
+      classified.push({ ...mutant, outcome: "incomplete", reason: message(error) })
+      continue
+    }
+    const durationMs = receipt.endedAt - receipt.startedAt
+    if (receipt.aborted)
+      classified.push({ ...mutant, outcome: "incomplete", reason: "cancelled", durationMs })
+    else if (receipt.processCleanup?.state === "uncertain")
+      classified.push({
+        ...mutant,
+        outcome: "incomplete",
+        reason: `test processes may outlive the trial: ${receipt.processCleanup.detail ?? "uncertain cleanup"}`,
+        durationMs,
+      })
+    else if (receipt.timedOut) classified.push({ ...mutant, outcome: "timeout", durationMs })
+    else if (receipt.exitCode === 0) classified.push({ ...mutant, outcome: "survived", durationMs })
+    else
+      classified.push({
+        ...mutant,
+        outcome: "killed",
+        tests: failedTests(`${receipt.stdout}\n${receipt.stderr}`),
+        durationMs,
+      })
+  }
+  return context.signal?.aborted ? { classified, cancelled: context.signal.reason } : { classified }
+}
+
+function storeResults(
+  context: Context,
+  input: {
+    mutants: readonly Mutant[]
+    skipped: Array<{ path: string; reason: string }>
+    covered: { status: "measured" | "unavailable"; ids: Set<string> }
+    classified: readonly Classified[]
+    reach: Map<string, string[]>
+    baselines: Record<string, unknown>
+  },
+) {
+  const { classified, covered, reach } = input
+  const by = (outcome: Outcome) => classified.filter((m) => m.outcome === outcome).map(item)
+  const unfinished = classified.filter((m) => m.outcome === "not-run" || m.outcome === "incomplete")
+  const complete = unfinished.length === 0 && input.skipped.length === 0
+  const killed: KilledTrial[] = classified
+    .filter((m) => m.outcome === "killed")
+    .map((m) => ({ mutantID: m.id, tests: m.tests ?? [] }))
+  const unattributed = killed.filter((k) => k.tests.length === 0).length
+  context.history.section(context.runID, "mutation", {
+    summary: {
+      status: complete ? "complete" : "incomplete",
+      command: context.command,
+      mutants: input.mutants.length,
+      killed: by("killed").length,
+      survived: by("survived").length,
+      timeout: by("timeout").length,
+      uncovered: by("uncovered").length,
+      notRun: by("not-run").length,
+      incomplete: by("incomplete").length,
+      skippedFiles: input.skipped.length,
+      detectedRatio: scoreOf(classified, complete),
+      scoreBasis:
+        "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline",
+      baselines: input.baselines,
+    },
+    survived: by("survived"),
+    uncovered: by("uncovered"),
+    timeout: by("timeout"),
+    killed: by("killed"),
+    incomplete: [...by("not-run"), ...by("incomplete")],
+    skipped: input.skipped,
+  })
+  const files = [...new Set(input.mutants.map((m) => m.path))]
+  context.history.section(context.runID, "coverage", {
+    summary: {
+      status: covered.status,
+      basis:
+        covered.status === "measured"
+          ? "measured: mutant sites the project's test command executed in the instrumented baseline run"
+          : "unavailable: the instrumented runtime recorded nothing (no test process loaded it with node:fs available); every selected mutant was trialed instead",
+      reached:
+        covered.status === "measured"
+          ? input.mutants.filter((m) => covered.ids.has(m.id)).length
+          : null,
+      mutants: input.mutants.length,
+    },
+    files: files.map((path) => {
+      const own = input.mutants.filter((m) => m.path === path)
+      return {
+        path,
+        mutants: own.length,
+        reached:
+          covered.status === "measured" ? own.filter((m) => covered.ids.has(m.id)).length : null,
+      }
+    }),
+    unreached:
+      covered.status === "measured"
+        ? input.mutants
+            .filter((m) => !covered.ids.has(m.id))
+            .map((m) => ({ path: m.path, line: m.line, function: m.function, mutantID: m.id }))
+        : [],
+  })
+  const redundancyStatus = !complete
+    ? "not-established: trials are incomplete"
+    : unattributed > 0
+      ? `not-established: ${unattributed} killed mutants have no recognized failing test names`
+      : killed.length === 0
+        ? "not-established: no mutant was killed"
+        : "candidates"
+  context.history.section(context.runID, "killMatrix", {
+    summary: {
+      status: complete ? "complete" : "incomplete",
+      tests: matrixRows(killed).length,
+      killed: killed.length,
+      unattributed,
+      redundancy: redundancyStatus,
+      weakBasis:
+        "weak: mutants the tests executed (measured) that no test failed for; static reach lists the test files importing that source",
+    },
+    matrix: matrixRows(killed),
+    weak: classified
+      .filter((m) => m.outcome === "survived")
+      .map((m) => ({ ...item(m), staticTests: reach.get(m.path) ?? [] })),
+    redundant: redundancyStatus === "candidates" ? redundancyCandidates(killed) : [],
+  })
+}
+
+function storeStaticReach(context: Context, reach: Map<string, string[]>) {
+  context.history.section(context.runID, "staticReach", {
+    summary: {
+      basis: "static: test files importing the source by a relative specifier; not execution",
+      files: reach.size,
+      unreached: [...reach.values()].filter((tests) => tests.length === 0).length,
+    },
+    files: [...reach].map(([path, tests]) => ({ path, tests })),
+    unreached: [...reach].filter(([, tests]) => tests.length === 0).map(([path]) => ({ path })),
+  })
+}
+
+function storeBaselineFailure(context: Context, stage: string, receipt: RunnerCheckReceipt) {
+  const facts = receiptFacts(receipt)
+  context.history.section(
+    context.runID,
+    "mutation",
+    {
+      summary: {
+        status: "baseline-failed",
+        stage,
+        command: receipt.command,
+        detectedRatio: null,
+        scoreBasis: "none: a failing baseline cannot attribute test failures to mutants",
+        baselines: { [stage]: facts },
+      },
+    },
+    `${stage} failed (exit ${facts.exitCode}${facts.timedOut ? ", timed out" : ""}${facts.aborted ? ", cancelled" : ""}); no mutant trial ran`,
+  )
+}
+
+async function audit(context: Context): Promise<void> {
+  const tracked = (await gitAsync(context.root, ["ls-files"])).split("\n").filter(Boolean)
+  const reach = await staticReach(context.root, tracked, context.input.files)
+  storeStaticReach(context, reach)
+
+  const installed = await install(context)
+  if (installed) return storeBaselineFailure(context, "install", installed)
+  const original = await run(context, "baseline-original", context.command)
+  if (!checkSucceeded(original)) return storeBaselineFailure(context, "baseline", original)
+
+  const mutate = context.dependencies.mutate ?? fallowMutate
+  const mutated = await mutate(
+    {
+      root: context.root,
+      files: context.input.files,
+      timeoutMs: 10 * 60_000,
+      priority: "background",
+      ...(context.signal ? { signal: context.signal } : {}),
+    },
+    {
+      ...(context.input.operators ? { operators: context.input.operators } : {}),
+      ...(context.input.lines ? { lines: context.input.lines } : {}),
+    },
+  )
+  const skipped: Array<{ path: string; reason: string }> = []
+  const mutants: Mutant[] = []
+  for (const file of mutated) {
+    const code = file.code === undefined ? undefined : withRuntime(file.code)
+    if (file.error || code === undefined) {
+      skipped.push({ path: file.path, reason: file.error ?? "no mutation prelude in the output" })
+      continue
+    }
+    if (!file.mutants?.length) continue
+    await context.files.write(file.path, code)
+    mutants.push(...file.mutants.map((m) => ({ ...m, path: file.path })))
+  }
+
+  const hitsPath = join(context.scratch, "hits-instrumented.txt")
+  const instrumented = await run(context, "baseline-instrumented", context.command, {
+    [HITS_ENV]: hitsPath,
+    [MUTANT_ENV]: "",
+  })
+  if (!checkSucceeded(instrumented))
+    return storeBaselineFailure(context, "instrumented-baseline", instrumented)
+  const hits = await readHits(hitsPath)
+  const covered = {
+    status: hits.loaded || hits.ids.size > 0 ? ("measured" as const) : ("unavailable" as const),
+    ids: hits.ids,
+  }
+  const uncovered: Classified[] =
+    covered.status === "measured"
+      ? mutants.filter((m) => !hits.ids.has(m.id)).map((m) => ({ ...m, outcome: "uncovered" }))
+      : []
+  const queue = covered.status === "measured" ? mutants.filter((m) => hits.ids.has(m.id)) : mutants
+  const { classified, cancelled } = await trials(
+    context,
+    queue,
+    trialLimit(instrumented.endedAt - instrumented.startedAt),
+  )
+  storeResults(context, {
+    mutants,
+    skipped,
+    covered,
+    classified: [...classified, ...uncovered],
+    reach,
+    baselines: {
+      baseline: receiptFacts(original),
+      instrumentedBaseline: receiptFacts(instrumented),
+    },
+  })
+  if (cancelled !== undefined) throw cancelled instanceof Error ? cancelled : new Error("cancelled")
+}
+
+async function settle(
+  root: string | undefined,
+  files: ScopedSourceFiles | undefined,
+  workspace: ProofWorkspace,
+) {
+  const lifecycle: Record<string, unknown> = { worktree: root ?? null }
+  if (!root) return { ...lifecycle, created: false, restored: null, removed: false }
+  const unrestored = files ? await files.restore() : []
+  const dirty = await gitAsync(root, ["status", "--porcelain", "--untracked-files=no"]).catch(
+    (error: unknown) => `unknown: ${message(error)}`,
+  )
+  // Tracked files are exactly HEAD again; whatever the tests wrote is discarded with the worktree.
+  await gitAsync(root, ["checkout", "--", "."]).catch(() => "")
+  await gitAsync(root, ["clean", "-fd"]).catch(() => "")
+  let removed = false
+  let reason: string | undefined
+  try {
+    await workspace.remove(root)
+    removed = true
+  } catch (error) {
+    reason = message(error)
+  }
+  return {
+    ...lifecycle,
+    created: true,
+    restored: unrestored.length === 0,
+    unrestored,
+    trackedChangesAfterRestore: dirty.split("\n").filter(Boolean),
+    removed,
+    ...(reason ? { removeFailure: reason } : {}),
+  }
+}
+
+export async function runTestQualityAudit(
+  history: AuditHistory,
+  input: TestQualityInput,
+  actor: AuditActor,
+  dependencies: TestQualityDependencies,
+  signal?: AbortSignal,
+) {
+  const check = selectTestCheck(dependencies.profile.profile, input.checkID)
+  const command = input.testTargets?.length
+    ? `${check.command} ${input.testTargets.map(quote).join(" ")}`
+    : check.command
+  if (input.files.length === 0) throw new Error("Name at least one source file to mutate")
+  const workspace = await realpath(input.workspace)
+  const start = history.start(
+    {
+      requestID: input.requestID,
+      workspace,
+      phase: input.phase ?? "inspection",
+      ...(input.taskID ? { taskID: input.taskID } : {}),
+      ...(input.baselineRunID ? { baselineRunID: input.baselineRunID } : {}),
+    },
+    actor,
+  )
+  if (!start.created) return history.summary(start.run)
+  const runID = start.run.runID
+  const scratch = join(dependencies.scratchDirectory, runID)
+  let root: string | undefined
+  let files: ScopedSourceFiles | undefined
+  let interrupted: string | undefined
+  try {
+    await mkdir(scratch, { recursive: true, mode: 0o700 })
+    const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
+    root = await dependencies.workspace.create({
+      base: head,
+      name: `test-quality-${runID.slice(0, 8)}`,
+    })
+    files = await ScopedSourceFiles.open(root)
+    await audit({
+      history,
+      runID,
+      root,
+      head,
+      command,
+      input,
+      dependencies,
+      scratch,
+      signal,
+      files,
+    })
+  } catch (error) {
+    interrupted = signal?.aborted ? `cancelled: ${message(signal.reason ?? error)}` : message(error)
+  } finally {
+    const lifecycle = await settle(root, files, dependencies.workspace)
+    history.section(runID, "lifecycle", { summary: lifecycle })
+    await rm(scratch, { recursive: true, force: true })
+    history.finish(runID, interrupted)
+  }
+  return history.summary(history.get(runID))
+}
+
+/** Where a run keeps receipts and hit files: beside the task database, never in the worktree. */
+export function testQualityScratch(repositoryPath: string): string {
+  return join(dirname(repositoryPath), "test-quality")
+}

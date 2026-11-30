@@ -35,6 +35,8 @@ export type FallowWorkerKind =
   | "projectInfo"
   /** Dead code, duplication and health in one run, sharing the duplication report. */
   | "combined"
+  /** Mutants and mutation-switching instrumented text of `files`; reads them, writes nothing. */
+  | "mutate"
 
 export type FallowWorkerRequest = {
   id: number
@@ -209,6 +211,7 @@ async function run(
     cached =
       request.cache !== false &&
       !inMemory &&
+      request.kind !== "mutate" &&
       (await enumerate(request.root)).length <= CACHE_MAX_FILES
     const cache = cached
     if (cache && request.cacheSeed) await seedCache(request.root, request.cacheSeed).catch(() => 0)

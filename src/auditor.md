@@ -48,7 +48,9 @@ complexity elsewhere or suppress findings to improve a score.
 
 For a test audit, inspect the tests for the behavior in scope. Look for missing
 assertions, tests that only exercise mocks, and cases that check the same outcome.
-Run the project's allowed coverage and mutation tools when available. Coverage
+Run the project's allowed coverage and mutation tools when available;
+`lz-test-quality` mutates named files through the profile's test command and saves
+mutation, measured coverage, static reach and kill-matrix sections. Coverage
 shows what ran; a surviving mutant can expose a missing assertion. Check the
 actual behavior before calling a test redundant or adding a new one. Record
 unavailable tools and partial results. Do not use a score as an acceptance gate.

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 #[cfg(feature = "memstats")]
 mod memstats;
+mod mutate;
 mod project;
 mod realpath;
 
@@ -352,6 +353,7 @@ fn run(request: &Request) -> Outcome {
         "audit" => audit(request, &options),
         "projectInfo" => project_info(request, &options),
         "combined" => combined(request, &options),
+        "mutate" => mutate::mutate(&request.root, &request.files, &request.options),
         "fsProbe" | "gitProbe" => probe(request),
         #[cfg(feature = "memstats")]
         "retentionProbe" => retention_probe(request),

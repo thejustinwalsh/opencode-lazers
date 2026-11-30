@@ -26,6 +26,7 @@ fallow-core = { path = "../../vendor/fallow/crates/core" }
 fallow-engine = { path = "../../vendor/fallow/crates/engine" }
 fallow-types = { path = "../../vendor/fallow/crates/types" }
 fallow-api = { path = "../../vendor/fallow/crates/api" }
+fallow-mutation = { path = "../../vendor/fallow/crates/mutation" }
 globset = "0.4"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
