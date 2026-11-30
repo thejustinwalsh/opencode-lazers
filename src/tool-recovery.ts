@@ -100,9 +100,16 @@ export function refusedToolResult(result: { output?: unknown; content?: unknown 
     )
   }
   const textRefused = (text: unknown) => {
-    if (typeof text !== "string" || !text.trimStart().startsWith("{")) return false
+    if (typeof text !== "string") return false
+    const trimmed = text.trimStart()
+    if (trimmed.includes("\n\nNext action:")) return false
+    // Some host adapters return a short refusal as prose instead of a JSON object. Keep this
+    // deliberately anchored to an explicit result marker; ordinary source or history text must
+    // not acquire recovery instructions merely because it contains a status word.
+    if (/^(?:refused|rejected|denied|blocked):\s/i.test(trimmed)) return true
+    if (!trimmed.startsWith("{")) return false
     try {
-      return refused(JSON.parse(text))
+      return refused(JSON.parse(trimmed))
     } catch {
       return false
     }
