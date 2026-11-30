@@ -49,7 +49,7 @@ import { fallowReview, type FallowReviewResult } from "./review.ts"
 import { resolvePreviewBaseCommit } from "./review-git.ts"
 import { dryRunFallowConfig, suggestFallowConfig } from "./fallow-config-tools.ts"
 import { missingConfigText } from "./fallow-gate.ts"
-import { Delivery, runbook } from "../guidance/index.ts"
+import { Delivery, guidanceLedgerFor, runbook } from "../guidance/index.ts"
 import { activeProfile } from "../projects/profile-store.ts"
 import type { ProofWorkspace } from "../projects/profile-proof.ts"
 import { testQualityTool } from "./test-quality/tool.ts"
@@ -537,7 +537,7 @@ export function registerAuditTools(
                     return { content: JSON.stringify(output), output }
                   }
                   if (input.mode === "suggest") {
-                    const delivery = new Delivery(call.sessionID)
+                    const delivery = new Delivery(call.sessionID, guidanceLedgerFor(repository))
                     const output = {
                       ...(await suggestFallowConfig(workspace, project, defaultFallowAnalyzer)),
                       guidance: delivery.once("fallow-config"),

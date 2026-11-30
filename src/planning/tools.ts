@@ -3,7 +3,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
-import { Delivery, runbook } from "../guidance/index.ts"
+import { Delivery, GuidanceLedger, guidanceLedgerFor, runbook } from "../guidance/index.ts"
 import type { PlanningState } from "../runner/lifecycle-machines.ts"
 import type { TaskRepository } from "../storage.ts"
 import { PlanningAgentId, type PlanningAgentId as AgentID } from "./contract.ts"
@@ -111,6 +111,7 @@ const text = (json: string | null | undefined): string => {
 /** The Architect's one tool for a stored plan: the logic apart from the host, for tests. */
 export class PlanDrafts {
   readonly store: PlanningStore
+  readonly guidanceLedger: GuidanceLedger
   constructor(
     repository: Pick<TaskRepository, "read" | "atomic" | "projectDirectory">,
     private readonly projectID: string,
@@ -119,6 +120,7 @@ export class PlanDrafts {
     private readonly cancelReviews?: (planningID: string, reason: string) => Promise<void> | void,
   ) {
     this.store = new PlanningStore(repository)
+    this.guidanceLedger = guidanceLedgerFor(repository)
     this.directory = repository.projectDirectory
   }
   private readonly directory: string
@@ -158,7 +160,7 @@ export class PlanDrafts {
   async call(
     input: PlanDraftInput,
     caller: Caller,
-    delivery = new Delivery(caller.sessionID),
+    delivery = new Delivery(caller.sessionID, this.guidanceLedger),
   ): Promise<PlanDraftResult> {
     switch (input.action) {
       case "store":
@@ -341,7 +343,7 @@ export function registerPlanningTools(
             Effect.flatMap(() =>
               Effect.tryPromise({
                 try: async () => {
-                  const delivery = new Delivery(call.sessionID)
+                  const delivery = new Delivery(call.sessionID, drafts.guidanceLedger)
                   const output = await drafts.call(input, { sessionID: call.sessionID }, delivery)
                   delivery.commit()
                   return { content: JSON.stringify(output), output: output as never }
@@ -380,13 +382,18 @@ export type PlanReviewResult =
  * switch turns the default off, and then the Architect names the agents.
  */
 export class PlanReviewer {
+  readonly guidanceLedger: GuidanceLedger
+
   constructor(
     private readonly store: PlanningStore,
     private readonly reviews: PlanningReviews,
     private readonly projectID: string,
     private readonly autoDispatch: () => boolean,
     private readonly directory: string,
-  ) {}
+    guidanceLedger?: GuidanceLedger,
+  ) {
+    this.guidanceLedger = guidanceLedger ?? new GuidanceLedger()
+  }
 
   /** Who runs, and why each runs. */
   selection(planningID: string, requested: readonly AgentID[] = []): AgentSelection[] | string {
@@ -451,7 +458,7 @@ export class PlanReviewer {
     input: PlanReviewInput,
     caller: { sessionID: string },
     signal?: AbortSignal,
-    delivery = new Delivery(caller.sessionID),
+    delivery = new Delivery(caller.sessionID, this.guidanceLedger),
   ): Promise<PlanReviewResult> {
     const planning = this.store.planning(input.planningID)
     if (!planning || planning.projectKey !== this.projectID)
@@ -514,7 +521,7 @@ export function registerPlanReviewTool(
             Effect.flatMap(() =>
               Effect.tryPromise({
                 try: async (signal) => {
-                  const delivery = new Delivery(call.sessionID)
+                  const delivery = new Delivery(call.sessionID, reviewer.guidanceLedger)
                   const output = await reviewer.call(
                     input,
                     { sessionID: call.sessionID },

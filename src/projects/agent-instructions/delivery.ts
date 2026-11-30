@@ -3,6 +3,7 @@ import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { projectCurrentSupplement } from "../../agents/supplement-request.ts"
 import { processShared } from "../../core/process-shared.ts"
+import { guidanceLedgerFor } from "../../guidance/index.ts"
 import { registerProject, sameProject } from "../../project-key.ts"
 import { privacyStats, safeError } from "../../trajectory/privacy.ts"
 import type { TaskRepository } from "../../storage.ts"
@@ -59,6 +60,7 @@ export function registerProjectAgentInstructionDelivery(
   repository: TaskRepository,
   projectID: string,
 ) {
+  const guidanceLedger = guidanceLedgerFor(repository)
   async function currentForSession(sessionID: Session.ID, agentID?: string) {
     const info = await Effect.runPromise(ctx.session.get({ sessionID }))
     let projectKey = projectKeyOfDirectory(repository, repository.projectDirectory)
@@ -122,6 +124,9 @@ export function registerProjectAgentInstructionDelivery(
       yield* ctx.session.hook(kind, (request) =>
         Effect.promise(async () => {
           try {
+            // A compaction replaces the native context. Clear only delivery metadata for that
+            // session so the next outcome/tool result carries the runbook into the new context.
+            if (kind === "compaction") guidanceLedger.clearSession(String(request.sessionID))
             const current = await currentForSession(request.sessionID, request.agent)
             if (!current) return
             projectCurrentSupplement(

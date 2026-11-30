@@ -5,7 +5,7 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { z } from "zod"
 import { deriveSourceDefinition } from "../context/repo-map.ts"
-import { Delivery, runbook } from "../guidance/index.ts"
+import { Delivery, guidanceLedgerFor, runbook } from "../guidance/index.ts"
 import type { TaskRepository } from "../storage.ts"
 import { getLatestFallowConfig } from "../audit/config.ts"
 import { parseProfile, profileDiff } from "./profile.ts"
@@ -109,7 +109,7 @@ export function registerProfileTools(
                     proofs: proof.proofs,
                     mapPreview: proof.mapPreview,
                   })
-                  const delivery = new Delivery(call.sessionID)
+                  const delivery = new Delivery(call.sessionID, guidanceLedgerFor(repository))
                   const output = {
                     revision: row.revision,
                     state: "active",

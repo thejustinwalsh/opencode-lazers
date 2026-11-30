@@ -7,7 +7,7 @@ import { hostMessageByID } from "./host-reads.ts"
 import type { PlanRow, OutboxRow } from "./store.ts"
 import { addOutboxReceipt, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
 import { coalescedOutcomeText } from "./outcome.ts"
-import { Delivery } from "../guidance/index.ts"
+import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
@@ -423,7 +423,7 @@ export class OutcomeDelivery {
     // The pause may be set while this tick is already delivering: check again at the send.
     if (this.runtime.store.architectContactPaused()) return false
     const ownership = this.ownership(carrier) ?? this.createOwnership(carrier, sessionID)
-    const guidance = new Delivery(sessionID)
+    const guidance = new Delivery(sessionID, guidanceLedgerFor(this.runtime.store.repository))
     try {
       await host.notify({
         sessionID,
