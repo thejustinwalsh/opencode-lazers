@@ -15,6 +15,7 @@ import type { RunnerStore } from "./store.ts"
 import { applyAgentRoute } from "../models/agent-route-apply.ts"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
 import { stubSuperseded } from "./context-stubs.ts"
+import { stubRepeatedTaskContext } from "./worker-context.ts"
 import type { ContextMessage } from "./context-stubs.ts"
 import { StubHorizons } from "./context-horizon.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
@@ -377,6 +378,10 @@ export function registerWorker(
         if (!attempt(context.sessionID)) return
         for (const tool of Object.keys(context.tools))
           if (delegationTool(tool)) delete context.tools[tool]
+        if (!context.messages) return
+        const projected = stubRepeatedTaskContext(context.messages as readonly ContextMessage[])
+        if (projected.stubbed)
+          context.messages.splice(0, context.messages.length, ...(projected.messages as never[]))
       }),
     )
     yield* timedHooks(ctx.tool, "tool").hook("execute.before", (call) =>
