@@ -319,6 +319,12 @@ revision recorded as `DEPENDENCY_EDGE_DROPPED`, and notifies the Architect with
 status `dependency-dropped`. Dependents continue; they are not held. A hold left
 by an earlier version is released through the existing task and plan machines.
 
+A task counts as cancelled only when a task or whole-plan cancellation was
+requested since it last left a settled state (`planWorkNodes`). A reservation the
+runtime released while its plan was held is also stored as `cancelled`, but plan
+work reads it as a hold: it keeps its edges, blocks its successors and the plan,
+stays in the integration order, and the Architect recovers its exact attempt.
+
 ## Source quarantine is deleted
 
 The source-quarantine ceremony is gone: the `quarantine-source` command, the
