@@ -48,7 +48,10 @@ Bare `git push` is never reconfigured by the runtime.
 OpenCode loads the server plugin from `dist/server.js` (package export `.`), a single
 bundle of `src/` with dependencies external, plus worker scripts beside it
 (`processor.js`, `repo-worker.js`, `decision-worker.js`). Editing `src/` does not reload
-live plugins; run `bun run build:server` (or `bun run build` for GUI too), then reload.
+live plugins, but OpenCode watches the compiled bundle: writing `dist/server.js` can
+activate it immediately. Finish checks and review before building into the live
+checkout. Run `bun run build:server` (or `bun run build` for GUI too), then confirm
+the active service; explicitly reload the service when needed.
 `bun run build:server --watch` rebuilds on every source edit for hot reload. New worker
 threads must be added to `scripts/build-server.ts` and spawned via `workerURL`
 (`src/worker-url.ts`). Generation is the bundle's content hash.
