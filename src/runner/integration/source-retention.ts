@@ -31,3 +31,19 @@ export async function retainIntegrationSource(
     retainCommit(directory, sourceRef(integrationID, "artifact"), artifact),
   ])
 }
+
+/**
+ * Keep an Auditor review worktree's unlanded head reachable after the worktree is removed. The ref
+ * only preserves the commits for the Architect; it does not accept or land them.
+ */
+export async function retainIntegrationReviewHead(
+  directory: string,
+  reviewID: string,
+  head: string,
+): Promise<string> {
+  if (!/^[0-9a-f-]{36}$/.test(reviewID))
+    throw new Error("Review head retention requires a generated review ID")
+  const ref = `refs/lazers/integration-reviews/${reviewID}/${head}`
+  await retainCommit(directory, ref, head)
+  return ref
+}

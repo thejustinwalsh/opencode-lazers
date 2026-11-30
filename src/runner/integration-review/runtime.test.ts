@@ -1,9 +1,10 @@
-import { existsSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { getTaskDetail } from "../../tasks/stream-query.ts"
 import { inspectTrajectory } from "../../trajectory/read.ts"
 import { git } from "../artifacts.ts"
+import { WORKTREE_CLEANUP_FALLBACK_MS } from "../runtime-helpers.ts"
 import { inspectPlan } from "../inspection.ts"
 import {
   acceptIntegrationReview,
@@ -621,4 +622,141 @@ test("a landing of other attempts than the reviewed ones is refused", async () =
   await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow(
     "does not hold its accepted artifact",
   )
+})
+
+/** A signed fixture commit; inherit identity and dispose its fixture-owned signing key immediately. */
+function signedFix(f: F, directory: string, path: string, message: string) {
+  // The fixture removes its entire repository on disposal, including this directory if interrupted.
+  const temporary = mkdtempSync(join(f.root, ".git", "review-signing-"))
+  const key = join(temporary, "key")
+  try {
+    expect(Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]).exitCode).toBe(
+      0,
+    )
+    writeFileSync(join(directory, path), `${message}\n`)
+    git(directory, ["add", path])
+    git(directory, [
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      `user.signingkey=${key}`,
+      "commit",
+      "-S",
+      "-m",
+      message,
+    ])
+    const fix = git(directory, ["rev-parse", "HEAD"])
+    expect(git(directory, ["cat-file", "commit", fix])).toContain("gpgsig")
+    return fix
+  } finally {
+    rmSync(temporary, { recursive: true, force: true })
+    expect(existsSync(temporary)).toBe(false)
+  }
+}
+
+/** Fixture-only: drop every reflog entry and unreachable object, as an aggressive GC would. */
+function collectGarbage(f: F) {
+  git(f.root, ["reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"])
+  git(f.root, ["gc", "--prune=now", "--quiet"])
+}
+
+const resolvable = (f: F, commit: string) =>
+  Bun.spawnSync(["git", "cat-file", "-e", `${commit}^{commit}`], { cwd: f.root }).exitCode === 0
+
+test("a rejected and a superseded review's unlanded signed fixes outlive their removed worktrees", async () => {
+  const { f, plan } = await mergedCandidate()
+  const rejected = await stage(f, plan.id)
+  await rejected.round("start")
+  const rejectedFix = signedFix(f, rejected.current().workspace!, "fix-a.txt", "Rejected fix")
+  await rejected.request("reject", "Review the next candidate instead")
+  const replaced = await stage(f, plan.id, { candidate: commit(f.root, "b.txt", "Next") })
+  await replaced.round("start")
+  const replacedFix = signedFix(f, replaced.current().workspace!, "fix-b.txt", "Replaced fix")
+  const landed = await stage(f, plan.id, { candidate: commit(f.root, "c.txt", "Last") })
+  expect(replaced.current().state).toBe("superseded")
+  await landed.round("start")
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).toEqual([f.root])
+  for (const [review, fix] of [
+    [rejected, rejectedFix],
+    [replaced, replacedFix],
+  ] as const) {
+    const ref = `refs/lazers/integration-reviews/${review.reviewID}/${fix}`
+    expect(git(f.root, ["rev-parse", ref])).toBe(fix)
+    const removal = f.store
+      .effects(plan.id)
+      .find(
+        (effect) =>
+          effect.kind === "worktree-remove" &&
+          JSON.parse(effect.payload).workspace === review.current().workspace,
+      )!
+    expect(removal.receipt).toContain(ref)
+    // Retention keeps the commits; it neither accepts nor lands them.
+    expect(review.current().state).not.toBe("landed")
+    expect(
+      Bun.spawnSync(["git", "merge-base", "--is-ancestor", fix, "main"], { cwd: f.root }).exitCode,
+    ).toBe(1)
+  }
+  collectGarbage(f)
+  for (const fix of [rejectedFix, replacedFix]) {
+    expect(resolvable(f, fix)).toBe(true)
+    expect(git(f.root, ["cat-file", "commit", fix])).toContain("gpgsig")
+  }
+})
+
+test("a cancelled plan keeps its review's unlanded fix and preserves a dirty review worktree", async () => {
+  let clock = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => clock })
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  const workspace = review.current().workspace!
+  const fix = signedFix(f, workspace, "fix-a.txt", "Unlanded fix")
+  writeFileSync(join(workspace, "draft.txt"), "uncommitted\n")
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(plan.id),
+  )
+  await f.runtime.tick()
+  expect(review.current().state).toBe("superseded")
+  // Dirty work is never removed, and nothing is retained until removal is otherwise proven.
+  expect(existsSync(workspace)).toBe(true)
+  expect(f.store.plan(plan.id)?.reason ?? "").toContain("dirty")
+  git(workspace, ["clean", "-fdq"])
+  clock += WORKTREE_CLEANUP_FALLBACK_MS
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(existsSync(workspace)).toBe(false)
+  expect(
+    git(f.root, ["rev-parse", `refs/lazers/integration-reviews/${review.reviewID}/${fix}`]),
+  ).toBe(fix)
+  collectGarbage(f)
+  expect(resolvable(f, fix)).toBe(true)
+})
+
+test("a review head that cannot be retained keeps its worktree until retention succeeds", async () => {
+  let clock = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => clock })
+  const rejected = await stage(f, plan.id)
+  await rejected.round("start")
+  const workspace = rejected.current().workspace!
+  const fix = signedFix(f, workspace, "fix-a.txt", "Rejected fix")
+  await rejected.request("reject", "Review the next candidate instead")
+  const ref = `refs/lazers/integration-reviews/${rejected.reviewID}/${fix}`
+  git(f.root, ["update-ref", ref, git(f.root, ["rev-parse", "HEAD"])])
+  const landed = await stage(f, plan.id, { candidate: commit(f.root, "c.txt", "Last") })
+  await landed.round("start")
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(f.store.plan(plan.id)?.reason).toContain("its review head could not be retained")
+  expect(existsSync(workspace)).toBe(true)
+  git(f.root, ["update-ref", "-d", ref])
+  clock += WORKTREE_CLEANUP_FALLBACK_MS
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(existsSync(workspace)).toBe(false)
+  expect(git(f.root, ["rev-parse", ref])).toBe(fix)
 })

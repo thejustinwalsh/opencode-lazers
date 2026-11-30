@@ -79,7 +79,10 @@ final commit is an ancestor of the target head
 Unrelated target movement passes. The other open reviews of the landed scope are superseded.
 Re-recording an already recorded plan landing keeps its review, and a landing recorded before this
 feature never needs one. A settled review (`landed`, `rejected`, `superseded`) releases its worktree
-through ordinary cleanup once its session is quiet; unmerged fix commits still keep it.
+through ordinary cleanup once its session is quiet and clean. Its unmerged fix commits leave with
+it only under `refs/lazers/integration-reviews/<reviewID>/<head>`, recorded in the removal receipt,
+which keeps them through removal and GC without accepting or landing them. When that ref cannot be
+written, the worktree is preserved and the plan's cleanup is blocked as for any unmerged worktree.
 
 ## Upgrade
 
