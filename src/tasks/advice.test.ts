@@ -4,6 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import {
   recordTaskAdvice,
   taskAdviceSnapshot,
@@ -23,6 +25,7 @@ function fixture() {
   const repositories: TaskRepository[] = []
   const open = (projectDirectory = "/project") => {
     const repository = new TaskRepository(path, projectDirectory)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     repositories.push(repository)
     return repository
   }

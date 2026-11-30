@@ -1,8 +1,51 @@
+/* OpenCode 2.4.2, pinned fc31a485: Ui.Dialog wraps children in this
+   container/content/header/body/scrollable structure. Match only direct slots
+   and keep enough specificity to override the native nested rules. */
+[data-component="dialog-v2"]:has(.lazers-dashboard) > [data-slot="dialog-container"] {
+  --dialog-height: calc(100vh - 96px);
+  width: calc(100vw - 32px);
+  margin-top: 80px;
+
+  > [data-slot="dialog-content"] {
+    > [data-slot="dialog-header"] {
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+
+      > [data-slot="dialog-title-group"] {
+        flex-direction: row;
+        align-items: baseline;
+        gap: 12px;
+
+        > [data-slot="dialog-title"],
+        > [data-slot="dialog-description"] {
+          flex: 0 1 auto;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
+
+      > [data-slot="dialog-close-button"] {
+        margin-top: 0;
+      }
+    }
+
+    > [data-slot="dialog-body"] > [data-scrollable] {
+      display: flex;
+      overflow: hidden;
+    }
+  }
+}
 .lazers-dashboard,
 .lazers-dashboard * {
   box-sizing: border-box;
 }
 .lazers-dashboard {
+  --dashboard-tasks-min-height: 240px;
+  flex: 1;
+  height: 100%;
   min-width: 0;
   container: lazers-dashboard / inline-size;
   color: var(--text-strong);
@@ -12,8 +55,8 @@
   display: grid;
   grid-template-columns: minmax(0, var(--dashboard-split)) 8px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  height: min(440px, 65vh);
-  min-height: 240px;
+  height: 100%;
+  min-height: 0;
 }
 .lazers-dashboard-region {
   min-width: 0;
@@ -25,8 +68,8 @@
 @container lazers-dashboard (width < 720px) {
   .lazers-dashboard-split {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(180px, 1fr) minmax(240px, 1fr);
-    height: max(460px, min(520px, 75vh));
+    grid-template-rows: minmax(180px, 1fr) minmax(var(--dashboard-tasks-min-height), 1fr);
+    overflow-y: auto;
   }
   .lazers-dashboard-divider {
     display: none;
@@ -74,6 +117,10 @@
 .lazers-dashboard-companion .lazers-details {
   flex: 1;
   min-height: 0;
+}
+.lazers-dashboard-companion {
+  /* Let the region scroll when the inspector cannot fit in a short, wide window. */
+  min-height: var(--dashboard-tasks-min-height);
 }
 .lazers-dashboard-list {
   overflow: auto;
