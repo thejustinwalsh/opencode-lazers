@@ -91,7 +91,10 @@ export async function readSource(
 ): Promise<string> {
   const byteLimit = sourceByteLimit(maxBytes)
   const { absolute, actual } = await resolveSourcePath(root, path)
-  const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const handle = await open(
+    absolute,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  )
   try {
     const snapshot = await readBoundedFile(handle, byteLimit)
     await assertSourceUnchanged(handle, absolute, actual, snapshot.before, snapshot.offset)

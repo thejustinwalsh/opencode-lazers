@@ -51,6 +51,7 @@ import { ManagedUsageStore } from "../managed-usage/store.ts"
 import { InferenceBroker } from "../webgpu/broker.ts"
 import { agentRouteReader } from "../models/agent-route-apply.ts"
 import { GambitService } from "../gambits/service.ts"
+import { prepareRepairGambits } from "../gambits/delivery/repair.ts"
 import { createGambitHost } from "../gambits/host.ts"
 import type { CapabilityHub } from "./capabilities.ts"
 import { moduleGeneration } from "./generation.ts"
@@ -158,7 +159,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
             directory,
             join(dirname(repository.path), "context"),
             repository,
-            nativeContextPermission(host),
+            nativeContextPermission(hub.contextAt(root)),
           ),
       )
       index = created
@@ -246,6 +247,8 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
+    gambitRepairGuidance: (attempt, correction, evidence) =>
+      prepareRepairGambits(repository, indexFor(attempt.workspace), attempt, correction, evidence),
     delegatedAgentProjectKey,
     architectCacheWindowMs: info.options.architectCacheWindowMs as number | undefined,
     fallowReview: info.options.fallowReview === "off" ? "off" : "on",

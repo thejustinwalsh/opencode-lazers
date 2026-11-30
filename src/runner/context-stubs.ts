@@ -181,7 +181,7 @@ function classify(name: string, input: unknown): Call | undefined {
 }
 
 /** A successful tool result's text; undefined for errors, files and anything that is not one string. */
-function resultText(part: Part): string | undefined {
+export function resultText(part: Part): string | undefined {
   if (part.providerExecuted === true) return undefined
   const result = part.result
   if (!isPart(result) || result.type !== "text" || typeof result.value !== "string")

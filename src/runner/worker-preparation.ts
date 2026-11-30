@@ -1,4 +1,8 @@
-import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
+import { workerAgent } from "./worker-agent.ts"
+import {
+  prepareScopeInstruction,
+  scopeInstructionConfirmed,
+} from "./scope-narrowing/preparation.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded, errorText } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
@@ -154,6 +158,57 @@ export class WorkerPreparation {
     }
   }
 
+  private async repairGambits(
+    attempt: AttemptRow,
+    retainedRepair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+    failureBrief: string,
+    evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]>,
+  ) {
+    if (!retainedRepair && !failureBrief) return
+    try {
+      return await this.core.gambitRepairGuidance?.(
+        attempt,
+        retainedRepair?.defect ?? failureBrief,
+        evidence,
+      )
+    } catch {
+      // Advisory lookup cannot replace the original repair.
+    }
+  }
+
+  private async retainedPromptAllowed(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    repair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+  ) {
+    if (!repair) return true
+    const current = await this.retainedRepairPromptCurrent(plan, attempt, repair)
+    if (current === "changed")
+      this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
+    // Another writer's reservation can defer admission until the next tick.
+    return current === "current"
+  }
+
+  private async preparePromptScope(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    repair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+    fence: number,
+  ) {
+    if (!(await this.retainedPromptAllowed(plan, attempt, repair))) return false
+    // Native children inherit their parent's location. Place the owned session before writing
+    // the first scope entry; delivery refuses to mutate a session in a different checkout.
+    if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(repair)))) return false
+    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return false
+    await prepareScopeInstruction(this.core, attempt, fence, {
+      effect: this.effect,
+      receipt: this.receipt,
+      uncertain: this.uncertain,
+    })
+    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return false
+    return this.retainedPromptAllowed(plan, attempt, repair)
+  }
+
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
     if (!admissionPlan || admissionPlan.state !== "running") return
@@ -214,7 +269,6 @@ export class WorkerPreparation {
         return
       }
     }
-    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
     this.startAuditorReport(attempt, "baseline")
     const repairPrompt = retainedRepair
       ? existing.find(
@@ -276,23 +330,20 @@ export class WorkerPreparation {
           JSON.parse(e.payload).messageID === attempt.message_id,
       )
     ) {
+      const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
+      const failureBrief = this.repairFailureBrief(attempt, evidence)
+      // Optional source/token work must precede the final admission and journal claim.
+      // In particular, retained repair must re-observe native input after this await.
+      const prepareGambits = await this.repairGambits(
+        attempt,
+        retainedRepair,
+        failureBrief,
+        evidence,
+      )
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-      const repairState = retainedRepair
-        ? await this.retainedRepairPromptCurrent(plan, attempt, retainedRepair)
-        : "current"
-      // Another writer's overlapping reservation delays the prompt; a later tick re-admits it.
-      if (repairState === "reserved") return
-      if (repairState === "changed") {
-        this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
-        return
-      }
-      if (
-        this.host.prepareWorkerAgent &&
-        !isWorkerAgent(workerAgent(JSON.parse(attempt.policy).agent))
-      ) {
-        if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(retainedRepair)))) return
-        if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-      }
+      if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
+      // An amendment may have superseded the delivered entry during any of the awaits above.
+      if (!scopeInstructionConfirmed(this.core, attempt)) return
       const effect = this.effect(
         plan.id,
         attempt.task_id,
@@ -323,6 +374,7 @@ export class WorkerPreparation {
         fence,
       )
       try {
+        const gambits = prepareGambits?.() ?? ""
         const selectedPersona = WorkerPersona.safeParse(JSON.parse(attempt.policy).persona)
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
@@ -339,8 +391,8 @@ export class WorkerPreparation {
           model: attemptModel(this.store, attempt),
           ...(retainedRepair ? { moveIfNeeded: false } : {}),
           text: retainedRepair
-            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`,
+            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
+            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
         })
         this.receipt(
           effect,

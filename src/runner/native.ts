@@ -1,4 +1,6 @@
 import { sameNativeModel } from "./model-route.ts"
+import { sessionActivity } from "./native-session-activity.ts"
+import { deliverScopeEntry } from "./scope-narrowing/native-entry.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { attemptWorkerAgent, isWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
@@ -809,15 +811,7 @@ function hostSessionView(input: {
     pendingJobs: input.pendingJobs,
     ...(input.shellOutputAt === undefined ? {} : { shellOutputAt: input.shellOutputAt }),
     ...(idleAt ? { idleAt } : {}),
-    // Architect cache warmth uses the native assistant timestamp. Other workers retain their
-    // existing liveness timestamp because scheduler no-progress accounting is not cache routing.
-    ...(latest.agent === "architect"
-      ? input.modelActivityAt === undefined
-        ? {}
-        : { activityAt: input.modelActivityAt }
-      : Math.max(busyAt, idleAt) > 0
-        ? { activityAt: Math.max(busyAt, idleAt) }
-        : {}),
+    ...sessionActivity(latest.agent, input.modelActivityAt, busyAt, idleAt),
     outcome: input.outcome,
     ...(input.providerFailure ? { providerFailure: input.providerFailure } : {}),
     model: latest.model,
@@ -1529,7 +1523,6 @@ export function nativeHost(
       const agent = policy && attemptWorkerAgent(policy)
       if (!agent)
         throw new Error("Native worker definition check requires the exact assigned agent")
-      if (isWorkerAgent(agent)) return
       await placeNativeSession(ctx, {
         sessionID: input.sessionID,
         directory: input.directory,
@@ -1543,6 +1536,7 @@ export function nativeHost(
                 "Retained worker is not in its assigned worktree; refusing to move it",
             }),
       })
+      if (isWorkerAgent(agent)) return
       await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
     },
     async prompt(input) {
@@ -1673,17 +1667,7 @@ export function nativeHost(
       const attemptPolicy = recordedWorkerPolicy(input.attemptID, input.sessionID)
       if (!instructionMatchesAttempt(session, input, ctx.location.project.id, attemptPolicy))
         throw new Error("Scope instruction target is not the owned worker attempt")
-      const matches = async () =>
-        (await Effect.runPromise(ctx.session.instructions.entry.list({ sessionID }))).some(
-          (entry) => entry.key === input.key && entry.value === input.text,
-        )
-      // A lost put response is recovered from the durable entry, not another
-      // model message. An absent entry may safely repeat the same keyed upsert.
-      if (await matches()) return
-      await Effect.runPromise(
-        ctx.session.instructions.entry.put({ sessionID, key: input.key, value: input.text }),
-      )
-      if (!(await matches())) throw new Error("Scope instruction update has no native readback")
+      await deliverScopeEntry(ctx.session, repository, input)
     },
     async interrupt(id) {
       await Effect.runPromise(ctx.session.interrupt({ sessionID: Session.ID.make(id) }))

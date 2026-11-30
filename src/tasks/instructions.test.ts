@@ -409,6 +409,28 @@ test("a later narrowing removes a released path from the readable current contra
   expect(proposal.writeScope).toEqual(["src/**"])
 })
 
+test.each([
+  "not json",
+  "null",
+  JSON.stringify({ writeScope: [7] }),
+  JSON.stringify({ writeScope: ["extra.ts"], baseline: [7] }),
+])("malformed scope amendment leaves authored authorization unchanged: %s", (payload) => {
+  if (detail.status !== "found") throw new Error("fixture task missing")
+  const current = {
+    ...detail,
+    activity: [
+      {
+        id: 1,
+        taskID: detail.task.id,
+        event: "SCOPE_AMENDED",
+        payload,
+        createdAt: 1,
+      },
+    ],
+  }
+  expect(taskInstructions(current)).toBe(taskInstructions(detail))
+})
+
 function activeCargoProfile(unprovenFix = false): ActiveProfile {
   const parsed = parseProfile({
     toolchains: ["cargo"],

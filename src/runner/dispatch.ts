@@ -461,7 +461,10 @@ export class Dispatch {
         (db) =>
           db
             .query<{ event: string }, [string, string]>(
-              `SELECT event FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? ORDER BY id DESC LIMIT 1`,
+              `SELECT event FROM runner_transitions
+               WHERE ${planIs(db, "runner_transitions")} AND task_id=?
+                 AND json_extract(payload,'$.to')='ready'
+               ORDER BY id DESC LIMIT 1`,
             )
             .get(plan.id, task.id)?.event === "REPAIR",
       ),

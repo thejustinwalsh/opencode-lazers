@@ -1,5 +1,5 @@
 import { workerURL } from "../worker-url.ts"
-import { existsSync, realpathSync } from "node:fs"
+import { realpathSync } from "node:fs"
 import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 import type { TaskRepository } from "../storage.ts"
@@ -9,8 +9,13 @@ import {
   type RepositorySnapshotWorker,
   type RepositorySnapshotRequest,
 } from "./repository-snapshots.ts"
-import { trackedFiles } from "./repo-map.ts"
 import { readSource, validSourcePath } from "./source.ts"
+import {
+  boundSourceBase,
+  type TaskSourcePrincipal as Principal,
+  type TaskSourcePermission as Permission,
+} from "./task-source-origin.ts"
+import { taskSources } from "./task-sources.ts"
 import { ContextSourceSearch } from "./search/search.ts"
 import type {
   SourceExpandInput,
@@ -19,14 +24,10 @@ import type {
   SourceSearchOutput,
 } from "./search/contract.ts"
 
-type Principal = { sessionID: string; agent: string; signal?: AbortSignal }
-type Permission = (path: string, principal: Principal, workspace: string) => Promise<boolean>
 type Compressed = { files: { path: string; content: string }[]; denied: string[] }
 
 /** Prompt budget for the named files' source context; paths past it are listed, not dropped. */
 const sourceContextTokens = 24_000
-const matchesPath = (pattern: string, path: string) =>
-  new Bun.Glob(pattern).match(path) || path.startsWith(`${pattern.replace(/\/$/, "")}/`)
 const compressible = /\.(?:[cm]?[jt]sx?|py|rs|go|java|rb|c|cpp|h|cs|swift|kt)$/
 
 /** Tree-sitter outlines of a few named files, computed in a worker thread. */
@@ -69,14 +70,16 @@ export class ProjectIndex {
   private readonly repositorySnapshots: RepositorySnapshotStore
   private readonly searchIndex: ContextSourceSearch
   private counter?: import("repomix").TokenCounter
+  private readonly canonical: string
   constructor(
     readonly root: string,
     readonly cacheDirectory: string,
-    repository: TaskRepository,
+    private readonly repository: TaskRepository,
     readonly allow: Permission,
     repositoryWorker?: RepositorySnapshotWorker,
   ) {
     this.root = realpathSync(root)
+    this.canonical = realpathSync(repository.projectDirectory)
     this.repositorySnapshots = new RepositorySnapshotStore(
       join(cacheDirectory, "repositories"),
       repository,
@@ -92,7 +95,7 @@ export class ProjectIndex {
     }
     return this.counter
   }
-  private async countTokens(text: string): Promise<number> {
+  async countTokens(text: string): Promise<number> {
     return (await this.tokenizer()).countTokens(text)
   }
 
@@ -101,52 +104,39 @@ export class ProjectIndex {
    * the checkout now: compressed outlines for code, full text otherwise or with line ranges.
    */
   async taskContext(principal: Principal, proposal: TaskProposal, findings: string[] = []) {
-    const references = new Map<string, { start: number; end: number }[]>()
-    for (const text of [
-      ...proposal.context.map((ref) => ref.reference),
-      proposal.guidance ?? "",
-      ...findings,
-    ]) {
-      for (const match of text.matchAll(
-        /((?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]+\.[a-zA-Z][a-zA-Z0-9]*)(?::(\d+)(?:-(\d+))?)?/g,
-      )) {
-        const path = match[1]!
-        if (!validSourcePath(path) || !existsSync(join(this.root, path))) continue
-        const ranges = references.get(path) ?? []
-        if (match[2]) {
-          const start = Number(match[2]),
-            end = Number(match[3] ?? match[2])
-          if (start > 0 && end >= start) ranges.push({ start, end })
-        }
-        references.set(path, ranges)
-      }
-    }
-    const candidates = references.size
-      ? [...references.keys()].sort()
-      : (await trackedFiles(this.root)).filter(
-          (path) =>
-            validSourcePath(path) && proposal.writeScope.some((scope) => matchesPath(scope, path)),
-        )
-    const sources: { path: string; content: string }[] = []
-    for (const path of candidates) {
-      principal.signal?.throwIfAborted()
-      if (!(await this.allow(path, principal, this.root))) continue
-      try {
-        sources.push({ path, content: await readSource(this.root, path) })
-      } catch {
-        // Unreadable, binary, oversized or changing files are not named as context.
-      }
-    }
+    const { references, sources, unavailable } = await taskSources({
+      root: this.root,
+      canonical: this.canonical,
+      base:
+        this.root === this.canonical
+          ? "HEAD"
+          : (boundSourceBase(this.repository, principal.sessionID, this.root) ?? "HEAD"),
+      principal: { ...principal, readFrom: this.root },
+      proposal,
+      findings,
+      allow: this.allow,
+    })
     const outlines = new Map<string, string>()
-    if (sources.length) {
-      const packed = await compress(this.root, sources, principal.signal)
+    const excluded = new Set<string>()
+    for (const workspace of new Set(sources.map((source) => source.workspace))) {
+      const packed = await compress(
+        workspace,
+        sources.filter((source) => source.workspace === workspace),
+        principal.signal,
+      )
       for (const file of packed.files) outlines.set(file.path, file.content)
+      for (const path of packed.denied) {
+        excluded.add(path)
+        unavailable.push({ path, workspace, reason: "excluded by source security check" })
+      }
     }
     const counter = await this.tokenizer()
-    const deferred: string[] = []
-    const entries: { path: string; level: "full" | "outline"; text: string }[] = []
+    const deferred: { path: string; workspace: string }[] = []
+    const entries: { path: string; workspace: string; level: "full" | "outline"; text: string }[] =
+      []
     let tokens = 0
     for (const file of sources) {
+      if (excluded.has(file.path)) continue
       const ranges = references.get(file.path) ?? []
       const lines = file.content.split("\n")
       const outline = ranges.length === 0 && Boolean(outlines.get(file.path))
@@ -160,15 +150,20 @@ export class ProjectIndex {
         : outline
           ? outlines.get(file.path)!
           : file.content
-      const cost = counter.countTokens(file.path + text)
+      const cost = counter.countTokens(file.workspace + file.path + text)
       if (tokens + cost > sourceContextTokens) {
-        deferred.push(file.path)
+        deferred.push({ path: file.path, workspace: file.workspace })
         continue
       }
       tokens += cost
-      entries.push({ path: file.path, level: outline ? "outline" : "full", text })
+      entries.push({
+        path: file.path,
+        workspace: file.workspace,
+        level: outline ? "outline" : "full",
+        text,
+      })
     }
-    return { workspace: this.root, tokens, entries, deferred }
+    return { workspace: this.root, tokens, entries, deferred, unavailable }
   }
 
   /** Read bounded package/source inputs only after native project-index permission succeeds. */

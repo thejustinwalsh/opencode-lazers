@@ -72,5 +72,10 @@ export function registerGambits(
           interval: input.interval,
         })
       }),
+    setDeliveryPolicy: (input) =>
+      Effect.promise(async () => {
+        await authorize(input.sessionID, ACTIONS.configure, true)
+        return service.setDeliveryPolicy(input)
+      }),
   })
 }

@@ -28,7 +28,7 @@ export function amendedEditScope(
 }
 
 /** The edit patterns that count as authored (not amended): the original, or the narrowed baseline. */
-export function authoredEditScope(
+function authoredEditScope(
   original: readonly string[],
   amendment: ScopeAmendmentRecord | undefined,
 ): readonly string[] {

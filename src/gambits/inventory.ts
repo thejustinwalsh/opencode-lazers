@@ -33,7 +33,7 @@ export type PackageUse = {
   files: number
   imports: number
   apis: string[]
-  locations: Array<{ path: string; line: number; sourceClass: SourceClass }>
+  locations: Array<{ path: string; line: number; sourceClass: SourceClass; apis: string[] }>
   sourceClasses: Record<SourceClass, number>
   unsupported: string[]
 }
@@ -275,13 +275,13 @@ type ScanInput = {
 type ImportRow = {
   path: string
   owner: Manifest | undefined
+  workspace: string
   category: SourceClass
   use: ImportUse
 }
 type WorkspacePlan = {
-  activeRoots: Set<string>
   manifests: Manifest[]
-  nearestManifest(path: string): Manifest | undefined
+  ownerOf(path: string): Pick<ImportRow, "owner" | "workspace">
   packageFiles: string[]
 }
 type SourceScan = { sourceHashes: string[]; importRows: ImportRow[] }
@@ -372,19 +372,25 @@ function planWorkspaces(
   patterns: string[],
   selected: Set<string>,
 ): WorkspacePlan {
-  const memberRoots = manifests
-    .filter((manifest) => manifest.root !== "" && globsMatch(patterns, manifest.root))
-    .map((manifest) => manifest.root)
-  const activeRoots = new Set([...(patterns.length ? memberRoots : []), ""])
+  // Membership comes from discovered manifest paths, not permission to read their
+  // contents. An unreadable member must not lend its imports to the parent package.
+  const memberRoots = paths
+    .filter((path) => path.endsWith(`/${MANIFEST}`))
+    .map((path) => path.slice(0, -MANIFEST.length - 1))
+    .filter((root) => globsMatch(patterns, root))
+    .sort((a, b) => b.length - a.length)
+  const activeRoots = new Set([...memberRoots, ""])
   const workspaceManifests = manifests.filter((manifest) => activeRoots.has(manifest.root))
-  const nearestFirst = [...workspaceManifests].sort((a, b) => b.root.length - a.root.length)
-  const nearestManifest = (path: string) =>
-    nearestFirst.find((manifest) => manifest.root === "" || path.startsWith(`${manifest.root}/`))
+  const manifestByRoot = new Map(workspaceManifests.map((manifest) => [manifest.root, manifest]))
+  const ownerOf = (path: string) => {
+    const workspace = memberRoots.find((root) => path.startsWith(`${root}/`)) ?? ""
+    return { workspace, owner: manifestByRoot.get(workspace) }
+  }
   const packageFiles = paths.filter((path) => {
     if (!SOURCE.test(path)) return false
     return selected.has(path)
   })
-  return { activeRoots, manifests: workspaceManifests, nearestManifest, packageFiles }
+  return { manifests: workspaceManifests, ownerOf, packageFiles }
 }
 
 async function scanSourceFile(
@@ -433,6 +439,7 @@ async function scanSourceFile(
       reason: "template-expression import or require is not statically resolved",
     })
   const lines = content.split("\n")
+  const ownership = workspaces.ownerOf(path)
   return {
     sourceHashes: [`${path}\0${digest(content)}`],
     importRows: importUses(content).map((use) => {
@@ -441,7 +448,7 @@ async function scanSourceFile(
       const excerpt = lines.slice(start, end).join("\n").slice(0, 1800)
       return {
         path,
-        owner: workspaces.nearestManifest(path),
+        ...ownership,
         category,
         use: { ...use, excerpt },
       }
@@ -592,9 +599,9 @@ function resolveRowVersion(
       dependency,
       workspacePackage,
       version: null,
-      status: "undeclared" as const,
+      status: row.workspace && !row.owner ? ("unsupported" as const) : ("undeclared" as const),
     }
-  const importer = row.owner?.root ?? ""
+  const importer = row.workspace
   if (
     locks.unsupportedLockRoots.has(importer) ||
     (!locks.lockByRoot.has(importer) && !locks.lockByRoot.has(""))
@@ -630,7 +637,7 @@ function newPackageUse(
     version: resolution.version,
     versionStatus: status,
     requested: resolution.dependency?.requested ?? null,
-    workspace: row.owner?.root ?? "",
+    workspace: row.workspace,
     files: 0,
     imports: 0,
     apis: [],
@@ -643,9 +650,17 @@ function newPackageUse(
 function addPackageOccurrence(use: PackageUse, row: ImportRow) {
   use.imports++
   use.sourceClasses[row.category]++
-  if (!use.locations.some((location) => location.path === row.path)) {
+  const location = use.locations.find((location) => location.path === row.path)
+  if (location) {
+    location.apis = [...new Set([...location.apis, ...row.use.apis])].sort()
+  } else {
     use.files++
-    use.locations.push({ path: row.path, line: row.use.line, sourceClass: row.category })
+    use.locations.push({
+      path: row.path,
+      line: row.use.line,
+      sourceClass: row.category,
+      apis: [...row.use.apis].sort(),
+    })
   }
   use.apis = [...new Set([...use.apis, ...row.use.apis])].sort()
   if (row.use.unsupported) use.unsupported.push(row.use.unsupported)
@@ -657,9 +672,8 @@ function recordPackageUse(
   resolution: ReturnType<typeof resolveRowVersion>,
   aggregated: Map<string, PackageUse>,
 ) {
-  const status =
-    !resolution.dependency && !resolution.workspacePackage ? "undeclared" : resolution.status
-  const workspace = row.owner?.root ?? ""
+  const { status } = resolution
+  const workspace = row.workspace
   const key = JSON.stringify([workspace, name, resolution.version, status])
   let use = aggregated.get(key)
   if (!use) {

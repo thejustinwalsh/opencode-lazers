@@ -46,12 +46,12 @@ test("a plan step that settles an effect continues the plan in the same schedule
     },
     "owner",
   )
-  expect(f.store.effects(planID).find((e) => e.kind === "scope-instruction")?.state).toBe(
+  expect(f.store.effects(planID).findLast((e) => e.kind === "scope-instruction")?.state).toBe(
     "intended",
   )
   f.completeWorker(attempt.session_id)
   await f.runtime.tick()
-  expect(f.store.effects(planID).find((e) => e.kind === "scope-instruction")?.state).toBe(
+  expect(f.store.effects(planID).findLast((e) => e.kind === "scope-instruction")?.state).toBe(
     "completed",
   )
   // The same pass observed the finished worker instead of leaving it for the next one.

@@ -3,7 +3,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { z } from "zod"
 import type { ProjectIndex } from "./index.ts"
 import {
@@ -19,12 +19,18 @@ export function nativeContextPermission(
   return async (path, principal, workspace) => {
     try {
       principal.signal?.throwIfAborted()
+      const absolute = join(workspace, path)
       await Effect.runPromise(
         ctx.permission.assert({
           sessionID: Session.ID.make(principal.sessionID),
           agent: Agent.ID.make(principal.agent),
           action: "read",
-          resources: [join(workspace, path)],
+          // Native read matches a path relative to the request checkout for project
+          // files. Also require the existing exact-origin permission; neither
+          // spelling may bypass a denial on the other.
+          resources: principal.readFrom
+            ? [absolute, relative(principal.readFrom, absolute).replaceAll("\\", "/")]
+            : [absolute],
         }),
         { signal: principal.signal },
       )
