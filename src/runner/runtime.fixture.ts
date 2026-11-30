@@ -2156,6 +2156,7 @@ export function architectBacklog(f: ReturnType<typeof fixture>, size: number) {
   const ids = Array.from({ length: size }, (_, index) => `backlog-${index}`)
   f.store.atomic((db) => {
     const clone = db.query(`INSERT INTO runner_plans
+      (id,project_directory,owner,revision,version,state,body,model,reason,artifact)
       SELECT ?,project_directory,owner,revision,version,'blocked',body,model,'held',artifact
       FROM runner_plans WHERE id=?`)
     for (const id of ids) clone.run(id, f.receipt.planID)

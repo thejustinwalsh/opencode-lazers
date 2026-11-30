@@ -155,6 +155,7 @@ test("F-S4-2 scheduler dispatches runnable work behind 1000 high-priority termin
   const f = fixture({ delayed: true })
   f.store.atomic((db) => {
     const clone = db.query(`INSERT INTO runner_plans
+      (id,project_directory,owner,revision,version,state,body,model,reason,artifact)
       SELECT ?,project_directory,owner,revision,version,'integrated',json_set(body,'$.priority',100),model,reason,artifact
       FROM runner_plans WHERE id=?`)
     for (let i = 0; i < 1005; i++) clone.run(`history-${i}`, f.receipt.planID)
