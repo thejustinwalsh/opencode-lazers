@@ -228,6 +228,24 @@ test("structured and partial refusals keep their facts and carry guidance in Cod
   await run(contentOnly)
   expect(contentOnly.result.content).toHaveLength(1)
   expect(JSON.parse(contentOnly.result.content[0]!.text).code).toBe("FALLOW_CONFIG_REQUIRED")
+
+  for (const result of [
+    { output: "Refused: Integration requires a reviewed target branch" },
+    { content: "Rejected: the current task revision is stale" },
+    { content: [{ type: "text", text: "Denied: the project is not registered" }] },
+  ]) {
+    const event = {
+      tool: "lz-plan-command",
+      input: { action: "integrated" },
+      status: "completed",
+      result,
+    }
+    await run(event)
+    const serialized = JSON.stringify(event.result)
+    expect(serialized).toContain("Next action:")
+    await run(event)
+    expect(JSON.stringify(event.result)).toBe(serialized)
+  }
 })
 
 test("history, empty refused lists and successful results do not acquire refusal instructions", async () => {

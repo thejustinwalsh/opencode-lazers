@@ -1,9 +1,15 @@
 import { sessionTitle } from "./session-title.ts"
 import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
-import { architectContextTokens, routeArchitect, type ArchitectRoute } from "./architect-routing.ts"
+import {
+  architectContextTokens,
+  routeArchitect,
+  routeArchitectStream,
+  type ArchitectRoute,
+} from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { PlanRow } from "./store.ts"
+import { PlanInput } from "./schema.ts"
 import type { ArchitectRoutingOptions } from "./architect-routing.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { existsSync } from "node:fs"
@@ -192,10 +198,11 @@ export class ArchitectOwnership {
     return session
   }
   adoptArchitectOwner(plan: PlanRow, sessionID: string) {
-    this.store.atomic(() => {
-      if (!this.store.adoptPlanOwner(plan.id, plan.owner, sessionID)) return
+    return this.store.atomic(() => {
+      if (!this.store.adoptPlanOwner(plan.id, plan.owner, sessionID)) return false
       // Persist the replacement's wake with ownership so a restart cannot split them.
       this.wakeRecoveredArchitect(plan.id)
+      return true
     })
   }
   wakeRecoveredArchitect(planID: string) {
@@ -227,6 +234,57 @@ export class ArchitectOwnership {
   architectRoute(session: HostSession | null | undefined): ArchitectRoute {
     return routeArchitect(
       this.validArchitect(session) ? session : null,
+      this.now(),
+      this.architectRouting,
+    )
+  }
+  /**
+   * Route a plan's next Architect notice by related task stream. The store already owns the
+   * current plan graph, so no second affinity database is needed: live plan owners provide the
+   * candidate stream metadata and native session reads provide current authority.
+   */
+  async architectRouteForPlan(plan: PlanRow, owner: HostSession): Promise<ArchitectRoute> {
+    let input: ReturnType<typeof PlanInput.parse>
+    try {
+      input = PlanInput.parse(JSON.parse(plan.body))
+    } catch {
+      return this.architectRoute(owner)
+    }
+    const candidates = new Map<string, { taskIDs: string[]; dependentTaskIDs: string[] }>()
+    for (const candidatePlan of this.store.eachPlan()) {
+      let candidateInput: ReturnType<typeof PlanInput.parse>
+      try {
+        candidateInput = PlanInput.parse(JSON.parse(candidatePlan.body))
+      } catch {
+        continue
+      }
+      const previous = candidates.get(candidatePlan.owner) ?? {
+        taskIDs: [],
+        dependentTaskIDs: [],
+      }
+      previous.taskIDs.push(...candidateInput.nodes.map((node) => node.taskID))
+      previous.dependentTaskIDs.push(
+        ...candidateInput.dependencies.flatMap((edge) => [edge.prerequisite, edge.successor]),
+      )
+      candidates.set(candidatePlan.owner, previous)
+    }
+    const live = await Promise.all(
+      [...candidates].map(async ([sessionID, taskIDs]) => {
+        const session = await this.host.session(sessionID)
+        return session ? { session, ...taskIDs } : undefined
+      }),
+    )
+    return routeArchitectStream(
+      live.filter(
+        (candidate): candidate is NonNullable<typeof candidate> => candidate !== undefined,
+      ),
+      {
+        projectID: this.projectID,
+        directory: owner.directory,
+        taskIDs: input.nodes.map((node) => node.taskID),
+        dependentTaskIDs: input.dependencies.flatMap((edge) => [edge.prerequisite, edge.successor]),
+        model: owner.model,
+      },
       this.now(),
       this.architectRouting,
     )

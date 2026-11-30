@@ -73,6 +73,7 @@ import { startHeapSampler } from "./diagnostics/heap-sampler.ts"
 import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnostics/stall-probe.ts"
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
+import { guidanceLedgerFor } from "./guidance/index.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
 import { actsForProject } from "./projects/read-access.ts"
 import { registerProjects } from "./projects/rpc.ts"
@@ -392,6 +393,7 @@ export default Plugin.define({
                 return key ? projectSettings(repository, key).planningAutoDispatch : true
               },
               ctx.location.directory,
+              guidanceLedgerFor(repository),
             ),
           )
         }),
@@ -473,6 +475,7 @@ export default Plugin.define({
           (sessionID, type) => runtime.observeArchitectSourceEvent(sessionID, type),
           () => core.wake(),
           core.host.messages,
+          (sessionID) => guidanceLedgerFor(repository).clearSession(sessionID),
         ),
       )
       yield* sectionEffect("setup:TrajectoryTools", () =>

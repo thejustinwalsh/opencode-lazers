@@ -1,4 +1,6 @@
 import type { HostSession } from "./host.ts"
+import { sameNativeModel } from "./model-route.ts"
+import type { ModelPolicy } from "./schema.ts"
 
 /**
  * Prompt-cache warmth window. Advertised prompt-cache lifetimes differ by
@@ -15,8 +17,25 @@ export type ArchitectRoutingOptions = {
 }
 
 export type ArchitectRoute =
-  | { action: "reuse" | "queue"; sessionID: string; reason: "warm" }
+  | { action: "reuse"; sessionID: string; reason: "warm" }
+  | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
+
+/** The work a prompt belongs to. Task IDs are the affinity boundary, not the plan owner. */
+export type ArchitectTaskStream = {
+  projectID: string
+  directory: string
+  taskIDs: readonly string[]
+  dependentTaskIDs?: readonly string[]
+  model?: ModelPolicy
+}
+
+/** A live Architect together with the task stream it was last assigned. */
+export type ArchitectStreamCandidate = {
+  session: HostSession
+  taskIDs: readonly string[]
+  dependentTaskIDs?: readonly string[]
+}
 
 export function architectCacheWindowMs(value: unknown): number {
   if (value === undefined) return DEFAULT_ARCHITECT_CACHE_WINDOW_MS
@@ -32,6 +51,94 @@ export function architectCacheWindowMs(value: unknown): number {
  */
 export function architectContextTokens(session: HostSession): number | null {
   return session.contextTokens ?? null
+}
+
+function cacheWarm(session: HostSession, now: number, cacheWindowMs: number) {
+  // `idleAt` is a lifecycle/control timestamp. It is not evidence that a model request
+  // refreshed the provider cache. Active requests are handled as `active` by the caller;
+  // only the native assistant activity timestamp establishes reusable warmth.
+  return session.activityAt !== undefined && now - session.activityAt < cacheWindowMs
+}
+
+function overlap(left: readonly string[] | undefined, right: ReadonlySet<string>) {
+  return left?.reduce((count, value) => count + (right.has(value) ? 1 : 0), 0) ?? 0
+}
+
+/**
+ * Select the best warm Architect for a task stream. This is deliberately pure: the caller still
+ * owns session creation, context replacement and transition recording. A cold matching session is
+ * never held merely because it has related history; the caller must compact through a supported
+ * native path or create a fresh named session.
+ */
+export function routeArchitectStream(
+  candidates: readonly ArchitectStreamCandidate[],
+  stream: ArchitectTaskStream,
+  now: number,
+  options: ArchitectRoutingOptions,
+): ArchitectRoute {
+  const taskIDs = new Set(stream.taskIDs)
+  const dependentTaskIDs = new Set(stream.dependentTaskIDs ?? [])
+  const incomingRelevant = new Set([...taskIDs, ...dependentTaskIDs])
+  const matching = candidates
+    .filter(({ session }) => {
+      return (
+        !session.archived &&
+        session.agent === "architect" &&
+        session.projectID === stream.projectID &&
+        session.directory === stream.directory &&
+        (!stream.model || sameNativeModel(session.model, stream.model))
+      )
+    })
+    .map((candidate) => ({
+      ...candidate,
+      direct: overlap(candidate.taskIDs, taskIDs),
+      // A stream is related when either side names the other's task. This covers a
+      // dependent task B arriving after an Architect worked on prerequisite A.
+      dependent: Math.max(
+        0,
+        overlap(
+          [...new Set([...(candidate.taskIDs ?? []), ...(candidate.dependentTaskIDs ?? [])])],
+          incomingRelevant,
+        ) - overlap(candidate.taskIDs, taskIDs),
+      ),
+    }))
+    .filter(({ direct, dependent }) => direct > 0 || dependent > 0)
+
+  const warm = matching
+    .filter(
+      ({ session }) => !session.busy && cacheWarm(session, now, options.architectCacheWindowMs),
+    )
+    .toSorted(
+      (left, right) =>
+        right.direct - left.direct ||
+        right.dependent - left.dependent ||
+        (right.session.activityAt ?? 0) - (left.session.activityAt ?? 0) ||
+        left.session.id.localeCompare(right.session.id),
+    )
+  const selected = warm[0]?.session
+  if (selected) {
+    return {
+      action: "reuse",
+      sessionID: selected.id,
+      reason: "warm",
+    }
+  }
+  // An active request cannot be replaced safely. Queue behind it, but do not call it a cache hit;
+  // the next prompt is routed after the native request reports its actual model activity.
+  const active = matching
+    .filter(({ session }) => session.busy)
+    .toSorted(
+      (left, right) =>
+        right.direct - left.direct ||
+        right.dependent - left.dependent ||
+        left.session.id.localeCompare(right.session.id),
+    )[0]?.session
+  if (active) return { action: "queue", sessionID: active.id, reason: "active" }
+  return {
+    action: "fresh",
+    sessionID: null,
+    reason: matching.length ? "cache-cold" : "missing",
+  }
 }
 
 /**
@@ -50,11 +157,8 @@ export function routeArchitect(
 ): ArchitectRoute {
   if (!owner || owner.archived || owner.agent !== "architect")
     return { action: "fresh", sessionID: null, reason: "missing" }
-  const lastActivity = owner.activityAt ?? owner.idleAt
-  // A busy session without a reported timestamp is mid-request; its cache is being refreshed.
-  const warm =
-    lastActivity === undefined ? owner.busy : now - lastActivity < options.architectCacheWindowMs
-  const action = owner.busy ? "queue" : "reuse"
-  if (warm) return { action, sessionID: owner.id, reason: "warm" }
-  return { action: "fresh", sessionID: null, reason: "cache-cold" }
+  if (owner.busy) return { action: "queue", sessionID: owner.id, reason: "active" }
+  if (!cacheWarm(owner, now, options.architectCacheWindowMs))
+    return { action: "fresh", sessionID: null, reason: "cache-cold" }
+  return { action: "reuse", sessionID: owner.id, reason: "warm" }
 }

@@ -365,7 +365,12 @@ function joinHub(key: string, member: HubMember): () => void {
   }
 }
 
-async function dispatchNativeEvent(hub: EventHub, leader: HubMember, event: unknown) {
+async function dispatchNativeEvent(
+  hub: EventHub,
+  leader: HubMember,
+  event: unknown,
+  contextReplaced?: (sessionID: string) => void,
+) {
   const rawType = object(event)?.type
   const type = typeof rawType === "string" ? rawType : undefined
   const sessionID = hostSessionHint(event)?.sessionID
@@ -380,6 +385,7 @@ async function dispatchNativeEvent(hub: EventHub, leader: HubMember, event: unkn
     endObservedSession(sessionID)
     endStalenessSession(sessionID)
   }
+  if (sessionID && type === "session.compaction.ended") contextReplaced?.(sessionID)
   if (sessionID) leader.reconstruction.changed(sessionID)
   try {
     let toolSession = false
@@ -404,6 +410,7 @@ export function registerProgress(
   sourceChanged: ((sessionID?: string, eventType?: string) => void) | undefined,
   workerIdle: (() => void) | undefined,
   messages: HostMessageClient,
+  contextReplaced?: (sessionID: string) => void,
 ) {
   return Effect.gen(function* () {
     const listenerID = crypto.randomUUID()
@@ -598,7 +605,7 @@ export function registerProgress(
       hub.tail = (hub.tail ?? Promise.resolve())
         .then(() =>
           sectionAsync(`event:${typeof type === "string" ? type : undefined}`, () =>
-            dispatchNativeEvent(hub, self, event),
+            dispatchNativeEvent(hub, self, event, contextReplaced),
           ),
         )
         .catch(() => undefined)

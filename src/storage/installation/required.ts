@@ -24,6 +24,7 @@ import { ManagedUsageStore } from "../../managed-usage/store.ts"
 import { ensureProjectionStateSchema, openProjectionState } from "../../projections/lifecycle.ts"
 import { hostSessionSeedProjection } from "../../host-sessions/state.ts"
 import { taskEventsProjection } from "../../events/task-events-refresh.ts"
+import { installGuidanceSchema } from "../../guidance/index.ts"
 import { nativeCallDisplayProjection } from "../../progress/native-call-display.ts"
 import { projectOverviewProjection } from "../../projects/overview-store.ts"
 import { transcriptMetaSeedProjection } from "../../transcript-meta/schema.ts"
@@ -111,6 +112,12 @@ function installCoreProjectionSchemas(repository: TaskRepository, info: Installa
 }
 
 function installRuntimeSchemas(repository: TaskRepository) {
+  repository.installSchema(
+    "guidance",
+    schemaModules.guidance.generation,
+    schemaModules.guidance.tables,
+    installGuidanceSchema,
+  )
   void new RunnerStore(repository)
   installSessionStampSchema(repository)
   installHostMessageSchema(repository)

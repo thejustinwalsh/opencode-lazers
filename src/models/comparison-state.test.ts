@@ -622,7 +622,8 @@ test("uncertain writes stay unconfirmed until an exact authoritative readback ar
     expect(state.data.assignmentWrite).toMatchObject({
       status: "uncertain",
       route,
-      revision: 2,
+      // The displayed revision is the observed authoritative revision, not the desired target.
+      revision: 1,
     })
     expect(state.data.settings?.personas[0]?.layers.task?.route?.id).toBe("route-1")
 
@@ -632,6 +633,46 @@ test("uncertain writes stay unconfirmed until an exact authoritative readback ar
     expect(state.data.assignmentWrite).toMatchObject({ status: "confirmed", revision: 2, route })
     expect(state.data.settings?.personas[0]?.layers.task?.route).toEqual(route)
     expect(settingsReads).toBe(3)
+  } finally {
+    state.close()
+  }
+})
+
+test("a definitive mapping refusal is editable after settings reload without remounting", async () => {
+  const currentRoute = { providerID: "openai", id: "route-1" }
+  const state = new ModelComparisonPanelState(() => {})
+  state.connect(
+    "project-a",
+    "project-a",
+    "/repo",
+    transport({
+      settings: async () => settingsWithTaskRoute(idA, 1, currentRoute),
+      configure: async () => {
+        throw {
+          type: "models_error",
+          data: { code: "permission_denied", message: "Permission denied" },
+        }
+      },
+    }),
+    { selectedTaskID: idA, selectedCandidateID: null },
+  )
+  try {
+    state.applySettings(await readback(state))
+    await state.configureMapping("ui", "task", {
+      providerID: "manual-provider",
+      id: "rejected-model",
+    })
+
+    expect(state.data.assignmentWrite).toMatchObject({
+      status: "failed",
+      revision: null,
+      message: expect.stringContaining("Reload current settings"),
+    })
+    expect(state.data.settings?.personas[0]?.layers.task?.route).toEqual(currentRoute)
+
+    await state.refreshSettings()
+    expect(state.data.assignmentWrite).toBeUndefined()
+    expect(state.data.settings?.personas[0]?.layers.task?.route).toEqual(currentRoute)
   } finally {
     state.close()
   }

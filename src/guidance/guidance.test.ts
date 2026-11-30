@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { Delivery, GuidanceLedger, pointer, runbook, runbooks } from "./index.ts"
+import { tmpdir } from "node:os"
+import { Delivery, GuidanceLedger, guidanceLedgerFor, pointer, runbook, runbooks } from "./index.ts"
 import { FallowAcceptance } from "../audit/contract.ts"
 import { coalescedOutcomeText, outcomeText } from "../runner/outcome.ts"
 import { divergenceReason } from "../runner/scope.ts"
 import { PACKAGED_AGENT_INSTRUCTIONS } from "../agents/packaged-instructions.ts"
+import { TaskRepository } from "../storage.ts"
 
 const here = import.meta.dir
 const src = join(here, "..")
@@ -102,6 +105,31 @@ test("the suppression runbook rides the first suppression notice of a plan and a
       new Delivery("architect-2", ledger),
     ),
   ).toContain(runbook("fallow-suppressions"))
+})
+
+test("durable delivery knowledge survives a repository reopen and resets at a context boundary", () => {
+  const directory = mkdtempSync(join(tmpdir(), "lazers-guidance-ledger-"))
+  const path = join(directory, "tasks.sqlite")
+  const firstRepository = new TaskRepository(path, directory)
+  const first = guidanceLedgerFor(firstRepository)
+  const delivery = new Delivery("architect-1", first)
+  expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
+  delivery.commit()
+  firstRepository.close()
+
+  const reopenedRepository = new TaskRepository(path, directory)
+  const reopened = new GuidanceLedger(reopenedRepository)
+  const secondRepository = new TaskRepository(path, directory)
+  const secondView = new GuidanceLedger(secondRepository)
+  expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
+  reopened.clearSession("architect-1")
+  expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(runbook("project-setup"))
+  expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
+    runbook("project-setup"),
+  )
+  reopenedRepository.close()
+  secondRepository.close()
+  rmSync(directory, { recursive: true, force: true })
 })
 
 test("one notice naming the same plan twice carries the runbook once", () => {

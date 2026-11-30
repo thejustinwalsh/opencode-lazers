@@ -2215,6 +2215,7 @@ test("an Architect heartbeat reads one assistant page for its prompt size, never
   fixture.session.agent = "architect"
   const session = await fixture.host.session("ses_worker")
   expect(session?.contextTokens).toBe(42_010)
+  expect(session?.activityAt).toBe(1)
   expect(fixture.messageListCalls).toEqual([
     { type: "assistant", order: "desc", limit: 8, cursor: undefined },
   ])

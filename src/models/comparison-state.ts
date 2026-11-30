@@ -1,5 +1,6 @@
 import { sameProject } from "../project-key.ts"
 import { panelErrorMessage as errorMessage } from "../panel-error.ts"
+import { ARCHIVED_SESSION_MESSAGE } from "../session-archived.ts"
 import type { TaskDetail, TaskPage } from "../tasks/contract.ts"
 import { readTaskEffortBasis } from "./comparison-presentation.ts"
 import type { ModelEvidenceOutput } from "./source-schema.ts"
@@ -84,8 +85,31 @@ type PendingAssignmentWrite = {
   route: ModelPolicy | null
   expectedRevision: number
   targetRevision: number
-  outcome: "updated" | "uncertain" | "conflict"
+  outcome: "updated" | "uncertain" | "conflict" | "rejected"
   signal: AbortSignal
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+/** Only explicit host refusals are settled failures; lost acknowledgements stay uncertain. */
+function isDefinitiveAssignmentRefusal(value: unknown): boolean {
+  const message = errorMessage(value)
+  if (message === ARCHIVED_SESSION_MESSAGE) return true
+  const error = object(value)
+  const data = object(error?.data)
+  const nested = object(error?.error)
+  const codes = [error?.code, error?.type, data?.code, data?.type, nested?.code, nested?.type]
+  return codes.some(
+    (code) =>
+      typeof code === "string" &&
+      /^(?:archived(?:[-_]session)?|permission(?:[-_]denied)?|validation(?:[-_]error)?|scope(?:[-_]unavailable)?)$/i.test(
+        code,
+      ),
+  )
 }
 
 export type ModelTask = Extract<TaskDetail, { status: "found" }> | undefined
@@ -804,6 +828,18 @@ export class ModelComparisonPanelState {
       await this.reconcileAssignment(operation)
     } catch (error) {
       if (!this.isCurrentAssignment(operation)) return
+      if (isDefinitiveAssignmentRefusal(error)) {
+        operation.outcome = "rejected"
+        this.update({
+          assignmentWrite: {
+            ...base,
+            status: "failed",
+            revision: null,
+            message: `${errorMessage(error)} Reload current settings before retrying this mapping.`,
+          },
+        })
+        return
+      }
       operation.outcome = "uncertain"
       operation.targetRevision = expectedRevision + 1
       this.update({
@@ -853,7 +889,12 @@ export class ModelComparisonPanelState {
     settings: ModelSettingsOutput,
     operation: PendingAssignmentWrite,
   ): ModelAssignmentWrite | undefined {
-    if (!this.isCurrentAssignment(operation) || operation.outcome === "conflict") return
+    if (
+      !this.isCurrentAssignment(operation) ||
+      operation.outcome === "conflict" ||
+      operation.outcome === "rejected"
+    )
+      return
     const current =
       settings.personas.find((entry) => entry.persona === operation.persona)?.layers[
         operation.target.scope
@@ -947,7 +988,7 @@ export class ModelComparisonPanelState {
       assignmentWrite: {
         ...base,
         status: "uncertain",
-        revision: operation.targetRevision,
+        revision: current?.revision ?? null,
         message: `The write remains unconfirmed: authoritative readback shows ${observed}, not the requested route at revision ${operation.targetRevision}. Recheck before submitting another mapping.`,
       },
     })

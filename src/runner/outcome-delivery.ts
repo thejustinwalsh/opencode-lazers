@@ -7,7 +7,7 @@ import { hostMessageByID } from "./host-reads.ts"
 import type { PlanRow, OutboxRow } from "./store.ts"
 import { addOutboxReceipt, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
 import { coalescedOutcomeText } from "./outcome.ts"
-import { Delivery } from "../guidance/index.ts"
+import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
@@ -56,6 +56,8 @@ export class OutcomeDelivery {
       directory: TaskRuntime["directory"]
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
+      architectRouteForPlan: ArchitectOwnership["architectRouteForPlan"]
+      adoptArchitectOwner: ArchitectOwnership["adoptArchitectOwner"]
       recordArchitectRoute: ArchitectOwnership["recordArchitectRoute"]
       considerArchitectRenewal: ArchitectRenewal["considerArchitectRenewal"]
       host: TaskRuntime["host"]
@@ -423,7 +425,7 @@ export class OutcomeDelivery {
     // The pause may be set while this tick is already delivering: check again at the send.
     if (this.runtime.store.architectContactPaused()) return false
     const ownership = this.ownership(carrier) ?? this.createOwnership(carrier, sessionID)
-    const guidance = new Delivery(sessionID)
+    const guidance = new Delivery(sessionID, guidanceLedgerFor(this.runtime.store.repository))
     try {
       await host.notify({
         sessionID,
@@ -543,7 +545,7 @@ export class OutcomeDelivery {
             )
         }
         if (!current.length) return
-        const target: HostSession | undefined = await this.architect(plan)
+        let target: HostSession | undefined = await this.architect(plan)
         if (!target) {
           retry = true
           this.hold(
@@ -557,7 +559,15 @@ export class OutcomeDelivery {
         // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
         // Architect is replaced and the notices follow the plan to its successor. An idle
         // Architect that already has the news is left alone.
-        const route = this.runtime.architectRoute(target)
+        let route = await this.runtime.architectRouteForPlan(plan, target)
+        if (route.sessionID && route.sessionID !== target.id) {
+          const candidate = await this.runtime.host.session(route.sessionID)
+          if (this.runtime.validArchitect(candidate)) {
+            if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
+            else target = (await this.architect(plan)) ?? target
+          }
+          route = await this.runtime.architectRouteForPlan(plan, target)
+        }
         this.runtime.recordArchitectRoute(plan, route, target)
         if (
           route.action === "fresh" &&

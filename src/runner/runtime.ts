@@ -461,6 +461,8 @@ export class TaskRuntime {
       directory: this.directory,
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       architectRoute: (...args) => this.ownership.architectRoute(...args),
+      architectRouteForPlan: (...args) => this.ownership.architectRouteForPlan(...args),
+      adoptArchitectOwner: (...args) => this.ownership.adoptArchitectOwner(...args),
       recordArchitectRoute: (...args) => this.ownership.recordArchitectRoute(...args),
       considerArchitectRenewal: (...args) => this.renewal.considerArchitectRenewal(...args),
       host: this.host,
