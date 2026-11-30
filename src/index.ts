@@ -174,22 +174,27 @@ export default Plugin.define({
       yield* Effect.acquireRelease(Effect.sync(acquireFallowAnalyzer), (release) =>
         Effect.promise(release),
       )
+      // Disposable native worktrees under the canonical root, for profile proofs and test audits.
+      const nativeWorkspace = {
+        create: ({ base, name }: { base: string; name: string }) =>
+          runtime.host.worktree({
+            base,
+            directory: join(`${repository.projectDirectory}.worktrees`, name),
+          }),
+        remove: (directory: string) => runtime.host.removeWorktree(directory),
+      }
       yield* sectionEffect("setup:AuditTools", () =>
-        registerAuditTools(ctx, repository, (sessionID) =>
-          core.runtime.attemptBaseForSession(sessionID),
+        registerAuditTools(
+          ctx,
+          repository,
+          (sessionID) => core.runtime.attemptBaseForSession(sessionID),
+          nativeWorkspace,
         ),
       )
       yield* sectionEffect("setup:ProfileTools", () =>
         registerProfileTools(ctx, repository, {
           dataDirectory: dirname(taskDatabasePath(dataDirectory)),
-          workspace: {
-            create: ({ base, name }) =>
-              runtime.host.worktree({
-                base,
-                directory: join(`${repository.projectDirectory}.worktrees`, name),
-              }),
-            remove: (directory) => runtime.host.removeWorktree(directory),
-          },
+          workspace: nativeWorkspace,
         }),
       )
       const planningDecisions = createPlanningDecisions(

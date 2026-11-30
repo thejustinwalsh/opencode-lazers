@@ -838,6 +838,7 @@ dependencies = [
  "fallow-core",
  "fallow-engine",
  "fallow-extract",
+ "fallow-mutation",
  "fallow-types",
  "globset",
  "rustc-hash",

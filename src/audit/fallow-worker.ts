@@ -35,6 +35,8 @@ export type FallowWorkerKind =
   | "projectInfo"
   /** Dead code, duplication and health in one run, sharing the duplication report. */
   | "combined"
+  /** Mutants and mutation-switching instrumented text of `files`; reads them, writes nothing. */
+  | "mutate"
 
 export type FallowWorkerRequest = {
   id: number
@@ -106,6 +108,9 @@ class WorkerError extends Error {
     super(message)
   }
 }
+
+/** Kinds that never use Fallow's cache: the in-memory operations and mutation instrumentation. */
+const UNCACHED: ReadonlySet<FallowWorkerKind> = new Set(["complexity", "duplication", "mutate"])
 
 const isSource = (path: string) => SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf(".") + 1))
 
@@ -208,7 +213,7 @@ async function run(
     // The cache costs memory (its file is held decoded and encoded), so big projects skip it.
     cached =
       request.cache !== false &&
-      !inMemory &&
+      !UNCACHED.has(request.kind) &&
       (await enumerate(request.root)).length <= CACHE_MAX_FILES
     const cache = cached
     if (cache && request.cacheSeed) await seedCache(request.root, request.cacheSeed).catch(() => 0)

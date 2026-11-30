@@ -2,7 +2,7 @@
   "upstreamTag": "v3.43.2",
   "upstreamCommit": "b6a3e048dc882bdf11c8269c73167223b9e32774",
   "patchSetSha256": "6b1aed2a1a0adfedc3db64d1b1d7a0a6ebbf0f69f4b8968b3c226e77989ce9d2",
-  "bindingSha256": "7f04b9eb5805ac7d2af685bd85287822518be771dda7a1ccbfd0f630b7c863e5",
+  "bindingSha256": "e4f1159af3641b10d7b6499eacd3f976495a6dc0344721f148519161e1400d00",
   "optimization": {
     "rustOptLevel": 3,
     "wasmOpt": "-O3"
@@ -10,8 +10,8 @@
   "modules": {
     "fallow.wasm": {
       "target": "wasm32-wasip1",
-      "wasmSha256": "49077959ed2ec4896a4d5ac583a6034e8a5f04913b13611d562bb9671722d9f1",
-      "bytes": 23928806,
+      "wasmSha256": "461e51351f38211228662fae81ba87d2e23cb8199276407877c726af819b368c",
+      "bytes": 24219734,
       "imports": [
         "lazers_host.git_result",
         "lazers_host.git_run",
@@ -42,8 +42,8 @@
     },
     "fallow-threads.wasm": {
       "target": "wasm32-wasip1-threads",
-      "wasmSha256": "1fbd3026a18d85016b4f0d0c6d78d4ea5a257e28eeca69c544ed3d0175048964",
-      "bytes": 23984560,
+      "wasmSha256": "b9dda36bb1566bde14f1885793041e0d9beeb2968cafc07abd917aeaf40b9f7d",
+      "bytes": 24273145,
       "imports": [
         "env.memory",
         "lazers_host.git_result",

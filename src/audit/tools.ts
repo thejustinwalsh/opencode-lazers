@@ -51,6 +51,8 @@ import { dryRunFallowConfig, suggestFallowConfig } from "./fallow-config-tools.t
 import { missingConfigText } from "./fallow-gate.ts"
 import { Delivery, runbook } from "../guidance/index.ts"
 import { activeProfile } from "../projects/profile-store.ts"
+import type { ProofWorkspace } from "../projects/profile-proof.ts"
+import { testQualityTool } from "./test-quality/tool.ts"
 
 const text = z.string().min(1)
 const paging = { offset: z.int().nonnegative().default(0), limit: z.int().positive().default(50) }
@@ -86,9 +88,12 @@ export function registerAuditTools(
   repository: TaskRepository,
   /** The base commit the runtime's audit of this session's attempt would use, when it is a worker's. */
   attemptBase?: (sessionID: string) => string | undefined,
+  /** Native worktrees for the test-quality audit; without them that tool refuses. */
+  auditWorkspace?: ProofWorkspace,
 ) {
   const history = new AuditHistory(repository)
   return ctx.tool.transform((editor) => {
+    editor.add(testQualityTool(ctx, history, repository, auditWorkspace))
     editor.add({
       name: "lz-fallow-report",
       description:

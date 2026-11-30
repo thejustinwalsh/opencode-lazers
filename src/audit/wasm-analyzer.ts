@@ -333,6 +333,37 @@ export function fallowHealthWithoutDuplication(
   return call("health", scope, { explain: true, css: true, skipDuplication: true })
 }
 
+/** One source file as the module instrumented it, or why it could not. */
+export type MutatedFile = {
+  path: string
+  error?: string
+  code?: string
+  mutants?: Array<{
+    id: string
+    operator: string
+    line: number
+    column: number
+    span: [number, number]
+    original: string
+    replacement: string
+    function: string | null
+    change: { from: string; to: string }
+  }>
+}
+
+/**
+ * Mutants of `scope.files` and their mutation-switching instrumented text, from the bundled
+ * WebAssembly module on the analysis worker. `lines` keeps mutants inside 1-based inclusive line
+ * ranges per root-relative path; no `operators` keeps Fallow's default set.
+ */
+export async function fallowMutate(
+  scope: AnalyzerScope,
+  options: { operators?: string[]; lines?: Record<string, Array<[number, number]>> } = {},
+): Promise<MutatedFile[]> {
+  const report = await call("mutate", scope, options)
+  return (report.files ?? []) as MutatedFile[]
+}
+
 /** Every analysis runs in the WebAssembly worker; no native binding is loaded. */
 export const wasmFallowAnalyzer: FallowAnalyzer = {
   async complexity(scope) {
