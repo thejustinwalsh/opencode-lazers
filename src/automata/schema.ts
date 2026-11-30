@@ -92,6 +92,8 @@ function installAutomataTables(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS automata_artifact_revisions_content
       ON automata_artifact_revisions(sha256);
+    CREATE INDEX IF NOT EXISTS automata_artifact_revisions_run
+      ON automata_artifact_revisions(run_id);
     CREATE TABLE IF NOT EXISTS automata_links (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id TEXT NOT NULL REFERENCES automata_runs(id),

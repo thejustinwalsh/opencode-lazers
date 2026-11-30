@@ -75,8 +75,7 @@ defineSource({
       r.tokens_in AS tokens_in, r.tokens_out AS tokens_out, r.tokens_cache_read AS tokens_cache_read,
       l.state AS location_state, l.reason AS location_reason,
       ${LINKED("plan")} AS plans, ${LINKED("task")} AS tasks,
-      (SELECT COUNT(*) FROM automata_artifacts x WHERE x.automata_id=r.automata_id
-        AND x.run_id=r.id) AS artifacts,
+      (SELECT COUNT(*) FROM automata_artifact_revisions x WHERE x.run_id=r.id) AS artifacts,
       r.result AS result, r.input AS input, json_extract(c.config_json,'$.prompt') AS prompt
     FROM automata_runs r
     JOIN automata_revisions c ON c.automata_id=r.automata_id AND c.revision=r.revision
@@ -86,7 +85,7 @@ defineSource({
     "automata_revisions",
     "automata_locations",
     "automata_links",
-    "automata_artifacts",
+    "automata_artifact_revisions",
   ],
   key: ["seq"],
   orders: { newest: [{ column: "seq", direction: "desc" }] },
@@ -105,7 +104,7 @@ defineSource({
   detail: automataRunCold,
 })
 
-/** What a run produced. Labels and states are the owning tables' own, read by key. */
+/** What a run produced, artifact revisions included (their keys are negative). Labels and states are the owning tables' own, read by key. */
 defineSource({
   name: AUTOMATA_SOURCES.links,
   table: `(SELECT k.seq AS seq, k.run_id AS run_id, r.project_directory AS project_directory,
@@ -120,8 +119,14 @@ defineSource({
         WHEN 'plan' THEN (SELECT p.state FROM runner_plans p WHERE p.id=k.target_id)
         WHEN 'planning' THEN (SELECT d.state FROM planning_plannings d WHERE d.id=k.target_id)
       END AS state
-    FROM automata_links k JOIN automata_runs r ON r.id=k.run_id) AS automata_linked`,
+    FROM automata_links k JOIN automata_runs r ON r.id=k.run_id
+    UNION ALL
+    SELECT -v.seq, v.run_id, a.project_directory, 'artifact', a.id, a.name, 'r' || v.revision
+    FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id)
+    AS automata_linked`,
   tables: [
+    "automata_artifacts",
+    "automata_artifact_revisions",
     "automata_links",
     "automata_runs",
     "task_schedule",

@@ -24,12 +24,17 @@ import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../runner/scheduler-coordina
  */
 type Clock = {
   now(): number
-  set(run: () => void, delayMs: number): { unref?(): void }
+  set(run: () => void, delayMs: number): unknown
   clear(handle: unknown): void
 }
 const systemClock: Clock = {
   now: Date.now,
-  set: (run, delayMs) => setTimeout(run, delayMs),
+  set(run, delayMs) {
+    const timer = setTimeout(run, delayMs)
+    // A due time never keeps a process that is otherwise done alive.
+    timer.unref()
+    return timer
+  },
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
 
@@ -141,12 +146,10 @@ export class AutomataWake {
     if (this.timer !== undefined) this.clock.clear(this.timer)
     this.timer = undefined
     if (this.stopped || delayMs === Infinity) return
-    const timer = this.clock.set(() => {
+    this.timer = this.clock.set(() => {
       this.timer = undefined
       void this.check()
     }, delayMs)
-    timer.unref?.()
-    this.timer = timer
   }
 }
 

@@ -1,0 +1,548 @@
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { Callout, Disclosure, Identifiers, Row, Rows, Section } from "../details/index.ts"
+import { durationText } from "../details/index.ts"
+import { createStream } from "../streams/gui.ts"
+import { automataRefs } from "../streams/sources/automata-ref.ts"
+import type { AutomataConfig, AutomataModel } from "./contract.ts"
+import {
+  StateGlyph,
+  createGrowingWindow,
+  createKeyedRows,
+  type AutomataContext,
+  type Connection,
+} from "./panel-shared.tsx"
+import { describeSchedule } from "./schedule.ts"
+import { modelText, relativeTime, runStateView, zonedTime } from "./view-model.ts"
+
+/** Runs a person reads at once; the next page loads when they ask for it. */
+const RUN_PAGE = 20
+
+export type RunCommands = {
+  openSession(sessionID: string): void
+  openTask(taskID: string): void
+  runAgain(runID: string): void
+  discard(runID: string): void
+}
+
+const LINK_NAMES: Record<string, string> = {
+  artifact: "Artifact",
+  task: "Task",
+  plan: "Plan",
+  planning: "Draft",
+}
+
+type Cell = Record<string, unknown>
+const text = (value: unknown) => (value == null ? "" : String(value))
+const number = (value: unknown) => (value == null ? undefined : Number(value))
+
+export type AutomataRowView = {
+  id: string
+  name: string
+  kind: string
+  state: string
+  revision: number
+  timezone: string
+  next_due_at: number | null
+  run_state: string | null
+  run_at: number | null
+  config: AutomataConfig
+  task_reference: string | null
+}
+
+const whereText = (config: AutomataConfig) =>
+  config.location.kind === "project"
+    ? "This project"
+    : config.location.kind === "directory"
+      ? config.location.directory
+      : "A new folder each run"
+
+/** Why the newest run is not fine, in one sentence, with what to do beside it. */
+function RunCallout(props: {
+  ctx: AutomataContext
+  run: Cell
+  commands: RunCommands
+  busy: boolean
+}) {
+  const Ui = props.ctx.ui
+  const state = () => text(props.run.state)
+  const sentence = () => {
+    switch (state()) {
+      case "waiting":
+        return `${text(props.run.attention) || "Waiting for you"}. Open the session to answer it.`
+      case "interrupted":
+        return "The last run was interrupted. Continue it in its session, or run it again."
+      case "failed":
+        return text(props.run.error) || "The last run failed."
+      default:
+        return ""
+    }
+  }
+  return (
+    <Show when={sentence()}>
+      <Callout
+        icon={<Ui.Icon name={state() === "failed" ? "circle-x" : "warning"} size="small" />}
+        iconTone={state() === "failed" ? "critical" : "warning"}
+        text={sentence()}
+      >
+        <div class="lz-automata-inline">
+          <Show when={number(props.run.started_at) !== undefined || state() === "waiting"}>
+            <Ui.Button
+              size="small"
+              onClick={() => props.commands.openSession(text(props.run.session_id))}
+            >
+              Open session
+            </Ui.Button>
+          </Show>
+          <Show when={state() !== "waiting"}>
+            <Ui.Button
+              size="small"
+              busy={props.busy}
+              onClick={() => props.commands.runAgain(text(props.run.id))}
+            >
+              Run again
+            </Ui.Button>
+          </Show>
+        </div>
+      </Callout>
+    </Show>
+  )
+}
+
+function RunDetail(props: {
+  ctx: AutomataContext
+  connection: Connection
+  automataID: string
+  run: Cell
+  timezone: string
+  commands: RunCommands
+  showArtifact(id: string): void
+}) {
+  const Ui = props.ctx.ui
+  const run = () => props.run
+  const detail = createStream(props.connection.transport, automataRefs.runs, () => ({
+    filter: {
+      sessionID: props.connection.session,
+      automataID: props.automataID,
+      runID: text(run().id),
+    },
+    order: "newest",
+    window: 1,
+  }))
+  const linkWindow = createGrowingWindow()
+  const links = createStream(props.connection.transport, automataRefs.links, () => ({
+    filter: { sessionID: props.connection.session, runID: text(run().id) },
+    order: "created",
+    window: linkWindow.window(),
+  }))
+  linkWindow.follow(links)
+  const cold = () => detail.items()[0] as Cell | undefined
+  const model = () => (run().model ?? run().requested_model) as AutomataModel | null | undefined
+  const linked = (match: (kind: string) => boolean) =>
+    createKeyedRows(
+      createMemo(() => links.items().filter((link) => match(text(link.kind)))),
+      (link) => text(link.seq),
+    )
+  const produced = linked((kind) => kind !== "session")
+  const sessions = linked((kind) => kind === "session")
+  return (
+    <div class="lz-automata-run-detail">
+      <Show when={text(cold()?.result)}>
+        {(report) => <Ui.Markdown text={report()} class="lz-automata-report" />}
+      </Show>
+      <Show when={text(run().error) && text(run().state) !== "skipped"}>
+        <p class="lz-automata-note">{text(run().error)}</p>
+      </Show>
+      <Show when={number(run().missed)}>
+        {(missed) => (
+          <p class="lz-automata-note">
+            {text(run().state) === "skipped"
+              ? `Skipped ${missed() + 1} occurrences while the previous run was working.`
+              : `Covers ${missed()} earlier ${missed() === 1 ? "occurrence" : "occurrences"} that did not run.`}
+          </p>
+        )}
+      </Show>
+      <Show when={produced.keys().length}>
+        <Section label="Produced">
+          <Rows columns="64px minmax(0, 1fr) auto" items={produced.keys()} label="Produced">
+            {(key) => {
+              const link = () => produced.row(key)
+              return (
+                <Row
+                  {...(text(link().kind) === "task"
+                    ? { onSelect: () => props.commands.openTask(text(link().target_id)) }
+                    : text(link().kind) === "artifact"
+                      ? { onSelect: () => props.showArtifact(text(link().target_id)) }
+                      : {})}
+                >
+                  <span class="lz-automata-weak">{LINK_NAMES[text(link().kind)]}</span>
+                  <span class="lz-automata-clip">
+                    {text(link().label) || text(link().target_id)}
+                  </span>
+                  <span class="lz-automata-weak">{text(link().state)}</span>
+                </Row>
+              )
+            }}
+          </Rows>
+        </Section>
+      </Show>
+      <div class="lz-automata-inline">
+        <Show when={text(run().state) !== "skipped"}>
+          <For each={sessions.keys()}>
+            {(key, index) => (
+              <Ui.Button
+                size="small"
+                icon="square-arrow-top-right"
+                onClick={() => props.commands.openSession(text(sessions.row(key).target_id))}
+              >
+                {index() === 0 ? "Open session" : "Open continued session"}
+              </Ui.Button>
+            )}
+          </For>
+        </Show>
+        <Show when={["failed", "interrupted", "cancelled"].includes(text(run().state))}>
+          <Ui.Button
+            size="small"
+            variant="ghost-muted"
+            onClick={() => props.commands.runAgain(text(run().id))}
+          >
+            Run again
+          </Ui.Button>
+        </Show>
+      </div>
+      <Show when={text(run().location_state) === "retained"}>
+        <div class="lz-automata-folder">
+          <p class="lz-automata-note">{text(run().location_reason)}</p>
+          <div class="lz-automata-inline">
+            <Show when={props.ctx.desktop}>
+              {(desktop) => (
+                <Ui.Button
+                  size="small"
+                  onClick={() => void desktop().reveal(text(run().directory))}
+                >
+                  Show folder
+                </Ui.Button>
+              )}
+            </Show>
+            <Ui.Button
+              size="small"
+              variant="danger"
+              onClick={() => props.commands.discard(text(run().id))}
+            >
+              Delete folder
+            </Ui.Button>
+          </div>
+        </div>
+      </Show>
+      <Disclosure label="Prompt" when={Boolean(text(cold()?.prompt))}>
+        <Ui.Markdown text={text(cold()?.prompt)} />
+        <Show when={text(cold()?.input)}>
+          <Section label="Input">
+            <Ui.Markdown text={text(cold()?.input)} />
+          </Section>
+        </Show>
+      </Disclosure>
+      <Disclosure label="Identifiers">
+        <Identifiers
+          items={[
+            { label: "Run", value: text(run().id) },
+            { label: "Session", value: text(run().session_id) },
+            { label: "Folder", value: text(run().directory) },
+            {
+              label: "Model",
+              value: model() ? `${model()!.providerID}/${modelText(model())}` : "",
+            },
+            { label: "Due", value: zonedTime(Number(run().due_at), props.timezone) },
+            {
+              label: "Tokens",
+              value:
+                run().tokens_in == null
+                  ? ""
+                  : `${number(run().tokens_in)} in, ${number(run().tokens_out)} out`,
+            },
+          ]}
+        />
+      </Disclosure>
+    </div>
+  )
+}
+
+function ArtifactView(props: {
+  ctx: AutomataContext
+  connection: Connection
+  artifact: Cell
+  timezone: string
+  openTask(taskID: string): void
+}) {
+  const Ui = props.ctx.ui
+  const [revision, setRevision] = createSignal<number>()
+  const shown = () => revision() ?? Number(props.artifact.revision)
+  const content = createStream(props.connection.transport, automataRefs.revisions, () => ({
+    filter: {
+      sessionID: props.connection.session,
+      artifactID: text(props.artifact.id),
+      revision: shown(),
+    },
+    order: "newest",
+    window: 1,
+  }))
+  const history = createStream(props.connection.transport, automataRefs.revisions, () => ({
+    filter: { sessionID: props.connection.session, artifactID: text(props.artifact.id) },
+    order: "newest",
+    window: RUN_PAGE,
+  }))
+  const row = () => content.items()[0] as Cell | undefined
+  const media = () => text(props.artifact.media_type)
+  return (
+    <div class="lz-automata-artifact">
+      <div class="lz-automata-inline">
+        <Show when={Number(props.artifact.revision) > 1}>
+          <Ui.Menu
+            label={`Revision ${shown()}`}
+            trigger="button"
+            icon="chevron-down"
+            placement="bottom-start"
+            items={history.items().map((entry) => ({
+              label: `Revision ${number(entry.revision)} · ${zonedTime(Number(entry.created_at), props.timezone)}`,
+              onSelect: () => setRevision(Number(entry.revision)),
+            }))}
+          />
+        </Show>
+        <Show when={text(props.artifact.task_reference)}>
+          {(reference) => (
+            <Ui.Button
+              size="small"
+              variant="ghost-muted"
+              onClick={() => props.openTask(text(props.artifact.task_id))}
+            >
+              {reference()}
+            </Ui.Button>
+          )}
+        </Show>
+        <Show when={text(row()?.text)}>
+          <Ui.Button
+            size="small"
+            variant="ghost-muted"
+            icon="copy"
+            onClick={() => void props.ctx.system.copy(text(row()?.text))}
+          >
+            Copy
+          </Ui.Button>
+        </Show>
+      </div>
+      <Show when={text(row()?.note)}>
+        <p class="lz-automata-note">{text(row()?.note)}</p>
+      </Show>
+      <Show
+        when={row()?.text != null}
+        fallback={
+          <Show when={content.loaded()}>
+            <p class="lz-automata-note">
+              {media()}, {number(row()?.bytes)} bytes. A later run can write it to its folder.
+            </p>
+          </Show>
+        }
+      >
+        <Show
+          when={media() === "text/markdown"}
+          fallback={
+            <Ui.Code
+              content={text(row()?.text)}
+              language={text(props.artifact.name).split(".").at(-1) ?? ""}
+            />
+          }
+        >
+          <Ui.Markdown text={text(row()?.text)} class="lz-automata-report" />
+        </Show>
+      </Show>
+    </div>
+  )
+}
+
+export function AutomataDetail(props: {
+  ctx: AutomataContext
+  connection: Connection
+  automata: AutomataRowView
+  now: number
+  busy: boolean
+  commands: RunCommands
+}) {
+  const Ui = props.ctx.ui
+  const [pages, setPages] = createSignal(1)
+  const [openRun, setOpenRun] = createSignal<string>()
+  const [openArtifact, setOpenArtifact] = createSignal<string>()
+  createEffect((previous: string | undefined) => {
+    const id = props.automata.id
+    if (previous !== undefined && previous !== id) {
+      setPages(1)
+      setOpenRun(undefined)
+      setOpenArtifact(undefined)
+    }
+    return id
+  })
+  const runs = createStream(props.connection.transport, automataRefs.runs, () => ({
+    filter: { sessionID: props.connection.session, automataID: props.automata.id },
+    order: "newest",
+    window: RUN_PAGE * pages(),
+  }))
+  const artifactWindow = createGrowingWindow()
+  const artifacts = createStream(props.connection.transport, automataRefs.artifacts, () => ({
+    filter: { sessionID: props.connection.session, automataID: props.automata.id },
+    order: "created",
+    window: artifactWindow.window(),
+  }))
+  artifactWindow.follow(artifacts)
+  const artifactRows = createKeyedRows(artifacts.items, (artifact) => text(artifact.id))
+  const runRows = createKeyedRows(runs.items, (run) => text(run.id))
+  const newest = createMemo(
+    () => runs.items().find((run) => text(run.state) !== "skipped") as Cell | undefined,
+  )
+  const config = () => props.automata.config
+  const facts = (): [string, () => string][] => [
+    [
+      "Next",
+      () =>
+        props.automata.state === "active" && props.automata.next_due_at !== null
+          ? zonedTime(props.automata.next_due_at, props.automata.timezone)
+          : "",
+    ],
+    ["Runs", () => describeSchedule(config().schedule)],
+    ["Model", () => modelText(config().model) || "Agent's own"],
+    ["Where", () => whereText(config())],
+    ["Task", () => props.automata.task_reference ?? ""],
+  ]
+  const duration = (run: Cell) => {
+    const from = number(run.started_at)
+    const to = number(run.ended_at)
+    return from !== undefined && to !== undefined && to >= from ? durationText(to - from) : ""
+  }
+  const counts = (run: Cell) =>
+    [
+      [number(run.tasks), "task"],
+      [number(run.plans), "plan"],
+      [number(run.artifacts), "artifact"],
+    ]
+      .filter(([count]) => count)
+      .map(([count, noun]) => `${count} ${noun}${count === 1 ? "" : "s"}`)
+      .join(", ")
+  return (
+    <div class="lz-automata-detail">
+      <Show when={newest()}>
+        {(run) => (
+          <RunCallout ctx={props.ctx} run={run()} commands={props.commands} busy={props.busy} />
+        )}
+      </Show>
+      <dl class="lz-automata-facts">
+        <For each={facts()}>
+          {([label, value]) => (
+            <Show when={value()}>
+              <dt>{label}</dt>
+              <dd>{value()}</dd>
+            </Show>
+          )}
+        </For>
+      </dl>
+      <Show when={artifactRows.keys().length}>
+        <Section label="Artifacts">
+          <Rows columns="minmax(0, 1fr) auto auto" items={artifactRows.keys()} label="Artifacts">
+            {(id) => {
+              const artifact = () => artifactRows.row(id) as Cell
+              return (
+                <>
+                  <Row
+                    onSelect={() => setOpenArtifact((current) => (current === id ? undefined : id))}
+                  >
+                    <span class="lz-automata-clip">{text(artifact().name)}</span>
+                    <span class="lz-automata-weak">r{number(artifact().revision)}</span>
+                    <span class="lz-automata-weak">
+                      {relativeTime(Number(artifact().updated_at), props.now)}
+                    </span>
+                  </Row>
+                  <Show when={openArtifact() === id}>
+                    <ArtifactView
+                      ctx={props.ctx}
+                      connection={props.connection}
+                      artifact={artifact()}
+                      timezone={props.automata.timezone}
+                      openTask={props.commands.openTask}
+                    />
+                  </Show>
+                </>
+              )
+            }}
+          </Rows>
+        </Section>
+      </Show>
+      <Section label="Runs">
+        <Show
+          when={runs.items().length}
+          fallback={
+            <Show when={runs.loaded()}>
+              <p class="lz-automata-note">
+                {props.automata.state === "active"
+                  ? "No runs yet. Run it now to see what it does."
+                  : "No runs yet."}
+              </p>
+            </Show>
+          }
+        >
+          <div class="lz-automata-runs" role="list">
+            <For each={runRows.keys()}>
+              {(id) => {
+                const run = () => runRows.row(id) as Cell
+                const view = () => runStateView(text(run().state))
+                const opened = () => openRun() === id
+                return (
+                  <div role="listitem">
+                    <button
+                      type="button"
+                      class="lz-automata-run"
+                      aria-expanded={opened()}
+                      title={zonedTime(Number(run().due_at), props.automata.timezone)}
+                      onClick={() => setOpenRun(opened() ? undefined : id)}
+                    >
+                      <StateGlyph ui={Ui} view={view()} />
+                      <span class="lz-automata-run-state">{view().word}</span>
+                      <span class="lz-automata-clip lz-automata-weak">{counts(run())}</span>
+                      <span class="lz-automata-weak">{duration(run())}</span>
+                      <span class="lz-automata-weak">
+                        {relativeTime(Number(run().ended_at ?? run().created_at), props.now)}
+                      </span>
+                    </button>
+                    <Show when={opened()}>
+                      <RunDetail
+                        ctx={props.ctx}
+                        connection={props.connection}
+                        automataID={props.automata.id}
+                        run={run()}
+                        timezone={props.automata.timezone}
+                        commands={props.commands}
+                        showArtifact={setOpenArtifact}
+                      />
+                    </Show>
+                  </div>
+                )
+              }}
+            </For>
+          </div>
+          <Show when={runs.after() !== 0}>
+            <Ui.Button size="small" variant="ghost-muted" onClick={() => setPages(pages() + 1)}>
+              Earlier runs
+            </Ui.Button>
+          </Show>
+        </Show>
+      </Section>
+      <Disclosure label="Prompt">
+        <Ui.Markdown text={config().prompt} />
+      </Disclosure>
+      <Disclosure label="Identifiers">
+        <Identifiers
+          items={[
+            { label: "Automata", value: props.automata.id },
+            { label: "Revision", value: String(props.automata.revision) },
+            { label: "Task", value: config().taskID },
+          ]}
+        />
+      </Disclosure>
+    </div>
+  )
+}

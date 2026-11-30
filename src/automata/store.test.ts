@@ -264,7 +264,9 @@ test("the panel's streams show configuration, history in pages, links and artifa
     artifacts: 1,
   })
   const linked = await rows(f, AUTOMATA_SOURCES.links, { runID: run.id }, "created")
+  const [held] = f.store.artifacts(id)
   expect(linked.rows.map((row) => [row.kind, row.target_id])).toEqual([
+    ["artifact", held!.id],
     ["session", run.session_id],
     ["task", submitted.id],
   ])

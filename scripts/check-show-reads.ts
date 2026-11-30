@@ -25,6 +25,11 @@ const STREAMS_CONTRACT = "Streams"
 export const ALLOWED: Record<string, string> = {
   "Budget.read":
     "budget widget status: today's spend and ceiling of one project, a few counter rows",
+  "AutomataRpc.save": "write: create or edit one Automata",
+  "AutomataRpc.setState": "write: pause, resume, archive or restore one Automata",
+  "AutomataRpc.run": "command: start one run, answered by its identity",
+  "AutomataRpc.stop": "command: stop one run",
+  "AutomataRpc.discardLocation": "command: delete one retained run folder",
   "LocalInference.settings": "local-inference settings toggles: one small settings record",
   "LocalInference.configure": "write: local-inference settings",
   "LocalInference.ask": "command: one inference request, answered by its result",
