@@ -48,7 +48,7 @@ path and reason.
   replay, cross-session effects, or premature acceptance.
 - **Negative probe:** The scripted transport can suppress the tool result in
   the subsequent provider prompt. The scheduler assertion then fails at
-  `native-scheduler.scenario.ts:243`.
+  the tool-result assertion in `native-scheduler.scenario.ts`.
 
 ## Commands and observed results
 
