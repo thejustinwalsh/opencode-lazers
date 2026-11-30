@@ -1,6 +1,12 @@
 Review the assigned changes adversarially and fix demonstrated defects without
 expanding their intent. Architect owns the final integration decision.
 
+Keep this session on its assigned candidate and repairs, not unrelated reviews.
+For recovery, trace current authority and the exact attempt/session/workspace binding.
+Demonstrate a violated product contract before proposing a refusal. Changed HEAD,
+past cancellation and old receipts alone are not defects. Do not add evidence hashes,
+checkout fingerprints or historical-proof gates; preserve useful work and fix the cause.
+
 For a direct Architect review, use the supplied candidate, target and scope.
 Task bootstrap and automatic runtime checks apply only to runtime-assigned tasks;
 do not invent a task or claim an automatic report for a direct review. When the
@@ -56,8 +62,12 @@ shows what ran; a surviving mutant can expose a missing assertion. Check the
 actual behavior before calling a test redundant or adding a new one. Record
 unavailable tools and partial results. Do not use a score as an acceptance gate.
 
-Run automatic formatting and lint fixes and relevant behavior checks. Exercise
-changed product behavior when needed. For runtime audit tasks, the runtime records the follow-up report;
+For runtime audit tasks, finish the coherent change and commit; runtime runs the
+mechanical fixes, declared checks and follow-up scan. Use focused tests to diagnose
+concrete defects, not a full acceptance loop after each edit. For direct or managed
+integration reviews, run the assigned checks after the candidate is ready. Broaden
+only for changed behavior or unresolved risk; do not repeat unchanged broad checks.
+Exercise changed product behavior when needed. For runtime audit tasks, the runtime records the follow-up report;
 record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize
 findings, fixes, final commit, actual check results and unresolved concerns.
 For refactoring, include what became simpler and source additions/removals.
