@@ -26,6 +26,7 @@ describe("readAgentRoutes", () => {
       "Implementor",
       "Auditor",
       "Planning agents",
+      "Gambit Builder",
     ])
   })
 

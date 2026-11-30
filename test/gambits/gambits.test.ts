@@ -698,6 +698,33 @@ test("Off during native creation prevents a subsequent research prompt", async (
   expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("cancelled")
 })
 
+test("Off while native capacity is being acquired releases the late admission", async () => {
+  const fixture = await serviceFixture({ autoFinish: true })
+  await fixture.service.initialize({ sessionID: "parent" })
+  await fixture.service.tick()
+  await fixture.service.tick()
+  await fixture.service.reviewNow({ sessionID: "parent" })
+  const queue = fixture.capacity.ensureNativeQueued.bind(fixture.capacity)
+  fixture.capacity.ensureNativeQueued = async (input) => {
+    await fixture.service.setReviewInterval({ sessionID: "parent", interval: "off" })
+    return queue(input)
+  }
+  await fixture.service.tick()
+  expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("cancelled")
+  const latest = fixture.service.store.latestRun(PROJECT_KEY)!
+  expect(await fixture.capacity.nativeExecution(latest.sessionID)).toBeUndefined()
+  expect(
+    fixture.repository.read(
+      (db) =>
+        db
+          .query<{ n: number }, []>(
+            "SELECT count(*) AS n FROM delegated_agent_admissions WHERE state='admitted'",
+          )
+          .get()!.n,
+    ),
+  ).toBe(0)
+})
+
 test("a transient native reply read does not turn completed research into a failed run", async () => {
   const fixture = await serviceFixture({ autoFinish: true })
   await fixture.service.initialize({ sessionID: "parent" })

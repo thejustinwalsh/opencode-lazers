@@ -399,7 +399,10 @@ export class GambitService {
   }
 
   private async cancelRun(run: GambitRun, reason: string) {
-    if (["queued", "waiting-capacity", "deferred-no-parent"].includes(run.state)) {
+    if (["queued", "waiting-capacity"].includes(run.state)) {
+      this.store.patchRun(run.id, { error: reason })
+      this.store.moveRun(run.id, "cancelling", { reason })
+      if (!(await this.deps.host.stop(run.sessionID, run.messageID))) return
       if (run.capacityRequestID)
         await this.deps.capacity.releaseNativeRequest(run.capacityRequestID).catch(() => false)
       this.store.patchRun(run.id, { error: reason })
@@ -570,6 +573,7 @@ export class GambitService {
     }
     const requestID = await this.ensureAdmission(current, observation.id)
     await this.deps.capacity.bindNativeChild(requestID, observation.id)
+    if (!(await this.admissionStillWanted(current, requestID))) return
     if (current.state === "queued") {
       this.store.moveRun(current.id, "waiting-capacity", {
         sessionID: observation.id,
@@ -606,6 +610,7 @@ export class GambitService {
       requestID = await this.ensureAdmission(run, existingSessionID, true)
       admitted = await this.deps.capacity.tryAdmitNative(requestID)
     }
+    if (!(await this.admissionStillWanted(run, requestID))) return undefined
     if (admitted === "admitted" || admitted === "already-admitted") return requestID
     if (run.state === "queued")
       this.store.moveRun(run.id, "waiting-capacity", { capacityRequestID: requestID })
@@ -649,6 +654,13 @@ export class GambitService {
       !this.disposed &&
       ["queued", "waiting-capacity", "creating"].includes(this.store.run(run.id)!.state)
     )
+  }
+
+  private async admissionStillWanted(run: GambitRun, requestID: string) {
+    if (this.launchable(run)) return true
+    if (!this.disposed && this.store.run(run.id)?.state !== "cancelling")
+      await this.deps.capacity.releaseNativeRequest(requestID)
+    return false
   }
 
   private async parentAvailableForCreation(

@@ -16,7 +16,10 @@ test("Builder admission, queued-input cancellation and result reads use the publ
     nativeReply: true,
     nativeInitialization: true,
     lostAcknowledgementRecovered: true,
-    scriptedCalls: 4,
+    scriptedCalls: 7,
     unpromptedCreationResumed: true,
+    nativeSourceTool: true,
+    nativeSupplement: true,
+    nativeExactVariant: true,
   })
 })

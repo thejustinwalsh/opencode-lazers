@@ -168,8 +168,22 @@ const planningRunMachine = defineLifecycle("lazers-planning-run", "starting", {
 })
 /** A native Gambit Builder execution, including durable deferral and cancellation boundaries. */
 const gambitRunMachine = defineLifecycle("lazers-gambit-run", "queued", {
-  queued: ["waiting-capacity", "deferred-no-parent", "failed", "cancelled", "completed"],
-  "waiting-capacity": ["waiting-capacity", "creating", "deferred-no-parent", "failed", "cancelled"],
+  queued: [
+    "waiting-capacity",
+    "deferred-no-parent",
+    "failed",
+    "cancelled",
+    "completed",
+    "cancelling",
+  ],
+  "waiting-capacity": [
+    "waiting-capacity",
+    "creating",
+    "deferred-no-parent",
+    "failed",
+    "cancelled",
+    "cancelling",
+  ],
   "deferred-no-parent": ["queued", "cancelled"],
   creating: ["running", "deferred-no-parent", "partial", "failed", "cancelling", "cancelled"],
   running: ["running", "completed", "partial", "failed", "cancelling"],

@@ -21,6 +21,9 @@ import { DelegatedAgentCapacity } from "../../src/runner/delegated-agent-capacit
 import { ProjectIndex } from "../../src/context/index.ts"
 import { nativeContextPermission } from "../../src/context/tools.ts"
 import { GambitService } from "../../src/gambits/service.ts"
+import { registerProject } from "../../src/project-key.ts"
+import { writeProjectAgentSupplement } from "../../src/projects/agent-instructions/store.ts"
+import { registerProjectAgentInstructionDelivery } from "../../src/projects/agent-instructions/delivery.ts"
 
 const root = mkdtempSync(join(tmpdir(), "gambit-native-"))
 for (const path of ["work", "config", "data", "cache"]) mkdirSync(join(root, path))
@@ -28,19 +31,48 @@ process.env.XDG_DATA_HOME = join(root, "data")
 process.env.XDG_CACHE_HOME = join(root, "cache")
 let calls = 0
 let parentReports = 0
+let nativeSourceReplies = 0
+const researchPath = join(root, "work", "probe.txt")
+writeFileSync(researchPath, "NATIVE-RESEARCH-SOURCE")
 globalThis.fetch = Object.assign(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(input, init)
     assert.ok(request.url.startsWith("https://provider.example/"), request.url)
     const body = await request.text()
-    if (body.includes("You research the packages and APIs")) calls++
-    else if (body.includes("<background-result")) parentReports++
+    const builder = body.includes("You research the packages and APIs")
+    if (builder && body.includes("Observed package inventory"))
+      assert.ok(body.includes("PINNED-BUILDER-SUPPLEMENT"))
+    const sourceRead = (
+      JSON.parse(body) as { messages: { role: string; content?: unknown }[] }
+    ).messages.some(
+      (message) =>
+        message.role === "tool" &&
+        JSON.stringify(message.content).includes("NATIVE-RESEARCH-SOURCE"),
+    )
+    if (builder) {
+      calls++
+      if (sourceRead) nativeSourceReplies++
+    } else if (body.includes("<background-result")) parentReports++
     else throw new Error("Unexpected model request")
+    const tools = builder && !sourceRead
+    const delta = tools
+      ? {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_read",
+              type: "function",
+              function: { name: "read", arguments: JSON.stringify({ path: researchPath }) },
+            },
+          ],
+        }
+      : { role: "assistant", content: '{"selections":[],"candidates":[]}' }
     return new Response(
-      [{ role: "assistant", content: '{"selections":[],"candidates":[]}' }, {}]
+      [delta, {}]
         .map(
           (delta, index) =>
-            `data: ${JSON.stringify({ id: "probe", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: index ? "stop" : null }] })}\n\n`,
+            `data: ${JSON.stringify({ id: "probe", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: index ? (tools ? "tool_calls" : "stop") : null }] })}\n\n`,
         )
         .join("") + "data: [DONE]\n\n",
       { headers: { "content-type": "text/event-stream" } },
@@ -54,7 +86,7 @@ const directory = join(root, "work")
 let ctx: Plugin.Context | undefined
 let repository: TaskRepository | undefined
 let index: ProjectIndex | undefined
-const route = { providerID: "custom", id: "m" }
+const route = { providerID: "custom", id: "m", variant: "high" }
 try {
   const sdk = await Effect.runPromise(
     OpenCode.create({
@@ -157,6 +189,10 @@ try {
     title: "Gambit probe",
     runID: "probe",
   })
+  assert.equal(
+    (await Effect.runPromise(ctx.session.get({ sessionID: Session.ID.make(id) }))).model?.variant,
+    "high",
+  )
   await host.prompt({ sessionID: id, messageID, text: "Return the empty result." })
   await Effect.runPromise(sdk.experimental.session.wait({ sessionID: Session.ID.make(id) }))
   assert.equal((await host.observe(id, messageID)).found, true)
@@ -167,7 +203,7 @@ try {
   // Replaying the same input reconciles native admission, including its inbox, not another turn.
   await host.prompt({ sessionID: id, messageID, text: "Return the empty result." })
   await Effect.runPromise(sdk.experimental.session.wait({ sessionID: Session.ID.make(id) }))
-  assert.equal(calls, 1)
+  assert.equal(calls, 2)
   assert.equal(await host.hasPrompt(id, messageID), true)
   assert.equal((await host.reply(id))?.text, '{"selections":[],"candidates":[]}')
   const queuedID = `msg_${crypto.randomUUID().replaceAll("-", "")}`
@@ -185,7 +221,7 @@ try {
   )
   assert.equal(await host.stop(id, queuedID), true)
   assert.equal((await native.session.inbox.list({ sessionID: id })).length, 0)
-  assert.equal(calls, 1)
+  assert.equal(calls, 2)
   await Effect.runPromise(
     sdk.session.synthetic({
       sessionID: Session.ID.make(id),
@@ -198,7 +234,7 @@ try {
     ((await host.observe(id, messageID)) as { inputState?: string }).inputState,
     "settled",
   )
-  assert.equal(calls, 2)
+  assert.equal(calls, 3)
   // The production coordinator, index permission, SQLite and shared capacity, not a fake host.
   mkdirSync(join(directory, "src"))
   writeFileSync(join(directory, "src", "main.js"), 'import { createSignal } from "solid-js"\n')
@@ -215,6 +251,21 @@ try {
   )
   repository = new TaskRepository(join(root, "tasks.sqlite"), directory)
   new RunnerStore(repository)
+  const registered = await registerProject(repository, {
+    directory,
+    opencodeProjectID: String(parent.projectID),
+  })
+  writeProjectAgentSupplement(repository, {
+    projectKey: registered.key,
+    agentID: "gambit-builder",
+    expectedRevision: 0,
+    instructions: "PINNED-BUILDER-SUPPLEMENT",
+  })
+  await Effect.runPromise(
+    registerProjectAgentInstructionDelivery(ctx, repository, String(parent.projectID)).pipe(
+      Effect.provideService(Scope.Scope, scope),
+    ),
+  )
   const capacity = new DelegatedAgentCapacity(repository, "probe")
   index = new ProjectIndex(
     directory,
@@ -262,7 +313,7 @@ try {
     }),
   )
   assert.equal(await capacity.nativeExecution(run.sessionID), undefined)
-  assert.equal(calls, 3)
+  assert.equal(calls, 5)
   await restarted.initialize({ sessionID: String(parent.id) })
   const unprompted = restarted.store.openRun("probe")!
   const create = host.create.bind(host)
@@ -282,7 +333,8 @@ try {
   )
   await replacement.tick()
   assert.equal(replacement.store.latestRun("probe")?.state, "completed")
-  assert.equal(calls, 4)
+  assert.equal(calls, 7)
+  assert.ok(nativeSourceReplies >= 3)
   console.log(
     JSON.stringify({
       nativePrompt: true,
@@ -291,6 +343,9 @@ try {
       lostAcknowledgementRecovered: true,
       scriptedCalls: calls,
       unpromptedCreationResumed: true,
+      nativeSourceTool: true,
+      nativeSupplement: true,
+      nativeExactVariant: true,
       parentReports,
     }),
   )
