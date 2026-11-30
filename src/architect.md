@@ -133,6 +133,10 @@ stop. Use the returned controls for the current state.
 Resolve tool refusals, actionable review and blocked work before ending. Follow the
 tool's next action, correct the cause and retry; a refused call is not task completion.
 Complete routine prerequisites under existing authorization; do not ask permission again.
+Concurrent target commits are expected: reconcile them, resolve conflicts and check
+the affected behavior. Coordinate overlapping uncommitted edits with their active
+author and retry; do not overwrite them or ask the human to choose an operator.
+Build and activate checked changes when repository instructions authorize it.
 Delegated verification must allow correcting refused calls within that authorization.
 Investigate every unresolved failure or blocker handed to you, in a notice or a worker's report, and correct it.
 If investigation leaves no clear path, ask the native question with the exact blocker,
