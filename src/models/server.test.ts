@@ -1872,6 +1872,9 @@ test("an archived session of this project reads Models as a live one; a change g
     ).toMatchObject({ message: ARCHIVED_SESSION_MESSAGE })
     // A change gets the plain reason, not a scope error.
     await expect(authorize("lz-configure-models")).rejects.toThrow(ARCHIVED_SESSION_MESSAGE)
+    // Unarchiving in OpenCode takes effect on the next call without LAZERS state repair.
+    harness.setActor({ ...archived, time: {} })
+    expect(await authorize("lz-configure-models")).toMatchObject({ id: "ses-native" })
     // A session of another project, or one without an agent, still reads nothing.
     harness.setActor({ ...archived, projectID: "foreign-project" })
     await expect(authorize("lz-read-model-decision")).rejects.toThrow("Models scope is unavailable")

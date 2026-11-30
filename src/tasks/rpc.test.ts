@@ -17,6 +17,7 @@ import { registerTaskReads } from "./rpc.ts"
 import { getTaskDetail } from "./stream-query.ts"
 import { taskInstructions } from "./instructions.ts"
 import { registerTaskTools } from "../tools.ts"
+import { installRequiredDatabase } from "../storage/installation/required.ts"
 
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
 
@@ -187,6 +188,11 @@ test("RPC invalidations catch independent connections and retry transient read a
 test("native advice attachment is Architect-only, replay-safe, and returned through task reads", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-advice-rpc-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), "/project")
+  installRequiredDatabase(repository, {
+    projectDirectory: "/project",
+    projectID: "project",
+    options: {},
+  })
   const task = repository.insert({
     schemaVersion: 1,
     id: crypto.randomUUID(),
@@ -479,14 +485,20 @@ test("Start RPC checks actor ownership and native permission before entering run
     expect(checks).toHaveLength(2)
     expect(starts).toBe(1)
 
+    // The host's next observation is authoritative; no local unarchive transition is needed.
+    actor = { ...actor!, archived: false }
+    expect(await Effect.runPromise(invokeStart!(input))).toMatchObject({ status: "started" })
+    expect(checks).toHaveLength(3)
+    expect(starts).toBe(2)
+
     actor = null
     const missing = await Effect.runPromise(invokeStart!(input)).then(
       () => null,
       (error: unknown) => error,
     )
     expect(missing).toBeInstanceOf(Error)
-    expect(checks).toHaveLength(2)
-    expect(starts).toBe(1)
+    expect(checks).toHaveLength(3)
+    expect(starts).toBe(2)
   } finally {
     repository.close()
     rmSync(directory, { recursive: true, force: true })

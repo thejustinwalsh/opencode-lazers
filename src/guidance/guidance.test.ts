@@ -189,6 +189,7 @@ test("Architect handoff shows current work instead of source-scan bookkeeping", 
     JSON.stringify({
       status: "architect-handoff",
       label: "Finish Changes",
+      predecessorSessionID: "previous-architect",
       planIDs: ["closed-plan", "current-plan"],
       workPlanIDs: ["current-plan"],
       sourceCoverage: { cursor: "internal-cursor", complete: false },
@@ -202,4 +203,6 @@ test("Architect handoff shows current work instead of source-scan bookkeeping", 
   expect(notice).not.toContain("internal-cursor")
   expect(notice).not.toContain("scans remain required")
   expect(notice).not.toContain("do not restart")
+  expect(notice).toContain("Previous session: previous-architect")
+  expect(notice).not.toContain("archived")
 })
