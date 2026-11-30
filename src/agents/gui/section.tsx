@@ -1,10 +1,31 @@
 import { Plugin, bindPlugin } from "@opencode/plugin/gui"
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
-import { Projects, type ProjectAgentInstructionView } from "../../projects/contract.ts"
+import {
+  Projects,
+  type ProjectAgentInstructionOutcome,
+  type ProjectAgentInstructionView,
+} from "../../projects/contract.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
 type Agent = { id: string; name: string; mode: string; hidden: boolean; instructions?: unknown }
 type Draft = { text: string; revision: number; view: ProjectAgentInstructionView }
+
+function savedDraft(
+  result: ProjectAgentInstructionOutcome,
+  latest: Draft | undefined,
+  previous: Draft,
+  text: string,
+): Draft | undefined {
+  if (result.ok)
+    return {
+      text: latest?.text === previous.text ? text : (latest?.text ?? text),
+      revision: result.view.revision,
+      view: result.view,
+    }
+  if (result.current && latest)
+    return { ...latest, revision: result.current.revision, view: result.current }
+  return undefined
+}
 
 /** Drafts are window-local, never an alternative persistence authority. */
 export function setupAgents(ctx: Ctx) {
@@ -123,23 +144,12 @@ export function setupAgents(ctx: Ctx) {
           },
           options(s),
         )
-        const latest = drafts.get(key)
-        if (result.ok) {
-          const next = {
-            text: latest?.text === current.text ? text : (latest?.text ?? text),
-            revision: result.view.revision,
-            view: result.view,
-          }
+        const next = savedDraft(result, drafts.get(key), current, text)
+        if (next) {
           drafts.set(key, next)
           if (identity() === key) setDraft(next)
-        } else {
-          if (result.current && latest) {
-            const next = { ...latest, revision: result.current.revision, view: result.current }
-            drafts.set(key, next)
-            if (identity() === key) setDraft(next)
-          }
-          if (identity() === key) setError(result.message)
         }
+        if (!result.ok && identity() === key) setError(result.message)
       } catch (cause) {
         if (identity() === key) setError(`Could not save instructions: ${String(cause)}`)
       } finally {

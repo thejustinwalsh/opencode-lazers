@@ -51,10 +51,18 @@ export function setupCapacity(ctx: Ctx) {
       try {
         const result = await call()
         setError(result.ok ? "" : (result.message ?? "Could not save capacity."))
+        return result.ok
       } catch (cause) {
         setError(`Could not save capacity: ${String(cause)}`)
+        return false
       }
     }
+    const forgetDraft = (key: string) =>
+      setDrafts((all) => {
+        const next = { ...all }
+        delete next[key]
+        return next
+      })
     const parse = (key: string): number | null | undefined => {
       const text = drafts()[key]?.trim()
       if (!text) return null
@@ -88,6 +96,7 @@ export function setupCapacity(ctx: Ctx) {
               ? { kind: "global" as const }
               : { kind: "project" as const, key: project() }
             const save = () => {
+              if (drafts()[key] === undefined) return
               const value = parse(key)
               if (value === undefined) return
               void write(() =>
@@ -142,7 +151,8 @@ export function setupCapacity(ctx: Ctx) {
                   <Show when={root}>
                     <Ui.Button
                       size="small"
-                      onClick={() =>
+                      onClick={() => {
+                        const before = drafts()[key]
                         void write(() =>
                           rpc().clearRootCapacity(
                             {
@@ -152,8 +162,10 @@ export function setupCapacity(ctx: Ctx) {
                             },
                             options,
                           ),
-                        )
-                      }
+                        ).then((ok) => {
+                          if (ok && drafts()[key] === before) forgetDraft(key)
+                        })
+                      }}
                     >
                       Inherit
                     </Ui.Button>
@@ -176,6 +188,7 @@ export function setupCapacity(ctx: Ctx) {
             <Ui.Button
               size="small"
               onClick={() => {
+                if (drafts().rootDefault === undefined) return
                 const value = parse("rootDefault")
                 if (value !== undefined)
                   void write(() =>
