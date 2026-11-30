@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { fingerprint } from "../identity.ts"
 import { attemptModel } from "./attempt-model.ts"
+import { attemptWorkerAgent } from "./worker-agent.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import { changeModelEffect } from "./model-change-effect.ts"
 import { sameModelSnapshot } from "./model-route.ts"
@@ -61,6 +62,8 @@ export async function changePlanModel(
     .findLast((candidate) => candidate.task_id === command.taskID)
   if (!attempt || attempt.id !== command.attemptID)
     throw new Error("Model change requires the exact latest retained attempt")
+  const agentID = attemptWorkerAgent(attempt.policy)
+  if (!agentID) throw new Error("Model change requires the attempt's recorded native agent")
   const pending = store
     .effects(plan.id)
     .find(
@@ -128,7 +131,7 @@ export async function changePlanModel(
       sessionID: attempt.session_id,
       projectID: core.projectID,
       directory: attempt.workspace,
-      owner: { kind: "attempt", id: attempt.id },
+      owner: { kind: "attempt", id: attempt.id, agentID },
       inputID,
       from: expected,
       to: model,

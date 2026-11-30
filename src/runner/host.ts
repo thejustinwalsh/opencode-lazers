@@ -271,7 +271,7 @@ export type OwnedModelSwitch = {
   sessionID: string
   projectID: string
   directory: string
-  owner: { kind: "attempt" | "review"; id: string }
+  owner: { kind: "attempt"; id: string; agentID: string } | { kind: "review"; id: string }
   inputID: string
   from: ModelPolicy
   to: ModelPolicy
