@@ -7,13 +7,14 @@ import {
 } from "../../src/streams/sources/trajectory-agent-attempts-ref.ts"
 import { frameSize, writeFrame } from "../../src/streams/frame.ts"
 import { mountTrajectory } from "./trajectory-entry.ts"
+import { rpcStreamsTransport, type StreamsRpc } from "../../src/streams/gui.ts"
 
 export function mountAttempts(
   root: HTMLElement,
   rows: Record<string, unknown>[],
   indexState = "ready",
+  live?: { rpc: Omit<StreamsRpc, "events">; projectDirectory: string },
 ) {
-  const model = mountTrajectory()
   const streams = new Map<string, string>()
   let seq = 0
   const frame = (source: string) => {
@@ -33,7 +34,7 @@ export function mountAttempts(
     )
     return { seq, data: btoa(String.fromCharCode(...bytes)) }
   }
-  const rpc = {
+  const mock = {
     open: async (input: { stream: string; source: string }) => {
       streams.set(input.stream, input.source)
       return frame(input.source)
@@ -51,13 +52,28 @@ export function mountAttempts(
       }),
     },
   }
+  const rpc = live ? { ...live.rpc, events: mock.events } : mock
+  const projectDirectory = live?.projectDirectory ?? "/project"
+  const signal = new AbortController().signal
+  const model = mountTrajectory(
+    undefined,
+    "project",
+    live && {
+      projectDirectory,
+      transport: rpcStreamsTransport(() => rpc as StreamsRpc, signal),
+    },
+  )
   const client = {
     rpc: () => rpc,
-    project: { list: async () => [{ id: "project", canonical: "/project" }] },
+    project: { list: async () => [{ id: "project", canonical: projectDirectory }] },
   }
-  const session = { id: "s", server: { id: "server", client }, location: { directory: "/project" } }
+  const session = {
+    id: "s",
+    server: { id: "server", client },
+    location: { directory: projectDirectory },
+  }
   const ctx = {
-    signal: new AbortController().signal,
+    signal,
     ui: {
       SettingsRow: (props: { title: JSX.Element; description?: JSX.Element }) => (
         <section>
@@ -77,7 +93,11 @@ export function mountAttempts(
         session={session as never}
         agentID="custom"
         open={(_session, target) =>
-          model.model.selectTarget({ ...target, reference: target.taskID, requestID: "clicked" })
+          model.model.selectTarget({
+            ...target,
+            reference: target.taskID,
+            requestID: crypto.randomUUID(),
+          })
         }
       />
     ),

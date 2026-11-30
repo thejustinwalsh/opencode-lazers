@@ -101,7 +101,11 @@ export function AssignmentsView(props: {
         skeleton="rows"
       />
       <Show when={assignStatus.showContent()}>
-        <Show when={assignmentPersona() && assignmentNative()}>
+        <Show
+          when={
+            assignmentPersona() && assignmentPersona() !== "lazers-planning" && assignmentNative()
+          }
+        >
           <button type="button" onClick={() => props.openAgentSettings?.(assignmentPersona()!)}>
             Configure this agent
           </button>
@@ -126,7 +130,11 @@ export function AssignmentsView(props: {
                   }}
                 >
                   <Ui.Icon
-                    name={agentIcons[agent.agentID as keyof typeof agentIcons] ?? "code"}
+                    name={
+                      Object.hasOwn(agentIcons, agent.agentID)
+                        ? agentIcons[agent.agentID as keyof typeof agentIcons]
+                        : "code"
+                    }
                     size="small"
                   />
                   <strong>{agent.label}</strong>

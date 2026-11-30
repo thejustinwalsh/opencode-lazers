@@ -68,7 +68,7 @@ function AttemptRows(props: {
   const transport = rpcStreamsTransport(
     () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
     props.ctx.signal,
-    { location: { directory: props.session.location!.directory } },
+    { location: { directory: props.project.project } },
   )
   const filter = () => ({
     sessionID: props.session.id,
@@ -112,7 +112,7 @@ function AttemptRows(props: {
           >
             No recorded attempts for this agent.
           </Show>
-          <For each={attempts.items()}>
+          <For each={attempts.loaded() ? attempts.items() : []}>
             {(row) => (
               <div>
                 <span>

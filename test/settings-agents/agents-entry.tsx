@@ -6,7 +6,7 @@ import { setupAgents } from "../../src/agents/gui/section.tsx"
 
 export function mountAgents(
   root: HTMLElement,
-  options?: { deferRead?: boolean; deferWrite?: boolean },
+  options?: { deferRead?: boolean; deferWrite?: boolean; normalizeClear?: boolean },
 ) {
   const writes: Record<string, unknown>[] = []
   let finishRead: (() => void) | undefined
@@ -24,9 +24,13 @@ export function mountAgents(
     effectiveInstructions: `packaged\nnative\n${supplement ?? ""}`,
   })
   const client = {
+    project: { list: async () => [{ id: "project", canonical: "/repo" }] },
     agent: {
-      list: async () => ({
-        data: [{ id: "custom", name: "Custom", mode: "subagent", hidden: false }],
+      list: async (input: { location: { directory: string } }) => ({
+        data:
+          input.location.directory === "/repo"
+            ? [{ id: "custom", name: "Custom", mode: "subagent", hidden: false }]
+            : [],
       }),
     },
     rpc: () => ({
@@ -50,16 +54,24 @@ export function mountAgents(
           })
         if (input.expectedRevision !== revision)
           return { ok: false, refusal: "REVISION_CONFLICT", message: "Conflict", current: view() }
-        supplement = input.instructions
+        supplement =
+          options?.normalizeClear && !input.instructions?.trim() ? null : input.instructions
         revision++
         return { ok: true, view: view() }
       },
     }),
   }
-  const session = { id: "s", server: { id: "server", client }, location: { directory: "/repo" } }
+  const session = {
+    id: "s",
+    server: { id: "server", client },
+    location: { directory: "/repo.worktrees/worker" },
+  }
   const otherView = () => ({ ...view(), projectKey: "q", supplement: "other", revision: 7 })
   const otherClient = {
-    agent: client.agent,
+    project: { list: async () => [{ id: "other-project", canonical: "/other" }] },
+    agent: {
+      list: async () => ({ data: [{ id: "custom", name: "Custom", mode: "subagent" }] }),
+    },
     rpc: () => ({
       setupStatus: async () => ({ ok: true, key: "q", code: "OTHER" }),
       agentInstructions: async () => ({ ok: true, view: otherView() }),

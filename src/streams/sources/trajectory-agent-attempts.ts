@@ -1,4 +1,5 @@
 import { defineSource } from "../source.ts"
+import { WorkerAgent } from "../../runner/worker-agent.ts"
 import {
   ATTEMPT_AGENT_PROJECTION,
   ATTEMPT_AGENT_TABLE,
@@ -13,13 +14,7 @@ async function authorize(
   input: AgentAttemptsFilter,
   context: import("../source.ts").StreamContext,
 ) {
-  if (
-    !input.sessionID ||
-    typeof input.agentID !== "string" ||
-    !input.agentID.length ||
-    input.agentID.length > 200 ||
-    !context.assertAction
-  )
+  if (!input.sessionID || !WorkerAgent.safeParse(input.agentID).success || !context.assertAction)
     throw new Error("Trajectory scope is unavailable")
   await context.assertAction(input.sessionID, "lz-inspect-trajectory")
   return { ...input, projectDirectory: context.projectDirectory }
@@ -46,7 +41,7 @@ export const trajectoryAgentAttemptsSource = defineSource({
   columns: agentAttemptColumns,
 })
 
-export const trajectoryAgentAttemptStatusSource = defineSource({
+defineSource({
   name: "trajectory.agent-attempt-status",
   table: "projection_state",
   key: ["name"],

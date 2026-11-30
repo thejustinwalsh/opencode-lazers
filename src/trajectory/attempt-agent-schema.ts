@@ -3,16 +3,39 @@ import type { Database } from "bun:sqlite"
 export const ATTEMPT_AGENT_TABLE = "trajectory_attempt_agent"
 export const ATTEMPT_AGENT_PROJECTION = "trajectory-attempt-agent"
 
+// JSON.parse uses the last duplicate member. NULL type here means absent, not JSON null.
+const lastMember = (json: string, key: string) => `
+  SELECT type,value,id FROM json_each(${json}) WHERE key='${key}'
+  UNION ALL SELECT NULL,NULL,-1 ORDER BY id DESC LIMIT 1`
+
+// WorkerAgent and SQLite both count code points, but SQLite length stops at NUL.
+// For those strings count UTF-8 leaders (at most four bytes per code point).
+const validAgentLength = `CASE
+    WHEN instr(field.value,char(0)) = 0 THEN length(field.value) BETWEEN 1 AND 200
+    WHEN length(CAST(field.value AS BLOB)) <= 200 THEN 1
+    WHEN length(CAST(field.value AS BLOB)) > 800 THEN 0
+    ELSE (
+      WITH RECURSIVE bytes(hex, pos, units) AS (
+        SELECT hex(field.value),1,0
+        UNION ALL
+        SELECT hex,pos+2,units+(substr(hex,pos,1) NOT GLOB '[89AB]')
+        FROM bytes WHERE pos <= length(hex) AND units <= 200
+      )
+      SELECT max(units) <= 200 FROM bytes
+    ) END`
+
 // Matches attemptWorkerAgent: only an absent agent on a valid default owning plan can fall back.
 const identity = `CASE WHEN json_valid(a.policy) THEN CASE
-  WHEN json_type(a.policy) != 'object' THEN NULL
-  WHEN json_type(a.policy,'$.agent') IS NOT NULL THEN CASE
-    WHEN json_type(a.policy,'$.agent') = 'text'
-      AND length(json_extract(a.policy,'$.agent')) BETWEEN 1 AND 200
-      THEN json_extract(a.policy,'$.agent') END
-  WHEN json_valid(p.body) THEN CASE WHEN json_type(p.body) = 'object' AND
-    (json_type(p.body,'$.workerAgent') IS NULL OR json_extract(p.body,'$.workerAgent') = 'lazers-implementor')
-    THEN 'lazers-implementor' END
+  WHEN json_type(a.policy) = 'object' THEN (
+    SELECT CASE
+      WHEN field.type = 'text' AND (${validAgentLength}) THEN field.value
+      WHEN field.type IS NULL AND json_valid(p.body) THEN CASE
+        WHEN json_type(p.body) = 'object' AND (
+          SELECT type IS NULL OR (type = 'text' AND value = 'lazers-implementor')
+          FROM (${lastMember("p.body", "workerAgent")})
+        ) THEN 'lazers-implementor' END
+    END FROM (${lastMember("a.policy", "agent")}) AS field
+  )
   END END`
 
 /** Selects a bounded set of source attempts. Triggers and backfill share the same derivation. */

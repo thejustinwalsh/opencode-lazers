@@ -25,7 +25,7 @@ import { summaryOf } from "../tasks/summary-row.ts"
 import { createKeyed, createLatest, usePanel } from "@opencode/plugin/gui"
 import { createPanelStatus } from "../panel-status.tsx"
 import type { PanelProps } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import type { Accessor, JSX } from "solid-js"
 import { Models } from "./contract.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
@@ -350,13 +350,14 @@ export function createModelsController(props: ModelsProps) {
             2 * READ_DEADLINE_MS,
           ),
         // The authoritative readback after a mapping write: one window of the assignments.
-        settings: (taskID, parent) =>
+        settings: (taskID, parent, requestedAgent) =>
           withReadDeadline(parent, async () => {
+            const agentID = requestedAgent ?? prefs().assignmentAgentID ?? undefined
             const rows = await readWindow(streams, modelAssignmentsRef, {
               filter: {
                 ...scope,
                 taskID: taskID ?? null,
-                ...(prefs().assignmentAgentID ? { agentID: prefs().assignmentAgentID! } : {}),
+                ...(agentID ? { agentID } : {}),
               },
               order: "subject",
               window: MODEL_ASSIGNMENTS_WINDOW,
@@ -365,7 +366,7 @@ export function createModelsController(props: ModelsProps) {
               rows as unknown as AssignmentLayerRow[],
               value.project,
               taskID ?? null,
-              prefs().assignmentAgentID ?? undefined,
+              agentID,
             )
           }),
         configure: (update, signal) =>
@@ -533,7 +534,7 @@ export function createModelsController(props: ModelsProps) {
             assignments.items() as unknown as AssignmentLayerRow[],
             value.project,
             untrack(selectedTaskID),
-            prefs().assignmentAgentID ?? undefined,
+            untrack(() => prefs().assignmentAgentID ?? undefined),
           ),
         )
       })
@@ -1298,14 +1299,19 @@ export function createModelsController(props: ModelsProps) {
     })
   }
   const clearConfirmedAssignmentWrite = () => state.clearConfirmedAssignmentWrite()
-  const selectAssignmentPersona = (persona: WorkerPersona, native = isAgentSubject(persona)) => {
+  const focusAssignment = (persona: WorkerPersona, native: boolean) => {
     assignmentPickerRequest++
     clearConfirmedAssignmentWrite()
     setAssignmentPrefill(undefined)
     setAssignmentPersona(persona)
     setAssignmentNative(native)
-    save({ assignmentAgentID: native ? persona : null })
+    if (native && assignmentScope() === "task") setAssignmentScope("project")
   }
+  const selectAssignmentPersona = (persona: WorkerPersona, native = isAgentSubject(persona)) =>
+    batch(() => {
+      focusAssignment(persona, native)
+      save({ assignmentAgentID: native ? persona : null })
+    })
   const selectAssignmentScope = (scope: ModelMappingTargetInput["scope"]) => {
     assignmentPickerRequest++
     clearConfirmedAssignmentWrite()
@@ -1320,6 +1326,8 @@ export function createModelsController(props: ModelsProps) {
   const assignmentWrite = () => {
     const write = visible()?.assignmentWrite
     return write?.persona === assignmentPersona() &&
+      (write.subjectKind === "native-agent" || isAgentSubject(write.persona)) ===
+        assignmentNative() &&
       (!write.target || write.target.scope === assignmentScope())
       ? write
       : undefined
@@ -1343,6 +1351,7 @@ export function createModelsController(props: ModelsProps) {
     const route = assignmentRoute()
     return Boolean(
       assignmentPersona() &&
+      assignmentSettings() &&
       visible()?.settings &&
       !visible()?.settingsLoading &&
       !visible()?.settingsError &&
@@ -1359,8 +1368,7 @@ export function createModelsController(props: ModelsProps) {
       () => prefs().assignmentAgentID,
       (requested) => {
         if (requested && (assignmentPersona() !== requested || !assignmentNative())) {
-          setAssignmentPersona(requested)
-          setAssignmentNative(true)
+          focusAssignment(requested, true)
           setAssignmentScope("project")
         }
       },
@@ -1377,8 +1385,16 @@ export function createModelsController(props: ModelsProps) {
       return
     }
     const layer = setting.layers[scope]
-    const carried = prefill?.persona === persona ? prefill : undefined
-    const key = `${panel.key}:${panel.settings.taskID ?? "project"}:${persona}:${scope}:${layer?.revision ?? 0}:${carried?.version ?? 0}`
+    const carried = !assignmentNative() && prefill?.persona === persona ? prefill : undefined
+    const key = JSON.stringify([
+      panel.key,
+      panel.settings.taskID,
+      persona,
+      assignmentNative(),
+      scope,
+      layer?.revision,
+      carried?.version,
+    ])
     if (key === lastAssignmentDraftKey) return
     lastAssignmentDraftKey = key
     setAssignmentRoute(
@@ -1567,14 +1583,17 @@ export function createModelsController(props: ModelsProps) {
     if (assignmentBlocked()) return
     assignmentPickerRequest++
     clearConfirmedAssignmentWrite()
-    setAssignmentPrefill((previous) => ({
-      persona,
-      route: { providerID: route.providerID, id: route.modelID, variant: route.variant ?? "" },
-      version: (previous?.version ?? 0) + 1,
-      ...(summary ? { summary } : {}),
-    }))
-    setAssignmentPersona(persona)
-    selectTab("assignments")
+    batch(() => {
+      setAssignmentPrefill((previous) => ({
+        persona,
+        route: { providerID: route.providerID, id: route.modelID, variant: route.variant ?? "" },
+        version: (previous?.version ?? 0) + 1,
+        ...(summary ? { summary } : {}),
+      }))
+      setAssignmentPersona(persona)
+      setAssignmentNative(false)
+      save({ tab: "assignments", assignmentAgentID: null })
+    })
   }
   const assignSelectedRoute = (persona: WorkerPersona) => {
     const configuration = selectedDecisionConfiguration()

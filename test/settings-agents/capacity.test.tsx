@@ -3,8 +3,10 @@ import { Window } from "happy-dom"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { Database } from "bun:sqlite"
-import { installAttemptAgentSchema } from "../../src/trajectory/attempt-agent-schema.ts"
+import { installRequiredDatabase } from "../../src/storage/installation/required.ts"
+import { createStreamsService } from "../../src/streams/rpc.ts"
+import { readerPool } from "../../src/streams/pool.ts"
+import { firstAttemptID, makeFixture, secondAttemptID, taskID } from "../trajectory/fixture.ts"
 
 const dom = new Window({ url: "https://capacity.localhost" })
 const globals = [
@@ -160,6 +162,25 @@ test("agent supplement retains a conflicted draft for retry and clear", async ()
   ui.dispose()
 })
 
+test("a whitespace-only save displays the authoritative cleared supplement", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountAgents(root as never, { normalizeClear: true })
+  try {
+    await tick()
+    expect(root.textContent).toContain("Project: PRJ")
+    const input = root.querySelector<HTMLTextAreaElement>('[aria-label="Project supplement"]')!
+    input.value = " \n "
+    input.dispatchEvent(new dom.Event("input", { bubbles: true }))
+    ;[...root.querySelectorAll("button")].find((button) => button.textContent === "Save")!.click()
+    await tick()
+    expect(input.value).toBe("")
+  } finally {
+    ui.dispose()
+    root.remove()
+  }
+})
+
 test("agent reopen refreshes clean content but retains an unsaved draft", async () => {
   const root = dom.document.createElement("main")
   dom.document.body.append(root)
@@ -278,41 +299,71 @@ test("trajectory target selects only an actual attempt belonging to its task", a
   foreign.dispose()
 })
 
-test("a projected agent row opens its exact recorded attempt in the trajectory model", async () => {
-  const db = new Database(":memory:")
-  db.exec(
-    "CREATE TABLE tasks(id TEXT PRIMARY KEY, project_directory TEXT); CREATE TABLE runner_plans(id TEXT PRIMARY KEY, project_directory TEXT, body TEXT); CREATE TABLE runner_attempts(id TEXT PRIMARY KEY, project_directory TEXT, task_id TEXT, plan_id TEXT, started_at INTEGER, policy TEXT)",
-  )
-  installAttemptAgentSchema(db)
-  db.query("INSERT INTO tasks VALUES(?,?)").run("real-task", "/project")
-  db.query("INSERT INTO runner_plans VALUES(?,?,?)").run("plan", "/project", "{}")
-  db.query("INSERT INTO runner_attempts VALUES(?,?,?,?,?,?)").run(
-    "real-attempt",
-    "/project",
-    "real-task",
-    "plan",
-    10,
-    '{"agent":"custom"}',
-  )
-  const rows = db
-    .query<Record<string, unknown>, []>(
-      "SELECT * FROM trajectory_attempt_agent WHERE agent_id='custom'",
-    )
-    .all()
-  db.close()
+test("the installed registry's agent row opens the exact older attempt in Trajectory", async () => {
+  const { repository, directory, close } = makeFixture()
+  installRequiredDatabase(repository, {
+    projectDirectory: directory,
+    projectID: "project",
+    options: {},
+  })
+  const pool = readerPool(repository.path, { workers: 1 })
+  const service = createStreamsService({
+    pool,
+    changed: () => {},
+    context: {
+      projectID: "project",
+      projectDirectory: directory,
+      projectIds: () => ["project"],
+      read: (run) => repository.read(run),
+      assertRead: async () => {},
+      assertAction: async () => {},
+    },
+  })
   const root = dom.document.createElement("main")
   dom.document.body.append(root)
-  const ui = mountAttempts(root as never, rows)
-  await tick()
-  const button = [...root.querySelectorAll("button")].find(
-    (item) => item.textContent === "Open attempt trajectory",
-  )
-  expect(button).toBeDefined()
-  button!.click()
-  await tick()
-  expect(ui.model.data().taskID).toBe("real-task")
-  expect(ui.model.data().selection).toEqual({ kind: "attempt", id: "real-attempt" })
-  ui.dispose()
+  try {
+    repository.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_attempts SET policy=json_set(policy,'$.agent','custom') WHERE task_id=?",
+        )
+        .run(taskID),
+    )
+    const rpc = {
+      ...service,
+      open: (input: Parameters<typeof service.open>[0], options?: { signal?: AbortSignal }) =>
+        service.open(input, options?.signal),
+      read: async (input: Parameters<typeof service.read>[0]) => service.read(input),
+      close: async (input: Parameters<typeof service.close>[0]) => service.close(input),
+      touch: async (input: Parameters<typeof service.touch>[0]) => service.touch(input),
+    }
+    const ui = mountAttempts(root as never, [], "ready", { rpc, projectDirectory: directory })
+    try {
+      const button = (attemptID: string) =>
+        [...root.querySelectorAll("button")].find(
+          (item) =>
+            item.textContent === "Open attempt trajectory" &&
+            item.parentElement?.textContent?.includes(attemptID),
+        )
+      const deadline = Date.now() + 5_000
+      while (!button(firstAttemptID) && Date.now() < deadline) await Bun.sleep(10)
+      expect(button(firstAttemptID), root.textContent ?? "").toBeDefined()
+      button(firstAttemptID)!.click()
+      const selectionDeadline = Date.now() + 5_000
+      while (!ui.model.data().selection && Date.now() < selectionDeadline) await Bun.sleep(10)
+      expect(ui.model.data().taskID).toBe(taskID)
+      expect(ui.model.data().selection).toEqual({ kind: "attempt", id: firstAttemptID })
+      button(secondAttemptID)!.click()
+      expect(ui.model.data().selection).toEqual({ kind: "attempt", id: secondAttemptID })
+    } finally {
+      ui.dispose()
+    }
+  } finally {
+    root.remove()
+    service.dispose()
+    await pool.close()
+    close()
+  }
 })
 
 test("agent attempts show an honest empty state", async () => {

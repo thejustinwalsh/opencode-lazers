@@ -9,8 +9,13 @@ import {
 } from "../../src/trajectory-panel/streams.ts"
 import { streamColumns } from "../../src/streams/source.ts"
 import { frameSize, writeFrame, type Columns } from "../../src/streams/frame.ts"
+import type { StreamsTransport } from "../../src/streams/gui.ts"
 
-export function mountTrajectory(attemptID?: string, targetProjectID = "project") {
+export function mountTrajectory(
+  attemptID?: string,
+  targetProjectID = "project",
+  live?: { transport: StreamsTransport; projectDirectory: string },
+) {
   const refs = [
     taskScheduleRef,
     trajectoryAttemptsRef,
@@ -74,11 +79,11 @@ export function mountTrajectory(attemptID?: string, targetProjectID = "project")
   return createRoot((dispose) => {
     const model = createTrajectoryModel({
       key: "test",
-      project: "/project",
+      project: live?.projectDirectory ?? "/project",
       projectID: "project",
-      projectDirectory: "/project",
+      projectDirectory: live?.projectDirectory ?? "/project",
       scope: { kind: "project", sessionID: "s" },
-      transport,
+      transport: live?.transport ?? transport,
       preferences: {
         taskID: null,
         selection: null,

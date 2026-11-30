@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createRoot,
@@ -316,7 +317,11 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
         attemptID = row ? (rowOf(row).attempt_id as string | undefined) : undefined
       }
       const list = attempts.items().map(rowOf)
-      const attempt = attemptID ? list.find((item) => item.id === attemptID) : list.at(-1)
+      const attempt = attemptID
+        ? list.find((item) => item.id === attemptID)
+        : target()?.attemptID
+          ? undefined
+          : list.at(-1)
       return attempt && !attempt.takeover && attempt.session_id
         ? { attemptID: String(attempt.id), sessionID: String(attempt.session_id) }
         : undefined
@@ -562,25 +567,31 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       !pin?.attemptID ||
       failure() ||
       handledTarget === pin.requestID ||
-      !current?.attempts.loaded() ||
-      current.attempts.after() !== 0
+      !current?.attempts.loaded()
     )
       return
-    handledTarget = pin.requestID
-    if (current.attempts.items().some((row) => String(rowOf(row).id) === pin.attemptID))
+    if (current.attempts.items().some((row) => String(rowOf(row).id) === pin.attemptID)) {
+      handledTarget = pin.requestID
       choose({ kind: "attempt", id: pin.attemptID })
-    else setMissingTargetAttempt(`Attempt ${pin.attemptID} is unavailable for this task.`)
+    } else if (current.attempts.after() === 0) {
+      handledTarget = pin.requestID
+      setMissingTargetAttempt(`Attempt ${pin.attemptID} is unavailable for this task.`)
+    }
   })
   return {
     data,
     selectTask(id) {
       if (id === taskID() || !data().tasks.some((task) => task.taskID === id)) return
-      setTarget(undefined)
-      begin(id)
+      batch(() => {
+        setTarget(undefined)
+        begin(id)
+      })
     },
     selectTarget(next) {
-      setTarget(next)
-      begin(next.taskID)
+      batch(() => {
+        setTarget(next)
+        begin(next.taskID)
+      })
     },
     selectAttempt(id) {
       if (data().report?.attempts.some((attempt) => attempt.id === id))

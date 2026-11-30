@@ -6,27 +6,31 @@ import {
   type ProjectAgentInstructionView,
 } from "../../projects/contract.ts"
 import { AgentAttempts } from "./attempts.tsx"
+import { resolvePanelProject } from "../../panel-project.ts"
+import { WorkerAgent } from "../../runner/worker-agent.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
 type Session = ReturnType<Ctx["sessions"]["list"]>[number]
-type Agent = { id: string; name: string; mode: string; hidden: boolean; instructions?: unknown }
+type Agent = { id: string; name: string; mode: string; instructions?: unknown }
 type Draft = { text: string; revision: number; view: ProjectAgentInstructionView; dirty: boolean }
 
 function savedDraft(
   result: ProjectAgentInstructionOutcome,
   latest: Draft | undefined,
   previous: Draft,
-  text: string,
 ): Draft | undefined {
   const incoming = result.ok ? result.view : result.current
   if (incoming && latest && latest.revision > incoming.revision) return latest
-  if (result.ok)
+  if (result.ok) {
+    const saved = result.view.supplement ?? ""
+    const text = latest && latest.text !== previous.text ? latest.text : saved
     return {
-      text: latest?.text === previous.text ? text : (latest?.text ?? text),
+      text,
       revision: result.view.revision,
       view: result.view,
-      dirty: latest?.text !== previous.text,
+      dirty: text !== saved,
     }
+  }
   if (result.current && latest)
     return { ...latest, revision: result.current.revision, view: result.current }
   return undefined
@@ -66,7 +70,7 @@ export function setupAgents(
   }
   const Ui = ctx.ui
   return bindPlugin(() => {
-    const [project, setProject] = createSignal<{ key: string; code: string }>()
+    const [project, setProject] = createSignal<{ key: string; code: string; directory: string }>()
     const [agents, setAgents] = createSignal<Agent[]>([])
     const [selected, setSelected] = createSignal("")
     const [draft, setDraft] = createSignal<Draft>()
@@ -83,8 +87,8 @@ export function setupAgents(
       return s?.location ? JSON.stringify([s.server.id, project()?.key ?? "", selected()]) : ""
     }
     const busy = () => statusFor(identity()).busy[0]()
-    const options = (s: NonNullable<ReturnType<typeof session>>) => ({
-      location: { directory: s.location!.directory },
+    const options = (directory: string) => ({
+      location: { directory },
       signal: ctx.signal,
     })
     createEffect(() => {
@@ -95,24 +99,22 @@ export function setupAgents(
       setSelected("")
       setDraft(undefined)
       setError("")
-      if (!s?.location) return
-      void Promise.all([
-        s.server.client.rpc(Projects).setupStatus({ sessionID: s.id }, options(s)),
-        s.server.client.agent.list(
-          { location: { directory: s.location.directory } },
-          { signal: ctx.signal },
-        ),
-      ])
-        .then(([status, inventory]) => {
+      if (!s?.location || s.server.connected === false) return
+      void resolvePanelProject(s.server.client, s.location.directory, ctx.signal, s.id)
+        .then(async ({ project: directory }) => {
+          if (generation !== readEpoch) return
+          const [status, inventory] = await Promise.all([
+            s.server.client.rpc(Projects).setupStatus({ sessionID: s.id }, options(directory)),
+            s.server.client.agent.list({ location: { directory } }, { signal: ctx.signal }),
+          ])
           if (generation !== readEpoch) return
           if (!status.ok) return setError(status.message)
-          setProject({ key: status.key, code: status.code })
+          setProject({ key: status.key, code: status.code, directory })
           setAgents(
             inventory.data.map((agent) => ({
               id: agent.id,
               name: agent.name,
               mode: agent.mode,
-              hidden: agent.hidden,
               instructions: agent.instructions,
             })),
           )
@@ -133,11 +135,12 @@ export function setupAgents(
       if (!s?.location || !p || !agentID) return
       void s.server.client
         .rpc(Projects)
-        .agentInstructions({ sessionID: s.id, key: p.key, agentID }, options(s))
+        .agentInstructions({ sessionID: s.id, key: p.key, agentID }, options(p.directory))
         .then((result) => {
           if (generation !== epoch) return
           if (!result.ok) return setError(result.message)
-          if (!drafts.get(key)?.dirty) {
+          const latest = drafts.get(key)
+          if (!latest?.dirty && result.view.revision >= (latest?.revision ?? 0)) {
             storeDraft(key, {
               text: result.view.supplement ?? "",
               revision: result.view.revision,
@@ -194,9 +197,9 @@ export function setupAgents(
             expectedRevision: current.revision,
             instructions: clear ? null : text,
           },
-          options(s),
+          options(p.directory),
         )
-        const next = savedDraft(result, drafts.get(key), current, text)
+        const next = savedDraft(result, drafts.get(key), current)
         if (next) {
           storeDraft(key, next)
           if (identity() === key) setDraft(next)
@@ -212,9 +215,7 @@ export function setupAgents(
       <Ui.SettingsSection title="Agents">
         <Ui.SettingsRow
           title={`Project: ${project()?.code ?? "Select a session"}`}
-          description={
-            session()?.location?.directory ?? "Open a project session to configure agents."
-          }
+          description={project()?.directory ?? "Open a project session to configure agents."}
         />
         <Show when={agents().length}>
           <Ui.SettingsRow title="Native agent">
@@ -257,9 +258,10 @@ export function setupAgents(
                   <div>
                     <div>
                       {agent().id} · {agent().mode} ·{" "}
-                      {agent().mode === "primary"
-                        ? "Not eligible as a scheduled worker"
-                        : "Eligible mode for a scheduled worker"}
+                      {(agent().mode === "all" || agent().mode === "subagent") &&
+                      WorkerAgent.safeParse(agent().id).success
+                        ? "Eligible as a scheduled worker"
+                        : "Not eligible as a scheduled worker"}
                     </div>
                     <div>
                       OpenCode does not expose backing-file or configuration-layer provenance.

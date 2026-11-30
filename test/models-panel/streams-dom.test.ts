@@ -174,7 +174,9 @@ test("a selected custom native worker opens its assignment instead of a default 
 })
 
 test("a native worker named ui does not select the UI persona", async () => {
-  const { root } = mount({ preferences: { tab: "assignments", assignmentAgentID: "ui" } })
+  const { root, host } = mount({
+    preferences: { tab: "assignments", assignmentAgentID: "ui", open: true },
+  })
   await until(
     () => root.querySelector('[data-agent="ui"]')?.getAttribute("aria-pressed") === "true",
     "native ui",
@@ -184,9 +186,19 @@ test("a native worker named ui does not select the UI persona", async () => {
       (row) => row.querySelector("strong")?.textContent === "UI",
     )!
   expect(persona().getAttribute("aria-pressed")).toBe("false")
+  const input = (label: string) =>
+    root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  const setInput = (label: string, value: string) => {
+    input(label).value = value
+    input(label).dispatchEvent(new Event("input", { bubbles: true }))
+  }
+  await until(() => Boolean(input("Provider ID")), "the native route editor")
+  setInput("Provider ID", "native-provider")
   click(persona())
   await until(() => persona().getAttribute("aria-pressed") === "true", "UI persona")
+  expect(input("Provider ID").value).toBe("")
   expect(root.querySelector('[data-agent="ui"]')?.getAttribute("aria-pressed")).toBe("false")
+  expect(host.calls).toHaveLength(0)
 })
 const selectionOf = (open: { filter: Record<string, unknown> }) =>
   open.filter.view as import("./streams/dom-entry.tsx").ViewSelection

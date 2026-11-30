@@ -11,6 +11,10 @@ import { registerStreams } from "../streams/rpc.ts"
 import { agentAttemptColumns } from "../streams/sources/trajectory-agent-attempts-ref.ts"
 import { readFrame } from "../streams/frame.ts"
 import { Effect, Scope } from "effect"
+import { loadLazersCore } from "../core/load.ts"
+import { schemaModules } from "../database-schema.ts"
+import { projectionStatus } from "../projections/lifecycle.ts"
+import { attemptWorkerAgent } from "../runner/worker-agent.ts"
 
 test("backfill and live triggers preserve frozen and qualified legacy identity", async () => {
   const db = new Database(":memory:")
@@ -88,6 +92,30 @@ test("backfill and live triggers preserve frozen and qualified legacy identity",
     expect(rows("lazers-implementor")).toEqual([])
     db.query("DELETE FROM runner_attempts WHERE id=?").run("custom")
     expect(rows("other")).toEqual([])
+    const policyCases = [
+      '{"agent":"former","agent":"ui"}',
+      '{"agent":"ui","agent":null}',
+      '{"agent":"\\u0000"}',
+      JSON.stringify({ agent: "😀".repeat(200) }),
+      JSON.stringify({ agent: "😀".repeat(201) }),
+      JSON.stringify({ agent: "\0" + "😀".repeat(199) }),
+      JSON.stringify({ agent: "\0" + "😀".repeat(200) }),
+      JSON.stringify({ agent: "é".repeat(200) }),
+      JSON.stringify({ agent: "é".repeat(201) }),
+      "[]",
+      "{}",
+    ]
+    const planBody = '{"workerAgent":"other","workerAgent":"lazers-implementor"}'
+    db.query("UPDATE runner_plans SET body=? WHERE id=?").run(planBody, "p")
+    for (const policy of policyCases) {
+      db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(policy, "old")
+      const row = db
+        .query<{ agent_id: string }, []>(
+          "SELECT agent_id FROM trajectory_attempt_agent WHERE id='old'",
+        )
+        .get()
+      expect(row?.agent_id).toBe(attemptWorkerAgent(policy, planBody))
+    }
   } finally {
     db.close()
   }
@@ -123,34 +151,56 @@ test("backfill is paged and selected-agent reads use the project/agent keyset in
   }
 })
 
-test("existing projection owner backfills real stored attempts and releases its lease", async () => {
+test("core startup installs and backfills existing attempts, then releases the projection", async () => {
   const fixture = makeFixture()
-  ensureProjectionStateSchema(fixture.repository)
-  fixture.repository.atomic((db) => {
-    installAttemptAgentSchema(db)
-    openProjectionState(db, attemptAgentProjection.name, attemptAgentProjection.generation)
-  })
-  const lease = startProjection(
-    fixture.repository.path,
-    fixture.directory,
-    attemptAgentProjection,
-    {
-      pacing: {
-        startMs: 60_000,
-        quiet: { sliceMs: 1, waitMs: 1 },
-        busy: { sliceMs: 1, waitMs: 1 },
-        retryMs: 60_000,
-      },
-    },
-  )
+  const { directory, repository } = fixture
+  const info = {
+    projectID: "project",
+    projectDirectory: directory,
+    directory,
+    dataDirectory: directory,
+    options: {},
+  }
+  const status = () => repository.read((db) => projectionStatus(db, attemptAgentProjection.name))
+  let core: Awaited<ReturnType<typeof loadLazersCore>> | undefined
   try {
-    await lease.owner.settle()
-    const rows = fixture.repository.read((db) =>
+    expect(
+      repository.read((db) =>
+        db.query("SELECT name FROM sqlite_schema WHERE name='trajectory_attempt_agent'").get(),
+      ),
+    ).toBeNull()
+    core = await loadLazersCore(
+      { app: { version: "test" }, location: { directory, project: { id: "project" } } } as never,
+      info,
+    )
+    expect(
+      repository.read((db) =>
+        db
+          .query("SELECT generation FROM schema_modules WHERE module='trajectory-attempt-agent'")
+          .get(),
+      ),
+    ).toEqual({ generation: schemaModules["trajectory-attempt-agent"].generation })
+    expect(status()).toMatchObject({ state: "backfilling", pages: 0 })
+    const deadline = Date.now() + 10_000
+    while (status()?.state !== "ready" && Date.now() < deadline) await Bun.sleep(20)
+    expect(status()).toMatchObject({ state: "ready", pages: 1, last_error: null })
+    const rows = repository.read((db) =>
       db.query("SELECT id,agent_id FROM trajectory_attempt_agent ORDER BY id").all(),
     )
     expect(rows).toHaveLength(fixture.attempts.length)
+    const witness = startProjection(repository.path, directory, attemptAgentProjection)
+    witness.release()
+    await core.release()
+    core = undefined
+    const reopened = startProjection(repository.path, directory, attemptAgentProjection)
+    try {
+      expect(reopened.owner).not.toBe(witness.owner)
+      expect(reopened.owner.status()).toMatchObject({ state: "ready", pages: 1 })
+    } finally {
+      reopened.release()
+    }
   } finally {
-    lease.release()
+    await core?.release()
     fixture.close()
   }
 })
@@ -165,11 +215,19 @@ test("registered stream reads paged attempts only in the authorized canonical pr
   })
   const pool = readerPool(fixture.repository.path, { workers: 1 })
   const handlers: Record<string, (input: never, ctx: never) => Effect.Effect<unknown>> = {}
+  const changed = Promise.withResolvers<void>()
   const ctx = {
     rpc: {
       register: (_definition: unknown, given: typeof handlers) => {
         Object.assign(handlers, given)
-        return Effect.succeed({ events: { emit: () => Effect.void } })
+        return Effect.succeed({
+          events: {
+            emit: (_type: string, data: { stream: string }) =>
+              Effect.sync(() => {
+                if (data.stream === "selected") changed.resolve()
+              }),
+          },
+        })
       },
     },
   }
@@ -217,6 +275,24 @@ test("registered stream reads paged attempts only in the authorized canonical pr
     const next = readFrame(secondBytes.buffer, secondBytes.byteOffset, agentAttemptColumns)
     expect(next.header.count).toBe(1)
     expect(next.row(0).id).not.toBe(read.row(0).id)
+    fixture.repository.atomic((db) =>
+      db
+        .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent','custom') WHERE id=?")
+        .run(String(next.row(0).id)),
+    )
+    await Promise.race([
+      changed.promise,
+      Bun.sleep(3_000).then(() => {
+        throw new Error("Removing the anchored match did not refresh the registered stream")
+      }),
+    ])
+    const refreshed = (await Effect.runPromise(
+      handlers.read!({ stream: "selected" } as never, {} as never),
+    )) as { data: string }
+    const refreshedBytes = Uint8Array.from(Buffer.from(refreshed.data, "base64"))
+    const current = readFrame(refreshedBytes.buffer, refreshedBytes.byteOffset, agentAttemptColumns)
+    expect(current.header.count).toBe(1)
+    expect(current.row(0).id).toBe(read.row(0).id)
   } finally {
     await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never))
     await pool.close()
