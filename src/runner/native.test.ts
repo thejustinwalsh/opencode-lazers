@@ -10,7 +10,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import type { Plugin } from "@opencode/plugin/effect"
 import { TaskRepository } from "../storage.ts"
 import workerInstructions from "../implementor.md" with { type: "text" }
-import { latestContextTokens, nativeHost } from "./native.ts"
+import { latestContextTokens, nativeHost, nativeProviderFailure } from "./native.ts"
 import type { NativeInboxClient, NativeInboxDependencies } from "./native.ts"
 import type { OutcomeInboxEntry, OutcomeOwnership } from "./inbox.ts"
 import { registerWorker } from "./roles.ts"
@@ -1597,6 +1597,41 @@ test("a current failed idle marker completes an input that never received an ass
       },
     })
   }
+})
+
+test("native provider failure is bounded and a later successful idle marker clears it", () => {
+  const failed = nativeProviderFailure({
+    id: "msg_idle",
+    type: "idle",
+    outcome: "failed",
+    time: { created: 1 },
+    error: {
+      type: "provider.auth",
+      message: "Operation timed out after 30s api_key=sk-proj-secret",
+      response: { body: "raw provider response" },
+    },
+  } as never)
+  expect(failed).toEqual({
+    type: "provider.auth",
+    message: "Operation timed out after 30s api_key=[REDACTED]",
+  })
+  expect(
+    nativeProviderFailure({
+      id: "msg_idle-success",
+      type: "idle",
+      outcome: "succeeded",
+      time: { created: 2 },
+    } as never),
+  ).toBeUndefined()
+  expect(
+    nativeProviderFailure({
+      id: "msg_idle-invalid",
+      type: "idle",
+      outcome: "failed",
+      time: { created: 3 },
+      error: { type: "provider.invalid-request", message: "context too large" },
+    } as never),
+  ).toBeUndefined()
 })
 
 // Live LZ-216: the host interrupted a turn held by a shell tool call. It completed the assistant

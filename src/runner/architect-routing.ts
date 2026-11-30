@@ -17,7 +17,7 @@ export type ArchitectRoutingOptions = {
 }
 
 export type ArchitectRoute =
-  | { action: "reuse"; sessionID: string; reason: "warm" }
+  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" }
   | { action: "reuse"; sessionID: string; reason: "initial" }
   | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
@@ -121,6 +121,7 @@ export function routeArchitectStream(
       (candidate) =>
         !candidate.session.busy &&
         ((candidate.initial ?? false) ||
+          candidate.session.providerFailure !== undefined ||
           cacheWarm(candidate.session, now, options.architectCacheWindowMs) ||
           streamInitial(candidate.session)),
     )
@@ -136,9 +137,11 @@ export function routeArchitectStream(
     return {
       action: "reuse",
       sessionID: selected.id,
-      reason:
-        matching.find((candidate) => candidate.session.id === selected.id)?.initial ||
-        streamInitial(selected)
+      reason: matching.find((candidate) => candidate.session.id === selected.id)?.session
+        .providerFailure
+        ? "provider-failure"
+        : matching.find((candidate) => candidate.session.id === selected.id)?.initial ||
+            streamInitial(selected)
           ? "initial"
           : "warm",
     }
@@ -178,6 +181,8 @@ export function routeArchitect(
   if (!owner || owner.archived || owner.agent !== "architect")
     return { action: "fresh", sessionID: null, reason: "missing" }
   if (owner.busy) return { action: "queue", sessionID: owner.id, reason: "active" }
+  if (owner.providerFailure !== undefined)
+    return { action: "reuse", sessionID: owner.id, reason: "provider-failure" }
   if (!cacheWarm(owner, now, options.architectCacheWindowMs))
     return { action: "fresh", sessionID: null, reason: "cache-cold" }
   return { action: "reuse", sessionID: owner.id, reason: "warm" }

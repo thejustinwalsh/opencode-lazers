@@ -151,6 +151,23 @@ test("the cache expiry boundary renews without waiting for a larger prompt", () 
   ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
 })
 
+test("a provider admission failure reuses the same cold Architect for retry", () => {
+  const failed = architect({
+    activityAt: now - 10 * 60_000,
+    providerFailure: { type: "provider.auth", message: "Operation timed out after 30s" },
+  })
+  expect(routeArchitect(failed, now, options)).toEqual({
+    action: "reuse",
+    sessionID: "ses_owner",
+    reason: "provider-failure",
+  })
+  expect(routeArchitect({ ...failed, providerFailure: undefined }, now, options)).toEqual({
+    action: "fresh",
+    sessionID: null,
+    reason: "cache-cold",
+  })
+})
+
 test("stream routing prefers the warm Architect with the most direct task overlap", () => {
   const stream = {
     projectID: "project",
@@ -218,6 +235,7 @@ test("stream routing does not reuse another model or project", () => {
           session: architect({
             id: "other-model",
             activityAt: now - 1_000,
+            providerFailure: { type: "provider.chatgpt-limit", message: "limit" },
             model: { providerID: "other", id: "model" },
           }),
           taskIDs: ["task-1"],

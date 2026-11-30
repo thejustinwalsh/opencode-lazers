@@ -17,6 +17,14 @@ export type ArchitectSourceResult = {
   toolCounts: { running: number; completed: number; failed: number; other: number }
 }
 
+/** Bounded provider failure from the latest native idle marker; response bodies are excluded. */
+export type NativeProviderFailure = {
+  type: string
+  message: string
+  status?: number
+  retryAfterMs?: number
+}
+
 export type ArchitectSourceObservation = { updatedAt: number; inbox: string }
 export type ArchitectInputPage = {
   inbox: Array<Pick<OutcomeInboxEntry, "id" | "type" | "delivery" | "metadata">>
@@ -88,6 +96,8 @@ export type HostSession = {
   /** Last model activity: assistant completion or request start. Preferred over `idleAt` for cache warmth. */
   activityAt?: number
   outcome?: "succeeded" | "failed" | "interrupted"
+  /** Latest native provider admission/connection failure, cleared by a later successful turn. */
+  providerFailure?: NativeProviderFailure
   model?: ModelPolicy
   usage?: {
     input: number
