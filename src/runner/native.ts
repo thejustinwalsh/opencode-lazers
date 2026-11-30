@@ -1,4 +1,5 @@
 import { sameNativeModel } from "./model-route.ts"
+import { deliverScopeEntry } from "./scope-narrowing/native-entry.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -1514,17 +1515,7 @@ export function nativeHost(
         session.time.archived !== undefined
       )
         throw new Error("Scope instruction target is not the owned worker attempt")
-      const matches = async () =>
-        (await Effect.runPromise(ctx.session.instructions.entry.list({ sessionID }))).some(
-          (entry) => entry.key === input.key && entry.value === input.text,
-        )
-      // A lost put response is recovered from the durable entry, not another
-      // model message. An absent entry may safely repeat the same keyed upsert.
-      if (await matches()) return
-      await Effect.runPromise(
-        ctx.session.instructions.entry.put({ sessionID, key: input.key, value: input.text }),
-      )
-      if (!(await matches())) throw new Error("Scope instruction update has no native readback")
+      await deliverScopeEntry(ctx.session, repository, input)
     },
     async interrupt(id) {
       await Effect.runPromise(ctx.session.interrupt({ sessionID: Session.ID.make(id) }))

@@ -50,9 +50,10 @@ test("active scope amendments durably update the same worker after it fetched ol
   const result = await f.runtime.command(command, "owner")
   expect(await f.runtime.command(command, "owner")).toEqual(result)
   const effects = f.store.effects(planID).filter((effect) => effect.kind === "scope-instruction")
-  expect(effects).toHaveLength(1)
-  expect(effects[0]!.state).toBe("intended")
-  expect(f.instructions.size).toBe(0)
+  expect(effects).toHaveLength(2)
+  expect(effects[0]!.state).toBe("completed")
+  expect(effects[1]!.state).toBe("intended")
+  expect(f.instructions.size).toBe(1)
   expect(f.store.attempts(planID)).toHaveLength(1)
   await f.runtime.stop()
   const repository = new TaskRepository(f.repository.path, f.root)
@@ -63,7 +64,7 @@ test("active scope amendments durably update the same worker after it fetched ol
   })
   try {
     await drive(runtime, 3)
-    const effect = store.effects(planID).find((item) => item.id === effects[0]!.id)!
+    const effect = store.effects(planID).find((item) => item.id === effects[1]!.id)!
     expect(effect.state).toBe("completed")
     expect(JSON.parse(effect.receipt!)).toMatchObject({
       nativeEntryConfirmed: true,
@@ -129,7 +130,10 @@ test("failed and lost scope-update replies recover keyed delivery without worker
     const blocked = f.store.plan(planID)!
     expect(blocked.state).toBe("blocked")
     expect(f.store.effects(planID).at(-1)!.state).toBe("uncertain")
-    expect(f.instructions.size).toBe(Number(lostResponse))
+    expect(f.instructions.size).toBe(1)
+    expect(
+      [...f.instructions.get(attempt.session_id)!.values()][0]!.includes("dependency.test.ts"),
+    ).toBe(lostResponse)
     await drive(f.runtime, 3)
     expect(f.store.plan(planID)!.version).toBe(blocked.version)
     unavailable = false
@@ -141,7 +145,7 @@ test("failed and lost scope-update replies recover keyed delivery without worker
     try {
       await drive(reopened, 2)
       expect(f.store.effects(planID).at(-1)!.state).toBe("completed")
-      expect(f.events.filter((event) => event.startsWith("instruction:"))).toHaveLength(1)
+      expect(f.events.filter((event) => event.startsWith("instruction:"))).toHaveLength(2)
       // The hold named this effect, so it ends when the effect settles.
       expect(f.store.plan(planID)!).toMatchObject({ state: "running", reason: null })
       await reopened.command(
@@ -193,8 +197,9 @@ test("cancellation suppresses a pending scope instruction rather than waking a s
     "owner",
   )
   await drive(f.runtime, 4)
-  expect(f.instructions.size).toBe(0)
-  const effect = f.store.effects(planID).find((item) => item.kind === "scope-instruction")!
+  expect(f.instructions.size).toBe(1)
+  expect([...f.instructions.values()][0]!.values().next().value).not.toContain("dependency.test.ts")
+  const effect = f.store.effects(planID).findLast((item) => item.kind === "scope-instruction")!
   expect(effect.state).toBe("completed")
   expect(JSON.parse(effect.receipt!).skipped).toBe(true)
   expect(f.store.attempts(planID)).toHaveLength(1)

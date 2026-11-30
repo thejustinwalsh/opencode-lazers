@@ -20,6 +20,7 @@ import {
 import { enrollScheduleConnection } from "./tasks/schedule/hook.ts"
 import { getTaskDetail, queryTaskPage } from "./tasks/stream-query.ts"
 import { taskInstructions } from "./tasks/instructions.ts"
+import { taskSourceBlock } from "./context/task-source-instructions.ts"
 import type { ProjectIndex } from "./context/index.ts"
 import {
   freezePlanMap,
@@ -500,16 +501,7 @@ export function registerTaskTools(
                           ],
                         )
                         sourceTokens = source.tokens
-                        instructions += `\n\n## Source context\nWorkspace ${source.workspace}. Read now from the checkout; outlines list declarations, so read the file for bodies.\n`
-                        for (const entry of source.entries) {
-                          let fence = "```"
-                          for (const match of entry.text.matchAll(/`+/g))
-                            if (match[0].length >= fence.length)
-                              fence = "`".repeat(match[0].length + 1)
-                          instructions += `\n### ${entry.path} (${entry.level})\n\n${fence}\n${entry.text}\n${fence}\n`
-                        }
-                        if (source.deferred.length)
-                          instructions += `\nAdditional source paths: ${source.deferred.join(", ")}. Read directly as needed.\n`
+                        instructions += taskSourceBlock(source)
                       } catch {
                         signal.throwIfAborted()
                         instructions +=

@@ -605,7 +605,7 @@ test("scope instructions use native durable keyed entries with lost-reply recove
     projectID: "project",
     directory: "/worker",
     attemptID: "attempt",
-    key: "lazers-scope-attempt-authorization",
+    key: "lazers-scope-attempt",
     text: "Reviewed additive execution scope; original checks still apply.",
   }
   await expect(host.updateInstruction(input)).rejects.toThrow("Lost native put response")

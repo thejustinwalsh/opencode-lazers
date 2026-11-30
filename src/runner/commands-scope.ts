@@ -5,10 +5,11 @@ import type { CommandContext } from "./runtime-helpers.ts"
 import { fingerprint } from "../identity.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { schedulingConflict } from "./scheduling-selection.ts"
-import { classifyChanges } from "./scope.ts"
+import { classifyChanges, type ScopeModel } from "./scope.ts"
 import { proveNarrowing } from "./scope-narrowing/command.ts"
-import { narrowedInstruction } from "./scope-narrowing/instruction.ts"
-import { unconfirmedScopeAttempts } from "./scope-narrowing/model.ts"
+import { currentScopeInstruction, narrowedInstruction } from "./scope-narrowing/instruction.ts"
+import { workerScopeKey } from "./scope-narrowing/native-entry.ts"
+import { effectiveScopeModel, unconfirmedScopeAttempts } from "./scope-narrowing/model.ts"
 import type { WorkerInstruction } from "./host.ts"
 import type { PlanRow } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -148,7 +149,6 @@ export class CommandsScope {
       db,
       plan,
       node.task_id,
-      writeScope,
       (attemptID) =>
         `Architect-authorized additive execution scope for task ${node.task_id}, revision 1, attempt ${attemptID}. The immutable specification is unchanged.\nAdded paths: ${JSON.stringify(additions)}\nAuthorized cumulative write scope: ${JSON.stringify(writeScope)}${amendment?.baseline ? "\nThis scope replaces the original write scope; nothing beside these paths and the expected create paths is implied." : ""}\nReason: ${command.reason}\nContinue in this same assigned workspace; preserve legitimate dependency/test changes. All original acceptance and verification requirements still apply. This is authorization, not evidence of acceptance.`,
     )
@@ -178,8 +178,21 @@ export class CommandsScope {
     const decision = proveNarrowing(this.store, ctx, plan, taskID, replacement)
     if (!decision) return this.renewNarrowing(db, ctx, plan, taskID)
     const { writeScope, removals, baseline, reservation } = decision
-    const effectIDs = this.intendScopeInstructions(db, plan, taskID, writeScope, (attemptID) =>
-      narrowedInstruction(taskID, attemptID, writeScope, removals, command.reason!),
+    const previousScope = this.store.effectiveScope(taskID)
+    const effectIDs = this.intendScopeInstructions(
+      db,
+      plan,
+      taskID,
+      (attemptID) => narrowedInstruction(taskID, attemptID, writeScope, removals, command.reason!),
+      undefined,
+      effectiveScopeModel(
+        {
+          writeScope: previousScope.edit,
+          createScope: previousScope.create,
+          protectedScope: previousScope.protected,
+        },
+        { writeScope, baseline },
+      ),
     )
     this.store.record(plan.id, taskID, "SCOPE_AMENDED", {
       additions: [],
@@ -220,7 +233,6 @@ export class CommandsScope {
       db,
       plan,
       taskID,
-      writeScope,
       (attemptID) => narrowedInstruction(taskID, attemptID, writeScope, [], ctx.command.reason!),
       owed,
     )
@@ -246,9 +258,9 @@ export class CommandsScope {
     db: Database,
     plan: PlanRow,
     taskID: string,
-    writeScope: readonly string[],
     text: (attemptID: string) => string,
     only?: ReadonlySet<string>,
+    scope: ScopeModel = this.store.effectiveScope(taskID),
   ): string[] {
     const effects = this.store.effects(plan.id)
     const ids: string[] = []
@@ -263,7 +275,7 @@ export class CommandsScope {
             effects.some(
               (effect) =>
                 effect.attempt_id === item.id &&
-                effect.kind === "prompt" &&
+                (effect.kind === "prompt" || effect.kind === "scope-instruction") &&
                 effect.state !== "failed",
             ))),
     )) {
@@ -274,8 +286,8 @@ export class CommandsScope {
         directory: attempt.workspace,
         // One native entry per attempt: each instruction upserts the whole scope in force, so an
         // earlier wider entry cannot outlive a narrowing.
-        key: `lazers-scope-${attempt.id}`,
-        text: text(attempt.id),
+        key: workerScopeKey(attempt.id),
+        text: `${text(attempt.id)}\n\n${currentScopeInstruction(taskID, attempt.id, scope)}`,
       }
       const kind = "scope-instruction"
       // The plan version names this command's operation: the same scope sent again by a later

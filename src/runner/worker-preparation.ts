@@ -1,4 +1,5 @@
 import { workerAgent } from "./worker-agent.ts"
+import { prepareScopeInstruction } from "./scope-narrowing/preparation.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
@@ -199,6 +200,14 @@ export class WorkerPreparation {
       }
     }
     if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
+    if (
+      !(await prepareScopeInstruction(this.core, attempt, fence, {
+        effect: this.effect,
+        receipt: this.receipt,
+        uncertain: this.uncertain,
+      }))
+    )
+      return
     this.startAuditorReport(attempt, "baseline")
     const repairPrompt = retainedRepair
       ? existing.find(

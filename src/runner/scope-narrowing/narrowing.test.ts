@@ -78,7 +78,7 @@ test("narrowing an active isolated original scope frees disjoint work only after
   // The Tasks projection holds b behind the same retained reservation.
   expect(projected(f.repository, b.id)?.reason ?? "").toContain("write scope")
   await f.runtime.tick()
-  const effect = f.store.effects(planID).find((item) => item.kind === "scope-instruction")!
+  const effect = f.store.effects(planID).findLast((item) => item.kind === "scope-instruction")!
   expect(effect.state).toBe("uncertain")
   await drive(f.runtime, 3)
   expect(f.store.attempts(planID)).toHaveLength(1)
@@ -329,7 +329,7 @@ test("narrow, re-widen and narrow again with the same scope and reason are disti
   expect(await f.runtime.command(again, "owner")).toEqual(result)
   await drive(f.runtime, 2)
   const effects = f.store.effects(planID).filter((item) => item.kind === "scope-instruction")
-  expect(effects).toHaveLength(3)
+  expect(effects).toHaveLength(4)
   expect(effects.every((item) => JSON.parse(item.receipt!).nativeEntryConfirmed)).toBe(true)
   // One native entry per attempt, upserted: the wider instruction does not outlive the narrowing.
   const entries = [...f.instructions.get(attempt.session_id)!.entries()]
@@ -352,7 +352,7 @@ test("a lost update reply holds the broad reservation until reconcile confirms t
   }
   await f.runtime.command(narrow(planID, a.id, ["src/a/**"]), "owner")
   await drive(f.runtime, 3)
-  expect(f.store.effects(planID).find((item) => item.kind === "scope-instruction")!.state).toBe(
+  expect(f.store.effects(planID).findLast((item) => item.kind === "scope-instruction")!.state).toBe(
     "uncertain",
   )
   expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
@@ -373,7 +373,11 @@ test("a lost update reply holds the broad reservation until reconcile confirms t
       .sort(),
   ).toEqual([a.id, b.id].sort())
   expect(projected(f.repository, b.id)?.reason ?? "").not.toContain("write scope")
-  expect(f.events.filter((event) => event.startsWith("instruction:"))).toHaveLength(1)
+  expect(
+    f.events.filter(
+      (event) => event === `instruction:lazers-scope-${f.store.attempts(planID)[0]!.id}`,
+    ),
+  ).toHaveLength(2)
 })
 
 test("a live writer whose instruction settled undelivered keeps the hold until the same replacement renews it", async () => {
@@ -393,7 +397,9 @@ test("a live writer whose instruction settled undelivered keeps the hold until t
     )
   setState("failed")
   await f.runtime.tick()
-  const skipped = f.store.effects(planID).find((item) => item.kind === "scope-instruction")!
+  const skipped = f.store
+    .effects(planID)
+    .findLast((item) => item.kind === "scope-instruction" && item.attempt_id === attempt.id)!
   expect(JSON.parse(skipped.receipt!)).toMatchObject({ skipped: true })
   setState("running")
   expect(f.store.effectiveReservationScope(a.id)).toContain("src/**")
