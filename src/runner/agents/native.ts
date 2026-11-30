@@ -71,17 +71,12 @@ function effectiveRules(rules: AgentSchema.Info["permissions"]) {
     .reverse()
 }
 
-/** Validate the effective registry, not the transform input. The admitted session owns its model. */
-export async function assertNativeWorkerDefinition(
-  ctx: Pick<Plugin.Context, "agent">,
-  agentID: string,
-  canonicalDirectory: string,
-  workspace: string,
-) {
-  const canonical = await requireCanonicalWorkerAgent(ctx, agentID, canonicalDirectory)
-  if (canonicalDirectory === workspace) return
-  const local = (await canonicalNativeAgents(ctx, workspace)).find((agent) => agent.id === agentID)
-  const mismatches = local
+/** Compare effective registry fields. The admitted session owns its model separately. */
+export function workerDefinitionMismatches(
+  canonical: AgentSchema.Info,
+  local: AgentSchema.Info | undefined,
+): string[] {
+  return local
     ? (["mode", "system", "instructions", "steps", "request", "permissions"] as const).filter(
         (key) =>
           key === "permissions"
@@ -92,10 +87,6 @@ export async function assertNativeWorkerDefinition(
             : !isDeepStrictEqual(canonical[key], local[key]),
       )
     : ["definition missing or disabled"]
-  if (mismatches.length)
-    throw new Error(
-      `Native worker agent "${agentID}" does not match the canonical project in ${workspace} (${mismatches.join(", ")}). No worker prompt was sent. Use a base with matching native agent configuration and reload the worktree location, or schedule new work in the canonical checkout.`,
-    )
 }
 
 function replaceDefinition(target: AgentSchema.Info, source: AgentSchema.Info) {

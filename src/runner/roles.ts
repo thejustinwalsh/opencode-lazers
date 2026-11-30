@@ -20,9 +20,6 @@ import { StubHorizons } from "./context-horizon.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { nativeChildLifecycle } from "./delegated-native-lifecycle.ts"
 import { delegatedCapacityEvents } from "./capacity/events.ts"
-import { resolve } from "node:path"
-import { canonicalNativeAgents, projectCanonicalWorkerAgents } from "./agents/native.ts"
-import { attemptWorkerAgent, isWorkerAgent } from "./worker-agent.ts"
 
 /** The Auditor's model when native OpenCode configuration pins none. */
 export const AUDITOR_DEFAULT_MODEL = {
@@ -338,41 +335,6 @@ function registerPackagedWorker(
   })
 }
 
-function registerWorkerAgents(
-  editor: AgentEditor,
-  canonicalAgents: readonly Agent.Info[],
-  routes?: AgentRouteReader,
-) {
-  registerPackagedWorker(editor, "lazers-implementor", routes)
-  registerPackagedWorker(editor, "auditor", routes)
-  projectCanonicalWorkerAgents(editor, canonicalAgents, routes)
-}
-
-async function canonicalWorkerDefinitions(
-  ctx: Plugin.Context,
-  store: RunnerStore,
-): Promise<readonly Agent.Info[]> {
-  const nativeDirectory = ctx.location?.directory ?? store.repository.projectDirectory
-  const canonicalDirectory = ctx.location?.project?.canonical ?? store.repository.projectDirectory
-  if (resolve(nativeDirectory) === resolve(store.repository.projectDirectory)) return []
-  // Opening an ordinary worktree must not rewrite its helper catalog. Project only the
-  // agent reserved by LAZERS in this location; prompt admission checks native readback.
-  const selected = store.repository.read((db) =>
-    db
-      .query<{ policy: string }, [string, string]>(
-        `SELECT policy FROM runner_attempts
-       WHERE project_directory=? AND workspace=? AND state IN ('preparing','running','verifying')
-       ORDER BY started_at DESC LIMIT 1`,
-      )
-      .get(store.repository.projectDirectory, nativeDirectory),
-  )
-  const agentID = selected && attemptWorkerAgent(selected.policy)
-  if (!agentID || isWorkerAgent(agentID)) return []
-  return (await canonicalNativeAgents(ctx, String(canonicalDirectory)).catch(() => [])).filter(
-    (agent) => agent.id === agentID,
-  )
-}
-
 export function registerWorker(
   ctx: Plugin.Context,
   store: RunnerStore,
@@ -381,8 +343,10 @@ export function registerWorker(
   wakeScheduler?: () => void,
 ) {
   return Effect.gen(function* () {
-    const canonicalAgents = yield* Effect.promise(() => canonicalWorkerDefinitions(ctx, store))
-    yield* ctx.agent.transform((editor) => registerWorkerAgents(editor, canonicalAgents, routes))
+    yield* ctx.agent.transform((editor) => {
+      registerPackagedWorker(editor, "lazers-implementor", routes)
+      registerPackagedWorker(editor, "auditor", routes)
+    })
     const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>
         db

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
-test("pinned native worktree refuses stale or conflicting effective managed definitions", async () => {
+test("pinned native worktree inherits current canonical definitions on the same managed session", async () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-worker-definition-"))
   try {
     const child = Bun.spawn(
@@ -31,7 +31,7 @@ test("pinned native worktree refuses stale or conflicting effective managed defi
       ])
       expect({ exit, stdout, stderr }).toMatchObject({
         exit: 0,
-        stdout: expect.stringContaining("PASS native late config"),
+        stdout: expect.stringContaining("PASS automatic native worktree inheritance"),
       })
     } finally {
       clearTimeout(deadline)

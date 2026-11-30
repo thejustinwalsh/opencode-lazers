@@ -312,14 +312,16 @@ explicit ID is never substituted: the canonical native definition must exist, be
 `subagent` or `all` mode. Primary-only, missing, disabled, or unavailable custom definitions fail
 dispatch before an attempt starts.
 
-Before sending a managed custom-worker prompt, the runtime also compares the registered agent at
-its assigned location with the current canonical agent. The session's explicit route is checked
-separately; mode, system, instructions, request settings, step limit, and permission rules must
-match. OpenCode 2.4.2 applies location config after package transforms and has no session-local
-agent definition override. If a loaded worktree still has an older or conflicting definition, the
-runtime holds the attempt before sending the prompt. Use compatible native configuration and reload
-that location, or schedule new work in the canonical checkout. The runtime does not override
-worktree-local rules for other sessions.
+Before each managed custom-worker prompt, the runtime reads the current canonical native definition
+and checks it against the assigned location. If they differ in an owned isolated worktree, LAZERS
+uses that location's scoped live `agent.transform` after native configuration. It replaces only the
+selected registry entry, reads back mode, system, instructions, request settings, step limit, and
+permissions, and keeps the exact session and admitted route. The next managed prompt refreshes
+an already-loaded worktree without reloading it or editing native config files.
+The registration is scoped to the location; unrelated agents and checkouts are untouched.
+OpenCode has no per-session registry overlay: a different live session using that same ID in the
+owned location, a missing setup capability, or failed readback holds before prompting. LAZERS
+does not make this registry change in a shared or foreign checkout.
 
 The registered Code Mode tool is `lz-worker-catalog`
 ([`registerWorkerTools`](../../src/runner/tools.ts)); its read implementation is

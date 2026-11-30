@@ -2,7 +2,9 @@ import { sameNativeModel } from "./model-route.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { attemptWorkerAgent, isWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
-import { assertNativeWorkerDefinition, requireCanonicalWorkerAgent } from "./agents/native.ts"
+import { requireCanonicalWorkerAgent } from "./agents/native.ts"
+import { prepareNativeWorkerDefinition } from "./agents/worktree-setup.ts"
+import type { WorkerAgentWorktreeSetup } from "./agents/worktree-setup.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
@@ -805,6 +807,7 @@ export function nativeHost(
   ctx: Plugin.Context,
   repository: TaskRepository,
   dependencies: NativeInboxDependencies = nativeInboxDependencies,
+  workerAgentSetup?: WorkerAgentWorktreeSetup,
 ): RunnerHost & {
   connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
   retainedInputID(sessionID: string): Promise<string | undefined>
@@ -1486,7 +1489,7 @@ export function nativeHost(
                 "Retained worker is not in its assigned worktree; refusing to move it",
             }),
       })
-      await assertNativeWorkerDefinition(ctx, agent, repository.projectDirectory, input.directory)
+      await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
     },
     async prompt(input) {
       const attemptPolicy =

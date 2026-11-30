@@ -139,6 +139,7 @@ export default Plugin.define({
         (acquired) => Effect.promise(() => acquired.release()),
       )
       const core = handle.core
+      yield* core.workerAgentSetup.register(ctx)
       const { repository, runtime, progress } = core
       const projectID = ctx.location.project.id
       yield* sectionEffect("setup:Retention", () =>
