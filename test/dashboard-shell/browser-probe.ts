@@ -30,9 +30,10 @@ const code = outputs
 const host = await readFile(new URL("./native-dialog.css", import.meta.url), "utf8")
 const theme = await readFile("website/demo/src/theme.css", "utf8")
 const screenshotMode = Boolean(process.env.DASHBOARD_SCREENSHOTS)
-const baseline = screenshotMode && Boolean(process.env.DASHBOARD_BEFORE_SCREENSHOTS)
-  ? await Bun.$`git show 11c3e4eddb4188f270d901941ad823f2b4354541:src/dashboard/style.css`.text()
-  : ""
+const baseline =
+  screenshotMode && Boolean(process.env.DASHBOARD_BEFORE_SCREENSHOTS)
+    ? await Bun.$`git show 11c3e4eddb4188f270d901941ad823f2b4354541:src/dashboard/style.css`.text()
+    : ""
 const viewports = [
   [1280, 800],
   [1920, 1080],
