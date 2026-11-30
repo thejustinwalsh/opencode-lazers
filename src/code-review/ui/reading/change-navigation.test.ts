@@ -93,24 +93,18 @@ describe("bounded change traversal", () => {
         if (target.type === "line") visited.push(target.lineNumber)
       },
     } as ReviewCodeViewHandle
-    let selection: import("../model/selection.ts").CodeSelection | undefined = {
-      path: "a",
-      side: "head",
-      startLine: 100,
-      endLine: 100,
-    }
+    const reading = { path: "a", side: "head" as const, startLine: 100, endLine: 100 }
     const traversal = createChangeTraversal()
+    // The reached region is traversal state; the reading row only seeds the first step.
     for (const direction of [-1, -1, -1, -1, 1, 1, 1] as const)
       await traversal.step({
         session,
         handle,
         topPath: "a",
-        selection,
+        selection: undefined,
+        reading,
         direction,
         isCurrent: () => true,
-        onTarget: (next) => {
-          selection = next
-        },
       })
     expect(visited).toEqual([90, 50, 10, 50, 90])
   })
