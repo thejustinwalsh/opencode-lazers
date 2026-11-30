@@ -11,7 +11,11 @@ import { sourceFixture } from "./source.fixture.ts"
 import type { ContextMessage } from "../../src/runner/context-stubs.ts"
 import { stubRepeatedTaskContext } from "../../src/runner/worker-context.ts"
 
-const read = (id: string, text: string): ContextMessage[] => [
+const read = (
+  id: string,
+  text: string,
+  taskID = text.match(/^# Task (\S+)/)?.[1] ?? "LZ-1",
+): ContextMessage[] => [
   {
     id: `a-${id}`,
     role: "assistant",
@@ -20,7 +24,7 @@ const read = (id: string, text: string): ContextMessage[] => [
         type: "tool-call",
         id,
         name: "execute",
-        input: { code: 'return await tools["lz-get-task"]({taskID:"task"})' },
+        input: { code: `return await tools["lz-get-task"]({taskID:${JSON.stringify(taskID)}})` },
       },
     ],
   },
@@ -64,12 +68,13 @@ test("registered worker continuation projects only later identical task/map bloc
     ...read("again", again),
   ]
   const original = JSON.stringify(history)
-  const project = async (messages: ContextMessage[]) => {
-    const context = { sessionID: attempt.session_id, tools: {}, messages: [...messages] }
+  const project = async (messages: ContextMessage[], agent = "lazers-implementor") => {
+    const context = { sessionID: attempt.session_id, agent, tools: {}, messages: [...messages] }
     await Effect.runPromise(hook(context as never))
     return context.messages
   }
   const projected = await project(history)
+  expect(await project(history, "architect")).toEqual(history)
   const before = original.split("workerContextCanary").length - 1
   const after = JSON.stringify(projected).split("workerContextCanary").length - 1
   expect(before).toBe(200)
@@ -137,11 +142,17 @@ test("mixed programs, failed/structured results and user/native text are not tas
     'await tools["lz-get-task"]({taskID:"task"}); return await fetch("https://example.invalid")'
   const failed = read("failed", `Error: ${full}`)
   const structured = read("structured", JSON.stringify({ status: "found", instructions: full }))
+  const wrongTask = read("wrong-task", full, crypto.randomUUID())
+  const scripted = read("scripted", full)
+  ;(scripted[0]!.content as { input: { code: string } }[])[0]!.input.code =
+    `await tools["lz-get-task"]({taskID:"LZ-1"}); return ${JSON.stringify(full)}`
   const history: ContextMessage[] = [
     ...read("first", full),
     ...mixed,
     ...failed,
     ...structured,
+    ...wrongTask,
+    ...scripted,
     { id: "native", role: "user", content: full },
   ]
   expect(stubRepeatedTaskContext(history)).toMatchObject({
@@ -149,4 +160,26 @@ test("mixed programs, failed/structured results and user/native text are not tas
     stubbed: 0,
     saved: 0,
   })
+})
+
+test("a scope reversion is a new update; source and Gambit headings are never projected", () => {
+  const header = `# Task ${crypto.randomUUID()} (LZ-1), revision 1\n\n`
+  const scope = "scope body ".repeat(60)
+  const source = `\n\n## Source context\nWorker workspace /worker.\n\n\`\`\`\n\n## Repository map\nNames files and exports as of plan start; ${"source body ".repeat(60)}\n\`\`\``
+  const gambit = `\n\n## Applicable Gambit (advisory)\n${"gambit body ".repeat(60)}`
+  const initial = header + scope + source + gambit
+  const repeat = read("repeat", initial)
+  const reverted = read("reverted", initial)
+  const history = [
+    ...read("first", initial),
+    ...repeat,
+    ...read("changed", header + "changed scope"),
+    ...reverted,
+  ]
+  const projection = stubRepeatedTaskContext(history)
+  expect(projection.stubbed).toBe(1)
+  expect(JSON.stringify(projection.messages[3])).toContain(
+    JSON.stringify(source + gambit).slice(1, -1),
+  )
+  expect(projection.messages.slice(-2)).toEqual(reverted)
 })

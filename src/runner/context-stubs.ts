@@ -155,7 +155,7 @@ type Call =
   | { kind: "submit"; tool: SubmitTool; code: boolean }
 
 /** What a tool-call part is, when it is one of the tools whose input or result this module handles. */
-export function classify(name: string, input: unknown): Call | undefined {
+function classify(name: string, input: unknown): Call | undefined {
   if (name === CODE_MODE_TOOL) {
     const code = isPart(input) && typeof input.code === "string" ? input.code : undefined
     if (code === undefined) return undefined

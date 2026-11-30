@@ -21,6 +21,7 @@ import { StubHorizons } from "./context-horizon.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { nativeChildLifecycle } from "./delegated-native-lifecycle.ts"
 import { delegatedCapacityEvents } from "./capacity/events.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 
 /** The Auditor's model when native OpenCode configuration pins none. */
 export const AUDITOR_DEFAULT_MODEL = {
@@ -82,6 +83,7 @@ type OwnedAttempt = {
   task_id: string
   tool_count: number
   retry_count: number
+  policy: string
 }
 
 type AttemptLookup = (sessionID: string) => OwnedAttempt | null | undefined
@@ -351,11 +353,8 @@ export function registerWorker(
     const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>
         db
-          .query<
-            { id: string; task_id: string; tool_count: number; retry_count: number },
-            [string]
-          >(
-            "SELECT id,task_id,tool_count,retry_count FROM runner_attempts WHERE session_id=? AND state IN ('preparing','running','verifying')",
+          .query<OwnedAttempt, [string]>(
+            "SELECT id,task_id,tool_count,retry_count,policy FROM runner_attempts WHERE session_id=? AND state IN ('preparing','running','verifying')",
           )
           .get(sessionID),
       )
@@ -375,10 +374,11 @@ export function registerWorker(
       )
     yield* timedHooks(ctx.session, "session").hook("context", (context) =>
       Effect.sync(() => {
-        if (!attempt(context.sessionID)) return
+        const owned = attempt(context.sessionID)
+        if (!owned) return
         for (const tool of Object.keys(context.tools))
           if (delegationTool(tool)) delete context.tools[tool]
-        if (!context.messages) return
+        if (!context.messages || !matchesAttemptWorkerAgent(context.agent, owned.policy)) return
         const projected = stubRepeatedTaskContext(context.messages as readonly ContextMessage[])
         if (projected.stubbed)
           context.messages.splice(0, context.messages.length, ...(projected.messages as never[]))
