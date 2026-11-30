@@ -17,7 +17,7 @@ export type ArchitectRoutingOptions = {
 }
 
 export type ArchitectRoute =
-  | { action: "reuse"; sessionID: string; reason: "warm" }
+  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" }
   | { action: "reuse"; sessionID: string; reason: "initial" }
   | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
@@ -120,6 +120,7 @@ export function routeArchitectStream(
     .filter(
       (candidate) =>
         !candidate.session.busy &&
+        candidate.session.providerFailure === undefined &&
         ((candidate.initial ?? false) ||
           cacheWarm(candidate.session, now, options.architectCacheWindowMs) ||
           streamInitial(candidate.session)),
@@ -154,6 +155,16 @@ export function routeArchitectStream(
         left.session.id.localeCompare(right.session.id),
     )[0]?.session
   if (active) return { action: "queue", sessionID: active.id, reason: "active" }
+  const failed = matching
+    .filter(({ session }) => !session.busy && session.providerFailure !== undefined)
+    .toSorted(
+      (left, right) =>
+        right.direct - left.direct ||
+        right.dependent - left.dependent ||
+        (right.session.activityAt ?? 0) - (left.session.activityAt ?? 0) ||
+        left.session.id.localeCompare(right.session.id),
+    )[0]?.session
+  if (failed) return { action: "reuse", sessionID: failed.id, reason: "provider-failure" }
   return {
     action: "fresh",
     sessionID: null,
@@ -178,6 +189,8 @@ export function routeArchitect(
   if (!owner || owner.archived || owner.agent !== "architect")
     return { action: "fresh", sessionID: null, reason: "missing" }
   if (owner.busy) return { action: "queue", sessionID: owner.id, reason: "active" }
+  if (owner.providerFailure !== undefined)
+    return { action: "reuse", sessionID: owner.id, reason: "provider-failure" }
   if (!cacheWarm(owner, now, options.architectCacheWindowMs))
     return { action: "fresh", sessionID: null, reason: "cache-cold" }
   return { action: "reuse", sessionID: owner.id, reason: "warm" }

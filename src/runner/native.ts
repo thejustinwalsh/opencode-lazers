@@ -14,6 +14,7 @@ import { Cause, DateTime, Effect, Exit } from "effect"
 import type {
   ArchitectInputPage,
   ArchitectSourceResult,
+  NativeProviderFailure,
   RunnerHostMessage,
   RunnerHost,
   WorktreeLocationRetirement,
@@ -25,6 +26,7 @@ import {
   HOST_MESSAGE_PAGE_SIZE,
   installHostMessageSchema,
   latestMessages,
+  latestTurn,
   sessionToolCount,
   type HostMessageClient,
 } from "../core/host-messages.ts"
@@ -456,6 +458,34 @@ function architectSourceResult(
   return result
 }
 
+/** Keep only the latest provider failure needed for retry routing; never retain response bodies. */
+const RETRYABLE_PROVIDER_FAILURE_TYPES = new Set([
+  "provider.auth",
+  "provider.chatgpt-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+])
+
+export function nativeProviderFailure(
+  message: NativeMessage | undefined,
+): NativeProviderFailure | undefined {
+  if (
+    message?.type !== "idle" ||
+    !message.error ||
+    !RETRYABLE_PROVIDER_FAILURE_TYPES.has(message.error.type)
+  )
+    return undefined
+  const stats = privacyStats()
+  return {
+    type: safeText(message.error.type, stats, 160),
+    message: safeText(message.error.message, stats, 320),
+    ...(message.error.status === undefined ? {} : { status: message.error.status }),
+    ...(message.error.retryAfterMs === undefined
+      ? {}
+      : { retryAfterMs: message.error.retryAfterMs }),
+  }
+}
+
 /** A message as the host's message list returns it: plain JSON, times in epoch milliseconds. */
 type NativeMessage = Awaited<ReturnType<NativeInboxClient["message"]["list"]>>["data"][number]
 
@@ -684,6 +714,7 @@ function hostSessionView(input: {
   idleAt: number
   busyAt: number
   outcome: NativeSessionInfo["outcome"] | "interrupted"
+  providerFailure: NativeProviderFailure | undefined
   messages: readonly NativeMessage[]
   /** Cumulative tool calls of the whole session, not just the current turn. */
   tools: number
@@ -723,6 +754,7 @@ function hostSessionView(input: {
         ? { activityAt: Math.max(busyAt, idleAt) }
         : {}),
     outcome: input.outcome,
+    ...(input.providerFailure ? { providerFailure: input.providerFailure } : {}),
     model: latest.model,
     ...sessionUsage(latest),
     ...(input.contextTokens === undefined ? {} : { contextTokens: input.contextTokens }),
@@ -992,6 +1024,17 @@ export function nativeHost(
           throw new Error("Native worker session disappeared during execution observation")
         return null
       }
+      // Provider admission/connection failures only affect Architect routing. Read the native
+      // idle marker on failed Architect turns; successful turns clear this projection without
+      // adding a message read to every worker heartbeat.
+      const providerFailure =
+        latest.agent === "architect" && latest.outcome === "failed"
+          ? nativeProviderFailure(
+              detailed
+                ? (messages.at(-1) ?? (await runNative(client, () => latestTurn(client, id))))
+                : await runNative(client, () => latestTurn(client, id)),
+            )
+          : undefined
 
       const observationUnstable =
         detailed &&
@@ -1093,6 +1136,7 @@ export function nativeHost(
         idleAt,
         busyAt,
         outcome,
+        providerFailure,
         messages,
         tools,
         detailed,

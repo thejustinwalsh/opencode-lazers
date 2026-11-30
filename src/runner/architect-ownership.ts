@@ -372,6 +372,7 @@ export class ArchitectOwnership {
       owner: plan.owner,
       contextTokens: session ? architectContextTokens(session) : null,
       cacheWindowMs: this.architectRouting.architectCacheWindowMs,
+      ...(session?.providerFailure ? { providerFailure: session.providerFailure } : {}),
     })
   }
   /**
