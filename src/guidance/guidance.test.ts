@@ -228,6 +228,60 @@ test("durable delivery knowledge survives restart and follows the native context
   rmSync(directory, { recursive: true, force: true })
 })
 
+test("a late native read cannot overwrite another ledger's newer boundary", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "lazers-guidance-race-"))
+  const repository = new TaskRepository(join(directory, "tasks.sqlite"), directory)
+  repository.atomic((db) => {
+    installGuidanceSchema(db)
+    db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(
+      "race-session",
+      0,
+      "none",
+    )
+    db.query(
+      "INSERT INTO guidance_deliveries(session_id,topic,scope,context_generation,delivered_at) VALUES(?,?,?,?,?)",
+    ).run("race-session", "project-setup", "", 0, 1)
+  })
+  const release = Promise.withResolvers<void>()
+  const staleClient = {
+    message: {
+      list: async () => {
+        await release.promise
+        return { data: [{ id: "old", type: "compaction" }], cursor: {} }
+      },
+    },
+  } as unknown as HostMessageClient
+  const currentClient = {
+    message: {
+      list: async () => ({ data: [{ id: "new", type: "compaction" }], cursor: {} }),
+    },
+  } as unknown as HostMessageClient
+  const stale = new GuidanceLedger(repository)
+  const current = new GuidanceLedger(repository)
+  const pending = stale.refreshNativeBoundary(staleClient, "race-session")
+  current.clearSession("race-session")
+  const delivery = new Delivery("race-session", current)
+  expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
+  delivery.commit()
+  await current.refreshNativeBoundary(currentClient, "race-session")
+  release.resolve()
+  await pending
+  expect(new Delivery("race-session", current).once("project-setup")).toBe(pointer("project-setup"))
+  expect(
+    repository.read((db) =>
+      db
+        .query<{ boundary: string; count: number }, [string]>(
+          `SELECT c.boundary, count(d.session_id) AS count
+           FROM guidance_contexts c LEFT JOIN guidance_deliveries d ON d.session_id=c.session_id
+           WHERE c.session_id=? GROUP BY c.boundary`,
+        )
+        .get("race-session"),
+    ),
+  ).toEqual({ boundary: "new", count: 1 })
+  repository.close()
+  rmSync(directory, { recursive: true, force: true })
+})
+
 test("one notice naming the same plan twice carries the runbook once", () => {
   const text = coalescedOutcomeText(
     [

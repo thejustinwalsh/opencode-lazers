@@ -118,10 +118,29 @@ export class GuidanceLedger {
     return undefined
   }
 
+  private contextRow(
+    sessionID: string,
+  ): { generation: number; boundary: string | null } | undefined {
+    if (!this.repository) return undefined
+    try {
+      return this.repository.read(
+        (db) =>
+          db
+            .query<{ generation: number; boundary: string | null }, [string]>(
+              "SELECT generation,boundary FROM guidance_contexts WHERE session_id=?",
+            )
+            .get(sessionID) ?? undefined,
+      )
+    } catch {
+      return undefined
+    }
+  }
+
   /** Refresh one session immediately before a prompt or other guidance-bearing request. */
   async refreshNativeBoundary(client: HostMessageClient, sessionID: string): Promise<void> {
     const read = (this.boundaryReads.get(sessionID) ?? 0) + 1
     this.boundaryReads.set(sessionID, read)
+    const before = this.contextRow(sessionID)
     try {
       const page = await client.message.list({
         sessionID: sessionID as never,
@@ -137,6 +156,8 @@ export class GuidanceLedger {
             ? String(compaction.time.created)
             : NO_COMPACTION
       if (this.boundaryReads.get(sessionID) !== read) return
+      const after = this.contextRow(sessionID)
+      if (before?.generation !== after?.generation || before?.boundary !== after?.boundary) return
       this.nativeBoundaries.set(sessionID, boundary)
       this.freshBoundaries.add(sessionID)
       this.contextGeneration(sessionID)
