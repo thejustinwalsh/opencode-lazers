@@ -1,3 +1,4 @@
+import { LAZERS_AGENTS, ModelMappingSubject, isAgentSubject } from "../../models/agent-ids.ts"
 import type { Columns } from "../frame.ts"
 import { sourceRef, type SourceRef } from "../source.ts"
 
@@ -187,11 +188,11 @@ export const modelPricePolicyColumns = {
   sources: "json",
 } as const satisfies Columns
 
-/**
- * Rows of one read: 7 subjects in the shared and project layers, 3 personas in the task layer and
- * 4 agents' host rows, at most 21; the window is that bound (`ASSIGNMENT_SUBJECTS`).
- */
-export const MODEL_ASSIGNMENTS_WINDOW = 7 + 7 + 3 + 4
+/** Every shared/project subject, every task persona, and every agent's host row. */
+export const MODEL_ASSIGNMENTS_WINDOW =
+  2 * ModelMappingSubject.options.length +
+  ModelMappingSubject.options.filter((subject) => !isAgentSubject(subject)).length +
+  LAZERS_AGENTS.length
 
 export const modelCandidatesRef: SourceRef<ModelCandidatesFilter, typeof candidateColumns> =
   sourceRef({ name: MODELS_SOURCES.candidates, columns: candidateColumns, detail: candidateDetail })

@@ -7,6 +7,7 @@ import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
 import { modelAssignmentsSource } from "../streams/sources/models.ts"
 import { MODEL_ASSIGNMENTS_WINDOW } from "../streams/sources/models-ref.ts"
+import { LAZERS_AGENTS } from "./agent-ids.ts"
 import { readAgentRoutes, readHostAgentFacts } from "./agent-routes.ts"
 import { assignmentSettingsOf, type AssignmentLayerRow } from "./assignment-settings.ts"
 import { ensureModelAssignmentViewSchema, writeHostAgentFacts } from "./assignment-view.ts"
@@ -126,10 +127,10 @@ test("assignments parity: the stored layer rows give the old settings read for e
 
   for (const taskID of [null, first, second, third]) {
     const old = service.settings(taskID ? { taskID } : {})
-    const set = new Map(
-      ["architect", "lazers-implementor", "auditor", "lazers-planning"].flatMap((id) => {
-        const found = service.mappings.agentRoute(id)
-        return found ? [[id, found] as const] : []
+    const set = new Map<string, ReturnType<typeof service.mappings.agentRoute>>(
+      LAZERS_AGENTS.flatMap(({ agentID }) => {
+        const found = service.mappings.agentRoute(agentID)
+        return found ? [[agentID, found] as const] : []
       }),
     )
     const agents = await readAgentRoutes(fakeHost, undefined, (id) => set.get(id) ?? null)
@@ -151,7 +152,9 @@ test("assignments: an unchanged host read writes nothing; a changed one writes i
   directories.push(directory)
   const repository = open(join(directory, "tasks.sqlite"), "/project")
   ensureModelAssignmentViewSchema(repository)
-  expect(writeHostAgentFacts(repository, await readHostAgentFacts(fakeHost))).toBe(4)
+  expect(writeHostAgentFacts(repository, await readHostAgentFacts(fakeHost))).toBe(
+    LAZERS_AGENTS.length,
+  )
   expect(writeHostAgentFacts(repository, await readHostAgentFacts(fakeHost))).toBe(0)
   hostModels.architect = route("architect-changed")
   try {

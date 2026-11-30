@@ -44,6 +44,7 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
     assignmentLayer,
     assignmentLayerLabel,
     assignmentPersona,
+    assignmentPendingElsewhere,
     assignmentPinIntent,
     assignmentPrefill,
     assignmentRoute,
@@ -109,7 +110,6 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                   class="lazers-models-assignment-row"
                   data-agent={agent.agentID}
                   aria-pressed={assignmentPersona() === agent.agentID}
-                  disabled={assignmentBlocked()}
                   onClick={() => {
                     revealDetails(ctl)
                     selectAssignmentPersona(agent.agentID)
@@ -139,7 +139,6 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
                         class="lazers-models-assignment-row"
                         data-persona-row
                         aria-pressed={assignmentPersona() === persona.persona}
-                        disabled={assignmentBlocked()}
                         onClick={() => {
                           revealDetails(ctl)
                           selectAssignmentPersona(persona.persona)
@@ -295,7 +294,6 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
               <Segmented
                 label="Applies to"
                 value={assignmentScope()}
-                disabled={assignmentBlocked()}
                 onChange={selectAssignmentScope}
                 options={[
                   { value: "shared", label: "All projects" },
@@ -342,6 +340,15 @@ export function AssignmentsView(props: { ctl: ModelsController; header: JSX.Elem
             )}
           </Show>
           <p class="lazers-models-note">New workers use this route. Running workers keep theirs.</p>
+          <Show when={assignmentPendingElsewhere()}>
+            {(write) => (
+              <p role="status">
+                {modelPersonaLabels[write().persona]} has an unresolved save at{" "}
+                {assignmentScopeLabel(write().target?.scope ?? "task")}. Select that assignment to
+                review it before saving another.
+              </p>
+            )}
+          </Show>
           <Show when={assignmentWrite()}>
             {(write) => {
               const alert = () => ["uncertain", "conflict", "failed"].includes(write().status)

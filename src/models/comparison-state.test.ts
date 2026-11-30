@@ -486,6 +486,110 @@ test("mapping writes use exact routes and are saved only after matching settings
   }
 })
 
+test("an authoritative assignment frame confirms a committed write before its acknowledgment settles", async () => {
+  const route = { providerID: "manual-provider", id: "saved-model", variant: "native/high" }
+  const pending = deferred<Awaited<ReturnType<ModelComparisonTransport["configure"]>>>()
+  const state = new ModelComparisonPanelState(() => {})
+  state.connect(
+    "project-a",
+    "project-a",
+    "/repo",
+    transport({ configure: async () => pending.promise }),
+    { selectedTaskID: idA, selectedCandidateID: null },
+  )
+  try {
+    state.applySettings(await readback(state))
+    const save = state.configureMapping("ui", "task", route)
+    await until(() => state.data.assignmentWrite?.status === "saving")
+
+    // An invalidation, an old route, or another target never proves this write committed.
+    state.applySettings(settingsWithTaskRoute(idA, 1, route))
+    expect(state.data.assignmentWrite?.status).toBe("saving")
+    state.applySettings(settingsWithTaskRoute(idA, 2, { ...route, variant: "native/low" }))
+    expect(state.data.assignmentWrite?.status).toBe("saving")
+    state.applySettings(settingsWithTaskRoute(idB, 2, route))
+    expect(state.data.assignmentWrite?.status).toBe("saving")
+
+    state.applySettings(settingsWithTaskRoute(idA, 2, route))
+    expect(state.data.assignmentWrite).toMatchObject({ status: "confirmed", revision: 2, route })
+
+    // The original RPC can fail after committing. Its late failure cannot lock the editor again.
+    pending.reject(new Error("acknowledgment connection closed"))
+    await save
+    expect(state.data.assignmentWrite).toMatchObject({ status: "confirmed", revision: 2, route })
+    expect(state.data.settings?.personas[0]?.layers.task?.route).toEqual(route)
+  } finally {
+    state.close()
+  }
+})
+
+test("an authoritative refresh confirms a committed removal while its acknowledgment is pending", async () => {
+  const pending = deferred<Awaited<ReturnType<ModelComparisonTransport["configure"]>>>()
+  const state = new ModelComparisonPanelState(() => {})
+  state.connect(
+    "project-a",
+    "project-a",
+    "/repo",
+    transport({
+      configure: async () => pending.promise,
+      settings: async () => settingsWithTaskRoute(idA, 2, null),
+    }),
+    { selectedTaskID: idA, selectedCandidateID: null },
+  )
+  try {
+    state.applySettings(settingsWithTaskRoute(idA, 1, { providerID: "old", id: "old-route" }))
+    const save = state.configureMapping("ui", "task", null)
+    await until(() => state.data.assignmentWrite?.status === "saving")
+    await state.refreshSettings()
+    expect(state.data.assignmentWrite).toMatchObject({
+      status: "confirmed",
+      revision: 2,
+      route: null,
+    })
+    pending.reject(new Error("acknowledgment connection closed"))
+    await save
+    expect(state.data.assignmentWrite?.status).toBe("confirmed")
+    expect(state.data.settings?.personas[0]?.layers.task?.route).toBeNull()
+  } finally {
+    state.close()
+  }
+})
+
+test("a confirmed assignment frame retires an older readback still in flight", async () => {
+  const route = { providerID: "manual-provider", id: "saved-model" }
+  const oldRead = deferred<ModelSettingsOutput>()
+  const latest = settingsWithTaskRoute(idA, 2, route)
+  const state = new ModelComparisonPanelState(() => {})
+  state.connect(
+    "project-a",
+    "project-a",
+    "/repo",
+    transport({
+      settings: async () => oldRead.promise,
+      configure: async () => ({
+        status: "updated",
+        mapping: latest.personas[0]!.layers.task!,
+      }),
+    }),
+    { selectedTaskID: idA, selectedCandidateID: null },
+  )
+  try {
+    state.applySettings(settingsWithTaskRoute(idA, 1, { providerID: "old", id: "old-route" }))
+    const save = state.configureMapping("ui", "task", route)
+    await until(() => state.data.assignmentWrite?.status === "verifying")
+    state.applySettings(latest)
+    expect(state.data.assignmentWrite?.status).toBe("confirmed")
+
+    oldRead.resolve(settingsWithTaskRoute(idA, 1, { providerID: "old", id: "old-route" }))
+    await save
+    expect(state.data.assignmentWrite?.status).toBe("confirmed")
+    expect(state.data.settings?.personas[0]?.layers.task?.route).toEqual(route)
+    expect(state.data.settingsLoading).toBe(false)
+  } finally {
+    state.close()
+  }
+})
+
 test("uncertain writes stay unconfirmed until an exact authoritative readback arrives", async () => {
   const route = {
     providerID: "manual-provider",
