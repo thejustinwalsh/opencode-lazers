@@ -69,7 +69,7 @@ export function registerToolResults(
         const original = event.error.message.replace(REPAIR_NOTE, "")
         const message = explained === undefined ? original : `${original}\n\n${explained}`
         event.error = new Tool.Error({
-          message: `${message}\n\n${toolRecovery(event.tool, event.input, explained !== undefined)}${note}`,
+          message: `${message}\n\n${toolRecovery(event.tool, event.input, explained !== undefined, original)}${note}`,
           ...(event.error.error === undefined ? {} : { error: event.error.error }),
           ...(event.error.metadata === undefined ? {} : { metadata: event.error.metadata }),
         })
