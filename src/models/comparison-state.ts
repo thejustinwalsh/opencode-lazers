@@ -13,6 +13,7 @@ import type {
 } from "./mapping-schema.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
 import type { ModelMappingSubject as WorkerPersona } from "./agent-ids.ts"
+import { isAgentSubject } from "./agent-ids.ts"
 import type { ModelDecisionContext, ModelDecisionFilters } from "./decision-contract.ts"
 
 export type ModelDecisionStatus =
@@ -82,6 +83,7 @@ type PendingAssignmentWrite = {
   transport: ModelComparisonTransport
   target: ModelMappingTargetInput
   persona: WorkerPersona
+  subjectKind?: "native-agent"
   route: ModelPolicy | null
   expectedRevision: number
   targetRevision: number
@@ -682,6 +684,7 @@ export class ModelComparisonPanelState {
     persona: WorkerPersona,
     scope: ModelMappingTargetInput["scope"],
     route: ModelPolicy | null,
+    subjectKind?: "native-agent",
   ) {
     const taskID = this.data.selectedTaskID
     const target: ModelMappingTargetInput | null =
@@ -702,11 +705,19 @@ export class ModelComparisonPanelState {
     }
 
     const settings = this.data.settings
-    const personaSettings = settings?.personas.find((entry) => entry.persona === persona)
+    const personaSettings = settings?.personas.find(
+      (entry) =>
+        entry.persona === persona &&
+        (subjectKind === "native-agent"
+          ? entry.subjectKind === "native-agent" ||
+            (entry.subjectKind === undefined && isAgentSubject(persona))
+          : entry.subjectKind !== "native-agent"),
+    )
     const current = personaSettings?.layers[scope] ?? null
     const expectedRevision = current?.revision ?? 0
     const base = {
       persona,
+      subjectKind,
       target,
       route,
       expectedRevision,
@@ -768,6 +779,7 @@ export class ModelComparisonPanelState {
       transport,
       target,
       persona,
+      subjectKind,
       route,
       expectedRevision,
       targetRevision: expectedRevision + 1,
@@ -784,7 +796,10 @@ export class ModelComparisonPanelState {
     })
 
     try {
-      const result = await transport.configure({ target, persona, expectedRevision, route }, signal)
+      const result = await transport.configure(
+        { target, persona, ...(subjectKind ? { subjectKind } : {}), expectedRevision, route },
+        signal,
+      )
       if (!this.isCurrentAssignment(operation)) return
       if (result.status === "conflict") {
         operation.outcome = "conflict"
@@ -902,9 +917,14 @@ export class ModelComparisonPanelState {
     )
       return
     const current =
-      settings.personas.find((entry) => entry.persona === operation.persona)?.layers[
-        operation.target.scope
-      ] ?? null
+      settings.personas.find(
+        (entry) =>
+          entry.persona === operation.persona &&
+          (operation.subjectKind === "native-agent"
+            ? entry.subjectKind === "native-agent" ||
+              (entry.subjectKind === undefined && isAgentSubject(entry.persona))
+            : entry.subjectKind !== "native-agent"),
+      )?.layers[operation.target.scope] ?? null
     if (
       current?.revision !== operation.targetRevision ||
       !mappingTargetMatches(current, operation.target, operation.projectDirectory) ||
@@ -961,9 +981,14 @@ export class ModelComparisonPanelState {
     }
 
     const current =
-      readback.personas.find((entry) => entry.persona === operation.persona)?.layers[
-        operation.target.scope
-      ] ?? null
+      readback.personas.find(
+        (entry) =>
+          entry.persona === operation.persona &&
+          (operation.subjectKind === "native-agent"
+            ? entry.subjectKind === "native-agent" ||
+              (entry.subjectKind === undefined && isAgentSubject(entry.persona))
+            : entry.subjectKind !== "native-agent"),
+      )?.layers[operation.target.scope] ?? null
     if (operation.outcome === "conflict") {
       const revision = current?.revision ?? 0
       this.update({

@@ -6,6 +6,6 @@ test("selected native agent is addressable by the Models assignments producer", 
     sessionID: "session",
     projectDirectory: "/canonical",
     agentID: "custom-worker",
-  } as Parameters<typeof modelAssignmentsSource.filter>[0])
+  })
   expect(filter.params).toContain("custom-worker")
 })

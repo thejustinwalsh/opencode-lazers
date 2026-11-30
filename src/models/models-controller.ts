@@ -152,6 +152,7 @@ export function createModelsController(props: ModelsProps) {
     new ModelComparisonPanelState(() => {}).data,
   )
   const [assignmentPersona, setAssignmentPersona] = createSignal<WorkerPersona | null>(null)
+  const [assignmentNative, setAssignmentNative] = createSignal(false)
   const [assignmentScope, setAssignmentScope] =
     createSignal<ModelMappingTargetInput["scope"]>("project")
   const [assignmentRoute, setAssignmentRoute] = createSignal({
@@ -352,7 +353,11 @@ export function createModelsController(props: ModelsProps) {
         settings: (taskID, parent) =>
           withReadDeadline(parent, async () => {
             const rows = await readWindow(streams, modelAssignmentsRef, {
-              filter: { ...scope, taskID: taskID ?? null },
+              filter: {
+                ...scope,
+                taskID: taskID ?? null,
+                ...(prefs().assignmentAgentID ? { agentID: prefs().assignmentAgentID! } : {}),
+              },
               order: "subject",
               window: MODEL_ASSIGNMENTS_WINDOW,
             })
@@ -360,6 +365,7 @@ export function createModelsController(props: ModelsProps) {
               rows as unknown as AssignmentLayerRow[],
               value.project,
               taskID ?? null,
+              prefs().assignmentAgentID ?? undefined,
             )
           }),
         configure: (update, signal) =>
@@ -510,7 +516,11 @@ export function createModelsController(props: ModelsProps) {
         }),
       )
       const assignments = createStream(streams, modelAssignmentsRef, () => ({
-        filter: { ...scope, taskID: selectedTaskID() },
+        filter: {
+          ...scope,
+          taskID: selectedTaskID(),
+          ...(prefs().assignmentAgentID ? { agentID: prefs().assignmentAgentID! } : {}),
+        },
         order: "subject",
         window: MODEL_ASSIGNMENTS_WINDOW,
       }))
@@ -523,6 +533,7 @@ export function createModelsController(props: ModelsProps) {
             assignments.items() as unknown as AssignmentLayerRow[],
             value.project,
             untrack(selectedTaskID),
+            prefs().assignmentAgentID ?? undefined,
           ),
         )
       })
@@ -1202,11 +1213,17 @@ export function createModelsController(props: ModelsProps) {
   const projectLabel = () => current()?.project.split(/[\\/]/).filter(Boolean).at(-1) ?? "Project"
   const subjects = () => visible()?.settings?.personas ?? []
   /** The worker personas: what a compared model is assigned to. */
-  const personas = () => subjects().filter((entry) => !isAgentSubject(entry.persona))
+  const personas = () =>
+    subjects().filter((entry) => !isAgentSubject(entry.persona, entry.subjectKind))
   /** Architect, Implementor and Auditor, with the effective model each starts on. */
-  const agentSubjects = () => subjects().filter((entry) => isAgentSubject(entry.persona))
+  const agentSubjects = () =>
+    subjects().filter((entry) => isAgentSubject(entry.persona, entry.subjectKind))
   const assignmentSettings = () =>
-    subjects().find((persona) => persona.persona === assignmentPersona())
+    subjects().find(
+      (persona) =>
+        persona.persona === assignmentPersona() &&
+        isAgentSubject(persona.persona, persona.subjectKind) === assignmentNative(),
+    )
   const assignmentLayer = () => assignmentSettings()?.layers[assignmentScope()] ?? null
   /** The picker has no enabled model to offer (its probe read none). */
   const catalogEmpty = () =>
@@ -1281,11 +1298,13 @@ export function createModelsController(props: ModelsProps) {
     })
   }
   const clearConfirmedAssignmentWrite = () => state.clearConfirmedAssignmentWrite()
-  const selectAssignmentPersona = (persona: WorkerPersona) => {
+  const selectAssignmentPersona = (persona: WorkerPersona, native = isAgentSubject(persona)) => {
     assignmentPickerRequest++
     clearConfirmedAssignmentWrite()
     setAssignmentPrefill(undefined)
     setAssignmentPersona(persona)
+    setAssignmentNative(native)
+    save({ assignmentAgentID: native ? persona : null })
   }
   const selectAssignmentScope = (scope: ModelMappingTargetInput["scope"]) => {
     assignmentPickerRequest++
@@ -1335,6 +1354,18 @@ export function createModelsController(props: ModelsProps) {
     )
   }
   let lastAssignmentDraftKey = ""
+  createEffect(
+    on(
+      () => prefs().assignmentAgentID,
+      (requested) => {
+        if (requested && (assignmentPersona() !== requested || !assignmentNative())) {
+          setAssignmentPersona(requested)
+          setAssignmentNative(true)
+          setAssignmentScope("project")
+        }
+      },
+    ),
+  )
   createEffect(() => {
     const panel = visible()
     const persona = assignmentPersona()
@@ -1393,13 +1424,23 @@ export function createModelsController(props: ModelsProps) {
       id: draft.id,
       ...(draft.variant.length ? { variant: draft.variant } : {}),
     }
-    void state.configureMapping(persona, assignmentScope(), route)
+    void state.configureMapping(
+      persona,
+      assignmentScope(),
+      route,
+      assignmentNative() ? "native-agent" : undefined,
+    )
   }
   const removeAssignmentRoute = () => {
     const persona = assignmentPersona()
     if (!persona || !assignmentLayer()?.route || assignmentBlocked()) return
     setAssignmentPrefill(undefined)
-    void state.configureMapping(persona, assignmentScope(), null)
+    void state.configureMapping(
+      persona,
+      assignmentScope(),
+      null,
+      assignmentNative() ? "native-agent" : undefined,
+    )
   }
   const assignmentLayerLabel = (
     label: string,
@@ -1617,6 +1658,7 @@ export function createModelsController(props: ModelsProps) {
     assignmentLayer,
     assignmentLayerLabel,
     assignmentPersona,
+    assignmentNative,
     assignmentPendingElsewhere,
     assignmentPinIntent,
     assignmentPrefill,

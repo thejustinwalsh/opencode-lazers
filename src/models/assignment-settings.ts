@@ -22,12 +22,14 @@ import type { ModelPolicy } from "../runner/schema.ts"
  * ```
  */
 
-const assignmentSubjectLabel = (subject: ModelMappingSubject) => modelSubjectLabel(subject)
+const assignmentSubjectLabel = (subject: ModelMappingSubject, kind?: "persona" | "native-agent") =>
+  modelSubjectLabel(subject, kind)
 
 /** One layer row: a mapping record (`shared`, `project`, `task`) or an agent's host fact (`host`). */
 export type AssignmentLayerRow = {
   layer: string
   subject: string
+  subject_kind?: string
   task_id: string
   record: unknown
 }
@@ -77,8 +79,9 @@ export function agentRouteOf(
 function resolveLayers(
   persona: ModelMappingSubject,
   layers: Record<"task" | "project" | "shared", ModelMappingRecord | null>,
+  kind?: "persona" | "native-agent",
 ): ModelMappingResolution {
-  const personaLabel = assignmentSubjectLabel(persona)
+  const personaLabel = assignmentSubjectLabel(persona, kind)
   const winner = [layers.task, layers.project, layers.shared].find(
     (layer) => layer !== null && layer.route !== null,
   )
@@ -106,32 +109,59 @@ export function assignmentSettingsOf(
   rows: readonly AssignmentLayerRow[],
   projectDirectory: string,
   taskID: string | null,
+  agentID?: string,
 ): ModelSettingsOutput {
-  const record = (layer: string, subject: string) => {
+  const record = (layer: string, subject: string, kind: "persona" | "native-agent") => {
     const row = rows.find(
       (entry) =>
         entry.layer === layer &&
         entry.subject === subject &&
+        (entry.subject_kind ?? (isAgentSubject(entry.subject) ? "native-agent" : "persona")) ===
+          kind &&
         (layer !== "task" || entry.task_id === taskID),
     )
     return row ? (row.record as ModelMappingRecord) : null
   }
-  const personas = MODEL_ASSIGNMENT_SUBJECTS.map((persona) => {
+  const subjects: { persona: string; kind: "persona" | "native-agent" }[] =
+    MODEL_ASSIGNMENT_SUBJECTS.map((persona) => ({
+      persona,
+      kind: isAgentSubject(persona) ? ("native-agent" as const) : ("persona" as const),
+    }))
+  if (
+    agentID &&
+    !subjects.some((subject) => subject.persona === agentID && subject.kind === "native-agent")
+  )
+    subjects.push({ persona: agentID, kind: "native-agent" })
+  const personas = subjects.map(({ persona, kind }) => {
     const layers = {
-      task: taskID && !isAgentSubject(persona) ? record("task", persona) : null,
-      project: record("project", persona),
-      shared: record("shared", persona),
+      task: taskID && kind === "persona" ? record("task", persona, kind) : null,
+      project: record("project", persona, kind),
+      shared: record("shared", persona, kind),
     }
     return {
       persona,
-      personaLabel: assignmentSubjectLabel(persona),
+      ...(kind === "native-agent" && persona === agentID
+        ? { subjectKind: "native-agent" as const }
+        : {}),
+      personaLabel: assignmentSubjectLabel(persona, kind),
       layers,
-      resolution: resolveLayers(persona, layers),
+      resolution: {
+        ...resolveLayers(persona, layers, kind),
+        ...(kind === "native-agent" && persona === agentID
+          ? { subjectKind: "native-agent" as const }
+          : {}),
+      },
     }
   })
-  const agents = LAZERS_AGENTS.map(({ agentID }) => {
+  const ids = LAZERS_AGENTS.map(({ agentID }) => agentID as string)
+  if (agentID && !ids.includes(agentID)) ids.push(agentID)
+  const agents = ids.map((agentID) => {
     const host = rows.find((entry) => entry.layer === "host" && entry.subject === agentID)
-    const layers = personas.find((entry) => entry.persona === agentID)!.layers
+    const layers = personas.find(
+      (entry) =>
+        entry.persona === agentID &&
+        (entry.subjectKind === "native-agent" || isAgentSubject(entry.persona)),
+    )!.layers
     return agentRouteOf(agentID, host?.record as HostAgentFact | undefined, lazersRoute(layers))
   })
   return { projectDirectory, taskID, personas, agents }

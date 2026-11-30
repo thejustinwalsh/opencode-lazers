@@ -247,22 +247,26 @@ export const modelAssignmentsSource = defineSource({
   },
   count: { exact: "scan" },
   async authorize(input: ModelAssignmentsFilter, context) {
+    if (input.agentID !== undefined && (!input.agentID.trim() || input.agentID.length > 200))
+      throw new Error("Invalid native agent ID")
     const checked = await scoped(input, context, "lz-get-model-settings")
-    refreshHostAgentsFor(context.projectDirectory)
+    refreshHostAgentsFor(context.projectDirectory, checked.agentID)
     return checked
   },
   filter(input: ModelAssignmentsFilter) {
     return {
-      where: `model_assignment_view.subject IN (${MODEL_ASSIGNMENT_SUBJECTS.map(() => "?").join(",")})
+      where: `((model_assignment_view.subject IN (${MODEL_ASSIGNMENT_SUBJECTS.map(() => "?").join(",")})
         AND model_assignment_view.subject_kind = CASE
           WHEN model_assignment_view.subject IN (${WorkerPersona.options.map(() => "?").join(",")})
-          THEN 'persona' ELSE 'native-agent' END
+          THEN 'persona' ELSE 'native-agent' END)
+        OR (model_assignment_view.subject = ? AND model_assignment_view.subject_kind = 'native-agent'))
         AND (model_assignment_view.layer = 'shared' OR (model_assignment_view.project_directory = ?
         AND (model_assignment_view.layer IN ('project','host')
           OR (model_assignment_view.layer = 'task' AND model_assignment_view.task_id = ?))))`,
       params: [
         ...MODEL_ASSIGNMENT_SUBJECTS,
         ...WorkerPersona.options,
+        input.agentID ?? "",
         input.projectDirectory,
         input.taskID ?? "",
       ],

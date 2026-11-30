@@ -31,5 +31,5 @@ export function setupSettingsSelection(ctx: Ctx) {
       </Ui.SettingsSection>
     )
   })
-  return { session, Selector }
+  return { session, Selector, selectSession: setKey }
 }

@@ -5,6 +5,7 @@ import type { ModelDecisionTaskKind } from "./decision-contract.ts"
 
 const Preference = Schema.Struct({
   tab: Schema.Literals(["compare", "assignments"]),
+  assignmentAgentID: Schema.optional(Schema.NullOr(Schema.String)),
   persona: Schema.NullOr(Schema.Literals(["ui", "systems", "small-refactoring"])),
   taskKind: Schema.optional(
     Schema.NullOr(

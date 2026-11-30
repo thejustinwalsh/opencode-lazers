@@ -138,6 +138,56 @@ const initial = () => bundle.story.initial
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 150))
 const click = (element: Element) =>
   void element.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+
+test("agent assignment preference selects the exact native agent and returns its identity", async () => {
+  const { host, root } = mount({
+    preferences: { tab: "assignments", assignmentAgentID: "auditor" },
+  })
+  await until(
+    () => root.querySelector('[data-agent="auditor"]')?.getAttribute("aria-pressed") === "true",
+    "requested agent assignment",
+  )
+  const button = [...root.querySelectorAll("button")].find(
+    (item) => item.textContent === "Configure this agent",
+  )
+  expect(button).toBeDefined()
+  click(button!)
+  expect(host.agentSettings[0]?.agentID).toBe("auditor")
+  expect(host.lastOpen("models.assignments")?.filter.agentID).toBe("auditor")
+})
+
+test("a selected custom native worker opens its assignment instead of a default persona", async () => {
+  const { host, root } = mount({
+    preferences: { tab: "assignments", assignmentAgentID: "custom-worker" },
+  })
+  await until(
+    () =>
+      root.querySelector('[data-agent="custom-worker"]')?.getAttribute("aria-pressed") === "true",
+    "custom native assignment",
+  )
+  expect(host.lastOpen("models.assignments")?.filter.agentID).toBe("custom-worker")
+  const button = [...root.querySelectorAll("button")].find(
+    (item) => item.textContent === "Configure this agent",
+  )
+  click(button!)
+  expect(host.agentSettings[0]?.agentID).toBe("custom-worker")
+})
+
+test("a native worker named ui does not select the UI persona", async () => {
+  const { root } = mount({ preferences: { tab: "assignments", assignmentAgentID: "ui" } })
+  await until(
+    () => root.querySelector('[data-agent="ui"]')?.getAttribute("aria-pressed") === "true",
+    "native ui",
+  )
+  const persona = () =>
+    [...root.querySelectorAll("[data-persona-row]")].find(
+      (row) => row.querySelector("strong")?.textContent === "UI",
+    )!
+  expect(persona().getAttribute("aria-pressed")).toBe("false")
+  click(persona())
+  await until(() => persona().getAttribute("aria-pressed") === "true", "UI persona")
+  expect(root.querySelector('[data-agent="ui"]')?.getAttribute("aria-pressed")).toBe("false")
+})
 const selectionOf = (open: { filter: Record<string, unknown> }) =>
   open.filter.view as import("./streams/dom-entry.tsx").ViewSelection
 /** Opens the menu behind `trigger` and picks the item whose text contains `item`. */

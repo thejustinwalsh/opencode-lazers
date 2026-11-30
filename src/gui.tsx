@@ -32,6 +32,8 @@ import { setupAutomataPanel } from "./automata/panel.tsx"
 import { automataStores } from "./automata/panel-stores.ts"
 import type { TaskTrajectoryOpener } from "./tasks/panel.tsx"
 import { setupModelsPanel, modelsStores } from "./models/comparison-panel.tsx"
+import { modelsInitialPreference } from "./models/panel-shared.ts"
+import { resolvePanelProject } from "./panel-project.ts"
 import { setupTrajectoryPanel, trajectoryStores } from "./trajectory-panel/panel.tsx"
 import { setupRadarPanel, radarStores } from "./radar/panel.tsx"
 import { GENERATION_RESULT_CONTRACT_REVISION, LocalInference } from "./webgpu/rpc.ts"
@@ -126,7 +128,43 @@ export default Plugin.define({
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
     const settingsSelection = setupSettingsSelection(ctx)
-    const AgentsSection = setupAgents(ctx, settingsSelection.session)
+    const [agentFocus, setAgentFocus] = createSignal<{
+      sessionKey: string
+      agentID: string
+      nonce: string
+    }>()
+    let modelsNavigation = 0
+    const AgentsSection = setupAgents(
+      ctx,
+      settingsSelection.session,
+      (session, agentID) => {
+        if (!session.location) return
+        const request = ++modelsNavigation
+        void resolvePanelProject(
+          session.server.client,
+          session.location.directory,
+          ctx.signal,
+          session.id,
+        )
+          .then(({ project }) => {
+            if (request !== modelsNavigation || settingsSelection.session()?.key !== session.key)
+              return
+            ctx.stores.modelsView(session).update((draft) => {
+              draft.projects[project] = {
+                ...(draft.projects[project] ?? modelsInitialPreference),
+                tab: "assignments",
+                assignmentAgentID: agentID,
+              }
+            })
+            ctx.layout.open(`${ctx.id}:models`, session, { tab: "select" })
+          })
+          .catch(() => {
+            if (request === modelsNavigation && settingsSelection.session()?.key === session.key)
+              ctx.toast.show({ title: "Could not open agent assignment", variant: "error" })
+          })
+      },
+      agentFocus,
+    )
     const CapacitySection = setupCapacity(ctx, settingsSelection.session)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
@@ -185,7 +223,11 @@ export default Plugin.define({
     setupTaskPanel(ctx, openTaskTrajectory, undefined, openReview)
     const openPlanning = setupPlanningPanel(ctx)
     setupAutomataPanel(ctx, { openTask, openPlanning })
-    setupModelsPanel(ctx, openTaskTrajectory)
+    setupModelsPanel(ctx, openTaskTrajectory, (session, agentID) => {
+      settingsSelection.selectSession(session.key)
+      setAgentFocus({ sessionKey: session.key, agentID, nonce: crypto.randomUUID() })
+      ctx.layout.settings(pageID)
+    })
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
     setupDashboard(ctx)

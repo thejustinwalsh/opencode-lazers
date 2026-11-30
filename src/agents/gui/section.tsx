@@ -35,6 +35,8 @@ function savedDraft(
 export function setupAgents(
   ctx: Ctx,
   selectedSession: () => Session | undefined = () => ctx.sessions.current(),
+  openModels?: (session: Session, agentID: string) => void,
+  focusAgent?: () => { sessionKey: string; agentID: string; nonce: string } | undefined,
 ) {
   const drafts = new Map<string, Draft>()
   const pending = new Set<string>()
@@ -125,6 +127,16 @@ export function setupAgents(
           if (generation === epoch) setError(`Could not load instructions: ${String(cause)}`)
         })
     })
+    createEffect(() => {
+      const target = focusAgent?.()
+      const s = session()
+      if (
+        target &&
+        s?.key === target.sessionKey &&
+        agents().some((agent) => agent.id === target.agentID)
+      )
+        setSelected(target.agentID)
+    })
     const update = (text: string) => {
       const current = draft()
       if (!current) return
@@ -194,19 +206,10 @@ export function setupAgents(
                 size="small"
                 onClick={() => {
                   const s = session()
-                  if (s) ctx.layout.open(`${ctx.id}:models`, s, { tab: "select" })
+                  if (s) openModels?.(s, selected())
                 }}
               >
                 Models
-              </Ui.Button>
-              <Ui.Button
-                size="small"
-                onClick={() => {
-                  const s = session()
-                  if (s) ctx.layout.open(`${ctx.id}:trajectory`, s, { tab: "select" })
-                }}
-              >
-                Trajectory
               </Ui.Button>
             </div>
           </Ui.SettingsRow>

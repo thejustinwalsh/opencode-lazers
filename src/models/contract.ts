@@ -64,13 +64,7 @@ export const ModelSettingsOutputSchema = z.strictObject({
   agents: z
     .array(
       z.strictObject({
-        agentID: z.enum([
-          "architect",
-          "lazers-implementor",
-          "auditor",
-          "lazers-planning",
-          "gambit-builder",
-        ]),
+        agentID: z.string().min(1),
         label: z.string().min(1),
         /** The effective model; null when the agent pins none and uses the session's. */
         model: ModelPolicy.nullable(),
