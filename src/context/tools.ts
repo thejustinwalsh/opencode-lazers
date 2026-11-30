@@ -6,6 +6,12 @@ import { Effect } from "effect"
 import { join } from "node:path"
 import { z } from "zod"
 import type { ProjectIndex } from "./index.ts"
+import {
+  SourceExpandInputSchema,
+  SourceExpandOutputSchema,
+  SourceSearchInputSchema,
+  SourceSearchOutputSchema,
+} from "./search/contract.ts"
 
 export function nativeContextPermission(
   ctx: Plugin.Context,
@@ -111,6 +117,28 @@ function permittedRead<Input, Output>(
 
 export function registerContextTools(ctx: Plugin.Context, index: ProjectIndex) {
   return ctx.tool.transform((editor) => {
+    editor.add({
+      name: "lz-source-search",
+      description:
+        "Search the current permission-readable project source selected by its active profile or repository-map source filter. Returns ranked exact path/name/literal and lexical matches with current source identity, declaration range, code context, parser coverage, and retrieval/index measurements. Frozen repository maps are not changed. Parsing is explicit when unsupported; name matches do not claim resolved relationships.",
+      input: SourceSearchInputSchema,
+      output: SourceSearchOutputSchema,
+      options: { codemode: true, pinned: true, permission: "lz-source-search" },
+      execute: permittedRead(ctx, "lz-source-search", (input, principal) =>
+        index.searchSources(principal, input),
+      ),
+    })
+    editor.add({
+      name: "lz-source-expand",
+      description:
+        "Expand one or more IDs returned by lz-source-search into the current declaration or matched source range. The workspace, revision, source filter, parser version, content hash, and native read permission are rechecked; stale or denied source returns no code.",
+      input: SourceExpandInputSchema,
+      output: SourceExpandOutputSchema,
+      options: { codemode: true, pinned: true, permission: "lz-source-expand" },
+      execute: permittedRead(ctx, "lz-source-expand", (input, principal) =>
+        index.expandSources(principal, input),
+      ),
+    })
     editor.add({
       name: "lz-repo-snapshot",
       description:

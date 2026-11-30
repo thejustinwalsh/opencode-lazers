@@ -32,6 +32,7 @@ import {
   type InstallationStep,
 } from "./contract.ts"
 import { codeReviewInstallationExtensions } from "./review.ts"
+import { contextSearchInstallation } from "./context-search.ts"
 import type { TaskRepository } from "../../storage.ts"
 import type { LazersCoreInfo } from "../../core/core.ts"
 
@@ -160,6 +161,7 @@ export function requiredDatabaseSteps(info: InstallationInfo): readonly Installa
       name: "audit-history",
       install: installAuditHistorySchema,
     },
+    ...contextSearchInstallation,
     ...codeReviewInstallationExtensions,
   ] as const
 }

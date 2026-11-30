@@ -1,7 +1,6 @@
 import { workerURL } from "../worker-url.ts"
-import { constants, existsSync, realpathSync } from "node:fs"
-import { lstat, open, realpath } from "node:fs/promises"
-import { isAbsolute, join, relative } from "node:path"
+import { existsSync, realpathSync } from "node:fs"
+import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 import type { TaskRepository } from "../storage.ts"
 import type { TaskProposal } from "../task.ts"
@@ -11,74 +10,24 @@ import {
   type RepositorySnapshotRequest,
 } from "./repository-snapshots.ts"
 import { trackedFiles } from "./repo-map.ts"
+import { readSource, validSourcePath } from "./source.ts"
+import { ContextSourceSearch } from "./search/search.ts"
+import type {
+  SourceExpandInput,
+  SourceExpandOutput,
+  SourceSearchInput,
+  SourceSearchOutput,
+} from "./search/contract.ts"
 
 type Principal = { sessionID: string; agent: string; signal?: AbortSignal }
 type Permission = (path: string, principal: Principal, workspace: string) => Promise<boolean>
 type Compressed = { files: { path: string; content: string }[]; denied: string[] }
 
-const maxFile = 512 * 1024
 /** Prompt budget for the named files' source context; paths past it are listed, not dropped. */
 const sourceContextTokens = 24_000
 const matchesPath = (pattern: string, path: string) =>
   new Bun.Glob(pattern).match(path) || path.startsWith(`${pattern.replace(/\/$/, "")}/`)
-const secret = (path: string) =>
-  /(^|\/)(?:\.env(?:\..*)?|[^/]*\.(?:pem|key|p12|pfx)|id_(?:rsa|ed25519)|credentials(?:\.[^/]*)?|secrets?(?:\.[^/]*)?)$/i.test(
-    path,
-  ) && !/(?:^|\/)\.env\.example$/.test(path)
 const compressible = /\.(?:[cm]?[jt]sx?|py|rs|go|java|rb|c|cpp|h|cs|swift|kt)$/
-
-function validSourcePath(path: string) {
-  return (
-    path.length <= 1024 &&
-    !isAbsolute(path) &&
-    !path.split("/").some((part) => part === ".." || part === ".") &&
-    !secret(path)
-  )
-}
-
-/** Reads at most maxFile+1 bytes. Rejects symlinks and changed inode/metadata. */
-async function readSource(root: string, path: string): Promise<string> {
-  if (isAbsolute(path) || path.split("/").some((p) => p === ".." || p === "."))
-    throw new Error("Invalid source path")
-  let parent = root
-  for (const part of path.split("/")) {
-    parent = join(parent, part)
-    if ((await lstat(parent)).isSymbolicLink()) throw new Error("Symlink source is excluded")
-  }
-  const absolute = join(root, path)
-  const actual = await realpath(absolute)
-  if (relative(root, actual).startsWith("..") || isAbsolute(relative(root, actual)))
-    throw new Error("Source escaped workspace")
-  const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const before = await handle.stat()
-    if (!before.isFile() || before.size > maxFile) throw new Error("Source exceeds per-file bound")
-    const bytes = Buffer.alloc(Math.min(maxFile + 1, before.size + 1))
-    let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, null)
-      if (!bytesRead) break
-      offset += bytesRead
-    }
-    const after = await handle.stat(),
-      linked = await lstat(absolute)
-    if (
-      offset > maxFile ||
-      after.size !== offset ||
-      before.size !== after.size ||
-      before.mtimeMs !== after.mtimeMs ||
-      before.ino !== linked.ino ||
-      before.dev !== linked.dev ||
-      (await realpath(absolute)) !== actual
-    )
-      throw new Error("Source changed while collecting")
-    const value = bytes.subarray(0, offset)
-    if (value.includes(0)) throw new Error("Binary source is excluded")
-    return new TextDecoder("utf-8", { fatal: true }).decode(value)
-  } finally {
-    await handle.close()
-  }
-}
 
 /** Tree-sitter outlines of a few named files, computed in a worker thread. */
 async function compress(
@@ -118,6 +67,7 @@ async function compress(
  */
 export class ProjectIndex {
   private readonly repositorySnapshots: RepositorySnapshotStore
+  private readonly searchIndex: ContextSourceSearch
   private counter?: import("repomix").TokenCounter
   constructor(
     readonly root: string,
@@ -132,6 +82,7 @@ export class ProjectIndex {
       repository,
       repositoryWorker,
     )
+    this.searchIndex = new ContextSourceSearch(this.root, repository, allow)
   }
   private async tokenizer() {
     if (!this.counter) {
@@ -140,6 +91,9 @@ export class ProjectIndex {
       await this.counter.init()
     }
     return this.counter
+  }
+  private async countTokens(text: string): Promise<number> {
+    return (await this.tokenizer()).countTokens(text)
   }
 
   /**
@@ -223,6 +177,12 @@ export class ProjectIndex {
   repositorySnapshotRead(snapshotID: string, principal: Principal) {
     principal.signal?.throwIfAborted()
     return this.repositorySnapshots.read(snapshotID, principal.signal)
+  }
+  async searchSources(principal: Principal, input: SourceSearchInput): Promise<SourceSearchOutput> {
+    return await this.searchIndex.search(principal, input, (text) => this.countTokens(text))
+  }
+  async expandSources(principal: Principal, input: SourceExpandInput): Promise<SourceExpandOutput> {
+    return await this.searchIndex.expand(principal, input)
   }
   close() {
     this.counter?.free()

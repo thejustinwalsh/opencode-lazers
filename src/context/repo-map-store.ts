@@ -4,6 +4,7 @@ import type { TaskRepository } from "../storage.ts"
 import {
   buildRepoMap,
   deriveSourceDefinition,
+  sourceFiles,
   type RepoMap,
   type SourceDefinition,
 } from "./repo-map.ts"
@@ -53,6 +54,29 @@ export function repoMapSource(
     return { include: JSON.parse(row.include), exclude: JSON.parse(row.exclude) }
   } catch {
     return undefined
+  }
+}
+
+/**
+ * The current selected source paths for retrieval. Keep this on the same authority as the
+ * orientation map: active profile, stored filter, then the derived checkout default.
+ */
+export async function currentSourceFiles(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string = directory,
+): Promise<{ files: string[]; definition: SourceDefinition; profileRevision: number | null }> {
+  const profile = activeProfile(repository, projectDirectory)
+  const definition =
+    profile?.profile.source ??
+    repoMapSource(repository, directory) ??
+    (await deriveSourceDefinition(directory))
+  return {
+    files: await sourceFiles(directory, definition, {
+      ...(profile ? { anyExtension: true } : {}),
+    }),
+    definition,
+    profileRevision: profile?.revisionID ?? null,
   }
 }
 
