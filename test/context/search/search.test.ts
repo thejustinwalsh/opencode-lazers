@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Agent, Location } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Schema } from "effect"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { git } from "../../../src/runner/artifacts.ts"
@@ -11,7 +11,7 @@ import { TaskRepository } from "../../../src/storage.ts"
 import { ProjectIndex } from "../../../src/context/index.ts"
 import { registerContextTools } from "../../../src/context/tools.ts"
 import { MAX_SOURCE_BYTES } from "../../../src/context/source.ts"
-import { MAX_TOTAL_SOURCE_BYTES } from "../../../src/context/search/model.ts"
+import { decodeHit, encodeHit, MAX_TOTAL_SOURCE_BYTES } from "../../../src/context/search/model.ts"
 import {
   currentSourceFiles,
   frozenPlanMap,
@@ -182,6 +182,25 @@ test("exact paths and literals outrank lexical topic matches with stable bounded
     matchKind: "path",
     score: 1_600,
   })
+})
+
+test("long lexical queries cannot outrank an exact literal", async () => {
+  const terms = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda omega"
+  const fixture = await setup({
+    "src/literal.ts": `export function exactLiteral() { return "${terms}" }\n`,
+    "src/lexical.ts": `export function lexical(${terms
+      .split(" ")
+      .map((term) => `${term}: string`)
+      .join(", ")}) {
+  return [${terms.split(" ").join(", ")}]
+}\n`,
+  })
+  const result = (await callTool(fixture, "lz-source-search", { query: terms })).output
+  expect(result.hits[0]).toMatchObject({
+    source: { path: "src/literal.ts" },
+    matchKind: "literal",
+  })
+  expect(result.hits.some((hit: { matchKind: string }) => hit.matchKind === "lexical")).toBe(true)
 })
 
 test("fact paging reaches later declarations and code context stays within response bounds", async () => {
@@ -460,4 +479,41 @@ test("worktree and repository revision changes invalidate previously returned ID
   const revisionExpansion = (await callTool(fixture, "lz-source-expand", { hitIDs: [hit.id] }))
     .output.expansions[0]
   expect(revisionExpansion).toMatchObject({ status: "stale", code: null })
+})
+
+test("binary, invalid UTF-8, ignored and symlinked sources never return code", async () => {
+  const fixture = await setup({
+    "src/target.ts": "export const target = 'safe-target'\n",
+    "src/binary.ts": "export const binary = 'unsafe-canary'\0\n",
+    "src/invalid.ts": "export const invalid = 'unsafe-canary'\n",
+  })
+  const hit = (await callTool(fixture, "lz-source-search", { query: "safe-target" })).output
+    .hits[0]!
+  const outside = mkdtempSync(join(tmpdir(), "lazers-source-outside-"))
+  roots.push(outside)
+  writeFileSync(join(outside, "private.ts"), "export const privateValue = 'unsafe-canary'\n")
+  writeFileSync(join(fixture.root, ".gitignore"), "src/ignored.ts\n")
+  writeFileSync(join(fixture.root, "src/ignored.ts"), "export const ignored = 'unsafe-canary'\n")
+  writeFileSync(join(fixture.root, "src/invalid.ts"), new Uint8Array([0xff, 0xfe]))
+  symlinkSync(join(outside, "private.ts"), join(fixture.root, "src/link.ts"))
+  symlinkSync(outside, join(fixture.root, "src/linked-directory"))
+  const result = (await callTool(fixture, "lz-source-search", { query: "unsafe-canary" })).output
+  expect(result.hits).toEqual([])
+  expect(result.coverage.status).toBe("partial")
+
+  rmSync(join(fixture.root, "src/target.ts"))
+  symlinkSync(join(outside, "private.ts"), join(fixture.root, "src/target.ts"))
+  const expanded = (await callTool(fixture, "lz-source-expand", { hitIDs: [hit.id] })).output
+    .expansions[0]
+  expect(expanded).toMatchObject({ status: "stale", source: null, code: null })
+})
+
+test("expansion rejects a different parser version even with a valid reference checksum", async () => {
+  const fixture = await setup({ "src/version.ts": "export const versioned = true\n" })
+  const hit = (await callTool(fixture, "lz-source-search", { query: "versioned" })).output.hits[0]!
+  const reference = decodeHit(hit.id)!
+  const oldVersion = encodeHit({ ...reference, producerVersion: "obsolete-parser" })
+  const expanded = (await callTool(fixture, "lz-source-expand", { hitIDs: [oldVersion] })).output
+    .expansions[0]
+  expect(expanded).toMatchObject({ status: "stale", source: null, code: null })
 })

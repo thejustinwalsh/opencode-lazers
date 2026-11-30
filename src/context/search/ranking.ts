@@ -144,7 +144,7 @@ export function rankSymbol(input: {
       ((nameMatches + signatureMatches + bodyMatches.terms.size) * 20) / Math.max(1, terms.length),
     )
   return {
-    score,
+    score: Math.min(1_099, score),
     matchKind: "lexical",
     line: bodyMatches.line ?? symbol.range.startLine,
   }
