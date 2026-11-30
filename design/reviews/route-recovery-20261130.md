@@ -1,5 +1,9 @@
 # Explicit native route recovery
 
+Current composed-candidate results and activation requirements are in
+[`route-recovery-composed-20261130.md`](route-recovery-composed-20261130.md).
+The earlier unmerged-305 restriction and standalone red receipts below are historical.
+
 Direct registered Auditor recovery; no replacement task or plan.
 
 ## Delivery boundary
