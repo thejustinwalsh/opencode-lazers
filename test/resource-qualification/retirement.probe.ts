@@ -4,6 +4,7 @@ import { getEventListeners } from "node:events"
 import type { RangeSource } from "runntime/zoo"
 
 const scenario = process.argv[2]
+assert.ok(scenario, "a retirement scenario argument is required")
 const parent = new AbortController()
 const reads: AbortSignal[] = []
 let pending: Promise<PromiseSettledResult<Uint8Array>[]> | undefined

@@ -134,3 +134,21 @@ are inherited context; this change adds coverage without suppressing them.
 
 `bun fmt test/resource-qualification/retirement.probe.ts design/reviews/resource-qualification/runntime-staging-20261130.md && git diff --check`
 also passed: the report was formatted and the diff has no whitespace errors.
+
+### Verification repair
+
+Runtime `bun run verify && git diff --check` failed with TS18048 at
+`retirement.probe.ts:90`: the CLI scenario could be undefined. Its lint stage
+reported 123 warnings and no errors. The probe now asserts that its required
+scenario argument exists before installing mocks or allocating resources;
+TypeScript narrows the value without a non-null assertion.
+
+After this repair:
+
+- `bun check`: pass, no type errors in 1,950 files.
+- `bun test --timeout 120000 ./test/resource-qualification/`: 9 pass, 0 fail,
+  38 parent-test assertions plus child probe assertions. The installed reader
+  again measured four active reads and 8,388,608 active requested bytes.
+
+The full acceptance pipeline remains runtime-owned; these focused results do
+not replace its failed receipt or claim an acceptance rerun.
