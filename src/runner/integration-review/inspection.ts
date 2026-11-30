@@ -45,7 +45,7 @@ export const IntegrationReviewInspectionSchema = z.strictObject({
 
 export type IntegrationReviewInspection = z.infer<typeof IntegrationReviewInspectionSchema>
 
-export function integrationReviewActions(state: IntegrationReviewInspection["phase"]) {
+function integrationReviewActions(state: IntegrationReviewInspection["phase"]) {
   switch (state) {
     case "staged":
       return ["start", "inspect", "reject"] as const

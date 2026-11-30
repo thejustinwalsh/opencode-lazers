@@ -178,74 +178,79 @@ async function completeEffect(
   )
 }
 
-/** Create or reconcile only the exact journaled native path; uncertain effects are never replayed. */
-export async function ensureIntegrationReviewWorktree(
+async function validateRecordedWorkspace(
+  context: IntegrationReviewContext,
+  record: IntegrationReviewRecord,
+) {
+  const effect = effectForReview(context, record.id)
+  const base = effect && effectBase(effect)
+  if (!effect || !base) throw new Error("Auditor worktree has no creation receipt; preserve it")
+  const observation = await observeWorkspace(context, record.workspace!)
+  if (
+    !observation.native ||
+    !observation.git ||
+    !observation.head ||
+    !(await isAncestorAsync(record.workspace!, base, observation.head))
+  )
+    throw new Error(
+      "Recorded Auditor worktree identity changed; preserve it for Architect reconciliation",
+    )
+  return record
+}
+
+async function reconcilePreviousWorktree(
+  context: IntegrationReviewContext,
+  record: IntegrationReviewRecord,
+  previous: ReviewWorktreeEffect,
+  actor: string,
+  requestID: string,
+) {
+  const workspace = effectWorkspace(previous, previous.state === "completed")
+  const base = effectBase(previous)
+  if (!workspace || !base)
+    throw new Error("Auditor worktree effect has no exact path and base; preserve it")
+  const observed = await observeWorkspace(context, workspace)
+  if (previous.state === "completed") {
+    if (
+      !observed.native ||
+      !observed.git ||
+      !observed.head ||
+      !(await isAncestorAsync(workspace, base, observed.head))
+    )
+      throw new Error("Completed Auditor worktree receipt no longer matches native Git state")
+    return new IntegrationReviewStore(context.store.repository).update(
+      record.id,
+      actor,
+      "worktree-recovered",
+      { workspace },
+      { workspace, base },
+      context.now(),
+      requestID,
+    )
+  }
+  if (observed.native && observed.git && observed.head === base)
+    return completeEffect(context, previous.id, workspace, base, record, actor, requestID)
+  if (observed.native || observed.git || observed.exists)
+    throw new Error(
+      "Auditor worktree creation is uncertain; preserve the exact native/Git location for reconciliation",
+    )
+  markEffect(context, previous.id, "failed", {
+    reviewID: record.id,
+    workspace,
+    base,
+    confirmedAbsent: true,
+  })
+  return undefined
+}
+
+async function createReviewWorktree(
   context: IntegrationReviewContext,
   record: IntegrationReviewRecord,
   actor: string,
   requestID: string,
-): Promise<IntegrationReviewRecord> {
-  if (record.workspace) {
-    const effect = effectForReview(context, record.id)
-    const base = effect && effectBase(effect)
-    if (!effect || !base) throw new Error("Auditor worktree has no creation receipt; preserve it")
-    const observation = await observeWorkspace(context, record.workspace)
-    if (
-      !observation.native ||
-      !observation.git ||
-      !observation.head ||
-      !(await isAncestorAsync(record.workspace, base, observation.head))
-    )
-      throw new Error(
-        "Recorded Auditor worktree identity changed; preserve it for Architect reconciliation",
-      )
-    return record
-  }
-
-  const previous = effectForReview(context, record.id)
-  if (previous) {
-    const workspace = effectWorkspace(previous, previous.state === "completed")
-    const base = effectBase(previous)
-    if (!workspace || !base)
-      throw new Error("Auditor worktree effect has no exact path and base; preserve it")
-    if (previous.state === "completed") {
-      const observed = await observeWorkspace(context, workspace)
-      if (
-        !observed.native ||
-        !observed.git ||
-        !observed.head ||
-        !(await isAncestorAsync(workspace, base, observed.head))
-      )
-        throw new Error("Completed Auditor worktree receipt no longer matches native Git state")
-      return new IntegrationReviewStore(context.store.repository).update(
-        record.id,
-        actor,
-        "worktree-recovered",
-        { workspace },
-        { workspace, base },
-        context.now(),
-        requestID,
-      )
-    }
-
-    const observed = await observeWorkspace(context, workspace)
-    if (observed.native && observed.git && observed.head === base)
-      return completeEffect(context, previous.id, workspace, base, record, actor, requestID)
-    if (observed.native || observed.git || observed.exists)
-      throw new Error(
-        "Auditor worktree creation is uncertain; preserve the exact native/Git location for reconciliation",
-      )
-    markEffect(context, previous.id, "failed", {
-      reviewID: record.id,
-      workspace,
-      base,
-      confirmedAbsent: true,
-    })
-  }
-
+) {
   const base = record.finalCommit ?? record.reviewedHead ?? record.candidateHead
-  const generation = nextGeneration(context, record.id)
-  const effect = createEffect(context, record, generation, base)
+  const effect = createEffect(context, record, nextGeneration(context, record.id), base)
   if (!effect.inserted)
     throw new Error(
       "Auditor worktree creation was already attempted; inspect its exact recorded path",
@@ -284,4 +289,20 @@ export async function ensureIntegrationReviewWorktree(
       { cause: error },
     )
   }
+}
+
+/** Create or reconcile only the exact journaled native path; uncertain effects are never replayed. */
+export async function ensureIntegrationReviewWorktree(
+  context: IntegrationReviewContext,
+  record: IntegrationReviewRecord,
+  actor: string,
+  requestID: string,
+): Promise<IntegrationReviewRecord> {
+  if (record.workspace) return validateRecordedWorkspace(context, record)
+  const previous = effectForReview(context, record.id)
+  if (previous) {
+    const recovered = await reconcilePreviousWorktree(context, record, previous, actor, requestID)
+    if (recovered) return recovered
+  }
+  return createReviewWorktree(context, record, actor, requestID)
 }

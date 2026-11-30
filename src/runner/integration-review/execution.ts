@@ -316,36 +316,34 @@ export class IntegrationReviewExecution {
     else await this.context.capacity.releaseNativeRequest(admissionID)
   }
 
-  private async runRound(
+  private queueRound(
     record: IntegrationReviewRecord,
     actor: string,
     requestID: string,
-    reason?: string,
+    reason: string | undefined,
+    round: number,
   ) {
-    if (!record.workspace) throw new Error("Auditor review worktree is unavailable")
-    const workspace = record.workspace
-    const existingSession = record.sessionID ? await this.readSession(record) : undefined
-    const usableSession =
-      existingSession && existingSession !== null && !existingSession.archived
-        ? existingSession
-        : undefined
-    const round = record.round + 1
+    if (record.state === "queued") return record
+    return setReview(
+      this.context,
+      record,
+      actor,
+      requestID,
+      "review-queued",
+      { state: "queued" },
+      { reason: reason ?? null, round },
+    )
+  }
 
-    if (record.state !== "queued") {
-      record = setReview(
-        this.context,
-        record,
-        actor,
-        requestID,
-        "review-queued",
-        { state: "queued" },
-        { reason: reason ?? null, round },
-      )
-    }
-
-    let admission: { requestID: string; requestKey: string } | undefined
+  private async admitRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    round: number,
+    existingSessionID: string | undefined,
+  ) {
     try {
-      admission = await this.ensureCapacity(actor, record.id, round, usableSession?.id)
+      return await this.ensureCapacity(actor, record.id, round, existingSessionID)
     } catch (error) {
       const current = currentReview(this.context, record.id)
       if (current.state === "queued")
@@ -363,12 +361,20 @@ export class IntegrationReviewExecution {
         )
       throw error
     }
+  }
 
-    let model: ModelPolicy
+  private async routeForRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    round: number,
+    existingSessionID: string | undefined,
+    admissionID: string,
+  ) {
     try {
-      model = usableSession ? ModelPolicy.parse(record.model) : await this.latestAuditorModel()
+      return existingSessionID ? ModelPolicy.parse(record.model) : await this.latestAuditorModel()
     } catch (error) {
-      await this.releaseCapacity(usableSession?.id, admission.requestID).catch(() => undefined)
+      await this.releaseCapacity(existingSessionID, admissionID).catch(() => undefined)
       const current = currentReview(this.context, record.id)
       if (current.state === "queued")
         setReview(
@@ -382,8 +388,18 @@ export class IntegrationReviewExecution {
         )
       throw error
     }
+  }
 
-    const base = await gitAsync(workspace, ["rev-parse", "--verify", "HEAD"])
+  private async allocateRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    round: number,
+    reason: string | undefined,
+    model: ModelPolicy,
+    existingSessionID: string | undefined,
+  ) {
+    const base = await gitAsync(record.workspace!, ["rev-parse", "--verify", "HEAD"])
     record = setReview(
       this.context,
       record,
@@ -393,7 +409,7 @@ export class IntegrationReviewExecution {
       { reviewedHead: base },
       { reviewedHead: base, reason: reason ?? null },
     )
-    const sessionID = usableSession?.id ?? randomUUID()
+    const sessionID = existingSessionID ?? randomUUID()
     const promptID = randomUUID()
     const allocated = new IntegrationReviewStore(this.context.store.repository).allocateSession({
       reviewID: record.id,
@@ -405,18 +421,29 @@ export class IntegrationReviewExecution {
       round,
       now: this.context.now(),
     })
-    record = allocated.record
-    if (!allocated.allocated) return { ...this.response(record), status: "review-running" }
+    return { ...allocated, sessionID, promptID }
+  }
 
+  private async createAndPromptRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    admission: { requestID: string },
+    sessionID: string,
+    promptID: string,
+    model: ModelPolicy,
+    createSession: boolean,
+    round: number,
+  ) {
     try {
-      if (!usableSession) {
+      if (createSession) {
         if (!this.context.host.createIntegrationReview)
           throw new Error("Native host does not expose registered Auditor session creation")
         await this.context.host.createIntegrationReview({
           id: sessionID,
           parentID: actor,
           model,
-          directory: workspace,
+          directory: record.workspace!,
           title: `LAZERS Auditor integration review ${record.id}`,
           reviewID: record.id,
         })
@@ -446,11 +473,11 @@ export class IntegrationReviewExecution {
         sessionID,
         id: promptID,
         reviewID: record.id,
-        directory: workspace,
+        directory: record.workspace!,
         model,
         text: prompt,
       })
-      record = setReview(
+      return setReview(
         this.context,
         record,
         actor,
@@ -460,30 +487,59 @@ export class IntegrationReviewExecution {
         { sessionID, promptID, model, round },
       )
     } catch (error) {
-      const current = currentReview(this.context, record.id)
-      if (["starting", "reviewing"].includes(current.state))
-        setReview(
-          this.context,
-          current,
-          actor,
-          requestID,
-          "review-start-uncertain",
-          {
-            state: "uncertain",
-            promptState: current.promptState === "intended" ? "uncertain" : current.promptState,
-            reason: reportFailureReason(error),
-          },
-          { reason: reportFailureReason(error), sessionID, promptID },
-        )
-      const session = await this.context.host.session(sessionID).catch(() => undefined)
-      if (!session || (!session.busy && !session.pendingInput))
-        await this.releaseCapacity(sessionID, admission.requestID).catch(() => undefined)
+      await this.recordUncertainStart(
+        record,
+        actor,
+        requestID,
+        sessionID,
+        promptID,
+        admission,
+        error,
+      )
       throw new Error(
         `Auditor start or prompt is uncertain; inspect and explicitly resume the retained review: ${reportFailureReason(error)}`,
         { cause: error },
       )
     }
+  }
 
+  private async recordUncertainStart(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    sessionID: string,
+    promptID: string,
+    admission: { requestID: string },
+    error: unknown,
+  ) {
+    const current = currentReview(this.context, record.id)
+    if (["starting", "reviewing"].includes(current.state))
+      setReview(
+        this.context,
+        current,
+        actor,
+        requestID,
+        "review-start-uncertain",
+        {
+          state: "uncertain",
+          promptState: current.promptState === "intended" ? "uncertain" : current.promptState,
+          reason: reportFailureReason(error),
+        },
+        { reason: reportFailureReason(error), sessionID, promptID },
+      )
+    const session = await this.context.host.session(sessionID).catch(() => undefined)
+    if (!session || (!session.busy && !session.pendingInput))
+      await this.releaseCapacity(sessionID, admission.requestID).catch(() => undefined)
+  }
+
+  private async finishRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    sessionID: string,
+    promptID: string,
+    admissionID: string,
+  ) {
     if (!this.context.host.waitForSession)
       return { ...this.response(record), status: "review-started" }
     try {
@@ -502,7 +558,7 @@ export class IntegrationReviewExecution {
         )
       const observed = await this.context.host.session(sessionID).catch(() => undefined)
       if (!observed || (!observed.busy && !observed.pendingInput))
-        await this.releaseCapacity(sessionID, admission.requestID).catch(() => undefined)
+        await this.releaseCapacity(sessionID, admissionID).catch(() => undefined)
       return {
         ...this.response(record),
         status: "review-interrupted",
@@ -511,7 +567,7 @@ export class IntegrationReviewExecution {
     }
 
     const completed = await this.context.host.session(sessionID, { messages: true })
-    await this.releaseCapacity(sessionID, admission.requestID).catch(() => undefined)
+    await this.releaseCapacity(sessionID, admissionID).catch(() => undefined)
     if (!completed)
       return this.interrupt(record, actor, requestID, "Auditor session disappeared after its turn")
     if (!sessionMatches(this.context, record, completed))
@@ -522,6 +578,61 @@ export class IntegrationReviewExecution {
         "Auditor session identity changed after its turn",
       )
     return this.collectReport(record, actor, requestID, completed)
+  }
+
+  private async runRound(
+    record: IntegrationReviewRecord,
+    actor: string,
+    requestID: string,
+    reason?: string,
+  ) {
+    if (!record.workspace) throw new Error("Auditor review worktree is unavailable")
+    const existingSession = record.sessionID ? await this.readSession(record) : undefined
+    const usableSession =
+      existingSession && existingSession !== null && !existingSession.archived
+        ? existingSession
+        : undefined
+    const round = record.round + 1
+    record = this.queueRound(record, actor, requestID, reason, round)
+    const admission = await this.admitRound(record, actor, requestID, round, usableSession?.id)
+    const model = await this.routeForRound(
+      record,
+      actor,
+      requestID,
+      round,
+      usableSession?.id,
+      admission.requestID,
+    )
+    const allocated = await this.allocateRound(
+      record,
+      actor,
+      requestID,
+      round,
+      reason,
+      model,
+      usableSession?.id,
+    )
+    if (!allocated.allocated)
+      return { ...this.response(allocated.record), status: "review-running" }
+    const started = await this.createAndPromptRound(
+      allocated.record,
+      actor,
+      requestID,
+      admission,
+      allocated.sessionID,
+      allocated.promptID,
+      model,
+      !usableSession,
+      round,
+    )
+    return this.finishRound(
+      started,
+      actor,
+      requestID,
+      allocated.sessionID,
+      allocated.promptID,
+      admission.requestID,
+    )
   }
 
   private async collectReport(

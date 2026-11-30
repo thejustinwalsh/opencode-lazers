@@ -38,8 +38,7 @@ function sameIDs(left: readonly string[], right: readonly string[]) {
   )
 }
 
-function checkReason(report: IntegrationReviewReport, record: IntegrationReviewRecord) {
-  const byID = new Map(record.checks.map((check) => [check.id, check]))
+function coverageSelectionReason(report: IntegrationReviewReport, record: IntegrationReviewRecord) {
   const selected = report.coverage.selected
   const omitted = report.coverage.omitted.map(({ id }) => id)
   const uncertain = report.coverage.uncertain
@@ -58,6 +57,12 @@ function checkReason(report: IntegrationReviewReport, record: IntegrationReviewR
     )
   )
     return "Report must account for every declared task and combined check"
+  return null
+}
+
+function selectedResultReason(report: IntegrationReviewReport, record: IntegrationReviewRecord) {
+  const selected = report.coverage.selected
+  const byID = new Map(record.checks.map((check) => [check.id, check]))
   if (
     report.checks.length !== selected.length ||
     !sameIDs(
@@ -73,10 +78,23 @@ function checkReason(report: IntegrationReviewReport, record: IntegrationReviewR
     if (check.result === "passed" ? check.exitCode !== 0 : check.exitCode === 0)
       return `Check ${check.id} has an inconsistent result and exit code`
   }
-  for (const entry of report.coverage.omitted)
-    if (!byID.has(entry.id)) return `Omitted check ${entry.id} was not declared`
-  for (const id of uncertain) if (!byID.has(id)) return `Uncertain check ${id} was not declared`
+  return null
+}
 
+function declaredCoverageReason(report: IntegrationReviewReport, record: IntegrationReviewRecord) {
+  const declared = new Set(record.checks.map(({ id }) => id))
+  for (const entry of report.coverage.omitted)
+    if (!declared.has(entry.id)) return `Omitted check ${entry.id} was not declared`
+  for (const id of report.coverage.uncertain)
+    if (!declared.has(id)) return `Uncertain check ${id} was not declared`
+  return null
+}
+
+function participantCoverageReason(
+  report: IntegrationReviewReport,
+  record: IntegrationReviewRecord,
+) {
+  const selected = report.coverage.selected
   for (const taskID of record.taskIDs) {
     const taskChecks = record.checks.filter(
       (check) => check.scope === "task" && check.taskID === taskID,
@@ -88,6 +106,15 @@ function checkReason(report: IntegrationReviewReport, record: IntegrationReviewR
   if (combinedChecks.length && !combinedChecks.some((check) => selected.includes(check.id)))
     return "Select at least one declared combined check"
   return null
+}
+
+function checkReason(report: IntegrationReviewReport, record: IntegrationReviewRecord) {
+  return (
+    coverageSelectionReason(report, record) ??
+    selectedResultReason(report, record) ??
+    declaredCoverageReason(report, record) ??
+    participantCoverageReason(report, record)
+  )
 }
 
 function findingReason(report: IntegrationReviewReport) {
@@ -108,21 +135,17 @@ function findingReason(report: IntegrationReviewReport) {
   return null
 }
 
-/** Validate report completeness against the immutable candidate and the live review checkout. */
-export async function validateIntegrationReviewReport(
-  record: IntegrationReviewRecord,
-  report: IntegrationReviewReport,
-): Promise<ReviewReportValidation> {
-  if (report.reviewID !== record.id) throw new Error("Auditor report names a different review")
-  if (
-    report.candidate.head !== record.reviewedHead ||
-    report.candidate.stagedHead !== record.candidateHead ||
-    report.candidate.targetBaselineHead !== record.targetBaselineHead ||
-    report.candidate.artifact !== record.artifact ||
-    report.candidate.targetID !== record.targetID ||
-    report.candidate.targetBranch !== record.targetBranch ||
-    !sameIDs(report.candidate.taskIDs, record.taskIDs) ||
-    JSON.stringify(report.candidate.participants) !==
+function candidateMatchesRecord(record: IntegrationReviewRecord, report: IntegrationReviewReport) {
+  return (
+    report.reviewID === record.id &&
+    report.candidate.head === record.reviewedHead &&
+    report.candidate.stagedHead === record.candidateHead &&
+    report.candidate.targetBaselineHead === record.targetBaselineHead &&
+    report.candidate.artifact === record.artifact &&
+    report.candidate.targetID === record.targetID &&
+    report.candidate.targetBranch === record.targetBranch &&
+    sameIDs(report.candidate.taskIDs, record.taskIDs) &&
+    JSON.stringify(report.candidate.participants) ===
       JSON.stringify(
         record.participants.map(({ taskID, attemptID, artifact, baseCommit }) => ({
           taskID,
@@ -132,12 +155,13 @@ export async function validateIntegrationReviewReport(
         })),
       )
   )
-    throw new Error("Auditor report does not describe the exact staged candidate and target")
+}
 
-  const coverageProblem = checkReason(report, record)
-  const findingsProblem = findingReason(report)
-  const workspace = record.workspace
-  if (!workspace) throw new Error("Auditor review has no retained native worktree")
+async function validateFinalCandidate(
+  record: IntegrationReviewRecord,
+  report: IntegrationReviewReport,
+  workspace: string,
+) {
   const [head, status] = await Promise.all([
     gitAsync(workspace, ["rev-parse", "--verify", "HEAD"]),
     gitAsync(workspace, ["status", "--porcelain"]),
@@ -154,48 +178,57 @@ export async function validateIntegrationReviewReport(
     throw new Error(
       "Auditor final commit no longer descends from the Architect-staged candidate range",
     )
-  for (const fix of report.fixes) {
-    if (fix.commit === record.reviewedHead)
-      throw new Error(`Fix commit ${fix.commit} must be appended after the reviewed candidate`)
-    if (!(await isAncestorAsync(workspace, record.reviewedHead, fix.commit)))
-      throw new Error(`Fix commit ${fix.commit} does not append to the reviewed candidate`)
-    if (!(await isAncestorAsync(workspace, fix.commit, head)))
-      throw new Error(`Fix commit ${fix.commit} is not part of the final candidate`)
-    const changedPaths = (
-      await gitAsync(workspace, [
-        "diff-tree",
-        "--no-commit-id",
-        "--name-only",
-        "-r",
-        "-z",
-        fix.commit,
-      ])
-    )
-      .split("\0")
-      .filter(Boolean)
-      .toSorted()
-    if (
-      !changedPaths.length ||
-      JSON.stringify(changedPaths) !== JSON.stringify([...fix.paths].toSorted())
-    )
-      throw new Error(`Fix commit ${fix.commit} paths do not match its actual committed changes`)
-  }
-  for (const commit of [report.finalCommit, ...report.fixes.map(({ commit }) => commit)])
-    if (
-      !(await gitAsync(workspace, ["cat-file", "-e", `${commit}^{commit}`])
-        .then(() => true)
-        .catch(() => false))
-    )
-      throw new Error(`Auditor report references unavailable commit ${commit}`)
+}
+
+async function validateFixCommit(
+  record: IntegrationReviewRecord,
+  fix: IntegrationReviewReport["fixes"][number],
+  head: string,
+  workspace: string,
+) {
+  if (fix.commit === record.reviewedHead)
+    throw new Error(`Fix commit ${fix.commit} must be appended after the reviewed candidate`)
+  if (!(await isAncestorAsync(workspace, record.reviewedHead, fix.commit)))
+    throw new Error(`Fix commit ${fix.commit} does not append to the reviewed candidate`)
+  if (!(await isAncestorAsync(workspace, fix.commit, head)))
+    throw new Error(`Fix commit ${fix.commit} is not part of the final candidate`)
+  const changedPaths = (
+    await gitAsync(workspace, [
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      "-z",
+      fix.commit,
+    ])
+  )
+    .split("\0")
+    .filter(Boolean)
+    .toSorted()
+  if (
+    !changedPaths.length ||
+    JSON.stringify(changedPaths) !== JSON.stringify([...fix.paths].toSorted())
+  )
+    throw new Error(`Fix commit ${fix.commit} paths do not match its actual committed changes`)
+}
+
+async function validateFixes(
+  record: IntegrationReviewRecord,
+  report: IntegrationReviewReport,
+  workspace: string,
+) {
+  for (const fix of report.fixes)
+    await validateFixCommit(record, fix, report.finalCommit, workspace)
+}
+
+function reportCompletionReason(
+  report: IntegrationReviewReport,
+  coverageProblem: string | null,
+  findingsProblem: string | null,
+) {
   const openFindings = report.findings.some(({ disposition }) => disposition === "open")
   const failedChecks = report.checks.some(({ result }) => result === "failed")
-  const complete =
-    !coverageProblem &&
-    !findingsProblem &&
-    !openFindings &&
-    !failedChecks &&
-    report.coverage.uncertain.length === 0
-  const reason =
+  return (
     coverageProblem ??
     findingsProblem ??
     (openFindings
@@ -205,6 +238,32 @@ export async function validateIntegrationReviewReport(
         : report.coverage.uncertain.length
           ? "Auditor left verification coverage uncertain"
           : null)
+  )
+}
+
+/** Validate report completeness against the immutable candidate and the live review checkout. */
+export async function validateIntegrationReviewReport(
+  record: IntegrationReviewRecord,
+  report: IntegrationReviewReport,
+): Promise<ReviewReportValidation> {
+  if (!candidateMatchesRecord(record, report))
+    throw new Error("Auditor report does not describe the exact staged candidate and target")
+
+  const coverageProblem = checkReason(report, record)
+  const findingsProblem = findingReason(report)
+  const workspace = record.workspace
+  if (!workspace) throw new Error("Auditor review has no retained native worktree")
+  await validateFinalCandidate(record, report, workspace)
+  await validateFixes(record, report, workspace)
+  for (const commit of [report.finalCommit, ...report.fixes.map(({ commit }) => commit)])
+    if (
+      !(await gitAsync(workspace, ["cat-file", "-e", `${commit}^{commit}`])
+        .then(() => true)
+        .catch(() => false))
+    )
+      throw new Error(`Auditor report references unavailable commit ${commit}`)
+  const reason = reportCompletionReason(report, coverageProblem, findingsProblem)
+  const complete = reason === null
   return {
     report,
     complete,

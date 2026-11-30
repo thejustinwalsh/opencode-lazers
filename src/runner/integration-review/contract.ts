@@ -196,14 +196,3 @@ export const IntegrationReviewRecordSchema = z.strictObject({
   version: z.number().int().positive(),
 })
 export type IntegrationReviewRecord = z.infer<typeof IntegrationReviewRecordSchema>
-
-export const IntegrationReviewHistorySchema = z.strictObject({
-  sequence: z.number().int().positive(),
-  reviewID: ReviewID,
-  requestID: z.string().min(1).nullable(),
-  event: z.string().min(1),
-  actor: z.string().min(1),
-  payload: z.unknown(),
-  createdAt: z.number().int().nonnegative(),
-})
-export type IntegrationReviewHistory = z.infer<typeof IntegrationReviewHistorySchema>

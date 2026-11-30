@@ -146,7 +146,7 @@ export function integrationReviewIn(
   return row ? decode(row) : undefined
 }
 
-export function integrationReviewHistoryIn(
+function integrationReviewHistoryIn(
   db: Database,
   reviewID: string,
   afterSequence = 0,
@@ -635,12 +635,18 @@ export function integrationReviewIdentityIn(
     )
   if (rows.length > 1) throw new Error("Multiple accepted Auditor reviews match this candidate")
   const record = rows[0] ? decode(rows[0]) : undefined
-  const selected = record?.report?.coverage.selected ?? []
-  const omitted = record?.report?.coverage.omitted.map(({ id }) => id) ?? []
-  const reportCheckIDs = record?.report?.checks.map(({ id }) => id) ?? []
-  const declaredCheckIDs = record?.checks.map(({ id }) => id) ?? []
+  return record && completeAcceptedReview(record, taskIDs) ? record : undefined
+}
+
+function completeAcceptedReview(record: IntegrationReviewRecord, taskIDs: string[]) {
+  const report = record.report
+  if (!report || !record.finalCommit || report.finalCommit !== record.finalCommit) return false
+  const selected = report.coverage.selected
+  const omitted = report.coverage.omitted.map(({ id }) => id)
+  const reportCheckIDs = report.checks.map(({ id }) => id)
+  const declaredCheckIDs = record.checks.map(({ id }) => id)
   const coverage = [...selected, ...omitted]
-  const sourceParticipants = record?.participants.map(
+  const sourceParticipants = record.participants.map(
     ({ taskID, attemptID, artifact, baseCommit }) => ({
       taskID,
       attemptID,
@@ -648,31 +654,26 @@ export function integrationReviewIdentityIn(
       baseCommit,
     }),
   )
-  if (
-    !record?.report ||
-    !record.finalCommit ||
-    record.report.finalCommit !== record.finalCommit ||
-    record.report.candidate.head !== record.reviewedHead
+  const candidateMatches =
+    report.reviewID === record.id &&
+    report.candidate.head === record.reviewedHead &&
+    report.candidate.stagedHead === record.candidateHead &&
+    report.candidate.targetBaselineHead === record.targetBaselineHead &&
+    report.candidate.artifact === record.artifact &&
+    report.candidate.targetBranch === record.targetBranch &&
+    JSON.stringify(report.candidate.participants) === JSON.stringify(sourceParticipants) &&
+    report.candidate.targetID === record.targetID &&
+    JSON.stringify(report.candidate.taskIDs.toSorted()) === JSON.stringify(taskIDs)
+  const coverageMatches =
+    new Set(coverage).size === coverage.length &&
+    coverage.length === declaredCheckIDs.length &&
+    JSON.stringify(coverage.toSorted()) === JSON.stringify(declaredCheckIDs.toSorted()) &&
+    JSON.stringify(reportCheckIDs.toSorted()) === JSON.stringify(selected.toSorted())
+  return (
+    candidateMatches &&
+    coverageMatches &&
+    !report.findings.some(({ disposition }) => disposition === "open") &&
+    report.coverage.uncertain.length === 0 &&
+    !report.checks.some(({ result, exitCode }) => result !== "passed" || exitCode !== 0)
   )
-    return undefined
-  if (
-    record.report.reviewID !== record.id ||
-    record.report.candidate.head !== record.reviewedHead ||
-    record.report.candidate.stagedHead !== record.candidateHead ||
-    record.report.candidate.targetBaselineHead !== record.targetBaselineHead ||
-    record.report.candidate.artifact !== record.artifact ||
-    record.report.candidate.targetBranch !== record.targetBranch ||
-    JSON.stringify(record.report.candidate.participants) !== JSON.stringify(sourceParticipants) ||
-    record.report.candidate.targetID !== record.targetID ||
-    JSON.stringify([...record.report.candidate.taskIDs].sort()) !== JSON.stringify(taskIDs) ||
-    new Set(coverage).size !== coverage.length ||
-    coverage.length !== declaredCheckIDs.length ||
-    JSON.stringify([...coverage].sort()) !== JSON.stringify([...declaredCheckIDs].sort()) ||
-    JSON.stringify([...reportCheckIDs].sort()) !== JSON.stringify([...selected].sort()) ||
-    record.report.findings.some(({ disposition }) => disposition === "open") ||
-    record.report.coverage.uncertain.length ||
-    record.report.checks.some(({ result, exitCode }) => result !== "passed" || exitCode !== 0)
-  )
-    return undefined
-  return record
 }

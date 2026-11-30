@@ -80,6 +80,97 @@ function exactTaskPrerequisiteRows(
   )
 }
 
+function planProofRowMatches(
+  prerequisites: readonly string[],
+  projectDirectory: string,
+  row: PrerequisiteIntegrationRow,
+) {
+  return (
+    prerequisites.includes(row.plan_id) &&
+    row.project_directory === projectDirectory &&
+    ["cleaning", "cleanup-blocked", "integrated"].includes(row.state) &&
+    isCommitID(row.artifact) &&
+    Number.isSafeInteger(row.accepted_id) &&
+    Number.isSafeInteger(row.accepted_version) &&
+    Number.isSafeInteger(row.integration_id) &&
+    Number.isSafeInteger(row.integration_version) &&
+    row.accepted_id !== null &&
+    row.accepted_version !== null &&
+    row.integration_id !== null &&
+    row.integration_version !== null &&
+    row.accepted_id < row.integration_id &&
+    row.integration_version >= row.accepted_version &&
+    (row.invalidation_id === null ||
+      (Number.isSafeInteger(row.invalidation_id) && row.accepted_id > row.invalidation_id))
+  )
+}
+
+function planProofRow(
+  prerequisites: readonly string[],
+  projectDirectory: string,
+  row: PrerequisiteIntegrationRow,
+) {
+  if (!planProofRowMatches(prerequisites, projectDirectory, row)) return undefined
+  let accepted: unknown
+  let integration: unknown
+  try {
+    accepted = JSON.parse(row.accepted_payload ?? "") as unknown
+    integration = JSON.parse(row.integration_payload ?? "") as unknown
+  } catch {
+    return undefined
+  }
+  if (!isRecord(accepted) || !isRecord(integration)) return undefined
+  const artifact = integrationArtifact(integration, row.artifact!)
+  if (
+    accepted.artifact !== row.artifact ||
+    integration.artifact !== row.artifact ||
+    !artifact ||
+    typeof integration.branch !== "string" ||
+    !integration.branch.trim() ||
+    typeof integration.reason !== "string" ||
+    !integration.reason.trim() ||
+    !isCommitID(integration.head)
+  )
+    return undefined
+  return { planID: row.plan_id, artifact }
+}
+
+function taskProofRow(
+  branch: string,
+  targetID: string | undefined,
+  projectDirectory: string,
+  prerequisites: readonly string[],
+  row: TaskPrerequisiteIntegrationRow,
+): { artifact: string } | { reason: string } {
+  const waiting = "A prerequisite task source has not been integrated."
+  if (
+    !prerequisites.includes(row.task_id) ||
+    row.project_directory !== projectDirectory ||
+    row.node_state !== "accepted" ||
+    !isCommitID(row.artifact) ||
+    !Number.isSafeInteger(row.integration_id) ||
+    row.integration_id === null
+  )
+    return { reason: waiting }
+  let payload: unknown
+  try {
+    payload = JSON.parse(row.integration_payload ?? "") as unknown
+  } catch {
+    return { reason: "A prerequisite task integration receipt is invalid." }
+  }
+  if (
+    !isRecord(payload) ||
+    payload.artifact !== row.artifact ||
+    !matchesIntegrationBranch(payload, branch, targetID) ||
+    !isCommitID(payload.head)
+  )
+    return { reason: "A prerequisite task integration receipt does not match its source." }
+  const artifact = integrationArtifact(payload, row.artifact)
+  if (!artifact)
+    return { reason: "A prerequisite task review receipt is missing its corrected final commit." }
+  return { artifact }
+}
+
 /**
  * Is the change an artifact recorded still in the baseline? Exact ancestry is
  * the cheap first check; otherwise the change identity decides (note, patch-id,
@@ -127,49 +218,9 @@ export async function evaluatePrerequisiteIntegration(
     return undefined
   const proof: Array<{ planID: string; artifact: string }> = []
   for (const row of rows) {
-    if (
-      !prerequisites.includes(row.plan_id) ||
-      row.project_directory !== projectDirectory ||
-      !["cleaning", "cleanup-blocked", "integrated"].includes(row.state) ||
-      !isCommitID(row.artifact) ||
-      !Number.isSafeInteger(row.accepted_id) ||
-      !Number.isSafeInteger(row.accepted_version) ||
-      !Number.isSafeInteger(row.integration_id) ||
-      !Number.isSafeInteger(row.integration_version) ||
-      row.accepted_id === null ||
-      row.accepted_version === null ||
-      row.integration_id === null ||
-      row.integration_version === null ||
-      row.accepted_id >= row.integration_id ||
-      row.integration_version < row.accepted_version ||
-      (row.invalidation_id !== null &&
-        (!Number.isSafeInteger(row.invalidation_id) || row.accepted_id <= row.invalidation_id))
-    )
-      return undefined
-
-    let accepted: unknown
-    let integration: unknown
-    try {
-      accepted = JSON.parse(row.accepted_payload ?? "") as unknown
-      integration = JSON.parse(row.integration_payload ?? "") as unknown
-    } catch {
-      return undefined
-    }
-    if (!isRecord(accepted) || !isRecord(integration)) return undefined
-    const integratedArtifact = integrationArtifact(integration, row.artifact)
-    if (
-      accepted.artifact !== row.artifact ||
-      integration.artifact !== row.artifact ||
-      !integratedArtifact ||
-      typeof integration.branch !== "string" ||
-      !integration.branch.trim() ||
-      typeof integration.reason !== "string" ||
-      !integration.reason.trim() ||
-      !isCommitID(integration.head)
-    )
-      return undefined
-
-    proof.push({ planID: row.plan_id, artifact: integratedArtifact })
+    const candidate = planProofRow(prerequisites, projectDirectory, row)
+    if (!candidate) return undefined
+    proof.push(candidate)
   }
   let baseline: string | undefined
   try {
@@ -210,39 +261,9 @@ export async function evaluateTaskPrerequisiteIntegration(
 
   const proof: Array<{ taskID: string; artifact: string }> = []
   for (const row of rows) {
-    if (
-      !prerequisites.includes(row.task_id) ||
-      row.project_directory !== projectDirectory ||
-      row.node_state !== "accepted" ||
-      !isCommitID(row.artifact) ||
-      !Number.isSafeInteger(row.integration_id) ||
-      row.integration_id === null
-    )
-      return { status: "waiting", reason: "A prerequisite task source has not been integrated." }
-
-    let payload: unknown
-    try {
-      payload = JSON.parse(row.integration_payload ?? "") as unknown
-    } catch {
-      return { status: "waiting", reason: "A prerequisite task integration receipt is invalid." }
-    }
-    if (
-      !isRecord(payload) ||
-      payload.artifact !== row.artifact ||
-      !matchesIntegrationBranch(payload, branch, targetID) ||
-      !isCommitID(payload.head)
-    )
-      return {
-        status: "waiting",
-        reason: "A prerequisite task integration receipt does not match its source.",
-      }
-    const integratedArtifact = integrationArtifact(payload, row.artifact)
-    if (!integratedArtifact)
-      return {
-        status: "waiting",
-        reason: "A prerequisite task review receipt is missing its corrected final commit.",
-      }
-    proof.push({ taskID: row.task_id, artifact: integratedArtifact })
+    const candidate = taskProofRow(branch, targetID, projectDirectory, prerequisites, row)
+    if ("reason" in candidate) return { status: "waiting", reason: candidate.reason }
+    proof.push({ taskID: row.task_id, artifact: candidate.artifact })
   }
 
   let baseline: string | undefined

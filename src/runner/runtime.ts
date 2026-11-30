@@ -85,6 +85,7 @@ import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
 import type { StartTaskInput, StartTaskResult } from "../tasks/contract.ts"
+import type { TaskSpec } from "../task.ts"
 
 import { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
@@ -900,6 +901,24 @@ export class TaskRuntime {
     return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
   }
 
+  private async createManualStartPlan(input: StartTaskInput, task: TaskSpec) {
+    const refused = await this.fallowGate()
+    this.assertManualStartActive()
+    if (refused) throw new FallowConfigRequiredError(refused)
+    if (task.status !== "submitted") throw new Error("Task cannot be started")
+    if (task.provenance.startingRevision.kind !== "git")
+      throw new Error("Task has no committed starting revision")
+    const creator = await this.creatorPlanWorkspace(input.sessionID)
+    this.assertManualStartActive()
+    const receipt = this.store.submit(
+      taskStartPlanInput(task, creator.observation.head),
+      task.provenance.sessionID,
+      this.verificationTimeoutDefaults,
+      { ...creator.binding, sourceMode: "home-head" },
+    )
+    return this.store.plan(receipt.planID)!
+  }
+
   async submitPlan(input: unknown, owner: string) {
     const refused = await this.fallowGate()
     if (refused) return refused
@@ -966,21 +985,7 @@ export class TaskRuntime {
         return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
       }
     } else {
-      const refused = await this.fallowGate()
-      this.assertManualStartActive()
-      if (refused) throw new FallowConfigRequiredError(refused)
-      if (task.status !== "submitted") throw new Error("Task cannot be started")
-      if (task.provenance.startingRevision.kind !== "git")
-        throw new Error("Task has no committed starting revision")
-      const creator = await this.creatorPlanWorkspace(input.sessionID)
-      this.assertManualStartActive()
-      const receipt = this.store.submit(
-        taskStartPlanInput(task, creator.observation.head),
-        task.provenance.sessionID,
-        this.verificationTimeoutDefaults,
-        { ...creator.binding, sourceMode: "home-head" },
-      )
-      plan = this.store.plan(receipt.planID)!
+      plan = await this.createManualStartPlan(input, task)
       created = true
     }
 
