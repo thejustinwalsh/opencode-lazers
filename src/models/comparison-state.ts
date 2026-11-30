@@ -104,6 +104,8 @@ const DEFINITIVE_ASSIGNMENT_ERROR_TAGS = new Set([
   "SessionNotFoundError",
 ])
 
+const MODELS_NOT_WRITTEN_ERROR_TYPE = "not_written"
+
 /** Only real host error tags are settled failures; lost acknowledgements stay uncertain. */
 function isDefinitiveAssignmentRefusal(value: unknown): boolean {
   const message = errorMessage(value)
@@ -111,6 +113,7 @@ function isDefinitiveAssignmentRefusal(value: unknown): boolean {
   const error = object(value)
   const data = object(error?.data)
   const nested = object(error?.error)
+  if (error?.type === MODELS_NOT_WRITTEN_ERROR_TYPE && data?.written === false) return true
   const tags = [error?._tag, error?.name, data?._tag, data?.name, nested?._tag, nested?.name]
   return tags.some((tag) => typeof tag === "string" && DEFINITIVE_ASSIGNMENT_ERROR_TAGS.has(tag))
 }

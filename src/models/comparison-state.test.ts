@@ -649,11 +649,9 @@ test("a definitive mapping refusal is editable after settings reload without rem
       settings: async () => settingsWithTaskRoute(idA, 1, currentRoute),
       configure: async () => {
         throw {
-          type: "models_error",
-          data: {
-            _tag: "Permission.BlockedError",
-            message: "Permission denied",
-          },
+          type: "not_written",
+          message: "native permission denied",
+          data: { reason: "authorization", written: false },
         }
       },
     }),

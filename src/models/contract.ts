@@ -92,11 +92,21 @@ export const ModelMappingWriteOutputSchema = z.discriminatedUnion("status", [
   }),
 ])
 
+/** A pre-write refusal is authoritative: no mapping mutation was attempted. */
+const ModelWriteNotWrittenSchema = z.strictObject({
+  reason: z.enum(["authorization", "validation"]),
+  written: z.literal(false),
+})
+
 export const Models = Rpc.define({
   id: "lazers.models",
   events: {},
   methods: {
-    configure: { input: ModelConfigureRPCInputSchema, output: ModelMappingWriteOutputSchema },
+    configure: {
+      input: ModelConfigureRPCInputSchema,
+      output: ModelMappingWriteOutputSchema,
+      errors: { not_written: ModelWriteNotWrittenSchema },
+    },
     refreshSources: { input: ModelSourceRefreshRPCInputSchema, output: ModelEvidenceOutputSchema },
     priceSources: {
       input: ModelPriceSourceSettingsRPCInputSchema,
@@ -105,6 +115,7 @@ export const Models = Rpc.define({
     configurePriceSources: {
       input: ModelPriceSourceConfigureRPCInputSchema,
       output: ModelPriceSourceWriteOutputSchema,
+      errors: { not_written: ModelWriteNotWrittenSchema },
     },
   },
 })

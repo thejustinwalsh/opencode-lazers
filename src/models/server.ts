@@ -480,13 +480,22 @@ export function registerModelsServer(
       yield* Effect.addFinalizer(() => Effect.sync(releaseRefreshTimer))
     }
     yield* timedRpc(ctx.rpc).register(Models, {
-      configure: (input) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const request = ModelConfigureRPCInputSchema.parse(input)
-            const resource =
-              request.target.scope === "task" ? request.target.taskID : projectDirectory
-            await authorizeModels(
+      configure: (input, context) => {
+        let request: ReturnType<typeof ModelConfigureRPCInputSchema.parse>
+        try {
+          request = ModelConfigureRPCInputSchema.parse(input)
+        } catch (error) {
+          return Effect.fail(
+            context.error("not_written", failure(error).message, {
+              reason: "validation",
+              written: false,
+            }),
+          )
+        }
+        const resource = request.target.scope === "task" ? request.target.taskID : projectDirectory
+        const authorized = Effect.tryPromise({
+          try: (signal) =>
+            authorizeModels(
               ctx,
               request.sessionID,
               projectID,
@@ -494,27 +503,45 @@ export function registerModelsServer(
               [resource],
               signal,
               { allowArchivedWrite: true },
-            )
-            signal.throwIfAborted()
-            const update = {
-              target: request.target,
-              persona: request.persona,
-              expectedRevision: request.expectedRevision,
-              route: request.route,
-            }
-            const written = ModelMappingWriteOutputSchema.parse(
-              withService((service) => service.configure(update)),
-            )
-            // An agent's route is applied by its transform: run the transforms again so OpenCode
-            // starts the next session of that agent on the new model, without a restart.
-            if (written.status === "updated" && isAgentSubject(update.persona)) {
-              await Effect.runPromise(ctx.agent.reload(), { signal })
-              await refreshHostAgents()
-            }
-            return written
-          },
+            ),
           catch: failure,
-        }).pipe(Effect.orDie),
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.fail(
+              context.error("not_written", failure(error).message, {
+                reason: "authorization",
+                written: false,
+              }),
+            ),
+          ),
+        )
+        return authorized.pipe(
+          Effect.flatMap(() =>
+            Effect.tryPromise({
+              try: async (signal) => {
+                signal.throwIfAborted()
+                const update = {
+                  target: request.target,
+                  persona: request.persona,
+                  expectedRevision: request.expectedRevision,
+                  route: request.route,
+                }
+                const written = ModelMappingWriteOutputSchema.parse(
+                  withService((service) => service.configure(update)),
+                )
+                // An agent's route is applied by its transform: run the transforms again so OpenCode
+                // starts the next session of that agent on the new model, without a restart.
+                if (written.status === "updated" && isAgentSubject(update.persona)) {
+                  await Effect.runPromise(ctx.agent.reload(), { signal })
+                  await refreshHostAgents()
+                }
+                return written
+              },
+              catch: failure,
+            }).pipe(Effect.orDie),
+          ),
+        )
+      },
       priceSources: (input) =>
         Effect.tryPromise({
           try: async (signal) => {
@@ -553,11 +580,21 @@ export function registerModelsServer(
           },
           catch: failure,
         }).pipe(Effect.orDie),
-      configurePriceSources: (input) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const request = ModelPriceSourceConfigureRPCInputSchema.parse(input)
-            await authorizeModels(
+      configurePriceSources: (input, context) => {
+        let request: ReturnType<typeof ModelPriceSourceConfigureRPCInputSchema.parse>
+        try {
+          request = ModelPriceSourceConfigureRPCInputSchema.parse(input)
+        } catch (error) {
+          return Effect.fail(
+            context.error("not_written", failure(error).message, {
+              reason: "validation",
+              written: false,
+            }),
+          )
+        }
+        const authorized = Effect.tryPromise({
+          try: (signal) =>
+            authorizeModels(
               ctx,
               request.sessionID,
               projectID,
@@ -565,17 +602,35 @@ export function registerModelsServer(
               [projectDirectory],
               signal,
               { allowArchivedWrite: true },
-            )
-            signal.throwIfAborted()
-            const result = await priceSourceSettings.configure(
-              { expectedRevision: request.expectedRevision, sources: request.sources },
-              signal,
-            )
-            await pricePolicyProjection.refresh()
-            return ModelPriceSourceWriteOutputSchema.parse(result)
-          },
+            ),
           catch: failure,
-        }).pipe(Effect.orDie),
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.fail(
+              context.error("not_written", failure(error).message, {
+                reason: "authorization",
+                written: false,
+              }),
+            ),
+          ),
+        )
+        return authorized.pipe(
+          Effect.flatMap(() =>
+            Effect.tryPromise({
+              try: async (signal) => {
+                signal.throwIfAborted()
+                const result = await priceSourceSettings.configure(
+                  { expectedRevision: request.expectedRevision, sources: request.sources },
+                  signal,
+                )
+                await pricePolicyProjection.refresh()
+                return ModelPriceSourceWriteOutputSchema.parse(result)
+              },
+              catch: failure,
+            }).pipe(Effect.orDie),
+          ),
+        )
+      },
       refreshSources: (input) =>
         Effect.tryPromise({
           try: async (signal) => {

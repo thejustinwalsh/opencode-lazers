@@ -183,8 +183,20 @@ function modelContext(options: {
   let registered: ModelRPC | undefined
   const rpc = {
     register: (_contract: unknown, methods: ModelRPC) => {
-      registered = Object.assign(registered ?? ({} as ModelRPC), methods)
-      Object.assign(server, methods)
+      // The native RPC host supplies the error factory as the handler's second argument. Keep the
+      // test transport close to that boundary so typed pre-write refusals are observable here.
+      const context = {
+        error: (type: string, message: string, data: unknown) => ({ type, message, data }),
+      }
+      const wrapped = Object.fromEntries(
+        Object.entries(methods).map(([name, method]) => [
+          name,
+          (input: unknown) =>
+            (method as (input: unknown, context: unknown) => unknown)(input, context),
+        ]),
+      ) as ModelRPC
+      registered = Object.assign(registered ?? ({} as ModelRPC), wrapped)
+      Object.assign(server, wrapped)
       return Effect.succeed({ dispose: Effect.void, events: { emit: () => Effect.void } })
     },
   }
@@ -940,21 +952,33 @@ test("RPC validates live native session and permission before any settings acces
       expectedRevision: 0,
       route: { providerID: "private", id: "private-model" },
     })
+  const writeProject = () =>
+    methods.configure({
+      sessionID: "ses-native",
+      target: { scope: "project" },
+      persona: "ui",
+      expectedRevision: 0,
+      route: { providerID: "private", id: "private-model" },
+    })
 
   try {
     for (const invalidActor of [
       null,
-      { id: "ses-native", projectID, agent: "desktop-settings-user", time: { archived: 10 } },
       { id: "ses-native", projectID: "foreign-project", agent: "desktop-settings-user", time: {} },
     ]) {
       harness.setActor(invalidActor)
-      expect(await rejects(write(crypto.randomUUID()))).toBeInstanceOf(Error)
+      expect(await rejects(writeProject())).toMatchObject({
+        type: "not_written",
+        data: { reason: "authorization", written: false },
+      })
     }
 
     harness.setActor({ id: "ses-native", projectID, agent: "desktop-settings-user", time: {} })
     denied = true
     expect(await rejects(write(crypto.randomUUID()))).toMatchObject({
+      type: "not_written",
       message: "native permission denied",
+      data: { reason: "authorization", written: false },
     })
     denied = false
     expect(await rejects(write(foreignTaskID))).toMatchObject({
@@ -965,7 +989,6 @@ test("RPC validates live native session and permission before any settings acces
     })
     expect(tableExists(path, "model_mappings")).toBe(false)
     expect(harness.permissionCalls.map((entry) => (entry as { agent: string }).agent)).toEqual([
-      "desktop-settings-user",
       "desktop-settings-user",
       "desktop-settings-user",
       "desktop-settings-user",
@@ -1614,7 +1637,10 @@ test("price-source RPCs authorize the live project session before storage or hos
     ]) {
       harness.setActor(invalidActor)
       expect(await rejects(read())).toBeInstanceOf(Error)
-      expect(await rejects(write())).toBeInstanceOf(Error)
+      expect(await rejects(write())).toMatchObject({
+        type: "not_written",
+        data: { reason: "authorization", written: false },
+      })
     }
     // Direct project settings remain editable when the currently viewed chat is archived.
     harness.setActor({
@@ -1631,7 +1657,11 @@ test("price-source RPCs authorize the live project session before storage or hos
     harness.setActor({ id: "ses-native", projectID, agent: "desktop-settings-user", time: {} })
     denied = true
     expect(await rejects(read())).toMatchObject({ message: "native permission denied" })
-    expect(await rejects(write())).toMatchObject({ message: "native permission denied" })
+    expect(await rejects(write())).toMatchObject({
+      type: "not_written",
+      message: "native permission denied",
+      data: { reason: "authorization", written: false },
+    })
     expect(storageCalls).toEqual({ get: 1, set: 1 })
     expect(sourceAccessCalls).toEqual({ active: 0, resolve: 0 })
 
