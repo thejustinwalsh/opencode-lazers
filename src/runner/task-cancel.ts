@@ -4,7 +4,7 @@ import type { CommandInput } from "./schema.ts"
 import type { PlanRow, RunnerStore } from "./store.ts"
 
 /** The durable intent of a task-scoped cancel, recorded before any worker is stopped. */
-export const TASK_CANCEL_REQUESTED = "TASK_CANCEL_REQUESTED"
+const TASK_CANCEL_REQUESTED = "TASK_CANCEL_REQUESTED"
 /** The intent's settlement: the target attempt and its node are cancelled. */
 export const TASK_CANCEL_SETTLED = "TASK_CANCEL_SETTLED"
 
