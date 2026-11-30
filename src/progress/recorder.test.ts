@@ -2366,3 +2366,130 @@ test("a 5,000-character progress note is accepted and read back whole", () => {
     fixture.close()
   }
 })
+
+test("shell process exit survives hook, native and retained replay independently of successful invocation", () => {
+  const fixture = makeFixture()
+  try {
+    const recorder = new ProgressRecorder(fixture.store, "project")
+    const call = {
+      tool: "shell",
+      sessionID: workerSession,
+      agent: "lazers-implementor",
+      messageID: "msg-process",
+      callID: "call-process",
+      input: { command: "bun test suite", workdir: "." },
+    }
+    recorder.recordToolBefore(call)
+    recorder.recordToolHook({
+      ...call,
+      status: "completed",
+      result: {
+        content: [{ type: "text", text: "(fail) regression [1ms]" }],
+        metadata: { exit: 1, status: "completed" },
+      },
+    })
+    recorder.recordNativeEvent({
+      id: "process-ended",
+      type: "session.tool.success",
+      created: 1200,
+      data: {
+        sessionID: workerSession,
+        assistantMessageID: call.messageID,
+        id: call.callID,
+        metadata: { exit: 1, status: "completed" },
+      },
+    })
+    const retained = [
+      {
+        id: call.messageID,
+        type: "assistant",
+        time: { created: 1000, completed: 1200 },
+        content: [
+          {
+            type: "tool",
+            id: call.callID,
+            name: "shell",
+            time: { created: 1000, ran: 1100, completed: 1200 },
+            state: {
+              status: "completed",
+              input: call.input,
+              metadata: { exit: 1, status: "completed" },
+              content: [{ type: "text", text: "(fail) regression [1ms]" }],
+            },
+          },
+        ],
+      },
+    ]
+    recorder.reconcileMessages(workerSession, retained)
+    recorder.reconcileMessages(workerSession, retained)
+    // Upgrade a cached projection from before process outcomes were recorded.
+    fixture.store.atomic((db) => {
+      db.query(
+        "UPDATE runner_progress SET payload=json_remove(payload,'$.command') WHERE call_id=?",
+      ).run(call.callID)
+      db.query(
+        "UPDATE runner_progress_reconciled SET light='previous-projection' WHERE message_id=?",
+      ).run(call.messageID)
+    })
+    new ProgressRecorder(fixture.store, "project").reconcileMessages(workerSession, retained)
+    recorder.recordToolHook({
+      ...call,
+      status: "completed",
+      result: { content: [], metadata: { status: "running" } },
+    })
+    const rows = fixture.store
+      .progressFacts([firstAttemptID])
+      .filter((row) => row.call_id === call.callID && row.kind === "tool")
+    expect(rows).toHaveLength(1)
+    expect(JSON.parse(rows[0]!.payload)).toMatchObject({
+      status: "succeeded",
+      command: { text: "bun test suite", workdir: ".", exit: 1, status: "completed" },
+    })
+  } finally {
+    fixture.close()
+  }
+})
+
+test("native-only shell call and result retain the command when the terminal event omits its name", () => {
+  const fixture = makeFixture()
+  try {
+    const recorder = new ProgressRecorder(fixture.store, "project")
+    for (const [id, type, created, data] of [
+      ["input", "session.tool.input.started", 1000, { name: "shell" }],
+      [
+        "called",
+        "session.tool.called",
+        1100,
+        {
+          input: {
+            command: `bun test ${fixture.directory}/src/a.test.ts`,
+            workdir: fixture.directory,
+          },
+          executed: true,
+        },
+      ],
+      ["done", "session.tool.success", 1200, { metadata: { status: "completed", exit: 1 } }],
+    ] as const)
+      recorder.recordNativeEvent({
+        id: `native-${id}`,
+        type,
+        created,
+        data: {
+          sessionID: workerSession,
+          assistantMessageID: "msg-native-command",
+          id: "native-command",
+          ...data,
+        },
+      })
+    const rows = fixture.store
+      .progressFacts([firstAttemptID])
+      .filter((row) => row.call_id === "native-command" && row.kind === "tool")
+    expect(rows).toHaveLength(1)
+    expect(JSON.parse(rows[0]!.payload)).toMatchObject({
+      command: { text: "bun test src/a.test.ts", workdir: ".", exit: 1, observedAt: 1200 },
+      timing: { endpoints: { calledAt: { at: 1100 }, completedAt: { at: 1200 } } },
+    })
+  } finally {
+    fixture.close()
+  }
+})

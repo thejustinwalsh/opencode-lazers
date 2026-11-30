@@ -1,4 +1,5 @@
 import { refreshProgressDisplay } from "./display-store.ts"
+import { commandOutcome } from "./command-outcome.ts"
 import { installHostMessageSchema } from "../core/host-messages.ts"
 import { observationRevisionStamp, StampGate } from "../core/stamp-gate.ts"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
@@ -206,7 +207,8 @@ const RECONCILE_SLICE_MS = 20
 const RECONCILE_CHUNK_MESSAGES = 25
 /** Messages whose full content fingerprint is re-verified per run (rolling window). */
 const RECONCILE_VERIFY_PER_RUN = 20
-const RECONCILE_STAMP_VERSION = "m1"
+// Reproject retained messages once to include command outcomes and corrected patch targets.
+const RECONCILE_STAMP_VERSION = "m2"
 
 type ReconciledStamp = { light: string; full?: string }
 
@@ -1045,6 +1047,12 @@ function mergeFactPayload(
   incoming: JsonObject,
 ): JsonObject {
   const merged = mergeObjects(previous, incoming)
+  // A late running snapshot cannot erase the process result already observed for this call.
+  const priorCommand = object(previous.command)
+  const nextCommand = object(incoming.command)
+  if (typeof priorCommand?.exit === "number" && nextCommand?.exit === undefined) {
+    merged.command = { ...object(merged.command), ...priorCommand }
+  }
   const observations = mergeObservations(previous.observations, incoming.observations, kind)
   if (observations.length) merged.observations = observations
   if (kind === "tool" || kind === "step" || kind === "shell") {
@@ -1099,6 +1107,7 @@ type NativeContext = {
   at: number
   messageID: string | undefined
   stats: ReturnType<typeof privacyStats>
+  scope?: PathScope
 }
 
 /** 0 input-started, 1 called, 2 terminal: the order a tool call's events arrive in. */
@@ -1148,6 +1157,7 @@ function nativeToolFact(ctx: NativeContext): Fact | undefined {
       ? { tool: safeText(text(data.name)!, stats, 160) }
       : {}
   const payload: Record<string, unknown> = { ...toolName, status: toolStatus(type, data) }
+  Object.assign(payload, commandOutcome(text(data.name), data.input, data.metadata, ctx.scope, at))
   if (type !== "session.tool.input.started") payload.callStatus = "called"
   if (typeof data.executed === "boolean")
     payload.execution = {
@@ -2021,6 +2031,7 @@ export class ProgressRecorder {
           tool: safeText(call.tool, stats, 160),
           agent: safeText(call.agent, stats, 200),
           ...detail,
+          ...commandOutcome(call.tool, call.input, undefined, this.pathScope(call.sessionID)),
           observations: [
             {
               source: "tool-hook",
@@ -2196,6 +2207,13 @@ export class ProgressRecorder {
       agent: safeText(call.agent, stats, 200),
       status: call.status === "error" ? "failed" : "succeeded",
       ...detailField(call, this.pathScope(call.sessionID)),
+      ...commandOutcome(
+        call.tool,
+        call.input,
+        call.result?.metadata,
+        this.pathScope(call.sessionID),
+        at,
+      ),
       observations: [
         {
           source: "tool-hook",
@@ -2354,7 +2372,17 @@ export class ProgressRecorder {
         : undefined
     // Unowned sessions have nothing to record: skip fact building and privacy scrubbing.
     if (verifiedToolSession !== true && !this.mayBeAssigned(sessionID)) return undefined
-    const fact = nativeFact({ type, sessionID, data, eventID, eventAt, at, messageID, stats })
+    const fact = nativeFact({
+      type,
+      sessionID,
+      data,
+      eventID,
+      eventAt,
+      at,
+      messageID,
+      stats,
+      scope: type.startsWith("session.tool.") ? this.pathScope(sessionID) : undefined,
+    })
     return fact ? this.appendForSession(sessionID, fact, verifiedToolSession) : undefined
   }
 
@@ -2917,6 +2945,13 @@ export class ProgressRecorder {
     const payload: Record<string, unknown> = {
       ...(text(part.name) ? { tool: safeText(text(part.name)!, stats, 160) } : {}),
       status: projectedStatus,
+      ...commandOutcome(
+        text(part.name),
+        state?.input,
+        state?.metadata,
+        this.pathScope(assignment.sessionID),
+        at,
+      ),
       ...(dateMillis(partTime?.ran) !== undefined || executed !== undefined
         ? { callStatus: "called" }
         : {}),

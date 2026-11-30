@@ -7,6 +7,7 @@ import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
 import { mapBounded } from "./loading/bounded.ts"
+import { waitUntilSettled } from "./loading/wait-until-settled.ts"
 import { updateReadingNeighborhood } from "./reading/neighborhood.ts"
 import { orderReviewFiles } from "./reading/importance.ts"
 import { matchingStructuralAnalysis } from "./reading/analysis.ts"
@@ -33,7 +34,7 @@ export type FileView =
       added: number
       removed: number
       regions: ChangedRegion[]
-      sectionState: "ready" | "fallback" | "unavailable"
+      sectionState: "ready" | "fallback" | "unavailable" | "loading"
       degraded?: string
     }
   /** Binary, symlink, submodule or withheld content: listed, not drawn. */
@@ -131,6 +132,8 @@ export class ReviewSession {
   private readonly texts = new Map<string, FileTexts>()
   private readonly loads = new Map<string, AbortController>()
   private readonly pendingLoads = new Map<string, Promise<unknown>>()
+  private readonly sourceLoads = new Map<string, { promise: Promise<void>; resolve(): void }>()
+  private readonly explicitOwners = new Map<string, number>()
   private readonly controller = new AbortController()
   private readonly releaseParent: () => void
   private versions = new Map<string, number>()
@@ -176,6 +179,8 @@ export class ReviewSession {
     for (const load of this.loads.values()) load.abort()
     this.loads.clear()
     this.pendingLoads.clear()
+    for (const source of this.sourceLoads.values()) source.resolve()
+    this.sourceLoads.clear()
     this.onItem = undefined
     this.visibleIDs = []
     this.texts.clear()
@@ -323,6 +328,11 @@ export class ReviewSession {
 
   private readonly built = new Map<string, ReviewItem>()
 
+  /** Latest per-file projections when a renderer mounts after earlier in-place updates. */
+  currentItems(): readonly ReviewItem[] {
+    return this.items().map((item) => this.built.get(item.id) ?? item)
+  }
+
   /**
    * The reader sees these files now: load them and the next few. Files that left the neighborhood
    * keep what they loaded; an unfinished load of one that left is abandoned.
@@ -336,6 +346,7 @@ export class ReviewSession {
       files: this.files(),
       loads: this.loads,
       pendingLoads: this.pendingLoads,
+      explicitOwners: this.explicitOwners,
       view: (path) => this.view(path),
       setWaiting: (path) => this.viewSignal(path)[1]({ phase: "waiting" }),
       load: (path) => this.loadFile(path),
@@ -343,15 +354,45 @@ export class ReviewSession {
   }
 
   /** Loads one file now, wherever it is (a jump from the file list or a link). */
-  ensure(path: string): Promise<unknown> {
-    if (!this.complete()) {
-      if (!this.inventoryStarted || this.signal.aborted) return Promise.resolve()
-      return this.inventorySettled.then(() => (this.complete() ? this.ensure(path) : undefined))
+  async ensure(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.ensureFile(path, signal, false)
+  }
+
+  /** Wait only for verified source, not optional structural or section enrichment. */
+  async ensureSource(path: string, signal?: AbortSignal): Promise<unknown> {
+    return this.ensureFile(path, signal, true)
+  }
+
+  private async ensureFile(path: string, signal: AbortSignal | undefined, sourceOnly: boolean) {
+    if (!(await this.inventoryReady(signal))) return
+    if (signal?.aborted || this.signal.aborted) return
+    const phase = this.view(path).phase
+    if (phase !== "waiting" && phase !== "loading") return
+    this.explicitOwners.set(path, (this.explicitOwners.get(path) ?? 0) + 1)
+    try {
+      const pending = this.loadFile(path)
+      await waitUntilSettled(
+        sourceOnly ? (this.sourceLoads.get(path)?.promise ?? pending) : pending,
+        signal,
+      )
+    } finally {
+      this.releaseOwner(path)
     }
-    if (this.view(path).phase === "waiting") return this.loadFile(path)
-    if (this.view(path).phase === "loading")
-      return this.pendingLoads.get(path) ?? this.loadFile(path)
-    return Promise.resolve()
+  }
+
+  private async inventoryReady(signal?: AbortSignal) {
+    if (signal?.aborted || this.signal.aborted) return false
+    if (this.complete()) return true
+    if (!this.inventoryStarted) return false
+    await waitUntilSettled(this.inventorySettled, signal)
+    return this.complete() && !signal?.aborted && !this.signal.aborted
+  }
+
+  private releaseOwner(path: string) {
+    const remaining = (this.explicitOwners.get(path) ?? 1) - 1
+    if (remaining) this.explicitOwners.set(path, remaining)
+    else this.explicitOwners.delete(path)
+    this.near(this.visibleIDs)
   }
 
   retry(path: string) {
@@ -366,7 +407,13 @@ export class ReviewSession {
   private loadFile(path: string) {
     const pending = this.pendingLoads.get(path)
     if (pending) return pending
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => (resolve = done))
+    const source = { promise, resolve }
+    this.sourceLoads.set(path, source)
     const next = this.readFile(path).finally(() => {
+      source.resolve()
+      if (this.sourceLoads.get(path) === source) this.sourceLoads.delete(path)
       if (this.pendingLoads.get(path) === next) this.pendingLoads.delete(path)
     })
     this.pendingLoads.set(path, next)
@@ -408,6 +455,7 @@ export class ReviewSession {
     } catch (error) {
       if (!this.ownsLoad(path, load, signal)) return
       load.abort(error)
+      if (this.texts.has(path) && this.view(path).phase === "ready") return
       setView({ phase: "failed", error: error instanceof Error ? error.message : String(error) })
     } finally {
       if (this.loads.get(path) === load) this.loads.delete(path)
@@ -423,6 +471,8 @@ export class ReviewSession {
   ) {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
+    this.publishReadyFile(path, texts, undefined, undefined, setView, true)
+    this.sourceLoads.get(path)?.resolve()
     const analysis = await this.readAnalysis(path, file, signal)
     if (!this.ownsLoad(path, load, signal)) return undefined
     const matching = await this.matchAnalysis(path, file, analysis)
@@ -520,6 +570,7 @@ export class ReviewSession {
     matching: FileAnalysis | undefined,
     sections: LoadedSections | undefined,
     setView: (view: FileView) => void,
+    loadingMetadata = false,
   ) {
     const file = this.file(path)
     const projection = readyFileProjection({
@@ -538,7 +589,11 @@ export class ReviewSession {
     )
     this.built.set(path, item)
     batch(() => {
-      setView(projection.view)
+      setView(
+        loadingMetadata
+          ? { ...projection.view, sectionState: "loading", degraded: undefined }
+          : projection.view,
+      )
       this.setFallback(withFallbackPath(this.fallback(), path, projection.structural))
     })
     this.onItem?.(item)
@@ -589,7 +644,7 @@ function readyFileView(
   engineFailure: string | undefined,
   matching: FileAnalysis | undefined,
   structural: boolean,
-): FileView {
+): Extract<FileView, { phase: "ready" }> {
   const degraded = degradedReason(engineFailure, matching)
   return {
     phase: "ready",

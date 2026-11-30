@@ -187,7 +187,7 @@ function shellScanStep(command: string, index: number, state: ShellScanState): n
 }
 
 /** Split only top-level shell operators, leaving quoted and nested arguments byte-for-byte intact. */
-function shellParts(command: string): string[] {
+export function shellParts(command: string): string[] {
   const parts: string[] = []
   const state: ShellScanState = { escaped: false, parentheses: 0, comment: false }
   let start = 0

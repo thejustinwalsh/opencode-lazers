@@ -113,25 +113,15 @@ export interface ChangedRegion {
   side: "additions" | "deletions"
   line: number
   endLine: number
+  /** The other side's line this region sits before, when known: orders it against that side. */
+  peer?: number
 }
 
-type Hunk = StructuralDiff["hunks"][number]
-
-function regionOf(hunk: Hunk): ChangedRegion | undefined {
-  const head = hunk.flatMap((row) => (row.head ? [row.head.line] : []))
-  const base = hunk.flatMap((row) => (row.base ? [row.base.line] : []))
-  const [side, lines] =
-    head.length > 0 ? (["additions", head] as const) : (["deletions", base] as const)
-  if (lines.length === 0) return undefined
-  return { side, line: Math.min(...lines), endLine: Math.max(...lines) }
-}
-
-/** The changed regions of a structural diff, in file order; next/previous change steps through them. */
-export function changedRegions(diff: StructuralDiff): ChangedRegion[] {
-  return diff.hunks.flatMap((hunk) => regionOf(hunk) ?? []).sort((a, b) => a.line - b.line)
-}
-
-/** The changed regions of a built Pierre diff (structural or line), in head-side order. */
+/**
+ * The changed regions of a built Pierre diff, structural or line, in file order: the only region
+ * producer. A structural file is built from the engine's alignment (`toPierreDiff`), so its hunk
+ * coordinates and each region's peer follow that alignment rather than equal base/head lines.
+ */
 export function pierreRegions(diff: FileDiffMetadata): ChangedRegion[] {
   const regions: ChangedRegion[] = []
   for (const hunk of diff.hunks) {
@@ -148,12 +138,14 @@ export function pierreRegions(diff: FileDiffMetadata): ChangedRegion[] {
           side: "additions",
           line: additionLine,
           endLine: additionLine + content.additions - 1,
+          peer: deletionLine,
         })
       else if (content.deletions > 0)
         regions.push({
           side: "deletions",
           line: deletionLine,
           endLine: deletionLine + content.deletions - 1,
+          peer: additionLine,
         })
       additionLine += content.additions
       deletionLine += content.deletions

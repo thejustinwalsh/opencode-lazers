@@ -68,6 +68,10 @@ test("patch parsing retains operation paths without retaining patch bodies", () 
   })
   expect(JSON.stringify(result)).not.toContain("private patch body")
   expect(JSON.stringify(result)).not.toContain("credential-decoy")
+  for (const ending of ["\n", "\r\n", "\n\n"])
+    expect(observeFileTargets("patch", { patchText: patchText + ending }, workspace)).toEqual(
+      result,
+    )
 
   expect(
     observeFileTargets(
