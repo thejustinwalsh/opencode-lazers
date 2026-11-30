@@ -110,6 +110,23 @@ test("a verification retry returns to dispatch priority when it releases an over
   expect(f.store.attempts(waiting)).toMatchObject([{ state: "running" }])
   expect(f.store.attempts(repairing)).toMatchObject([{ state: "failed" }])
   expect(f.store.nodes(repairing)[0]?.state).toBe("ready")
+
+  await f.runtime.command(
+    {
+      requestID: "verification-priority-amend",
+      action: "amend-scope",
+      planID: repairing,
+      taskID: original.task_id,
+      scopeAdditions: ["extra.ts"],
+      reason: "Include the related test in the pending repair.",
+    },
+    "owner",
+  )
+  f.completeWorker(f.store.attempts(waiting)[0]!.session_id)
+  await drive(f.runtime, 12)
+  const repair = f.store.attempts(repairing)[1]!
+  expect(repair.state).toBe("running")
+  expect(JSON.parse(repair.policy).repairAttempt).toBe(true)
 })
 
 test("afterPlans dispatches from combined integration while prerequisite cleanup is still pending", async () => {
