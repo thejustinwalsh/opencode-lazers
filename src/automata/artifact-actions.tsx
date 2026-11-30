@@ -5,6 +5,22 @@ import { downloadBlob } from "./content.ts"
 import type { AutomataContext, Connection } from "./panel-shared.tsx"
 
 type App = { label: string; command: string; terminal?: boolean }
+type LocalAction = "reveal" | "copy" | App
+
+/** Native launch receives a path, never artifact text or a shell command. */
+async function openCopy(ctx: AutomataContext, action: LocalAction, path: string) {
+  if (action === "copy") return ctx.system.copy(path)
+  const desktop = ctx.desktop
+  if (!desktop) return
+  if (action === "reveal") {
+    if (!(await desktop.reveal(path)))
+      throw new Error("The file manager could not reveal the file.")
+    return
+  }
+  const target = action.terminal ? path.replace(/[\\/][^\\/]+$/, "") : path
+  await desktop.launch(target, action.command)
+}
+
 const apps = (os: string): App[] => [
   { label: "Visual Studio Code", command: os === "macos" ? "Visual Studio Code" : "code" },
   { label: "Cursor", command: os === "macos" ? "Cursor" : "cursor" },
@@ -94,7 +110,7 @@ export function ArtifactActions(props: {
         if (live && !disposed) props.onFailure(`Couldn't find installed apps: ${String(error)}`)
       })
   })
-  const run = async (action: "reveal" | "copy" | App | "download") => {
+  const selected = () => {
     const server = binding()
     if (!server) return
     const local = server.local
@@ -112,31 +128,31 @@ export function ArtifactActions(props: {
       props.revision === revision &&
       binding() === server &&
       server.local === local
+    return { connection, id, revision, local, current }
+  }
+  const open = async (action: LocalAction, target: NonNullable<ReturnType<typeof selected>>) => {
+    if (!desktop || !target.local) return
+    const { connection, id, revision } = target
+    const result = await connection.client
+      .rpc(AutomataRpc)
+      .materialize(
+        { sessionID: connection.session, artifactID: id, revision },
+        { location: { directory: connection.project } },
+      )
+    if (!target.current()) return
+    if (!result.ok) throw new Error(result.message)
+    await openCopy(props.ctx, action, result.path)
+  }
+  const run = async (action: LocalAction | "download") => {
+    const target = selected()
+    if (!target) return
     try {
       if (action === "download") {
         const bytes = await props.read()
-        if (bytes && current()) downloadBlob(props.name, bytes)
-        return
-      }
-      if (!desktop || !local) return
-      const result = await connection.client
-        .rpc(AutomataRpc)
-        .materialize(
-          { sessionID: connection.session, artifactID: id, revision },
-          { location: { directory: connection.project } },
-        )
-      if (!current()) return
-      if (!result.ok) throw new Error(result.message)
-      if (action === "copy") await props.ctx.system.copy(result.path)
-      else if (action === "reveal") {
-        if (!(await desktop.reveal(result.path)))
-          throw new Error("The file manager could not reveal the file.")
-      } else {
-        const target = action.terminal ? result.path.replace(/[\\/][^\\/]+$/, "") : result.path
-        await desktop.launch(target, action.command)
-      }
+        if (bytes && target.current()) downloadBlob(props.name, bytes)
+      } else await open(action, target)
     } catch (error) {
-      if (current())
+      if (target.current())
         props.onFailure(
           `Couldn't ${action === "download" ? "download" : "open"} ${props.name}: ${String(error)}`,
         )

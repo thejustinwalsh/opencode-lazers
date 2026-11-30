@@ -65,6 +65,8 @@ const streams = createStreamsService({
 })
 const opened: string[] = []
 const actions: unknown[][] = []
+let failAction: "materialize" | "reveal" | "launch" | "copy" | undefined
+let materializations = 0
 let holdMaterialize: (() => void) | undefined
 let materializeWaiting = false
 const container = dom.document.createElement("div")
@@ -77,15 +79,18 @@ view.mounted = mountAutomata(container as unknown as HTMLElement, {
     zoom: () => 1,
     installed: async (app) => ["Visual Studio Code", "Terminal"].includes(app),
     launch: async (path, app) => {
+      if (failAction === "launch") throw new Error("launch probe")
       actions.push(["launch", path, app])
     },
     reveal: async (path) => {
+      if (failAction === "reveal") return false
       actions.push(["reveal", path])
       return true
     },
     pick: async () => [],
   },
   copy: async (path) => {
+    if (failAction === "copy") throw new Error("copy probe")
     actions.push(["copy", path])
   },
   rpc: {
@@ -97,6 +102,9 @@ view.mounted = mountAutomata(container as unknown as HTMLElement, {
       stop: ({ runID }: { runID: string }) => f.operations.stop(runID),
       discardLocation: ({ runID }: { runID: string }) => f.operations.discardLocation(runID),
       materialize: async (input: Parameters<typeof f.operations.materialize>[0]) => {
+        materializations++
+        if (failAction === "materialize")
+          return { ok: false, code: "NOT_FOUND", message: "materialize probe" }
         if (holdMaterialize)
           await new Promise<void>((resolve) => {
             materializeWaiting = true
@@ -367,6 +375,34 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await until(() => f.runs(id)[0]!.state === "cancelled", "the stopped run")
   await until(() => shown().includes("Stopped"), "the stopped row")
 }, 60_000)
+
+test("artifact action failures are visible and an absent server binding fails closed", async () => {
+  try {
+    for (const [action, label, message] of [
+      ["materialize", "Finder", "materialize probe"],
+      ["reveal", "Finder", "The file manager could not reveal the file."],
+      ["launch", "Visual Studio Code", "launch probe"],
+      ["copy", "Copy path", "copy probe"],
+    ] as const) {
+      failAction = action
+      await click("Open in")
+      await click(label)
+      await until(() => shown().includes(message), `${action} failure`)
+    }
+    failAction = undefined
+    const before = materializations
+    view.mounted!.setLocal(undefined)
+    await until(() => shown().includes("Artifact connection unavailable."), "absent binding")
+    expect(button("Open in")).toBeUndefined()
+    expect(button("Download")).toBeUndefined()
+    view.mounted!.setLocal(true)
+    await until(() => button("Open in"), "restored binding")
+    expect(materializations).toBe(before)
+  } finally {
+    failAction = undefined
+    view.mounted!.setLocal(true)
+  }
+})
 
 const target = (change: object) => ({
   kind: "task",
