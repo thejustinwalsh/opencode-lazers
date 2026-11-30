@@ -28,7 +28,7 @@ import {
   repoMapBlock,
 } from "./context/repo-map-store.ts"
 import type { RepoMap } from "./context/repo-map.ts"
-import { matchesAttemptWorkerAgent } from "./runner/worker-agent.ts"
+import { isWorkerAgent, matchesAttemptWorkerAgent } from "./runner/worker-agent.ts"
 import { TaskDispositionInput } from "./task-disposition.ts"
 import { TaskClassificationToolInput } from "./task-classification.ts"
 import { tolerantJsonSchema } from "./legacy-fields.ts"
@@ -452,11 +452,12 @@ export function registerTaskTools(
                   const { format, sessionID, ...query } = AgentGetInput.extend({
                     format: z.enum(["instructions", "structured"]).optional(),
                   }).parse(input)
-                  const assignedWorker = isAssignedWorker(
-                    repository,
-                    context.sessionID,
-                    context.agent,
-                  )
+                  const outputFormat =
+                    format ??
+                    (isWorkerAgent(context.agent) ||
+                    isAssignedWorker(repository, context.sessionID, context.agent)
+                      ? "instructions"
+                      : "structured")
                   const detail = await getTaskDetail(repository, {
                     ...query,
                     ...(sessionID ? { creator: sessionID } : {}),
@@ -478,7 +479,7 @@ export function registerTaskTools(
                         detail.advice?.current.revision ?? 0,
                       )
                     })
-                  if ((format ?? (assignedWorker ? "instructions" : "structured")) === "structured")
+                  if (outputFormat === "structured")
                     return { content: JSON.stringify(detail), output: detail }
                   let instructions = taskInstructions(
                     detail,

@@ -1015,6 +1015,59 @@ test("readable task fetch handles missing and unavailable revisions", async () =
   expect(resultValue(unavailable)).toBe("Task revision_unavailable.")
 })
 
+test("a custom worker receives readable instructions only for the matching managed session", async () => {
+  const { tools, repository } = await setup()
+  const receipt = await Effect.runPromise(
+    tools.get("lz-submit-task")!.execute(keyedProposal(), context),
+  )
+  const { taskID } = JSON.parse(String(receipt.content))
+  const baseCommit = "a".repeat(40)
+  const plan = new RunnerStore(repository).submit(
+    {
+      requestID: "custom-worker-instructions",
+      objective: "Exercise the registered instructions tool",
+      baseCommit,
+      nodes: [{ taskID, revision: 1 }],
+      dependencies: [],
+      integrationOrder: [taskID],
+      verification: validProposal().verification,
+      acceptance: validProposal().acceptance,
+    },
+    context.sessionID,
+  )
+  const worker = { ...context, agent: Agent.ID.make("project-reviewer") }
+  const get = tools.get("lz-get-task")!
+  expect(resultValue(await Effect.runPromise(get.execute({ taskID }, worker)))).toHaveProperty(
+    "task.id",
+    taskID,
+  )
+  repository.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_attempts
+         (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
+         VALUES (?,?,?,1,?,?,?,?,?,'running',1)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        plan.planID,
+        taskID,
+        worker.sessionID,
+        "msg_worker",
+        repository.projectDirectory,
+        baseCommit,
+        JSON.stringify({ agent: worker.agent }),
+      ),
+  )
+  expect(resultValue(await Effect.runPromise(get.execute({ taskID }, worker)))).toContain(
+    `# Task ${taskID}`,
+  )
+  expect(resultValue(await Effect.runPromise(get.execute({ taskID }, context)))).toHaveProperty(
+    "task.id",
+    taskID,
+  )
+})
+
 test("native schema/runtime require keys, validate before database access, and leave rejected keys reusable", async () => {
   const { repository } = await setup()
   const { tools, call } = await nativeTools(repository, { workspace: "/no-git-access" })
