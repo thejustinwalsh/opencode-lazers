@@ -2422,6 +2422,11 @@ test("shell process exit survives hook, native and retained replay independently
     ]
     recorder.reconcileMessages(workerSession, retained)
     recorder.reconcileMessages(workerSession, retained)
+    recorder.recordToolHook({
+      ...call,
+      status: "completed",
+      result: { content: [], metadata: { status: "running" } },
+    })
     const rows = fixture.store
       .progressFacts([firstAttemptID])
       .filter((row) => row.call_id === call.callID && row.kind === "tool")

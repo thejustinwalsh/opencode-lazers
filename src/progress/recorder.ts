@@ -1046,6 +1046,12 @@ function mergeFactPayload(
   incoming: JsonObject,
 ): JsonObject {
   const merged = mergeObjects(previous, incoming)
+  // A late running snapshot cannot erase the process result already observed for this call.
+  const priorCommand = object(previous.command)
+  const nextCommand = object(incoming.command)
+  if (typeof priorCommand?.exit === "number" && nextCommand?.exit === undefined) {
+    merged.command = { ...object(merged.command), ...priorCommand }
+  }
   const observations = mergeObservations(previous.observations, incoming.observations, kind)
   if (observations.length) merged.observations = observations
   if (kind === "tool" || kind === "step" || kind === "shell") {
