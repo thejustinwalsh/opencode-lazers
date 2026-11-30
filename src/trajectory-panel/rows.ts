@@ -85,7 +85,7 @@ export function eventFromRow(row: Raw, taskID: string): TrajectoryEvent {
                 fileTargets: row.file_targets ?? undefined,
               }
             : kind === "assistant-step"
-              ? { kind, status, model }
+              ? { kind, status, model, completedAt: num(row.completed_at) }
               : kind === "provider-retry" || kind === "assistant-error"
                 ? { kind, error: text(row.error_type), status }
                 : { kind, tool, status, model, completedAt: num(row.completed_at) }

@@ -1,5 +1,5 @@
 import { buildAxis } from "./axis.ts"
-import type { Axis } from "./axis.ts"
+import type { Axis, IdleSpan } from "./axis.ts"
 import { z } from "zod"
 import { TrajectoryMarketEquivalentCostSchema } from "../models/task-valuation-schema.ts"
 
@@ -101,6 +101,13 @@ export const Event = z
     artifact: z.string().optional(),
     timing: EventTiming.optional().catch(undefined),
     fileTargets: FileTargets.optional().catch(undefined),
+    idleCoverage: z
+      .object({
+        endAt: z.number().finite(),
+        basis: z.literal("native-adjacent-message"),
+      })
+      .optional()
+      .catch(undefined),
   })
   .strip()
 const Report = z
@@ -376,8 +383,8 @@ export function buildTimeline(
   },
   asOf?: number | null,
   extraTimes: readonly number[] = [],
-  /** Compress known idle stretches; only once the whole timeline is loaded. */
-  compressIdle = false,
+  /** Absolute, coverage-backed idle spans, after excluding active and unknown tracks. */
+  provenIdle: readonly IdleSpan[] = [],
 ): Timeline {
   const { attempts, checks } = recorded
   const starts = attempts.map((attempt) => attempt.startedAt).filter(Number.isFinite)
@@ -403,8 +410,7 @@ export function buildTimeline(
     ticks.push({ elapsedMs: elapsed, label: elapsedDurationLabel(elapsed) })
   const axis = buildAxis(
     durationMs,
-    values.map((value) => value - origin),
-    compressIdle,
+    provenIdle.map((span) => ({ startMs: span.startMs - origin, endMs: span.endMs - origin })),
   )
   const position = (at: number) => axis.place(at - origin)
   const breaks = axis.idle.map((span) => ({
@@ -613,6 +619,7 @@ export function eventPayload(event: TrajectoryEvent) {
     "timedOut",
     "unchanged",
     "artifact",
+    "idleCoverage",
   ] as const)
     if (event[key] !== undefined) payload[key] = event[key]
   return payload
