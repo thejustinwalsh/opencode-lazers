@@ -30,6 +30,16 @@ Open **Models** from the session panel menu, or run `/lz-models`.
 
 **Assignments** lists the models LAZERS runs: **Architect**, **Implementor** (with its **UI**, **Systems** and **Small task / refactoring** kinds indented beneath it) **Auditor** and **Planning agents** (one route shared by the five hidden, read-only planning agents; unset, they use the Implementor's model). Select a row to change its model, effort and whether the choice applies to all projects or this project; a kind can also apply to one task. The word at the right of a row says whose model it is: `project`, `shared`, `OpenCode` (the agent's own OpenCode setting) or `default`. An agent route applies when LAZERS starts or continues an Architect session and to every Implementor and Auditor run, and takes effect on the next session without a restart; a model you pick yourself in the composer for a session you start still applies to that session. A kind with no route of its own uses the Implementor's model. New workers use the saved route; running workers keep theirs.
 
+## Automata
+
+Open **Automata** from the session panel menu, or run `/lz-automata`, to run a prompt on a schedule. **New Automata** takes a name, a prompt, a model and effort (or the agent's own), a schedule with its time zone, and where each run works: this project, another folder, or a new folder each run. **Writes artifacts** runs the Automata agent, which keeps named artifacts with every revision; **Starts an Architect** starts an Architect session, whose plans and tasks are linked to the run. A task reference associates new artifacts with that task. The next two occurrences are shown before you save.
+
+Select an Automata to see its next occurrence, artifacts and runs. Open a run for its report, its session, and the tasks, plans and artifacts it produced. **Run now**, **Stop**, **Pause**, **Resume**, **Edit** and **Archive** are in the details bar. A run that waits for a permission or an answer reads **Needs you** and opens its session; a failed or interrupted run offers **Run again**. A failure never pauses the schedule.
+
+Runs need OpenCode to be running. Occurrences missed while it was not become one late run for the newest of them. An occurrence that comes due while the previous run is still working is recorded as **Skipped**. A paused Automata does not catch up when you resume it. A time that daylight saving skips runs once, moved past the gap; one it repeats runs once, the first time. After OpenCode starts, an overdue Automata runs when the first project loads; a headless server with no client does that on its first request.
+
+A new folder is removed after its run, once its files are saved as artifacts; otherwise it is kept, with the unsaved files named and a **Delete folder** action. The run's session moves to the project before its folder is removed.
+
 ## Details pane
 
 Tasks, Trajectory, Models and Radar show the selected item in a pane at the bottom of the panel: it starts collapsed to one header line with the item and its actions. Choosing an item, the chevron, a double-click on that line, or dragging its top edge opens it at the height you last expanded it to; the header stays pinned while only the body scrolls.
