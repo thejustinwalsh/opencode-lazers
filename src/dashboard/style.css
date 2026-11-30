@@ -1,0 +1,103 @@
+.lazers-dashboard,
+.lazers-dashboard * {
+  box-sizing: border-box;
+}
+.lazers-dashboard {
+  min-width: 0;
+  container: lazers-dashboard / inline-size;
+  color: var(--text-strong);
+  font: inherit;
+}
+.lazers-dashboard-split {
+  display: grid;
+  grid-template-columns: minmax(0, var(--dashboard-split)) 8px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: min(440px, 65vh);
+  min-height: 240px;
+}
+.lazers-dashboard-region {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+@container lazers-dashboard (width < 720px) {
+  .lazers-dashboard-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(180px, 1fr) minmax(240px, 1fr);
+    height: max(460px, min(520px, 75vh));
+  }
+  .lazers-dashboard-divider {
+    display: none;
+  }
+}
+.lazers-dashboard h2 {
+  font-size: 13px;
+  margin: 0;
+  padding: 8px;
+  font-weight: 600;
+}
+.lazers-dashboard small {
+  color: var(--text-weak);
+  font-size: 11px;
+  font-weight: 400;
+}
+.lazers-dashboard-flow,
+.lazers-dashboard-companion {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.lazers-dashboard-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.lazers-dashboard-canvas > .lazers-radar-flowcanvas {
+  /* Keep connections and destination labels legible at the smallest split.
+     The canvas scrolls locally rather than forcing the dialog wider. */
+  min-width: 280px;
+}
+.lazers-dashboard-divider {
+  cursor: col-resize;
+  touch-action: none;
+  border-left: 1px solid var(--border-weak-base);
+}
+.lazers-dashboard-divider:focus-visible {
+  outline: 2px solid var(--text-interactive-base);
+  outline-offset: -2px;
+}
+.lazers-dashboard-companion .lazers-details {
+  flex: 1;
+  min-height: 0;
+}
+.lazers-dashboard-list {
+  overflow: auto;
+}
+.lazers-dashboard-list button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.lazers-dashboard-list button[aria-pressed="true"] {
+  background: var(--surface-base-hover);
+}
+.lazers-dashboard-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lazers-dashboard-detail {
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+}
