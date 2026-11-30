@@ -35,15 +35,29 @@ run is one native OpenCode session. User-facing behavior is in
 - **Restart.** A repeated launch reuses its stored session and message ids, which
   OpenCode answers with what it already has. A turn interrupted by a restart is watched
   until OpenCode continues it, a person does, or a later run ends it.
-- **Stop.** The decision is stored (`stopping`) before the session is touched. A launch
-  in flight checks it after every host call and interrupts a prompt that was already on
-  its way. A host that cannot answer is asked again on the next pass.
+- **What holds a run open.** Its turn, and the subagents, commands, permissions and
+  questions of its session and the sessions that one started, at any depth. Nothing else
+  in the checkout counts. A command it left running holds it and is named on the run.
+- **Stop.** The decision is stored (`stopping`) before the session is touched. Its message
+  is withdrawn if the session has not taken it, and its subagents, commands, their pending
+  results and its turn are stopped; it is cancelled once the host reports none left. A
+  launch in flight checks the decision after every host call. A host that cannot answer
+  is asked again on the next pass. When the host itself wakes a stopped session (a resumed
+  turn, a late result), it is interrupted again until a person writes to it; a second
+  process restart inside that window forgets this and OpenCode resumes the turn.
 - **Failure.** The host's own error is stored on the run. The schedule goes on.
 - **DST.** A skipped local time runs once, moved forward by the gap; a repeated one runs
   once, at its first instant. Intervals count elapsed time.
-- **Folders.** An on-demand folder is recorded before it exists. Cleanup reads every
-  fact again each pass: its sessions idle, its files kept as artifacts, its sessions moved
-  to the project, none left in it, then its location retired and the folder removed.
+- **Interrupted.** Before a run starts, its interrupted predecessors are read as they are
+  now. One that was continued keeps the place and the new occurrence is skipped.
+- **Folders.** An on-demand folder is recorded before it exists. An artifact run works in
+  it; an Architect works and tasks in the Automata's project and has it as scratch space.
+  In the folder LAZERS registers only the Automata agent and tool: no project, code or
+  core. Cleanup reads every fact again each pass: the plans and tasks the run produced
+  finished, its sessions idle, its files kept as artifacts, its sessions moved to the
+  project, none left in it, its location retired by the host. What it waits for is the
+  folder's reason. A requested delete (`discarding`) skips only the file check and is kept
+  until done.
 
 ## Host requirement
 
@@ -58,7 +72,8 @@ use it.
 
 ## Limits
 
-- An artifact is text or bytes up to what SQLite stores; the panel renders text. A binary
-  one is written to a later run's folder with `read-artifact` `path`.
-- A run created in a non-repository folder belongs to that folder's OpenCode project
-  until cleanup moves its session; task submission there answers with its own refusals.
+- An artifact is up to what SQLite stores in one value. The panel shows text and images
+  and saves any revision's exact bytes.
+- A run in a folder of its own belongs to that folder's OpenCode project until cleanup
+  moves its session. LAZERS panels opened in that session meanwhile have no service.
+- A run in another folder needs LAZERS configured there, as any session of it does.
