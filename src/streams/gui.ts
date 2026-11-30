@@ -108,12 +108,11 @@ export function createStream<F, C extends Columns>(
       opened: boolean
       failed: boolean
       retired: boolean
-      refreshing: boolean
     }
     let current: Opening | undefined
     let closed = false
-    let live = true
-    let connectionEpoch = 0
+    // A request issued before a lost subscription cannot confirm coverage for its replacement.
+    let connection: object | undefined = {}
 
     const currentOpening = (opening: Opening) => !closed && current === opening && !opening.retired
 
@@ -123,36 +122,38 @@ export function createStream<F, C extends Columns>(
     }
 
     const apply = (opening: Opening, frame: StreamFrame) => {
-      if (!currentOpening(opening) || frame.seq <= opening.applied) return
-      opening.applied = frame.seq
-      opening.failed = false
-      if (frame.anchor) opening.anchor = frame.anchor
+      if (frame.seq <= opening.applied) return
       const bytes = base64ToBytes(frame.data)
       const decoded = readFrame(bytes.buffer, bytes.byteOffset, columns)
-      batch(() => {
-        setItems(Array.from({ length: decoded.header.count }, (_, i) => decoded.row(i) as Row<C>))
-        setBefore(decoded.header.before)
-        setAfter(decoded.header.after)
-        setRevision(decoded.header.revision)
-        setError(undefined)
-        setLoaded(true)
-        setFresh(live && !opening.refreshing)
-      })
+      opening.applied = frame.seq
+      if (frame.anchor) opening.anchor = frame.anchor
+      setItems(Array.from({ length: decoded.header.count }, (_, i) => decoded.row(i) as Row<C>))
+      setBefore(decoded.header.before)
+      setAfter(decoded.header.after)
+      setRevision(decoded.header.revision)
+      setLoaded(true)
     }
 
-    const guard = async (
-      opening: Opening,
-      call: () => Promise<StreamFrame>,
-      refreshed?: () => void,
-    ) => {
+    const confirm = (opening: Opening, requested: typeof connection) => {
+      if (!requested || requested !== connection) return
+      // The server may return the already-applied frame if nothing changed.
+      opening.failed = false
+      setError(undefined)
+      setFresh(true)
+    }
+
+    const guard = async (opening: Opening, call: () => Promise<StreamFrame>) => {
+      const requested = connection
       try {
         const frame = await call()
         if (!currentOpening(opening)) {
           retire(opening)
           return
         }
-        apply(opening, frame)
-        refreshed?.()
+        batch(() => {
+          apply(opening, frame)
+          confirm(opening, requested)
+        })
       } catch (failure) {
         if (!currentOpening(opening)) {
           retire(opening)
@@ -178,7 +179,6 @@ export function createStream<F, C extends Columns>(
         opened: false,
         failed: false,
         retired: false,
-        refreshing: false,
       }
       current = opening
       setLoaded(false)
@@ -210,40 +210,23 @@ export function createStream<F, C extends Columns>(
       },
     }
     const readChanged = (opening: Opening) => {
-      const epoch = connectionEpoch
-      void guard(
-        opening,
-        () => transport.read(opening.stream),
-        () => {
-          if (!live || connectionEpoch !== epoch || !opening.refreshing) return
-          opening.refreshing = false
-          opening.failed = false
-          // The server may return the already-applied frame if nothing changed.
-          batch(() => {
-            setError(undefined)
-            setFresh(true)
-          })
-        },
-      )
+      void guard(opening, () => transport.read(opening.stream))
+    }
+    const resync = (opening: Opening | undefined) => {
+      connection = {}
+      setFresh(false)
+      if (!opening) return
+      if (opening.opened) readChanged(opening)
+      else start(opening.anchor)
     }
     const off = transport.onChanged((event) => {
       const opening = current
       if (event === "disconnected") {
-        connectionEpoch++
-        live = false
+        connection = undefined
         setFresh(false)
         return
       }
-      if (event === "resync") {
-        connectionEpoch++
-        live = true
-        if (opening?.opened) {
-          opening.refreshing = true
-          setFresh(false)
-          readChanged(opening)
-        } else if (opening) start(opening.anchor)
-        return
-      }
+      if (event === "resync") return resync(opening)
       if (opening?.opened && event.stream === opening.stream && event.seq > opening.applied)
         readChanged(opening)
     })
@@ -337,10 +320,19 @@ export function rpcStreamsTransport(
   }
   const listeners = new Set<(event: ChangedEvent) => void>()
   let subscription: AbortController | undefined
-  let subscribedBefore = false
-  let disconnected = false
+  let delivery: "initial" | "subscribed" | "disconnected" = "initial"
   const emit = (event: ChangedEvent) => {
     for (const listener of [...listeners]) listener(event)
+  }
+  const subscribed = () => {
+    const resync = delivery !== "initial"
+    delivery = "subscribed"
+    if (resync) emit("resync")
+  }
+  const disconnected = () => {
+    if (delivery === "disconnected") return
+    delivery = "disconnected"
+    emit("disconnected")
   }
   const listen = async (controller: AbortController) => {
     const lifetime = AbortSignal.any([signal, controller.signal])
@@ -351,10 +343,7 @@ export function rpcStreamsTransport(
         try {
           const source = rpc().events.subscribe("changed", { signal: lifetime })
           // A stream opened before the first subscription needs no resync; after a loss every one does.
-          const resync = subscribedBefore || disconnected
-          disconnected = false
-          if (resync) emit("resync")
-          subscribedBefore = true
+          subscribed()
           for await (const event of source) {
             if (lifetime.aborted) break
             emit(event.data)
@@ -363,10 +352,7 @@ export function rpcStreamsTransport(
           // Resubscribe below; the first frame after it resyncs every stream.
         }
         if (lifetime.aborted) break
-        if (!disconnected) {
-          disconnected = true
-          emit("disconnected")
-        }
+        disconnected()
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer)
@@ -404,7 +390,7 @@ export function rpcStreamsTransport(
     onChanged(listener) {
       if (signal.aborted) return () => {}
       listeners.add(listener)
-      if (disconnected) listener("disconnected")
+      if (delivery === "disconnected") listener("disconnected")
       if (!subscription || subscription.signal.aborted) {
         subscription = new AbortController()
         void listen(subscription)
