@@ -167,3 +167,17 @@ describe("retained Stop input binding", () => {
     })
   })
 })
+
+describe("Stop scope preserves later unbound native children", () => {
+  for (const state of ["cancelled", "stopping"])
+    for (const kind of ["direct", "command"])
+      test(`${kind} helper while root is ${state}`, async () => {
+        expect(await processes("turn")(`later-helpers-${state}-${kind}`)).toMatchObject({
+          stoppedState: state,
+          survived: true,
+          helper: 1,
+          childOutcome: "succeeded",
+          state: "cancelled",
+        })
+      })
+})

@@ -1172,3 +1172,111 @@ describe("files a run names", () => {
     ).toMatchObject({ revision: 1 })
   })
 })
+
+test("an old recorded child with a later human input is free while Stop drains", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const run = await dispatch(f, id)
+  const session = f.host.sessions.get(run.session_id)!
+  session.background = 1
+  await f.operations.stop(run.id)
+  expect(f.store.run(run.id)!.state).toBe("stopping")
+  expect(JSON.parse(f.store.run(run.id)!.stopped_sessions!)).toContain("ses_child_0")
+  f.host.sessions.set("ses_child_0", {
+    ...session,
+    background: 0,
+    busy: true,
+    continuedBy: "msg_person",
+    messages: [{ id: "msg_person", text: "Person continues this child" }],
+  })
+  session.jobs = [
+    {
+      id: "job_child",
+      childID: "ses_child_0",
+      ownerID: run.session_id,
+      kind: "subagent",
+      title: "child",
+      startedAt: START,
+      running: true,
+    },
+  ]
+  f.host.calls.length = 0
+  await f.engine.tick()
+  expect(f.host.calls).not.toContain("interrupt ses_child_0")
+  expect(f.host.calls).not.toContain("job job_child")
+  expect(f.host.sessions.get("ses_child_0")!.busy).toBe(true)
+  expect(f.store.run(run.id)!.state).toBe("cancelled")
+})
+
+test("a recorded owned child's job is stopped by binding even when registered after a later root input", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const run = await dispatch(f, id)
+  const session = f.host.sessions.get(run.session_id)!
+  session.background = 1
+  await f.operations.stop(run.id)
+  Object.assign(session, {
+    busy: true,
+    continuedBy: "msg_person",
+    continuedAt: NINE + 10,
+    jobs: [
+      {
+        id: "job_original_child",
+        childID: "ses_child_0",
+        ownerID: run.session_id,
+        kind: "subagent",
+        title: "Original child",
+        startedAt: NINE + 20,
+        running: true,
+      },
+    ],
+  })
+  f.host.calls.length = 0
+  await f.engine.tick()
+  expect(f.host.calls).toContain("job job_original_child")
+  expect(f.host.calls).toContain("interrupt ses_child_0")
+  expect(f.host.calls).not.toContain(`interrupt ${run.session_id}`)
+})
+
+test("untaken claim release waits for current unbound child work before moving in place", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const run = await dispatch(f, id)
+  f.host.fail.interrupt = "unreachable"
+  await f.operations.stop(run.id)
+  delete f.host.fail.interrupt
+  const session = f.host.sessions.get(run.session_id)!
+  Object.assign(session, { busy: false, cutOff: true, background: 1 })
+  f.host.took = async () => false
+  f.host.calls.length = 0
+  await f.engine.tick()
+  expect(f.host.calls).not.toContain(`move ${run.session_id}`)
+  expect(f.host.calls).not.toContain("interrupt ses_child_0")
+  expect(f.store.run(run.id)!.state).toBe("stopping")
+  session.background = 0
+  await f.engine.tick()
+  expect(f.host.calls).toContain(`move ${run.session_id}`)
+  expect(f.store.run(run.id)!.state).toBe("cancelled")
+})
+
+test("a later root input keeps its cut-off restart claim when the old Stop settles", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const run = await dispatch(f, id)
+  f.host.fail.interrupt = "unreachable"
+  await f.operations.stop(run.id)
+  delete f.host.fail.interrupt
+  const session = f.host.sessions.get(run.session_id)!
+  Object.assign(session, {
+    busy: false,
+    cutOff: true,
+    continuedBy: "msg_person",
+    continuedAt: NINE + 1,
+  })
+  f.host.calls.length = 0
+  await f.engine.tick()
+  expect(f.host.calls).not.toContain(`prompt ${run.message_id}`)
+  expect(f.host.calls).not.toContain(`move ${run.session_id}`)
+  expect(session.cutOff).toBe(true)
+  expect(f.store.run(run.id)!.state).toBe("cancelled")
+})

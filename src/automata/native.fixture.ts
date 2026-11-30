@@ -80,12 +80,20 @@ async function model(body: Body): Promise<Response> {
   const text = JSON.stringify(body.messages)
   const who = text.includes("A-PERSON")
     ? "person"
-    : text.includes("CHILD-TASK") && !text.includes("RUN-TASK")
-      ? "child"
-      : "run"
+    : text.includes("HELPER-TASK")
+      ? "helper"
+      : text.includes("CHILD-TASK") && !text.includes("RUN-TASK")
+        ? "child"
+        : "run"
   appendFileSync(callLog, `${step} ${who}\n`)
   const tool = body.messages.some((message) => message.role === "tool")
   if (who === "person") return say("ANSWERED")
+  if (who === "helper") {
+    await until(() => existsSync(join(root, "helper-go")))
+    return say("HELPER-RESULT")
+  }
+  if (step.startsWith("later-helpers"))
+    return text.includes("HELPER-RESULT") ? say("FOREIGN-RESULT") : hang()
   switch (script) {
     case "turn":
       return crashing || step === "person-during-stop" ? hang() : say("RESUMED")
@@ -197,6 +205,7 @@ const embedded = await Effect.runPromise(
         project: false,
         content: JSON.stringify({
           model: "custom/m",
+          commands: { helpme: { template: "HELPER-TASK", agent: "general", subagent: true } },
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
           providers: {
             custom: {
@@ -330,6 +339,63 @@ if (step === "late") {
 }
 await boot()
 switch (step) {
+  case "later-helpers-cancelled-direct":
+  case "later-helpers-cancelled-command":
+  case "later-helpers-stopping-direct":
+  case "later-helpers-stopping-command": {
+    let reachable = !step.includes("-stopping-")
+    const { engine } = engineOf((native) => ({
+      interrupt: async (id, resume) => {
+        if (!reachable && id === run().session_id) throw new Error("unreachable")
+        return native.interrupt(id, resume)
+      },
+    }))
+    await start(engine)
+    await until(() => calls("run") > 0)
+    await engine.stop(run().id)
+    if (reachable) await until(ended)
+    const stoppedState = run().state
+    const known = new Set(
+      (await client.session.list({ parentID: run().session_id })).data.map((child) => child.id),
+    )
+    if (step.endsWith("-command"))
+      await client.session.command({
+        sessionID: run().session_id,
+        name: "helpme",
+        text: "",
+      })
+    else {
+      const child = await client.session.create({
+        parentID: run().session_id,
+        title: "A person's child",
+        agent: "general",
+        model: { providerID: "custom", id: "m" },
+      })
+      await client.session.prompt({ sessionID: child.id, text: "HELPER-TASK" })
+    }
+    await until(() => calls("helper") > 0)
+    const child = (await client.session.list({ parentID: run().session_id })).data.find(
+      (child) => !known.has(child.id),
+    )!
+    // Force the same current-input check in halt while the foreign helper is still running.
+    await engine.tick()
+    const survived = Object.hasOwn(await client.session.active(), child.id)
+    writeFileSync(join(root, "helper-go"), "")
+    await until(
+      async () => (await client.session.get({ sessionID: child.id })).outcome !== undefined,
+    )
+    reachable = true
+    await engine.tick()
+    await until(ended)
+    finish({
+      stoppedState,
+      survived,
+      helper: calls("helper"),
+      childOutcome: (await client.session.get({ sessionID: child.id })).outcome,
+    })
+    break
+  }
+
   case "child-late-input": {
     const { engine } = engineOf(() => ({
       interrupt: async () => {

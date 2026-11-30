@@ -7,6 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { DateTime, Effect } from "effect"
 import { resolve } from "node:path"
+import { isNativeInput } from "../runner/native-input.ts"
 import { hostPage } from "../core/host-page.ts"
 import {
   HOST_MESSAGE_PAGE_SIZE,
@@ -30,6 +31,8 @@ export type OwnedJob = {
   kind: string
   title: string
   startedAt: number
+  ownerID?: string
+  childID?: string
   /** Executing; otherwise ended, with its result not yet delivered. */
   running: boolean
 }
@@ -50,6 +53,7 @@ export type PendingInput = {
   id: string
   kind: "notice" | "move" | "input" | "other"
   createdAt: number
+  childID?: string
 }
 
 /**
@@ -124,6 +128,7 @@ export interface AutomataHost {
   inputs(sessionID: string, messageID: string): Promise<string[]>
   /** When the session first took such input after a stop. */
   continuedAt(sessionID: string, stop: StopPoint): Promise<number | undefined>
+  ownsStoppedSession(rootID: string, sessionID: string, stop: StopPoint): Promise<boolean>
   /** Unload a folder's location; anything but `evicted` or `not-loaded` leaves it in use. */
   retire(directory: string): Promise<WorktreeLocationRetirement>
   /** Where a session is placed now; undefined when it is gone. */
@@ -137,7 +142,12 @@ export interface AutomataHost {
 }
 
 /** Where in a session a stop fell: the input it had then, or when the host could not say, the time. */
-export type StopPoint = { messageID: string; since: number; before?: readonly string[] }
+export type StopPoint = {
+  messageID: string
+  since: number
+  before?: readonly string[]
+  sessions?: readonly string[]
+}
 
 /** Whether input came after a stop. A message's own time is when it was taken, not when it was sent. */
 export const isAfterStop = (stop: StopPoint, id: string, at: number) =>
@@ -211,6 +221,115 @@ export function takenOver(
   return earliest
 }
 
+/** Current input and native tool bindings within the family recorded by the user's Stop. */
+export async function stoppedSessionOwned(
+  rootID: string,
+  sessionID: string,
+  stop: StopPoint,
+  messages: HostMessageClient,
+  read: (id: string) => Promise<{ parentID?: string }>,
+  delegated: DelegatedSessions,
+  settled = false,
+): Promise<boolean> {
+  const chain: string[] = []
+  for (let id: string | undefined = sessionID; id !== rootID;) {
+    if (!id || chain.includes(id) || delegated([id]).size) return false
+    chain.push(id)
+    id = (await read(id)).parentID
+  }
+  chain.push(rootID)
+  async function* history(id: string) {
+    let cursor: string | undefined
+    for (;;) {
+      const page = await messages.message.list({
+        sessionID: id,
+        limit: HOST_MESSAGE_PAGE_SIZE,
+        ...hostPage("desc", cursor),
+      })
+      yield* page.data
+      const next = page.cursor.next
+      if (!next) return
+      if (next === cursor) throw new Error("Native stopped-turn cursor did not advance")
+      cursor = next
+    }
+  }
+  const isInput = (message: unknown) =>
+    isNativeInput(message) || (message as { type?: string }).type === "skill"
+  const initialInput = async (id: string) => {
+    if (id === rootID) return stop.messageID
+    const page = await messages.message.list({
+      sessionID: id,
+      type: "user",
+      order: "asc",
+      limit: 1,
+    })
+    return page.data[0]?.id
+  }
+  /** The first assigned child prompt is the run's even if native takes it after Stop. */
+  const ownsInput = async (id: string, own: string, from?: string) => {
+    let reached = from === undefined
+    for await (const message of history(id)) {
+      if (!reached) {
+        if (message.id !== from) continue
+        reached = true
+      }
+      if (message.id === own) return true
+      if (!isInput(message)) continue
+      const metadata = message.metadata
+      if (
+        metadata?.source === "subagent" &&
+        typeof metadata.childID === "string" &&
+        !(await stoppedSessionOwned(
+          rootID,
+          metadata.childID,
+          stop,
+          messages,
+          read,
+          delegated,
+          settled,
+        ))
+      )
+        return false
+      const producer = producerOf(message, delegated)
+      if (producer === "unnamed" && settled) return false
+      if (producer !== "person" && producer !== "authority") continue
+      // These exact inputs were already part of the run when Stop was recorded.
+      return id === rootID && stop.before?.includes(message.id) === true
+    }
+    return false
+  }
+  const own = await initialInput(sessionID)
+  if (own && !(await ownsInput(sessionID, own))) return false
+  // A later person's turn can start new native helpers. Native tool progress binds each helper
+  // to its parent assistant, whose preceding input identifies that authority in retained order.
+  for (let index = 0; index + 1 < chain.length; index++) {
+    const child = chain[index]!
+    const parent = chain[index + 1]!
+    let assigned = false
+    let bound = stop.sessions?.includes(child) === true
+    for await (const message of history(parent)) {
+      if (message.type === "assistant") {
+        assigned ||= message.content.some(
+          (part) =>
+            part.type === "tool" &&
+            part.name === "subagent" &&
+            part.state.status !== "streaming" &&
+            part.state.metadata?.sessionID === child,
+        )
+      }
+      if (assigned && isInput(message)) {
+        const parentOwn = await initialInput(parent)
+        if (!parentOwn || !(await ownsInput(parent, parentOwn, message.id))) return false
+        bound = true
+        break
+      }
+    }
+    if (!bound) return false
+  }
+  // Settlement does not change who owns the original input selected before the stop completed.
+  return true
+}
+
 type Member = { id: string; directory: string; createdAt: number; busyAt: number; idleAt: number }
 const KIND = { person: "input", authority: "input", host: "notice", unnamed: "other" } as const
 export const millis = (value: unknown): number =>
@@ -271,6 +390,8 @@ async function ownedJobs(
     .map((job) => ({
       id: job.id,
       kind: job.kind,
+      ownerID: job.sessionID,
+      ...(job.kind === "subagent" ? { childID: String(job.childSessionID) } : {}),
       title:
         job.kind === "shell"
           ? job.command
@@ -417,6 +538,11 @@ export function automataHost(
             pending: inbox.map((entry): PendingInput => ({
               id: String(entry.id),
               createdAt: millis(entry.time?.created),
+              ...(entry.type === "synthetic" &&
+              entry.payload.metadata?.source === "subagent" &&
+              typeof entry.payload.metadata.childID === "string"
+                ? { childID: entry.payload.metadata.childID }
+                : {}),
               kind:
                 entry.type === "move"
                   ? "move"
@@ -541,11 +667,25 @@ export function automataHost(
         if (isAnothers(message, messageID, delegated)) found.push(String(message.id))
       return found
     },
+    ownsStoppedSession: (rootID, sessionID, stop) =>
+      stoppedSessionOwned(
+        rootID,
+        sessionID,
+        stop,
+        messages,
+        (id) => Effect.runPromise(ctx.session.get({ sessionID: Session.ID.make(id) })),
+        delegated,
+      ),
     async continuedAt(sessionID, stop) {
       let earliest: number | undefined
       for await (const message of sinceRun(sessionID, stop.messageID)) {
         if (stop.before === undefined && millis(message.time.created) < stop.since) break
-        earliest = takenOver([message], stop, delegated) ?? earliest
+        const child = message.metadata?.source === "subagent" && message.metadata.childID
+        const source =
+          typeof child === "string" && !(await this.ownsStoppedSession(sessionID, child, stop))
+            ? (ids: readonly string[]) => new Set([...delegated(ids), child])
+            : delegated
+        earliest = takenOver([message], stop, source) ?? earliest
       }
       return earliest
     },

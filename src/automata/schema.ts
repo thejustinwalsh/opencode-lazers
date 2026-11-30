@@ -60,7 +60,7 @@ function installAutomataTables(db: Database) {
       attention TEXT, error TEXT, result TEXT,
       tokens_in INTEGER, tokens_out INTEGER, tokens_cache_read INTEGER,
       created_at INTEGER NOT NULL, prompted_at INTEGER, started_at INTEGER, stopped_at INTEGER,
-      stopped_inputs TEXT, ended_at INTEGER,
+      stopped_inputs TEXT, stopped_sessions TEXT, ended_at INTEGER,
       UNIQUE(automata_id, occurrence)
     );
     CREATE INDEX IF NOT EXISTS automata_runs_history ON automata_runs(automata_id, seq);

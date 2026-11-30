@@ -380,6 +380,13 @@ export class AutomataEngine {
         run.state === "stopping" || run.prompted_at === null || this.launching.has(runID)
           ? []
           : await host.inputs(run.session_id, run.message_id).catch(() => undefined)
+      const family =
+        run.state === "stopping"
+          ? undefined
+          : await host
+              .observe(run.session_id)
+              .then((seen) => (seen.found ? seen.family : [run.session_id]))
+              .catch(() => undefined)
       const stopping =
         run.state === "stopping"
           ? run
@@ -387,6 +394,7 @@ export class AutomataEngine {
               attention: null,
               stopped_at: this.deps.now(),
               stopped_inputs: before ? JSON.stringify(before) : null,
+              stopped_sessions: family ? JSON.stringify(family) : null,
             })
       // The run moved between the read and the write: decide again on its new state.
       if (!stopping) continue
@@ -418,7 +426,42 @@ export class AutomataEngine {
     const stop = stopPoint(run)
     const seen = await this.look(run)
     if (!seen.found) return true
-    const own = (input: PendingInput) => input.id === run.message_id || input.kind === "notice"
+    const later = await host.continuedAt(run.session_id, stop)
+    const mine = (startedAt: number) => later === undefined || startedAt < later
+    const scope = async (observation: Extract<AutomataObservation, { found: true }>) => {
+      const ids = new Set([
+        ...observation.children.map((child) => child.id),
+        ...observation.jobs.flatMap((job) =>
+          [job.childID, job.ownerID].filter((id): id is string => !!id && id !== run.session_id),
+        ),
+        ...observation.pending.flatMap((input) => (input.childID ? [input.childID] : [])),
+      ])
+      const owned = new Set(
+        (
+          await Promise.all(
+            [...ids].map(async (id) =>
+              (await host.ownsStoppedSession(run.session_id, id, stop)) ? id : undefined,
+            ),
+          )
+        ).filter((id): id is string => id !== undefined),
+      )
+      const own = (input: PendingInput) =>
+        input.id === run.message_id ||
+        (input.kind === "notice" && (!input.childID || owned.has(input.childID)))
+      return {
+        own,
+        children: observation.children.filter((child) => owned.has(child.id)),
+        jobs: observation.jobs.filter(
+          (job) =>
+            (!job.childID || owned.has(job.childID)) &&
+            (!job.ownerID || job.ownerID === run.session_id || owned.has(job.ownerID)) &&
+            (job.childID !== undefined ||
+              (job.ownerID !== undefined && job.ownerID !== run.session_id) ||
+              mine(job.startedAt)),
+        ),
+      }
+    }
+    const { own, jobs, children } = await scope(seen)
     for (const input of seen.pending.filter(own)) {
       // Taken meanwhile, or refused: what the host reports next says which.
       await host.cancelInput(run.session_id, input.id).catch(async (error: unknown) => {
@@ -426,39 +469,40 @@ export class AutomataEngine {
         if (now.found && now.pending.some((held) => held.id === input.id)) throw error
       })
     }
-    const later = await host.continuedAt(run.session_id, stop)
-    const mine = (startedAt: number) => later === undefined || startedAt < later
-    const jobs = seen.jobs.filter((job) => mine(job.startedAt))
-    const children = seen.children.filter((child) => mine(child.createdAt))
     const turn = seen.busy && later === undefined
     for (const job of jobs) if (job.running) await host.cancelJob(job.id)
     for (const child of children)
       if (child.executing) await host.interrupt(child.id)
       else await this.release(child.id, child.directory)
     if (turn) await host.interrupt(run.session_id)
-    if (seen.cutOff && !seen.pending.some((input) => input.kind === "move"))
+    if (seen.cutOff && later === undefined && !seen.pending.some((input) => input.kind === "move"))
       // Repeating input the session already took only wakes it, and nothing below it.
       if (await host.took(run.session_id, run.message_id)) await this.wake(run)
+      else if (seen.children.some((child) => !children.some((owned) => owned.id === child.id)))
+        return false
       else await this.release(run.session_id, seen.directory)
     const left = await this.look(run)
     if (!left.found) return true
+    const leftScope = await scope(left)
     // An interrupted turn can leave the message it had not taken, or a result, behind.
     const before = new Set([...withdrawn, ...seen.pending.map((input) => input.id)])
-    if (left.pending.some((input) => own(input) && !before.has(input.id)))
+    if (left.pending.some((input) => leftScope.own(input) && !before.has(input.id)))
       return this.halt(run, before)
     const clear =
-      !left.pending.some(own) &&
+      !left.pending.some(leftScope.own) &&
       !(left.busy && later === undefined) &&
-      !left.cutOff &&
-      !left.jobs.some((job) => mine(job.startedAt)) &&
-      !left.children.some((child) => mine(child.createdAt))
+      !(left.cutOff && later === undefined) &&
+      leftScope.jobs.length === 0 &&
+      leftScope.children.length === 0
     // The interrupt left input that came after the stop held. It runs once the run's turn is gone.
     if (
       !left.busy &&
-      !left.pending.some(own) &&
+      !left.pending.some(leftScope.own) &&
       left.pending.some(
         (input) =>
-          input.kind === "input" && !own(input) && isAfterStop(stop, input.id, input.createdAt),
+          (input.kind === "input" || input.childID !== undefined) &&
+          !leftScope.own(input) &&
+          isAfterStop(stop, input.id, input.createdAt),
       )
     )
       if (await host.took(run.session_id, run.message_id)) await this.wake(run)

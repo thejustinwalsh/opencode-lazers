@@ -91,7 +91,7 @@ export class FakeHost implements AutomataHost {
     const { pendingInput, background, notices, ...seen } = session
     return {
       ...seen,
-      family: [id],
+      family: [id, ...Array.from({ length: background }, (_, i) => `ses_child_${i}`)],
       pending: [
         ...(pendingInput
           ? [
@@ -127,6 +127,17 @@ export class FakeHost implements AutomataHost {
     return session?.continuedBy && session.continuedBy !== "host"
       ? (session.continuedAt ?? this.now())
       : undefined
+  }
+  async ownsStoppedSession(
+    _rootID: string,
+    sessionID: string,
+    stop: import("./host.ts").StopPoint,
+  ) {
+    const current = this.sessions.get(sessionID)
+    return (
+      stop.sessions?.includes(sessionID) === true &&
+      (!current?.continuedBy || current.continuedBy === "host")
+    )
   }
   async took(id: string, messageID: string) {
     const session = this.sessions.get(id)

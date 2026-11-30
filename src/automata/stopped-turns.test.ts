@@ -28,7 +28,12 @@ async function stopped(state: "stopping" | "cancelled") {
   const id = await f.create()
   f.clock.now = NINE
   await f.engine.tick()
-  if (state === "stopping") f.host.fail = { observe: "unreachable" }
+  const observe = f.host.observe.bind(f.host)
+  f.host.observe = async (sessionID) => {
+    const seen = await observe(sessionID)
+    return seen.found ? { ...seen, family: [...seen.family, "ses_child"] } : seen
+  }
+  if (state === "stopping") f.host.fail = { interrupt: "unreachable" }
   await f.operations.stop(f.runs(id)[0]!.id)
   const run = f.runs(id)[0]!
   expect(run.state).toBe(state)
@@ -243,4 +248,30 @@ test("an uncertain native lookup does not interrupt another controller's request
   )
   expect(interrupted).toBe(false)
   expect(model).toBe(1)
+})
+
+test("an unbound child created after Stop stays free, during stopping and after cancellation", async () => {
+  for (const state of ["stopping", "cancelled"] as const) {
+    const s = await stopped(state)
+    expect(await s.holds("ses_theirs")).toBe(false)
+    expect(await s.holds("ses_child")).toBe(true)
+    s.history.ses_child!.push(message("msg_later_person", "user"))
+    expect(await s.holds("ses_child")).toBe(false)
+  }
+})
+
+test("a later native tool binding under the stopped run owns a helper outside the snapshot", async () => {
+  const s = await stopped("stopping")
+  expect(await s.holds("ses_theirs")).toBe(false)
+  s.history[s.run.session_id]!.push({
+    ...message("msg_tool_own", "assistant"),
+    content: [
+      {
+        type: "tool",
+        name: "subagent",
+        state: { status: "completed", metadata: { sessionID: "ses_theirs" } },
+      },
+    ],
+  })
+  expect(await s.holds("ses_theirs")).toBe(true)
 })

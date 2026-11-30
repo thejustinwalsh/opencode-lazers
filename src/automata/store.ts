@@ -69,6 +69,8 @@ export type AutomataRunRow = {
   stopped_at: number | null
   /** The ids of others' input the session had then; null when the host could not say. */
   stopped_inputs: string | null
+  /** Non-foreign native sessions present when Stop was recorded; null if unavailable. */
+  stopped_sessions: string | null
   ended_at: number | null
 }
 
@@ -94,7 +96,7 @@ export type ArtifactRow = {
 const AUTOMATA_COLUMNS =
   "id,project_directory,project_id,name,kind,state,revision,schedule_json,timezone,next_due_at,created_at,updated_at"
 const RUN_COLUMNS =
-  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,stopped_at,stopped_inputs,ended_at"
+  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,stopped_at,stopped_inputs,stopped_sessions,ended_at"
 const ARTIFACT_COLUMNS = "id,automata_id,name,media_type,task_id,revision,bytes,run_id,updated_at"
 
 /** Open states a new occurrence must not overlap. An interrupted run does not hold its Automata. */
@@ -979,9 +981,10 @@ export const modelOf = (json: string | null): AutomataModel | undefined =>
   json ? (JSON.parse(json) as AutomataModel) : undefined
 
 export const stopPoint = (
-  run: Pick<AutomataRunRow, "message_id" | "stopped_at" | "stopped_inputs">,
+  run: Pick<AutomataRunRow, "message_id" | "stopped_at" | "stopped_inputs" | "stopped_sessions">,
 ): StopPoint => ({
   messageID: run.message_id,
   since: run.stopped_at ?? 0,
   ...(run.stopped_inputs ? { before: JSON.parse(run.stopped_inputs) as string[] } : {}),
+  ...(run.stopped_sessions ? { sessions: JSON.parse(run.stopped_sessions) as string[] } : {}),
 })
