@@ -380,9 +380,7 @@ export class DelegatedAgentCapacity {
       db.query(
         `UPDATE delegated_agent_admissions
          SET project_key=?,project_directory=?,attempt_id=?,root_key=?,agent='lazers-implementor',
-             priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,attempt_number=?,
-             state=CASE WHEN state IN ('released','cancelled') THEN 'admitted' ELSE state END,
-             updated_at=CASE WHEN state IN ('released','cancelled') THEN ? ELSE updated_at END
+             priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,attempt_number=?
          WHERE id=?`,
       ).run(
         projectKey,
@@ -395,7 +393,6 @@ export class DelegatedAgentCapacity {
         attempt.plan_id,
         attempt.task_id,
         attempt.number,
-        now,
         canonical.id,
       )
       if (legacy && legacy.id !== canonical.id)
