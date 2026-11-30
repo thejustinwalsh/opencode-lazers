@@ -1,25 +1,11 @@
 import { expect, test } from "bun:test"
-import { readFile } from "node:fs/promises"
 import { getEventListeners } from "node:events"
-import type { RangeSource } from "runntime/zoo"
 import { cachedModelRangeSource } from "../../src/webgpu/runntime-adapter.ts"
-import { MAX_READ_BYTES } from "../../src/webgpu/manifest.ts"
+import { MAX_READ_BYTES, RUNNTIME_REVISION } from "../../src/webgpu/manifest.ts"
+import { installedWeights } from "./installed.ts"
 
 // Exercise the shipped safetensors reader, not a reimplementation of its prefetch.
 // This private import is probe-only; production continues to use runntime/zoo.
-async function pinnedReader() {
-  const zoo = import.meta.resolve("runntime/zoo")
-  const source = await readFile(new URL(zoo), "utf8")
-  const shared = source.match(/from "(\.\.\/classifier-[^"]+\.mjs)"/)?.[1]
-  if (!shared) throw new Error("Requalify the pinned ruNNtime reader after a package change")
-  const module = (await import(new URL(shared, zoo).href)) as {
-    ft(source: RangeSource): Promise<{
-      tensors: Map<string, { f32(): Promise<Float32Array> }>
-    }>
-  }
-  return module.ft
-}
-
 function fixture(tableBytes: number) {
   const json = JSON.stringify({
     "encoder.embed_tokens.weight": {
@@ -65,7 +51,7 @@ test("the pinned safetensors reader shares four IPC slots across concurrent chun
     },
     controller.signal,
   )
-  const open = await pinnedReader()
+  const { ft: open } = await installedWeights()
   const weights = await open(source)
   const table = await weights.tensors.get("encoder.embed_tokens.weight")!.f32()
   expect(table.byteLength).toBe(tableBytes)
@@ -75,7 +61,7 @@ test("the pinned safetensors reader shares four IPC slots across concurrent chun
   expect(peakBytes).toBeLessThanOrEqual(4 * MAX_READ_BYTES)
   console.log(
     JSON.stringify({
-      reader: "runntime/625c05e",
+      reader: `runntime/${RUNNTIME_REVISION}`,
       tableBytes,
       peakReads: peak,
       peakRequestedBytes: peakBytes,

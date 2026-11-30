@@ -1,5 +1,10 @@
 # LZ-314: ruNNtime adapter resource corrections
 
+This records the initial adapter candidate and its original failures.
+[The dependency continuation](dependency-staging-20261130.md) supersedes its
+scope/pin/remaining-correction statements: the authorized upstream assembler and
+binder correction is now retained, pinned and exercised in a fresh release consumer.
+
 ## Boundary and result
 
 This candidate repairs demonstrated **adapter-owned** fan-out, copying, cache-key

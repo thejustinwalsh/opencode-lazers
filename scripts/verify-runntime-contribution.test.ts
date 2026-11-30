@@ -43,6 +43,7 @@ function fixture(
       | "lfm3-base-audio"
       | "omni-published-chat"
       | "omni-published-audio"
+      | "bounded-staging"
   } = {},
 ): Fixture {
   const root = mkdtempSync(join(tmpdir(), "runntime-contribution-test-"))
@@ -93,12 +94,14 @@ function fixture(
       ? "packages/runntime/test/zoo/lfm3"
       : "packages/runntime/test/zoo/d1"
   const secondPath =
-    contributionStage === "omni-published-chat"
-      ? `${secondDirectory}/liquid-reference.gpu.test.ts`
-      : contributionStage === "omni-published-audio"
-        ? `${secondDirectory}/audio-reference.gpu.test.ts`
-        : `${secondDirectory}/model.test.ts`
-  mkdirSync(join(repository, secondDirectory), { recursive: true })
+    contributionStage === "bounded-staging"
+      ? "packages/runntime/test/core/nn/loadStateDict.test.ts"
+      : contributionStage === "omni-published-chat"
+        ? `${secondDirectory}/liquid-reference.gpu.test.ts`
+        : contributionStage === "omni-published-audio"
+          ? `${secondDirectory}/audio-reference.gpu.test.ts`
+          : `${secondDirectory}/model.test.ts`
+  mkdirSync(join(repository, secondPath, ".."), { recursive: true })
   writeFileSync(join(repository, secondPath), "second\n")
   command(repository, "add", secondPath)
   command(repository, "commit", "--quiet", "-m", "test: retain second behavior")
@@ -130,21 +133,13 @@ function fixture(
   const evidence = [
     { kind: "unit", command: "pnpm --filter runntime test:unit", file: "evidence/unit.txt" },
     { kind: "gpu", command: "pnpm --filter runntime test:gpu", file: "evidence/gpu.txt" },
-    ...(contributionStage === "d1-safety-correction"
-      ? [
-          {
-            kind: "typecheck",
-            command: "pnpm --filter runntime typecheck",
-            file: "evidence/typecheck.txt",
-          },
-          { kind: "lint", command: "pnpm lint", file: "evidence/lint.txt" },
-          { kind: "build", command: "pnpm --filter runntime build", file: "evidence/build.txt" },
-        ]
-      : contributionStage === "d1-q8" ||
-          contributionStage === "lfm3-base-chat" ||
-          contributionStage === "lfm3-base-audio" ||
-          contributionStage === "omni-published-chat" ||
-          contributionStage === "omni-published-audio"
+    ...(contributionStage === "bounded-staging"
+      ? ["typecheck", "lint", "build", "package", "resource"].map((kind) => ({
+          kind,
+          command: `fixture ${kind}`,
+          file: `evidence/${kind}.txt`,
+        }))
+      : contributionStage === "d1-safety-correction"
         ? [
             {
               kind: "typecheck",
@@ -153,60 +148,78 @@ function fixture(
             },
             { kind: "lint", command: "pnpm lint", file: "evidence/lint.txt" },
             { kind: "build", command: "pnpm --filter runntime build", file: "evidence/build.txt" },
-            {
-              kind: "conversion",
-              command:
-                contributionStage === "omni-published-chat"
-                  ? "published LFM3 Q4_K_M GGUF source identity"
-                  : contributionStage === "omni-published-audio"
-                    ? "published LFM3 Omni language and projector GGUF source identity"
-                    : contributionStage === "lfm3-base-chat" ||
-                        contributionStage === "lfm3-base-audio"
-                      ? "LFM3 original checkpoint conversion inspection"
-                      : "uv run runntime quantize",
-              file: "evidence/conversion.txt",
-            },
-            {
-              kind: "parity",
-              command:
-                contributionStage === "omni-published-chat"
-                  ? "published LFM3 Liquid and native parity qualification"
-                  : contributionStage === "omni-published-audio"
-                    ? "published LFM3 Omni audio and pinned same-file Liquid reference qualification"
-                    : contributionStage === "lfm3-base-chat" ||
-                        contributionStage === "lfm3-base-audio"
-                      ? "LFM3 Liquid and native parity qualification"
-                      : "D1 parity qualification",
-              file: "evidence/parity.txt",
-            },
-            {
-              kind: "package",
-              command:
-                contributionStage === "omni-published-chat"
-                  ? "packed published LFM3 public consumer"
-                  : contributionStage === "omni-published-audio"
-                    ? "packed published LFM3 transcription and streaming speech consumer"
-                    : contributionStage === "lfm3-base-chat" ||
-                        contributionStage === "lfm3-base-audio"
-                      ? "packed LFM3 public consumer"
-                      : "packed package consumer",
-              file: "evidence/package.txt",
-            },
-            {
-              kind: "resource",
-              command:
-                contributionStage === "omni-published-chat"
-                  ? "published LFM3 resource measurements"
-                  : contributionStage === "omni-published-audio"
-                    ? "complete published LFM3 Omni audio model resource measurements"
-                    : contributionStage === "lfm3-base-chat" ||
-                        contributionStage === "lfm3-base-audio"
-                      ? "LFM3 resource measurements"
-                      : "D1 resource measurements",
-              file: "evidence/resource.txt",
-            },
           ]
-        : []),
+        : contributionStage === "d1-q8" ||
+            contributionStage === "lfm3-base-chat" ||
+            contributionStage === "lfm3-base-audio" ||
+            contributionStage === "omni-published-chat" ||
+            contributionStage === "omni-published-audio"
+          ? [
+              {
+                kind: "typecheck",
+                command: "pnpm --filter runntime typecheck",
+                file: "evidence/typecheck.txt",
+              },
+              { kind: "lint", command: "pnpm lint", file: "evidence/lint.txt" },
+              {
+                kind: "build",
+                command: "pnpm --filter runntime build",
+                file: "evidence/build.txt",
+              },
+              {
+                kind: "conversion",
+                command:
+                  contributionStage === "omni-published-chat"
+                    ? "published LFM3 Q4_K_M GGUF source identity"
+                    : contributionStage === "omni-published-audio"
+                      ? "published LFM3 Omni language and projector GGUF source identity"
+                      : contributionStage === "lfm3-base-chat" ||
+                          contributionStage === "lfm3-base-audio"
+                        ? "LFM3 original checkpoint conversion inspection"
+                        : "uv run runntime quantize",
+                file: "evidence/conversion.txt",
+              },
+              {
+                kind: "parity",
+                command:
+                  contributionStage === "omni-published-chat"
+                    ? "published LFM3 Liquid and native parity qualification"
+                    : contributionStage === "omni-published-audio"
+                      ? "published LFM3 Omni audio and pinned same-file Liquid reference qualification"
+                      : contributionStage === "lfm3-base-chat" ||
+                          contributionStage === "lfm3-base-audio"
+                        ? "LFM3 Liquid and native parity qualification"
+                        : "D1 parity qualification",
+                file: "evidence/parity.txt",
+              },
+              {
+                kind: "package",
+                command:
+                  contributionStage === "omni-published-chat"
+                    ? "packed published LFM3 public consumer"
+                    : contributionStage === "omni-published-audio"
+                      ? "packed published LFM3 transcription and streaming speech consumer"
+                      : contributionStage === "lfm3-base-chat" ||
+                          contributionStage === "lfm3-base-audio"
+                        ? "packed LFM3 public consumer"
+                        : "packed package consumer",
+                file: "evidence/package.txt",
+              },
+              {
+                kind: "resource",
+                command:
+                  contributionStage === "omni-published-chat"
+                    ? "published LFM3 resource measurements"
+                    : contributionStage === "omni-published-audio"
+                      ? "complete published LFM3 Omni audio model resource measurements"
+                      : contributionStage === "lfm3-base-chat" ||
+                          contributionStage === "lfm3-base-audio"
+                        ? "LFM3 resource measurements"
+                        : "D1 resource measurements",
+                file: "evidence/resource.txt",
+              },
+            ]
+          : []),
   ].map((check) => {
     const bytes = Buffer.from(`${check.kind} checks passed\n`)
     writeFileSync(join(stage, check.file), bytes)
@@ -236,6 +249,45 @@ function saveManifest(stage: string, manifest: Record<string, unknown>): void {
 }
 
 describe("ruNNtime contribution reconstruction", () => {
+  it("pins bounded staging to the installed base and limits its source boundary", () => {
+    const test = fixture({
+      stage: "bounded-staging",
+      sourcePath: "packages/runntime/src/core/weights/safetensors.ts",
+    })
+    expect(() =>
+      verifyContribution({
+        stageDirectory: test.stage,
+        repositoryDirectory: test.repository,
+      }),
+    ).toThrow("base commit mismatch: expected 625c05e0834753302aef41a122e7121f6c6e3276")
+    expect(
+      verifyContribution({
+        stageDirectory: test.stage,
+        repositoryDirectory: test.repository,
+        expectedBaseCommit: test.baseCommit,
+      }).checks,
+    ).toContain("resource")
+    const escaped = fixture({
+      stage: "bounded-staging",
+      sourcePath: "packages/runntime/src/zoo/d1/model.ts",
+    })
+    expect(() =>
+      verifyContribution({
+        stageDirectory: escaped.stage,
+        repositoryDirectory: escaped.repository,
+        expectedBaseCommit: escaped.baseCommit,
+      }),
+    ).toThrow("escapes write scope")
+    test.manifest.checks = []
+    saveManifest(test.stage, test.manifest)
+    expect(() =>
+      verifyContribution({
+        stageDirectory: test.stage,
+        repositoryDirectory: test.repository,
+        expectedBaseCommit: test.baseCommit,
+      }),
+    ).toThrow("passing unit, typecheck, lint, build, package, resource evidence")
+  })
   it("replays each actual commit tree in order from the exact base", () => {
     const test = fixture()
     const result = verifyContribution({

@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "stage": "bounded-staging",
+  "base": {
+    "repository": "https://github.com/thejustinwalsh/runntime.git",
+    "commit": "625c05e0834753302aef41a122e7121f6c6e3276",
+    "tree": "089ea289e386cc6e3fb65369017e4ce09e91c1e6"
+  },
+  "tip": {
+    "commit": "e3a5791666f7f87157d16efd0d42d5b216d94440",
+    "tree": "2ee930c649995b2aa5dd3e9ae0a5d83bf054ede8"
+  },
+  "patches": [
+    {
+      "commit": "e3a5791666f7f87157d16efd0d42d5b216d94440",
+      "parent": "625c05e0834753302aef41a122e7121f6c6e3276",
+      "tree": "2ee930c649995b2aa5dd3e9ae0a5d83bf054ede8",
+      "path": "patches/0001-bounded-staging.patch",
+      "sha256": "a35ef05dfe4c62671426f9c5dbfc8eacb76fb8851cacd558e2a73ea52e7db25f"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "unit",
+      "command": "pnpm --filter runntime exec vitest run --project unit test/core/nn/loadStateDict.test.ts test/core/nn/module.test.ts test/core/nn/layers.test.ts test/core/weights/safetensors.test.ts test/core/weights/gguf.test.ts test/core/weights/transforms.test.ts --reporter=verbose",
+      "exitCode": 0,
+      "path": "evidence/unit.log",
+      "sha256": "27e06218d336f32fff8b5146524223e9fd36b9e713f11d9c919ec56093d5aee7"
+    },
+    {
+      "kind": "typecheck",
+      "command": "pnpm --filter runntime typecheck",
+      "exitCode": 0,
+      "path": "evidence/toolchain.json",
+      "sha256": "ffb88c1ea5289e23fc2fd0e04c7833afd938147fb5fa28cfddbfd1c900ace399"
+    },
+    {
+      "kind": "lint",
+      "command": "pnpm exec eslint packages/runntime/src/core/weights/safetensors.ts packages/runntime/src/core/nn/loadStateDict.ts packages/runntime/test/core/weights/safetensors.test.ts packages/runntime/test/core/nn/loadStateDict.test.ts --fix",
+      "exitCode": 0,
+      "path": "evidence/toolchain.json",
+      "sha256": "ffb88c1ea5289e23fc2fd0e04c7833afd938147fb5fa28cfddbfd1c900ace399"
+    },
+    {
+      "kind": "build",
+      "command": "pnpm --filter runntime pack --pack-destination /Users/tjw/Documents/ChatGPT/opencode-lazers.worktrees/2a2c46f1-944d-4dfd-877c-d1d31b33ba2f/vendor/runntime",
+      "exitCode": 0,
+      "path": "evidence/toolchain.json",
+      "sha256": "ffb88c1ea5289e23fc2fd0e04c7833afd938147fb5fa28cfddbfd1c900ace399"
+    },
+    {
+      "kind": "package",
+      "command": "bun test --timeout 120000 scripts/release-package.test.ts",
+      "exitCode": 0,
+      "path": "evidence/package-final.log",
+      "sha256": "027fa8e2ae3c63e57731dbb9de1cf0e7be6beb6e23a973a4403ec04ef993136b"
+    },
+    {
+      "kind": "resource",
+      "command": "bun test/resource-qualification/staging.probe.ts",
+      "exitCode": 0,
+      "path": "evidence/installed-after.json",
+      "sha256": "6da8dfa7f8634cec2c3c480bb456768570b024f2cf59a79068ab387da2800f59"
+    }
+  ]
+}

@@ -7,6 +7,17 @@ import { dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const STAGES = {
+  "bounded-staging": {
+    baseCommit: "625c05e0834753302aef41a122e7121f6c6e3276",
+    directory: "contributions/runntime/bounded-staging",
+    allowedPaths: [
+      "packages/runntime/src/core/weights/safetensors.ts",
+      "packages/runntime/src/core/nn/loadStateDict.ts",
+      "packages/runntime/test/core/weights/safetensors.test.ts",
+      "packages/runntime/test/core/weights/gguf.test.ts",
+      "packages/runntime/test/core/nn/loadStateDict.test.ts",
+    ],
+  },
   "d1-reference": {
     baseCommit: "68f3a12506bada2c9ac6cb3629426f3e06a56349",
     directory: "contributions/runntime/d1-reference",
@@ -397,6 +408,12 @@ function verifyEvidence(
     if (sha256(bytes) !== check.sha256)
       throw new Error(`check evidence digest mismatch: ${check.path}`)
     kinds.add(check.kind)
+  }
+  if (stage === "bounded-staging") {
+    const required = ["unit", "typecheck", "lint", "build", "package", "resource"] as const
+    if (required.some((kind) => !kinds.has(kind)))
+      throw new Error(`retained checks must include passing ${required.join(", ")} evidence`)
+    return checks.map((check) => check.kind)
   }
   const required: EvidenceRecord["kind"][] =
     stage === "d1-safety-correction"

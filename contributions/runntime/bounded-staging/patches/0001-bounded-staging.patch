@@ -1,0 +1,237 @@
+From e3a5791666f7f87157d16efd0d42d5b216d94440 Mon Sep 17 00:00:00 2001
+From: Justin Walsh <contact.me@thejustinwalsh.com>
+Date: Mon, 30 Nov 2026 17:51:01 -0500
+Subject: [PATCH] fix(core): copy weight chunks incrementally and fence uploads
+
+---
+ .../runntime/src/core/nn/loadStateDict.ts     | 10 ++-
+ .../runntime/src/core/weights/safetensors.ts  | 13 ++-
+ .../test/core/nn/loadStateDict.test.ts        | 88 +++++++++++++++++++
+ .../test/core/weights/safetensors.test.ts     | 27 ++++++
+ 4 files changed, 129 insertions(+), 9 deletions(-)
+
+diff --git a/packages/runntime/src/core/nn/loadStateDict.ts b/packages/runntime/src/core/nn/loadStateDict.ts
+index 9c9e9243173ff0e2761075c93b4591b7dc57bf1e..5b516341484dfca65a782cb38945531d34de57ac 100644
+--- a/packages/runntime/src/core/nn/loadStateDict.ts
++++ b/packages/runntime/src/core/nn/loadStateDict.ts
+@@ -1,6 +1,7 @@
+ /** Streaming state-dict loader: transform hooks, then a strict name check over
+  *  headers alone, then per-tensor fetch, adapt, preprocess and upload. Peak
+- *  host memory is one tensor's working set. */
++ *  host memory includes the largest tensor/transform working set and the
++ *  range source's chunk cache. Default GPU uploads settle before advancing. */
+ import type { TgpuRoot } from 'typegpu';
+ import { uploadF16, uploadF32, uploadU32 } from '../gpu/buffers.ts';
+ import { RunntimeError } from '../error.ts';
+@@ -101,7 +102,7 @@ export async function loadLazyStateDict(
+   if (opts.upload) return bindStateDict(model, sd, opts.upload, opts);
+   const root = opts.root ?? defaultRoot();
+   return inGpuErrorScopes(root.device, 'weight upload', () =>
+-    bindStateDict(model, sd, gpuUpload(root), opts),
++    bindStateDict(model, sd, gpuUpload(root), opts, () => root.device.queue.onSubmittedWorkDone()),
+   );
+ }
+ 
+@@ -110,6 +111,7 @@ async function bindStateDict(
+   sd: LazyStateDict,
+   upload: UploadFn,
+   opts: LoadStateDictOpts,
++  uploaded?: () => Promise<void>,
+ ): Promise<void> {
+   model.transformStateDict?.(sd, '');
+   const visit = (parent: AnyModule, parentPrefix: string): void => {
+@@ -184,6 +186,9 @@ async function bindStateDict(
+     } else {
+       const data = await materialize(name, t, p.shape.dtype);
+       p.bind(upload(p.preprocess ? p.preprocess(data) : data, p.shape));
++      // The bound slot owns the allocation even if the fence rejects. Its
++      // model's normal failure/disposal path releases it.
++      await uploaded?.();
+     }
+     done += t.byteLength;
+     opts.onProgress?.(name, done, total);
+@@ -193,5 +198,6 @@ async function bindStateDict(
+     // retyped the slot, so the narrowing happens here.
+     const data = b.shape.dtype === 'f16' ? f32ArrayToF16Bits(b.data).data : b.data;
+     b.bind(upload(data, b.shape));
++    await uploaded?.();
+   }
+ }
+diff --git a/packages/runntime/src/core/weights/safetensors.ts b/packages/runntime/src/core/weights/safetensors.ts
+index 0e245f166242ac6fce6bd61516dfd24184fe6b9a..473d6e9e738e0530d9fa01044dfbe654d9a41ae4 100644
+--- a/packages/runntime/src/core/weights/safetensors.ts
++++ b/packages/runntime/src/core/weights/safetensors.ts
+@@ -229,7 +229,7 @@ export const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
+ 
+ /** Coalesces small reads into aligned `chunkBytes` windows, so a checkpoint
+  *  costs about ceil(size/chunk) requests rather than one per tensor. Only the
+- *  two most recent chunks are kept. `totalBytes` clamps the last one, which
++ *  four most recent chunks are kept. `totalBytes` clamps the last one, which
+  *  would otherwise trip the short-body check. */
+ export function chunkedSource(
+   inner: RangeSource,
+@@ -265,19 +265,18 @@ export function chunkedSource(
+       }
+       const first = Math.floor(begin / chunkBytes);
+       const last = Math.floor((end - 1) / chunkBytes);
+-      const parts = await Promise.all(
+-        Array.from({ length: last - first + 1 }, (_, k) => chunk(first + k)),
+-      );
+-      if (parts.length === 1) {
++      if (first === last) {
+         const offset = begin - first * chunkBytes;
+-        return parts[0]!.slice(offset, offset + (end - begin)); // slice = standalone copy
++        return (await chunk(first)).slice(offset, offset + (end - begin));
+       }
+       const out = new Uint8Array(end - begin);
+       let written = 0;
+       for (let i = first; i <= last; i++) {
+         const from = i === first ? begin - i * chunkBytes : 0;
+         const to = i === last ? end - i * chunkBytes : chunkBytes;
+-        out.set(parts[i - first]!.subarray(from, to), written);
++        // Copy before advancing: completed chunks outside the LRU must not
++        // accumulate alongside the assembled tensor.
++        out.set((await chunk(i)).subarray(from, to), written);
+         written += to - from;
+       }
+       return out;
+diff --git a/packages/runntime/test/core/nn/loadStateDict.test.ts b/packages/runntime/test/core/nn/loadStateDict.test.ts
+index 8c251269e80a04fbcccd8ee52b3c782bc13d3369..58352b63d11ac62079f082189ad929715a9dbaec 100644
+--- a/packages/runntime/test/core/nn/loadStateDict.test.ts
++++ b/packages/runntime/test/core/nn/loadStateDict.test.ts
+@@ -160,6 +160,94 @@ describe('strict key check', () => {
+ });
+ 
+ describe('binding', () => {
++  it.each(['success', 'device failure', 'source cancellation'] as const)(
++    'fences default GPU uploads before the next tensor or buffer: %s',
++    async (outcome) => {
++      const events: string[] = [];
++      const values: number[][] = [];
++      const releases: (() => void)[] = [];
++      const destroyed = vi.fn();
++      const root = {
++        device: {
++          pushErrorScope() {},
++          popErrorScope: async () => null,
++          queue: {
++            writeBuffer(
++              _buffer: unknown,
++              _offset: number,
++              data: ArrayBuffer,
++              offset: number,
++              bytes: number,
++            ) {
++              events.push('upload');
++              values.push([...new Float32Array(data, offset, bytes / 4)]);
++            },
++            onSubmittedWorkDone: () =>
++              new Promise<void>((resolve, reject) => {
++                events.push('fence');
++                releases.push(() =>
++                  outcome === 'device failure' ? reject(new Error('device failure')) : resolve(),
++                );
++              }),
++          },
++        },
++        createBuffer() {
++          const buffer = { $usage: () => buffer, destroy: destroyed };
++          return buffer;
++        },
++        unwrap: (buffer: unknown) => buffer,
++      } as unknown as TgpuRoot;
++      class Net extends Module {
++        a = new Parameter(meta([2]));
++        b = new Parameter(meta([2]));
++        c = new Buffer(new Float32Array([5, 6]), meta([2]));
++        d = new Buffer(new Float32Array([7, 8]), meta([2]));
++      }
++      const model = new Net();
++      const sd = dict(
++        Object.fromEntries(
++          ['a', 'b'].map((name, i) => [
++            name,
++            derivedTensor([2], async () => {
++              events.push(name);
++              if (name === 'b' && outcome === 'source cancellation')
++                throw new Error('source cancellation');
++              return new Float32Array([1 + 2 * i, 2 + 2 * i]);
++            }),
++          ]),
++        ),
++      );
++      const result = loadLazyStateDict(model, sd, { root });
++      const settled = result.then(
++        () => undefined,
++        (error: unknown) => error,
++      );
++      await vi.waitFor(() => expect(releases).toHaveLength(1));
++      expect(events).toEqual(['a', 'upload', 'fence']);
++      releases[0]!();
++      if (outcome === 'success') {
++        for (let n = 2; n <= 4; n++) {
++          await vi.waitFor(() => expect(releases).toHaveLength(n));
++          expect(events.filter((e) => e === 'upload')).toHaveLength(n);
++          releases[n - 1]!();
++        }
++        await expect(result).resolves.toBeUndefined();
++        expect(values).toEqual([
++          [1, 2],
++          [3, 4],
++          [5, 6],
++          [7, 8],
++        ]);
++      } else {
++        await expect(result).rejects.toThrow(outcome);
++        expect(events.filter((e) => e === 'upload')).toHaveLength(1);
++      }
++      await settled;
++      model.dispose();
++      expect(destroyed).toHaveBeenCalledTimes(outcome === 'success' ? 4 : 1);
++    },
++  );
++
+   it('uploads each parameter at its slot shape and binds the result', async () => {
+     const m = new Pair();
+     const upload = recorder();
+diff --git a/packages/runntime/test/core/weights/safetensors.test.ts b/packages/runntime/test/core/weights/safetensors.test.ts
+index 3c7376edfb35b0dc01ec99f92e47d9a823bad105..0824885c24c060d9b6503ddcdf6b9f06269e7c26 100644
+--- a/packages/runntime/test/core/weights/safetensors.test.ts
++++ b/packages/runntime/test/core/weights/safetensors.test.ts
+@@ -741,6 +741,33 @@ describe('httpRangeSource', () => {
+ describe('chunkedSource', () => {
+   const file = sequence(10);
+ 
++  it('copies each chunk before fetching the next, without retaining all parts', async () => {
++    let previous: Uint8Array | undefined;
++    const source: RangeSource = {
++      async read(begin, end) {
++        // Poison the last returned chunk. Only already-copied output may survive.
++        previous?.fill(255);
++        previous = sequence(64).slice(begin, end);
++        return previous;
++      },
++    };
++    const got = await chunkedSource(source, 64, 4).read(1, 63);
++    expect(got).toEqual(sequence(64).slice(1, 63));
++  });
++
++  it('stops fetching later chunks after a read fails or is cancelled', async () => {
++    const reads: number[] = [];
++    const source: RangeSource = {
++      async read(begin, end) {
++        reads.push(begin);
++        if (begin === 4) throw new Error('cancelled');
++        return sequence(64).slice(begin, end);
++      },
++    };
++    await expect(chunkedSource(source, 64, 4).read(0, 64)).rejects.toThrow('cancelled');
++    expect(reads).toEqual([0, 4]);
++  });
++
+   it.each([
+     { name: 'inside one chunk', begin: 1, end: 3, inner: [[0, 4]] },
+     {
+-- 
+2.54.0
+

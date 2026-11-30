@@ -1,0 +1,48 @@
+bun test v1.4.4-canary.1 (da867c60b)
+vite v8.3.5 building client environment for production...
+[warn] `inlineDynamicImports` option is deprecated, please use `codeSplitting: false` instead.
+transforming...
+✓ 1275 modules transformed.
+rendering chunks...
+computing gzip size...
+../../../../../../var/folders/tr/3_qw264x55z9g8391dqb7tb40000gn/T/opencode/lz314-release-3wXNvT/build/dist/gui-experimental.cjs  18,327.31 kB │ gzip: 3,314.35 kB
+
+✓ built in 1.76s
+bun install v1.4.4-canary.1 (da867c60b)
+Resolving dependencies
+Resolved, downloaded and extracted [345]
+
++ @repomix/tree-sitter-wasms@0.1.17
++ @tanstack/solid-virtual@3.13.53
++ elkjs@0.12.1
++ repomix@1.18.1
++ runntime@./vendor/runntime/runntime-0.2.0-e3a5791.tgz
++ shell-quote@1.12.0
++ typegpu@0.12.5
++ web-tree-sitter@0.27.1 (v0.27.2 available)
++ xstate@5.33.3
++ zod@4.6.7
++ @opencode/client@2.4.2
++ @opencode/plugin@2.4.2
++ @opencode/schema@2.4.2
++ effect@4.1.0
+
+421 packages installed [3.75s]
+/var/folders/tr/3_qw264x55z9g8391dqb7tb40000gn/T/opencode/lz314-release-3wXNvT/opencode-lazers-0.2.1.tgz
+bun add v1.4.4-canary.1 (da867c60b)
+Resolving dependencies
+Resolved, downloaded and extracted [1]
+Saved lockfile
+
+installed opencode-lazers@/var/folders/tr/3_qw264x55z9g8391dqb7tb40000gn/T/opencode/lz314-release-3wXNvT/opencode-lazers-0.2.1.tgz
+
+419 packages installed [1.63s]
+Installed opencode-lazers-0.2.1.tgz: exports and runtime files are present
+Installed Review producer probes passed
+{"tensorBytes":8388608,"chunkBytes":1048576,"startMemory":3170579,"series":[{"scenario":"load-unload","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":50331648,"peakGpuBytes":50331648,"fences":6,"peakExtraMemory":24319814,"steadyExtraMemory":11740485,"afterUnloadExtraMemory":3370519},{"scenario":"swap","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":50331648,"peakGpuBytes":50331648,"fences":6,"peakExtraMemory":24376982,"steadyExtraMemory":11796187,"afterUnloadExtraMemory":3408907},{"scenario":"cancel","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":8388608,"peakGpuBytes":8388608,"fences":1,"peakExtraMemory":24393291,"steadyExtraMemory":3420894,"afterUnloadExtraMemory":3421087}]}
+{"installed":true,"reviewSmoke":true,"nativeBinaries":0,"bundledStaging":{"tensorBytes":8388608,"chunkBytes":1048576,"startMemory":3170579,"series":[{"scenario":"load-unload","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":50331648,"peakGpuBytes":50331648,"fences":6,"peakExtraMemory":24319814,"steadyExtraMemory":11740485,"afterUnloadExtraMemory":3370519},{"scenario":"swap","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":50331648,"peakGpuBytes":50331648,"fences":6,"peakExtraMemory":24376982,"steadyExtraMemory":11796187,"afterUnloadExtraMemory":3408907},{"scenario":"cancel","peakLiveChunks":3,"peakPending":8388608,"steadyPending":0,"residentGpuBytes":8388608,"peakGpuBytes":8388608,"fences":1,"peakExtraMemory":24393291,"steadyExtraMemory":3420894,"afterUnloadExtraMemory":3421087}]}}
+
+ 1 pass
+ 0 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [31.45s]

@@ -1,0 +1,43 @@
+{
+  "tensorBytes": 8388608,
+  "chunkBytes": 1048576,
+  "startMemory": 3157984,
+  "series": [
+    {
+      "scenario": "load-unload",
+      "peakLiveChunks": 8,
+      "peakPending": 50331648,
+      "steadyPending": 50331648,
+      "residentGpuBytes": 50331648,
+      "peakGpuBytes": 50331648,
+      "fences": 0,
+      "peakExtraMemory": 12762111,
+      "steadyExtraMemory": 20111098,
+      "afterUnloadExtraMemory": 11729985
+    },
+    {
+      "scenario": "swap",
+      "peakLiveChunks": 8,
+      "peakPending": 50331648,
+      "steadyPending": 50331648,
+      "residentGpuBytes": 50331648,
+      "peakGpuBytes": 50331648,
+      "fences": 0,
+      "peakExtraMemory": 12830068,
+      "steadyExtraMemory": 20172531,
+      "afterUnloadExtraMemory": 11784520
+    },
+    {
+      "scenario": "cancel",
+      "peakLiveChunks": 7,
+      "peakPending": 8388608,
+      "steadyPending": 8388608,
+      "residentGpuBytes": 8388608,
+      "peakGpuBytes": 8388608,
+      "fences": 0,
+      "peakExtraMemory": 12843257,
+      "steadyExtraMemory": 4463242,
+      "afterUnloadExtraMemory": 4463236
+    }
+  ]
+}

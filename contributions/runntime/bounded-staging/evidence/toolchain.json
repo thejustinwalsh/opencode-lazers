@@ -1,0 +1,41 @@
+{
+  "workspace": "/Users/tjw/Documents/ChatGPT/runntime.worktrees/lz314-bounded-staging-20261130",
+  "node": "v26.9.0",
+  "pnpm": "11.10.0",
+  "setup": {
+    "command": "pnpm install --frozen-lockfile",
+    "exitCode": 0,
+    "result": "703 packages installed from the committed lock; Lefthook installed normally."
+  },
+  "checks": [
+    {
+      "command": "pnpm exec prettier --write packages/runntime/src/core/weights/safetensors.ts packages/runntime/src/core/nn/loadStateDict.ts packages/runntime/test/core/weights/safetensors.test.ts packages/runntime/test/core/nn/loadStateDict.test.ts",
+      "exitCode": 0,
+      "result": "Formatted the binder test; the other three files were unchanged."
+    },
+    {
+      "command": "pnpm exec eslint packages/runntime/src/core/weights/safetensors.ts packages/runntime/src/core/nn/loadStateDict.ts packages/runntime/test/core/weights/safetensors.test.ts packages/runntime/test/core/nn/loadStateDict.test.ts --fix",
+      "exitCode": 0,
+      "result": "No lint errors."
+    },
+    {
+      "command": "pnpm --filter runntime typecheck",
+      "exitCode": 0,
+      "result": "tsc --noEmit passed."
+    },
+    {
+      "command": "git commit -m \"fix(core): copy weight chunks incrementally and fence uploads\"",
+      "exitCode": 0,
+      "result": "Configured signing and identity preserved. Normal Lefthook format, lint, typecheck and commitlint passed."
+    },
+    {
+      "command": "pnpm --filter runntime pack --pack-destination /Users/tjw/Documents/ChatGPT/opencode-lazers.worktrees/2a2c46f1-944d-4dfd-877c-d1d31b33ba2f/vendor/runntime",
+      "exitCode": 0,
+      "result": "prepack ran sync:readme and tsdown. Packed all six dist files, package.json, README and LICENSE. Archive subsequently renamed runntime-0.2.0-e3a5791.tgz; package version remains the actual 0.2.0.",
+      "warnings": [
+        "tsdown: external is deprecated; use deps.neverBundle.",
+        "unplugin-typegpu reported ambient-context initializers in generated .d.ts inputs; emitted JS and declarations built successfully."
+      ]
+    }
+  ]
+}
