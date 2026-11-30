@@ -3,6 +3,9 @@
 Task LZ-310. Three baseline failures, two causes. Neither is the shared "post-close store read"
 the readiness review guessed for all three.
 
+This records the original worker investigation. The [integration review](integration-round-1.md)
+adds a real empty-page retirement defect and the composed shutdown/admission correction.
+
 ## Baseline (untouched `6340342c0`)
 
 `bun test --timeout 120000 src/core/host-messages.test.ts src/progress/native.test.ts
@@ -54,16 +57,17 @@ between host awaits, and `stop()` waited only for a running tick. A Start suspen
 read when shutdown began resumed against the closed repository and reopened a shared handle
 that no owner releases (a connection leak plus writes after close).
 
-Fix: `RuntimeOperations` (`src/runner/runtime-operations.ts`) owns these operations.
-`startTask`/`submitPlan` run through it (the Start body is split into `startableTask`, `startExecution`, `submitTaskStart` and `runStart` with unchanged behavior, keeping it under the complexity limit); `stop()` refuses new ones (`Task runtime is stopped`)
-and waits for admitted ones before it resolves, so the caller's `repository.close()` is final.
-An admitted Start finishes its durable submission. Its tick request is refused by the disposed
-registration (`Scheduler registration was disposed`). The elected owner then starts the plan
-exactly once, as the regression asserts.
+Fix: `RuntimeOperations` (`src/runner/runtime-operations.ts`) tracks admitted promises.
+`startTask`/`submitPlan` run through it; the runtime's existing stopped flag refuses new ones
+(`Task runtime is stopped`) synchronously when shutdown starts. `stop()` drains admitted
+operations before it resolves, so the caller's `repository.close()` is final. The composed
+Start keeps main's post-await stop guards: a suspended Start stops before creating a plan,
+while a plan already submitted before retirement remains available to the elected owner.
+That owner starts it exactly once, as the disposed-follower regression asserts.
 
 ```text
-Start ──await host──▶ fallowGate/submit/admit ──requestTick ✗ disposed──▶ settles
-          ▲ stop() begins          stop() waits here ─────────────────────▶ resolves ─▶ close()
+Start ──await host──▶ stop guard ✗ disposed──▶ settles
+          ▲ stop() begins          stop() drains ────▶ resolves ─▶ close()
 ```
 
 ## Checks
