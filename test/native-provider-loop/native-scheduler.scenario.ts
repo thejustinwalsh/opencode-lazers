@@ -1,0 +1,288 @@
+import { expect, test } from "bun:test"
+import { $ } from "bun"
+import { Database } from "bun:sqlite"
+import { realpathSync } from "node:fs"
+import { withNativeServer } from "./native-server.fixture.ts"
+import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
+import {
+  codeModeCall,
+  EXECUTE_TOOL,
+  nativePlanInput,
+  nativeTaskProposal,
+  NATIVE_MODEL,
+  PLAN_TOOL,
+  resultOf,
+  TASK_TOOL,
+  waitFor,
+} from "./native-scheduler-support.ts"
+
+const RECEIPT = "written by the scheduled native worker"
+
+test("native LAZERS plan dispatches a bound worker session and verifies its actual terminal result", async () => {
+  await withNativeServer(async (client, fixture) => {
+    const proposal = nativeTaskProposal({
+      idempotencyKey: "native-provider-loop-scheduler",
+      objective: "Write a native-provider-loop receipt from the scheduled worker",
+      file: RECEIPT_PATH,
+      verificationID: "receipt-content",
+      content: RECEIPT,
+    })
+    let architectRequests = 0
+    const workerRequests = new Map<string, number>()
+    const workerRequestRecords: CapturedRequest[] = []
+    fixture.provider.respondWith((request) => {
+      if (request.kind !== "primary")
+        return { kind: "text", text: "Native auxiliary request handled." }
+      if (request.agent === "architect") {
+        architectRequests += 1
+        if (architectRequests === 1)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-native-submit-task",
+            input: codeModeCall(TASK_TOOL, proposal),
+          }
+        if (architectRequests === 2) {
+          const taskID = resultOf(fixture.provider, TASK_TOOL).taskID
+          if (!taskID) throw new Error("The native task submission omitted its task ID")
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-native-submit-plan",
+            input: codeModeCall(
+              PLAN_TOOL,
+              nativePlanInput({
+                requestID: "native-provider-loop-plan",
+                title: "Native provider-loop scheduling",
+                objective: "Dispatch and verify the real native worker execution",
+                taskIDs: [taskID],
+                verificationID: "plan-worktree",
+              }),
+            ),
+          }
+        }
+        return { kind: "text", text: "The plan was admitted to the native scheduler." }
+      }
+      if (request.agent === "lazers-implementor") {
+        const count = (workerRequests.get(request.sessionID) ?? 0) + 1
+        workerRequests.set(request.sessionID, count)
+        workerRequestRecords.push(request)
+        if (count === 1)
+          return {
+            kind: "failure",
+            message: "temporary scripted provider failure",
+            retryable: true,
+          }
+        if (count === 2)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-scheduled-native-write",
+            input: {
+              code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({ content: RECEIPT })});`,
+            },
+          }
+        if (count === 3) return { kind: "text", text: "The scoped receipt is written." }
+      }
+      return { kind: "text", text: "Unexpected native request; the test must fail." }
+    })
+
+    const owner = await client.session.create({
+      location: { directory: fixture.root },
+      agent: "architect",
+      model: NATIVE_MODEL,
+    })
+    await client.session.prompt({
+      sessionID: owner.id,
+      text: "Submit and admit the native-provider-loop fixture task, then let LAZERS run it.",
+    })
+    await client.experimental.session.wait({ sessionID: owner.id })
+    const submittedTaskID = resultOf(fixture.provider, TASK_TOOL).taskID
+    const submittedPlanID = resultOf(fixture.provider, PLAN_TOOL).planID
+    if (!submittedTaskID) throw new Error("The native task submission omitted its task ID")
+    if (!submittedPlanID) throw new Error("The native plan submission omitted its plan ID")
+    const taskID = submittedTaskID
+    const planID = submittedPlanID
+    expect(taskID).toMatch(/^[0-9a-f-]{36}$/)
+    expect(planID).toMatch(/^[0-9a-f-]{36}$/)
+
+    const worker = await waitFor(
+      () =>
+        fixture.provider.modelRequests.find(
+          (request) =>
+            request.agent === "lazers-implementor" &&
+            request.kind === "primary" &&
+            workerRequests.has(request.sessionID),
+        )?.sessionID,
+      "the scheduled native worker model request",
+    )
+    await client.experimental.session.wait({ sessionID: worker })
+
+    const database = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
+      readonly: true,
+      strict: true,
+    })
+    let plan: { state: string; reason: string | null } | null
+    let nodes: Array<{ task_id: string; state: string; reason: string | null }>
+    let attempts: Array<{
+      id: string
+      task_id: string
+      session_id: string
+      message_id: string
+      workspace: string
+      artifact: string | null
+      state: string
+    }>
+    let effects: Array<{
+      attempt_id: string | null
+      kind: string
+      state: string
+      receipt: string | null
+      payload: string
+    }>
+    try {
+      plan = await waitFor(
+        () => {
+          const row = database
+            .query<{ state: string; reason: string | null }, [string]>(
+              "SELECT state, reason FROM runner_plans WHERE id=?",
+            )
+            .get(planID)
+          return ["accepted", "failed", "blocked"].includes(row?.state ?? "") ? row : undefined
+        },
+        "the admitted plan's terminal runtime state",
+        30_000,
+      )
+      nodes = database
+        .query<{ task_id: string; state: string; reason: string | null }, [string]>(
+          "SELECT task_id, state, reason FROM runner_nodes WHERE plan_id=? ORDER BY ordinal",
+        )
+        .all(planID)
+      attempts = database
+        .query<
+          {
+            id: string
+            task_id: string
+            session_id: string
+            message_id: string
+            workspace: string
+            artifact: string | null
+            state: string
+          },
+          [string]
+        >(
+          "SELECT id, task_id, session_id, message_id, workspace, artifact, state FROM runner_attempts WHERE plan_id=? ORDER BY started_at, number",
+        )
+        .all(planID)
+      effects = database
+        .query<
+          {
+            attempt_id: string | null
+            kind: string
+            state: string
+            receipt: string | null
+            payload: string
+          },
+          [string]
+        >(
+          "SELECT attempt_id, kind, state, receipt, payload FROM runner_effects WHERE plan_id=? ORDER BY rowid",
+        )
+        .all(planID)
+    } finally {
+      database.close()
+    }
+
+    expect(plan).toMatchObject({ state: "accepted", reason: null })
+    expect(nodes).toEqual([{ task_id: taskID, state: "accepted", reason: null }])
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toMatchObject({
+      task_id: taskID,
+      session_id: worker,
+      workspace: fixture.provider.toolEffects[0]?.directory,
+      state: "accepted",
+    })
+    const artifact = attempts[0]?.artifact ?? ""
+    expect(artifact).toMatch(/^[a-f0-9]{40,64}$/)
+    expect(effects.some((effect) => effect.attempt_id === attempts[0]?.id)).toBe(true)
+    expect(effects).toContainEqual(
+      expect.objectContaining({
+        attempt_id: attempts[0]?.id,
+        kind: "verify:receipt-content",
+        state: "completed",
+      }),
+    )
+    expect(fixture.provider.toolEffects).toHaveLength(1)
+    expect(fixture.provider.toolEffects[0]).toMatchObject({
+      sessionID: worker,
+      agent: "lazers-implementor",
+      directory: attempts[0]?.workspace,
+      content: RECEIPT,
+    })
+    const artifactReceipt = await $`git -C ${fixture.root} show ${artifact}:${RECEIPT_PATH}`.text()
+    expect(artifactReceipt).toBe(RECEIPT)
+
+    const workerMessages = await client.message.list({ sessionID: worker, limit: 100 })
+    const workerToolParts = workerMessages.data.flatMap((message) =>
+      message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
+    )
+    const workerToolMessage = workerMessages.data.find(
+      (message) =>
+        message.type === "assistant" &&
+        message.content.some(
+          (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
+        ),
+    )
+    expect(workerToolParts).toHaveLength(1)
+    expect(workerToolParts[0]?.id).toBe("call-scheduled-native-write")
+    expect(workerToolParts[0]?.state.status).toBe("completed")
+    expect(workerToolMessage).toBeDefined()
+    expect(workerRequestRecords).toHaveLength(3)
+    expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
+      JSON.stringify(workerRequestRecords[0]?.prompt),
+    )
+    expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(fixture.provider.retries).toEqual([
+      expect.objectContaining({
+        sessionID: worker,
+        agent: "lazers-implementor",
+        providerID: "lazers-native-test",
+        modelID: "fixture",
+        attempt: 2,
+        retry: true,
+        delay: 0,
+        error: expect.stringContaining("temporary scripted provider failure"),
+      }),
+    ])
+    const writeExecution = fixture.provider.toolExecutions.find(
+      (execution) => execution.tool === WRITE_TOOL,
+    )
+    expect(fixture.provider.toolExecutions).toContainEqual(
+      expect.objectContaining({
+        tool: WRITE_TOOL,
+        sessionID: worker,
+        agent: "lazers-implementor",
+        messageID: workerToolMessage?.id,
+        callID: fixture.provider.toolEffects[0]?.callID,
+        status: "completed",
+      }),
+    )
+    expect(writeExecution?.content).toContain(`receipt written: ${RECEIPT}`)
+    expect(
+      fixture.provider.requests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+    ).toEqual(
+      fixture.provider.modelRequests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+    )
+    expect(fixture.provider.unclassifiedRequests).toEqual([])
+    expect(fixture.provider.unscriptedRequests).toEqual([])
+
+    const nativeProject = (await client.project.list()).find(
+      (project) => realpathSync(project.canonical) === realpathSync(fixture.root),
+    )
+    if (!nativeProject) throw new Error("The fixture root has no native OpenCode project record")
+    const workspace = attempts[0]!.workspace
+    const nativeWorktrees = await client.worktree.list({ projectID: nativeProject.id })
+    expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: workspace }))
+    const workspaceStatus = await $`git -C ${workspace} status --porcelain`.text()
+    expect(workspaceStatus).toBe("")
+  })
+})
