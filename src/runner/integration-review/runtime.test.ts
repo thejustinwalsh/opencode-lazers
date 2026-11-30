@@ -1,5 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { getTaskDetail } from "../../tasks/stream-query.ts"
@@ -540,29 +539,34 @@ test("a landing of other attempts than the reviewed ones is refused", async () =
   )
 })
 
-/** An SSH-signed fixture commit in `directory`; the key and its config stay in the fixture. */
+/** A signed fixture commit; inherit identity and dispose its fixture-owned signing key immediately. */
 function signedFix(f: F, directory: string, path: string, message: string) {
-  const key = join(mkdtempSync(join(tmpdir(), "lazers-review-key-")), "key")
-  Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key])
-  writeFileSync(join(directory, path), `${message}\n`)
-  git(directory, ["add", path])
-  git(directory, [
-    "-c",
-    "user.name=fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "-c",
-    "gpg.format=ssh",
-    "-c",
-    `user.signingkey=${key}`,
-    "commit",
-    "-S",
-    "-m",
-    message,
-  ])
-  const fix = git(directory, ["rev-parse", "HEAD"])
-  expect(git(directory, ["cat-file", "commit", fix])).toContain("gpgsig")
-  return fix
+  // The fixture removes its entire repository on disposal, including this directory if interrupted.
+  const temporary = mkdtempSync(join(f.root, ".git", "review-signing-"))
+  const key = join(temporary, "key")
+  try {
+    expect(Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]).exitCode).toBe(
+      0,
+    )
+    writeFileSync(join(directory, path), `${message}\n`)
+    git(directory, ["add", path])
+    git(directory, [
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      `user.signingkey=${key}`,
+      "commit",
+      "-S",
+      "-m",
+      message,
+    ])
+    const fix = git(directory, ["rev-parse", "HEAD"])
+    expect(git(directory, ["cat-file", "commit", fix])).toContain("gpgsig")
+    return fix
+  } finally {
+    rmSync(temporary, { recursive: true, force: true })
+    expect(existsSync(temporary)).toBe(false)
+  }
 }
 
 /** Fixture-only: drop every reflog entry and unreachable object, as an aggressive GC would. */
