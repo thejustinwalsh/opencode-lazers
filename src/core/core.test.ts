@@ -114,14 +114,17 @@ test("releasing the preferred capability location fails over, last release dispo
   const first = acquireLazersCore(other.ctx, other.info)
   const second = acquireLazersCore(rootLocation.ctx, rootLocation.info)
   const last = acquireLazersCore(third.ctx, third.info)
+  handles.push(first, second, last)
   const hub = first.hub
   const tag = () => (hub.context as unknown as { tag: string }).tag
   expect(tag()).toBe(project)
   expect(hub.contextAt(join(project, "wt")) as unknown).toMatchObject({ tag: join(project, "wt") })
   const key = schedulerProjectKey(first.core.repository.path, project, "project-b")
+  // Construction may already have observed the initial provider before the root joined.
+  const beforeRelease = hub.failovers
   await second.release()
   expect(tag()).toBe(join(project, "wt"))
-  expect(hub.failovers).toBe(1)
+  expect(hub.failovers).toBe(beforeRelease + 1)
   // A location that is gone falls back to the preferred live one.
   expect((hub.contextAt(project) as unknown as { tag: string }).tag).toBe(join(project, "wt"))
   await first.release()

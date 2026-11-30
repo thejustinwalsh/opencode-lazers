@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { fingerprint } from "../identity.ts"
 import { attemptModel } from "./attempt-model.ts"
+import { planWorkNodes } from "./task-cancel.ts"
 import { changeModelEffect } from "./model-change-effect.ts"
 import { sameModelSnapshot } from "./model-route.ts"
 import { ModelPolicy, PlanInput, type CommandInput } from "./schema.ts"
@@ -171,10 +172,12 @@ function assertRetainedAssignment(
   const same = (["id", "policy", "message_id", "workspace", "session_id", "state"] as const).every(
     (key) => latest?.[key] === attempt[key],
   )
+  const workNode = planWorkNodes(store, attempt.plan_id).find(
+    (node) => node.task_id === attempt.task_id,
+  )
   if (
     !same ||
-    attempt.state === "cancelled" ||
-    nodeState === "cancelled" ||
+    workNode?.state === "cancelled" ||
     store.node(attempt.plan_id, attempt.task_id)?.state !== nodeState ||
     store.repository.get(attempt.task_id)?.revision !== taskRevision ||
     store.repository.taskDisposition(attempt.task_id) ||
