@@ -135,5 +135,23 @@ exercised with deterministic full-coverage fixtures, not fabricated native costs
 No positive efficacy or savings are claimed, and no new instrumentation or price
 source authority is invented. Ordinary task dispatch remains independent.
 
+The missing producer is not just a shortage of observations:
+
+| Existing measurement source                               | Why it cannot supply a complete net metric                                                                                                                                     |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/models/task-valuation.ts`, `observedUsageEstimate`   | Prices retained worker calls only; explicitly excludes Architect, review, integration and unrecovered usage. An exact retained-call price is not complete historical coverage. |
+| `src/trajectory/effort-compute.ts`, `trajectorySessionOf` | Exposes cumulative token snapshots and the latest busy/idle endpoints, not complete active-work intervals.                                                                     |
+| `src/gambits/host.ts`, `GambitReply`                      | Builder reply accounting has input/output/cache-read tokens, not complete categorized call coverage or a market valuation.                                                     |
+| `src/gambits/delivery/evidence.ts`, `measurement`         | Delivery token estimates and preparation wall time are diagnostic, not disjoint full-cost/active-effort components.                                                            |
+
+The smallest safe extension must give the existing accounting owners complete,
+deduplicated call/active-span coverage linked to each task and Builder input,
+including failed/research/review/revision work. The collector also needs factual
+initialization allocation across observed units and a supported predeclared net
+bound. Incomplete categories, missing prices, absent spans or unsupported bounds
+must remain null. Adding a nullable field or seeding complete fixture observations
+would not supply this producer. The verification repair does not claim to close
+this original production-qualification gap.
+
 No Desktop reload, installed-plugin qualification or paid experiment was run by
 this worker. Integration/Desktop validation belongs to Architect.

@@ -18,6 +18,7 @@ import {
   reviewInput,
   savedReviewInput,
   saveReviewInput,
+  weeklyReviewDue,
 } from "./evaluation/maintenance.ts"
 import { recordRegression } from "./evaluation/regression.ts"
 import { builderEffectRejected } from "./failure.ts"
@@ -480,13 +481,7 @@ export class GambitService {
   private async startDueReview(projectKey: string) {
     const now = this.now()
     const settings = this.store.settings(projectKey)
-    if (
-      settings.reviewInterval !== "weekly" ||
-      settings.initializedAt === null ||
-      settings.nextDueAt === null ||
-      settings.nextDueAt > now
-    )
-      return
+    if (!weeklyReviewDue(settings, now)) return
     const latest = this.store.latestInventory(projectKey)
     const parentID = settings.parentSessionID
     const claim = (record: () => void) =>
@@ -549,6 +544,16 @@ export class GambitService {
       })
       return
     }
+    await this.refreshWeeklyReview(projectKey, parent, route, latest, claim)
+  }
+
+  private async refreshWeeklyReview(
+    projectKey: string,
+    parent: Parent,
+    route: ModelPolicy,
+    latest: { id: string; inventoryHash: string },
+    claim: (record: () => void) => boolean,
+  ) {
     try {
       const inventory = await this.inventoryFor(parent, this.lifetime.signal)
       if (this.disposed) return

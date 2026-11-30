@@ -24,3 +24,24 @@ Remaining qualification limit: deterministic complete-basis economic fixtures
 qualify cost/effort-only rules, but current production facts do not establish full
 net-cost/active-effort coverage. Production economic decisions remain unresolved.
 See [the rule and source reconciliation](README.md).
+
+## Verification repair
+
+The returned `bun run verify && git diff --check` failed on the new grouped
+observation `.all()` without an explicit limit. The query now returns at most its
+two schema-defined arms while aggregating every observation. The returned Fallow
+audit failed on `evaluateBenefit` complexity; the evaluator now separates
+posterior computation, eligibility, harm veto, economics and equivalence.
+Collector, attributed-check validation and weekly inventory refresh were split
+at their existing boundaries as well; no suppression was added.
+
+| Exact command                                                                      | Observed result                                                                                                                  |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `bun scripts/check-unbounded-reads.ts && git diff --check`                         | **Passed**, 200 existing allowlisted sites, no new unbounded reads.                                                              |
+| `bun test --timeout 120000 ./test/gambits/evaluation/ test/gambits/native.test.ts` | Two runs, each **19 passed, 0 failed** (139 then 140 assertions), including exact economic ratio bounds and ten rejected attribution variants with no partial retirement. The second also checks a missing bound in either arm. |
+| `bun check`                                                                        | **Passed**, no type errors in 1,945 files.                                                                                       |
+| `bun fmt src/gambits/evaluation src/gambits/service.ts test/gambits/evaluation design/reviews/gambits/evaluation && bun lint --fix src/gambits/evaluation src/gambits/service.ts test/gambits/evaluation` | **Passed**, four files formatted; no lint problems in 13 files. |
+
+These are focused repair results, not a claim that the runtime's complete
+acceptance pipeline or Fallow re-audit has passed. The original production
+economic-measurement gap remains as detailed in the source reconciliation.

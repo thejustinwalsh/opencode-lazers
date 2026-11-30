@@ -79,6 +79,30 @@ test("separate net cost and effort promotion require correctness non-inferiority
   expect(evaluate(economic(90, 10, 10), economic(90, 10, 30)).decision).toBe("unresolved")
 })
 
+test("economic intervals retain simultaneous four-mean ratio bounds and incomplete inputs stay unknown", () => {
+  const treatment = economic(9000, 1000, 10)
+  const control = economic(9000, 1000, 30)
+  const radius = Math.sqrt(Math.log(8 / 0.05) / (2 * 10000))
+  const interval = evaluate(treatment, control).economics.money
+  expect(interval).toMatchObject({
+    treatmentPerAccepted: 100000 / 9000,
+    controlPerAccepted: 300000 / 9000,
+    treatmentUpper: (10 + 40 * radius) / (0.9 - radius),
+    controlLower: (30 - 40 * radius) / (0.9 + radius),
+  })
+  for (const patch of [
+    { moneyKnown: 9999 },
+    { moneyTotal: Number.POSITIVE_INFINITY },
+    { moneyMax: Number.POSITIVE_INFINITY },
+    { moneyMax: 0 },
+  ]) {
+    expect(evaluate({ ...treatment, ...patch }, control).economics.money).toBeNull()
+    expect(evaluate(treatment, { ...control, ...patch }).economics.money).toBeNull()
+  }
+  // A nonpositive lower success bound cannot support a cost-per-accepted ratio.
+  expect(evaluate(economic(1, 9999, 10), control).economics.money).toBeNull()
+})
+
 test("net treatment includes failed work and every overhead component, with explicit initialization amortization", () => {
   const metric: Metric = {
     work: 10,

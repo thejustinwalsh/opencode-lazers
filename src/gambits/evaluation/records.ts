@@ -63,7 +63,7 @@ function armsIn(db: Database, candidateID: string, context: string) {
       SUM(json_extract(f.fact_json,'$.effortTotal')) AS effortTotal,
       MAX(json_extract(f.fact_json,'$.effort.upperBound')) AS effortMax
      FROM gambit_observation_current c JOIN gambit_observation_facts f ON f.sequence=c.sequence
-     WHERE c.candidate_id=? AND f.context=? GROUP BY arm`,
+     WHERE c.candidate_id=? AND f.context=? GROUP BY arm LIMIT 2`,
     )
     .all(candidateID, context)
   const arms = { with: emptyArm(), without: emptyArm() }

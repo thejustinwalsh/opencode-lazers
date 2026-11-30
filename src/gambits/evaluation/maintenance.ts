@@ -107,3 +107,15 @@ export function claimWeeklyReview(
     return true
   })
 }
+
+export function weeklyReviewDue(
+  settings: { reviewInterval: string; initializedAt: number | null; nextDueAt: number | null },
+  now: number,
+) {
+  return (
+    settings.reviewInterval === "weekly" &&
+    settings.initializedAt !== null &&
+    settings.nextDueAt !== null &&
+    settings.nextDueAt <= now
+  )
+}

@@ -6,23 +6,77 @@ import type { DeliveryReceipt } from "../delivery/contract.ts"
 import type { Observation } from "./contract.ts"
 import { evaluateIn, observeIn } from "./records.ts"
 
-function outcomeOf(evidence: ReturnType<typeof deliveryEvidence>): Observation["outcome"] {
+type Evidence = ReturnType<typeof deliveryEvidence>
+
+function settledChecks(evidence: Evidence) {
+  return (
+    evidence.checks.length > 0 &&
+    evidence.nextEvidenceAfter === null &&
+    evidence.checks.every((check) => check.settled)
+  )
+}
+
+function acceptedWork(evidence: Evidence) {
+  return (
+    ["accepted", "incorporated"].includes(evidence.task!.state) &&
+    !evidence.corrections.length &&
+    evidence.checks.every((check) => check.passed)
+  )
+}
+
+function outcomeOf(evidence: Evidence): Observation["outcome"] {
   if (!evidence.task || !evidence.attempt) return "pending"
   if (evidence.task.state === "cancelled") return "censored"
   if (!["accepted", "incorporated", "failed", "exhausted"].includes(evidence.task.state))
     return "pending"
   // Missing, truncated or unsettled checks cannot establish correctness.
-  if (
-    !evidence.checks.length ||
-    evidence.nextEvidenceAfter !== null ||
-    evidence.checks.some((check) => !check.settled)
+  if (!settledChecks(evidence)) return "censored"
+  return acceptedWork(evidence) ? "success" : "failure"
+}
+
+function taskContract(task: ReturnType<TaskRepository["get"]>) {
+  if (!task) return { acceptance: null, verification: null, constraints: null }
+  return {
+    acceptance: task.proposal.acceptance,
+    verification: task.proposal.verification,
+    constraints: task.proposal.constraints,
+  }
+}
+
+function observationContext(
+  receipt: DeliveryReceipt,
+  base: string | null | undefined,
+  task: ReturnType<TaskRepository["get"]>,
+) {
+  return fingerprint({
+    project: receipt.projectKey,
+    candidate: receipt.candidateID,
+    applicability: receipt.applicability,
+    route: receipt.route,
+    trigger: receipt.trigger,
+    base: base ?? null,
+    sourceRevision: receipt.sourceRevision,
+    sourceHash: receipt.sourceHash,
+    ...taskContract(task),
+  })
+}
+
+function randomizedAssignment(receipt: DeliveryReceipt, evidence: Evidence) {
+  return (
+    evidence.evidenceClass === "randomized-intention-to-treat" &&
+    receipt.probability === 0.5 &&
+    receipt.assignmentRate === 0.5
   )
-    return "censored"
-  return ["accepted", "incorporated"].includes(evidence.task.state) &&
-    !evidence.corrections.length &&
-    evidence.checks.every((check) => check.passed)
-    ? "success"
-    : "failure"
+}
+
+function observationDesign(
+  receipt: DeliveryReceipt,
+  evidence: Evidence,
+  contextKnown: boolean,
+): Observation["design"] {
+  if (receipt.trigger !== "upfront") return "rescue"
+  if (!contextKnown || evidence.evidenceClass === "confounded") return "confounded"
+  return randomizedAssignment(receipt, evidence) ? "randomized-v2" : "observational"
 }
 
 function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): Observation {
@@ -36,29 +90,12 @@ function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): O
         )
         .get(receipt.attemptID)?.base_commit,
   )
-  const context = fingerprint({
-    project: receipt.projectKey,
-    candidate: receipt.candidateID,
-    applicability: receipt.applicability,
-    route: receipt.route,
-    trigger: receipt.trigger,
-    base: base ?? null,
-    sourceRevision: receipt.sourceRevision,
-    sourceHash: receipt.sourceHash,
-    acceptance: task?.proposal.acceptance ?? null,
-    verification: task?.proposal.verification ?? null,
-    constraints: task?.proposal.constraints ?? null,
-  })
-  const design: Observation["design"] =
-    receipt.trigger !== "upfront"
-      ? "rescue"
-      : !base || !receipt.sourceRevision || !task || evidence.evidenceClass === "confounded"
-        ? "confounded"
-        : evidence.evidenceClass === "randomized-intention-to-treat" &&
-            receipt.probability === 0.5 &&
-            receipt.assignmentRate === 0.5
-          ? "randomized-v2"
-          : "observational"
+  const context = observationContext(receipt, base, task)
+  const design = observationDesign(
+    receipt,
+    evidence,
+    Boolean(base && receipt.sourceRevision && task),
+  )
   const outcome = outcomeOf(evidence)
   const facts = {
     candidateID: receipt.candidateID,

@@ -3,6 +3,36 @@ import { checkSucceeded } from "../../runner/checks.ts"
 import type { RunnerCheckReceipt } from "../../runner/artifacts.ts"
 import { evaluateIn } from "./records.ts"
 
+function interruptedCheck(check: RunnerCheckReceipt) {
+  return (
+    check.aborted ||
+    check.timedOut ||
+    check.phasesComplete === false ||
+    check.processCleanup?.state === "uncertain"
+  )
+}
+
+function checkAfterExposure(check: RunnerCheckReceipt, exposedAt: number) {
+  return (
+    Number.isFinite(check.startedAt) &&
+    check.startedAt >= exposedAt &&
+    Number.isFinite(check.endedAt) &&
+    check.endedAt >= check.startedAt
+  )
+}
+
+function assertSettledFailure(check: RunnerCheckReceipt, exposedAt: number) {
+  if (
+    checkSucceeded(check) ||
+    interruptedCheck(check) ||
+    !Number.isInteger(check.exitCode) ||
+    !checkAfterExposure(check, exposedAt)
+  )
+    throw new Error(
+      "Regression evidence must be a settled failed check, not cancellation or uncertain cleanup",
+    )
+}
+
 /** An explicit attributed regression is not inferred from text overlap or Builder
  * judgement. The authorized Architect must cite an actual settled failed check
  * on work exposed to this revision. Repeated reports are idempotent.
@@ -33,21 +63,7 @@ export function recordRegression(
       .get(input.evidenceID, input.candidateID, input.projectKey)
     if (!row) throw new Error("Regression must cite a verification on this project's exposed work")
     const check = JSON.parse(row.body) as RunnerCheckReceipt
-    if (
-      checkSucceeded(check) ||
-      check.aborted ||
-      check.timedOut ||
-      !Number.isInteger(check.exitCode) ||
-      !Number.isFinite(check.startedAt) ||
-      check.startedAt < row.exposed_at ||
-      !Number.isFinite(check.endedAt) ||
-      check.endedAt < check.startedAt ||
-      check.phasesComplete === false ||
-      check.processCleanup?.state === "uncertain"
-    )
-      throw new Error(
-        "Regression evidence must be a settled failed check, not cancellation or uncertain cleanup",
-      )
+    assertSettledFailure(check, row.exposed_at)
     if (!input.reason.trim()) throw new Error("Explicit attribution requires a reason")
     db.query(
       `INSERT INTO gambit_regressions(candidate_id,evidence_id,actor,reason,created_at)
