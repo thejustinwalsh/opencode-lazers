@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Agent, Location } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Schema } from "effect"
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { git } from "../../../src/runner/artifacts.ts"
@@ -45,7 +45,7 @@ afterEach(() => {
 })
 
 async function setup(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), "lazers-source-search-"))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lazers-source-search-")))
   roots.push(root)
   git(root, ["init", "--initial-branch=main"])
   mkdirSync(join(root, "src"))
