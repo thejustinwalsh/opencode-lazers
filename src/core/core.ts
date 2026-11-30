@@ -2,6 +2,7 @@ import { acquireScheduleOwner } from "../tasks/schedule/owner.ts"
 import { taskEventsProjection } from "../events/task-events-refresh.ts"
 import { startProjection } from "../projections/owner.ts"
 import { nativeCallDisplayProjection } from "../progress/native-call-display.ts"
+import { attemptAgentProjection } from "../trajectory/attempt-agent-projection.ts"
 import { ensureModelCandidatesSchema } from "../models/candidate-store.ts"
 import { ensureModelAssignmentViewSchema } from "../models/assignment-view.ts"
 import { mirrorSchedulerStatus } from "../runner/scheduler-status.ts"
@@ -203,6 +204,19 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
       onError: (error) =>
         void Effect.runPromise(
           Effect.logWarning("LAZERS native call display backfill failed", {
+            error: String(error),
+          }),
+        ),
+    },
+  )
+  const attemptAgentLease = startProjection(
+    repository.path,
+    info.projectDirectory,
+    attemptAgentProjection,
+    {
+      onError: (error) =>
+        void Effect.runPromise(
+          Effect.logWarning("LAZERS attempt agent projection failed", {
             error: String(error),
           }),
         ),
@@ -439,6 +453,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     displayBackfill.stop()
     taskEventsLease.release()
     nativeCallLease.release()
+    attemptAgentLease.release()
     hostSessions.release()
     transcriptMeta.release()
     taskEffort.release()

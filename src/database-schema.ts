@@ -357,6 +357,11 @@ export const schemaModules = {
     source: "src/trajectory/effort-store.ts",
     tables: ["trajectory_task_effort", "trajectory_effort_dirty"],
   },
+  "trajectory-attempt-agent": {
+    generation: 1,
+    source: "src/trajectory/attempt-agent-schema.ts",
+    tables: ["trajectory_attempt_agent"],
+  },
   "managed-usage": {
     generation: 3,
     source: "src/managed-usage/store.ts",

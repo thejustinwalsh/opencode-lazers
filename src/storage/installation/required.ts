@@ -29,6 +29,8 @@ import { nativeCallDisplayProjection } from "../../progress/native-call-display.
 import { projectOverviewProjection } from "../../projects/overview-store.ts"
 import { transcriptMetaSeedProjection } from "../../transcript-meta/schema.ts"
 import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../../trajectory/effort-store.ts"
+import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema.ts"
+import { attemptAgentProjection } from "../../trajectory/attempt-agent-projection.ts"
 import {
   installExtensions,
   type InstallationParticipant,
@@ -46,6 +48,7 @@ const databaseProjections = [
   taskEventsProjection,
   nativeCallDisplayProjection,
   projectOverviewProjection,
+  attemptAgentProjection,
 ] as const
 
 const projectSeeds = [
@@ -103,6 +106,13 @@ function installCoreProjectionSchemas(repository: TaskRepository, info: Installa
   ensureProjectOverviewSchema(repository)
   ensureTaskEffortSchema(repository)
   ensureProjectionStateSchema(repository)
+  const attemptAgent = schemaModules["trajectory-attempt-agent"]
+  repository.installSchema(
+    "trajectory-attempt-agent",
+    attemptAgent.generation,
+    attemptAgent.tables,
+    installAttemptAgentSchema,
+  )
   repository.atomic((db) => {
     for (const projection of databaseProjections)
       openProjectionState(db, projection.name, projection.generation)
