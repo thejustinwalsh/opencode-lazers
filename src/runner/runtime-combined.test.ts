@@ -1,6 +1,6 @@
 import { setProjectSetting } from "../projects/settings.ts"
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { combineArtifacts, git } from "./artifacts.ts"
@@ -1049,15 +1049,23 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
     await runPlan(f)
     await drive(f.runtime)
     const artifact = f.store.plan(f.receipt.planID)!.artifact!
-    const acceptedInbox = f.inbox
-      .get("owner")!
-      .find(
-        (entry) =>
-          entry.metadata &&
-          "lazersPlanID" in entry.metadata &&
-          entry.metadata.lazersPlanID === f.receipt.planID,
-      )!
-    expect(acceptedInbox.metadata?.lazersStatus).toBe("accepted")
+    const acceptedDelivery = (
+      f.store.detail(f.receipt.planID).delivery as {
+        payload: string
+        state: string
+        message_id: string
+      }[]
+    ).find((row) => JSON.parse(row.payload).status === "accepted")!
+    expect(acceptedDelivery.state).toBe("delivered")
+    // Coalescing can deliver acceptance in a queue-review carrier. Check the ledger and the
+    // actual marked body, not the carrier's first notice metadata.
+    const acceptance = f.notifications.findLast((notice) =>
+      notice.text.includes(`[lz-notice kind=accepted plan=${f.receipt.planID} `),
+    )!
+    expect(acceptance).toBeDefined()
+    const acceptedInbox = f.inbox.get("owner")!.find((entry) => entry.id === acceptance.id)!
+    expect(acceptedInbox).toBeDefined()
+    writeFileSync(join(foreign, "foreign-work.txt"), "preserve foreign work")
     f.inbox.get("owner")!.push(
       { id: "msg_user_keep", type: "user", delivery: "queue" },
       {
@@ -1118,10 +1126,23 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
       .effects(f.receipt.planID)
       .filter((effect) => effect.kind === "worktree-remove")
     expect(removals).toHaveLength(3)
+    const ownedWorkspaces = f.store
+      .effects(f.receipt.planID)
+      .filter((effect) => ["worktree", "graph-worktree"].includes(effect.kind))
+      .map((effect) => JSON.parse(effect.receipt!).workspace as string)
+    expect(removals.map((effect) => JSON.parse(effect.payload).workspace).sort()).toEqual(
+      ownedWorkspaces.sort(),
+    )
     expect(removals.every((effect) => JSON.parse(effect.receipt!).native === true)).toBe(true)
     expect(await f.host.worktrees()).toEqual([f.root, foreign])
+    expect(readFileSync(join(foreign, "foreign-work.txt"), "utf8")).toBe("preserve foreign work")
+    expect(readFileSync(join(f.root, "dirty-sentinel.txt"), "utf8")).toBe("preserve me")
   } finally {
-    if (existsSync(foreign)) git(f.root, ["worktree", "remove", foreign])
+    if (existsSync(foreign)) {
+      // Only the fixture's own file is removed; native cleanup never receives force.
+      rmSync(join(foreign, "foreign-work.txt"), { force: true })
+      git(f.root, ["worktree", "remove", foreign])
+    }
   }
 })
 

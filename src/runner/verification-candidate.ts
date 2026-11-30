@@ -48,6 +48,14 @@ import type { RuntimeCore } from "./runtime-core.ts"
 import type { ActiveProfile } from "../projects/profile-store.ts"
 import { checkRunProfile, runnableFix } from "../projects/profile-runtime.ts"
 import { profileFixChain } from "./profile-fix.ts"
+import { legacyVerificationInputAllowed, verificationInputMatches } from "./verification-input.ts"
+import {
+  candidateConvergenceBlocked,
+  convergenceReason,
+  publishCandidate,
+  recordCandidateArtifact,
+  recoverCandidatePublication,
+} from "./candidate-publication.ts"
 
 /** What `VerificationCandidate` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationCandidateDeps = {
@@ -151,6 +159,11 @@ export class VerificationCandidate {
     fence: number,
   ): Promise<"ready" | "prepared" | "pending" | "held"> {
     const repairID = this.retainedRepairGeneration(plan.id, attempt.task_id)
+    if (await recoverCandidatePublication(this.core, attempt, fence, repairID)) return "pending"
+    if (candidateConvergenceBlocked(this.core, attempt, repairID)) {
+      this.hold(plan, convergenceReason(attempt), ["reconcile", "cancel"])
+      return "held"
+    }
     if (this.candidateUndecided(plan, attempt, proposal, repairID)) return "ready"
     // A write-scope overlap is a warning only: parallel work stays allowed.
     const warnOverlap = () => {
@@ -267,12 +280,14 @@ export class VerificationCandidate {
     repairID: string | undefined,
     fence: number,
   ): Promise<{ result?: "prepared" | "pending" | "held"; previous?: EffectRow }> {
+    const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
     const own = this.store.effects(plan.id).filter((effect) => {
       if (effect.attempt_id !== attempt.id || effect.kind !== "mechanical-fix") return false
       try {
         const recorded = JSON.parse(effect.payload)
         return (
-          recorded.messageID === attempt.message_id && (recorded.repairID ?? undefined) === repairID
+          verificationInputMatches(recorded, attempt.message_id, legacyAllowed) &&
+          (recorded.repairID ?? undefined) === repairID
         )
       } catch {
         return false
@@ -498,12 +513,14 @@ export class VerificationCandidate {
     repairID: string | undefined,
   ): boolean {
     if (!attempt.artifact) return false
+    const legacyAllowed = Number(legacyVerificationInputAllowed(this.store, attempt))
     // The newest run of each declared check on this candidate.
     const checks = this.store.read((db) => {
-      const newest = db.query<{ state: string; receipt: string | null }, string[]>(
+      const newest = db.query<{ state: string; receipt: string | null }, (string | number)[]>(
         `SELECT state,receipt FROM runner_effects WHERE plan_id=? AND attempt_id=? AND kind=?
            AND json_extract(payload,'$.artifact')=? AND json_extract(payload,'$.workspace')=?
-           AND json_extract(payload,'$.messageID')=?
+           AND (json_extract(payload,'$.messageID')=? OR
+             (json_extract(payload,'$.messageID') IS NULL AND ?=1))
            AND coalesce(json_extract(payload,'$.repairID'),'')=? ORDER BY rowid DESC LIMIT 1`,
       )
       return proposal.verification.flatMap(
@@ -515,6 +532,7 @@ export class VerificationCandidate {
             attempt.artifact!,
             attempt.workspace,
             attempt.message_id,
+            legacyAllowed,
             repairID ?? "",
           ) ?? [],
       )
@@ -595,7 +613,7 @@ export class VerificationCandidate {
       // commit-tree on each tick changes its identity
       // and can strand an otherwise valid receipt (or supersede worker edits).
       if ((!isHome || retainFixes) && artifact.commit !== head)
-        await gitAsync(attempt.workspace, ["update-ref", "HEAD", artifact.commit, head])
+        await publishCandidate(this.core, attempt, artifact, head, fence, false, repairID)
       return artifact
     } catch (error) {
       if (!verificationCurrent()) return undefined
@@ -627,15 +645,8 @@ export class VerificationCandidate {
     }
   }
   /** Records the candidate artifact on the attempt and its task node. */
-  recordAttemptArtifact(plan: PlanRow, attempt: AttemptRow, commit: string, fence: number) {
-    this.store.fenced(this.owner, fence, (db) => {
-      db.query("UPDATE runner_attempts SET artifact=? WHERE id=?").run(commit, attempt.id)
-      db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
-        commit,
-        plan.id,
-        attempt.task_id,
-      )
-    })
+  recordAttemptArtifact(_plan: PlanRow, attempt: AttemptRow, commit: string, fence: number) {
+    recordCandidateArtifact(this.core, attempt, commit, fence)
   }
   /** The newest non-superseded verify effect that covers this exact candidate and check. */
   knownVerifyEffect(
@@ -647,6 +658,7 @@ export class VerificationCandidate {
     repairID: string | undefined,
     verificationEpoch: number,
   ) {
+    const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
     return this.store
       .effects(plan.id)
       .toReversed()
@@ -661,6 +673,7 @@ export class VerificationCandidate {
           verificationEpoch?: number
           check?: unknown
           authoredCheck?: unknown
+          messageID?: unknown
         }
         // A resume replaces interrupted checks. Preserve completed checks
         // for the same candidate, attempt, command, and repair generation.
@@ -672,6 +685,7 @@ export class VerificationCandidate {
           payload.artifact === artifact.commit &&
           payload.identity === artifact.identity &&
           payload.workspace === attempt.workspace &&
+          verificationInputMatches(payload, attempt.message_id, legacyAllowed) &&
           (payload.repairID ?? undefined) === repairID &&
           ((payload.verificationEpoch ?? 0) === verificationEpoch ||
             (passed && checkSucceeded(passed))) &&
@@ -860,9 +874,15 @@ export class VerificationCandidate {
         !isHome ? await gitAsync(homeDirectory, ["rev-parse", "HEAD"]) : undefined,
       )
       if (!verificationCurrent()) return undefined
-      if (updated.commit !== previousHead)
-        await gitAsync(attempt.workspace, ["update-ref", "HEAD", updated.commit, previousHead])
-      this.recordAttemptArtifact(plan, attempt, updated.commit, fence)
+      await publishCandidate(
+        this.core,
+        attempt,
+        updated,
+        previousHead,
+        fence,
+        true,
+        this.retainedRepairGeneration(plan.id, attempt.task_id),
+      )
       // Anything but the commit its checks passed on is checked first.
       return updated.commit !== artifact.commit ? undefined : updated
     } catch (error) {
