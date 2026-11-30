@@ -1,3 +1,4 @@
+import { planWorkNodes } from "./task-cancel.ts"
 import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { CheckActivities } from "./check-activities.ts"
@@ -148,13 +149,11 @@ export class AdoptionExecution {
     )
       throw new Error("Task revision, latest attempt, or old artifact changed during adoption")
     if (
-      this.runtime.store
-        .nodes(plan.id)
-        .some(
-          (candidate) =>
-            candidate.task_id !== adoption.task_id &&
-            !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
-        )
+      planWorkNodes(this.runtime.store, plan.id).some(
+        (candidate) =>
+          candidate.task_id !== adoption.task_id &&
+          !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
+      )
     )
       throw new Error("Combined adoption inputs are no longer fully accepted")
     if (this.runtime.conflictingActiveAttempt(adoption.task_id))
@@ -264,7 +263,7 @@ export class AdoptionExecution {
       )
     const branches = remainingIntegrationOrder(
       input.integrationOrder,
-      this.runtime.store.nodes(plan.id),
+      planWorkNodes(this.runtime.store, plan.id),
     ).map((taskID) => {
       if (taskID === adoption.task_id) return candidate
       const other = this.runtime.store.nodes(plan.id).find((item) => item.task_id === taskID)

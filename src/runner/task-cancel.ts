@@ -41,46 +41,40 @@ export function pendingTaskCancel(
   }
 }
 
+/** States a node leaves only by an explicit retry, resume or repair: each exit opens a new epoch. */
+const SETTLED_NODE_STATES = ["accepted", "incorporated", "cancelled", "failed", "exhausted"]
+
 /**
- * Nodes as plan work reads them. A cancelled task is dropped work only when a task or plan
- * cancellation was requested since its previous cancellation. A reservation the runtime released
- * while its plan was held is also `cancelled`, yet it is unfinished work the Architect recovers:
- * it holds the plan instead of letting it finish without the task or cancel itself.
+ * Nodes as plan work reads them: plan-step decisions, cancelled-dependency edges, finish order,
+ * shared-source disclosure and adoption order all classify cancellation here. A cancelled task is
+ * dropped work only when a task or whole-plan cancellation was requested in its current epoch,
+ * since it last left a settled state. A reservation the runtime released while its plan was held
+ * is also `cancelled`, yet it is unfinished work the Architect recovers: it keeps its dependency
+ * edges and holds the plan instead of letting it finish without the task or cancel itself.
  */
 export function planWorkNodes(store: RunnerStore, planID: string): NodeRow[] {
   const nodes = store.nodes(planID)
   if (!nodes.some((node) => node.state === "cancelled")) return nodes
   const requested = store.read((db) => {
-    const plan = planIs(db, "runner_transitions")
-    const cancels = db.query<{ id: number }, [string, string]>(
-      `SELECT id FROM runner_transitions WHERE ${plan} AND task_id=? AND event='CANCEL'
-       ORDER BY id DESC LIMIT 2`,
-    )
-    const request = db.query<{ found: number }, [string, number, string, number, string, number]>(
-      `SELECT 1 AS found FROM runner_transitions
-       WHERE ${plan} AND id>? AND task_id=? AND event='${TASK_CANCEL_REQUESTED}' AND id<?
-       UNION ALL
-       SELECT 1 FROM runner_transitions
-       WHERE ${plan} AND id>? AND task_id IS NULL AND event='CANCEL_REQUESTED'
-       LIMIT 1`,
+    const plan = planIs(db, "runner_transitions", undefined, "?2")
+    const settled = SETTLED_NODE_STATES.map((state) => `'${state}'`).join(",")
+    const query = db.query<{ requested: number }, [string, string]>(
+      `WITH latest AS (
+         SELECT COALESCE(MAX(id),9007199254740991) AS id FROM runner_transitions
+         WHERE ${plan} AND task_id=?1 AND event='CANCEL'),
+       epoch AS (
+         SELECT COALESCE(MAX(t.id),0) AS id FROM runner_transitions t,latest
+         WHERE ${planIs(db, "runner_transitions", "t", "?2")} AND t.task_id=?1 AND t.id<latest.id
+           AND json_valid(t.payload) AND json_extract(t.payload,'$.from') IN (${settled}))
+       SELECT EXISTS(
+         SELECT 1 FROM runner_transitions r,latest,epoch
+         WHERE ${planIs(db, "runner_transitions", "r", "?2")} AND r.id>epoch.id
+           AND ((r.task_id=?1 AND r.event='${TASK_CANCEL_REQUESTED}' AND r.id<latest.id)
+             OR (r.task_id IS NULL AND r.event='CANCEL_REQUESTED'))) AS requested`,
     )
     return new Set(
       nodes
-        .filter((node) => {
-          if (node.state !== "cancelled") return false
-          const [latest, previous] = cancels.all(planID, node.task_id).map(({ id }) => id)
-          const after = previous ?? 0
-          return Boolean(
-            request.get(
-              planID,
-              after,
-              node.task_id,
-              latest ?? Number.MAX_SAFE_INTEGER,
-              planID,
-              after,
-            ),
-          )
-        })
+        .filter((node) => node.state === "cancelled" && query.get(node.task_id, planID)?.requested)
         .map((node) => node.task_id),
     )
   })

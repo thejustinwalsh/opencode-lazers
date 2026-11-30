@@ -304,7 +304,14 @@ function fixture(
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
-  if (cancelledSibling) store.move(submitted.planID, cancelledSibling.id, "CANCEL")
+  if (cancelledSibling) {
+    // A deliberate cancellation: its intent precedes the move, as `requestTaskCancel` records it.
+    store.record(submitted.planID, cancelledSibling.id, "TASK_CANCEL_REQUESTED", {
+      caller: "owner",
+      attemptID: null,
+    })
+    store.move(submitted.planID, cancelledSibling.id, "CANCEL")
+  }
   const runtimeOptions = (verificationTimeoutDefaults = options.verificationTimeoutDefaults) => ({
     ...(options.manualTicks ? { requestTick: () => Promise.resolve() } : {}),
     ...(verificationTimeoutDefaults ? { verificationTimeoutDefaults } : {}),

@@ -1,3 +1,4 @@
+import { planWorkNodes } from "./task-cancel.ts"
 import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { AdoptionSeed } from "./runtime-helpers.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
@@ -343,13 +344,11 @@ export class AdoptionPreparation {
     )
       throw new Error("Old artifact does not match the exact latest attempt and task result")
     if (
-      this.store
-        .nodes(plan.id)
-        .some(
-          (candidate) =>
-            candidate.task_id !== command.taskID &&
-            !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
-        )
+      planWorkNodes(this.store, plan.id).some(
+        (candidate) =>
+          candidate.task_id !== command.taskID &&
+          !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
+      )
     )
       throw new Error("All other plan tasks must be accepted before adopting a descendant")
 
@@ -402,7 +401,7 @@ export class AdoptionPreparation {
     const candidateTree = await gitAsync(directory, ["rev-parse", `${descendantCommit}^{tree}`])
     const branches = remainingIntegrationOrder(
       input.integrationOrder,
-      this.store.nodes(plan.id),
+      planWorkNodes(this.store, plan.id),
     ).map((taskID) => {
       if (taskID === command.taskID) return descendantCommit
       const other = this.store.nodes(plan.id).find((candidate) => candidate.task_id === taskID)
