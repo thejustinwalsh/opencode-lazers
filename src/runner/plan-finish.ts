@@ -19,6 +19,7 @@ import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { checkSucceeded } from "./checks.ts"
 import { PlanInput } from "./schema.ts"
 import { planWorkDecision, remainingIntegrationOrder } from "./plan-machine.ts"
+import { planWorkNodes } from "./task-cancel.ts"
 import type { NodeRow, PlanRow } from "./store.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import type { CheckActivities } from "./check-activities.ts"
@@ -163,7 +164,7 @@ export class PlanFinish {
       current.version !== plan.version ||
       planWorkDecision(
         {
-          nodes: this.store.nodes(plan.id),
+          nodes: planWorkNodes(this.store, plan.id),
           selected: 0,
           outstanding: 0,
           reservations: 0,
@@ -178,7 +179,7 @@ export class PlanFinish {
     const input = PlanInput.parse(JSON.parse(plan.body))
     input.integrationOrder = remainingIntegrationOrder(
       input.integrationOrder,
-      this.store.nodes(plan.id),
+      planWorkNodes(this.store, plan.id),
     )
     const finishInputs = await this.prepareFinishInputs(plan, input)
     if (!finishInputs) return undefined

@@ -15,7 +15,7 @@ import {
 } from "./plan-machine.ts"
 import type { PlanRow, NodeRow, AttemptRow } from "./store.ts"
 import { selectSchedulingCandidates } from "./scheduling-selection.ts"
-import { pendingTaskCancel } from "./task-cancel.ts"
+import { pendingTaskCancel, planWorkNodes } from "./task-cancel.ts"
 import type { SchedulingReservation } from "./scheduling-selection.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import {
@@ -255,7 +255,7 @@ export class PlanStep {
         )
       const current = this.store.plan(planID)!
       const next = reconcilePlanWork(current.state, {
-        nodes,
+        nodes: planWorkNodes(this.store, planID),
         reason: current.reason,
         selected: 0,
         outstanding: 0,
@@ -360,7 +360,7 @@ export class PlanStep {
       const current = this.store.plan(planID)!
       const decision = planWorkDecision(
         {
-          nodes: this.store.nodes(planID),
+          nodes: planWorkNodes(this.store, planID),
           selected: 0,
           outstanding: this.store
             .attempts(planID)
@@ -680,7 +680,7 @@ export class PlanStep {
       .filter((attempt) => ["preparing", "running", "verifying"].includes(attempt.state))
     let decision = planWorkDecision(
       {
-        nodes,
+        nodes: planWorkNodes(this.store, plan.id),
         selected: selected.length,
         outstanding: outstanding.length,
         reservations: selection.holds.size,
@@ -737,7 +737,7 @@ export class PlanStep {
     }
     decision = planWorkDecision(
       {
-        nodes: this.store.nodes(plan.id),
+        nodes: planWorkNodes(this.store, plan.id),
         selected: 0,
         outstanding: this.store
           .attempts(plan.id)
