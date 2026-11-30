@@ -6,13 +6,13 @@ owner, task acceptance gate or model-route fallback.
 
 ## Reconciliation
 
-| Existing authority | Extension |
-| --- | --- |
-| `delivery/records.ts`, immutable exposure receipts | Future optional trials use task/revision SHA-256 partitioning (`selective-randomized-v2`, probability 0.5). Legacy alternation stays observational. Required instructions and rescue guidance are never withheld. |
-| `delivery/evidence.ts`, runner nodes/checks/attempts/transitions | Re-read 100 deliveries per service tick, cycling for late outcomes. One task/revision is one unit, not one check, repair or repeated tool read. Missing/truncated/unfinished checks remain unresolved. |
-| Gambits schema, `TaskRepository.atomic` | Append outcome fact versions; update only derived current pointers. Persist evaluator summaries, exact source-version links and XState eligibility changes in one transaction. Native/task/exposure history is untouched. |
+| Existing authority                                                            | Extension                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delivery/records.ts`, immutable exposure receipts                            | Future optional trials use task/revision SHA-256 partitioning (`selective-randomized-v2`, probability 0.5). Legacy alternation stays observational. Required instructions and rescue guidance are never withheld.                |
+| `delivery/evidence.ts`, runner nodes/checks/attempts/transitions              | Re-read 100 deliveries per service tick, cycling for late outcomes. One task/revision is one unit, not one check, repair or repeated tool read. Missing/truncated/unfinished checks remain unresolved.                           |
+| Gambits schema, `TaskRepository.atomic`                                       | Append outcome fact versions; update only derived current pointers. Persist evaluator summaries, exact source-version links and XState eligibility changes in one transaction. Native/task/exposure history is untouched.        |
 | Existing weekly due time, shared scheduler participant and delegated capacity | Claim the due time transactionally, snapshot review input, queue at most one run. Unchanged inputs create a completed skip receipt without native/capacity work. Off cancels maintenance through the existing cancellation path. |
-| Existing native session/input IDs | Replay saved review bytes. Reconcile a rejected effect before releasing admission: authoritative absence/missing input releases; an unreadable or admitted input preserves intent. |
+| Existing native session/input IDs                                             | Replay saved review bytes. Reconcile a rejected effect before releasing admission: authoritative absence/missing input releases; an unreadable or admitted input preserves intent.                                               |
 
 Context identity includes project, immutable candidate revision, exact package/API/
 path applicability, exact provider/model/effort, trigger, attempt base commit,
