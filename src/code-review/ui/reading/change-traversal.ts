@@ -54,7 +54,7 @@ export function createChangeTraversal() {
       : undefined
 
   const step = async (input: TraversalInput) => {
-    const origin = input.selection ?? reachedOrigin(input) ?? input.reading
+    const origin = originOf(input)
     const currentPath = origin?.path ?? (input.topPath || input.session.files()[0]?.path)
     if (!currentPath) return
 
@@ -71,7 +71,15 @@ export function createChangeTraversal() {
       signal: input.signal,
       ...(afterPath ? { afterPath } : {}),
     })
-    if (request !== revision) return
+    if (request === revision) record(input, currentPath, origin, result)
+  }
+
+  const record = (
+    input: TraversalInput,
+    currentPath: string,
+    origin: CodeSelection | undefined,
+    result: Awaited<ReturnType<typeof navigateReviewChange>>,
+  ) => {
     if (!input.isCurrent()) {
       cursor = undefined
       return
@@ -80,6 +88,9 @@ export function createChangeTraversal() {
       reached = { session: input.session, handle: input.handle, selection: result.selection }
     cursor = nextCursor(input, currentPath, origin, result)
   }
+
+  const originOf = (input: TraversalInput) =>
+    input.selection ?? reachedOrigin(input) ?? input.reading
 
   return { reset, moved, step }
 }
