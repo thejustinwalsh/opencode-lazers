@@ -1,3 +1,5 @@
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
@@ -51,6 +53,7 @@ function fixture() {
   ])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(temporary, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   repositories.push(repository)
   const proposal = validProposal()
   proposal.objective = "Implement the startup recovery fixture"
