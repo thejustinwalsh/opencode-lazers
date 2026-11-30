@@ -405,7 +405,8 @@ test("a newer partial result carries all prior reviewable artifacts while a thir
     ),
   ).toBe(true)
   expect(f.sessions.get(attempts[2]!.session_id)!.busy).toBe(true)
-  expect(f.inbox.get("owner")).toHaveLength(1)
+  const recipient = f.store.plan(f.receipt.planID)!.owner
+  expect(f.inbox.get(recipient)?.map((entry) => entry.id)).toEqual([f.notifications.at(-1)!.id])
 })
 
 test("legacy partial notices for distinct tasks cannot silently replace one another", async () => {
@@ -437,8 +438,9 @@ test("legacy partial notices for distinct tasks cannot silently replace one anot
     (f.store.detail(f.receipt.planID).delivery as { state: string }[]).map((row) => row.state),
   ).toEqual(["delivered", "delivered"])
   // Distinct tasks are both reported, in the one notice the Architect receives.
-  expect(f.inbox.get("owner")).toHaveLength(1)
   expect(f.notifications).toHaveLength(1)
+  const recipient = f.store.plan(f.receipt.planID)!.owner
+  expect(f.inbox.get(recipient)?.map((entry) => entry.id)).toEqual([f.notifications[0]!.id])
   expect(f.notifications[0]!.text).toContain("artifact-0")
   expect(f.notifications[0]!.text).toContain("artifact-1")
 })
@@ -1118,12 +1120,15 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
     expect(outbox.find((row) => JSON.parse(row.payload).status === "integrated")?.state).toBe(
       "delivered",
     )
-    expect(f.inbox.get("owner")?.map((entry) => entry.id)).toEqual([
-      "msg_user_keep",
-      "msg_worker_keep",
-      "msg_foreign_keep",
-      outbox.find((row) => JSON.parse(row.payload).status === "integrated")!.message_id,
-    ])
+    const recipient = f.store.plan(f.receipt.planID)!.owner
+    const integratedID = outbox.find(
+      (row) => JSON.parse(row.payload).status === "integrated",
+    )!.message_id
+    const unrelated = ["msg_user_keep", "msg_worker_keep", "msg_foreign_keep"]
+    expect(f.inbox.get("owner")?.map((entry) => entry.id)).toEqual(
+      recipient === "owner" ? [...unrelated, integratedID] : unrelated,
+    )
+    expect(f.inbox.get(recipient)?.filter((entry) => entry.id === integratedID)).toHaveLength(1)
     const removals = f.store
       .effects(f.receipt.planID)
       .filter((effect) => effect.kind === "worktree-remove")
