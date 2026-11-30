@@ -227,7 +227,7 @@ export class Cancellation {
         },
       })
     if (promptCompleted) {
-      this.workerEvent(plan, attempt, "WORKER_STARTED", fence)
+      this.workerEvent(plan, attempt, "WORKER_STARTED", fence, undefined, session.turn?.inputID)
       this.workerEvent(
         plan,
         attempt,

@@ -131,6 +131,21 @@ test("retained repair carries an owned captured synthetic terminal input through
   expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(originalSessionCount)
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(2)
   expect(worker.messages.some((message) => message.id === nativeInputID)).toBe(true)
+  const lifetimes = () =>
+    f.store.activityEvents(planID, task.id, {
+      events: ["WORKER_STARTED", "WORKER_STOPPED"],
+      payload: { attemptID: original.id },
+    })
+  expect(lifetimes().map((entry) => entry.event)).toEqual([
+    "WORKER_STARTED",
+    "WORKER_STOPPED",
+    "WORKER_STARTED",
+  ])
+  expect(JSON.parse(lifetimes().at(-1)!.payload).inputID).toBe(dispatched.message_id)
+  worker.busy = true
+  worker.turn = { inputID: dispatched.message_id, state: "pending" }
+  await f.runtime.tick()
+  expect(lifetimes()).toHaveLength(3)
 })
 
 test("an independent sibling verification hold does not invalidate a retained repair", async () => {

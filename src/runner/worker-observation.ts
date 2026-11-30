@@ -68,26 +68,35 @@ export class WorkerObservation {
     outcome?: HostSession["outcome"] | "cancelled",
     inputID?: string | null,
   ) {
-    const previous = this.store.latestTransition<{
-      attemptID?: string
-      outcome?: HostSession["outcome"] | "cancelled"
-      inputID?: string
-    }>(plan.id, attempt.task_id, event)
-    if (
-      previous?.attemptID === attempt.id &&
-      (event === "WORKER_STARTED" || (previous.outcome === outcome && previous.inputID === inputID))
-    )
-      return
-    this.store.fenced(this.owner, fence, () =>
+    this.store.fenced(this.owner, fence, () => {
+      const previous = this.store.activityEvents(plan.id, attempt.task_id, {
+        events: ["WORKER_STARTED", "WORKER_STOPPED"],
+        payload: { attemptID: attempt.id },
+        newest: true,
+        limit: 1,
+      })[0]
+      const last = previous
+        ? (JSON.parse(previous.payload) as { inputID?: string; outcome?: string })
+        : undefined
+      const observedInputID =
+        inputID ?? (event === "WORKER_STARTED" ? attempt.message_id : undefined)
+      if (
+        event === "WORKER_STARTED"
+          ? previous?.event === "WORKER_STARTED" || last?.inputID === observedInputID
+          : previous?.event === "WORKER_STOPPED" &&
+            last?.outcome === outcome &&
+            last?.inputID === observedInputID
+      )
+        return
       this.store.record(plan.id, attempt.task_id, event, {
         attemptID: attempt.id,
         sessionID: attempt.session_id,
         workspace: attempt.workspace,
         observedAt: Date.now(),
         ...(outcome ? { outcome } : {}),
-        ...(inputID ? { inputID } : {}),
-      }),
-    )
+        ...(observedInputID ? { inputID: observedInputID } : {}),
+      })
+    })
   }
 
   attemptSettlementObservation(
