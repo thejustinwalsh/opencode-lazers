@@ -39,32 +39,31 @@ function replaceable(row: OutboxRow) {
   }
 }
 
+function outcomeTaskIDs(row: OutboxRow): string[] {
+  try {
+    const payload = JSON.parse(row.payload) as {
+      taskID?: unknown
+      taskIDs?: unknown
+      reviewableTasks?: unknown
+    }
+    const taskIDs = new Set<string>()
+    if (typeof payload.taskID === "string") taskIDs.add(payload.taskID)
+    if (Array.isArray(payload.taskIDs))
+      for (const taskID of payload.taskIDs) if (typeof taskID === "string") taskIDs.add(taskID)
+    if (Array.isArray(payload.reviewableTasks))
+      for (const task of payload.reviewableTasks)
+        if (typeof task === "object" && task && "taskID" in task && typeof task.taskID === "string")
+          taskIDs.add(task.taskID)
+    return [...taskIDs]
+  } catch {
+    // Malformed notices are handled by the normal delivery path; they do not define affinity.
+    return []
+  }
+}
+
 /** Task-scoped outcome fields define the stream; plan-wide notices intentionally do not. */
 function outcomeStream(plan: PlanRow, rows: readonly OutboxRow[]) {
-  const taskIDs = new Set<string>()
-  for (const row of rows) {
-    try {
-      const payload = JSON.parse(row.payload) as {
-        taskID?: unknown
-        taskIDs?: unknown
-        reviewableTasks?: unknown
-      }
-      if (typeof payload.taskID === "string") taskIDs.add(payload.taskID)
-      if (Array.isArray(payload.taskIDs))
-        for (const taskID of payload.taskIDs) if (typeof taskID === "string") taskIDs.add(taskID)
-      if (Array.isArray(payload.reviewableTasks))
-        for (const task of payload.reviewableTasks)
-          if (
-            typeof task === "object" &&
-            task &&
-            "taskID" in task &&
-            typeof task.taskID === "string"
-          )
-            taskIDs.add(task.taskID)
-    } catch {
-      // Malformed notices are handled by the normal delivery path; they do not define affinity.
-    }
-  }
+  const taskIDs = new Set(rows.flatMap(outcomeTaskIDs))
   if (!taskIDs.size) return undefined
   const carrier = rows.toSorted((left, right) => right.sequence - left.sequence)[0]
   if (!carrier) return undefined
@@ -149,11 +148,11 @@ export class OutcomeDelivery {
   /** Concise seed for a newly created stream; full contracts remain behind lz-get-task. */
   private freshArchitectStreamContext(plan: PlanRow, taskIDs: readonly string[]) {
     const nodes = new Map(this.runtime.store.nodes(plan.id).map((node) => [node.task_id, node]))
-    const attempts = this.runtime.store.attempts(plan.id)
     const tasks = taskIDs.map((taskID) => {
       const task = this.runtime.store.repository.get(taskID)
       const node = nodes.get(taskID)
-      const attempt = attempts.filter((candidate) => candidate.task_id === taskID).at(-1)
+      const attemptID = this.runtime.store.latestAttemptID(plan.id, taskID)
+      const attempt = attemptID ? this.runtime.store.attempt(attemptID) : undefined
       const objective = task?.proposal.objective.replace(/\s+/g, " ").trim().slice(0, 240)
       return [
         `- ${taskID}: ${objective || "read the current task contract"}`,
@@ -281,6 +280,51 @@ export class OutcomeDelivery {
       else current.push(message)
     }
     return current
+  }
+
+  /** Partition task outcomes into dependency-connected streams before Architect routing. */
+  private partitionRows(plan: PlanRow, rows: readonly OutboxRow[]) {
+    const parent = new Map<string, string>()
+    const find = (id: string): string => {
+      const current = parent.get(id)
+      if (!current || current === id) return current ?? id
+      const root = find(current)
+      parent.set(id, root)
+      return root
+    }
+    const add = (id: string) => {
+      if (!parent.has(id)) parent.set(id, id)
+    }
+    const union = (left: string, right: string) => {
+      add(left)
+      add(right)
+      const leftRoot = find(left)
+      const rightRoot = find(right)
+      if (leftRoot !== rightRoot) parent.set(rightRoot, leftRoot)
+    }
+    const taskIDsByRow = rows.map((row) => outcomeTaskIDs(row))
+    for (const taskIDs of taskIDsByRow) for (const taskID of taskIDs) add(taskID)
+    for (const taskIDs of taskIDsByRow)
+      for (const taskID of taskIDs.slice(1)) union(taskIDs[0]!, taskID)
+    try {
+      const dependencies = (
+        JSON.parse(plan.body) as {
+          dependencies?: Array<{ prerequisite?: unknown; successor?: unknown }>
+        }
+      ).dependencies
+      for (const edge of dependencies ?? [])
+        if (typeof edge.prerequisite === "string" && typeof edge.successor === "string")
+          union(edge.prerequisite, edge.successor)
+    } catch {
+      // Direct task IDs still partition safely when the plan graph cannot be read.
+    }
+    const groups = new Map<string, OutboxRow[]>()
+    for (const [index, row] of rows.entries()) {
+      const taskIDs = taskIDsByRow[index]!
+      const key = taskIDs.length ? `task:${find(taskIDs[0]!)}` : "plan"
+      groups.set(key, [...(groups.get(key) ?? []), row])
+    }
+    return [...groups.values()]
   }
 
   /** The live Architect for a plan, replacing a lost one; undefined leaves the notices queued. */
@@ -605,96 +649,102 @@ export class OutcomeDelivery {
         const plan = this.runtime.store.plan(planID)
         if (!plan) return
         const all = await this.currentRows(ordered, plan, fence)
-        // A recovery bundle is addressed to the Architect it chose; it never follows the plan's owner.
-        const current: OutboxRow[] = []
-        for (const row of all) {
-          if (!isRecoveryBundleRow(row)) {
-            current.push(row)
-            continue
+        for (const partition of this.partitionRows(plan, all)) {
+          // A recovery bundle is addressed to the Architect it chose; it never follows the plan's owner.
+          const current: OutboxRow[] = []
+          for (const row of partition) {
+            if (!isRecoveryBundleRow(row)) {
+              current.push(row)
+              continue
+            }
+            const session = await this.runtime.host.session(row.session_id)
+            if (this.runtime.validArchitect(session))
+              sessions.set(session.id, [...(sessions.get(session.id) ?? []), row])
+            else
+              this.outcomeState(
+                row,
+                "superseded",
+                { kind: "recovery-bundle-architect-unavailable" },
+                "OUTCOME_SUPERSEDED",
+                fence,
+              )
           }
-          const session = await this.runtime.host.session(row.session_id)
-          if (this.runtime.validArchitect(session))
-            sessions.set(session.id, [...(sessions.get(session.id) ?? []), row])
-          else
-            this.outcomeState(
-              row,
-              "superseded",
-              { kind: "recovery-bundle-architect-unavailable" },
-              "OUTCOME_SUPERSEDED",
+          if (!current.length) continue
+          let target: HostSession | undefined = await this.architect(plan)
+          if (!target) {
+            retry = true
+            this.hold(
+              current,
+              "OUTCOME_NO_ARCHITECT",
+              { owner: plan.owner, reason: "No live Architect could be found or created" },
               fence,
             )
-        }
-        if (!current.length) return
-        let target: HostSession | undefined = await this.architect(plan)
-        if (!target) {
-          retry = true
-          this.hold(
-            current,
-            "OUTCOME_NO_ARCHITECT",
-            { owner: plan.owner, reason: "No live Architect could be found or created" },
-            fence,
-          )
-          return
-        }
-        // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
-        // Architect is replaced and the notices follow the plan to its successor. An idle
-        // Architect that already has the news is left alone.
-        const stream = outcomeStream(plan, current)
-        let route = await this.runtime.architectRouteForPlan(plan, target, stream)
-        let streamCreated = false
-        if (route.sessionID && route.sessionID !== target.id) {
-          const candidate = await this.runtime.host.session(route.sessionID)
-          if (this.runtime.validArchitect(candidate)) {
-            if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
-            else target = (await this.architect(plan)) ?? target
+            continue
           }
-          route = await this.runtime.architectRouteForPlan(plan, target, stream)
-        }
-        if (route.action === "fresh" && stream) {
-          const created = await this.runtime.createArchitectStream(plan, target, stream)
-          if (created) {
-            target = created
-            streamCreated = true
+          // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
+          // Architect is replaced and the notices follow the plan to its successor. An idle
+          // Architect that already has the news is left alone.
+          const stream = outcomeStream(plan, current)
+          let route = await this.runtime.architectRouteForPlan(plan, target, stream)
+          let streamCreated = false
+          if (route.sessionID && route.sessionID !== target.id) {
+            const candidate = await this.runtime.host.session(route.sessionID)
+            if (this.runtime.validArchitect(candidate)) {
+              if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
+              else target = (await this.architect(plan)) ?? target
+            }
+            route = await this.runtime.architectRouteForPlan(plan, target, stream)
+          }
+          if (route.action === "fresh" && stream) {
+            const created = await this.runtime.createArchitectStream(plan, target, stream)
+            if (created) {
+              target = created
+              streamCreated = true
+              freshStreamContexts.set(
+                target.id,
+                this.freshArchitectStreamContext(plan, stream.taskIDs),
+              )
+              route = await this.runtime.architectRouteForPlan(plan, target, stream)
+            }
+          }
+          // A process can stop after native creation/adoption but before notify. On retry the
+          // durable stream metadata routes here as `initial`; seed that first delivery again.
+          if (
+            route.action === "reuse" &&
+            route.reason === "initial" &&
+            stream &&
+            target.metadata?.lazersStreamTaskIDs
+          )
             freshStreamContexts.set(
               target.id,
               this.freshArchitectStreamContext(plan, stream.taskIDs),
             )
-            route = await this.runtime.architectRouteForPlan(plan, target, stream)
+          this.runtime.recordArchitectRoute(plan, route, target)
+          if (
+            route.action === "fresh" &&
+            !streamCreated &&
+            (await this.runtime.considerArchitectRenewal(plan, target, fence))
+          ) {
+            // Committed: the notices now belong to the successor. Otherwise they wait for the
+            // renewal to settle; a deferred renewal does not retry for the same idle turn.
+            if (this.runtime.store.plan(plan.id)?.owner !== target.id) renewed = true
+            else if (
+              !this.runtime.store
+                .architectRenewalForSource(target.id)
+                ?.error?.startsWith(RENEWAL_SUCCESSOR_REFUSED)
+            )
+              retry = true
+            else {
+              // No successor could be created: the live predecessor keeps the plan and its news.
+              const rows = this.retarget(current, target.id)
+              if (rows.length)
+                sessions.set(target.id, [...(sessions.get(target.id) ?? []), ...rows])
+            }
+            continue
           }
+          const rows = this.retarget(current, target.id)
+          if (rows.length) sessions.set(target.id, [...(sessions.get(target.id) ?? []), ...rows])
         }
-        // A process can stop after native creation/adoption but before notify. On retry the
-        // durable stream metadata routes here as `initial`; seed that first delivery again.
-        if (
-          route.action === "reuse" &&
-          route.reason === "initial" &&
-          stream &&
-          target.metadata?.lazersStreamTaskIDs
-        )
-          freshStreamContexts.set(target.id, this.freshArchitectStreamContext(plan, stream.taskIDs))
-        this.runtime.recordArchitectRoute(plan, route, target)
-        if (
-          route.action === "fresh" &&
-          !streamCreated &&
-          (await this.runtime.considerArchitectRenewal(plan, target, fence))
-        ) {
-          // Committed: the notices now belong to the successor. Otherwise they wait for the
-          // renewal to settle; a deferred renewal does not retry for the same idle turn.
-          if (this.runtime.store.plan(plan.id)?.owner !== target.id) renewed = true
-          else if (
-            !this.runtime.store
-              .architectRenewalForSource(target.id)
-              ?.error?.startsWith(RENEWAL_SUCCESSOR_REFUSED)
-          )
-            retry = true
-          else {
-            // No successor could be created: the live predecessor keeps the plan and its news.
-            const rows = this.retarget(current, target.id)
-            if (rows.length) sessions.set(target.id, [...(sessions.get(target.id) ?? []), ...rows])
-          }
-          return
-        }
-        const rows = this.retarget(current, target.id)
-        if (rows.length) sessions.set(target.id, [...(sessions.get(target.id) ?? []), ...rows])
       })
     }
     for (const [sessionID, rows] of sessions)

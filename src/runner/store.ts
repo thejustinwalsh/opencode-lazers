@@ -4584,6 +4584,22 @@ export class RunnerStore {
         .all(planID),
     )
   }
+  /** Read one attempt from the current project without loading the plan history. */
+  attempt(attemptID: string): AttemptRow | undefined {
+    return (
+      this.read((db) =>
+        db
+          .query<AttemptRow, [string, string]>(
+            `SELECT a.id,a.plan_id,a.task_id,a.number,a.session_id,a.message_id,a.workspace,
+                    a.base_commit,a.artifact,a.policy,a.state,a.started_at,a.token_count,
+                    a.tool_count,a.retry_count,a.cost
+             FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
+             WHERE a.id=? AND p.project_directory=?`,
+          )
+          .get(attemptID, this.repository.projectDirectory),
+      ) ?? undefined
+    )
+  }
   /** The id of the project's plan that holds this attempt: one indexed read, no plan body. */
   planIDOfAttempt(attemptID: string): string | null {
     return (

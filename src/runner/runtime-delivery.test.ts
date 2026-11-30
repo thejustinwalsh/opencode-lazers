@@ -398,6 +398,99 @@ test("queued outcomes follow an archived Architect to its replacement as one not
   expect(rows.every((row) => row.session_id === owner)).toBe(true)
 })
 
+test("independent task outcomes in one plan use distinct Architect streams", async () => {
+  const now = 2_000_000_500_000
+  const f = fixture({
+    independent: true,
+    delayed: true,
+    now: () => now,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const plan = f.store.plan(f.receipt.planID)!
+  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
+  for (const [suffix, task, artifact] of [
+    ["a", f.tasks[0]!, "artifact-a"],
+    ["b", f.tasks[1]!, "artifact-b"],
+  ] as const)
+    f.store.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
+        )
+        .run(
+          `task-outcome-${suffix}`,
+          plan.id,
+          "owner",
+          `task-outcome-${suffix}-message`,
+          JSON.stringify({
+            planID: plan.id,
+            version: plan.version,
+            status: "task-accepted",
+            taskID: task.id,
+            artifact,
+          }),
+          JSON.stringify({ lazersKind: "runner-outcome" }),
+        ),
+    )
+  await f.runtime.tick()
+  const fresh = f.notifications.filter((notice) =>
+    notice.text.startsWith("LAZERS fresh Architect stream"),
+  )
+  expect(new Set(fresh.map((notice) => notice.sessionID)).size).toBe(2)
+  expect(fresh.some((notice) => notice.text.includes("Write a.txt"))).toBe(true)
+  expect(fresh.some((notice) => notice.text.includes("Write b.txt"))).toBe(true)
+})
+
+test("dependent task outcomes reuse the same Architect stream", async () => {
+  const now = 2_000_000_510_000
+  const f = fixture({
+    delayed: true,
+    now: () => now,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const plan = f.store.plan(f.receipt.planID)!
+  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
+  const addOutcome = (suffix: string, task: (typeof f.tasks)[number], artifact: string) =>
+    f.store.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
+        )
+        .run(
+          `dependent-outcome-${suffix}`,
+          plan.id,
+          "owner",
+          `dependent-outcome-${suffix}-message`,
+          JSON.stringify({
+            planID: plan.id,
+            version: plan.version,
+            status: "task-accepted",
+            taskID: task.id,
+            artifact,
+          }),
+          JSON.stringify({ lazersKind: "runner-outcome" }),
+        ),
+    )
+  addOutcome("a", f.tasks[0]!, "artifact-a")
+  await f.runtime.tick()
+  const first = f.notifications.find((notice) =>
+    notice.text.startsWith("LAZERS fresh Architect stream"),
+  )!
+  addOutcome("b", f.tasks[1]!, "artifact-b")
+  await f.runtime.tick()
+  const fresh = f.notifications.filter((notice) =>
+    notice.text.startsWith("LAZERS fresh Architect stream"),
+  )
+  expect(fresh).toHaveLength(2)
+  expect(fresh[1]!.sessionID).toBe(first.sessionID)
+})
+
 test("an interrupted worker resumes without an Architect command", async () => {
   const f = fixture({
     autoResume: true,
