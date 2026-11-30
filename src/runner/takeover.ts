@@ -272,7 +272,20 @@ export class TakeoverExecution {
 
   /** Cancel every open takeover of a plan, inside the caller's transaction (plan cancellation). */
   cancelForPlan(planID: string, reason: string) {
-    for (const row of this.open(planID)) {
+    this.cancelOpen(this.open(planID), planID, reason)
+  }
+
+  /** Cancel the open takeovers of one task, inside the caller's transaction (task cancellation). */
+  cancelForTask(planID: string, taskID: string, reason: string) {
+    this.cancelOpen(
+      this.open(planID).filter((row) => row.task_id === taskID),
+      planID,
+      reason,
+    )
+  }
+
+  private cancelOpen(rows: readonly TakeoverRow[], planID: string, reason: string) {
+    for (const row of rows) {
       const changed = this.deps.store.atomic(
         (db) =>
           db
