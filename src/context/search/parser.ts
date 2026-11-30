@@ -5,8 +5,7 @@ import {
   type InternalSymbolFact,
 } from "../../code-review/symbols/worker-protocol.ts"
 import { runSymbolWorkerBatch } from "../../code-review/symbols/worker-client.ts"
-
-const MAX_SOURCE_BYTES = 512 * 1024
+import { MAX_SOURCE_BYTES } from "../source.ts"
 
 type ParseResult = {
   indexID: string

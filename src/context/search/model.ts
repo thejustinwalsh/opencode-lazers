@@ -27,12 +27,12 @@ export const DEFAULT_LIMIT = 8
 export const MAX_FILES = 2_000
 export const MAX_TOTAL_SOURCE_BYTES = 32 * 1024 * 1024
 export const MAX_SCANNED_SYMBOLS = 500_000
-export const MAX_RANKED_CANDIDATES = 100
+const MAX_RANKED_CANDIDATES = 100
 export const SEARCH_CONTEXT_CHARS = 8_192
 export const EXPANSION_CONTEXT_CHARS = 32_000
 export const FACT_PAGE = 100
 
-export const HitReferenceSchema = z.strictObject({
+const HitReferenceSchema = z.strictObject({
   version: z.literal(1),
   workspaceID: z.string().regex(/^[0-9a-f]{64}$/),
   selectionID: z.string().regex(/^[0-9a-f]{64}$/),

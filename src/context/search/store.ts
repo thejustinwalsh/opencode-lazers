@@ -23,6 +23,106 @@ const MAX_STORED_SYMBOLS = 500_000
 const MAX_INDEX_BYTES = 2_000_000
 const MAX_STORED_FACT_BYTES = 32 * 1024 * 1024
 const MAX_PAGE = 100
+type PruneRow = {
+  fact_id: string
+  symbol_count: number
+  fact_bytes: number
+  last_used_at: number
+}
+type IndexCursor = { lastUsedAt: number; factID: string }
+type PruneTotals = { indexes: number; symbols: number; bytes: number }
+
+function indexPage(db: Database, projectDirectory: string, cursor?: IndexCursor): PruneRow[] {
+  if (cursor)
+    return db
+      .query<PruneRow, [string, number, number, string, number]>(
+        `SELECT fact_id,symbol_count,fact_bytes,last_used_at
+         FROM context_source_search_indexes
+         WHERE project_directory=? AND
+           (last_used_at < ? OR (last_used_at = ? AND fact_id < ?))
+         ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
+      )
+      .all(projectDirectory, cursor.lastUsedAt, cursor.lastUsedAt, cursor.factID, MAX_PAGE)
+  return db
+    .query<PruneRow, [string, number]>(
+      `SELECT fact_id,symbol_count,fact_bytes,last_used_at
+       FROM context_source_search_indexes
+       WHERE project_directory=?
+       ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
+    )
+    .all(projectDirectory, MAX_PAGE)
+}
+
+function retainIndex(row: PruneRow, totals: PruneTotals): boolean {
+  if (
+    totals.indexes >= MAX_INDEXES ||
+    totals.symbols + row.symbol_count > MAX_STORED_SYMBOLS ||
+    totals.bytes + row.fact_bytes > MAX_STORED_FACT_BYTES
+  )
+    return false
+  totals.indexes++
+  totals.symbols += row.symbol_count
+  totals.bytes += row.fact_bytes
+  return true
+}
+
+function deleteIndex(db: Database, projectDirectory: string, factID: string): void {
+  db.query(`DELETE FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?`).run(
+    projectDirectory,
+    factID,
+  )
+}
+
+function protectedTotals(
+  db: Database,
+  projectDirectory: string,
+  protectedFactID: string,
+): PruneTotals {
+  const row = db
+    .query<{ symbol_count: number; fact_bytes: number }, [string, string]>(
+      `SELECT symbol_count,fact_bytes FROM context_source_search_indexes
+       WHERE project_directory=? AND fact_id=?`,
+    )
+    .get(projectDirectory, protectedFactID)
+  return {
+    indexes: row ? 1 : 0,
+    symbols: row?.symbol_count ?? 0,
+    bytes: row?.fact_bytes ?? 0,
+  }
+}
+
+function pruneIndexPage(
+  db: Database,
+  projectDirectory: string,
+  protectedFactID: string,
+  totals: PruneTotals,
+  cursor?: IndexCursor,
+): { cursor?: IndexCursor; hasMore: boolean } {
+  const rows = indexPage(db, projectDirectory, cursor)
+  for (const row of rows) {
+    if (row.fact_id === protectedFactID || retainIndex(row, totals)) continue
+    deleteIndex(db, projectDirectory, row.fact_id)
+  }
+  const last = rows.at(-1)
+  return {
+    ...(last ? { cursor: { lastUsedAt: last.last_used_at, factID: last.fact_id } } : {}),
+    hasMore: rows.length === MAX_PAGE,
+  }
+}
+
+function pruneIndexes(
+  db: Database,
+  projectDirectory: string,
+  protectedFactID: string,
+  totals: PruneTotals,
+): void {
+  let cursor: IndexCursor | undefined
+  while (true) {
+    const page = pruneIndexPage(db, projectDirectory, protectedFactID, totals, cursor)
+    if (!page.hasMore || !page.cursor) return
+    cursor = page.cursor
+  }
+}
 
 export function installContextSourceSearchSchema(db: Database): void {
   db.exec(`
@@ -204,76 +304,8 @@ export class ContextSourceSearchStore {
   }
 
   private prune(db: Database, protectedFactID: string): void {
-    const protectedRow = db
-      .query<{ symbol_count: number; fact_bytes: number }, [string, string]>(
-        `SELECT symbol_count,fact_bytes FROM context_source_search_indexes
-         WHERE project_directory=? AND fact_id=?`,
-      )
-      .get(this.repository.projectDirectory, protectedFactID)
-    let retainedIndexes = protectedRow ? 1 : 0
-    let retainedSymbols = protectedRow?.symbol_count ?? 0
-    let retainedBytes = protectedRow?.fact_bytes ?? 0
-    let cursor: { lastUsedAt: number; factID: string } | undefined
-    while (true) {
-      const rows = cursor
-        ? db
-            .query<
-              {
-                fact_id: string
-                symbol_count: number
-                fact_bytes: number
-                last_used_at: number
-              },
-              [string, number, number, string, number]
-            >(
-              `SELECT fact_id,symbol_count,fact_bytes,last_used_at
-               FROM context_source_search_indexes
-               WHERE project_directory=? AND
-                 (last_used_at < ? OR (last_used_at = ? AND fact_id < ?))
-               ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
-            )
-            .all(
-              this.repository.projectDirectory,
-              cursor.lastUsedAt,
-              cursor.lastUsedAt,
-              cursor.factID,
-              MAX_PAGE,
-            )
-        : db
-            .query<
-              {
-                fact_id: string
-                symbol_count: number
-                fact_bytes: number
-                last_used_at: number
-              },
-              [string, number]
-            >(
-              `SELECT fact_id,symbol_count,fact_bytes,last_used_at
-               FROM context_source_search_indexes
-               WHERE project_directory=?
-               ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
-            )
-            .all(this.repository.projectDirectory, MAX_PAGE)
-      if (rows.length === 0) break
-      for (const row of rows) {
-        cursor = { lastUsedAt: row.last_used_at, factID: row.fact_id }
-        if (row.fact_id === protectedFactID) continue
-        if (
-          retainedIndexes < MAX_INDEXES &&
-          retainedSymbols + row.symbol_count <= MAX_STORED_SYMBOLS &&
-          retainedBytes + row.fact_bytes <= MAX_STORED_FACT_BYTES
-        ) {
-          retainedIndexes++
-          retainedSymbols += row.symbol_count
-          retainedBytes += row.fact_bytes
-        } else {
-          db.query(
-            `DELETE FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?`,
-          ).run(this.repository.projectDirectory, row.fact_id)
-        }
-      }
-      if (rows.length < MAX_PAGE) break
-    }
+    const projectDirectory = this.repository.projectDirectory
+    const totals = protectedTotals(db, projectDirectory, protectedFactID)
+    pruneIndexes(db, projectDirectory, protectedFactID, totals)
   }
 }

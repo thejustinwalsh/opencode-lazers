@@ -10,12 +10,15 @@ import { git } from "../../../src/runner/artifacts.ts"
 import { TaskRepository } from "../../../src/storage.ts"
 import { ProjectIndex } from "../../../src/context/index.ts"
 import { registerContextTools } from "../../../src/context/tools.ts"
+import { MAX_SOURCE_BYTES } from "../../../src/context/source.ts"
+import { MAX_TOTAL_SOURCE_BYTES } from "../../../src/context/search/model.ts"
 import {
   currentSourceFiles,
   frozenPlanMap,
   freezePlanMap,
   repoMapSource,
 } from "../../../src/context/repo-map-store.ts"
+import { ContextSourceSearchStore } from "../../../src/context/search/store.ts"
 
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
 type Fixture = Awaited<ReturnType<typeof setup>>
@@ -207,6 +210,108 @@ test("fact paging reaches later declarations and code context stays within respo
   expect(expanded.truncated).toBe(true)
 })
 
+test("project fact eviction walks bounded keyset pages past the first hundred indexes", async () => {
+  const fixture = await setup({ "src/index.ts": "export const indexed = true\n" })
+  const store = new ContextSourceSearchStore(fixture.repository)
+  fixture.repository.atomic((db) => {
+    const insert = db.query(
+      `INSERT INTO context_source_search_indexes(
+        project_directory,fact_id,content_hash,producer_version,state,symbol_count,fact_bytes,
+        last_used_at
+      ) VALUES(?,?,?,?,?,?,?,?)`,
+    )
+    for (let index = 0; index < 10_000; index++) {
+      insert.run(
+        fixture.repository.projectDirectory,
+        `fact-${index}`,
+        `hash-${index}`,
+        "producer",
+        "no-grammar",
+        0,
+        0,
+        index,
+      )
+    }
+  })
+
+  store.writeIndex({
+    factID: "protected-fact",
+    contentHash: "current",
+    producerVersion: "producer",
+    state: "no-grammar",
+    facts: [],
+  })
+  const retained = fixture.repository.read(
+    (db) =>
+      db
+        .query<{ count: number }, [string]>(
+          "SELECT count(*) AS count FROM context_source_search_indexes WHERE project_directory=?",
+        )
+        .get(fixture.repository.projectDirectory)!.count,
+  )
+  const oldest = fixture.repository.read((db) =>
+    db
+      .query<{ fact_id: string }, [string, string]>(
+        "SELECT fact_id FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?",
+      )
+      .get(fixture.repository.projectDirectory, "fact-0"),
+  )
+  const newest = fixture.repository.read((db) =>
+    db
+      .query<{ fact_id: string }, [string, string]>(
+        "SELECT fact_id FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?",
+      )
+      .get(fixture.repository.projectDirectory, "fact-9999"),
+  )
+  expect(retained).toBe(10_000)
+  expect(oldest).toBeNull()
+  expect(newest?.fact_id).toBe("fact-9999")
+})
+
+test("source indexing stops before reading beyond its aggregate byte budget", async () => {
+  const fullFileCount = MAX_TOTAL_SOURCE_BYTES / MAX_SOURCE_BYTES
+  const fullSource = `${" ".repeat(MAX_SOURCE_BYTES - 1)}\n`
+  const files = Object.fromEntries([
+    ...Array.from({ length: fullFileCount }, (_, index) => [
+      `src/${String(index).padStart(2, "0")}-large.ts`,
+      fullSource,
+    ]),
+    ["src/zz-over-budget.ts", " "],
+  ])
+  const fixture = await setup(files)
+
+  const result = (await callTool(fixture, "lz-source-search", { query: "absent-query" })).output
+
+  expect(result.metrics.filesRead).toBe(fullFileCount)
+  expect(result.metrics.bytesRead).toBe(MAX_TOTAL_SOURCE_BYTES)
+  expect(result.coverage).toMatchObject({
+    status: "partial",
+    selectedFiles: fullFileCount + 1,
+    scannedFiles: fullFileCount,
+    omittedFiles: 1,
+    reason: "byte-limit",
+  })
+})
+
+test("oversized selected files report byte-limit coverage and do not block later sources", async () => {
+  const fixture = await setup({
+    "src/00-oversized.ts": `//${"x".repeat(MAX_SOURCE_BYTES)}\n`,
+    "src/zz-small.ts": "export const target = true\n",
+  })
+
+  const result = (await callTool(fixture, "lz-source-search", { query: "target" })).output
+
+  expect(result.hits[0]?.source.path).toBe("src/zz-small.ts")
+  expect(result.coverage).toMatchObject({
+    status: "partial",
+    selectedFiles: 2,
+    scannedFiles: 1,
+    omittedFiles: 1,
+    reason: "byte-limit",
+  })
+  expect(result.metrics.bytesRead).toBeLessThan(MAX_SOURCE_BYTES)
+})
+
 test("current content overlays replace stale hits and unchanged parser facts are reused", async () => {
   const fixture = await setup({
     "src/cache.ts": ["export function recoverCache() {", '  return "old-cache"', "}", ""].join(
@@ -303,6 +408,11 @@ test("read permission is checked again for expansion and denied paths never appe
   const deniedSearch = (await callTool(fixture, "lz-source-search", { query: "private-canary" }))
     .output
   expect(deniedSearch.hits).toEqual([])
+  expect(deniedSearch.coverage).toMatchObject({
+    status: "partial",
+    omittedFiles: 1,
+    reason: "permission-denied",
+  })
 
   fixture.denied.clear()
   const result = (await callTool(fixture, "lz-source-search", { query: "private-canary" })).output

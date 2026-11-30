@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { CodeReviewSymbolSchema } from "../../code-review/symbols/contract.ts"
 
 const Hash = z.string().regex(/^[0-9a-f]{64}$/)
 
@@ -8,20 +9,10 @@ export const SourceSearchInputSchema = z.strictObject({
 })
 export type SourceSearchInput = z.infer<typeof SourceSearchInputSchema>
 
-export const SourceSearchRangeSchema = z
-  .strictObject({
-    startLine: z.number().int().positive(),
-    startCol: z.number().int().nonnegative(),
-    endLine: z.number().int().positive(),
-    endCol: z.number().int().nonnegative(),
-  })
-  .refine(
-    ({ startLine, startCol, endLine, endCol }) =>
-      endLine > startLine || (endLine === startLine && endCol >= startCol),
-  )
+export const SourceSearchRangeSchema = CodeReviewSymbolSchema.shape.range
 export type SourceSearchRange = z.infer<typeof SourceSearchRangeSchema>
 
-export const SourceIdentitySchema = z.strictObject({
+const SourceIdentitySchema = z.strictObject({
   id: Hash,
   path: z.string().min(1).max(1024),
   revision: z.string().max(64).nullable(),
@@ -46,7 +37,7 @@ const SourceSearchSymbolSchema = z.strictObject({
   ]),
 })
 
-export const SourceSearchHitSchema = z.strictObject({
+const SourceSearchHitSchema = z.strictObject({
   id: z.string().min(1).max(8192),
   source: SourceIdentitySchema,
   symbol: SourceSearchSymbolSchema.nullable(),
@@ -68,7 +59,9 @@ export const SourceSearchOutputSchema = z.strictObject({
     selectedFiles: z.number().int().nonnegative(),
     scannedFiles: z.number().int().nonnegative(),
     omittedFiles: z.number().int().nonnegative(),
-    reason: z.enum(["source-limit", "byte-limit", "fact-limit", "unreadable-source"]).nullable(),
+    reason: z
+      .enum(["source-limit", "byte-limit", "permission-denied", "fact-limit", "unreadable-source"])
+      .nullable(),
   }),
   metrics: z.strictObject({
     elapsedMs: z.number().nonnegative(),
@@ -94,7 +87,7 @@ export const SourceExpandInputSchema = z.strictObject({
 })
 export type SourceExpandInput = z.infer<typeof SourceExpandInputSchema>
 
-export const SourceExpandResultSchema = z.strictObject({
+const SourceExpandResultSchema = z.strictObject({
   hitID: z.string().min(1).max(8192),
   status: z.enum(["ready", "stale", "denied", "unsupported", "unavailable"]),
   source: SourceIdentitySchema.nullable(),

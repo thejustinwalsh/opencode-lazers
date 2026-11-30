@@ -50,27 +50,36 @@ async function parse(request: SymbolWorkerRequest) {
   }
 }
 
-async function parseBatch(request: SymbolWorkerBatchRequest) {
-  const parsers = new Map<string, Parser>()
+async function parserFor(grammar: SymbolWorkerRequest["grammar"], parsers: Map<string, Parser>) {
+  let parser = parsers.get(grammar)
+  if (!parser) {
+    const language = await Language.load(grammarWasmPath(grammar))
+    parser = new Parser()
+    parser.setLanguage(language)
+    parsers.set(grammar, parser)
+  }
+  return parser
+}
+
+async function parseBatchSources(request: SymbolWorkerBatchRequest, parsers: Map<string, Parser>) {
   const results: {
     indexID: string
     state: "parsed" | "syntax-error"
     facts: InternalSymbolFact[]
   }[] = []
+  for (const source of request.sources) {
+    const parsed = await parseTree(await parserFor(source.grammar, parsers), source)
+    if (!parsed.ok) throw new Error("Invalid symbol worker result")
+    results.push({ indexID: source.indexID, state: parsed.state, facts: parsed.facts })
+  }
+  return results
+}
+
+async function parseBatch(request: SymbolWorkerBatchRequest) {
+  const parsers = new Map<string, Parser>()
   try {
     await Parser.init({ locateFile: () => runtimeWasmPath() })
-    for (const source of request.sources) {
-      let parser = parsers.get(source.grammar)
-      if (!parser) {
-        const language = await Language.load(grammarWasmPath(source.grammar))
-        parser = new Parser()
-        parser.setLanguage(language)
-        parsers.set(source.grammar, parser)
-      }
-      const parsed = await parseTree(parser, source)
-      if (!parsed.ok) throw new Error("Invalid symbol worker result")
-      results.push({ indexID: source.indexID, state: parsed.state, facts: parsed.facts })
-    }
+    const results = await parseBatchSources(request, parsers)
     if (Buffer.byteLength(JSON.stringify(results), "utf8") > 8_000_000)
       throw new Error("symbol batch output capacity exceeded")
     return SymbolWorkerBatchResponseSchema.parse({ ok: true, kind: "batch", results })
@@ -82,26 +91,32 @@ async function parseBatch(request: SymbolWorkerBatchRequest) {
   }
 }
 
-parentPort.once("message", (input: unknown) => {
-  void (async () => {
-    if (typeof input === "object" && input !== null && Reflect.get(input, "kind") === "batch") {
-      let response: ReturnType<typeof SymbolWorkerBatchResponseSchema.parse>
-      try {
-        response = await parseBatch(SymbolWorkerBatchRequestSchema.parse(input))
-      } catch {
-        response = { ok: false, kind: "batch" }
-      }
-      parentPort!.postMessage(response)
-      parentPort!.close()
-      return
-    }
-    let response: ReturnType<typeof SymbolWorkerResponseSchema.parse>
-    try {
-      response = await parse(SymbolWorkerRequestSchema.parse(input))
-    } catch {
-      response = { ok: false }
-    }
-    parentPort!.postMessage(response)
-    parentPort!.close()
-  })()
-})
+async function respondToBatch(input: unknown): Promise<void> {
+  let response: ReturnType<typeof SymbolWorkerBatchResponseSchema.parse>
+  try {
+    response = await parseBatch(SymbolWorkerBatchRequestSchema.parse(input))
+  } catch {
+    response = { ok: false, kind: "batch" }
+  }
+  parentPort!.postMessage(response)
+  parentPort!.close()
+}
+
+async function respondToSingle(input: unknown): Promise<void> {
+  let response: ReturnType<typeof SymbolWorkerResponseSchema.parse>
+  try {
+    response = await parse(SymbolWorkerRequestSchema.parse(input))
+  } catch {
+    response = { ok: false }
+  }
+  parentPort!.postMessage(response)
+  parentPort!.close()
+}
+
+async function handleMessage(input: unknown): Promise<void> {
+  if (typeof input === "object" && input !== null && Reflect.get(input, "kind") === "batch")
+    return await respondToBatch(input)
+  await respondToSingle(input)
+}
+
+parentPort.once("message", (input: unknown) => void handleMessage(input))

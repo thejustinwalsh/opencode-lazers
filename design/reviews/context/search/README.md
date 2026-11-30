@@ -54,8 +54,8 @@ from these retrieval figures.
 ## Bounds and known limits
 
 - A request selects at most 2,000 files and reads at most 32 MiB total; each source read is capped
-  at 512 KiB. Excess sources, bytes, symbol-fact scan limits or unreadable paths are reflected in
-  partial coverage; parser failures remain explicit per hit.
+  at 512 KiB. Excess sources, bytes, symbol-fact scan limits, denied paths or unreadable paths are
+  reflected in partial coverage; parser failures remain explicit per hit.
 - Parsing batches contain at most 16 sources. The fact store is capped at 10,000 index entries,
   500,000 symbols and 32 MiB of serialized fact payload, with at most 10,000 symbols and 2 MiB for
   one entry. Fact reads page 100 rows at a time; query scanning stops after 500,000 facts.

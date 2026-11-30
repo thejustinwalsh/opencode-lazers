@@ -1,39 +1,30 @@
 import { Buffer } from "node:buffer"
 import { performance } from "node:perf_hooks"
 import { SYMBOL_PRODUCER_VERSION } from "../../code-review/symbols/manifest.ts"
-import type { InternalSymbolFact } from "../../code-review/symbols/worker-protocol.ts"
 import { grammarForPath } from "../../code-review/symbols/manifest.ts"
-import { readSource, validSourcePath } from "../source.ts"
+import type { InternalSymbolFact } from "../../code-review/symbols/worker-protocol.ts"
+import { MAX_SOURCE_BYTES, SourceSizeLimitError, readSource, validSourcePath } from "../source.ts"
+import type { SourceSearchInput } from "./contract.ts"
+import { parseSelectedSources } from "./parser.ts"
 import {
   CandidateHeap,
-  FACT_PAGE,
   MAX_FILES,
-  MAX_SCANNED_SYMBOLS,
   MAX_TOTAL_SOURCE_BYTES,
-  SEARCH_CONTEXT_CHARS,
   contentHash,
-  encodeHit,
   fileFactID,
-  fullSourceRange,
-  referenceFor,
-  renderCode,
-  sourceIdentity,
-  sourceLineRange,
   type FileWork,
   type ParseState,
   type Permission,
   type Principal,
   type SourceIndexMetrics,
 } from "./model.ts"
-import { rankFile, rankSymbol, sourceLineMatches, type SearchMatch } from "./ranking.ts"
-import type { SourceSearchHit, SourceSearchInput, SourceSearchRange } from "./contract.ts"
-import { ContextSourceSearchStore } from "./store.ts"
-import { parseSelectedSources } from "./parser.ts"
+import { scanIndexedFile, type RankedCandidate } from "./indexer-scan.ts"
+import { ContextSourceSearchStore, type SearchIndexMetadata } from "./store.ts"
 
-type CoverageReason = "source-limit" | "byte-limit" | "unreadable-source" | "fact-limit" | null
-type RankedSourceHit = SourceSearchHit & { path: string; qualifiedName: string }
+type CoverageReason =
+  "source-limit" | "byte-limit" | "permission-denied" | "unreadable-source" | "fact-limit" | null
 type IndexSearchResult = {
-  candidates: RankedSourceHit[]
+  candidates: RankedCandidate[]
   totalCandidates: number
   selectedFiles: number
   scannedFiles: number
@@ -42,14 +33,7 @@ type IndexSearchResult = {
   metrics: SourceIndexMetrics
 }
 
-function firstFact(
-  store: ContextSourceSearchStore,
-  factID: string,
-): InternalSymbolFact | undefined {
-  return store.pageFacts(factID, 0, 1)[0]
-}
-
-export async function indexSelectedSources(input: {
+type IndexInput = {
   root: string
   allow: Permission
   principal: Principal
@@ -60,324 +44,287 @@ export async function indexSelectedSources(input: {
   args: SourceSearchInput
   terms: string[]
   store: ContextSourceSearchStore
-}): Promise<IndexSearchResult> {
-  const { root, allow, principal, workspaceID, selectionID, revision, args, terms, store } = input
+}
+
+type IndexRun = {
+  input: IndexInput
+  selected: string[]
+  files: string[]
+  heap: CandidateHeap
+  touchedFacts: Set<string>
+  metrics: SourceIndexMetrics
+  reason: CoverageReason
+  scannedFiles: number
+  omittedFiles: number
+  omittedWithinLimit: number
+  scannedSymbols: number
+  stop: boolean
+  reachedFactLimit: boolean
+  indexingRssCaptured: boolean
+  pending: FileWork[]
+}
+
+function createRun(input: IndexInput): IndexRun {
   const selected = [...new Set(input.files)].filter(validSourcePath)
-  const ordered = selected.sort(
+  const files = selected.sort(
     (left, right) =>
-      Number(right === args.query) - Number(left === args.query) || left.localeCompare(right),
+      Number(right === input.args.query) - Number(left === input.args.query) ||
+      left.localeCompare(right),
   )
-  const files = ordered.slice(0, MAX_FILES)
-  const heap = new CandidateHeap()
-  const touchedFacts = new Set<string>()
-  const metrics: SourceIndexMetrics = {
-    filesRead: 0,
-    bytesRead: 0,
-    cacheHits: 0,
-    parsedFiles: 0,
-    indexedFactBytes: 0,
-    indexingElapsedMs: 0,
-    indexingCpuMs: 0,
-    indexingRssBeforeBytes: process.memoryUsage().rss,
-    indexingRssAfterBytes: process.memoryUsage().rss,
+  const boundedFiles = files.slice(0, MAX_FILES)
+  const rss = process.memoryUsage().rss
+  return {
+    input,
+    selected,
+    files: boundedFiles,
+    heap: new CandidateHeap(),
+    touchedFacts: new Set(),
+    metrics: {
+      filesRead: 0,
+      bytesRead: 0,
+      cacheHits: 0,
+      parsedFiles: 0,
+      indexedFactBytes: 0,
+      indexingElapsedMs: 0,
+      indexingCpuMs: 0,
+      indexingRssBeforeBytes: rss,
+      indexingRssAfterBytes: rss,
+    },
+    reason: files.length > boundedFiles.length ? "source-limit" : null,
+    scannedFiles: 0,
+    omittedFiles: Math.max(0, files.length - boundedFiles.length),
+    omittedWithinLimit: 0,
+    scannedSymbols: 0,
+    stop: false,
+    reachedFactLimit: false,
+    indexingRssCaptured: false,
+    pending: [],
   }
-  let scannedFiles = 0
-  let omittedFiles = Math.max(0, ordered.length - files.length)
-  let reason: CoverageReason = omittedFiles ? "source-limit" : null
-  let omittedWithinLimit = 0
-  let scannedSymbols = 0
-  let stop = false
-  let reachedFactLimit = false
-  let indexingRssCaptured = false
-  let pending: FileWork[] = []
+}
 
-  const addCandidate = (candidate: {
-    path: string
-    source: string
-    hash: string
-    factID: string
-    parseState: ParseState
-    symbol: InternalSymbolFact["symbol"] | null
-    range: SourceSearchRange
-    match: SearchMatch
-  }) => {
-    const source = sourceIdentity({
-      workspaceID,
-      selectionID,
-      revision,
-      path: candidate.path,
-      hash: candidate.hash,
-    })
-    const reference = referenceFor({
-      workspaceID,
-      selectionID,
-      revision,
-      path: candidate.path,
-      sourceID: source.id,
-      contentHash: candidate.hash,
-      factID: candidate.factID,
-      symbolID: candidate.symbol?.id ?? null,
-      range: candidate.range,
-      parseState: candidate.parseState,
-    })
-    const rendered = renderCode(
-      candidate.source,
-      candidate.range,
-      candidate.match.line,
-      SEARCH_CONTEXT_CHARS,
-    )
-    heap.add({
-      id: encodeHit(reference),
-      source,
-      symbol: candidate.symbol
-        ? {
-            id: candidate.symbol.id,
-            name: candidate.symbol.name,
-            qualifiedName: candidate.symbol.qualifiedName,
-            kind: candidate.symbol.kind,
-          }
-        : null,
-      range: candidate.range,
-      parseState: candidate.parseState,
-      matchKind: candidate.match.matchKind,
-      score: candidate.match.score,
-      context: rendered.code,
-      truncated: rendered.truncated,
-      path: candidate.path,
-      qualifiedName: candidate.symbol?.qualifiedName ?? "",
-    })
+function scanFile(run: IndexRun, file: FileWork, state: ParseState, symbolCount: number): boolean {
+  const result = scanIndexedFile(
+    {
+      workspaceID: run.input.workspaceID,
+      selectionID: run.input.selectionID,
+      revision: run.input.revision,
+      args: run.input.args,
+      terms: run.input.terms,
+      store: run.input.store,
+      heap: run.heap,
+    },
+    file,
+    state,
+    symbolCount,
+    run.scannedSymbols,
+  )
+  run.scannedSymbols += result.scannedSymbols
+  if (!result.reachedFactLimit) return true
+  run.stop = true
+  run.reachedFactLimit = true
+  return false
+}
+
+function parsedUniqueFiles(files: readonly FileWork[]): FileWork[] {
+  const unique = new Map<string, FileWork>()
+  for (const file of files) if (!unique.has(file.factID)) unique.set(file.factID, file)
+  return [...unique.values()]
+}
+
+async function parsePendingBatch(
+  run: IndexRun,
+  unique: readonly FileWork[],
+): Promise<Map<string, { state: ParseState; facts: InternalSymbolFact[] }>> {
+  const { input, metrics } = run
+  const cpuBefore = process.cpuUsage()
+  const started = performance.now()
+  if (!run.indexingRssCaptured) {
+    metrics.indexingRssBeforeBytes = process.memoryUsage().rss
+    run.indexingRssCaptured = true
   }
-
-  const fallbackCandidate = (
-    file: FileWork,
-    state: ParseState,
-    matches: ReturnType<typeof sourceLineMatches>,
-  ) => {
-    const match = rankFile({
-      query: args.query,
-      terms,
-      path: file.path,
-      literalLines: matches.literalLines,
-      termLines: matches.termLines,
-    })
-    if (!match) return
-    const range =
-      match.matchKind === "literal"
-        ? sourceLineRange(file.source, match.line)
-        : fullSourceRange(file.source)
-    addCandidate({
-      path: file.path,
-      source: file.source,
-      hash: file.contentHash,
+  const parsed = await parseSelectedSources(
+    unique.map((file) => ({ path: file.path, source: file.source, indexID: file.factID })),
+    input.principal.signal ?? new AbortController().signal,
+  )
+  const byFact = new Map(parsed.map((result) => [result.indexID, result]))
+  for (const file of unique) {
+    const result = byFact.get(file.factID)
+    if (!result) throw new Error("Source parser omitted a selected file")
+    metrics.parsedFiles++
+    if (result.state === "unavailable") continue
+    metrics.indexedFactBytes += input.store.writeIndex({
       factID: file.factID,
-      parseState: state,
-      symbol: null,
-      range,
-      match,
+      contentHash: file.contentHash,
+      producerVersion: SYMBOL_PRODUCER_VERSION,
+      state: result.state,
+      facts: result.facts,
     })
+    run.touchedFacts.add(file.factID)
   }
+  const cpu = process.cpuUsage(cpuBefore)
+  metrics.indexingElapsedMs += performance.now() - started
+  metrics.indexingCpuMs += (cpu.user + cpu.system) / 1_000
+  metrics.indexingRssAfterBytes = process.memoryUsage().rss
+  return byFact
+}
 
-  const scanFile = (file: FileWork, state: ParseState, symbolCount: number): boolean => {
-    const matches = sourceLineMatches(file.source, args.query, terms)
-    if (file.path === args.query) {
-      const fact = state === "parsed" && symbolCount > 0 ? firstFact(store, file.factID) : undefined
-      const range = fact?.symbol.range ?? fullSourceRange(file.source)
-      addCandidate({
-        path: file.path,
-        source: file.source,
-        hash: file.contentHash,
-        factID: file.factID,
-        parseState: state,
-        symbol: fact?.symbol ?? null,
-        range,
-        match: { score: 1_600, matchKind: "path", line: range.startLine },
-      })
-      return true
+function scanPendingResults(
+  run: IndexRun,
+  parsed: ReadonlyMap<string, { state: ParseState; facts: InternalSymbolFact[] }>,
+): void {
+  for (let index = 0; index < run.pending.length; index++) {
+    const file = run.pending[index]!
+    const result = parsed.get(file.factID)
+    const scanned = result
+      ? scanFile(run, file, result.state, result.state === "unavailable" ? 0 : result.facts.length)
+      : false
+    if (scanned) {
+      run.scannedFiles++
+      continue
     }
-
-    let symbolMatchCount = 0
-    let literalSymbolMatch = false
-    if (state === "parsed") {
-      for (let offset = 0; offset < symbolCount; offset += FACT_PAGE) {
-        principal.signal?.throwIfAborted()
-        const page = store.pageFacts(file.factID, offset, FACT_PAGE)
-        for (const fact of page) {
-          if (scannedSymbols >= MAX_SCANNED_SYMBOLS) {
-            stop = true
-            reachedFactLimit = true
-            return false
-          }
-          scannedSymbols++
-          const match = rankSymbol({
-            query: args.query,
-            terms,
-            path: file.path,
-            fact,
-            literalLines: matches.literalLines,
-            termLines: matches.termLines,
-          })
-          if (!match) continue
-          symbolMatchCount++
-          literalSymbolMatch ||= match.matchKind === "literal"
-          addCandidate({
-            path: file.path,
-            source: file.source,
-            hash: file.contentHash,
-            factID: file.factID,
-            parseState: state,
-            symbol: fact.symbol,
-            range: fact.symbol.range,
-            match,
-          })
-        }
-      }
-    }
-    if ((matches.literalLines.length > 0 && !literalSymbolMatch) || state !== "parsed") {
-      fallbackCandidate(file, state, matches)
-    } else if (symbolMatchCount === 0) {
-      fallbackCandidate(file, state, matches)
-    }
-    return true
+    const skipped = run.pending.length - index
+    run.omittedFiles += skipped
+    run.omittedWithinLimit += skipped
+    break
   }
+}
 
-  const flushPending = async () => {
-    if (pending.length === 0) return
-    const filesByFact = new Map<string, FileWork[]>()
-    for (const file of pending) {
-      const group = filesByFact.get(file.factID) ?? []
-      group.push(file)
-      filesByFact.set(file.factID, group)
-    }
-    const unique = [...filesByFact.values()].map((group) => group[0]!)
-    const cpuBefore = process.cpuUsage()
-    const started = performance.now()
-    const rssBefore = process.memoryUsage().rss
-    if (!indexingRssCaptured) {
-      metrics.indexingRssBeforeBytes = rssBefore
-      indexingRssCaptured = true
-    }
-    const parsed = await parseSelectedSources(
-      unique.map((file) => ({ path: file.path, source: file.source, indexID: file.factID })),
-      principal.signal ?? new AbortController().signal,
-    )
-    const parsedByFact = new Map(parsed.map((result) => [result.indexID, result]))
-    for (const sourceFile of unique) {
-      const result = parsedByFact.get(sourceFile.factID)
-      if (!result) throw new Error("Source parser omitted a selected file")
-      metrics.parsedFiles++
-      if (result.state !== "unavailable") {
-        metrics.indexedFactBytes += store.writeIndex({
-          factID: sourceFile.factID,
-          contentHash: sourceFile.contentHash,
-          producerVersion: SYMBOL_PRODUCER_VERSION,
-          state: result.state,
-          facts: result.facts,
-        })
-        touchedFacts.add(sourceFile.factID)
-      }
-    }
-    const cpu = process.cpuUsage(cpuBefore)
-    metrics.indexingElapsedMs += performance.now() - started
-    metrics.indexingCpuMs += (cpu.user + cpu.system) / 1_000
-    metrics.indexingRssAfterBytes = process.memoryUsage().rss
-    for (let index = 0; index < pending.length; index++) {
-      const file = pending[index]!
-      const result = parsedByFact.get(file.factID)
-      if (
-        !result ||
-        !scanFile(file, result.state, result.state === "unavailable" ? 0 : result.facts.length)
-      ) {
-        const skipped = pending.length - index
-        omittedFiles += skipped
-        omittedWithinLimit += skipped
-        break
-      }
-      scannedFiles++
-    }
-    pending = []
+async function flushPending(run: IndexRun): Promise<void> {
+  if (run.pending.length === 0) return
+  const parsed = await parsePendingBatch(run, parsedUniqueFiles(run.pending))
+  scanPendingResults(run, parsed)
+  run.pending = []
+}
+
+function stopForByteLimit(run: IndexRun, remainingFiles: number): void {
+  run.omittedFiles += remainingFiles
+  run.omittedWithinLimit += remainingFiles
+  run.reason = "byte-limit"
+  run.stop = true
+}
+
+async function readSelectedFile(
+  run: IndexRun,
+  path: string,
+  remainingFiles: number,
+): Promise<FileWork | undefined> {
+  const { input } = run
+  if (!(await input.allow(path, input.principal, input.root))) {
+    run.omittedFiles++
+    run.omittedWithinLimit++
+    run.reason ??= "permission-denied"
+    return
   }
-
+  const remainingBytes = MAX_TOTAL_SOURCE_BYTES - run.metrics.bytesRead
+  if (remainingBytes <= 0) {
+    stopForByteLimit(run, remainingFiles)
+    return
+  }
+  let source: string
   try {
-    for (let index = 0; index < files.length; index++) {
-      principal.signal?.throwIfAborted()
-      if (stop) break
-      const path = files[index]!
-      if (!(await allow(path, principal, root))) continue
-      let source: string
-      try {
-        source = await readSource(root, path)
-      } catch {
-        principal.signal?.throwIfAborted()
-        omittedFiles++
-        omittedWithinLimit++
-        reason ??= "unreadable-source"
-        continue
+    source = await readSource(input.root, path, Math.min(MAX_SOURCE_BYTES, remainingBytes))
+  } catch (error) {
+    input.principal.signal?.throwIfAborted()
+    if (error instanceof SourceSizeLimitError) {
+      if (remainingBytes < MAX_SOURCE_BYTES) {
+        stopForByteLimit(run, remainingFiles)
+        return
       }
-      const bytes = Buffer.byteLength(source, "utf8")
-      metrics.filesRead++
-      metrics.bytesRead += bytes
-      if (metrics.bytesRead > MAX_TOTAL_SOURCE_BYTES) {
-        omittedFiles += files.length - index
-        omittedWithinLimit += files.length - index
-        reason = "byte-limit"
-        stop = true
-        break
-      }
-      const hash = contentHash(source)
-      const factID = fileFactID(hash, path)
-      const file = { path, source, contentHash: hash, factID }
-      const metadata = store.index(factID)
-      if (
-        metadata &&
-        metadata.content_hash === hash &&
-        metadata.producer_version === SYMBOL_PRODUCER_VERSION
-      ) {
-        metrics.cacheHits++
-        touchedFacts.add(factID)
-        if (!scanFile(file, metadata.state, metadata.symbol_count)) {
-          omittedFiles++
-          omittedWithinLimit++
-          break
-        }
-        scannedFiles++
-        continue
-      }
-      if (!grammarForPath(path)) {
-        store.writeIndex({
-          factID,
-          contentHash: hash,
-          producerVersion: SYMBOL_PRODUCER_VERSION,
-          state: "no-grammar",
-          facts: [],
-        })
-        touchedFacts.add(factID)
-        if (!scanFile(file, "no-grammar", 0)) {
-          omittedFiles++
-          omittedWithinLimit++
-          break
-        }
-        scannedFiles++
-        continue
-      }
-      pending.push(file)
-      if (pending.length >= 16) await flushPending()
+      run.omittedFiles++
+      run.omittedWithinLimit++
+      run.reason ??= "byte-limit"
+      return
     }
-    await flushPending()
-  } finally {
-    store.touchMany(touchedFacts)
+    run.omittedFiles++
+    run.omittedWithinLimit++
+    run.reason ??= "unreadable-source"
+    return
   }
+  run.metrics.filesRead++
+  const bytes = Buffer.byteLength(source, "utf8")
+  run.metrics.bytesRead += bytes
+  if (run.metrics.bytesRead <= MAX_TOTAL_SOURCE_BYTES) {
+    const hash = contentHash(source)
+    return { path, source, contentHash: hash, factID: fileFactID(hash, path) }
+  }
+  stopForByteLimit(run, remainingFiles)
+}
 
-  if (reachedFactLimit) {
-    reason = "fact-limit"
-    omittedFiles += Math.max(0, files.length - scannedFiles - omittedWithinLimit)
+async function processFile(run: IndexRun, file: FileWork): Promise<void> {
+  const { input } = run
+  const metadata = input.store.index(file.factID)
+  if (isCurrentIndex(metadata, file)) {
+    run.metrics.cacheHits++
+    run.touchedFacts.add(file.factID)
+    if (scanFile(run, file, metadata.state, metadata.symbol_count)) run.scannedFiles++
+    else {
+      run.omittedFiles++
+      run.omittedWithinLimit++
+    }
+    return
+  }
+  if (!grammarForPath(file.path)) {
+    input.store.writeIndex({
+      factID: file.factID,
+      contentHash: file.contentHash,
+      producerVersion: SYMBOL_PRODUCER_VERSION,
+      state: "no-grammar",
+      facts: [],
+    })
+    run.touchedFacts.add(file.factID)
+    if (scanFile(run, file, "no-grammar", 0)) run.scannedFiles++
+    else {
+      run.omittedFiles++
+      run.omittedWithinLimit++
+    }
+    return
+  }
+  run.pending.push(file)
+  if (run.pending.length >= 16) await flushPending(run)
+}
+
+function isCurrentIndex(
+  metadata: SearchIndexMetadata | undefined,
+  file: FileWork,
+): metadata is SearchIndexMetadata {
+  return (
+    metadata?.content_hash === file.contentHash &&
+    metadata.producer_version === SYMBOL_PRODUCER_VERSION
+  )
+}
+
+async function runFiles(run: IndexRun): Promise<void> {
+  for (let index = 0; index < run.files.length; index++) {
+    run.input.principal.signal?.throwIfAborted()
+    if (run.stop) break
+    const file = await readSelectedFile(run, run.files[index]!, run.files.length - index)
+    if (file) await processFile(run, file)
+  }
+  await flushPending(run)
+}
+
+function finish(run: IndexRun): IndexSearchResult {
+  if (run.reachedFactLimit) {
+    run.reason = "fact-limit"
+    run.omittedFiles += Math.max(0, run.files.length - run.scannedFiles - run.omittedWithinLimit)
   }
   return {
-    candidates: heap.sorted(),
-    totalCandidates: heap.total,
-    selectedFiles: selected.length,
-    scannedFiles,
-    omittedFiles,
-    reason,
-    metrics,
+    candidates: run.heap.sorted(),
+    totalCandidates: run.heap.total,
+    selectedFiles: run.selected.length,
+    scannedFiles: run.scannedFiles,
+    omittedFiles: run.omittedFiles,
+    reason: run.reason,
+    metrics: run.metrics,
   }
+}
+
+export async function indexSelectedSources(input: IndexInput): Promise<IndexSearchResult> {
+  const run = createRun(input)
+  try {
+    await runFiles(run)
+  } finally {
+    input.store.touchMany(run.touchedFacts)
+  }
+  return finish(run)
 }
