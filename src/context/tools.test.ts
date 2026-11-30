@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { getEventListeners } from "node:events"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent, Location } from "@opencode/plugin/effect"
@@ -49,6 +51,7 @@ async function setup(deniedAction?: string, repositoryWorker?: RepositorySnapsho
     "export function run() {}\nexport type Options = {}\n",
   )
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const deniedPaths = new Set<string>()
   const index = new ProjectIndex(
     root,

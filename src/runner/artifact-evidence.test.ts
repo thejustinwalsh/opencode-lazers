@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs"
@@ -66,6 +68,7 @@ function fixture(
   proposal.limits!.maxRepairAttempts = 0
 
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const task = repository.insert({
     schemaVersion: 1,

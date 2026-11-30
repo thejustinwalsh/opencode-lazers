@@ -1,4 +1,6 @@
 import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { allPlans } from "./store-plans.fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
@@ -43,6 +45,7 @@ function fixture(options: FixtureOptions = {}) {
   git(root, ["commit", "-m", "baseline"])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const model = { providerID: "openai", id: "repair-test-model", variant: "high" }
   const configuredModel =

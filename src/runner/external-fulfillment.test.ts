@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -40,6 +42,7 @@ function fixture(key = "external-fulfillment") {
   const dataDirectory = join(directory, "data")
   mkdirSync(dataDirectory, { recursive: true })
   const repository = new TaskRepository(join(dataDirectory, "tasks.sqlite"), directory)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   repositories.push(repository)
   const submitted = submitTask(repository, keyedProposal(key), () => ({
     projectID: "project",

@@ -1,4 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { installExtensions } from "./storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "./storage/installation/integration-review.ts"
 import { Database } from "bun:sqlite"
 import { Agent, Location } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
@@ -75,6 +77,7 @@ async function setup(
 ) {
   const directory = mkdtempSync(join(tmpdir(), "lazers-tool-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), process.cwd())
+  installExtensions(repository, [integrationReviewInstallationExtension])
   // The project core's owner indexes the project; the tools read the index through a stream.
   // The runner store installs its tables, then the projection with its triggers on them, as the
   // core does (a projection installed before the runner tables has no triggers on them).
