@@ -2,10 +2,11 @@ import type { ReviewNavigation } from "../state.ts"
 import type { ReviewSession, FileView } from "../session.ts"
 import type { ReviewCodeViewHandle } from "../renderer/code-view.tsx"
 import type { CodeSelection } from "../model/selection.ts"
+import { ensureNavigationSource } from "./ensure-navigation-source.ts"
 
 type NavigationSession = Pick<
   ReviewSession,
-  "comparison" | "files" | "file" | "view" | "ensure" | "signal"
+  "comparison" | "files" | "file" | "view" | "ensure" | "ensureSource" | "signal"
 >
 type NavigationHandle = Pick<ReviewCodeViewHandle, "select" | "scrollTo">
 type NavigationFile = NonNullable<ReturnType<ReviewSession["file"]>>
@@ -15,6 +16,7 @@ export async function applyReviewTarget(input: {
   handle: NavigationHandle
   target: ReviewNavigation
   isCurrent(): boolean
+  signal?: AbortSignal
   clearTarget(): void
   notify(message: string): void
   select(selection: CodeSelection): void
@@ -126,7 +128,7 @@ async function loadNavigation(
   input: Parameters<typeof applyReviewTarget>[0],
   location: PreparedNavigation,
 ) {
-  await input.session.ensure(location.itemID)
+  await ensureNavigationSource(input.session as ReviewSession, location.itemID, input.signal)
   if (!input.isCurrent() || input.session.signal.aborted) return false
   const reason = navigationFailure(input.session.view(location.itemID))
   if (reason) {

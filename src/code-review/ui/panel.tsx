@@ -26,7 +26,7 @@ import { effectiveReviewStatus, splitPath } from "./model/files.ts"
 import type { ReviewFile } from "./model/files.ts"
 import { fromLineSelection, fromTextSelection } from "./model/selection.ts"
 import type { CodeSelection } from "./model/selection.ts"
-import { ReviewCodeView } from "./renderer/code-view.tsx"
+import { FILE_HEADER_HEIGHT, ReviewCodeView } from "./renderer/code-view.tsx"
 import type { ReviewCodeViewHandle } from "./renderer/code-view.tsx"
 import { acquireHighlighter } from "./renderer/highlighter.ts"
 import { ReviewSession } from "./session.ts"
@@ -49,6 +49,7 @@ import { createRetainedChoices } from "./loading/retained-choices.ts"
 import { markReviewedForTask } from "./adapters/mark-reviewed.ts"
 import { createDeferredMeasurement } from "./loading/deferred-measurement.ts"
 import { applyReviewTarget } from "./loading/navigation.ts"
+import { createNavigationArbiter } from "./loading/navigation-arbiter.ts"
 import {
   comparisonSelectionMismatch,
   reviewTargetIsOutdated,
@@ -102,7 +103,7 @@ function Counts(props: { view: FileView }) {
     <Show when={props.view.phase === "ready" ? props.view : undefined}>
       {(ready) => (
         <span class="lz-review-counts">
-          <Show when={ready().sectionState !== "ready"}>
+          <Show when={ready().sectionState !== "ready" && ready().sectionState !== "loading"}>
             <span
               class="lz-review-file-note"
               title="Structural sections are unavailable; the source remains readable as a line diff."
@@ -633,6 +634,12 @@ export function ReviewPanel(
 
   // A navigation (from Tasks, a link, a composer chip): show its file and lines once loaded.
   let navigationEpoch = 0
+  const navigation = createNavigationArbiter()
+  onCleanup(() => navigation.cancel())
+  const beginNavigation = () => {
+    navigationEpoch++
+    return navigation.next()
+  }
   createEffect(() => {
     const s = session()
     const h = handle()
@@ -647,34 +654,94 @@ export function ReviewPanel(
       (target.comparisonID && selectedComparison()?.identity.comparisonID !== target.comparisonID)
     )
       return
-    const epoch = ++navigationEpoch
+    const signal = beginNavigation()
+    const epoch = navigationEpoch
     onCleanup(() => {
-      if (navigationEpoch === epoch) navigationEpoch++
+      if (navigationEpoch === epoch) {
+        navigationEpoch++
+        navigation.cancel()
+      }
     })
     void applyReviewTarget({
       session: s,
       handle: h,
       target,
-      isCurrent: () => navigationEpoch === epoch && session() === s && handle() === h,
+      signal,
+      isCurrent: () =>
+        !signal.aborted && navigationEpoch === epoch && session() === s && handle() === h,
       clearTarget: () => untrack(() => save({ target: null })),
       notify: setNotice,
       select,
     })
   })
-  // Returning to a comparison restores the file the reader had at the top.
-  let restored = ""
+  // Restore only the exact comparison and request; a missing file or side opens normally.
+  let restored: { session: ReviewSession; handle: ReviewCodeViewHandle } | undefined
+  let restoring: AbortSignal | undefined
   createEffect(() => {
     const s = session()
     const h = handle()
-    const top = untrack(() => view().topPath)
-    if (!s || !h || !s.complete() || restored === s.comparison.identity.comparisonID) return
-    restored = s.comparison.identity.comparisonID
-    if (top && s.file(top) && !untrack(() => view().target))
-      h.scrollTo({ type: "item", id: top, align: "start" })
+    const saved = untrack(() => view().reading)
+    if (!s || !h || !s.complete() || (restored?.session === s && restored.handle === h)) return
+    restored = { session: s, handle: h }
+    if (
+      !saved ||
+      saved.comparisonID !== s.comparison.identity.comparisonID ||
+      saved.requestKey !== JSON.stringify(untrack(() => view().request)) ||
+      untrack(() => view().target)
+    )
+      return
+    const file = s.file(saved.itemID)
+    if (!file || !(saved.side === "deletions" ? file.base : file.head)) return
+    const signal = beginNavigation()
+    const epoch = navigationEpoch
+    restoring = signal
+    onCleanup(() => {
+      if (restoring === signal) {
+        restoring = undefined
+        if (!signal.aborted) navigation.cancel()
+      }
+    })
+    void s.ensureSource(saved.itemID, signal).then(() => {
+      if (restoring === signal) restoring = undefined
+      if (signal.aborted || session() !== s || handle() !== h || navigationEpoch !== epoch) return
+      if (s.view(saved.itemID).phase !== "ready") return
+      h.scrollTo({
+        type: "line",
+        id: saved.itemID,
+        lineNumber: saved.line,
+        side: saved.side,
+        align: "start",
+        offset: saved.offset - FILE_HEADER_HEIGHT,
+      })
+    })
   })
   let lastTop = ""
   const topPathOf = (h: ReviewCodeViewHandle, ids = h.renderedIDs()) =>
-    ids.find((id) => (h.topOf(id) ?? -1) + 1 >= h.scrollTop()) ?? ids[0] ?? ""
+    ids.filter((id) => (h.topOf(id) ?? Infinity) <= h.scrollTop() + 1).at(-1) ?? ids[0] ?? ""
+  let readingDirty = false
+  const saveReading = () => {
+    const s = session()
+    const h = handle()
+    if (
+      !readingDirty ||
+      !s ||
+      !h ||
+      h.navigationPending() ||
+      restoring ||
+      untrack(() => view().target)
+    )
+      return
+    const line = h.visibleLine()
+    if (!line) return
+    readingDirty = false
+    save({
+      reading: {
+        ...line,
+        comparisonID: s.comparison.identity.comparisonID,
+        requestKey: JSON.stringify(untrack(() => view().request)),
+      },
+    })
+  }
   const onRendered = (ids: string[]) => {
     session()?.near(ids)
     const h = handle()
@@ -685,6 +752,7 @@ export function ReviewPanel(
       traversal.reset()
       save({ topPath: top })
     }
+    saveReading()
   }
 
   // Next and previous change across files, from the row at the top of the view.
@@ -692,24 +760,41 @@ export function ReviewPanel(
     const s = session()
     const h = handle()
     if (!s || !h) return
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
     const picked = selection()
     const topPath = topPathOf(h) || lastTop
+    const visible = h.visibleLine()
+    const origin =
+      picked ??
+      (visible && visible.itemID === topPath
+        ? {
+            path: visible.itemID,
+            side: visible.side === "deletions" ? ("base" as const) : ("head" as const),
+            startLine: visible.line,
+            endLine: visible.line,
+          }
+        : undefined)
     void traversal.step({
       session: s,
       handle: h,
       topPath,
-      selection: picked,
+      selection: origin,
       direction,
+      signal,
+      onTarget: setSelection,
       isCurrent: () =>
-        session() === s && handle() === h && topPathOf(h) === topPath && selection() === picked,
+        !signal.aborted && session() === s && handle() === h && selection() === picked,
     })
   }
   const jumpTo = (path: string) => {
     const s = session()
     const h = handle()
     if (!s || !h) return
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
     traversal.reset()
-    void s.ensure(path)
+    void s.ensureSource(path, signal)
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
 
@@ -780,7 +865,7 @@ export function ReviewPanel(
       : options
   }
   const chooseIntegration = (integrationID: string) =>
-    save({ integrationID: integrationID || undefined, topPath: "" })
+    save({ integrationID: integrationID || undefined, topPath: "", reading: undefined })
   const selectedIntegratedResult = () => {
     const integrationID = view().integrationID
     const latest = integratedComparison.latest
@@ -815,6 +900,7 @@ export function ReviewPanel(
         request: { ...next, comparisonID: undefined },
         integrationID: undefined,
         topPath: "",
+        reading: undefined,
       }),
     )
   const sinceHead = createSinceHeadSelection({
@@ -870,6 +956,11 @@ export function ReviewPanel(
         </span>
         <span class="lz-review-file-folder">{name().folder}</span>
         <Switch>
+          <Match when={state().phase === "waiting" || state().phase === "loading"}>
+            <span class="lz-review-file-note" role="status">
+              {state().phase === "loading" ? "Loading source" : "Waiting to load source"}
+            </span>
+          </Match>
           <Match when={state().phase === "ready"}>
             <Show
               when={
@@ -1197,6 +1288,7 @@ export function ReviewPanel(
                             class="lz-review-scroller"
                             label={`Code changes of ${reference() || "the task"}`}
                             items={s().items()}
+                            snapshot={() => s().currentItems()}
                             headerKey={s()}
                             fallback={s().fallback()}
                             mode={ctx.appearance.mode()}
@@ -1207,6 +1299,8 @@ export function ReviewPanel(
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
                             onSectionSelect={(section) => {
+                              beginNavigation()
+                              if (untrack(() => view().target)) save({ target: null })
                               const currentHandle = handle()
                               const sectionSide =
                                 section.side === "base" ? "deletions" : "additions"
@@ -1230,6 +1324,17 @@ export function ReviewPanel(
                               })
                             }}
                             onRendered={onRendered}
+                            onScroll={() => {
+                              readingDirty = true
+                              saveReading()
+                            }}
+                            onNavigationSettled={saveReading}
+                            onUserInput={() => {
+                              navigationEpoch++
+                              navigation.cancel()
+                              traversal.reset()
+                              if (untrack(() => view().target)) save({ target: null })
+                            }}
                             ref={setHandle}
                           />
                         </div>

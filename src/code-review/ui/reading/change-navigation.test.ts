@@ -4,6 +4,7 @@ import type { ReviewFile } from "../model/files.ts"
 import type { ReviewCodeViewHandle } from "../renderer/code-view.tsx"
 import type { FileView, ReviewSession } from "../session.ts"
 import { createChangeTraversal } from "./change-traversal.ts"
+import { navigateReviewChange } from "./change-navigation.ts"
 import { updateReadingNeighborhood } from "./neighborhood.ts"
 
 function delayedTargetSession(files: ReviewFile[], targetPath: string, outsidePath?: string) {
@@ -76,6 +77,85 @@ function delayedTargetSession(files: ReviewFile[], targetPath: string, outsidePa
 }
 
 describe("bounded change traversal", () => {
+  test("repeated controls advance through the current file and reverse", async () => {
+    const regions = [10, 50, 90].map((line) => ({
+      side: "additions" as const,
+      line,
+      endLine: line,
+    }))
+    const session = {
+      files: () => [{ path: "a" }],
+      view: () => ({ phase: "ready", regions }),
+    } as unknown as ReviewSession
+    const visited: number[] = []
+    const handle = {
+      scrollTo: (target: CodeViewScrollTarget) => {
+        if (target.type === "line") visited.push(target.lineNumber)
+      },
+    } as ReviewCodeViewHandle
+    let selection: import("../model/selection.ts").CodeSelection | undefined = {
+      path: "a",
+      side: "head",
+      startLine: 100,
+      endLine: 100,
+    }
+    const traversal = createChangeTraversal()
+    for (const direction of [-1, -1, -1, -1, 1, 1, 1] as const)
+      await traversal.step({
+        session,
+        handle,
+        topPath: "a",
+        selection,
+        direction,
+        isCurrent: () => true,
+        onTarget: (next) => {
+          selection = next
+        },
+      })
+    expect(visited).toEqual([90, 50, 10, 50, 90])
+  })
+
+  test("chooses the nearest previous region and crosses sides in rendered order", async () => {
+    const targets: CodeViewScrollTarget[] = []
+    const regions = [
+      { side: "additions" as const, line: 10, endLine: 10 },
+      { side: "deletions" as const, line: 20, endLine: 25 },
+      { side: "additions" as const, line: 22, endLine: 24 },
+      { side: "additions" as const, line: 50, endLine: 50 },
+      { side: "additions" as const, line: 90, endLine: 90 },
+    ]
+    const session = {
+      files: () => [{ path: "a" }],
+      view: () => ({ phase: "ready", regions }),
+    } as unknown as ReviewSession
+    const handle = {
+      scrollTo: (target: CodeViewScrollTarget) => {
+        targets.push(target)
+      },
+    } as ReviewCodeViewHandle
+    for (const [side, line] of [
+      ["head", 100],
+      ["head", 90],
+      ["head", 22],
+    ] as const) {
+      await navigateReviewChange({
+        session,
+        handle,
+        currentPath: "a",
+        selection: { path: "a", side, startLine: line, endLine: line },
+        direction: -1,
+        isCurrent: () => true,
+      })
+    }
+    expect(
+      targets.map((target) => target.type === "line" && [target.side, target.lineNumber]),
+    ).toEqual([
+      ["additions", 90],
+      ["additions", 50],
+      ["deletions", 20],
+    ])
+  })
+
   test("continues after a bounded scan instead of eagerly reading the whole comparison", async () => {
     const files = Array.from({ length: 40 }, (_, index) => ({
       path: `src/file-${index.toString().padStart(2, "0")}.ts`,

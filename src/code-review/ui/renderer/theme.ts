@@ -172,6 +172,10 @@ export function reviewShadowCSS(mode: "light" | "dark"): string {
   --diffs-selection-base: var(--lz-review-selection);
   --diffs-gap-block: 0px;
 }
+/* Placeholder rows reserve geometry only; they are not source or unchanged-line controls. */
+:host([data-lz-review-placeholder]) :is([data-line], [data-column-number], [data-separator], [data-gutter-buffer], [data-content-buffer]) {
+  visibility: hidden;
+}
 /* No line bands, no signs: a changed row keeps the code background and gets a thin bar at the
    inner edge of its line-number gutter. */
 :is([data-line], [data-no-newline], [data-column-number], [data-gutter-buffer]):is([data-line-type=change-addition], [data-line-type=change-deletion]) {

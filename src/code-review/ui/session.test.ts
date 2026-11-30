@@ -335,7 +335,8 @@ describe("analysis", () => {
     const staleLoad = session.ensure("f1.ts")
     try {
       await started
-      expect(session.view("f1.ts").phase).toBe("loading")
+      expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "line" })
+      expect(session.textsOf("f1.ts")?.head).toBe("head-1\nsecond\n")
       const replacement = session.retry("f1.ts")
       await replacement
       expect(session.view("f1.ts")).toMatchObject({ phase: "ready", engine: "structural" })
@@ -343,7 +344,7 @@ describe("analysis", () => {
         base: "base-2\nsecond\n",
         head: "head-2\nsecond\n",
       })
-      expect(publishedVersions).toEqual([1])
+      expect(publishedVersions).toEqual([1, 2, 3])
 
       releaseFingerprint()
       await staleLoad
@@ -352,7 +353,7 @@ describe("analysis", () => {
         base: "base-2\nsecond\n",
         head: "head-2\nsecond\n",
       })
-      expect(publishedVersions).toEqual([1])
+      expect(publishedVersions).toEqual([1, 2, 3])
     } finally {
       releaseFingerprint()
       try {
@@ -386,7 +387,8 @@ describe("onItem and versions", () => {
     await session.load()
     await session.ensure("f1.ts")
     await session.retry("f1.ts")
-    expect(seen).toEqual([1, 2])
+    expect(seen).toEqual([1, 2, 3, 4])
+    expect(session.currentItems().find((item) => item.id === "f1.ts")?.version).toBe(4)
     expect(session.items().find((i) => i.id === "f1.ts")?.version).toBeGreaterThanOrEqual(0)
   })
 })
