@@ -89,6 +89,14 @@ const tick = async () => {
   await Bun.sleep(0)
   await Bun.sleep(0)
 }
+
+test("setup summary distinguishes optional setup and hides advanced details", async () => {
+  const ui = await open()
+  expect(ui.root.textContent).toContain("No profile · setup is optional")
+  const details = ui.root.querySelector("details")
+  expect(details?.open).toBe(false)
+  expect(details?.querySelector("summary")?.textContent).toContain("Advanced profile details")
+})
 async function open(projects = seed, options?: { reachable?: boolean }) {
   const root = dom.document.createElement("main")
   dom.document.body.append(root)
@@ -210,7 +218,7 @@ test("Pause all calls setPause with the global scope and shows its reason", asyn
   expect(ui.q("Pause all").checked).toBe(true)
   expect(ui.root.textContent).toContain("owner · Battery")
   await ui.flip("Pause all", false)
-  expect(ui.api.calls.at(-2)!.input).toEqual({
+  expect(ui.api.calls.findLast((call) => call.method === "setPause")!.input).toEqual({
     scope: { kind: "global" },
     paused: false,
     reason: "",
@@ -247,7 +255,7 @@ test("limit and weight save on change; clearing a value falls back to the defaul
   ])
   expect(ui.q("Limit of beta").value).toBe("")
   await ui.type("Spend ceiling of alpha", "")
-  expect(ui.api.calls.at(-2)!.input).toEqual({
+  expect(ui.api.calls.findLast((call) => call.method === "setSetting")!.input).toEqual({
     scope: { kind: "project", key: "a" },
     name: "spendCeilingTokens",
     value: null,
@@ -271,7 +279,7 @@ test("a project that is not loaded is shown, labelled and editable", async () =>
   expect(ui.row("gamma").textContent).toContain("Not loaded")
   expect(ui.row("alpha").textContent).not.toContain("Not loaded")
   await ui.type("Limit of gamma", "2")
-  expect(ui.api.calls.at(-2)!.input).toEqual({
+  expect(ui.api.calls.findLast((call) => call.method === "setSetting")!.input).toEqual({
     scope: { kind: "project", key: "c" },
     name: "limit",
     value: 2,

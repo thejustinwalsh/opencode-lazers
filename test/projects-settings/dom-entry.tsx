@@ -11,6 +11,7 @@ import {
   projectProofColumns,
   projectRevisionColumns,
   projectRevisionDetail,
+  projectSetupColumns,
 } from "../../src/streams/sources/projects-ref.ts"
 import type {
   ProfileOutcomeView,
@@ -168,6 +169,22 @@ export function harness(
     const source = open.source
     if (source === PROJECTS_SOURCES.global)
       return encode(projectGlobalColumns, [{ id: 1, ...pauseColumns(globalPause), settings }])
+    if (source === PROJECTS_SOURCES.setup) {
+      const project = projects.find((item) => item.key === open.filter.key)
+      if (!project) return encode(projectSetupColumns, [])
+      const active = options.profiles?.[project.key]?.active
+      const proofs = active?.proofs ?? []
+      return encode(projectSetupColumns, [{
+        key: project.key, code: project.code, name: project.name, checkouts: project.checkouts,
+        state: active ? "active" : "no-profile", revision: active?.revision ?? null,
+        proofDate: proofs.length ? Math.max(...proofs.map((proof) => proof.ranAt)) : null,
+        proofCounts: {
+          total: proofs.length, proven: proofs.filter((proof) => proof.outcome === "proven").length,
+          failed: proofs.filter((proof) => proof.outcome === "failed").length,
+          notRun: proofs.filter((proof) => proof.outcome === "not-run").length,
+        },
+      }])
+    }
     if (source === PROJECTS_SOURCES.revisions) {
       const rows = revisionRows(String(open.filter.key))
         .filter((row) => !open.filter.state || row.state === open.filter.state)

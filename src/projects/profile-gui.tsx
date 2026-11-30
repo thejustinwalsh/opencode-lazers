@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 import type { JSX } from "solid-js"
 import { Label } from "../details/components.tsx"
-import { Projects } from "./contract.ts"
+import { Projects, ProjectSetupSummarySchema } from "./contract.ts"
 import type { ProfileRevisionView, ProjectView } from "./contract.ts"
 import { revisionViewOf } from "./overview-view.ts"
 import type { Columns } from "../streams/frame.ts"
@@ -85,6 +85,16 @@ export function VerificationGroup(props: {
   const [reason, setReason] = createSignal("")
   const [problem, setProblem] = createSignal<string | undefined>()
   const [busy, setBusy] = createSignal(false)
+
+  const summary = createStream(props.transport, projectsRefs.setup, () => ({
+    filter: { key: props.project.key },
+    order: "key",
+    window: 1,
+  }))
+  const summaryRow = createMemo(() => {
+    const parsed = ProjectSetupSummarySchema.safeParse(summary.items()[0])
+    return parsed.success ? parsed.data : undefined
+  })
 
   // Three streams over the stored revisions: the active one with its document (`window: 1`), its
   // proofs, and the earlier ones. A save, a setup or an Architect revision shows when stored.
@@ -244,9 +254,37 @@ export function VerificationGroup(props: {
         title={<span class="lazers-projects-name">Verification</span>}
         description={
           <span class="lazers-projects-detail">
-            <Show when={!view()?.active}>
-              <span class="lazers-projects-note">No profile</span>
+            <Show when={summary.error()}>
+              <span class="lazers-projects-refusal" role="alert">Setup status unavailable.</span>
             </Show>
+            <Show when={!summary.error() && !summary.loaded()}>
+              <span class="lazers-projects-note">Loading setup status…</span>
+            </Show>
+            <Show when={!summary.error() && summary.loaded() && !summaryRow()}>
+              <span class="lazers-projects-note">Project not found.</span>
+            </Show>
+            <Show when={!summary.error() && summary.loaded() && summaryRow()}>
+              {(row) => (
+                <>
+                  <span class="lazers-projects-note">
+                    {row().state === "active"
+                      ? `Active profile · revision ${row().revision}`
+                      : row().state === "no-profile"
+                        ? "No profile · setup is optional"
+                        : `Profile unreadable · revision ${row().revision}`}
+                  </span>
+                  <Show when={row().proofCounts.failed > 0}>
+                    <span class="lazers-projects-note">
+                      {row().proofCounts.failed} setup proof(s) failed
+                      {row().proofDate ? ` on ${new Date(row().proofDate!).toLocaleDateString()}` : ""}.
+                      This is historical proof, not current health.
+                    </span>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <details>
+              <summary>Advanced profile details</summary>
             <Show when={view()?.active}>
               {(active) => (
                 <>
@@ -265,6 +303,20 @@ export function VerificationGroup(props: {
                 </>
               )}
             </Show>
+            <Show when={(view()?.history.length ?? 0) > 0}>
+              <div class="lazers-projects-detail">
+                <span>Earlier revisions</span>
+                <For each={view()?.history ?? []}>
+                  {(revision) => (
+                    <span class="lazers-projects-note">
+                      Revision {revision.revision}, set by {revision.author.kind}{" "}
+                      {new Date(revision.createdAt).toLocaleDateString()}: {revision.reason}
+                    </span>
+                  )}
+                </For>
+              </div>
+            </Show>
+            </details>
             <Show when={problem()}>
               {(message) => (
                 <span class="lazers-projects-refusal" role="alert">
@@ -286,23 +338,6 @@ export function VerificationGroup(props: {
           </Show>
         </div>
       </Ui.SettingsRow>
-      <Show when={(view()?.history.length ?? 0) > 0}>
-        <Ui.SettingsRow
-          title={<span class="lazers-projects-name">Earlier revisions</span>}
-          description={
-            <span class="lazers-projects-detail">
-              <For each={view()?.history ?? []}>
-                {(revision) => (
-                  <span class="lazers-projects-note">
-                    Revision {revision.revision}, set by {revision.author.kind}{" "}
-                    {new Date(revision.createdAt).toLocaleDateString()}: {revision.reason}
-                  </span>
-                )}
-              </For>
-            </span>
-          }
-        />
-      </Show>
       <Show when={editing()}>
         <Ui.SettingsRow
           title={<span class="lazers-projects-name">Profile JSON</span>}
