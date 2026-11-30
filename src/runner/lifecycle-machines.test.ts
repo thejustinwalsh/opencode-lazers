@@ -59,6 +59,7 @@ test("runner lifecycle graphs have no accidental sink states", () => {
       planning: ["tasked", "abandoned"],
       planningRun: ["reviewed", "failed", "cancelled"],
       discussion: ["resolved"],
+      integrationReview: ["superseded", "landed"],
       identityKeys: ["text-retired"],
       projection: ["ready"],
       profile: ["superseded"],

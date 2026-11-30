@@ -1,0 +1,44 @@
+# Architect integration review
+
+A task, batch or plan landing needs a completed managed Auditor review of its candidate. The
+runtime runs the Auditor; you stage the candidate, read the report and make the final judgment.
+
+| Step        | Call                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------- |
+| Stage       | `lz-integration-review` `stage`: planID, accepted artifact, targetBranch, reason                |
+| Start       | `start` with the reviewID. It returns at once; a notice arrives when the round reports or stops |
+| Read        | `inspect`: findings, fixes, coverage, check results, `problems` and history                     |
+| Ask again   | `resume`: the reason becomes the Auditor's instructions for the next round                      |
+| Decline     | `reject`: findings, commits and worktree are kept; `resume` reopens it                          |
+| Final judge | Merge the final commit, then `lz-plan-command` `integrated` with your reason                    |
+
+Stage options:
+
+- Omit `taskID` for the combined plan artifact. Give `taskID` for one task, plus the complete
+  `taskIDs` for a batch, and `attemptIDs` when a task has several matching accepted attempts.
+- `candidate` is the commit the Auditor reviews. It defaults to the artifact, need not be on the
+  target yet, and must contain every participant. For a batch, pass the composed commit.
+- Staging a changed candidate supersedes the earlier open review of that scope.
+
+`problems` lists why a report cannot land yet: open findings, failed or unaccounted checks,
+uncertain coverage, uncommitted work. Resume with concrete direction, or fix it yourself and stage
+the new candidate. A stopped round names its cause; resume continues in the same session when it
+still exists, with the recorded report otherwise.
+
+Findings and fixes accumulate across rounds: a round that only reruns checks keeps earlier fixes,
+and an open finding stays open until the Auditor reports it fixed or withdrawn.
+
+The landing checks that the same attempts land and that the target contains the review's final
+commit. Unrelated commits on the target need no new review. Selecting or reconciling a target is
+not a review.
+
+```json
+{
+  "requestID": "stage-1",
+  "action": "stage",
+  "planID": "<plan>",
+  "artifact": "<accepted artifact>",
+  "targetBranch": "main",
+  "reason": "Combined checkout change"
+}
+```

@@ -1,3 +1,5 @@
+import { installExtensions } from "../../src/storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../../src/storage/installation/integration-review.ts"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -154,6 +156,7 @@ export function makeFixture(
   const directory = mkdtempSync(join(tmpdir(), "lazers-trajectory-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), directory)
   const store = new RunnerStore(repository)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const baseCommit = "a".repeat(40)
   const proposal = validProposal()
   if (options.withoutPolicy) delete proposal.requirements.policyReference

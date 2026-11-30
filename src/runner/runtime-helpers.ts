@@ -1,6 +1,7 @@
 import { GitObservations } from "./git-observations.ts"
 import { type CleanupAuditDiagnostics } from "./cleanup-audit.ts"
 import { type BaseReach, type IntegrationProof } from "./integration-proof.ts"
+import type { ReviewLanding } from "./integration-review/gate.ts"
 import type { ManagedTargetIntegration } from "./integration/target.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import type { AttemptRow } from "./store.ts"
@@ -223,6 +224,7 @@ export type CommandContext = {
     bases: Map<string, BaseReach>
     integration: IntegrationProof | undefined
     managedTargetIntegration?: ManagedTargetIntegration
+    review?: ReviewLanding
   }
   terminalContinuation:
     { attemptID: string; messageID: string; inputID: string; worker: HostSession } | undefined

@@ -24,6 +24,7 @@ const names: Readonly<Record<string, string>> = {
   DEPENDENCIES_INTEGRATED: "Prerequisites integrated",
   INTEGRATION_RECORDED: "Integration recorded",
   TASK_INTEGRATION_RECORDED: "Integration recorded",
+  INTEGRATION_REVIEW: "Integration review",
   CONTEXT_RESOLVED: "Context resolved",
   EFFECT_INTENDED: "Action planned",
   EFFECT_COMPLETED: "Action completed",

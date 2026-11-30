@@ -23,6 +23,8 @@ import { AgentQueryInput, type TaskSummary } from "./contract.ts"
 import { TaskStateFilter, effectiveTaskStateFilter as effective } from "./state-filter.ts"
 import { backfillPage } from "./schedule/backfill.ts"
 import { RunnerStore } from "../runner/store.ts"
+import { IntegrationReviewStore } from "../runner/integration-review/store.ts"
+import { integrationReviewInspection } from "../runner/integration-review/inspection.ts"
 import { summaryOf } from "./summary-row.ts"
 import { selectionCursor } from "./selection-cursor.ts"
 
@@ -222,13 +224,19 @@ export async function getTaskDetail(
     }
   const lease = acquireReaderPool(repository.path)
   try {
-    return GetOutput.parse(
-      await readTaskDetail(
-        poolRead(lease.pool),
-        { ...query, project: repository.projectDirectory },
-        { payloads: "all" },
-      ),
+    const detail = await readTaskDetail(
+      poolRead(lease.pool),
+      { ...query, project: repository.projectDirectory },
+      { payloads: "all" },
     )
+    if (detail.status !== "found") return GetOutput.parse(detail)
+    const integrationReviews = new IntegrationReviewStore(repository)
+      .forTask(detail.task.id, 100)
+      .map(integrationReviewInspection)
+    return GetOutput.parse({
+      ...detail,
+      ...(integrationReviews.length ? { integrationReviews } : {}),
+    })
   } finally {
     lease.release()
   }

@@ -108,6 +108,10 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       action =
         "The retained verification did not pass; its reason is in the notice. Inspect the operation and its receipts with lz-inspect-plan, fix the cause (retained-repair for a defect in the candidate, or a corrected check or environment), then run verify-retained again on the commit. Nothing is waiting on the failed call. If stuck, use the native question tool to state the blocker and next action and ask for the human input needed."
       break
+    case "integration-review":
+      action =
+        "Read the Auditor's review with lz-integration-review inspect. Complete and acceptable: merge its final commit into the target, then record integrated with your reason. Incomplete or stopped: resume with concrete instructions, or reject it."
+      break
     case "cleanup-blocked":
       action =
         "Cleanup retries on its own when the observed facts change (a running shell ends, the worker goes idle, the worktree becomes clean or its commits are contained in the checkout). To act now: commit or discard uncommitted work in the held worktree, merge its unmerged commits, then re-record integration with integrated at the current plan version, or cancel the plan. Use the native question tool when a decision requires human input."

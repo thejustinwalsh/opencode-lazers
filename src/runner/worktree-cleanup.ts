@@ -41,6 +41,8 @@ import {
   type CleanupFacts,
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
+import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { reviewSessionUnsettled } from "./integration-review/execution.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
 /** What one owned worktree's removal carries between its steps and into its failure record. */
@@ -231,16 +233,7 @@ export class WorktreeCleanup {
         .some((attempt) => resolve(attempt.workspace) === resolve(workspace))
     )
       throw new Error("Owned worktree still has an active runner attempt; preserve it")
-    if (effect.kind.startsWith("adoption-")) {
-      if (this.runtime.store.attempts(plan.id).some((attempt) => attempt.workspace === workspace))
-        throw new Error("Adoption worktree unexpectedly has an attempt owner; preserve it")
-      this.assertAdoptionWorkspaceQuiescent(plan, effect, workspace, allowCancelled)
-      return
-    }
-    if (effect.kind === "graph-worktree") {
-      this.assertGraphWorktreeQuiescent(plan, workspace)
-      return
-    }
+    if (await this.assertSpecialWorktreeQuiescent(plan, effect, workspace, allowCancelled)) return
     const attempts = this.runtime.store
       .attempts(plan.id)
       .filter((attempt) => attempt.workspace === workspace)
@@ -278,6 +271,44 @@ export class WorktreeCleanup {
           `Owned worktree worker is not idle; preserve it: ${blockers.join("; ")}`,
         )
     }
+  }
+
+  private async assertSpecialWorktreeQuiescent(
+    plan: PlanRow,
+    effect: EffectRow,
+    workspace: string,
+    allowCancelled: boolean,
+  ) {
+    if (effect.kind === "integration-review-worktree") {
+      await this.assertIntegrationReviewQuiescent(effect, allowCancelled)
+      return true
+    }
+    if (effect.kind.startsWith("adoption-")) {
+      if (this.runtime.store.attempts(plan.id).some((attempt) => attempt.workspace === workspace))
+        throw new Error("Adoption worktree unexpectedly has an attempt owner; preserve it")
+      this.assertAdoptionWorkspaceQuiescent(plan, effect, workspace, allowCancelled)
+      return true
+    }
+    if (effect.kind === "graph-worktree") {
+      this.assertGraphWorktreeQuiescent(plan, workspace)
+      return true
+    }
+    return false
+  }
+
+  /** A settled review's worktree goes once its session is quiet; unlanded fixes keep it by its head. */
+  private async assertIntegrationReviewQuiescent(effect: EffectRow, allowCancelled: boolean) {
+    const { reviewID } = JSON.parse(effect.payload) as { reviewID: string }
+    const review = new IntegrationReviewStore(this.runtime.store.repository).get(reviewID)
+    if (review && !allowCancelled && !["landed", "rejected", "superseded"].includes(review.state))
+      throw new Error(`Auditor review ${reviewID} is ${review.state}; preserve its worktree`)
+    const session = review?.sessionID
+      ? await this.runtime.host.session(review.sessionID, { messages: true })
+      : null
+    if (session && reviewSessionUnsettled(session))
+      throw new LiveActivityBlockedError(
+        "Auditor session still has unsettled native activity; preserve its review worktree",
+      )
   }
 
   private assertWorktreeQuiescentForRun(
@@ -549,6 +580,8 @@ export class WorktreeCleanup {
         ? WORKTREE_CLEANUP_LIVE_RETRY_MS
         : WORKTREE_CLEANUP_FALLBACK_MS
       if (elapsed < 0 || elapsed >= interval) return true
+      // Cleanup stops at this worktree, so the ones after it cannot be due yet.
+      return false
     }
     return false
   }

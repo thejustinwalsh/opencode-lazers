@@ -26,6 +26,7 @@ const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
   "retained-verification-failed",
   RECOVERY_BUNDLE_STATUS,
   HEALTH_CHECK_STATUS,
+  "integration-review",
 ])
 
 function replaceable(row: OutboxRow) {

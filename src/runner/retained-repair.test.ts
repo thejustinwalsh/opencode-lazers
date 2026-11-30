@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { allPlans } from "./store-plans.fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
@@ -324,6 +325,12 @@ async function integrateTaskSource(f: ReturnType<typeof fixture>, taskID: string
     git(f.root, ["merge", "--ff-only", node.artifact])
   }
   const plan = f.store.plan(f.planID)!
+  await recordCompletedReview(f.store, {
+    planID: f.planID,
+    taskID,
+    artifact: node.artifact,
+    targetBranch: git(f.root, ["branch", "--show-current"]),
+  })
   return f.runtime.command(
     {
       requestID: `land-retained-repair-task-${taskID}`,

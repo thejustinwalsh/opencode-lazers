@@ -783,6 +783,37 @@ export class DelegatedAgentCapacity {
     return this.waitForAdmission(requestID, "native", signal)
   }
 
+  /** One admission pass that never waits; a tick asks again when capacity changes. */
+  async admitNative(requestID: string) {
+    await this.projectKey()
+    return this.admitOnce(requestID, "native")
+  }
+
+  private admitOnce(requestID: string, kind: AdmissionRow["kind"]) {
+    return this.repository.atomic((db) => {
+      const projectKey = this.projectKeyInTransaction(db)
+      this.settle(db, projectKey)
+      const result = tryAdmitQueued(db, {
+        requestID,
+        projectKey,
+        kind,
+        processID: this.processID(),
+        now: this.clock.now(),
+      })
+      if (result === "unavailable") throw new Error("Delegated-agent request is unavailable")
+      if (result === "waiting") {
+        const state = db
+          .query<{ state: AdmissionState }, [string, AdmissionRow["kind"]]>(
+            "SELECT state FROM delegated_agent_admissions WHERE id=? AND kind=?",
+          )
+          .get(requestID, kind)?.state
+        if (state === "cancelled" || state === "released")
+          throw new Error("Delegated-agent request is no longer available")
+      }
+      return result === "admitted" || result === "already-admitted"
+    })
+  }
+
   private async waitForAdmission(
     requestID: string,
     kind: AdmissionRow["kind"],
@@ -793,29 +824,7 @@ export class DelegatedAgentCapacity {
       for (;;) {
         signal.throwIfAborted()
         const revision = delegatedCapacityEvents.revision(this.repository.path)
-        const admitted = this.repository.atomic((db) => {
-          const projectKey = this.projectKeyInTransaction(db)
-          this.settle(db, projectKey)
-          const result = tryAdmitQueued(db, {
-            requestID,
-            projectKey,
-            kind,
-            processID: this.processID(),
-            now: this.clock.now(),
-          })
-          if (result === "unavailable") throw new Error("Delegated-agent request is unavailable")
-          if (result === "waiting") {
-            const state = db
-              .query<{ state: AdmissionState }, [string, AdmissionRow["kind"]]>(
-                "SELECT state FROM delegated_agent_admissions WHERE id=? AND kind=?",
-              )
-              .get(requestID, kind)?.state
-            if (state === "cancelled" || state === "released")
-              throw new Error("Delegated-agent request is no longer available")
-          }
-          return result === "admitted" || result === "already-admitted"
-        })
-        if (admitted) return
+        if (this.admitOnce(requestID, kind)) return
         await delegatedCapacityEvents.wait(this.repository.path, revision, signal)
       }
     } catch (error) {
