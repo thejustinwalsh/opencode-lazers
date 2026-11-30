@@ -42,6 +42,7 @@ import {
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
 import { reviewSessionUnsettled } from "./integration-review/execution.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
@@ -58,6 +59,8 @@ type WorktreeCleanupRun = {
   retryFacts: string | undefined
   source: EffectRow | undefined
   facts: CleanupFacts
+  /** The durable ref that keeps a review worktree's unlanded head after removal. */
+  retainedHead?: { head: string; ref: string }
 }
 
 type RecordedTargetPayload = { targetID: string; branch: string; head: string }
@@ -296,7 +299,10 @@ export class WorktreeCleanup {
     return false
   }
 
-  /** A settled review's worktree goes once its session is quiet; unlanded fixes keep it by its head. */
+  /**
+   * A settled review's worktree goes once its session is quiet; unlanded fixes stay reachable
+   * through `retainIntegrationReviewHead` (see `assertHeadKept`).
+   */
   private async assertIntegrationReviewQuiescent(effect: EffectRow, allowCancelled: boolean) {
     const { reviewID } = JSON.parse(effect.payload) as { reviewID: string }
     const review = new IntegrationReviewStore(this.runtime.store.repository).get(reviewID)
@@ -401,6 +407,33 @@ export class WorktreeCleanup {
           : ""
       }`,
     )
+  }
+
+  /**
+   * A removed worktree's head must be merged. An Auditor review worktree's unlanded fixes may
+   * instead leave under a durable ref that keeps them through removal and GC; if that ref cannot
+   * be written, the worktree is preserved as any unmerged one is.
+   */
+  private async assertHeadKept(run: WorktreeCleanupRun, source: EffectRow, head: string) {
+    try {
+      await this.assertHeadMerged(run.plan.id, run.workspace, head)
+    } catch (unmerged) {
+      if (source.kind !== "integration-review-worktree") throw unmerged
+      const { reviewID } = JSON.parse(source.payload) as { reviewID: string }
+      try {
+        const ref = await retainIntegrationReviewHead(
+          this.runtime.store.planGitDirectory(run.plan.id),
+          reviewID,
+          head,
+        )
+        run.retainedHead = { head, ref }
+      } catch (error) {
+        throw new Error(
+          `${errorText(unmerged)}; its review head could not be retained: ${errorText(error)}`,
+          { cause: error },
+        )
+      }
+    }
   }
 
   private completeWorktreeRemoval(effect: EffectRow, receipt: unknown, fence: number) {
@@ -802,7 +835,7 @@ export class WorktreeCleanup {
     if (this.abandonIfStale(run)) return "stop"
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
     await this.runtime.timed("cleanup:assertHeadMerged", () =>
-      this.assertHeadMerged(plan.id, workspace, head),
+      this.assertHeadKept(run, sourceEffect, head),
     )
     for (const attempt of this.runtime.store
       .attempts(plan.id)
@@ -819,7 +852,7 @@ export class WorktreeCleanup {
       throw new Error(`Owned worktree became dirty before removal; preserve ${workspace}`)
     const finalHead = await gitAsync(workspace, ["rev-parse", "HEAD"])
     await this.runtime.timed("cleanup:assertHeadMerged", () =>
-      this.assertHeadMerged(plan.id, workspace, finalHead),
+      this.assertHeadKept(run, sourceEffect, finalHead),
     )
     const finalNative = await this.runtime.timed("cleanup:host.worktrees", () =>
       this.runtime.host.worktrees(),
@@ -861,7 +894,13 @@ export class WorktreeCleanup {
       throw new Error(`Native worktree location retirement is ${cacheRetirement}`)
     this.completeWorktreeRemoval(
       effect,
-      { workspace, removed: true, native: true, cacheRetirement },
+      {
+        workspace,
+        removed: true,
+        native: true,
+        cacheRetirement,
+        ...(run.retainedHead ? { retainedHead: run.retainedHead } : {}),
+      },
       fence,
     )
     return cleanupCurrent() ? "done" : "stop"
