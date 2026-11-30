@@ -143,7 +143,13 @@ export function startAutomata(input: {
   return {
     store,
     engine,
-    operations: automataOperations({ store, engine, projectID, wake }),
+    operations: automataOperations({
+      store,
+      engine,
+      projectID,
+      wake,
+      databasePath: repository.path,
+    }),
     wake,
     async dispose() {
       leave()

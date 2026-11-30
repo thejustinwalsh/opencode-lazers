@@ -1,9 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Callout, Disclosure, Identifiers, Row, Rows, Section } from "../details/index.ts"
 import { durationText } from "../details/index.ts"
-import { createStream, readWindow } from "../streams/gui.ts"
+import { createStream } from "../streams/gui.ts"
 import { automataRefs } from "../streams/sources/automata-ref.ts"
-import { bytesOfHex, downloadBlob } from "./content.ts"
+import { bytesOfHex } from "./content.ts"
+import { ArtifactActions } from "./artifact-actions.tsx"
+import { artifactReader } from "./artifact-read.ts"
 import { isTextMedia } from "./media.ts"
 import type { AutomataConfig, AutomataModel } from "./contract.ts"
 import { opensLink, type LinkTarget } from "./navigation.ts"
@@ -21,8 +23,6 @@ import { modelText, relativeTime, runStateView, zonedTime } from "./view-model.t
 const RUN_PAGE = 20
 /** Stored pieces of a text shown at first and added by "Show more". */
 const TEXT_PIECES = 2
-/** Stored pieces read at once for a saved file. */
-const SAVE_PIECES = 4
 /** Files listed at once for a kept folder. */
 const FILE_PAGE = 50
 
@@ -327,6 +327,7 @@ function FolderFiles(props: { connection: Connection; runID: string; ui: Automat
 function ArtifactView(props: {
   ctx: AutomataContext
   connection: Connection
+  ownerID: string
   artifact: Cell
   timezone: string
   openTask(taskID: string): void
@@ -386,24 +387,21 @@ function ArtifactView(props: {
     setImage(undefined)
   }
   onCleanup(dropImage)
-  // Another revision or artifact: the picture is of the one before.
   createEffect(on([shown, artifactID], dropImage, { defer: true }))
-  /** The shown revision's exact bytes, read a few pieces at a time. */
-  const read = async () => {
-    const parts: Blob[] = []
-    for (;;) {
-      const rows = await readWindow(props.connection.transport, automataRefs.content, {
-        filter: contentFilter(parts.length),
-        order: "content",
-        window: SAVE_PIECES,
-      })
-      for (const piece of rows) parts.push(new Blob([bytesOfHex(text(piece.hex))]))
-      if (rows.length < SAVE_PIECES) return new Blob(parts, { type: media() })
-    }
-  }
+  const read = artifactReader({
+    connection: () => props.connection,
+    artifactID,
+    ownerID: () => props.ownerID,
+    revision: shown,
+    media,
+  })
   const withBytes = (use: (content: Blob) => void) =>
-    void read().then(use, (error: unknown) =>
-      props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
+    void read().then(
+      (content) => {
+        if (content) use(content)
+      },
+      (error: unknown) =>
+        props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
     )
   return (
     <div class="lz-automata-artifact">
@@ -451,14 +449,16 @@ function ArtifactView(props: {
             Show image
           </Ui.Button>
         </Show>
-        <Ui.Button
-          size="small"
-          variant="ghost-muted"
-          icon="download"
-          onClick={() => withBytes((found) => downloadBlob(text(props.artifact.name), found))}
-        >
-          Save file
-        </Ui.Button>
+        <ArtifactActions
+          ctx={props.ctx}
+          connection={props.connection}
+          artifactID={artifactID()}
+          ownerID={props.ownerID}
+          revision={shown()}
+          name={text(props.artifact.name)}
+          read={read}
+          onFailure={props.onFailure}
+        />
       </div>
       <Show when={image()}>
         {(source) => (
@@ -613,6 +613,7 @@ export function AutomataDetail(props: {
                     <ArtifactView
                       ctx={props.ctx}
                       connection={props.connection}
+                      ownerID={props.automata.id}
                       artifact={artifact()}
                       timezone={props.automata.timezone}
                       openTask={(taskID) =>

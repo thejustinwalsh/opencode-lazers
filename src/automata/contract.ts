@@ -66,6 +66,10 @@ export const AutomataRpc = Rpc.define({
   id: "lz.automata",
   events: {},
   methods: {
+    materialize: {
+      input: z.strictObject({ ...Caller, artifactID: z.uuid(), revision: z.int().min(1) }),
+      output: outcome({ path: z.string() }),
+    },
     /** `expectedRevision` 0 creates; a repeated create of the same id and config is the same one. */
     save: {
       input: z.strictObject({

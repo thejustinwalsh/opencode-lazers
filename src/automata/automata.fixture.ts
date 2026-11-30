@@ -262,7 +262,14 @@ export function automataFixture() {
       task: (id) => ({ id, reference: "LZ-1" }),
       onError: (error) => errors.push(error),
     })
-    const operations = automataOperations({ store, engine, projectID: "prj", wake: () => {}, now })
+    const operations = automataOperations({
+      store,
+      engine,
+      projectID: "prj",
+      wake: () => {},
+      now,
+      databasePath: path,
+    })
     return { repository, runner, store, engine, operations, errors }
   }
   mkdirSync(join(root, "data"))
