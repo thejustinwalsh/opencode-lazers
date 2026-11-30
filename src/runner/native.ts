@@ -1,4 +1,5 @@
 import { sameNativeModel } from "./model-route.ts"
+import { sessionActivity } from "./native-session-activity.ts"
 import { deliverScopeEntry } from "./scope-narrowing/native-entry.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
@@ -714,15 +715,7 @@ function hostSessionView(input: {
     pendingJobs: input.pendingJobs,
     ...(input.shellOutputAt === undefined ? {} : { shellOutputAt: input.shellOutputAt }),
     ...(idleAt ? { idleAt } : {}),
-    // Architect cache warmth uses the native assistant timestamp. Other workers retain their
-    // existing liveness timestamp because scheduler no-progress accounting is not cache routing.
-    ...(latest.agent === "architect"
-      ? input.modelActivityAt === undefined
-        ? {}
-        : { activityAt: input.modelActivityAt }
-      : Math.max(busyAt, idleAt) > 0
-        ? { activityAt: Math.max(busyAt, idleAt) }
-        : {}),
+    ...sessionActivity(latest.agent, input.modelActivityAt, busyAt, idleAt),
     outcome: input.outcome,
     model: latest.model,
     ...sessionUsage(latest),

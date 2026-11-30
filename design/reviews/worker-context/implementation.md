@@ -162,3 +162,63 @@ Runtime owns the follow-up audit and full acceptance pipeline.
 The continuation probe measured 200 → 100 map-symbol occurrences and
 2,244 → 1,400 serialized-request tokens in this run. No external setup, live
 bundle replacement, service mutation or reload was performed for this repair.
+
+## Fallow repair in retained workspace
+
+Preserved `3611798a2` and the earlier implementation/policy repair. Read durable
+baseline `9e6e908e-dafb-4dfb-92da-eaf0204971ff`. The unfiltered
+`lz-fallow-audit({})` reproduced **58 errors, 119 warnings** against `6340342c0`.
+That range includes 546 changed files, including unrelated Automata, planning,
+recovery and model commits preceding `04efd7904`. This repair does not rewrite
+that history or silently waive those findings; the attribution/scope mismatch
+was reported to Architect.
+
+| Finding in this task's boundary | Repair and preserved behavior |
+| --- | --- |
+| `namedReferences` nesting | Extract range validation; repeated valid ranges accumulate, invalid ranges are ignored without dropping the named path |
+| `hostSessionView` nested clock selection | Extract the existing clock rule; Architect uses model activity (including zero), other/missing agents use positive native lifecycle activity |
+| `taskInstructions` scope branching | Extract amendment parsing and scope rendering into `instruction-sections.ts`, still using the enforcing scope model and byte-identical authorization prose |
+| Unused `authoredEditScope` export | Keep the sole internal caller; make the helper private |
+
+The scope renderer now owns the scope section as one unit instead of splitting
+its parsing and prose across the general task renderer. No new state, storage,
+execution loop, suppression, host call or permission was added. Added tests cover
+malformed amendments, repeated/invalid source ranges and both activity clocks.
+The source-range repair touches `src/context/task-sources.ts` outside the listed
+existing-file scope because this task introduced that helper and its audit error.
+
+Checks run in this repair, using the existing installed dependencies and Git
+identity/signing; no new external setup:
+
+```sh
+bun test --timeout 120000 ./test/worker-context/ src/tasks/instructions.test.ts src/runner/native.test.ts src/runner/native-session-activity.test.ts src/runner/scope-narrowing/narrowing.test.ts src/runner/runtime-scope.test.ts
+```
+
+Passed: **127 tests, 0 failures**. Native SDK delivery/restart and scope reservation
+tests passed. Continuation probe: **200 → 100 occurrences; 2,258 → 1,409 tokens**.
+
+```sh
+bun fmt src/context/task-sources.ts src/runner/native.ts src/runner/native-session-activity.ts src/runner/native-session-activity.test.ts src/runner/scope-narrowing/model.ts src/tasks/instructions.ts src/tasks/instruction-sections.ts src/tasks/instructions.test.ts test/worker-context/source.test.ts && bun lint --fix src/context/task-sources.ts src/runner/native.ts src/runner/native-session-activity.ts src/runner/native-session-activity.test.ts src/runner/scope-narrowing/model.ts src/tasks/instructions.ts src/tasks/instruction-sections.ts src/tasks/instructions.test.ts test/worker-context/source.test.ts && bun check && git diff --check
+```
+
+Formatting/lint passed; types failed because the extracted activity helper initially
+required an agent although native sessions may omit it. The trailing diff check
+did not execute. Fixed the parameter type and added a missing-agent case.
+
+```sh
+bun check && git diff --check && bun test --timeout 120000 src/runner/native-session-activity.test.ts
+```
+
+Passed: types (1,888 files), diff check, **7 tests, 0 failures**.
+
+Focused `lz-fallow-audit` over the nine changed source/test paths returned
+**0 errors, 3 warnings**. The warnings in `assertOwnedWorker`,
+`workerObservation` and native `session` are retained: this repair does not
+change those functions, and their owning lifecycle work is outside this change.
+The SDK fixture's pre-existing estimated-complexity warning is also retained;
+splitting that probe is not needed for the demonstrated behavior.
+
+**Unresolved:** 54 errors from the unfiltered audit lie outside this repair's
+boundary. Architect must resolve their ownership/scope; no other subsystem was
+refactored and no audit configuration/base was changed. Runtime owns subsequent
+acceptance checks and the durable follow-up scan.

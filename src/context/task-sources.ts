@@ -10,6 +10,13 @@ import {
 
 type Range = { start: number; end: number }
 
+function referenceRange(match: RegExpMatchArray): Range[] {
+  if (!match[2]) return []
+  const start = Number(match[2]),
+    end = Number(match[3] ?? match[2])
+  return start > 0 && end >= start ? [{ start, end }] : []
+}
+
 /** The existing task/advice reference syntax; absence is resolved later, not silently discarded. */
 function namedReferences(proposal: TaskProposal, findings: readonly string[]) {
   const references = new Map<string, Range[]>()
@@ -24,11 +31,7 @@ function namedReferences(proposal: TaskProposal, findings: readonly string[]) {
       const path = match[1]!
       if (!validSourcePath(path)) continue
       const ranges = references.get(path) ?? []
-      if (match[2]) {
-        const start = Number(match[2]),
-          end = Number(match[3] ?? match[2])
-        if (start > 0 && end >= start) ranges.push({ start, end })
-      }
+      ranges.push(...referenceRange(match))
       references.set(path, ranges)
     }
   return references

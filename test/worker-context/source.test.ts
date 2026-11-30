@@ -61,6 +61,31 @@ test("registered initial/amended fetch reads only explicit canonical drafts and 
   }
 })
 
+test("named source ranges retain valid repeated references and discard invalid ranges", async () => {
+  const f = await sourceFixture([
+    "draft.md",
+    "draft.md:0",
+    "draft.md:3-2",
+    "draft.md:2-3",
+    "draft.md:5",
+  ])
+  try {
+    writeFileSync(
+      join(f.canonical, "draft.md"),
+      "OUTSIDE-FIRST\nIN-RANGE-TWO\nIN-RANGE-THREE\nOUTSIDE-FOUR\nIN-RANGE-FIVE\n",
+    )
+    const text = await f.fetch()
+    expect(text).toContain("[Lines 2-3]\nIN-RANGE-TWO\nIN-RANGE-THREE")
+    expect(text).toContain("[Lines 5-5]\nIN-RANGE-FIVE")
+    expect(text).not.toContain("OUTSIDE-FIRST")
+    expect(text).not.toContain("OUTSIDE-FOUR")
+    expect(text).not.toContain("[Lines 0-")
+    expect(text).not.toContain("[Lines 3-2]")
+  } finally {
+    f.close()
+  }
+})
+
 test("denial and deletion are truthful; a worker deletion never resurrects canonical tracked source", async () => {
   const f = await sourceFixture(["draft.md", "deleted.md", "index-only.md"])
   try {
