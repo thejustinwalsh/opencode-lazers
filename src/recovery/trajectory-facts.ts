@@ -409,7 +409,7 @@ export function readTrajectoryTail(
 }
 
 /** Landed, cancelled and failed work is history; failed work already goes to recovery. */
-const SETTLED_NODE_STATES: ReadonlySet<string> = new Set([
+export const SETTLED_NODE_STATES: ReadonlySet<string> = new Set([
   "accepted",
   "incorporated",
   "cancelled",

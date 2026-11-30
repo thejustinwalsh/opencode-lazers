@@ -5,7 +5,7 @@ import { accountRequestID, healthConcernID } from "./concern-id.ts"
 import { readCheckpoints, type Checkpoint } from "./corrections.ts"
 import { DETECTOR_ACTOR, isTakeoverAttempt, openConcerns, type OpenConcern } from "./detector.ts"
 import type { HandoffStore } from "./handoff/store.ts"
-import { canStruggle } from "./trajectory-facts.ts"
+import { canStruggle, SETTLED_NODE_STATES } from "./trajectory-facts.ts"
 
 export type WorkerAccountsDeps = {
   store: RunnerStore
@@ -60,7 +60,7 @@ export class WorkerAccounts {
   private unseen(cursor: number): SentRow[] {
     return this.deps.store.read((db) =>
       db
-        .query<SentRow, [string, number]>(
+        .query<SentRow, [string, number, string]>(
           `SELECT c.rowid AS row,c.request_id,c.plan_id,c.task_id,c.source_session_id AS session,
                   c.message_id,d.state,n.state AS node_state
              FROM recovery_checkpoint_commands c
@@ -68,11 +68,12 @@ export class WorkerAccounts {
                ON d.project_directory=c.project_directory AND d.request_id=c.request_id
              JOIN runner_nodes n ON n.plan_id=c.plan_id AND n.task_id=c.task_id
             WHERE c.project_directory=? AND c.rowid>? AND d.state<>'prepared'
+              AND n.state NOT IN (SELECT value FROM json_each(?))
               AND NOT EXISTS (SELECT 1 FROM recovery_checkpoint_consumptions s
                 WHERE s.project_directory=c.project_directory AND s.request_id=c.request_id)
             ORDER BY c.rowid LIMIT 64`,
         )
-        .all(this.project, cursor),
+        .all(this.project, cursor, JSON.stringify([...SETTLED_NODE_STATES])),
     )
   }
 
