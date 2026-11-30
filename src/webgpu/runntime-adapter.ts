@@ -19,12 +19,49 @@ export type ModelFileRead = (
   signal?: AbortSignal,
 ) => Promise<string>
 
+/** Share the IPC budget across ruNNtime's concurrent tensor/chunk/embedding reads,
+ * rather than granting cachedRange's four prefetch slots to every range. */
+function boundedModelRead(read: ModelFileRead, lifetime: AbortSignal): ModelFileRead {
+  let active = 0
+  const waiting = new Set<() => void>()
+  const acquire = (signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted()
+      const start = () => {
+        waiting.delete(start)
+        signal.removeEventListener("abort", abort)
+        active++
+        resolve()
+      }
+      const abort = () => {
+        waiting.delete(start)
+        reject(signal.reason)
+      }
+      if (active < 4) start()
+      else {
+        waiting.add(start)
+        signal.addEventListener("abort", abort, { once: true })
+      }
+    })
+  return async (id, offset, length, signal = lifetime) => {
+    await acquire(signal)
+    try {
+      signal.throwIfAborted()
+      return await read(id, offset, length, signal)
+    } finally {
+      active--
+      waiting.values().next().value?.()
+    }
+  }
+}
+
 /** Adapts the renderer's verified, lease-protected cache to ruNNtime's public half-open ranges. */
 export function cachedModelRangeSource(
   id: ModelFileID | (typeof DECISION_FILES)[number]["id"],
   read: ModelFileRead,
   signal: AbortSignal,
 ): RangeSource {
+  const boundedRead = boundedModelRead(read, signal)
   return {
     async read(begin, end) {
       if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end < begin)
@@ -33,7 +70,7 @@ export function cachedModelRangeSource(
       const expected = end - begin
       let bytes: Uint8Array | undefined
       let offset = 0
-      for await (const chunk of cachedRange(read, id, begin, end - 1, signal)) {
+      for await (const chunk of cachedRange(boundedRead, id, begin, end - 1, signal)) {
         if (!bytes && chunk.byteLength === expected) bytes = chunk
         else {
           bytes ??= new Uint8Array(expected)
@@ -56,6 +93,8 @@ type LoadOptions = {
 }
 
 const TOKENIZER_CACHE_ID = `lazers/lfm3-tokenizer/${LFM3_TOKENIZER_REVISION}`
+// The pinned zoo loader derives JSON keys from tokenizerPath, not opts.cacheId.
+const TOKENIZER_CACHE_KEY = `json/lfm3-base-v1/${LFM3_TOKENIZER_URL.replace(/^https?:\/\//, "")}`
 
 /** Keeps only the fixed, non-weight tokenizer JSON in memory; GGUF ranges always stream from disk. */
 class PinnedTokenizerCache implements WeightCache {
@@ -69,12 +108,17 @@ class PinnedTokenizerCache implements WeightCache {
   }
 
   async getOrCompute(key: string, compute: () => Promise<ArrayBufferView>): Promise<ArrayBuffer> {
-    if (!key.startsWith(`json/${TOKENIZER_CACHE_ID}`)) {
+    if (key !== TOKENIZER_CACHE_KEY) {
       const value = await compute()
-      return value.buffer.slice(
-        value.byteOffset,
-        value.byteOffset + value.byteLength,
-      ) as ArrayBuffer
+      // Our verified ranges already own exact-size buffers. Do not duplicate an
+      // entire weight range just to satisfy the cache interface; retain nothing.
+      if (
+        value.buffer instanceof ArrayBuffer &&
+        value.byteOffset === 0 &&
+        value.byteLength === value.buffer.byteLength
+      )
+        return value.buffer
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer
     }
     if (this.#key === key && this.#bytes) return this.#bytes.slice(0)
     if (this.#loading) return (await this.#loading).slice(0)
@@ -144,6 +188,7 @@ async function initializeRoot(signal: AbortSignal, maxBufferBytes?: number): Pro
 function owned<T extends { dispose(): Promise<void> }>(
   root: TgpuRoot,
   engine: T,
+  abortRanges: () => void,
 ): OwnedRunntime<T> {
   let disposal: Promise<void> | undefined
   return {
@@ -151,6 +196,7 @@ function owned<T extends { dispose(): Promise<void> }>(
     lost: root.device.lost,
     loseDevice: () => root.device.destroy(),
     dispose: () => {
+      abortRanges()
       if (disposal) return disposal
       disposal = Promise.resolve()
         .then(() => engine.dispose())
@@ -160,43 +206,49 @@ function owned<T extends { dispose(): Promise<void> }>(
   }
 }
 
+/** Loading observes its caller; successful lazy GGUF reads live until model retirement,
+ * not until the original load request's timeout fires. */
+function modelRangeLifetime(signal: AbortSignal) {
+  const controller = new AbortController()
+  const cancelLoad = () => controller.abort(signal.reason)
+  signal.addEventListener("abort", cancelLoad, { once: true })
+  return {
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    loaded: () => signal.removeEventListener("abort", cancelLoad),
+  }
+}
+
 export async function loadRunntimeOmni({ read, signal, onProgress }: LoadOptions) {
   const root = await initializeRoot(signal)
-  const ranges = new AbortController()
-  const cancelLoad = () => ranges.abort(signal.reason)
-  signal.addEventListener("abort", cancelLoad, { once: true })
+  const ranges = modelRangeLifetime(signal)
   try {
     signal.throwIfAborted()
     const engine = await createLfm3Omni(
       {
         modelPath: cachedModelRangeSource("model", read, ranges.signal),
-        projectorPath: cachedModelRangeSource("projector", read, signal),
+        projectorPath: cachedModelRangeSource("projector", read, ranges.signal),
         tokenizerPath: LFM3_TOKENIZER_URL,
         format: "gguf",
       },
       { signal, onProgress, cache: tokenizerCache, cacheId: TOKENIZER_CACHE_ID },
     )
-    const result = owned(root, engine) satisfies OwnedRunntime<Lfm3Omni>
-    return {
-      ...result,
-      dispose() {
-        ranges.abort()
-        return result.dispose()
-      },
-    }
+    return owned(root, engine, ranges.abort) satisfies OwnedRunntime<Lfm3Omni>
   } catch (error) {
     ranges.abort()
     return destroyAfterFailedLoad(root, error)
   } finally {
-    signal.removeEventListener("abort", cancelLoad)
+    ranges.loaded()
   }
 }
 
 export async function loadRunntimeDecision({ read, signal, onProgress }: LoadOptions) {
   const root = await initializeRoot(signal, D1_MAX_BUFFER_BYTES)
+  const ranges = modelRangeLifetime(signal)
   let tokenizerURL: string | undefined
   try {
-    const tokenizer = await cachedModelRangeSource("tokenizer", read, signal).read(
+    signal.throwIfAborted()
+    const tokenizer = await cachedModelRangeSource("tokenizer", read, ranges.signal).read(
       0,
       DECISION_FILES[1].bytes,
     )
@@ -206,15 +258,17 @@ export async function loadRunntimeDecision({ read, signal, onProgress }: LoadOpt
     const engine = await createD1Decider(
       {
         ...models.d1.D1_OMNI_600M.Q8,
-        modelPath: cachedModelRangeSource("weights", read, signal),
+        modelPath: cachedModelRangeSource("weights", read, ranges.signal),
         tokenizerPath: tokenizerURL,
       },
       { signal, onProgress },
     )
-    return owned(root, engine)
+    return owned(root, engine, ranges.abort)
   } catch (error) {
+    ranges.abort()
     return destroyAfterFailedLoad(root, error)
   } finally {
+    ranges.loaded()
     if (tokenizerURL) URL.revokeObjectURL(tokenizerURL)
   }
 }
