@@ -1,5 +1,5 @@
 import { schemaModules } from "../../database-schema.ts"
-import { installIntegrationReviewSchema } from "../../runner/integration-review/store.ts"
+import { installIntegrationReviewSchema } from "../../runner/integration-review/schema.ts"
 import type { SchemaInstallationExtension } from "./contract.ts"
 
 /** Candidate-review tables install before core construction with the other required schemas. */

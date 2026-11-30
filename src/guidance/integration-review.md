@@ -1,59 +1,44 @@
 # Architect integration review
 
-Before recording task, plan, batch, managed-target or legacy-trunk integration, stage the exact
-accepted candidate with `lz-integration-review` (`action: "stage"`). For a plan, omit `taskID`; for
-a task or batch, provide the primary `taskID` and, for a batch, the complete `taskIDs` set. Supply
-the exact artifact, target branch, current target HEAD and a reason. If more than one accepted
-attempt matches a task, supply its explicit `attemptIDs`.
+A task, batch or plan landing needs a completed managed Auditor review of its candidate. The
+runtime runs the Auditor; you stage the candidate, read the report and make the final judgment.
 
-Selecting or reconciling an integration target only records target authority. It is not a review
-and cannot release prerequisites or cleanup.
+| Step        | Call                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------- |
+| Stage       | `lz-integration-review` `stage`: planID, accepted artifact, targetBranch, reason                |
+| Start       | `start` with the reviewID. It returns at once; a notice arrives when the round reports or stops |
+| Read        | `inspect`: findings, fixes, coverage, check results, `problems` and history                     |
+| Ask again   | `resume`: the reason becomes the Auditor's instructions for the next round                      |
+| Decline     | `reject`: findings, commits and worktree are kept; `resume` reopens it                          |
+| Final judge | Merge the final commit, then `lz-plan-command` `integrated` with your reason                    |
 
-Start and inspect the registered Auditor through the same control:
+Stage options:
 
-```ts
-lz - integration - review({ requestID: "review-start-1", action: "start", reviewID })
-lz - integration - review({ requestID: "review-inspect-1", action: "inspect", reviewID })
-```
+- Omit `taskID` for the combined plan artifact. Give `taskID` for one task, plus the complete
+  `taskIDs` for a batch, and `attemptIDs` when a task has several matching accepted attempts.
+- `candidate` is the commit the Auditor reviews. It defaults to the artifact, need not be on the
+  target yet, and must contain every participant. For a batch, pass the composed commit.
+- Staging a changed candidate supersedes the earlier open review of that scope.
 
-The report must describe the staged candidate and participants, findings, appended fixes, selected
-and omitted/uncertain task and combined checks, exact check results, final commit and remaining
-concerns. `repair-needed`, failed checks, open findings or uncertain coverage are not approval.
-Give the Auditor concrete repair or rerun direction and call `resume` once per deliberate round;
-the native session, candidate, earlier reports and commits remain available. If a session is gone,
-resume seeds a replacement with the retained report. Do not create duplicate reviews or treat an
-idle/partial session as a report.
+`problems` lists why a report cannot land yet: open findings, failed or unaccounted checks,
+uncertain coverage, uncommitted work. Resume with concrete direction, or fix it yourself and stage
+the new candidate. A stopped round names its cause; resume continues in the same session when it
+still exists, with the recorded report otherwise.
 
-Architect alone decides whether the reviewed result is acceptable. `finalize` requires a complete
-report and proves that its final commit is on the selected target. If that unchanged reviewed range
-is still present after unrelated target movement, `reconcile` records the Architect's reason and
-new target HEAD. A changed candidate, participant set or target identity needs a newly staged
-review.
+Findings and fixes accumulate across rounds: a round that only reruns checks keeps earlier fixes,
+and an open finding stays open until the Auditor reports it fixed or withdrawn.
 
-Only after finalization, record the actual landing through `lz-plan-command` with `action:
-"integrated"` and the exact task, batch or plan fields. The integration receipt then binds the
-Auditor final commit; it does not rewrite the original task artifact or attempt history.
+The landing checks that the same attempts land and that the target contains the review's final
+commit. Unrelated commits on the target need no new review. Selecting or reconciling a target is
+not a review.
 
-```ts
-lz -
-  integration -
-  review({
-    requestID: "review-finalize-1",
-    action: "finalize",
-    reviewID,
-    expectedTargetHead: "<current target HEAD>",
-    reason: "The complete report and selected behavior checks cover this candidate.",
-  })
-
-lz -
-  plan -
-  command({
-    requestID: "record-landing-1",
-    planID,
-    action: "integrated",
-    taskID, // omit for plan scope
-    artifact: "<original accepted task or plan artifact>",
-    targetBranch,
-    reason: "Record the finalized reviewed landing.",
-  })
+```json
+{
+  "requestID": "stage-1",
+  "action": "stage",
+  "planID": "<plan>",
+  "artifact": "<accepted artifact>",
+  "targetBranch": "main",
+  "reason": "Combined checkout change"
+}
 ```

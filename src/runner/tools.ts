@@ -8,7 +8,10 @@ import { InspectPlanInput, inspectPlan } from "./inspection.ts"
 import { ArchitectContinuityInput, CommandInput, PlanSubmissionInput } from "./schema.ts"
 import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
-import { IntegrationReviewInput } from "./integration-review/contract.ts"
+import {
+  IntegrationReviewInput,
+  IntegrationReviewReportSchema,
+} from "./integration-review/contract.ts"
 
 /** Submits a plan and captures its repository map: the body of `lz-submit-plan`, shared with tasking a stored plan. */
 export async function submitPlanReceipt(
@@ -50,9 +53,17 @@ export function registerRunnerTools(
       {
         name: "lz-integration-review",
         description:
-          "Architect-only review control for coherent integration candidates. First stage the exact accepted task/plan/batch artifact and target; start or resume the registered Auditor; inspect its findings, fixes and check coverage; retain and repair failures; then explicitly finalize after the Auditor's final commit is on the selected target. Reconcile unrelated target movement only with a reason. This is required before `lz-plan-command` action=integrated; selecting or reconciling a target does not complete review.",
+          "Architect-only control of the managed Auditor review that `lz-plan-command` integrated requires. Stage the accepted task, batch or plan artifact for its target branch, then start it; the runtime runs the Auditor and notifies you when it reports or stops. Resume asks for another round with your reason as its instructions; reject declines it. Inspect returns findings, fixes, check coverage, problems and history. Merge the final commit, then record `integrated`: that reason is the final judgment.",
         schema: IntegrationReviewInput,
         run: (input: unknown, sessionID: string) => runtime.integrationReview(input, sessionID),
+      },
+      {
+        name: "lz-report-integration-review",
+        description:
+          "Auditor only, in a managed integration review session: record this round's findings, fixes, check results and final commit. Earlier rounds' findings and fixes stay recorded; report what changed.",
+        schema: IntegrationReviewReportSchema,
+        run: (input: unknown, sessionID: string) =>
+          runtime.integrationReviewReport(input, sessionID),
       },
       {
         name: "lz-request-handoff",

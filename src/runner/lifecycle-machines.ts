@@ -225,37 +225,19 @@ const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussi
   open: ["resolved"],
   resolved: ["open"],
 })
-/** A staged integration candidate is reviewed by a native Auditor, then released only by Architect judgment. */
+/**
+ * A staged integration candidate and its native Auditor rounds. A round ends with its typed report
+ * or by stopping; the Architect's recorded integration lands a complete report. Capacity waits,
+ * prompt delivery and worktree creation are facts of their own rows, not states.
+ */
 const integrationReviewMachine = defineLifecycle("lazers-integration-review", "staged", {
-  staged: ["queued", "starting", "failed"],
-  queued: ["starting", "interrupted", "failed"],
-  starting: ["queued", "reviewing", "uncertain", "interrupted", "failed"],
-  reviewing: ["queued", "report-ready", "repair-needed", "uncertain", "interrupted"],
-  uncertain: [
-    "queued",
-    "starting",
-    "reviewing",
-    "report-ready",
-    "interrupted",
-    "repair-needed",
-    "failed",
-  ],
-  interrupted: [
-    "queued",
-    "starting",
-    "reviewing",
-    "report-ready",
-    "repair-needed",
-    "rejected",
-    "failed",
-  ],
-  "report-ready": ["accepted", "repair-needed", "rejected", "reconciling", "starting"],
-  "repair-needed": ["queued", "starting", "staged", "rejected", "interrupted"],
-  rejected: ["queued", "starting", "staged", "repair-needed", "interrupted"],
-  reconciling: ["accepted", "report-ready", "interrupted"],
-  accepted: ["landed", "reconciling"],
+  staged: ["running", "rejected", "superseded"],
+  running: ["reported", "stopped", "rejected", "superseded"],
+  reported: ["running", "rejected", "superseded", "landed"],
+  stopped: ["running", "reported", "rejected", "superseded"],
+  rejected: ["running", "superseded"],
+  superseded: [],
   landed: [],
-  failed: ["queued", "starting", "staged"],
 })
 
 const workspaceMachine = defineLifecycle("runner-verification-workspace", "unallocated", {

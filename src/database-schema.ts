@@ -191,9 +191,9 @@ export const schemaModules = {
     ],
   },
   "integration-review": {
-    generation: 1,
-    source: "src/runner/integration-review/store.ts",
-    tables: ["runner_integration_reviews", "runner_integration_review_history"],
+    generation: 2,
+    source: "src/runner/integration-review/schema.ts",
+    tables: ["runner_integration_reviews"],
   },
   "code-review": {
     generation: 3,

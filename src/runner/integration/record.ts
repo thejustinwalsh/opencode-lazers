@@ -11,9 +11,10 @@ import { requireIntegration, type IntegrationProof } from "../integration-proof.
 import type { CommandInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import {
-  markIntegrationReviewLandedIn,
+  landIntegrationReviewIn,
   requireIntegrationReviewIn,
-  type AcceptedIntegrationReview,
+  type LandedReview,
+  type ReviewLanding,
 } from "../integration-review/gate.ts"
 
 type IntegrationInput = {
@@ -27,6 +28,7 @@ type IntegrationInput = {
   proof?: IntegrationProof
   managed?: ManagedTargetIntegration
   projectID?: string
+  review?: ReviewLanding
 }
 
 /**
@@ -74,21 +76,14 @@ function legacyTaskIntegration(
   branch: string,
   reason: string,
   head: string,
-  review: AcceptedIntegrationReview,
+  review: LandedReview,
 ) {
   input.store.record(input.plan.id, node.task_id, "TASK_INTEGRATION_RECORDED", {
     artifact: node.artifact,
     branch,
     head,
     reason,
-    integrationReviewID: review.id,
-    auditorFinalCommit: review.finalCommit,
-  })
-  markIntegrationReviewLandedIn(input.db, {
-    projectDirectory: input.store.repository.projectDirectory,
-    reviewID: review.id,
-    actor: input.plan.owner,
-    now: Date.now(),
+    ...review,
   })
   input.db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(input.plan.id)
   return { status: "task-integration-recorded", version: input.plan.version + 1, head }
@@ -104,7 +99,7 @@ function recordManagedIntegrationEvent(
   branch: string,
   reason: string,
   head: string,
-  review: AcceptedIntegrationReview,
+  review: LandedReview,
 ): void {
   const integration = CodeReviewIntegrationSchema.parse({
     id: record.id,
@@ -147,8 +142,7 @@ function recordManagedIntegrationEvent(
     landedCommits: managed.landedCommits,
     batch: managed.batch,
     proofID: record.proofID,
-    integrationReviewID: review.id,
-    auditorFinalCommit: review.finalCommit,
+    ...review,
   })
 }
 
@@ -265,7 +259,7 @@ function persistManagedIntegrationRecords(
   branch: string,
   reason: string,
   head: string,
-  review: AcceptedIntegrationReview,
+  review: LandedReview,
 ): void {
   const comparisons = new CodeReviewStore(input.store.repository)
   const integrationStore = new CodeReviewIntegrationStore(input.store.repository)
@@ -290,25 +284,17 @@ function recordManagedTaskIntegration(
   reason: string,
   head: string,
   managed: ManagedTargetIntegration,
-  review: AcceptedIntegrationReview,
+  review: LandedReview,
 ): {
   status: string
   version: number
   head: string
   targetID: string
   integrationIDs: string[]
-  integrationReviewID: string
-  auditorFinalCommit: string | null
-} {
+} & LandedReview {
   assertManagedIntegrationRange(input, head, managed)
   const target = advanceManagedTarget(input, branch, managed)
   persistManagedIntegrationRecords(input, target, managed, branch, reason, head, review)
-  markIntegrationReviewLandedIn(input.db, {
-    projectDirectory: input.store.repository.projectDirectory,
-    reviewID: review.id,
-    actor: input.plan.owner,
-    now: Date.now(),
-  })
   const planIDs = new Set(managed.records.map((record) => record.attempt.plan_id))
   for (const planID of planIDs)
     input.db
@@ -320,16 +306,37 @@ function recordManagedTaskIntegration(
     head,
     targetID: target.id,
     integrationIDs: managed.records.map((record) => record.id),
-    integrationReviewID: review.id,
-    auditorFinalCommit: review.finalCommit,
+    ...review,
   }
 }
 
-function integrationTargetID(input: IntegrationInput, branch: string) {
-  const target = new CodeReviewIntegrationTargetStore(input.store.repository).targetByBranch(branch)
-  if (target && target.target.projectID !== input.projectID)
-    throw new Error("Integration target belongs to another OpenCode project")
-  return target?.target.id ?? null
+/** The Architect's `integrated` reason is the review's final judgment, recorded with the landing. */
+function landReview(input: IntegrationInput, reason: string): LandedReview {
+  const { db, store, plan, command } = input
+  const review = requireIntegrationReviewIn(db, {
+    store,
+    plan,
+    command,
+    landing: input.review,
+    ...(input.managed ? { managed: input.managed } : {}),
+  })
+  return landIntegrationReviewIn(db, store, review, plan.owner, reason)
+}
+
+/** Recording the same landing again (a cleanup retry) keeps its review; one is never synthesized. */
+function recordedPlanLanding({ store, plan, command }: IntegrationInput) {
+  if (plan.state !== "cleanup-blocked") return undefined
+  const recorded = store.latestTransition<Partial<LandedReview> & Record<string, unknown>>(
+    plan.id,
+    null,
+    "INTEGRATION_RECORDED",
+  )
+  if (recorded?.artifact !== plan.artifact || recorded?.branch !== command.targetBranch)
+    return undefined
+  const { integrationReviewID, auditorFinalCommit } = recorded ?? {}
+  return integrationReviewID && auditorFinalCommit
+    ? { integrationReviewID, auditorFinalCommit }
+    : {}
 }
 
 function recordTaskIntegration(input: IntegrationInput) {
@@ -342,14 +349,7 @@ function recordTaskIntegration(input: IntegrationInput) {
   const head = managed
     ? requireIntegration(input.proof, node.artifact, "The accepted artifact", `branch ${branch}`)
     : reviewedBranchHead(input.currentBranch, input.currentHead, branch, node.artifact, input.proof)
-  const review = requireIntegrationReviewIn(input.db, {
-    projectDirectory: input.store.repository.projectDirectory,
-    plan: input.plan,
-    command: input.command,
-    targetID: managed?.target.id ?? integrationTargetID(input, branch),
-    targetHead: head,
-    batchTaskIDs: managed?.records.map(({ taskID }) => taskID),
-  })
+  const review = landReview(input, reason)
   if (managed) return recordManagedTaskIntegration(input, branch, reason, head, managed, review)
   return legacyTaskIntegration(input, node, branch, reason, head, review)
 }
@@ -398,27 +398,14 @@ function recordPlanIntegration(input: IntegrationInput) {
     ? new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(command.targetBranch)
     : undefined
   const { head, target } = planIntegrationHead(input, registeredTarget)
-  const review = requireIntegrationReviewIn(db, {
-    projectDirectory: store.repository.projectDirectory,
-    plan,
-    command,
-    targetID: target?.id ?? null,
-    targetHead: head,
-  })
+  const review = recordedPlanLanding(input) ?? landReview(input, command.reason)
   store.record(plan.id, null, "INTEGRATION_RECORDED", {
     artifact: plan.artifact,
     branch: command.targetBranch,
     head,
     reason: command.reason,
-    integrationReviewID: review.id,
-    auditorFinalCommit: review.finalCommit,
+    ...review,
     ...(target ? { targetID: target.id } : {}),
-  })
-  markIntegrationReviewLandedIn(db, {
-    projectDirectory: store.repository.projectDirectory,
-    reviewID: review.id,
-    actor: plan.owner,
-    now: Date.now(),
   })
   db.query(
     "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'cleaning'),reason=NULL,version=version+1 WHERE id=?",
@@ -438,6 +425,7 @@ export function recordIntegration(
   proof?: IntegrationProof,
   managed?: ManagedTargetIntegration,
   projectID?: string,
+  review?: ReviewLanding,
 ) {
   const input: IntegrationInput = {
     store,
@@ -450,6 +438,7 @@ export function recordIntegration(
     proof,
     managed,
     projectID,
+    ...(review ? { review } : {}),
   }
   return command.taskID ? recordTaskIntegration(input) : recordPlanIntegration(input)
 }

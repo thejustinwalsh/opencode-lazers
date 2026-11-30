@@ -340,11 +340,15 @@ export class EffectReconciliation {
     this.supersedeEffect(effect, "The host has no such input; it is sent again", fence)
     return true
   }
-  /** An interrupted or re-requested effect of live work, on a running plan. */
+  /**
+   * An interrupted or re-requested effect of live work, on a running plan. A review worktree belongs
+   * to its review, which runs on an accepted plan too.
+   */
   private mayRunAgain(effect: EffectRow): boolean {
     return (
       effect.state === "intended" &&
-      this.store.plan(effect.plan_id)?.state === "running" &&
+      (effect.kind === "integration-review-worktree" ||
+        this.store.plan(effect.plan_id)?.state === "running") &&
       !this.attemptStopped(effect)
     )
   }

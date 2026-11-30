@@ -122,9 +122,7 @@ test("a selected feature target records its exact range and retained integrated 
       "owner",
     ),
   ).rejects.toThrow("Expected target head is stale")
-  await expect(f.runtime.command(integrated, "owner")).rejects.toThrow(
-    "No complete accepted Auditor review",
-  )
+  await expect(f.runtime.command(integrated, "owner")).rejects.toThrow("No complete Auditor review")
   await acceptIntegrationReview(f, {
     planID,
     taskID: node.task_id,
@@ -301,7 +299,7 @@ test("a batch records one actual target range for each accepted task without cla
     reason: "Record the shared reviewed landing range.",
   }
   await expect(f.runtime.command(batchCommand, "owner")).rejects.toThrow(
-    "No complete accepted Auditor review",
+    "No complete Auditor review",
   )
   await acceptIntegrationReview(f, {
     planID,

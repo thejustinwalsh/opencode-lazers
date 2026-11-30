@@ -1,143 +1,88 @@
 # Native integration review
 
-`lz-integration-review` is the release boundary between accepted implementation work and an
-Architect's `lz-plan-command` integration receipt. The Architect stages a coherent exact candidate,
-the registered native Auditor reviews and may append fixes, and the Architect decides whether to
-finalize. `recordIntegration` enforces this for task, plan, batch, managed-target and legacy-trunk
-routes in the same transaction that records the landing. Target selection or reconciliation alone
-never satisfies the gate.
+`lz-integration-review` sits between accepted implementation work and an Architect's
+`lz-plan-command` integration receipt. The Architect stages a candidate, the runtime runs the
+registered native Auditor, and the Architect's `integrated` command is the final judgment.
+`recordIntegration` requires a completed review for task, plan, batch, managed-target and
+legacy-trunk landings, in the transaction that records the landing.
 
-## Control and identity
+## Lifecycle
 
-The registered control is `lz-integration-review`; its `IntegrationReviewInput` contract is in
-[`src/runner/integration-review/contract.ts`](../../src/runner/integration-review/contract.ts).
-The `stage` input binds:
+`lifecycleMachines.integrationReview`:
 
-- project and plan;
-- task or plan scope, sorted participant task IDs, and accepted artifact(s);
-- exact accepted attempt IDs, source base commits, and declared task verification commands;
-- target ID (or legacy branch identity), target branch and observed baseline/HEAD.
-
-The store derives an idempotent identity key from that candidate and participant set. A duplicate
-start cannot allocate a second active session or prompt. Changed candidate, participants or target
-identity produces a different staged review; unrelated target advancement can be explicitly
-reconciled only while the same final commit remains on the target.
-
-The review worktree and native effect are retained through interruption, rejection, failed checks and
-missing-session recovery. Worktree removal goes through the ordinary cleanup lifecycle: exact native
-and Git inventory, filesystem absence, session quiescence, and location retirement are still
-required. Review sessions share delegated-agent capacity with native helpers and use the registered
-Auditor role. A running session pins its exact route; a replacement uses the latest saved Auditor
-assignment and does not substitute a failed configured route.
-
-## Report contract
-
-The Auditor returns one `lazers-integration-review-report/v1` object. The schema is
-`IntegrationReviewReportSchema`; validation also proves the exact candidate, descendant/fix
-lineage, clean current worktree, committed paths, check coverage and command outcomes. A final report
-has findings and fixes (possibly empty), a final commit and concerns (possibly empty). Every declared
-check is selected, explicitly omitted with a reason, or marked uncertain; each participant with
-behavior checks and the combined candidate with checks must have at least one selected check.
-Uncertain coverage, open findings and failed checks leave the report in `repair-needed`.
-
-This complete report example follows the registered contract:
-
-```json
-{
-  "schema": "lazers-integration-review-report/v1",
-  "reviewID": "10000000-0000-4000-8000-000000000001",
-  "candidate": {
-    "head": "2222222222222222222222222222222222222222",
-    "stagedHead": "2222222222222222222222222222222222222222",
-    "targetBaselineHead": "1111111111111111111111111111111111111111",
-    "artifact": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "targetID": "20000000-0000-4000-8000-000000000001",
-    "targetBranch": "feature/checkout",
-    "taskIDs": ["30000000-0000-4000-8000-000000000001"],
-    "participants": [
-      {
-        "taskID": "30000000-0000-4000-8000-000000000001",
-        "attemptID": "40000000-0000-4000-8000-000000000001",
-        "artifact": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "baseCommit": "1111111111111111111111111111111111111111"
-      }
-    ]
-  },
-  "findings": [
-    {
-      "id": "checkout-boundary",
-      "severity": "medium",
-      "summary": "The boundary was corrected in the appended commit.",
-      "path": "src/checkout.ts",
-      "disposition": "fixed"
-    }
-  ],
-  "fixes": [
-    {
-      "commit": "3333333333333333333333333333333333333333",
-      "summary": "Append the boundary correction.",
-      "findingIDs": ["checkout-boundary"],
-      "paths": ["src/checkout.ts"]
-    }
-  ],
-  "coverage": {
-    "selected": [
-      "task:30000000-0000-4000-8000-000000000001:checkout-behavior",
-      "combined:checkout-integration"
-    ],
-    "omitted": [],
-    "uncertain": []
-  },
-  "checks": [
-    {
-      "id": "task:30000000-0000-4000-8000-000000000001:checkout-behavior",
-      "command": "bun test --timeout 120000 src/checkout.test.ts",
-      "result": "passed",
-      "exitCode": 0,
-      "evidence": "The checkout behavior tests passed."
-    },
-    {
-      "id": "combined:checkout-integration",
-      "command": "bun test --timeout 120000 src/checkout.integration.test.ts",
-      "result": "passed",
-      "exitCode": 0,
-      "evidence": "The integration tests passed."
-    }
-  ],
-  "finalCommit": "3333333333333333333333333333333333333333",
-  "concerns": []
-}
+```text
+staged -> running -> reported -> landed
+             |  ^       |
+             v  |       v
+           stopped   rejected        stopped | reported | rejected -> running (a new round)
+                                     any unlanded state -> superseded
 ```
 
-The example is illustrative; actual check IDs and commands come from the accepted task proposals and
-plan. The Auditor reports real observed outcomes, not fixture values or inferred passes.
+Capacity waits, worktree creation and prompt delivery are facts of their own rows, not states.
+Commands only record what the Architect asked for. Every scheduler tick runs
+`IntegrationReviewExecution.advanceAll`, before plans are stepped, and moves a running round from
+what the journal and host show:
 
-## Architect judgment and consumers
+| Observed                                  | Step                                                          |
+| ----------------------------------------- | ------------------------------------------------------------- |
+| No worktree                               | Journal effect, then `reconcileWorktreeEffect` creates/adopts |
+| No session, or this prompt ID not seen    | Wait for a capacity slot, create the session, send the prompt |
+| Prompt seen, session has native activity  | Wait                                                          |
+| Prompt seen, session quiet, no report     | `stopped`                                                     |
+| Report tool called by the review session  | `reported`                                                    |
+| Session archived or gone after its prompt | `stopped`                                                     |
+| Plan cancelled                            | `superseded`; a busy session is interrupted                   |
 
-`start` and `resume` execute one intentional native Auditor round. `inspect` returns the durable
-record and append-only history. `finalize` revalidates the report and proves its final commit is
-already on the selected target; it records the Architect's reason and accepted target HEAD. `reject`
-retains the session, report, fixes and worktree and advertises a resume path. `reconcile` records
-reasoned reuse of an unchanged reviewed range after unrelated target movement. There is no automatic
-handoff, integration or retry loop.
+A reload resumes at the same row. A lost response is observed by its recorded ID: the worktree path,
+the session ID or the prompt ID, which the host admits once.
 
-Task detail, full plan inspection and trajectory plan views expose `integrationReviews`: phase,
-candidate/target/participant identity, session and pinned route, report findings/fixes/checks,
-final commit, concerns, reason, timestamps and currently available Architect actions. Trajectory
-text passes through its privacy sanitizer. The result follows durable review history; it is not an
-independent approval signal.
+| Concern                    | Owner                                                                     |
+| -------------------------- | ------------------------------------------------------------------------- |
+| Candidate, report, rounds  | `runner_integration_reviews`                                              |
+| History                    | `RunnerStore.record`, event `INTEGRATION_REVIEW`                          |
+| Request replay/conflict    | `RunnerStore.command`                                                     |
+| Worktree                   | `RuntimeJournal` effect `integration-review-worktree`, ordinary cleanup   |
+| Slot                       | `DelegatedAgentCapacity`; `nativeChildLifecycle` frees it when idle       |
+| Architect notice           | `RuntimeJournal.outcome` with status `integration-review`                 |
+| Task attempts, preparation | Not reused: a review attempt would replace the accepted attempt as latest |
 
-The runbook with actual registered-control examples is
-[`src/guidance/integration-review.md`](../../src/guidance/integration-review.md). Positive
-production-control tests exercise it through the registered tool and verify that the ordinary
-integration command succeeds only after Architect finalization.
+A failed worktree supersedes its effect and stops the review; it never holds the plan.
 
-## Upgrade boundary
+## Candidate
 
-`integration-review` installs as a `SchemaInstallationExtension` in
-`src/storage/installation/integration-review.ts`, before core activation. Its DDL and module
-generation join the existing outer startup transaction. It performs no host work or runtime
-activation inside that transaction. A failed install leaves neither review tables nor a module
-generation marker and can be retried on the same connection. Existing task/attempt/artifact data and
-integration receipts are unchanged: already-integrated history remains valid; retained unintegrated
-candidates acquire review identity only when the Architect stages them.
+A stage records the plan, scope, participants (task, accepted attempt, artifact, base), declared
+checks, target branch, the candidate commit and the baseline where it left the target. The candidate
+may be reviewed before it is on the target; `proofForArtifact` proves each participant is in it.
+Staging the same candidate joins its open review; a changed one supersedes it.
+
+## Report
+
+The Auditor calls `lz-report-integration-review`; the input schema is
+`IntegrationReviewReportSchema`, and only the review's own session may report. Findings and fixes
+merge with earlier rounds. Validation runs once, at submission: the final commit is the clean
+worktree HEAD and descends from the candidate, every fix lies between the candidate and the final
+commit, every declared check is selected, omitted with a reason or uncertain, and each participant
+and the combined candidate have a selected check when they declare any. Anything missing is stored
+in `problems` and returned to the Auditor, which can correct it in the same turn.
+
+## Landing
+
+Git facts are proven before the transaction and the review row is re-read inside it:
+
+```text
+report recorded, no problems
+participants' attempts and artifacts = the landing's
+baseline is an ancestor of the managed target's recorded head
+final commit is an ancestor of the target head
+```
+
+Unrelated target movement passes. The other open reviews of the landed scope are superseded.
+Re-recording an already recorded plan landing keeps its review, and a landing recorded before this
+feature never needs one. A settled review (`landed`, `rejected`, `superseded`) releases its worktree
+through ordinary cleanup once its session is quiet; unmerged fix commits still keep it.
+
+## Upgrade
+
+The module installs before core activation. Generation 1 rows convert in place: thirteen states map
+to seven, reports stay readable, and its history rows become `INTEGRATION_REVIEW` events.
+Already integrated work gets no synthesized review.

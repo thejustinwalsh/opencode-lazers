@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { allPlans } from "./store-plans.fixture.ts"
 import { afterEach, expect } from "bun:test"
 import { Effect } from "effect"
@@ -41,11 +42,8 @@ import { setProjectSetting } from "../projects/settings.ts"
 import { registerProject } from "../project-key.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
-import {
-  IntegrationReviewStore,
-  installIntegrationReviewSchema,
-  INTEGRATION_REVIEW_MODULE,
-} from "./integration-review/store.ts"
+import type { IntegrationReviewReport } from "./integration-review/contract.ts"
+import { IntegrationReviewStore } from "./integration-review/store.ts"
 
 export const cleanPackage: FallowPackage = {
   verdict: "pass",
@@ -220,12 +218,6 @@ export function fixture(
     : join(root, "data")
   const repository = new TaskRepository(join(stateDirectory, "tasks.sqlite"), root)
   const store = new RunnerStore(repository)
-  repository.installSchema(
-    INTEGRATION_REVIEW_MODULE.name,
-    INTEGRATION_REVIEW_MODULE.generation,
-    INTEGRATION_REVIEW_MODULE.tables,
-    installIntegrationReviewSchema,
-  )
   const metadata = new Map<string, { name: string; path: string }>()
   const createTask = (
     name: string,
@@ -320,6 +312,13 @@ export function fixture(
   const notifications: { sessionID: string; id: string; text: string; resume: boolean }[] = []
   const instructions = new Map<string, Map<string, string>>()
   const inbox = new Map<string, OutcomeInboxEntry[]>()
+  /** What the fixture Auditor reports: a changed report, or `undefined` to end its turn silently. */
+  const auditor: {
+    report: (
+      report: IntegrationReviewReport,
+      input: { sessionID: string; directory: string; text: string },
+    ) => IntegrationReviewReport | undefined
+  } = { report: (report) => report }
   const admissionOwners = new Map<string, string>()
   const host: RunnerHost = {
     workerModel: async () => options.workerModel ?? { providerID: "openai", id: "test-model" },
@@ -483,54 +482,36 @@ export function fixture(
           cwd: input.directory,
           encoding: "utf8",
         })
-        const exitCode = result.status ?? 1
         return {
           id: check.id,
-          command: check.command,
-          result: exitCode === 0 ? ("passed" as const) : ("failed" as const),
-          exitCode,
-          evidence:
-            [result.stdout, result.stderr, result.error?.message]
-              .filter(Boolean)
-              .join("\n")
-              .slice(0, 7000) ||
-            (exitCode === 0 ? "Command exited successfully." : "Command failed."),
+          exitCode: result.status ?? 1,
+          evidence: `${result.stdout}${result.stderr}`.trim() || "No output.",
         }
       })
-      const report = {
-        schema: "lazers-integration-review-report/v1" as const,
-        reviewID: review.id,
-        candidate: {
-          head: review.reviewedHead,
-          stagedHead: review.candidateHead,
-          targetBaselineHead: review.targetBaselineHead,
-          artifact: review.artifact,
-          targetID: review.targetID,
-          targetBranch: review.targetBranch,
-          taskIDs: review.taskIDs,
-          participants: review.participants.map(({ taskID, attemptID, artifact, baseCommit }) => ({
-            taskID,
-            attemptID,
-            artifact,
-            baseCommit,
-          })),
-        },
-        findings: [],
-        fixes: [],
-        coverage: { selected: checks.map(({ id }) => id), omitted: [], uncertain: [] },
-        checks,
-        finalCommit: git(input.directory, ["rev-parse", "--verify", "HEAD"]),
-        concerns: [],
-      }
       session.messages.push({ id: input.id, text: input.text, type: "user" })
-      session.messages.push({
-        id: crypto.randomUUID(),
-        text: JSON.stringify(report),
-        type: "assistant",
-      })
+      session.turn = { inputID: input.id, state: "pending" }
+      session.busy = true
+      const report = auditor.report(
+        {
+          findings: [],
+          fixes: [],
+          coverage: { selected: checks.map(({ id }) => id), omitted: [], uncertain: [] },
+          checks,
+          finalCommit: git(input.directory, ["rev-parse", "--verify", "HEAD"]),
+          concerns: [],
+        },
+        input,
+      )
+      if (report) {
+        report.finalCommit = git(input.directory, ["rev-parse", "--verify", "HEAD"])
+        await runtime.integrationReviewReport(report, input.sessionID)
+      }
       session.turn = { inputID: input.id, state: "completed" }
       session.outcome = "succeeded"
       session.busy = false
+      // `nativeChildLifecycle` frees the slot when a real session goes idle.
+      const slot = await runtime.delegatedAgentCapacity.nativeExecution(input.sessionID)
+      if (slot) await runtime.delegatedAgentCapacity.releaseNativeRequest(slot.id, slot.key)
     },
     updateInstruction: async (input) => {
       const effect = allPlans(store)
@@ -797,6 +778,7 @@ export function fixture(
     host,
     inbox,
     runtime,
+    auditor,
     input,
     receipt: receipt!,
     inputFor,
@@ -879,6 +861,14 @@ export async function registeredIntegrationReview(runtime: TaskRuntime, sessionI
   }
 }
 
+/** One review pass of the scheduler, without stepping any plan. */
+export async function advanceIntegrationReviews(f: { store: RunnerStore; runtime: TaskRuntime }) {
+  const fence = f.store.claim(f.runtime.owner)
+  if (fence === null) throw new Error("Another scheduler owns the fixture lease")
+  await f.runtime.integrationReviews.advanceAll(fence)
+}
+
+/** Stage, run and report the Auditor review a landing needs. */
 export async function acceptIntegrationReview(
   f: ReturnType<typeof fixture>,
   input: {
@@ -887,71 +877,44 @@ export async function acceptIntegrationReview(
     taskIDs?: string[]
     attemptIDs?: { taskID: string; attemptID: string }[]
     targetBranch?: string
-    requestPrefix?: string
+    candidate?: string
     runtime?: TaskRuntime
   },
 ) {
-  const plan = f.store.plan(input.planID)
-  if (!plan) throw new Error(`Missing plan ${input.planID}`)
+  const runtime = input.runtime ?? f.runtime
+  const plan = f.store.plan(input.planID)!
   const targetBranch = input.targetBranch ?? git(f.root, ["branch", "--show-current"])
-  const expectedTargetHead = git(f.root, ["rev-parse", "--verify", `${targetBranch}^{commit}`])
-  const primaryTaskID = input.taskID ?? input.taskIDs?.[0]
-  const artifact = primaryTaskID
-    ? f.store.nodes(plan.id).find(({ task_id }) => task_id === primaryTaskID)?.artifact
+  const artifact = input.taskID
+    ? f.store.nodes(plan.id).find(({ task_id }) => task_id === input.taskID)?.artifact
     : plan.artifact
   if (!artifact) throw new Error("Cannot stage an integration review without an accepted artifact")
-  const prefix = input.requestPrefix ?? `review-${crypto.randomUUID()}`
-  const control = await registeredIntegrationReview(input.runtime ?? f.runtime)
-  const staged = (await control.execute({
-    requestID: `${prefix}-stage`,
+  const control = await registeredIntegrationReview(runtime)
+  const { review } = (await control.execute({
+    requestID: `review-stage-${crypto.randomUUID()}`,
     action: "stage",
     planID: plan.id,
-    ...(primaryTaskID ? { taskID: primaryTaskID } : {}),
+    ...(input.taskID ? { taskID: input.taskID } : {}),
     ...(input.taskIDs ? { taskIDs: input.taskIDs } : {}),
     ...(input.attemptIDs ? { attemptIDs: input.attemptIDs } : {}),
     artifact,
+    candidate:
+      input.candidate ?? git(f.root, ["rev-parse", "--verify", `${targetBranch}^{commit}`]),
     targetBranch,
-    expectedTargetHead,
-    reason: "Architect stages the exact accepted candidate for its required Auditor review.",
-  })) as { review: { id: string } }
-  const reviewID = staged.review.id
-  const current = f.runtime.store.repository.read(
-    (db) =>
-      db
-        .query<{ state: string }, [string]>(
-          "SELECT state FROM runner_integration_reviews WHERE id=?",
-        )
-        .get(reviewID)?.state,
-  )
-  if (current !== "accepted") {
-    const started = (await control.execute({
-      requestID: `${prefix}-start`,
-      action: current === "report-ready" ? "inspect" : "start",
-      reviewID,
-    })) as {
-      review?: {
-        state: string
-        reason?: string | null
-        report?: { checks?: unknown[]; coverage?: unknown }
-      }
-    }
-    const state = started.review?.state ?? current
-    if (state !== "accepted" && state !== "report-ready")
-      throw new Error(
-        `Fixture Auditor review did not produce a complete report: ${state}: ${started.review?.reason ?? "unknown reason"} ${JSON.stringify(started.review?.report?.checks ?? [])}`,
-      )
-  }
-  if (current === "accepted") return { review: { id: reviewID, state: current } }
-  const finalized = (await control.execute({
-    requestID: `${prefix}-finalize`,
-    action: "finalize",
-    reviewID,
-    expectedTargetHead,
-    reason: "Architect accepts the complete Auditor report and exact candidate.",
-  })) as { review: { state: string } }
-  if (finalized.review.state !== "accepted")
-    throw new Error(`Architect could not accept the fixture review: ${finalized.review.state}`)
-  return finalized
+    reason: "Architect stages the accepted candidate for its required Auditor review.",
+  })) as { review: { id: string; state: string } }
+  if (review.state === "staged")
+    await control.execute({
+      requestID: `review-start-${crypto.randomUUID()}`,
+      action: "start",
+      reviewID: review.id,
+    })
+  await advanceIntegrationReviews({ store: f.store, runtime })
+  const reviewed = new IntegrationReviewStore(f.repository).get(review.id)!
+  if (reviewed.state !== "reported" || reviewed.problems.length)
+    throw new Error(
+      `Fixture review is ${reviewed.state}: ${[reviewed.detail, ...reviewed.problems].join("; ")}`,
+    )
+  return reviewed
 }
 
 export async function waitForPath(path: string, timeoutMs = 10_000) {
@@ -1177,7 +1140,12 @@ export async function integrateTaskSource(
     throw new Error(`Expected accepted task source to integrate: ${taskID}`)
   includeArtifact(f, node.artifact)
   const plan = f.store.plan(planID)!
-  await acceptIntegrationReview(f, { planID, taskID, runtime })
+  await recordCompletedReview(f.store, {
+    planID,
+    taskID,
+    artifact: node.artifact,
+    targetBranch: git(f.root, ["branch", "--show-current"]),
+  })
   return runtime.command(
     {
       requestID,

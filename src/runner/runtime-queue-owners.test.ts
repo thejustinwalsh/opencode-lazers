@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { expect, test } from "bun:test"
 import { git } from "./artifacts.ts"
 import {
@@ -106,6 +107,7 @@ test("a refused integration leaves accepted work reviewable and a corrected call
 
   const targetBranch = git(f.root, ["branch", "--show-current"])
   git(f.root, ["merge", "--ff-only", accepted.artifact!])
+  await recordCompletedReview(f.store, { planID, artifact: accepted.artifact!, targetBranch })
   const result = await f.runtime.command(
     {
       requestID: "reviewed-target",

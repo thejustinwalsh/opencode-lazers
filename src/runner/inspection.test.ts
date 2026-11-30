@@ -1,3 +1,4 @@
+import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -76,6 +77,7 @@ function fixture() {
     proposal: validProposal(),
   })
   const store = new RunnerStore(repository)
+  new IntegrationReviewStore(repository)
   const input = {
     requestID: "compact-inspection",
     title: "Compact runner view",

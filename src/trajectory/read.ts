@@ -248,6 +248,7 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
   // Filtered in SQL by task: only the plans that hold the task, and within them only its
   // node, attempts, effects and transitions. No pass over every plan's rows.
   return store.atomic((db) => {
+    const reviews = integrationReviewsForTaskIn(db, directory, task.id, 100)
     const rows = db
       .query<PlanRow, [string, string]>(
         `SELECT p.* FROM runner_plans p
@@ -277,7 +278,7 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
           attempts,
           effects: [],
           transitions: [],
-          integrationReviews: integrationReviewsForTaskIn(db, directory, task.id, row.id),
+          integrationReviews: reviews.filter(({ planID }) => planID === row.id),
         })
         continue
       }
@@ -299,7 +300,7 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
         attempts,
         effects,
         transitions,
-        integrationReviews: integrationReviewsForTaskIn(db, directory, task.id, row.id),
+        integrationReviews: reviews.filter(({ planID }) => planID === row.id),
       })
     }
     return output
@@ -667,85 +668,14 @@ function isAcceptedNode(snapshot: PlanSnapshot) {
   return snapshot.node.state === "accepted" || snapshot.node.state === "incorporated"
 }
 
-function focusedIntegrationReview(record: IntegrationReviewRecord, stats: PrivacyStats) {
-  const review = integrationReviewInspection(record)
-  return {
-    ...review,
-    reviewID: safeText(review.reviewID, stats, 128),
-    phase: safeText(review.phase, stats, 80),
-    identity: {
-      ...review.identity,
-      planID: safeText(review.identity.planID, stats, 128),
-      taskID: review.identity.taskID ? safeText(review.identity.taskID, stats, 128) : null,
-      taskIDs: review.identity.taskIDs.map((id) => safeText(id, stats, 128)),
-      artifact: safeText(review.identity.artifact, stats, 128),
-      targetID: review.identity.targetID ? safeText(review.identity.targetID, stats, 128) : null,
-      targetBranch: safeText(review.identity.targetBranch, stats, 240),
-      targetBaselineHead: safeText(review.identity.targetBaselineHead, stats, 128),
-      stagedHead: safeText(review.identity.stagedHead, stats, 128),
-      reviewedHead: safeText(review.identity.reviewedHead, stats, 128),
-      participants: review.identity.participants.map((participant) => ({
-        taskID: safeText(participant.taskID, stats, 128),
-        attemptID: safeText(participant.attemptID, stats, 128),
-        artifact: safeText(participant.artifact, stats, 128),
-        baseCommit: safeText(participant.baseCommit, stats, 128),
-      })),
-    },
-    session: {
-      ...review.session,
-      id: review.session.id ? safeText(review.session.id, stats, 128) : null,
-      model: review.session.model
-        ? {
-            providerID: safeText(review.session.model.providerID, stats, 128),
-            id: safeText(review.session.model.id, stats, 240),
-            ...(review.session.model.variant
-              ? { variant: safeText(review.session.model.variant, stats, 240) }
-              : {}),
-          }
-        : null,
-    },
-    findings: review.findings.map((finding) => ({
-      ...finding,
-      id: safeText(finding.id, stats, 160),
-      summary: safeText(finding.summary, stats),
-      ...(finding.path ? { path: safeText(finding.path, stats, 1000) } : {}),
-    })),
-    fixes: review.fixes.map((fix) => ({
-      ...fix,
-      commit: safeText(fix.commit, stats, 128),
-      summary: safeText(fix.summary, stats),
-      findingIDs: fix.findingIDs.map((id) => safeText(id, stats, 160)),
-      paths: fix.paths.map((path) => safeText(path, stats, 1000)),
-    })),
-    coverage: review.coverage
-      ? {
-          selected: review.coverage.selected.map((id) => safeText(id, stats, 240)),
-          omitted: review.coverage.omitted.map((item) => ({
-            id: safeText(item.id, stats, 240),
-            reason: safeText(item.reason, stats, 1000),
-          })),
-          uncertain: review.coverage.uncertain.map((id) => safeText(id, stats, 240)),
-        }
-      : null,
-    checks: review.checks.map((check) => ({
-      ...check,
-      id: safeText(check.id, stats, 240),
-      command: safeText(check.command, stats, 2000),
-    })),
-    checkResults: review.checkResults.map((check) => ({
-      ...check,
-      id: safeText(check.id, stats, 240),
-      command: safeText(check.command, stats, 2000),
-      evidence: safeText(check.evidence, stats, 2000),
-    })),
-    finalCommit: review.finalCommit ? safeText(review.finalCommit, stats, 128) : null,
-    concerns: review.concerns.map((concern) => safeText(concern, stats, 1000)),
-    reason: review.reason ? safeText(review.reason, stats) : null,
-    reconciliationReason: review.reconciliationReason
-      ? safeText(review.reconciliationReason, stats)
-      : null,
-    actions: review.actions.map((action) => safeText(action, stats, 80)),
-  }
+/** Every string of a stored record through the sanitizer; its shape is kept. */
+function safeStrings<T>(value: T, stats: PrivacyStats): T {
+  if (typeof value === "string") return safeText(value, stats) as T
+  if (Array.isArray(value)) return value.map((item) => safeStrings(item, stats)) as T
+  if (typeof value !== "object" || value === null) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, safeStrings(item, stats)]),
+  ) as T
 }
 
 export function focusedPlanViews(
@@ -774,7 +704,7 @@ export function focusedPlanViews(
     acceptance: safeAcceptance(snapshot.input?.acceptance ?? [], stats),
     checks: checksByPlan.get(snapshot.row.id) ?? [],
     integrationReviews: snapshot.integrationReviews.map((record) =>
-      focusedIntegrationReview(record, stats),
+      safeStrings(integrationReviewInspection(record), stats),
     ),
   }))
 }

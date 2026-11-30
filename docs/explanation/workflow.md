@@ -37,10 +37,10 @@ Each worker runs as a native OpenCode session. Workers implement their assigned 
 Acceptance records whether the task meets its checks and decisions. Architect reviews accepted work and handles integration. LAZERS does not merge or publish a change just because a worker reports completion.
 
 Before recording a task, plan, batch, managed-target or legacy-trunk landing, Architect stages the
-exact accepted candidate with `lz-integration-review`. The registered native Auditor reports
-findings, fixes and selected behavior checks; Architect inspects the result and explicitly finalizes
-it before the ordinary integration command can release prerequisites or cleanup. A changed
-candidate or target identity needs review again. See the
+accepted candidate with `lz-integration-review`. The registered native Auditor reports findings,
+fixes and selected behavior checks. Architect reads the report, merges the reviewed commit and
+records the integration, which is the final judgment. A changed candidate needs review again;
+unrelated commits on the target do not. See the
 [integration-review runbook](../../src/guidance/integration-review.md).
 
 ## Current limits

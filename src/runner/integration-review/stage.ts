@@ -1,257 +1,195 @@
-import { randomUUID } from "node:crypto"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
-import { isAncestorAsync } from "../integration/git.ts"
+import { gitRun, isObjectID } from "../integration/git.ts"
 import { proofForArtifact, requireIntegration } from "../integration-proof.ts"
+import { resolveLocalTargetHead } from "../integration/target-ref.ts"
 import { integrationTaskSources } from "../integration/task-sources.ts"
-import { localTargetRef, resolveLocalTargetHead } from "../integration/target-ref.ts"
 import { PlanInput } from "../schema.ts"
-import { runbook } from "../../guidance/index.ts"
-import type { IntegrationReviewInput, IntegrationReviewCheck } from "./contract.ts"
-import type { IntegrationReviewContext } from "./context.ts"
-import { IntegrationReviewStore } from "./store.ts"
+import type { PlanRow, RunnerStore } from "../store.ts"
+import type {
+  IntegrationReviewCheck,
+  IntegrationReviewInput,
+  IntegrationReviewParticipant,
+  IntegrationReviewRecord,
+} from "./contract.ts"
 
 type StageCommand = Extract<IntegrationReviewInput, { action: "stage" }>
 
-function taskCheck(taskID: string, id: string, command: string): IntegrationReviewCheck {
-  return { id: `task:${taskID}:${id}`, scope: "task", taskID, command }
-}
-
-function combinedCheck(id: string, command: string): IntegrationReviewCheck {
-  return { id: `combined:${id}`, scope: "combined", taskID: null, command }
-}
-
-function reviewTaskIDs(input: StageCommand, planInput: PlanInput) {
-  if (!input.taskID) {
-    if (input.taskIDs)
-      throw new Error("Plan-scoped review derives its tasks from the accepted plan")
+/** The tasks one landing covers: the task or batch named, else every accepted task of the plan. */
+export function integrationScope(
+  store: RunnerStore,
+  plan: PlanRow,
+  taskID: string | undefined,
+  batchTaskIDs: readonly string[] | undefined,
+) {
+  if (!taskID)
     return {
       scope: "plan" as const,
-      taskIDs: planInput.nodes.map(({ taskID }) => taskID).toSorted(),
+      taskID: null,
+      // An incorporated task has no source of its own; it is part of another participant.
+      taskIDs: store
+        .nodes(plan.id)
+        .filter((node) => node.state === "accepted")
+        .map((node) => node.task_id)
+        .toSorted(),
     }
-  }
-  const taskIDs = [...(input.taskIDs ?? [input.taskID])].toSorted()
-  if (!taskIDs.includes(input.taskID))
-    throw new Error("The primary task must belong to the staged batch")
-  if (new Set(taskIDs).size !== taskIDs.length) throw new Error("Review task IDs must be unique")
-  return { scope: "task" as const, taskIDs }
-}
-
-function stageSources(context: IntegrationReviewContext, input: StageCommand, taskIDs: string[]) {
-  const selectedAttemptIDs = new Map(
-    (input.attemptIDs ?? []).map(({ taskID, attemptID }) => [taskID, attemptID]),
-  )
-  if (selectedAttemptIDs.size !== (input.attemptIDs ?? []).length)
-    throw new Error("Select each task attempt only once")
-  if ([...selectedAttemptIDs.keys()].some((taskID) => !taskIDs.includes(taskID)))
-    throw new Error("Attempt selections must belong to the staged review participants")
-  return integrationTaskSources(context.store, taskIDs, selectedAttemptIDs)
-}
-
-function participantForStage(
-  context: IntegrationReviewContext,
-  input: StageCommand,
-  planID: string,
-  scope: "task" | "plan",
-  taskID: string,
-  sources: ReturnType<typeof integrationTaskSources>,
-) {
-  const source = sources.get(taskID)
-  if (source?.node.state !== "accepted" || !source.node.artifact)
-    throw new Error(`Review participant ${taskID} has no accepted artifact`)
-  if (taskID === input.taskID && source.node.plan_id !== planID)
-    throw new Error("The primary review task must belong to the selected plan")
-  if (scope === "plan" && source.node.plan_id !== planID)
-    throw new Error("Plan-scoped review participants must belong to the selected plan")
-  const attempt = source.attempts[0]
-  if (!attempt || source.attempts.length !== 1)
-    throw new Error(
-      source.attempts.length > 1
-        ? `Review participant ${taskID} has multiple matching attempts; select integrationAttempts explicitly`
-        : `Review participant ${taskID} has no retained accepted attempt`,
-    )
-  const task = context.store.repository.get(taskID)
-  if (!task) throw new Error(`Review participant ${taskID} is unavailable in this project`)
   return {
+    scope: "task" as const,
     taskID,
-    attemptID: attempt.id,
-    artifact: source.node.artifact,
-    baseCommit: attempt.base_commit,
-    checks: task.proposal.verification.map(({ id, command }) => taskCheck(taskID, id, command)),
+    taskIDs: [...(batchTaskIDs ?? [taskID])].toSorted(),
   }
 }
 
-function stageParticipants(
-  context: IntegrationReviewContext,
-  input: StageCommand,
-  planID: string,
-  scope: "task" | "plan",
-  taskIDs: string[],
-  sources: ReturnType<typeof integrationTaskSources>,
-) {
-  return taskIDs.map((taskID) =>
-    participantForStage(context, input, planID, scope, taskID, sources),
-  )
+/** Accepted sources of a landing as they are recorded now. */
+export function integrationParticipants(
+  store: RunnerStore,
+  taskIDs: readonly string[],
+  selectedAttempts: ReadonlyMap<string, string>,
+): IntegrationReviewParticipant[] {
+  const sources = integrationTaskSources(store, taskIDs, selectedAttempts)
+  return taskIDs.map((taskID) => {
+    const source = sources.get(taskID)
+    if (source?.node.state !== "accepted" || !source.node.artifact)
+      throw new Error(`Review participant ${taskID} has no accepted artifact`)
+    if (source.attempts.length > 1)
+      throw new Error(
+        `Review participant ${taskID} has multiple matching attempts; select attemptIDs explicitly`,
+      )
+    const attempt = source.attempts[0]
+    if (!attempt && selectedAttempts.has(taskID))
+      throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
+    return {
+      taskID,
+      attemptID: attempt?.id ?? null,
+      artifact: source.node.artifact,
+      baseCommit: attempt?.base_commit ?? null,
+    }
+  })
 }
 
-function stageArtifact(
-  input: StageCommand,
-  planArtifact: string | null,
-  scope: "task" | "plan",
-  sources: ReturnType<typeof integrationTaskSources>,
-) {
-  if (scope === "plan") {
-    if (!planArtifact || planArtifact !== input.artifact)
-      throw new Error("Plan-scoped review must bind the exact accepted combined artifact")
-    return planArtifact
-  }
-  if (!input.taskID || sources.get(input.taskID)?.node.artifact !== input.artifact)
-    throw new Error("Task-scoped review must bind the exact accepted primary task artifact")
-  return input.artifact
-}
-
-async function verifyReviewCandidate(
-  context: IntegrationReviewContext,
-  plan: NonNullable<ReturnType<IntegrationReviewContext["store"]["plan"]>>,
+function declaredChecks(
+  store: RunnerStore,
   planInput: PlanInput,
-  input: StageCommand,
   scope: "task" | "plan",
-  artifact: string,
-  participants: ReturnType<typeof stageParticipants>,
-) {
-  const directory = context.store.planGitDirectory(plan.id)
-  const currentTargetHead = await resolveLocalTargetHead(directory, input.targetBranch)
-  if (currentTargetHead !== input.expectedTargetHead)
-    throw new Error("Target head changed; inspect the branch and stage its exact current candidate")
-
-  const storedTarget = new CodeReviewIntegrationTargetStore(
-    context.store.repository,
-  ).targetByBranch(input.targetBranch)
-  let targetID: string | null = null
-  let targetBaselineHead = planInput.baseCommit
-  if (storedTarget) {
-    if (storedTarget.target.projectID !== context.projectID)
-      throw new Error("Integration target belongs to another OpenCode project")
-    if (participants.some(({ taskID }) => !storedTarget.target.taskIDs.includes(taskID)))
-      throw new Error("Every staged task must belong to the selected integration target")
-    if (!(await isAncestorAsync(directory, storedTarget.observedHead, currentTargetHead)))
-      throw new Error("Recorded target head is rewritten; reconcile the target before staging")
-    targetID = storedTarget.target.id
-    targetBaselineHead = storedTarget.observedHead
-  }
-
-  const primaryAttemptID = input.taskID
-    ? participants.find(({ taskID }) => taskID === input.taskID)!.attemptID
-    : undefined
-  const candidateProof = await proofForArtifact(
-    (run) => context.store.repository.read(run),
-    directory,
-    {
-      artifact,
-      ...(primaryAttemptID ? { attemptID: primaryAttemptID } : {}),
-      target: localTargetRef(input.targetBranch),
-    },
+  taskIDs: readonly string[],
+): IntegrationReviewCheck[] {
+  const task = taskIDs.flatMap((taskID) =>
+    (store.repository.get(taskID)?.proposal.verification ?? []).map(({ id, command }) => ({
+      id: `task:${taskID}:${id}`,
+      scope: "task" as const,
+      taskID,
+      command,
+    })),
   )
-  if (candidateProof.head !== currentTargetHead)
-    throw new Error("Target head moved while the candidate artifact was being verified")
-  requireIntegration(
-    candidateProof,
-    artifact,
-    scope === "plan" ? "The accepted combined artifact" : "The accepted task artifact",
-    `branch ${input.targetBranch}`,
-  )
-  for (const participant of participants) {
-    const proof = await proofForArtifact((run) => context.store.repository.read(run), directory, {
-      artifact: participant.artifact,
-      attemptID: participant.attemptID,
-      base: participant.baseCommit,
-      target: localTargetRef(input.targetBranch),
-    })
-    if (proof.head !== currentTargetHead)
-      throw new Error("Target head moved while participant artifacts were being verified")
-    requireIntegration(
-      proof,
-      participant.artifact,
-      `Accepted task artifact ${participant.taskID}`,
-      `branch ${input.targetBranch}`,
-    )
-  }
-  return { currentTargetHead, targetID, targetBaselineHead }
+  if (scope === "task" && taskIDs.length === 1) return task
+  return [
+    ...task,
+    ...planInput.verification.map(({ id, command }) => ({
+      id: `combined:${id}`,
+      scope: "combined" as const,
+      taskID: null,
+      command,
+    })),
+  ]
 }
 
-/** Architect-owned, exact candidate staging. Target selection is not a review. */
-export async function stageIntegrationReview(
-  context: IntegrationReviewContext,
+async function commitOf(directory: string, args: string[], problem: string) {
+  const result = await gitRun(directory, args)
+  if (result.code !== 0 || !isObjectID(result.stdout)) throw new Error(problem)
+  return result.stdout
+}
+
+/** The immutable facts of one candidate: what is reviewed, from where, for which branch. */
+export async function prepareIntegrationReview(
+  store: RunnerStore,
+  projectID: string,
   input: StageCommand,
-  actor: string,
-) {
-  const plan = context.store.plan(input.planID)
+): Promise<
+  Pick<
+    IntegrationReviewRecord,
+    | "planID"
+    | "scope"
+    | "taskID"
+    | "taskIDs"
+    | "artifact"
+    | "targetID"
+    | "targetBranch"
+    | "baselineHead"
+    | "candidateHead"
+    | "checks"
+    | "participants"
+    | "reason"
+  >
+> {
+  const plan = store.plan(input.planID)
   if (!plan) throw new Error("Plan not found")
-  if (plan.state === "integrated")
-    throw new Error("An already-integrated candidate does not need a new review")
-  const planInput = PlanInput.parse(JSON.parse(plan.body))
-  const { scope, taskIDs } = reviewTaskIDs(input, planInput)
-  if (scope === "plan" && !["accepted", "cleanup-blocked"].includes(plan.state))
+  if (["integrated", "cancelled", "cancelling"].includes(plan.state))
+    throw new Error(`Plan is ${plan.state}; there is no candidate to review`)
+  if (!input.taskID && input.taskIDs)
+    throw new Error("Plan-scoped review derives its tasks from the accepted plan")
+  if (input.taskID && input.taskIDs && !input.taskIDs.includes(input.taskID))
+    throw new Error("The primary task must belong to the staged batch")
+  if (!input.taskID && !["accepted", "cleanup-blocked"].includes(plan.state))
     throw new Error("Plan-scoped review requires an accepted combined candidate")
-
-  const sources = stageSources(context, input, taskIDs)
-  const participants = stageParticipants(context, input, plan.id, scope, taskIDs, sources)
-  const artifact = stageArtifact(input, plan.artifact, scope, sources)
-  const candidate = await verifyReviewCandidate(
-    context,
-    plan,
-    planInput,
-    input,
-    scope,
-    artifact,
-    participants,
+  const { scope, taskID, taskIDs } = integrationScope(store, plan, input.taskID, input.taskIDs)
+  const participants = integrationParticipants(
+    store,
+    taskIDs,
+    new Map((input.attemptIDs ?? []).map((selected) => [selected.taskID, selected.attemptID])),
   )
-  const { currentTargetHead, targetID, targetBaselineHead } = candidate
+  const accepted = taskID
+    ? participants.find((participant) => participant.taskID === taskID)!.artifact
+    : plan.artifact
+  if (accepted !== input.artifact)
+    throw new Error(`Stage the accepted ${scope} artifact ${accepted ?? "(none)"}`)
 
-  const checks = [
-    ...participants.flatMap(({ checks: participantChecks }) => participantChecks),
-    ...(scope === "plan" || taskIDs.length > 1
-      ? planInput.verification.map(({ id, command }) => combinedCheck(id, command))
-      : []),
-  ]
-  const review = new IntegrationReviewStore(context.store.repository).stage(
-    {
-      id: randomUUID(),
-      projectDirectory: context.store.repository.projectDirectory,
-      requestID: input.requestID,
-      planID: plan.id,
-      scope,
-      taskID: scope === "task" ? input.taskID! : null,
-      taskIDs,
-      artifact,
-      targetID,
-      targetBranch: input.targetBranch,
-      targetBaselineHead,
-      candidateHead: currentTargetHead,
-      checks,
-      participants: participants.map(
-        ({
-          taskID,
-          attemptID,
-          artifact: sourceArtifact,
-          baseCommit,
-          checks: participantChecks,
-        }) => ({
-          taskID,
-          attemptID,
-          artifact: sourceArtifact,
-          baseCommit,
-          checks: participantChecks,
-        }),
-      ),
-      reason: input.reason,
-    },
-    actor,
-    context.now(),
+  const directory = store.planGitDirectory(plan.id)
+  const planInput = PlanInput.parse(JSON.parse(plan.body))
+  await resolveLocalTargetHead(directory, input.targetBranch)
+  const candidateHead = await commitOf(
+    directory,
+    ["rev-parse", "--verify", `${input.candidate ?? input.artifact}^{commit}`],
+    "The candidate commit is unavailable",
   )
+  const target = new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(
+    input.targetBranch,
+  )
+  if (target && target.target.projectID !== projectID)
+    throw new Error("Integration target belongs to another OpenCode project")
+  if (target && taskIDs.some((id) => !target.target.taskIDs.includes(id)))
+    throw new Error("Every staged task must belong to the selected integration target")
+  // The reviewed range starts where the candidate left the target, so it covers what will land.
+  const baselineHead = await commitOf(
+    directory,
+    ["merge-base", candidateHead, target?.observedHead ?? planInput.baseCommit],
+    "The candidate shares no history with the selected target",
+  )
+  for (const source of [
+    { artifact: input.artifact, attemptID: null, baseCommit: null, taskID: "the plan" },
+    ...participants,
+  ])
+    requireIntegration(
+      await proofForArtifact((run) => store.repository.read(run), directory, {
+        artifact: source.artifact,
+        ...(source.attemptID ? { attemptID: source.attemptID } : {}),
+        base: source.baseCommit,
+        target: candidateHead,
+      }),
+      source.artifact,
+      `Accepted artifact of ${source.taskID}`,
+      `candidate ${candidateHead}`,
+    )
   return {
-    status: "review-staged",
-    review,
-    actions: review.state === "staged" ? ["start"] : ["inspect", "resume"],
-    guidance: runbook("integration-review"),
+    planID: plan.id,
+    scope,
+    taskID,
+    taskIDs,
+    artifact: input.artifact,
+    targetID: target?.target.id ?? null,
+    targetBranch: input.targetBranch,
+    baselineHead,
+    candidateHead,
+    checks: declaredChecks(store, planInput, scope, taskIDs),
+    participants,
+    reason: input.reason,
   }
 }

@@ -233,7 +233,10 @@ export async function getTaskDetail(
     const integrationReviews = new IntegrationReviewStore(repository)
       .forTask(detail.task.id, 100)
       .map(integrationReviewInspection)
-    return GetOutput.parse({ ...detail, integrationReviews })
+    return GetOutput.parse({
+      ...detail,
+      ...(integrationReviews.length ? { integrationReviews } : {}),
+    })
   } finally {
     lease.release()
   }

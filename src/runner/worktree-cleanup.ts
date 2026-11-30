@@ -8,7 +8,7 @@ import { cleanupRevisionStamp } from "../observability/cleanup-revision.ts"
 import { gitAsync, registeredWorktreePaths } from "./artifacts.ts"
 import { planIs } from "./identity-read.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
-import type { HostSession, WorktreeLocationRetirement } from "./host.ts"
+import type { WorktreeLocationRetirement } from "./host.ts"
 import { PlanInput } from "./schema.ts"
 import { containmentReason, headContained, proofForArtifact } from "./integration-proof.ts"
 import type { PlanRow, AttemptRow, EffectRow } from "./store.ts"
@@ -42,7 +42,7 @@ import {
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
-import type { IntegrationReviewRecord } from "./integration-review/contract.ts"
+import { reviewSessionUnsettled } from "./integration-review/execution.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
 /** What one owned worktree's removal carries between its steps and into its failure record. */
@@ -104,35 +104,6 @@ function resolveRecordedTarget(
 }
 
 class LiveActivityBlockedError extends Error {}
-
-function reviewSessionMatches(
-  session: HostSession,
-  review: IntegrationReviewRecord,
-  projectID: string,
-  workspace: string,
-) {
-  return (
-    session.projectID === projectID &&
-    session.directory === workspace &&
-    session.agent === "auditor" &&
-    session.metadata?.lazersIntegrationReviewID === review.id &&
-    session.model?.providerID === review.model?.providerID &&
-    session.model?.id === review.model?.id &&
-    session.model?.variant === review.model?.variant
-  )
-}
-
-function reviewSessionIsUnsettled(session: HostSession) {
-  return Boolean(
-    session.busy ||
-    session.pendingInput ||
-    session.pendingPermissions ||
-    session.pendingForms ||
-    session.observationUnstable ||
-    session.runningShells ||
-    session.activeChildren,
-  )
-}
 
 export class WorktreeCleanup {
   private readonly cleanupFactsCache: CleanupFactsCache
@@ -309,7 +280,7 @@ export class WorktreeCleanup {
     allowCancelled: boolean,
   ) {
     if (effect.kind === "integration-review-worktree") {
-      await this.assertIntegrationReviewQuiescent(effect, workspace)
+      await this.assertIntegrationReviewQuiescent(effect, allowCancelled)
       return true
     }
     if (effect.kind.startsWith("adoption-")) {
@@ -325,36 +296,19 @@ export class WorktreeCleanup {
     return false
   }
 
-  private async assertIntegrationReviewQuiescent(effect: EffectRow, workspace: string) {
-    const review = this.landedReviewForWorktree(effect, workspace)
-    const session = await this.runtime.host.session(review.sessionID!, { messages: true })
-    // Native not-found is authoritative only after the review is landed. Before that point this
-    // branch is unreachable, so interruptions and lost Auditor sessions retain their candidate.
-    if (!session) return
-    if (!reviewSessionMatches(session, review, this.runtime.projectID, workspace))
-      throw new Error("Auditor session identity changed; preserve its review worktree")
-    if (reviewSessionIsUnsettled(session))
+  /** A settled review's worktree goes once its session is quiet; unlanded fixes keep it by its head. */
+  private async assertIntegrationReviewQuiescent(effect: EffectRow, allowCancelled: boolean) {
+    const { reviewID } = JSON.parse(effect.payload) as { reviewID: string }
+    const review = new IntegrationReviewStore(this.runtime.store.repository).get(reviewID)
+    if (review && !allowCancelled && !["landed", "rejected", "superseded"].includes(review.state))
+      throw new Error(`Auditor review ${reviewID} is ${review.state}; preserve its worktree`)
+    const session = review?.sessionID
+      ? await this.runtime.host.session(review.sessionID, { messages: true })
+      : null
+    if (session && reviewSessionUnsettled(session))
       throw new LiveActivityBlockedError(
         "Auditor session still has unsettled native activity; preserve its review worktree",
       )
-  }
-
-  private landedReviewForWorktree(effect: EffectRow, workspace: string) {
-    const payload = JSON.parse(effect.payload) as { reviewID?: unknown }
-    if (typeof payload.reviewID !== "string")
-      throw new Error("Auditor worktree effect has no review identity; preserve it")
-    const review = new IntegrationReviewStore(this.runtime.store.repository).get(payload.reviewID)
-    if (
-      !review ||
-      review.state !== "landed" ||
-      review.workspace !== workspace ||
-      !review.finalCommit ||
-      review.report?.finalCommit !== review.finalCommit ||
-      !review.sessionID ||
-      !review.model
-    )
-      throw new Error("Auditor review is not durably landed; preserve its candidate worktree")
-    return review
   }
 
   private assertWorktreeQuiescentForRun(

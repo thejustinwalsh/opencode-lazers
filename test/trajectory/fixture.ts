@@ -1,3 +1,4 @@
+import { IntegrationReviewStore } from "../../src/runner/integration-review/store.ts"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -154,6 +155,7 @@ export function makeFixture(
   const directory = mkdtempSync(join(tmpdir(), "lazers-trajectory-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), directory)
   const store = new RunnerStore(repository)
+  new IntegrationReviewStore(repository)
   const baseCommit = "a".repeat(40)
   const proposal = validProposal()
   if (options.withoutPolicy) delete proposal.requirements.policyReference

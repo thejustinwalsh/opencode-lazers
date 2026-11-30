@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CodeReviewIntegrationStore } from "../../src/code-review/integrations/store.ts"
+import { IntegrationReviewStore } from "../../src/runner/integration-review/store.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import {
   installRequiredDatabase,
@@ -167,7 +168,7 @@ test("pre-release startup adds review storage without rewriting active work or o
           )
           .get(),
       ),
-    ).toEqual({ generation: 1 })
+    ).toEqual({ generation: 2 })
     expect(
       repository.read((db) =>
         db
@@ -238,8 +239,140 @@ test("integration-review installer failure rolls back its module and can retry",
           )
           .get(),
       ),
-    ).toEqual({ generation: 1 })
+    ).toEqual({ generation: 2 })
     expect(repository.schemaDrift()).toMatchObject({ missingTables: [], generationDrift: [] })
+  } finally {
+    repository.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("first-generation reviews keep their candidate, report and history", () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-integration-review-generation-"))
+  const { repository, projectDirectory } = makeRepository(root)
+  const info = { projectDirectory, projectID: "integration-review-upgrade", options: {} }
+  try {
+    installExtensions(
+      repository,
+      requiredDatabaseSteps(info).filter((step) => step.name !== "integration-review"),
+    )
+    const runner = new RunnerStore(repository)
+    const taskID = "50000000-0000-4000-8000-000000000003"
+    task(repository, taskID, "Keep first-generation reviews")
+    const planID = draftPlan(runner, taskID, "first-generation")
+    const reviewID = (n: number) => `70000000-0000-4000-8000-00000000000${n}`
+    const oldStates = ["report-ready", "repair-needed", "reviewing", "landed"]
+    repository.installSchema(
+      "integration-review",
+      1,
+      ["runner_integration_reviews", "runner_integration_review_history"],
+      (db) => {
+        db.exec(`
+          CREATE TABLE runner_integration_reviews (
+            id TEXT PRIMARY KEY, project_directory TEXT NOT NULL, identity_key TEXT NOT NULL UNIQUE,
+            plan_id TEXT NOT NULL REFERENCES runner_plans(id), scope TEXT NOT NULL, task_id TEXT,
+            task_ids_json TEXT NOT NULL, artifact TEXT NOT NULL, target_id TEXT,
+            target_branch TEXT NOT NULL, target_baseline_head TEXT NOT NULL,
+            candidate_head TEXT NOT NULL, reviewed_head TEXT NOT NULL, final_commit TEXT,
+            accepted_target_head TEXT, workspace TEXT, checks_json TEXT NOT NULL,
+            participants_json TEXT NOT NULL, state TEXT NOT NULL, report_json TEXT,
+            session_id TEXT, prompt_id TEXT, prompt_state TEXT NOT NULL DEFAULT 'none',
+            model_json TEXT, round INTEGER NOT NULL DEFAULT 0, reason TEXT,
+            reconciliation_reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1
+          );
+          CREATE INDEX runner_integration_reviews_plan
+            ON runner_integration_reviews(project_directory,plan_id,created_at DESC,id);
+          CREATE INDEX runner_integration_reviews_target
+            ON runner_integration_reviews(project_directory,target_id,target_branch,state);
+          CREATE TABLE runner_integration_review_history (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            review_id TEXT NOT NULL REFERENCES runner_integration_reviews(id), request_id TEXT,
+            event TEXT NOT NULL, actor TEXT NOT NULL, payload_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+          );
+        `)
+        const report = JSON.stringify({
+          schema: "lazers-integration-review-report/v1",
+          reviewID: reviewID(0),
+          findings: [{ id: "f", severity: "low", summary: "Kept", disposition: "fixed" }],
+          fixes: [{ commit: artifact, summary: "Fix", findingIDs: ["f"], paths: ["a.ts"] }],
+          coverage: { selected: ["c"], omitted: [], uncertain: [] },
+          checks: [{ id: "c", command: "bun test", result: "passed", exitCode: 0, evidence: "ok" }],
+          finalCommit: artifact,
+          concerns: [],
+        })
+        const checks = JSON.stringify([
+          { id: "c", scope: "combined", taskID: null, command: "bun test" },
+        ])
+        oldStates.forEach((state, index) => {
+          db.query(
+            `INSERT INTO runner_integration_reviews(
+               id,project_directory,identity_key,plan_id,scope,task_id,task_ids_json,artifact,
+               target_branch,target_baseline_head,candidate_head,reviewed_head,final_commit,
+               checks_json,participants_json,state,report_json,session_id,prompt_state,reason,
+               created_at,updated_at
+             ) VALUES(?,?,?,?,'task',?,?,?,'main',?,?,?,?,?,?,?,?,?,'sent',?,?,?)`,
+          ).run(
+            reviewID(index),
+            projectDirectory,
+            `key-${index}`,
+            planID,
+            taskID,
+            JSON.stringify([taskID]),
+            artifact,
+            base,
+            artifact,
+            artifact,
+            artifact,
+            checks,
+            "[]",
+            state,
+            state === "reviewing" ? null : report,
+            `ses-old-${index}`,
+            "Recorded reason",
+            index,
+            index,
+          )
+          db.query(
+            `INSERT INTO runner_integration_review_history(
+               review_id,request_id,event,actor,payload_json,created_at
+             ) VALUES(?,'r','staged','architect','{"kept":true}',?)`,
+          ).run(reviewID(index), index)
+        })
+      },
+    )
+
+    installRequiredDatabase(repository, info)
+
+    const reviews = new IntegrationReviewStore(repository)
+    const converted = oldStates.map((_, index) => reviews.get(reviewID(index))!)
+    expect(converted.map(({ state }) => state)).toEqual([
+      "reported",
+      "reported",
+      "stopped",
+      "landed",
+    ])
+    expect(converted.map(({ problems }) => problems)).toEqual([
+      [],
+      ["Recorded reason"],
+      ["Recorded reason"],
+      [],
+    ])
+    expect(converted[0]).toMatchObject({
+      candidateHead: artifact,
+      baselineHead: base,
+      sessionID: "ses-old-0",
+      architectSessionID: "ses-upgrade-architect",
+      report: { findings: [{ id: "f" }], checks: [{ id: "c", exitCode: 0 }] },
+    })
+    expect(reviews.history(converted[0]!).items).toMatchObject([
+      { event: "staged", actor: "architect", detail: { kept: true }, createdAt: 0 },
+    ])
+    expect(repository.schemaDrift()).toMatchObject({ missingTables: [], generationDrift: [] })
+    expect(repository.schemaDrift().undeclaredTables).not.toContain(
+      "runner_integration_review_history",
+    )
   } finally {
     repository.close()
     rmSync(root, { recursive: true, force: true })

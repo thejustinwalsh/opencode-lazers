@@ -1,109 +1,81 @@
 import { z } from "zod"
 import {
+  IntegrationReviewAction,
+  integrationReviewActions,
   IntegrationReviewCheckSchema,
-  IntegrationReviewReportSchema,
+  IntegrationReviewParticipantSchema,
   IntegrationReviewRecordSchema,
+  IntegrationReviewReportSchema,
+  type IntegrationReviewRecord,
 } from "./contract.ts"
 
-const phases = IntegrationReviewRecordSchema.shape.state
+const record = IntegrationReviewRecordSchema.shape
+const report = IntegrationReviewReportSchema.shape
 
 export const IntegrationReviewInspectionSchema = z.strictObject({
   reviewID: z.uuid(),
-  phase: phases,
+  phase: record.state,
   identity: z.strictObject({
-    planID: z.uuid(),
-    scope: z.enum(["task", "plan"]),
-    taskID: z.uuid().nullable(),
-    taskIDs: z.array(z.uuid()),
-    artifact: z.string(),
-    targetID: z.uuid().nullable(),
-    targetBranch: z.string(),
-    targetBaselineHead: z.string(),
-    stagedHead: z.string(),
-    reviewedHead: z.string(),
-    participants: IntegrationReviewReportSchema.shape.candidate.shape.participants,
+    planID: record.planID,
+    scope: record.scope,
+    taskID: record.taskID,
+    taskIDs: record.taskIDs,
+    artifact: record.artifact,
+    targetID: record.targetID,
+    targetBranch: record.targetBranch,
+    baselineHead: record.baselineHead,
+    candidateHead: record.candidateHead,
+    participants: z.array(IntegrationReviewParticipantSchema),
   }),
-  session: z.strictObject({
-    id: z.string().nullable(),
-    model: IntegrationReviewRecordSchema.shape.model,
-    round: z.number().int().nonnegative(),
-  }),
-  findings: IntegrationReviewReportSchema.shape.findings,
-  fixes: IntegrationReviewReportSchema.shape.fixes,
-  coverage: IntegrationReviewReportSchema.shape.coverage.nullable(),
+  session: z.strictObject({ id: record.sessionID, model: record.model, round: record.round }),
+  findings: report.findings,
+  fixes: report.fixes,
+  coverage: report.coverage.nullable(),
   checks: z.array(IntegrationReviewCheckSchema),
-  checkResults: IntegrationReviewReportSchema.shape.checks,
-  finalCommit: z.string().nullable(),
-  concerns: z.array(z.string()),
-  reason: z.string().nullable(),
-  reconciliationReason: z.string().nullable(),
-  actions: z.array(
-    z.enum(["inspect", "start", "resume", "reject", "reconcile", "finalize", "stage"]),
-  ),
-  updatedAt: z.number().int().nonnegative(),
+  checkResults: report.checks,
+  finalCommit: record.finalCommit,
+  concerns: report.concerns,
+  problems: record.problems,
+  reason: record.reason,
+  instructions: record.instructions,
+  detail: record.detail,
+  actions: z.array(IntegrationReviewAction),
+  updatedAt: record.updatedAt,
 })
-
-export type IntegrationReviewInspection = z.infer<typeof IntegrationReviewInspectionSchema>
-
-function integrationReviewActions(state: IntegrationReviewInspection["phase"]) {
-  switch (state) {
-    case "staged":
-      return ["start", "inspect", "reject"] as const
-    case "queued":
-    case "starting":
-    case "reviewing":
-    case "uncertain":
-    case "interrupted":
-    case "repair-needed":
-      return ["inspect", "resume", "reject"] as const
-    case "report-ready":
-      return ["inspect", "finalize", "reconcile", "reject", "resume"] as const
-    case "rejected":
-    case "failed":
-      return ["inspect", "resume", "stage"] as const
-    case "accepted":
-      return ["inspect", "reconcile"] as const
-    case "landed":
-      return ["inspect"] as const
-  }
-}
+type IntegrationReviewInspection = z.infer<typeof IntegrationReviewInspectionSchema>
 
 /** Durable review state projected for plan, task and trajectory readers. */
 export function integrationReviewInspection(
-  record: z.infer<typeof IntegrationReviewRecordSchema>,
+  review: IntegrationReviewRecord,
 ): IntegrationReviewInspection {
-  return IntegrationReviewInspectionSchema.parse({
-    reviewID: record.id,
-    phase: record.state,
+  return {
+    reviewID: review.id,
+    phase: review.state,
     identity: {
-      planID: record.planID,
-      scope: record.scope,
-      taskID: record.taskID,
-      taskIDs: record.taskIDs,
-      artifact: record.artifact,
-      targetID: record.targetID,
-      targetBranch: record.targetBranch,
-      targetBaselineHead: record.targetBaselineHead,
-      stagedHead: record.candidateHead,
-      reviewedHead: record.reviewedHead,
-      participants: record.participants.map(({ taskID, attemptID, artifact, baseCommit }) => ({
-        taskID,
-        attemptID,
-        artifact,
-        baseCommit,
-      })),
+      planID: review.planID,
+      scope: review.scope,
+      taskID: review.taskID,
+      taskIDs: review.taskIDs,
+      artifact: review.artifact,
+      targetID: review.targetID,
+      targetBranch: review.targetBranch,
+      baselineHead: review.baselineHead,
+      candidateHead: review.candidateHead,
+      participants: review.participants,
     },
-    session: { id: record.sessionID, model: record.model, round: record.round },
-    findings: record.report?.findings ?? [],
-    fixes: record.report?.fixes ?? [],
-    coverage: record.report?.coverage ?? null,
-    checks: record.checks,
-    checkResults: record.report?.checks ?? [],
-    finalCommit: record.finalCommit,
-    concerns: record.report?.concerns ?? [],
-    reason: record.reason,
-    reconciliationReason: record.reconciliationReason,
-    actions: integrationReviewActions(record.state),
-    updatedAt: record.updatedAt,
-  })
+    session: { id: review.sessionID, model: review.model, round: review.round },
+    findings: review.report?.findings ?? [],
+    fixes: review.report?.fixes ?? [],
+    coverage: review.report?.coverage ?? null,
+    checks: review.checks,
+    checkResults: review.report?.checks ?? [],
+    finalCommit: review.finalCommit,
+    concerns: review.report?.concerns ?? [],
+    problems: review.problems,
+    reason: review.reason,
+    instructions: review.instructions,
+    detail: review.detail,
+    actions: integrationReviewActions(review.state),
+    updatedAt: review.updatedAt,
+  }
 }

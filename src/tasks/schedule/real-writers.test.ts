@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { setPause } from "../../projects/pause.ts"
 import { git } from "../../runner/artifacts.ts"
 import {
+  acceptIntegrationReview,
   cancelUnstartedPlan,
   drive,
   driveWithTaskSourceLandings,
@@ -210,6 +211,7 @@ test("a plan walked to integration and cleanup keeps the projection equal at eve
   expect(plan.state).toBe("accepted")
   expect(f.store.nodes(planID).every((node) => node.state === "accepted")).toBe(true)
   git(f.root, ["merge", "--ff-only", plan.artifact!])
+  await acceptIntegrationReview(f, { planID })
   await f.runtime.command(
     {
       requestID: "merged",

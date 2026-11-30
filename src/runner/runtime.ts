@@ -95,7 +95,6 @@ import { sharedScheduler } from "./scheduler-coordinator.ts"
 
 import { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { IntegrationReviewExecution } from "./integration-review/execution.ts"
-import type { IntegrationReviewContext } from "./integration-review/context.ts"
 
 import { activeRetainedVerifications } from "./retained-verification/store.ts"
 import {
@@ -175,6 +174,7 @@ export class TaskRuntime {
   private readonly recoveryBundles: RecoveryBundles
   private readonly recoveryDetector: RecoveryDetector
   private readonly takeovers: TakeoverExecution
+  readonly integrationReviews: IntegrationReviewExecution
   private readonly worktreeCleanup: WorktreeCleanup
   private readonly adoptionExecution: AdoptionExecution
   private readonly retainedVerificationExecution: RetainedVerificationExecution
@@ -510,6 +510,15 @@ export class TaskRuntime {
         : { stopWaitMs: options.takeoverStopWaitMs }),
       ...(options.takeoverPollMs === undefined ? {} : { pollMs: options.takeoverPollMs }),
     })
+    this.integrationReviews = new IntegrationReviewExecution(this.core, {
+      capacity: this.delegatedAgentCapacity,
+      effect: (...args) => this.journal.effect(...args),
+      supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
+      outcome: (...args) => this.journal.outcome(...args),
+      reconcileWorktreeEffect: (...args) =>
+        this.effectReconciliation.reconcileWorktreeEffect(...args),
+      validArchitect: this.validArchitect.bind(this),
+    })
     this.commandsControl = new CommandsControl(this.core, {
       hold: (...args) => this.journal.hold(...args),
       outcome: (...args) => this.journal.outcome(...args),
@@ -826,18 +835,18 @@ export class TaskRuntime {
     return this.commandPipeline.runCommand(input, caller, false)
   }
 
-  /** Architect-controlled Auditor review, repair, reconciliation and final judgment. */
+  /** `lz-integration-review`: the Architect's control of managed Auditor reviews. */
   async integrationReview(input: unknown, caller: string): Promise<unknown> {
-    const context: IntegrationReviewContext = {
-      store: this.store,
-      host: this.host,
-      capacity: this.delegatedAgentCapacity,
-      projectID: this.projectID,
-      directory: this.directory,
-      now: this.now,
-      validArchitect: this.validArchitect.bind(this),
-    }
-    return new IntegrationReviewExecution(context).execute(input, caller)
+    const result = await this.integrationReviews.execute(input, caller)
+    this.wakeScheduler?.()
+    return result
+  }
+
+  /** `lz-report-integration-review`: the typed report of a managed review session. */
+  async integrationReviewReport(input: unknown, sessionID: string): Promise<unknown> {
+    const result = await this.integrationReviews.report(input, sessionID)
+    this.wakeScheduler?.()
+    return result
   }
 
   /**
@@ -1230,6 +1239,8 @@ export class TaskRuntime {
         }
         void running.then(finished, finished)
       }
+      // Before plans are stepped, so a step never meets a review's unsettled worktree effect.
+      await sectionAsync("tick:integrationReviews", () => this.integrationReviews.advanceAll(fence))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )

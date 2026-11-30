@@ -395,6 +395,12 @@ function sample(node: Node, resolve: (node: Node) => Node, depth: number): unkno
 const ID = "123e4567-e89b-42d3-a456-426614174000"
 const EXAMPLE_OVERRIDES: Record<string, unknown> = {
   "lz-inspect-trajectory": { taskID: ID },
+  "lz-integration-review": { requestID: "review-1", action: "start", reviewID: ID },
+  "lz-report-integration-review": {
+    coverage: { selected: ["combined:verify"] },
+    checks: [{ id: "combined:verify", exitCode: 0, evidence: "The command's observed output." }],
+    finalCommit: "0123456789abcdef0123456789abcdef01234567",
+  },
   "lz-submit-plan": {
     requestID: "plan-1",
     objective: "Describe the outcome of the whole plan.",

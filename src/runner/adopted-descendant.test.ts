@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import {
@@ -643,6 +644,11 @@ function reserveActiveWriter(f: TestFixture, writeScope: string[], label: string
 
 async function integratePlan(f: TestFixture) {
   const plan = f.store.plan(f.planID)!
+  await recordCompletedReview(f.store, {
+    planID: f.planID,
+    artifact: plan.artifact!,
+    targetBranch: "main",
+  })
   await f.runtime.command(
     {
       requestID: "integrate-adopted-plan",
@@ -920,6 +926,12 @@ test("accepted task with blocked combined check adopts a descendant without rewr
     targetBranch: "main",
     reason: "Reviewed and landed the original task result",
   }
+  await recordCompletedReview(f.store, {
+    planID: f.planID,
+    taskID: f.task.id,
+    artifact: oldArtifact,
+    targetBranch: "main",
+  })
   await f.runtime.command(landing, "owner")
   const before = trackedHistory(f)
   const oldOutcomes = outboxHistory(f)
@@ -962,6 +974,12 @@ test("adoption scope uses the latest reviewed integration baseline, not interven
   const { node, attempt } = await strand(f)
   const oldArtifact = node.artifact!
   git(f.root, ["merge", "--ff-only", oldArtifact])
+  await recordCompletedReview(f.store, {
+    planID: f.planID,
+    taskID: f.task.id,
+    artifact: oldArtifact,
+    targetBranch: "main",
+  })
   await f.runtime.command(
     {
       requestID: "record-source-before-intervening-work",

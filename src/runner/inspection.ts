@@ -719,8 +719,8 @@ export function inspectPlan(
         new Map(detail.nodes.map((node) => [node.task_id, node.state])),
       ),
       integrationReviews: new IntegrationReviewStore(store.repository)
-        .forPlan(detail.plan.id, undefined, 100)
-        .items.map(integrationReviewInspection),
+        .forPlan(detail.plan.id, 100)
+        .map(integrationReviewInspection),
     }
   }
   const page = input.planID
