@@ -4,7 +4,16 @@ import { z } from "zod"
 export const WorkerAgent = z.string().min(1).max(200)
 export type WorkerAgent = z.infer<typeof WorkerAgent>
 
+const DEFAULT_WORKER_AGENT = "lazers-implementor" as const
 const PACKAGED_WORKERS = new Set(["lazers-implementor", "auditor"])
+const HistoricalImplementorPolicy = z.object({
+  model: z.strictObject({
+    providerID: z.string().min(1),
+    id: z.string().min(1),
+    variant: z.string().optional(),
+  }),
+  repairAttempt: z.boolean(),
+})
 
 /** The two historical LAZERS roles. This is not a managed-attempt ownership check. */
 export function isWorkerAgent(value: unknown): value is WorkerAgent {
@@ -12,18 +21,29 @@ export function isWorkerAgent(value: unknown): value is WorkerAgent {
 }
 
 export function workerAgent(value?: unknown): WorkerAgent {
-  return value === undefined ? "lazers-implementor" : WorkerAgent.parse(value)
+  return value === undefined ? DEFAULT_WORKER_AGENT : WorkerAgent.parse(value)
 }
 
-/** Read the exact selected native ID frozen in an attempt policy, including legacy built-ins. */
+/**
+ * Read the selected native ID frozen in an attempt policy. Before agent selection was stored,
+ * only the original Implementor role is recoverable, and only from a valid legacy policy shape.
+ */
 export function attemptWorkerAgent(policy: string): WorkerAgent | undefined {
+  let value: unknown
   try {
-    const agent = (JSON.parse(policy) as { agent?: unknown } | null)?.agent
-    const parsed = WorkerAgent.safeParse(agent)
-    return parsed.success ? parsed.data : undefined
+    value = JSON.parse(policy)
   } catch {
     return undefined
   }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const parsedPolicy = value as Record<string, unknown>
+  if (Object.hasOwn(parsedPolicy, "agent")) {
+    const parsedAgent = WorkerAgent.safeParse(parsedPolicy.agent)
+    return parsedAgent.success ? parsedAgent.data : undefined
+  }
+  return HistoricalImplementorPolicy.safeParse(parsedPolicy).success
+    ? DEFAULT_WORKER_AGENT
+    : undefined
 }
 
 /** Ownership requires the exact policy ID; a registered custom agent name alone is not proof. */

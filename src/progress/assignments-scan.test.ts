@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { makeFixture, secondAttemptID } from "./test-fixture.ts"
+import { firstAttemptID, makeFixture, secondAttemptID } from "./test-fixture.ts"
 import { ProgressRecorder, verdictStats } from "./recorder.ts"
 
 test("repeated assignment scans parse each task body once and skip unchanged revisions", () => {
@@ -73,6 +73,76 @@ test("assignment scans page through attempts without dropping later rows", () =>
 
     expect(assignments).toHaveLength(501)
     expect(assignments.at(-1)?.attemptID).toBe("page-attempt-501")
+  } finally {
+    fixture.close()
+  }
+})
+
+test("session lookups and scans infer only a valid legacy Implementor policy", () => {
+  const fixture = makeFixture()
+  try {
+    fixture.store.atomic((db) => {
+      db.query("UPDATE runner_attempts SET policy=json_remove(policy,'$.agent') WHERE id=?").run(
+        firstAttemptID,
+      )
+      db.query(
+        "UPDATE runner_attempts SET policy=json_set(policy,'$.agent','auditor') WHERE id=?",
+      ).run(secondAttemptID)
+    })
+    const recorder = new ProgressRecorder(fixture.store, "project")
+
+    expect(recorder.assignmentForSession("ses-failed")?.agentID).toBe("lazers-implementor")
+    expect(recorder.assignmentForSession("ses-accepted")?.agentID).toBe("auditor")
+    expect(recorder.recordAttemptOutcome(firstAttemptID, "historical")).toBeGreaterThan(0)
+    expect(
+      recorder
+        .assignments()
+        .map(({ attemptID, agentID }) => [attemptID, agentID])
+        .toSorted(([left], [right]) => String(left).localeCompare(String(right))),
+    ).toEqual([
+      [secondAttemptID, "auditor"],
+      [firstAttemptID, "lazers-implementor"],
+    ])
+
+    fixture.store.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_attempts SET policy=json_set(policy,'$.agent','project-reviewer') WHERE id=?",
+        )
+        .run(secondAttemptID),
+    )
+    expect(recorder.assignmentForSession("ses-accepted")?.agentID).toBe("project-reviewer")
+    expect(
+      recorder.assignments().find((assignment) => assignment.attemptID === secondAttemptID),
+    ).toMatchObject({ agentID: "project-reviewer" })
+  } finally {
+    fixture.close()
+  }
+})
+
+test("explicit invalid worker identities and malformed attempt policies are not assigned", () => {
+  const fixture = makeFixture()
+  try {
+    const valid = fixture.store.attempts(fixture.receipt.planID)[0]!
+    const originalPolicy = JSON.parse(valid.policy) as Record<string, unknown>
+    const invalidPolicies = [
+      JSON.stringify({ ...originalPolicy, agent: null }),
+      JSON.stringify({ ...originalPolicy, agent: "" }),
+      JSON.stringify({ ...originalPolicy, agent: 7 }),
+      JSON.stringify({ ...originalPolicy, agent: "x".repeat(201) }),
+      "{}",
+    ]
+    const recorder = new ProgressRecorder(fixture.store, "project")
+
+    for (const policy of invalidPolicies) {
+      fixture.store.atomic((db) =>
+        db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(policy, firstAttemptID),
+      )
+      expect(recorder.assignmentForSession("ses-failed")).toBeUndefined()
+      expect(
+        recorder.assignments().some((assignment) => assignment.attemptID === firstAttemptID),
+      ).toBe(false)
+    }
   } finally {
     fixture.close()
   }
