@@ -55,7 +55,7 @@ read when shutdown began resumed against the closed repository and reopened a sh
 that no owner releases (a connection leak plus writes after close).
 
 Fix: `RuntimeOperations` (`src/runner/runtime-operations.ts`) owns these operations.
-`startTask`/`submitPlan` run through it; `stop()` refuses new ones (`Task runtime is stopped`)
+`startTask`/`submitPlan` run through it (the Start body is split into `startableTask`, `startExecution`, `submitTaskStart` and `runStart` with unchanged behavior, keeping it under the complexity limit); `stop()` refuses new ones (`Task runtime is stopped`)
 and waits for admitted ones before it resolves, so the caller's `repository.close()` is final.
 An admitted Start finishes its durable submission. Its tick request is refused by the disposed
 registration (`Scheduler registration was disposed`). The elected owner then starts the plan
@@ -85,6 +85,11 @@ Start ──await host──▶ fallowGate/submit/admit ──requestTick ✗ di
   reconstruction participant retired during a suspended read sees `isCurrent() === false`, its
   closed store stays closed, the replacement recovers the session once, and the retired read
   leaves the diagnostics.
+
+- Broad runner run (24 `runtime*.test.ts` + `core.test.ts`): 520 pass, 1 fail. The failure,
+  `runtime-combined.test.ts` "reviewed combined merge removes only owned Git worktrees", fails
+  identically with the baseline `runtime.ts`; it is the recorded combined-cleanup baseline owned
+  by the retained verification recovery outcome.
 
 ## Remaining limits
 
