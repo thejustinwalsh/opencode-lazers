@@ -688,27 +688,47 @@ export async function runTestQualityAudit(
   } catch (error) {
     interrupted = signal?.aborted ? `cancelled: ${message(signal.reason ?? error)}` : message(error)
   } finally {
-    const lifecycle = await settle(
-      root,
-      files,
+    await finalize(
+      { history, runID, command, scratch, settlement, root, files, interrupted },
       dependencies.workspace,
-      settlement.unsettled,
-      scratch,
     )
-    // A worktree left behind or a source not restored keeps the run incomplete, whatever ran.
-    const cleanupFailure =
-      lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true)
-        ? `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}${settlement.unsettled.length ? `, unsettled ${settlement.unsettled.join(", ")}` : ""}`
-        : undefined
-    if (settlement.results)
-      storeResults({ history, runID, command }, settlement.results, cleanupFailure)
-    history.section(runID, "lifecycle", { summary: lifecycle })
-    // Receipts stay with a retained worktree: they name the processes that may still run.
-    if (settlement.unsettled.length === 0) await rm(scratch, { recursive: true, force: true })
-    if (cleanupFailure) interrupted ??= cleanupFailure
-    history.finish(runID, interrupted)
   }
   return history.summary(history.get(runID))
+}
+
+/**
+ * Settles the run's resources, then stores what depends on that: the trial summaries (whose
+ * completeness and ratio a failed cleanup withholds), the lifecycle, and the final run state.
+ */
+async function finalize(
+  run: {
+    history: AuditHistory
+    runID: string
+    command: string
+    scratch: string
+    settlement: Settlement
+    root: string | undefined
+    files: ScopedSourceFiles | undefined
+    interrupted: string | undefined
+  },
+  workspace: ProofWorkspace,
+) {
+  const { history, runID, settlement } = run
+  const lifecycle = await settle(run.root, run.files, workspace, settlement.unsettled, run.scratch)
+  // A worktree left behind or a source not restored keeps the run incomplete, whatever ran.
+  const unsettled = settlement.unsettled.length
+    ? `, unsettled ${settlement.unsettled.join(", ")}`
+    : ""
+  const cleanupFailure =
+    lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true)
+      ? `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}${unsettled}`
+      : undefined
+  if (settlement.results)
+    storeResults({ history, runID, command: run.command }, settlement.results, cleanupFailure)
+  history.section(runID, "lifecycle", { summary: lifecycle })
+  // Receipts stay with a retained worktree: they name the processes that may still run.
+  if (settlement.unsettled.length === 0) await rm(run.scratch, { recursive: true, force: true })
+  history.finish(runID, run.interrupted ?? cleanupFailure)
 }
 
 /** Where a run keeps receipts and hit files: beside the task database, never in the worktree. */
