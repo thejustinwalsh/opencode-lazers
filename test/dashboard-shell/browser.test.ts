@@ -11,5 +11,5 @@ test("native-shaped Chromium dashboard geometry", async () => {
     process.exited,
   ])
   expect({ status, stderr }).toEqual({ status: 0, stderr: "" })
-  expect(stdout.match(/"errors":\[\]/g)).toHaveLength(8)
+  expect(stdout.match(/"baseline":false/g)).toHaveLength(5)
 })

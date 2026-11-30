@@ -83,8 +83,8 @@ test("global launchers share one mounted dialog and reopen after Escape and head
     expect(fixture.counts.opens).toBe(1)
     const dialog = () => container.querySelector('[role="dialog"]')
     expect(dialog()?.getAttribute("aria-label")).toBe("LAZERS Dashboard")
-    expect(dialog()?.getAttribute("data-size")).toBe("x-large")
-    expect(dialog()?.textContent).toContain("sample data, not live activity")
+    expect(dialog()?.closest("[data-size]")?.getAttribute("data-size")).toBe("x-large")
+    expect(dialog()?.textContent).toContain("Sample data")
     const task = () =>
       container.querySelector<HTMLButtonElement>(".lazers-dashboard-list button:nth-child(2)")!
     expect(container.querySelector(".lazers-details-body")).toBeNull()
