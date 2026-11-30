@@ -11,7 +11,7 @@ import {
   scanExports,
   sourceFiles,
 } from "./repo-map.ts"
-import { currentRepoMap } from "./repo-map-store.ts"
+import { currentRepoMap, currentRepoMapSource, currentSourceFiles } from "./repo-map-store.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -284,6 +284,26 @@ test("a stored per-project source definition replaces the derived default", asyn
 })
 
 // --- an active profile's source ---
+
+test("map, retrieval and Builder provenance use the canonical project's stored filter", async () => {
+  const project = tree(fixture)
+  const checkout = tree(fixture)
+  const repository = new TaskRepository(join(project, "tasks.sqlite"), project)
+  cleanup.push(() => repository.close())
+  const definition = { include: ["src/ui/**/*.tsx"], exclude: ["**/*.test.tsx"] }
+  seedSource(repository, project, definition)
+  seedSource(repository, checkout, { include: ["src/index.ts"], exclude: [] })
+  expect(await currentRepoMapSource(repository, checkout, project)).toEqual({
+    source: definition,
+    origin: "stored",
+  })
+  expect((await currentSourceFiles(repository, checkout, project)).files).toEqual([
+    "src/ui/panel.tsx",
+  ])
+  const map = await currentRepoMap(repository, checkout, project)
+  expect(map.text).toContain("src/ui/panel.tsx: fn Panel")
+  expect(map.text).not.toContain("src/index.ts")
+})
 
 async function profiled(
   files: Record<string, string>,

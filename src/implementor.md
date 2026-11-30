@@ -59,18 +59,16 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Finish the coherent Done-when outcome with its code and evidence notes, or name the
-specific command, API or permission that blocks it. Commit useful source before
-verification infrastructure absorbs the work. Run the project's formatter and linter with
-automatic fixes before verification, then commit those fixes with the code.
-Run the task's declared checks and relevant behavior tests using the project's
-commands. The project verification section supplies command templates and environment
-setup, not additional mandatory suites. Broaden checks for changed behavior or a
-concrete failure; avoid repeating an unchanged broad run. Base explicit command
-deadlines on observed run times. When tests run under Bun, run them as
-`bun test --timeout 120000 <files>`: Bun's 5 s per-test default fails correct work on a
-loaded machine, and only the command-line flag applies to every test file. Correct remaining substantive failures; do not hand
-formatting or fixable lint failures back to another model.
+Finish the coherent Done-when outcome and commit useful source. At turn completion,
+the runtime auto-fixes formatting/lint and runs the declared acceptance checks;
+failed checks return to this worker for repair. Do not run that whole pipeline
+between edits or repeat it merely to prepare your final response. Use focused
+tests while investigating a concrete defect or testing an uncertain behavior.
+After a failure, fix its cause, then rerun the affected check; broaden only when
+the change creates a concrete regression risk. Follow repository-required checks
+and run product probes that the runtime cannot perform. Use `bun test --timeout
+120000 <files>` for Bun tests. Report the checks you actually ran; do not claim
+runtime checks before their results arrive.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
 complexity, duplication, dependencies, and facts about the change such as a
@@ -80,7 +78,6 @@ reads them, and they accompany a repair another check causes. Consider fixing ea
 say in one line why you leave it. Findings that were already in the files are context. Add a `fallow-ignore` comment only when the
 Architect told you to, or for code you add deliberately ahead of a named consuming task
 (below); anything else is fixed, not suppressed.
-As part of your normal finish steps, alongside your checks, run `lz-fallow-audit` once on your working tree. Fix its errors, and fix its warnings or leave them knowingly, saying in one line why. Rerun it when substantive fixes warrant it, not on unchanged code or only to polish warnings or docs. The runtime audits again after you finish.
 
 <!-- suppression-flow:start -->
 
@@ -91,7 +88,7 @@ uses such code and the audit says its suppression is stale, delete the comment.
 <!-- suppression-flow:end -->
 
 Report changed files, checks and unresolved issues in prose, without task JSON.
-For each declared check, report the result of the exact command. Report
+For each check you ran, report the result of the exact command. Report
 variants with different environment, flags or filters separately. (The Bun
 `--timeout` above is not a variant.) A passing variant, or a rerun
 of unchanged work, does not replace a declared failure. For an intermittent failure, give the runs and failures you saw

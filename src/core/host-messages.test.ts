@@ -69,6 +69,56 @@ test("a consumer that stops early keeps its page for the next read", async () =>
   }
 })
 
+test.each([false, true])(
+  "a late page cannot reopen a closed repository (nonempty=%s)",
+  async (nonempty) => {
+    const fixture = makeFixture()
+    const release = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    try {
+      const repository = fixture.store.repository
+      installHostMessageSchema(repository)
+      const host = fakeHost(nonempty ? [{ id: "late" }] : [])
+      const list = host.client.message.list.bind(host.client.message)
+      host.client.message.list = async (input) => {
+        entered.resolve()
+        await release.promise
+        return list(input)
+      }
+      const read = newMessages(repository, host.client, "ses").next()
+      await entered.promise
+      repository.close()
+      release.resolve()
+      await expect(read).rejects.toThrow("Host message reader was retired")
+      expect(repository.isClosed).toBe(true)
+    } finally {
+      release.resolve()
+      fixture.close()
+    }
+  },
+)
+
+test("retirement while consuming a page leaves its cursor unchanged", async () => {
+  const fixture = makeFixture()
+  try {
+    const repository = fixture.store.repository
+    installHostMessageSchema(repository)
+    const host = fakeHost([{ id: "first" }, { id: "second" }])
+    let current = true
+    const iterator = newMessages(repository, host.client, "ses", 1, {
+      isCurrent: () => current,
+    })
+    expect((await iterator.next()).done).toBe(false)
+    current = false
+    await expect(iterator.next()).rejects.toThrow("Host message reader was retired")
+    expect(hostMessageAnchor(repository, "ses")).toBeUndefined()
+    expect(host.calls).toHaveLength(1)
+    expect(repository.isClosed).toBe(false)
+  } finally {
+    fixture.close()
+  }
+})
+
 test("latestTurn is one descending page of one", async () => {
   const host = fakeHost([{ id: "a" }, { id: "b" }])
   expect((await latestTurn(host.client, "ses"))?.id).toBe("b")

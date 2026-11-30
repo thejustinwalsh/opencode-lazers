@@ -245,8 +245,6 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
     delegatedAgentProjectKey,
     architectCacheWindowMs: info.options.architectCacheWindowMs as number | undefined,
-    architectReuseMaxContextTokens: info.options.architectReuseMaxContextTokens as
-      number | undefined,
     fallowReview: info.options.fallowReview === "off" ? "off" : "on",
     // Read per evaluation: a value set in Settings wins over the plugin option.
     workerSpendCeilingTokens: () =>

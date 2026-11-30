@@ -65,14 +65,17 @@
     "@opencode/client": "2.4.2"
   },
   "devDependencies": {
+    "@ai-sdk/provider": "3.0.8",
     "@opencode/ai": "2.4.2",
     "@opencode/client": "2.4.2",
     "@opencode/plugin": "2.4.2",
     "@opencode/schema": "2.4.2",
     "@opencode/sdk": "2.4.2",
+    "@opencode/server": "2.4.2",
     "@pierre/diffs": "./vendor/pierre/pierre-diffs-1.5.2-oaink.6.tgz",
     "@standard-schema/spec": "1.1.0",
     "@types/bun": "1.4.4",
+    "@types/shell-quote": "1.7.5",
     "effect": "4.1.0",
     "happy-dom": "^21.0.4",
     "solid-js": "1.9.18",
@@ -87,6 +90,7 @@
     "elkjs": "0.12.1",
     "repomix": "1.18.1",
     "runntime": "https://github.com/thejustinwalsh/runntime/releases/download/lazers-omni-625c05e/runntime-0.2.0-625c05e.tgz",
+    "shell-quote": "1.12.0",
     "web-tree-sitter": "0.27.1",
     "xstate": "5.33.3",
     "zod": "4.6.7"

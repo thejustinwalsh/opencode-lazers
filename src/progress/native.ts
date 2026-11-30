@@ -239,7 +239,9 @@ async function reconstructSession(
     if (!stamp) forgetHostMessages(repository, assignment.sessionID)
     let handoff = stamp?.handoff ?? false
     let held: readonly unknown[] | undefined
-    for await (const page of newMessages(repository, messages, assignment.sessionID)) {
+    for await (const page of newMessages(repository, messages, assignment.sessionID, undefined, {
+      isCurrent: assignmentIsCurrent,
+    })) {
       if (!assignmentIsCurrent()) {
         finishContext("succeeded")
         return "stale" as const

@@ -356,12 +356,31 @@ function applyCommentary(
     typeof value.text === "string" ? safeText(value.text, stats, Number.POSITIVE_INFINITY) : ""
 }
 
+function applyCommandPrograms(
+  view: Record<string, unknown>,
+  value: JsonObject,
+  stats: ReturnType<typeof privacyStats>,
+) {
+  if (Array.isArray(value.programs))
+    view.programs = value.programs
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => safeText(entry, stats))
+  if (value.programSource === "command-text") view.programSource = "command-text"
+  if (typeof value.interpreter === "string") view.interpreter = safeText(value.interpreter, stats)
+}
+
 function applyTool(
   view: Record<string, unknown>,
   value: JsonObject,
   kind: string,
   stats: ReturnType<typeof privacyStats>,
 ) {
+  const command = object(value.command)
+  if (command) {
+    if (typeof command.text === "string") view.command = safeText(command.text, stats)
+    applyCommandPrograms(view, command, stats)
+    if (typeof command.exit === "number") view.exit = command.exit
+  }
   view.tool = typeof value.tool === "string" ? safeText(value.tool, stats, 160) : null
   view.status = string(value.status)
   if (typeof value.detail === "string") view.detail = safeText(value.detail, stats, 200)
@@ -456,6 +475,7 @@ function applyShell(
   kind: string,
   stats: ReturnType<typeof privacyStats>,
 ) {
+  applyCommandPrograms(view, value, stats)
   view.shellID = typeof value.shellID === "string" ? safeText(value.shellID, stats, 128) : null
   view.command = typeof value.command === "string" ? safeText(value.command, stats) : null
   view.status = string(value.status)

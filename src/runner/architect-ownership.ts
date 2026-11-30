@@ -223,7 +223,7 @@ export class ArchitectOwnership {
   sessionTitle(text: string): string {
     return sessionTitle(this.store.repository.projectCode() ?? "LAZERS", text)
   }
-  /** The single routing decision: reuse a warm or small Architect, otherwise create a fresh one. */
+  /** The single routing decision: reuse a warm Architect, otherwise create a fresh one. */
   architectRoute(session: HostSession | null | undefined): ArchitectRoute {
     return routeArchitect(
       this.validArchitect(session) ? session : null,
@@ -250,7 +250,6 @@ export class ArchitectOwnership {
       owner: plan.owner,
       contextTokens: session ? architectContextTokens(session) : null,
       cacheWindowMs: this.architectRouting.architectCacheWindowMs,
-      reuseMaxContextTokens: this.architectRouting.architectReuseMaxContextTokens,
     })
   }
   /**

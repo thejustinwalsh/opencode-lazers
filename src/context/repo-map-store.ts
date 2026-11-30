@@ -4,6 +4,7 @@ import type { TaskRepository } from "../storage.ts"
 import {
   buildRepoMap,
   deriveSourceDefinition,
+  sourceFiles,
   type RepoMap,
   type SourceDefinition,
 } from "./repo-map.ts"
@@ -62,11 +63,49 @@ export async function currentRepoMapSource(
   directory: string,
   projectDirectory: string = directory,
 ): Promise<{ source: SourceDefinition; origin: "profile" | "stored" | "derived" }> {
+  const { definition, origin } = await currentSourceSelection(
+    repository,
+    directory,
+    projectDirectory,
+  )
+  return { source: definition, origin }
+}
+
+/**
+ * The current selected source paths for retrieval. Keep this on the same authority as the
+ * orientation map: active profile, stored filter, then the derived checkout default.
+ */
+async function currentSourceSelection(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string,
+): Promise<{
+  definition: SourceDefinition
+  profileRevision: number | null
+  origin: "profile" | "stored" | "derived"
+}> {
   const profile = activeProfile(repository, projectDirectory)
-  if (profile) return { source: profile.profile.source, origin: "profile" }
-  const stored = repoMapSource(repository, directory)
-  if (stored) return { source: stored, origin: "stored" }
-  return { source: await deriveSourceDefinition(directory), origin: "derived" }
+  const stored = profile ? undefined : repoMapSource(repository, projectDirectory)
+  const definition = profile?.profile.source ?? stored ?? (await deriveSourceDefinition(directory))
+  return {
+    definition,
+    profileRevision: profile?.revisionID ?? null,
+    origin: profile ? "profile" : stored ? "stored" : "derived",
+  }
+}
+
+export async function currentSourceFiles(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string = directory,
+): Promise<{ files: string[]; definition: SourceDefinition; profileRevision: number | null }> {
+  const selection = await currentSourceSelection(repository, directory, projectDirectory)
+  return {
+    files: await sourceFiles(directory, selection.definition, {
+      ...(selection.profileRevision !== null ? { anyExtension: true } : {}),
+    }),
+    ...selection,
+  }
 }
 
 /**
@@ -79,8 +118,10 @@ export async function currentRepoMap(
   directory: string,
   projectDirectory: string = directory,
 ): Promise<RepoMap> {
-  const { source, origin } = await currentRepoMapSource(repository, directory, projectDirectory)
-  return await buildRepoMap(directory, source, { anyExtension: origin === "profile" })
+  const selection = await currentSourceSelection(repository, directory, projectDirectory)
+  return await buildRepoMap(directory, selection.definition, {
+    ...(selection.profileRevision !== null ? { anyExtension: true } : {}),
+  })
 }
 
 type FrozenRow = {

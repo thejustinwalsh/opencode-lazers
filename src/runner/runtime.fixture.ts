@@ -2102,7 +2102,7 @@ export async function prepareIdleArchitect(
   const owner = f.sessions.get("owner")!
   owner.busy = false
   owner.idleAt = now - idleFor
-  // Renewal is judged only for plans awaiting an Architect; its tokens are unknown, so a cold cache is large.
+  // Renewal is judged only when a plan has news for an Architect whose cache expired.
   f.store.atomic((db) =>
     db
       .query(

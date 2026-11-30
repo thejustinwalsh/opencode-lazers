@@ -60,7 +60,7 @@ export function workerVerificationSection(active: ActiveProfile): string {
     ...verifyLines(active),
     "",
     `The runtime runs these automatic fixes on your changed files before your checks: ${fixList(active)}.`,
-    "Run each verify command as its own check; append test file paths to a test command.",
+    "Runtime runs the declared checks after you finish and commit. Use focused test paths for diagnosis; do not rerun the acceptance pipeline after each edit.",
   ].join("\n")
 }
 

@@ -553,7 +553,7 @@ export class OutcomeDelivery {
           )
           return
         }
-        // Fresh-versus-reuse is decided here, when there is news to deliver: a cold, large
+        // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
         // Architect is replaced and the notices follow the plan to its successor. An idle
         // Architect that already has the news is left alone.
         const route = this.runtime.architectRoute(target)

@@ -451,13 +451,13 @@ function activeCargoProfile(unprovenFix = false): ActiveProfile {
 test("with no profile the instructions are unchanged, and with one they name the profile's commands", () => {
   const without = taskInstructions(detail)
   expect(taskInstructions(detail, undefined)).toBe(without)
-  expect(without).toContain("Run the project's formatter and linter automatic fixes")
+  expect(without).toContain("After you finish and commit, runtime auto-fixes")
   const withProfile = taskInstructions(detail, activeCargoProfile())
   expect(withProfile).toContain("## Project verification (profile revision 1)")
   expect(withProfile).toContain("- tests: cargo test --locked")
   expect(withProfile).toContain("cargo fmt --")
   expect(withProfile).not.toContain("bun run verify")
-  expect(withProfile.startsWith(without.split("\n\nRun the project's formatter")[0]!)).toBe(true)
+  expect(withProfile.startsWith(without.split("\n\nAfter you finish and commit")[0]!)).toBe(true)
 })
 
 test("an unproven verify command is marked with its exit code", () => {
@@ -469,5 +469,8 @@ test("an unproven verify command is marked with its exit code", () => {
 test("task instructions do not invite dropping a check failure that a later run passed", () => {
   const instructions = taskInstructions(detail)
   expect(instructions).not.toContain("Report only failures")
-  expect(instructions).toContain("Formatting and lint failures those fixes resolve need no report")
+  expect(instructions).toContain(
+    "After you finish and commit, runtime auto-fixes formatting/lint and runs these checks",
+  )
+  expect(instructions).toContain("do not repeat the acceptance pipeline after each edit")
 })

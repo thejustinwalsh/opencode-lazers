@@ -11,9 +11,9 @@ import { git } from "../runner/artifacts.ts"
 import { TaskRepository } from "../storage.ts"
 import { ProjectIndex } from "./index.ts"
 import { RunnerStore } from "../runner/store.ts"
-import { installIntegrationReviewSchema } from "../runner/integration-review/schema.ts"
 import { frozenPlanMap } from "./repo-map-store.ts"
-import { nativeContextPermission, registerContextTools } from "./tools.ts"
+import { registerContextTools } from "./tools.ts"
+import { installRequiredDatabase } from "../storage/installation/required.ts"
 import { registerTaskTools } from "../tools.ts"
 import { validProposal } from "../../test/proposal.ts"
 import { runRemoteAction } from "repomix"
@@ -50,8 +50,7 @@ async function setup(deniedAction?: string, repositoryWorker?: RepositorySnapsho
     "export function run() {}\nexport type Options = {}\n",
   )
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
-  new RunnerStore(repository)
-  repository.atomic(installIntegrationReviewSchema)
+  installRequiredDatabase(repository, { projectDirectory: root, projectID: "project", options: {} })
   const deniedPaths = new Set<string>()
   const index = new ProjectIndex(
     root,
