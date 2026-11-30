@@ -6,18 +6,43 @@ import type { FlowSelection } from "../radar/flow-model.ts"
 import css from "./style.css?inline"
 
 export function setupDashboard(ctx: SetupContext<{}>) {
-  const preferences: { split: number; selected: string; detailOpen: boolean; detailSize: number; flow: FlowSelection } = { split: 55, selected: "one", detailOpen: true, detailSize: 0.4, flow: null }
+  const preferences: {
+    split: number
+    selected: string
+    detailOpen: boolean
+    detailSize: number
+    flow: FlowSelection
+  } = { split: 55, selected: "one", detailOpen: true, detailSize: 0.4, flow: null }
   let dialog: ReturnType<typeof ctx.dialogs.open> | undefined
   let disposed = false
   const open = () => {
     if (dialog || disposed) return
     dialog = ctx.dialogs.open(() => {
-      onCleanup(() => { dialog = undefined })
-      return <ctx.ui.Dialog title="LAZERS Dashboard" description="Layout preview · sample data, not live activity" size="x-large"><DashboardShell ui={ctx.ui} preferences={preferences} /></ctx.ui.Dialog>
+      onCleanup(() => {
+        dialog = undefined
+      })
+      return (
+        <ctx.ui.Dialog
+          title="LAZERS Dashboard"
+          description="Layout preview · sample data, not live activity"
+          size="x-large"
+        >
+          <DashboardShell ui={ctx.ui} preferences={preferences} />
+        </ctx.ui.Dialog>
+      )
     })
   }
   ctx.add(Style, css)
   ctx.add(TitlebarItem, { id: "dashboard", label: "Dashboard", icon: "eye", run: open })
-  ctx.add(Command, { id: "dashboard.open", title: "Open LAZERS Dashboard", section: "general", run: open })
-  onCleanup(() => { disposed = true; dialog?.close(); dialog = undefined })
+  ctx.add(Command, {
+    id: "dashboard.open",
+    title: "Open LAZERS Dashboard",
+    section: "general",
+    run: open,
+  })
+  onCleanup(() => {
+    disposed = true
+    dialog?.close()
+    dialog = undefined
+  })
 }
