@@ -103,6 +103,19 @@ uncertain process-group outcome on the receipt; no test can produce that OS
 state safely. The real registered-tool cancel test still proves settled
 cleanup.
 
+Later fixes, each reproduced first (four trials ran instead of one, and the
+late cancel gave a complete ratio):
+
+- If storing a `process:<id>` section failed, the command was never marked
+  unsettled. The trial loop treated the error as an ordinary failure and went
+  on launching, and final cleanup reset and removed the worktree. The command
+  is now marked unsettled in memory before any history write. A storage
+  failure is added to the stop error, so trials still stop and the worktree
+  and receipt file are kept.
+- A cancel that arrives after the last trial now finishes the run
+  `interrupted`, with `incomplete` summaries and `detectedRatio: null`. Raw
+  outcomes and the reason (`interrupted`) are kept.
+
 ## Crash and reload limits
 
 - A service crash or reload during a run leaves the run `collecting`. It may

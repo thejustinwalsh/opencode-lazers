@@ -166,18 +166,20 @@ async function run(
     )
   } catch (error) {
     // runCheck threw after launching: its termination was not observed to finish.
+    // Marked in memory first: cleanup keeps the worktree even if storing the facts fails.
     context.settlement.unsettled.push(id)
-    storeProcessFacts(context, id, { command, error: message(error) })
-    throw new UnsettledProcesses(`${id}: process cleanup unknown: ${message(error)}`)
+    const stored = storeUnsettledFacts(context, id, { command, error: message(error) })
+    throw new UnsettledProcesses(`${id}: process cleanup unknown: ${message(error)}${stored}`)
   }
   const settled = checkResourcesSettled(receipt)
-  if (receipt.aborted || !settled) storeProcessFacts(context, id, processFacts(receipt))
   if (!settled) {
     context.settlement.unsettled.push(id)
+    const stored = storeUnsettledFacts(context, id, processFacts(receipt))
     throw new UnsettledProcesses(
-      `${id}: test processes may still run (${receipt.processCleanup?.state ?? "unknown"} ${receipt.processCleanup?.capability ?? ""} cleanup)`,
+      `${id}: test processes may still run (${receipt.processCleanup?.state ?? "unknown"} ${receipt.processCleanup?.capability ?? ""} cleanup)${stored}`,
     )
   }
+  if (receipt.aborted) storeProcessFacts(context, id, processFacts(receipt))
   // A cancelled command is not a test result: it never becomes a failed baseline or a kill.
   if (receipt.aborted) throw new Error(`cancelled during ${id}`)
   return receipt
@@ -207,6 +209,20 @@ function processFacts(receipt: RunnerCheckReceipt) {
           phasesComplete: receipt.phasesComplete ?? null,
         }
       : {}),
+  }
+}
+
+/**
+ * Stores the facts of a command already marked unsettled. A storage failure must not become an
+ * ordinary trial failure (which would let trials continue): it is folded into the message of the
+ * `UnsettledProcesses` that stops the run, and the receipt file stays in the retained scratch.
+ */
+function storeUnsettledFacts(context: Context, id: string, facts: Record<string, unknown>): string {
+  try {
+    storeProcessFacts(context, id, facts)
+    return ""
+  } catch (error) {
+    return `; its facts were not stored (${message(error)}), the receipt file is kept`
   }
 }
 
@@ -310,12 +326,21 @@ async function trials(
   return context.signal?.aborted ? { classified, stopped: context.signal.reason } : { classified }
 }
 
+/** Redundancy needs complete trials whose every kill names its failing tests. */
+function redundancyOf(complete: boolean, killed: readonly KilledTrial[], unattributed: number) {
+  if (!complete) return "not-established: trials or execution evidence are incomplete"
+  if (unattributed > 0)
+    return `not-established: ${unattributed} killed mutants have no recognized failing test names`
+  return killed.length === 0 ? "not-established: no mutant was killed" : "candidates"
+}
+
 function storeResults(
   context: Pick<Context, "history" | "runID" | "command">,
   input: Results,
-  /** Why the run's resources are not settled, if they are not; it withholds every derived claim. */
-  cleanupFailure: string | undefined,
+  /** Why the resources are not settled, or why the run was interrupted; either withholds claims. */
+  ending: { cleanupFailure?: string | undefined; interrupted?: string | undefined },
 ) {
+  const { cleanupFailure, interrupted } = ending
   const { classified, covered, reach } = input
   const by = (outcome: Outcome) => classified.filter((m) => m.outcome === outcome).map(item)
   const unfinished = classified.filter((m) => m.outcome === "not-run" || m.outcome === "incomplete")
@@ -326,7 +351,8 @@ function storeResults(
     unfinished.length === 0 &&
     input.skipped.length === 0 &&
     covered.status === "measured" &&
-    cleanupFailure === undefined
+    cleanupFailure === undefined &&
+    interrupted === undefined
   const killed: KilledTrial[] = classified
     .filter((m) => m.outcome === "killed")
     .map((m) => ({ mutantID: m.id, tests: m.tests ?? [] }))
@@ -344,6 +370,7 @@ function storeResults(
       incomplete: by("incomplete").length,
       skippedFiles: input.skipped.length,
       cleanup: cleanupFailure ?? "settled",
+      ...(interrupted ? { interrupted } : {}),
       detectedRatio: scoreOf(classified, complete),
       scoreBasis:
         "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline, execution of the mutated source was measured and cleanup settled",
@@ -386,13 +413,7 @@ function storeResults(
             .map((m) => ({ path: m.path, line: m.line, function: m.function, mutantID: m.id }))
         : [],
   })
-  const redundancyStatus = !complete
-    ? "not-established: trials or execution evidence are incomplete"
-    : unattributed > 0
-      ? `not-established: ${unattributed} killed mutants have no recognized failing test names`
-      : killed.length === 0
-        ? "not-established: no mutant was killed"
-        : "candidates"
+  const redundancyStatus = redundancyOf(complete, killed, unattributed)
   context.history.section(context.runID, "killMatrix", {
     summary: {
       status: complete ? "complete" : "incomplete",
@@ -401,6 +422,7 @@ function storeResults(
       unattributed,
       redundancy: redundancyStatus,
       cleanup: cleanupFailure ?? "settled",
+      ...(interrupted ? { interrupted } : {}),
       weakBasis:
         "weak: mutants the tests executed (measured) that no test failed for; static reach lists the test files importing that source",
     },
@@ -723,12 +745,17 @@ async function finalize(
     lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true)
       ? `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}${unsettled}`
       : undefined
+  // An interrupted run (a cancel that arrived after the last trial included) claims no ratio.
+  const withheld = run.interrupted ?? cleanupFailure
   if (settlement.results)
-    storeResults({ history, runID, command: run.command }, settlement.results, cleanupFailure)
+    storeResults({ history, runID, command: run.command }, settlement.results, {
+      cleanupFailure,
+      interrupted: run.interrupted,
+    })
   history.section(runID, "lifecycle", { summary: lifecycle })
   // Receipts stay with a retained worktree: they name the processes that may still run.
   if (settlement.unsettled.length === 0) await rm(run.scratch, { recursive: true, force: true })
-  history.finish(runID, run.interrupted ?? cleanupFailure)
+  history.finish(runID, withheld)
 }
 
 /** Where a run keeps receipts and hit files: beside the task database, never in the worktree. */
