@@ -47,25 +47,28 @@ Reproduce with:
 bun scripts/planning-report.ts --system-one-study --repetitions 2 --json
 ```
 
-The first execution, started `2026-11-29T22:45:38.143Z`, saw these enabled Go decision routes in
-the native catalog:
+The prior-session narrative reports an earlier execution at `2026-11-29T22:45:38.143Z`. It says
+the first native request to each listed route returned `ModelNotFoundError`, subsequent attempts
+were marked unsupported without replacement requests, and local D1 answered 30 scheduled cases
+(18 correct and useful):
 
-| Exact route                       | First native result                                                       |
-| --------------------------------- | ------------------------------------------------------------------------- |
-| `opencode-go/gemini-decision-1`   | `ModelNotFoundError` — `Model not found: opencode-go/gemini-decision-1`   |
-| `opencode-go/gpt-6-luna-decision` | `ModelNotFoundError` — `Model not found: opencode-go/gpt-6-luna-decision` |
-| `opencode-go/jev-1.14`            | `ModelNotFoundError` — `Model not found: opencode-go/jev-1.14`            |
+| Exact route                       | Prior-session narrative                     |
+| --------------------------------- | ------------------------------------------- |
+| `opencode-go/gemini-decision-1`   | First request reported `ModelNotFoundError` |
+| `opencode-go/gpt-6-luna-decision` | First request reported `ModelNotFoundError` |
+| `opencode-go/jev-1.14`            | First request reported `ModelNotFoundError` |
 
-Each route's refusal made it unsupported for its remaining scheduled attempts in that process;
-the command did not issue replacement requests or synthesize answers. Local D1 answered all 30
-scheduled cases (18 correct and useful); no Go result was substituted.
+The original failed-run JSON/attempt receipt was not found in this retained workspace, the
+OpenCode temporary output directory, or the available tool-output artifacts. The narrative is
+the only surviving support for those refusal facts; it is not a raw receipt. Its route-specific
+error payloads, per-request timestamps and order, case-level outcomes, native catalog snapshot,
+and usage or price measurements cannot be independently verified.
 
-A separate execution, started `2026-11-29T22:47:38.378Z`, used the same corpus and route
-selection. All 30 requests succeeded for each of Gemini Decision 1, GPT-6 Luna Decision, Jev
-1.14, and local D1. This run is preserved in [`results.json`](./results.json). The change between
-the executions only clarified latency accounting for attempts that did not issue a request; the
-native request and corpus were unchanged. The initial native refusal and later success are both
-reported as observed; neither is discarded as a retry.
+A separate successful execution started `2026-11-29T22:47:38.378Z`; its raw receipt is
+[`results.json`](./results.json). That receipt records the frozen corpus and four routes, with all
+30 scheduled requests answered per route. It is not a retry record or a substitute for the missing
+failed-run evidence. `results.json` preserves only this successful execution, not complete raw
+history.
 
 ## Successful-run measurements
 
@@ -87,9 +90,9 @@ estimate covers every call.
 ## Limits
 
 The 15 hand-labeled synthetic cases are small, deliberately public, and not sampled from
-production requests. Two stable repeats establish only repeatability on these cases. The first
-native call in the earlier execution was refused despite catalog support; the subsequent
-execution succeeded, so route availability was intermittent during the study. Catalog model
-identity does not establish a provider-side checkpoint version. These measurements do not
-establish production correctness, quality, reliability, or cost, and do not justify a routing or
-threshold change.
+production requests. Two stable repeats establish only repeatability on these cases. The prior
+session narrative reports an initial refusal and the later raw run succeeded, but the missing
+failed-run receipt prevents independent verification of the refusal details or a complete
+availability history. Catalog model identity does not establish a provider-side checkpoint
+version. These measurements do not establish production correctness, quality, reliability, or
+cost, and do not justify a routing or threshold change.
