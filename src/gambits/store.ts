@@ -4,6 +4,7 @@ import { lifecycleTransition, registerLifecycleTransitions } from "../runner/lif
 import type { TaskRepository } from "../storage.ts"
 import type { PackageInventory } from "./inventory.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
+import { installDeliverySchema } from "./delivery/schema.ts"
 
 export type GambitReviewInterval = "off" | "weekly"
 export type GambitRunPurpose = "initialize" | "review"
@@ -234,6 +235,7 @@ function installGambitsSchema(db: Database) {
         SELECT RAISE(ABORT,'Gambit revision facts are immutable');
       END;
   `)
+  installDeliverySchema(db)
   void MODULE
 }
 

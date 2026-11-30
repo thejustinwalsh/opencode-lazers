@@ -154,6 +154,19 @@ export class WorkerPreparation {
     }
   }
 
+  private async repairGambits(
+    attempt: AttemptRow,
+    retainedRepair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+    failureBrief: string,
+  ) {
+    if (!retainedRepair && !failureBrief) return ""
+    return (
+      (await this.core
+        .gambitRepairGuidance?.(attempt, retainedRepair?.defect ?? failureBrief)
+        .catch(() => "")) ?? ""
+    )
+  }
+
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
     if (!admissionPlan || admissionPlan.state !== "running") return
@@ -331,6 +344,8 @@ export class WorkerPreparation {
           retainedRepair?.continued && retainedRepair.terminalOutcome === "interrupted"
             ? `Continue the interrupted repair of task ${attempt.task_id}.`
             : `Repair task ${attempt.task_id}`
+        const failureBrief = this.repairFailureBrief(attempt)
+        const gambits = await this.repairGambits(attempt, retainedRepair, failureBrief)
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -339,8 +354,8 @@ export class WorkerPreparation {
           model: attemptModel(this.store, attempt),
           ...(retainedRepair ? { moveIfNeeded: false } : {}),
           text: retainedRepair
-            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${this.repairFailureBrief(attempt)}${this.repairWarningBrief(attempt)}${personaGuidance}`,
+            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
+            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
         })
         this.receipt(
           effect,

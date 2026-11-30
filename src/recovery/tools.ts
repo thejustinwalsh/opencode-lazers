@@ -23,6 +23,7 @@ import {
   ignoreLegacyVersion,
 } from "./handoff/schema.ts"
 import type { HandoffActor } from "./handoff/schema.ts"
+import type { RecoveryCheckpointRecord } from "./handoff/schema.ts"
 
 type RecoveryContext = Pick<Plugin.Context, "tool" | "permission" | "location" | "session" | "rpc">
 const limit = z.int().positive().max(100).default(20)
@@ -64,6 +65,7 @@ export function registerRecoveryTools(
     steer: SteerWorker
     /** Look at the new record now instead of at the next reconciliation. */
     wake: () => void
+    gambitGuidance?: (command: RecoveryCheckpointRecord) => Promise<string>
   },
 ) {
   const store = new HandoffStore(repository)
@@ -236,6 +238,7 @@ export function registerRecoveryTools(
                       runtime.steer,
                       prepared.record.requestID,
                       caller,
+                      runtime.gambitGuidance,
                     )) ?? store.checkpointStateForArchitect(prepared.record.requestID, caller),
                   )
                 },

@@ -139,6 +139,7 @@ export const Gambits = Rpc.define({
         initializedAt: z.int().nullable(),
         nextDueAt: z.int().nullable(),
         route: ModelPolicy.nullable(),
+        deliveryPolicy: z.object({ enabled: z.boolean(), trials: z.boolean() }),
         inventory: InventorySummary.nullable(),
         latestRun: Run.nullable(),
         candidates: z.array(Candidate).max(500),
@@ -158,6 +159,10 @@ export const Gambits = Rpc.define({
     },
     setReviewInterval: {
       input: z.strictObject({ sessionID: SessionID, interval: z.enum(["off", "weekly"]) }),
+      output: Operation,
+    },
+    setDeliveryPolicy: {
+      input: z.strictObject({ sessionID: SessionID, enabled: z.boolean(), trials: z.boolean() }),
       output: Operation,
     },
   },

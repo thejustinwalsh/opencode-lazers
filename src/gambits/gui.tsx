@@ -2,6 +2,7 @@ import { Plugin, Style, bindPlugin } from "@opencode/plugin/gui"
 import { Show } from "solid-js"
 import { SettingLabel } from "../settings-label.tsx"
 import { createGambitController } from "./gui-controller.ts"
+import { GambitDeliveryControls } from "./delivery/gui.tsx"
 
 type GambitContext = Parameters<Plugin.Setup>[0]
 
@@ -23,6 +24,11 @@ function GambitPanel(props: { context: GambitContext }) {
     <Ui.SettingsSection title="Gambits" footer={<GambitFooter controller={controller} />}>
       <GambitInventoryRow context={props.context} controller={controller} />
       <GambitResearchControls context={props.context} controller={controller} />
+      <GambitDeliveryControls
+        context={props.context}
+        policy={controller.status()?.deliveryPolicy}
+        refresh={controller.refresh}
+      />
     </Ui.SettingsSection>
   )
 }

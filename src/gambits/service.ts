@@ -9,6 +9,7 @@ import { candidatePayload, parseBuilderResult } from "./candidate.ts"
 import { scanPackageUsage } from "./inventory.ts"
 import type { GambitHost, GambitReply, GambitSessionObservation } from "./host.ts"
 import { GambitStore } from "./store.ts"
+import { deliveryPolicy, setDeliveryPolicy } from "./delivery/records.ts"
 import type { GambitRun, GambitRunPurpose, GambitRunState, GambitReviewInterval } from "./store.ts"
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
@@ -366,6 +367,7 @@ export class GambitService {
       initializedAt: settings.initializedAt,
       nextDueAt: settings.nextDueAt,
       route,
+      deliveryPolicy: deliveryPolicy(this.deps.repository, projectKey),
       inventory: inventorySummary,
       latestRun: latest
         ? {
@@ -396,6 +398,17 @@ export class GambitService {
         createdAt: candidate.createdAt,
       })),
     }
+  }
+
+  async setDeliveryPolicy(input: {
+    sessionID: string
+    enabled: boolean
+    trials: boolean
+  }): Promise<GambitOperation> {
+    if (!(await this.parent(input.sessionID)))
+      return { ok: false, message: "Change delivery policy from a live Architect in this project." }
+    setDeliveryPolicy(this.deps.repository, await this.projectKey(), input)
+    return { ok: true, runID: null }
   }
 
   private async cancelRun(run: GambitRun, reason: string) {

@@ -4,8 +4,13 @@ import { sameModelSnapshot } from "./model-route.ts"
 import { DispatchRouteDecisionSchema } from "../models/dispatch-resolution.ts"
 import type { AttemptRow, PlanRow, RunnerStore } from "./store.ts"
 
+type AttemptRouteBinding = Pick<
+  AttemptRow,
+  "id" | "plan_id" | "session_id" | "workspace" | "policy"
+>
+
 /** Immutable admission policy plus the latest explicitly committed, same-session route change. */
-function attemptModelChange(store: RunnerStore, attempt: AttemptRow) {
+function attemptModelChange(store: RunnerStore, attempt: AttemptRouteBinding) {
   const row = store.read((db) =>
     db
       .query<{ payload: string }, [string, string]>(
@@ -34,7 +39,7 @@ function attemptModelChange(store: RunnerStore, attempt: AttemptRow) {
 
 export function changedAttemptModel(
   store: RunnerStore,
-  attempt: AttemptRow,
+  attempt: AttemptRouteBinding,
 ): ModelPolicy | undefined {
   const change = attemptModelChange(store, attempt)
   return change ? ModelPolicy.parse(change.to) : undefined
@@ -58,7 +63,7 @@ export function retainedRepairModel(
   return ModelPolicy.parse(change.to)
 }
 
-export function attemptModel(store: RunnerStore, attempt: AttemptRow): ModelPolicy {
+export function attemptModel(store: RunnerStore, attempt: AttemptRouteBinding): ModelPolicy {
   return changedAttemptModel(store, attempt) ?? ModelPolicy.parse(JSON.parse(attempt.policy).model)
 }
 

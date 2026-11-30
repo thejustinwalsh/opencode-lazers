@@ -57,6 +57,7 @@ import { authorize as authorizeRead } from "./observability/rpc.ts"
 import { projectIdsFor } from "./project-key.ts"
 import { registerProgress } from "./progress/native.ts"
 import { registerRecoveryTools } from "./recovery/tools.ts"
+import { prepareCheckpointGambits } from "./gambits/delivery/checkpoint.ts"
 import { registerToolCallWrappers } from "./progress/tool-observation.ts"
 import { registerToolResults } from "./tool-results.ts"
 import { registerToolSignatures } from "./tool-signature.ts"
@@ -497,6 +498,8 @@ export default Plugin.define({
         registerRecoveryTools(ctx, repository, core.host.messages, {
           steer: (input) => core.host.steerWorker!(input),
           wake: () => core.wake(),
+          gambitGuidance: (command) =>
+            prepareCheckpointGambits(repository, core.indexFor(command.source.workspace), command),
         }),
       )
       yield* sectionEffect("setup:ToolSignatures", () => registerToolSignatures(ctx))

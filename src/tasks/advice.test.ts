@@ -13,6 +13,8 @@ import {
 } from "./advice.ts"
 import { getTaskDetail } from "./stream-query.ts"
 import { taskInstructions } from "./instructions.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
