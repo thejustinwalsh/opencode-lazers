@@ -28,6 +28,8 @@ const checks = {
   ended_at: "int",
   exit_code: "int",
   timed_out: "int",
+  aborted: "int",
+  phases_complete: "int",
 } as const
 
 export const gambitHistoryRefs = {

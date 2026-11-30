@@ -38,6 +38,7 @@ test("partitioning joins transitive dependencies and multi-task notices without 
     body: JSON.stringify({
       dependencies: [
         { prerequisite: "a", successor: "b" },
+        null,
         { prerequisite: "b", successor: "c" },
       ],
     }),

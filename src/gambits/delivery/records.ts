@@ -3,15 +3,17 @@ import type { Database } from "bun:sqlite"
 import type { GambitCandidate } from "../store.ts"
 import { DeliveryReceipt } from "./contract.ts"
 
-export function deliveryPolicy(repository: TaskRepository, projectKey: string) {
-  const row = repository.read((db) =>
-    db
-      .query<{ enabled: number; trials: number }, [string]>(
-        "SELECT enabled,trials FROM gambit_delivery_policy WHERE project_key=? LIMIT 1",
-      )
-      .get(projectKey),
-  )
+function policyFor(db: Database, projectKey: string) {
+  const row = db
+    .query<{ enabled: number; trials: number }, [string]>(
+      "SELECT enabled,trials FROM gambit_delivery_policy WHERE project_key=? LIMIT 1",
+    )
+    .get(projectKey)
   return { enabled: row?.enabled !== 0, trials: row?.trials !== 0 }
+}
+
+export function deliveryPolicy(repository: TaskRepository, projectKey: string) {
+  return repository.read((db) => policyFor(db, projectKey))
 }
 
 export function setDeliveryPolicy(
@@ -76,19 +78,26 @@ export function candidatePage(
 export function deliveryPage(
   repository: TaskRepository,
   projectKey: string,
-  input: { taskID?: string; after?: number } = {},
+  input: { taskID?: string; candidateID?: string; after?: number } = {},
 ) {
   return repository.read((db) =>
     db
       .query<
         { sequence: number; receipt_json: string },
-        [string, string | null, string | null, number]
+        [string, string | null, string | null, string | null, string | null, number]
       >(
         `SELECT sequence,receipt_json FROM gambit_deliveries
-     WHERE project_key=? AND (? IS NULL OR task_id=?) AND sequence>?
+     WHERE project_key=? AND (? IS NULL OR task_id=?) AND (? IS NULL OR candidate_id=?) AND sequence>?
      ORDER BY sequence LIMIT 100`,
       )
-      .all(projectKey, input.taskID ?? null, input.taskID ?? null, input.after ?? 0)
+      .all(
+        projectKey,
+        input.taskID ?? null,
+        input.taskID ?? null,
+        input.candidateID ?? null,
+        input.candidateID ?? null,
+        input.after ?? 0,
+      )
       .map((row) => ({
         sequence: row.sequence,
         receipt: DeliveryReceipt.parse(JSON.parse(row.receipt_json)),
@@ -171,38 +180,36 @@ function assignArm(db: Database, receipt: DeliveryReceipt) {
   return assigned
 }
 
-/** One transaction assigns eligible real work and reserves exact exposure across rereads/reloads. */
+/** Runs inside the packet transaction so an incomplete packet cannot reserve a partial batch. */
 export function reserveDelivery(
-  repository: TaskRepository,
+  db: Database,
   receipt: DeliveryReceipt,
   candidateState: GambitCandidate["state"],
 ) {
-  return repository.atomic((db) => {
-    if (!currentCandidate(db, receipt, candidateState) || alreadyReserved(db, receipt)) return
-    const policy = deliveryPolicy(repository, receipt.projectKey)
-    if (
-      !policy.enabled ||
-      (candidateState === "candidate" && receipt.trigger === "upfront" && !policy.trials)
-    )
-      return undefined
-    const assigned = assignArm(db, receipt)
-    db.query(
-      `INSERT INTO gambit_deliveries
+  if (!currentCandidate(db, receipt, candidateState) || alreadyReserved(db, receipt)) return
+  const policy = policyFor(db, receipt.projectKey)
+  if (
+    !policy.enabled ||
+    (candidateState === "candidate" && receipt.trigger === "upfront" && !policy.trials)
+  )
+    return undefined
+  const assigned = assignArm(db, receipt)
+  db.query(
+    `INSERT INTO gambit_deliveries
       (id,project_key,candidate_id,task_id,task_revision,attempt_id,session_id,message_id,trigger_key,created_at,receipt_json)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-    ).run(
-      assigned.id,
-      assigned.projectKey,
-      assigned.candidateID,
-      assigned.taskID,
-      assigned.taskRevision,
-      assigned.attemptID,
-      assigned.sessionID,
-      assigned.messageID,
-      assigned.triggerKey,
-      assigned.at,
-      JSON.stringify(assigned),
-    )
-    return assigned
-  })
+  ).run(
+    assigned.id,
+    assigned.projectKey,
+    assigned.candidateID,
+    assigned.taskID,
+    assigned.taskRevision,
+    assigned.attemptID,
+    assigned.sessionID,
+    assigned.messageID,
+    assigned.triggerKey,
+    assigned.at,
+    JSON.stringify(assigned),
+  )
+  return assigned
 }

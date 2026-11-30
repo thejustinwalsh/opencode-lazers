@@ -170,7 +170,7 @@ export async function fixture() {
   } as unknown as Plugin.Context
   await Effect.runPromise(Effect.scoped(registerTaskTools(ctx, repository, index)))
   const { gambits, inventory, candidate, run } = await seedGambits(root, repository, projectKey)
-  const taskAndAttempt = async (name = "worker") => {
+  const taskAndAttempt = async (name = "worker", agent = "lazers-implementor") => {
     const attemptID = crypto.randomUUID()
     const submitted = await Effect.runPromise(
       tools.get("lz-submit-task")!.execute(
@@ -219,7 +219,7 @@ export async function fixture() {
           root,
           "a".repeat(40),
           JSON.stringify({
-            agent: "lazers-implementor",
+            agent,
             model: { providerID: "exact", id: "worker", variant: "high" },
           }),
           "running",

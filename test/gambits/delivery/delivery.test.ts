@@ -17,6 +17,7 @@ import type { GambitCandidate } from "../../../src/gambits/store.ts"
 import { TaskRepository } from "../../../src/storage.ts"
 import { ProjectIndex } from "../../../src/context/index.ts"
 import { registerTaskTools } from "../../../src/tools.ts"
+import { prepareTaskGambits } from "../../../src/gambits/delivery/prepare.ts"
 
 test("registered task packet delivers concise exact-version advice once; originals expand without another exposure", async () => {
   const f = await fixture()
@@ -83,6 +84,54 @@ test("a replacement tool/index/database handle cannot expose the same upfront re
   }
 })
 
+test("readable packet delivers to the assigned native agent, not another agent in its session", async () => {
+  const f = await fixture()
+  f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
+  const attempt = await f.taskAndAttempt("custom-worker", "custom-native")
+  const fetchAs = (agent: string) =>
+    Effect.runPromise(
+      f.tools
+        .get("lz-get-task")!
+        .execute(
+          { taskID: attempt.task_id, format: "instructions" },
+          callContext(attempt.session_id, agent),
+        ),
+    )
+  expect(String((await fetchAs("auditor")).content)).not.toContain("Applicable Gambit")
+  expect(String((await fetchAs("custom-native")).content)).toContain("Applicable Gambit")
+  expect(deliveryPage(f.repository, f.projectKey)).toHaveLength(1)
+})
+
+test("an input replaced during optional tokenization cannot reserve exposure for the old input", async () => {
+  const f = await fixture()
+  f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
+  const attempt = await f.taskAndAttempt()
+  const result = await prepareTaskGambits({
+    repository: f.repository,
+    index: {
+      root: f.index.root,
+      readPackageFile: f.index.readPackageFile.bind(f.index),
+      countTokens: async (text) => {
+        const count = await f.index.countTokens(text)
+        f.repository.atomic((db) =>
+          db
+            .query("UPDATE runner_attempts SET message_id=? WHERE id=?")
+            .run("new-input", attempt.id),
+        )
+        return count
+      },
+    },
+    task: f.repository.get(attempt.task_id)!,
+    sessionID: attempt.session_id,
+    agent: "lazers-implementor",
+    instructions: "",
+  })
+  expect(result).toBe("")
+  expect(deliveryPage(f.repository, f.projectKey)).toHaveLength(0)
+  expect(String((await f.fetch(attempt)).content)).toContain("Applicable Gambit")
+  expect(deliveryPage(f.repository, f.projectKey)[0]!.receipt.assignedMessageID).toBe("new-input")
+})
+
 test("a new immutable candidate revision starts new exposure; retiring its latest version never revives old guidance", async () => {
   const f = await fixture()
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
@@ -146,6 +195,7 @@ test("current lock/source overlays, permissions, disabled delivery and disabled 
     (await Bun.file(join(f.root, "bun.lock")).text()).replaceAll("1.9.19", "1.9.18"),
   )
   writeFileSync(join(f.root, "src/main.ts"), 'import { createEffect } from "solid-js"\n')
+  writeFileSync(join(f.root, "src/sibling.ts"), 'import { createSignal } from "solid-js"\n')
   expect(String((await f.fetch(attempt)).content)).not.toContain("Applicable Gambit")
   expect(deliveryPage(f.repository, f.projectKey)).toHaveLength(0)
 })
@@ -163,13 +213,14 @@ test("optional real-work assignments interleave, remain stable across reloads, a
   expect([withArm?.arm, withoutArm?.arm]).toEqual(["with", "without"])
   expect(withoutArm?.tokens).toBe(0)
   expect(String((await f.fetch(b)).content)).not.toContain("Applicable Gambit")
-  const text = await prepareRepairGambits(
+  const packet = await prepareRepairGambits(
     f.repository,
     f.index,
     b,
     "Signal owner disposed unexpectedly",
   )
-  expect(text).toContain("Applicable Gambit")
+  expect(deliveryPage(f.repository, f.projectKey)).toHaveLength(2)
+  expect(packet?.()).toContain("Applicable Gambit")
   const rescue = deliveryPage(f.repository, f.projectKey).at(-1)!.receipt
   expect(rescue).toMatchObject({ arm: "rescue", attemptID: b.id, sourceAttemptID: b.id })
   expect(deliveryEvidence(f.repository, rescue).evidenceClass).toBe("rescue-observational")
@@ -224,7 +275,7 @@ test("real subsequent check links retain original failure, distinguish recurrenc
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
   const attempt = await f.taskAndAttempt()
   const original = "Signal owner disposed unexpectedly: /private/work/main.ts:44 ses_abcdefgh"
-  const addCheck = (id: string, error: string, exitCode: number, at: number) =>
+  const addCheck = (id: string, error: string, exitCode: number, at: number, aborted = false) =>
     f.repository.atomic((db) =>
       db
         .query(
@@ -239,6 +290,7 @@ test("real subsequent check links retain original failure, distinguish recurrenc
             id: "tests",
             command: "bun test --timeout 120000 src/main.test.ts",
             exitCode,
+            aborted,
             timedOut: false,
             stdout: "",
             stderr: error,
@@ -249,17 +301,29 @@ test("real subsequent check links retain original failure, distinguish recurrenc
         ),
     )
   addCheck("original", original, 1, Date.now() - 100)
-  const text = await prepareRepairGambits(
+  const packet = await prepareRepairGambits(
     f.repository,
     f.index,
     attempt,
     "Fix every failing check.",
+    [
+      {
+        id: "original",
+        attemptID: attempt.id,
+        check: {
+          command: "bun test --timeout 120000 src/main.test.ts",
+          stdout: "",
+          stderr: original,
+        },
+      },
+    ],
   )
-  expect(text).toContain("Applicable Gambit")
+  expect(packet?.()).toContain("Applicable Gambit")
   const receipt = deliveryPage(f.repository, f.projectKey)[0]!.receipt
   expect(receipt.sourceEvidenceIDs).toEqual(["original"])
   addCheck("recurred", original, 1, receipt.at + 1)
   addCheck("passed", "all tests passed", 0, receipt.at + 4)
+  addCheck("aborted", original, 0, receipt.at + 6, true)
   rmSync(join(f.root, "src"), { recursive: true })
   f.repository.atomic((db) =>
     db.query("UPDATE gambit_candidates SET state='retired' WHERE id=?").run(f.candidate.id),
@@ -270,6 +334,7 @@ test("real subsequent check links retain original failure, distinguish recurrenc
   ).toEqual([
     ["recurred", false, "observed"],
     ["passed", true, "not-observed"],
+    ["aborted", false, "unavailable"],
   ])
   expect(evidence.measurement.marketCost).toBeNull()
   expect(

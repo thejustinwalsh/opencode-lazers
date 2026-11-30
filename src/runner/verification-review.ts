@@ -711,7 +711,10 @@ export class VerificationReview {
     return delivered ? undefined : (JSON.parse(decision.payload) as { reason?: string })
   }
   /** The correction and failed checks for a resumed input, a manual retry or a repair attempt. */
-  repairFailureBrief(attempt: AttemptRow): string {
+  repairFailureBrief(
+    attempt: AttemptRow,
+    evidence?: { id: string; attemptID: string; check: RunnerCheckReceipt }[],
+  ): string {
     const resumed = this.store.latestTransition<{
       attemptID?: string
       messageID?: string
@@ -754,8 +757,8 @@ export class VerificationReview {
     const failing = this.store
       .read((db) =>
         db
-          .query<{ body: string }, [string, string, number]>(
-            `SELECT body FROM runner_evidence WHERE rowid IN (
+          .query<{ id: string; body: string }, [string, string, number]>(
+            `SELECT id,body FROM runner_evidence WHERE rowid IN (
               SELECT MAX(rowid) FROM runner_evidence WHERE attempt_id=? AND kind='verification'
               AND json_extract(body,'$.id') IN (SELECT value FROM json_each(?))
               GROUP BY json_extract(body,'$.id')
@@ -763,8 +766,12 @@ export class VerificationReview {
           )
           .all(previous.id, JSON.stringify(checkIDs), checkIDs.length),
       )
-      .map((row) => JSON.parse(row.body) as RunnerCheckReceipt)
-      .filter((receipt) => !checkSucceeded(receipt))
+      .flatMap((row) => {
+        const check = JSON.parse(row.body) as RunnerCheckReceipt
+        if (checkSucceeded(check)) return []
+        evidence?.push({ id: row.id, attemptID: previous.id, check })
+        return [check]
+      })
     const sections = failing.map(
       (receipt) =>
         `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,

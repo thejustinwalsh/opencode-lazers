@@ -51,10 +51,14 @@ export function addGambitReadTool(
                   candidate?.projectKey !== key
                 )
                   throw new Error("Gambit/task is not owned by this project")
-                const page = deliveryPage(repository, key, { taskID: task.id, after: input.after })
-                const deliveries = page
-                  .filter((row) => row.receipt.candidateID === candidate.id)
-                  .map((row) => deliveryEvidence(repository, row.receipt, input.evidenceAfter))
+                const page = deliveryPage(repository, key, {
+                  taskID: task.id,
+                  candidateID: candidate.id,
+                  after: input.after,
+                })
+                const deliveries = page.map((row) =>
+                  deliveryEvidence(repository, row.receipt, input.evidenceAfter),
+                )
                 const lookups = lookupPage(repository, key, input)
                 const output = {
                   original: candidate,

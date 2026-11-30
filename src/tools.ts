@@ -491,17 +491,7 @@ export function registerTaskTools(
                     activeProfile(repository, repository.projectDirectory),
                   )
                   if (detail.status === "found") {
-                    instructions += await prepareWorkerPacketGambits({
-                      repository,
-                      index,
-                      task: detail.task,
-                      sessionID: context.sessionID,
-                      agent: context.agent,
-                      instructions,
-                      signal,
-                      toolCallID: context.id,
-                      toolMessageID: context.messageID,
-                    })
+                    const taskText = instructions
                     // One orientation map per plan, captured when the plan was submitted, so every
                     // worker of the plan carries identical bytes ahead of the task's own source.
                     const planID = planOfSession(repository, context.sessionID)
@@ -537,6 +527,17 @@ export function registerTaskTools(
                           : {}),
                       }),
                     )
+                    instructions += await prepareWorkerPacketGambits({
+                      repository,
+                      index,
+                      task: detail.task,
+                      sessionID: context.sessionID,
+                      agent: context.agent,
+                      instructions: taskText,
+                      signal,
+                      toolCallID: context.id,
+                      toolMessageID: context.messageID,
+                    })
                   }
                   return { content: instructions, output: instructions }
                 },

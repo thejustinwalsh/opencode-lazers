@@ -828,7 +828,7 @@ test("candidate provenance selects the matching workspace for a shared package v
     ...app,
     workspace: "packages/other",
     apis: ["onMount"],
-    locations: [{ path: "packages/other/main.js", line: 1, sourceClass: "product" }],
+    locations: [{ path: "packages/other/main.js", line: 1, sourceClass: "product", apis: [] }],
   })
   const reply = await fixture.host.host.reply("unused")
   const result = parseBuilderResult(

@@ -33,7 +33,7 @@ export type PackageUse = {
   files: number
   imports: number
   apis: string[]
-  locations: Array<{ path: string; line: number; sourceClass: SourceClass }>
+  locations: Array<{ path: string; line: number; sourceClass: SourceClass; apis: string[] }>
   sourceClasses: Record<SourceClass, number>
   unsupported: string[]
 }
@@ -643,9 +643,17 @@ function newPackageUse(
 function addPackageOccurrence(use: PackageUse, row: ImportRow) {
   use.imports++
   use.sourceClasses[row.category]++
-  if (!use.locations.some((location) => location.path === row.path)) {
+  const location = use.locations.find((location) => location.path === row.path)
+  if (location) {
+    location.apis = [...new Set([...location.apis, ...row.use.apis])].sort()
+  } else {
     use.files++
-    use.locations.push({ path: row.path, line: row.use.line, sourceClass: row.category })
+    use.locations.push({
+      path: row.path,
+      line: row.use.line,
+      sourceClass: row.category,
+      apis: [...row.use.apis].sort(),
+    })
   }
   use.apis = [...new Set([...use.apis, ...row.use.apis])].sort()
   if (row.use.unsupported) use.unsupported.push(row.use.unsupported)

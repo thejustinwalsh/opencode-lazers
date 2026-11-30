@@ -14,6 +14,7 @@ test("registered Architect correction enriches the SAME bound steer, retains ori
   const attempt = await f.taskAndAttempt()
   const sends: SteerWorkerInput[] = []
   let loseAcknowledgement = false
+  let failLookup = false
   await Effect.runPromise(
     Effect.scoped(
       registerRecoveryTools(f.ctx, f.repository, {} as HostMessageClient, {
@@ -23,7 +24,10 @@ test("registered Architect correction enriches the SAME bound steer, retains ori
           if (loseAcknowledgement) throw new Error("acknowledgement lost")
         },
         wake: () => {},
-        gambitGuidance: (command) => prepareCheckpointGambits(f.repository, f.index, command),
+        gambitGuidance: (command) => {
+          if (failLookup) throw new Error("index unavailable")
+          return prepareCheckpointGambits(f.repository, f.index, command)
+        },
       }),
     ),
   )
@@ -86,4 +90,14 @@ test("registered Architect correction enriches the SAME bound steer, retains ori
   expect(sends).toHaveLength(3)
   expect(sends[2]!.text).toContain(input.guidance)
   expect(sends[2]!.text).not.toContain("Applicable Gambit")
+  failLookup = true
+  const fallback = await invoke("lz-checkpoint-recovery-worker", {
+    ...input,
+    requestID: "lookup-failed",
+  })
+  expect(String(fallback.content)).toContain('"status":"admitted"')
+  expect(sends).toHaveLength(4)
+  expect(sends[3]!.text).toContain(input.guidance)
+  expect(sends[3]!.text).toContain(input.check.command)
+  expect(sends[3]!.text).not.toContain("Applicable Gambit")
 })

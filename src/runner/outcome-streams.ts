@@ -41,7 +41,7 @@ function dependencies(
       dependencies?: Array<{ prerequisite?: unknown; successor?: unknown }>
     }
     return (body.dependencies ?? []).flatMap((edge) =>
-      typeof edge.prerequisite === "string" && typeof edge.successor === "string"
+      typeof edge?.prerequisite === "string" && typeof edge.successor === "string"
         ? [{ prerequisite: edge.prerequisite, successor: edge.successor }]
         : [],
     )

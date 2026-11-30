@@ -1,4 +1,3 @@
-import { isWorkerAgent } from "../../runner/worker-agent.ts"
 import { prepareTaskGambits, type GambitDeliveryInput } from "./prepare.ts"
 
 export function prepareWorkerPacketGambits(
@@ -7,8 +6,7 @@ export function prepareWorkerPacketGambits(
   },
 ) {
   const { index } = input
-  if (!index?.root || !index.readPackageFile || !index.countTokens || !isWorkerAgent(input.agent))
-    return Promise.resolve("")
+  if (!index?.root || !index.readPackageFile || !index.countTokens) return Promise.resolve("")
   return prepareTaskGambits({
     ...input,
     index: {

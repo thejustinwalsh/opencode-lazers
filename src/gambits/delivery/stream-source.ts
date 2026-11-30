@@ -51,7 +51,9 @@ defineSource({
   table: `(SELECT e.id,d.id AS delivery_id,d.project_key,e.attempt_id,e.artifact,
     json_extract(e.body,'$.id') AS check_id,json_extract(e.body,'$.startedAt') AS started_at,
     json_extract(e.body,'$.endedAt') AS ended_at,json_extract(e.body,'$.exitCode') AS exit_code,
-    json_extract(e.body,'$.timedOut') AS timed_out
+    json_extract(e.body,'$.timedOut') AS timed_out,
+    json_extract(e.body,'$.aborted') AS aborted,
+    json_extract(e.body,'$.phasesComplete') AS phases_complete
     FROM gambit_deliveries d JOIN runner_attempts assigned ON assigned.id=d.attempt_id
     JOIN runner_evidence e ON e.plan_id=assigned.plan_id AND e.task_id=d.task_id
     JOIN runner_attempts a ON a.id=e.attempt_id AND a.number>=assigned.number

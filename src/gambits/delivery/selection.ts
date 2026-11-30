@@ -83,10 +83,14 @@ function applicable(
     ...task.proposal.writeScope,
     ...task.proposal.context.map((item) => item.reference.replace(/:\d+(?::\d+)?$/, "")),
   ]
-  return use.locations.some(
+  const locations = use.locations.filter(
     (location) =>
       (!scope.paths.length || scope.paths.includes(location.path)) &&
       paths.some((path) => path === location.path || new Bun.Glob(path).match(location.path)),
+  )
+  return (
+    locations.length > 0 &&
+    scope.apis.every((api) => locations.some((location) => location.apis.includes(api)))
   )
 }
 
@@ -148,15 +152,18 @@ export function selectGambits(input: SelectionInput): SelectedGambit[] {
   const query = words(
     input.failure ?? `${input.task.proposal.objective} ${input.task.proposal.guidance ?? ""}`,
   )
-  const seen = new Set<string>()
   const selected: SelectedGambit[] = []
   for (const candidate of input.candidates) {
     const entry = selectCandidate(input, candidate, query)
-    if (!entry) continue
-    const key = normalized(entry.payload.guidance.action)
-    if (seen.has(key)) continue
-    seen.add(key)
-    selected.push(entry)
+    if (entry) selected.push(entry)
   }
-  return selected.sort((a, b) => b.score - a.score || a.candidate.id.localeCompare(b.candidate.id))
+  const seen = new Set<string>()
+  return selected
+    .sort((a, b) => b.score - a.score || a.candidate.id.localeCompare(b.candidate.id))
+    .filter((entry) => {
+      const key = normalized(entry.payload.guidance.action)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
 }

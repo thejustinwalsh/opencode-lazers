@@ -56,8 +56,8 @@ test("ordinary runner failure/repair producer appends guidance to its existing a
   }
   f.runtime = new TaskRuntime(f.store, f.host, "project", undefined, {
     fallowReview: "off",
-    gambitRepairGuidance: (attempt, correction) =>
-      prepareRepairGambits(f.repository, index, attempt, correction),
+    gambitRepairGuidance: (attempt, correction, evidence) =>
+      prepareRepairGambits(f.repository, index, attempt, correction, evidence),
   })
   try {
     await runPlan(f)
@@ -131,8 +131,14 @@ test("retained repair carries known-failure advice without replacing its session
   }
   f.runtime = new TaskRuntime(f.store, f.host, "project", undefined, {
     fallowReview: "off",
-    gambitRepairGuidance: (attempt, correction) =>
-      prepareRepairGambits(f.repository, indexFor(attempt.workspace), attempt, correction),
+    gambitRepairGuidance: (attempt, correction, evidence) =>
+      prepareRepairGambits(
+        f.repository,
+        indexFor(attempt.workspace),
+        attempt,
+        correction,
+        evidence,
+      ),
   })
   try {
     await runPlan(f)

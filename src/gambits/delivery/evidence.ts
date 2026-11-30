@@ -15,6 +15,13 @@ type EvidenceRow = {
 }
 
 function targetFailure(receipt: DeliveryReceipt, check: RunnerCheckReceipt) {
+  if (
+    check.aborted ||
+    check.phasesComplete === false ||
+    check.processCleanup?.state === "uncertain" ||
+    (receipt.sourceCheck && check.command !== receipt.sourceCheck.command)
+  )
+    return "unavailable"
   const text = `${check.stdout ?? ""}\n${check.stderr ?? ""}`
   if (!checkSucceeded(check) && targetMatches(receipt.target, text)) return "observed"
   return text.trim() ? "not-observed" : "unavailable"
@@ -126,6 +133,10 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
     ...receipt,
     text: safeText(receipt.text, stats),
     target: safeText(receipt.target, stats),
+    sourceCheck: receipt.sourceCheck && {
+      ...receipt.sourceCheck,
+      command: safeText(receipt.sourceCheck.command, stats),
+    },
   }
   return {
     receipt: safeReceipt,

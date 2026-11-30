@@ -47,8 +47,14 @@ export async function deliverCheckpoint(
   try {
     // Optional advice joins this already-claimed input. It cannot create a second steer,
     // replace the Architect's text, or prevent the required correction on lookup failure.
-    const gambits =
-      command.intent === "correction" ? ((await guidance?.(command).catch(() => "")) ?? "") : ""
+    let gambits = ""
+    if (command.intent === "correction") {
+      try {
+        gambits = (await guidance?.(command)) ?? ""
+      } catch {
+        // A failed lookup leaves the claimed Architect correction intact.
+      }
+    }
     await steer({
       sessionID: command.source.sessionID,
       attemptID: command.source.attemptID,

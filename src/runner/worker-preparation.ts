@@ -158,13 +158,18 @@ export class WorkerPreparation {
     attempt: AttemptRow,
     retainedRepair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
     failureBrief: string,
+    evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]>,
   ) {
-    if (!retainedRepair && !failureBrief) return ""
-    return (
-      (await this.core
-        .gambitRepairGuidance?.(attempt, retainedRepair?.defect ?? failureBrief)
-        .catch(() => "")) ?? ""
-    )
+    if (!retainedRepair && !failureBrief) return
+    try {
+      return await this.core.gambitRepairGuidance?.(
+        attempt,
+        retainedRepair?.defect ?? failureBrief,
+        evidence,
+      )
+    } catch {
+      // Advisory lookup cannot replace the original repair.
+    }
   }
 
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
@@ -289,6 +294,16 @@ export class WorkerPreparation {
           JSON.parse(e.payload).messageID === attempt.message_id,
       )
     ) {
+      const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
+      const failureBrief = this.repairFailureBrief(attempt, evidence)
+      // Optional source/token work must precede the final admission and journal claim.
+      // In particular, retained repair must re-observe native input after this await.
+      const prepareGambits = await this.repairGambits(
+        attempt,
+        retainedRepair,
+        failureBrief,
+        evidence,
+      )
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       const repairState = retainedRepair
         ? await this.retainedRepairPromptCurrent(plan, attempt, retainedRepair)
@@ -336,6 +351,7 @@ export class WorkerPreparation {
         fence,
       )
       try {
+        const gambits = prepareGambits?.() ?? ""
         const selectedPersona = WorkerPersona.safeParse(JSON.parse(attempt.policy).persona)
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
@@ -344,8 +360,6 @@ export class WorkerPreparation {
           retainedRepair?.continued && retainedRepair.terminalOutcome === "interrupted"
             ? `Continue the interrupted repair of task ${attempt.task_id}.`
             : `Repair task ${attempt.task_id}`
-        const failureBrief = this.repairFailureBrief(attempt)
-        const gambits = await this.repairGambits(attempt, retainedRepair, failureBrief)
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
