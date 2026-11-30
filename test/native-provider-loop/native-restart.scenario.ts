@@ -10,6 +10,7 @@ import {
 } from "./native-host.fixture.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
 import {
+  assertNativeWorkerBinding,
   codeModeCall,
   EXECUTE_TOOL,
   nativePlanInput,
@@ -292,6 +293,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       state: "running",
       artifact: null,
     })
+    await assertNativeWorkerBinding(client, retainedAttempt, owner.projectID)
     expect(attemptForTask(independentPlanID, independentTask)).toMatchObject({
       session_id: independentSession,
       state: "accepted",
@@ -372,6 +374,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       base_commit: retainedAttempt.base_commit,
       state: "accepted",
     })
+    await assertNativeWorkerBinding(client, acceptedAttempt, owner.projectID)
 
     const interruptedEffects = effectsForPlan(interruptedPlanID)
     expect(interruptedEffects).toContainEqual(
@@ -388,6 +391,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toBe(true)
     const independentAttempt = attemptForTask(independentPlanID, independentTask)
     if (!independentAttempt) throw new Error("The independent attempt disappeared")
+    await assertNativeWorkerBinding(client, independentAttempt, owner.projectID)
     const independentEffects = effectsForPlan(independentPlanID)
     expect(independentEffects).toContainEqual(
       expect.objectContaining({

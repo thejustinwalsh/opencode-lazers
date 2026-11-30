@@ -9,6 +9,7 @@ import {
 } from "./native-host.fixture.ts"
 import { withNativeServer } from "./native-server.fixture.ts"
 import {
+  assertNativeWorkerBinding,
   codeModeCall,
   EXECUTE_TOOL,
   nativePlanInput,
@@ -270,6 +271,8 @@ test("a terminal native provider failure stays failed while an independent eligi
       session_id: sessions[1],
       state: "accepted",
     })
+    await assertNativeWorkerBinding(client, failedAttempts[0]!, owner.projectID)
+    await assertNativeWorkerBinding(client, successfulAttempts[0]!, owner.projectID)
     expect(failedWorker).toBe(sessions[0])
     expect(successfulWorker).toBe(sessions[1])
 
@@ -334,9 +337,13 @@ test("a terminal native provider failure stays failed while an independent eligi
       `receipt written: ${SUCCESS_CONTENT}`,
     )
     expect(
-      fixture.provider.requests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+      fixture.provider.requests
+        .filter((request) => sessions.includes(request.sessionID))
+        .map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
     ).toEqual(
-      fixture.provider.modelRequests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+      fixture.provider.modelRequests
+        .filter((request) => sessions.includes(request.sessionID))
+        .map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
     )
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])

@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import type { OpenCodeClient } from "@opencode/client/promise"
 import { keyedProposal } from "../proposal.ts"
 import type { ScriptedProvider } from "./native-host.fixture.ts"
 
@@ -6,6 +7,36 @@ export const EXECUTE_TOOL = "execute"
 export const PLAN_TOOL = "lz-submit-plan"
 export const TASK_TOOL = "lz-submit-task"
 export const NATIVE_MODEL = { providerID: "lazers-native-test", id: "fixture" }
+
+export async function assertNativeWorkerBinding(
+  client: OpenCodeClient,
+  attempt: {
+    id: string
+    task_id: string
+    session_id: string
+    message_id: string
+    workspace: string
+  },
+  projectID: string,
+) {
+  const session = await client.session.get({ sessionID: attempt.session_id })
+  expect(session).toMatchObject({
+    id: attempt.session_id,
+    projectID,
+    agent: "lazers-implementor",
+    model: NATIVE_MODEL,
+    location: { directory: attempt.workspace },
+    metadata: { lazersAttemptID: attempt.id },
+  })
+  const messages = await client.message.list({ sessionID: attempt.session_id, limit: 100 })
+  const inputs = messages.data.filter(
+    (message) => message.type === "user" && message.id === attempt.message_id,
+  )
+  expect(inputs).toHaveLength(1)
+  const input = inputs[0]
+  if (input?.type !== "user") throw new Error("The assigned native input is not a user message")
+  expect(input.text).toContain(attempt.task_id)
+}
 
 export type ToolReceipt = {
   taskID?: string

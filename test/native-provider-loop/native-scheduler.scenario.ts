@@ -5,6 +5,7 @@ import { realpathSync } from "node:fs"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
 import {
+  assertNativeWorkerBinding,
   codeModeCall,
   EXECUTE_TOOL,
   nativePlanInput,
@@ -201,6 +202,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       workspace: fixture.provider.toolEffects[0]?.directory,
       state: "accepted",
     })
+    await assertNativeWorkerBinding(client, attempts[0]!, owner.projectID)
     const artifact = attempts[0]?.artifact ?? ""
     expect(artifact).toMatch(/^[a-f0-9]{40,64}$/)
     expect(effects.some((effect) => effect.attempt_id === attempts[0]?.id)).toBe(true)
@@ -211,6 +213,16 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         state: "completed",
       }),
     )
+    const verification = effects.find((effect) => effect.kind === "verify:receipt-content")
+    expect(JSON.parse(verification?.receipt ?? "null")?.check).toMatchObject({
+      id: "receipt-content",
+      command: proposal.verification[0]!.command,
+      cwd: attempts[0]!.workspace,
+      artifact,
+      exitCode: 0,
+      timedOut: false,
+      processCleanup: { state: "settled" },
+    })
     expect(fixture.provider.toolEffects).toHaveLength(1)
     expect(fixture.provider.toolEffects[0]).toMatchObject({
       sessionID: worker,
@@ -268,9 +280,13 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     )
     expect(writeExecution?.content).toContain(`receipt written: ${RECEIPT}`)
     expect(
-      fixture.provider.requests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+      fixture.provider.requests
+        .filter((request) => request.sessionID === worker)
+        .map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
     ).toEqual(
-      fixture.provider.modelRequests.map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
+      fixture.provider.modelRequests
+        .filter((request) => request.sessionID === worker)
+        .map(({ sessionID, agent, kind }) => [sessionID, agent, kind]),
     )
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])
