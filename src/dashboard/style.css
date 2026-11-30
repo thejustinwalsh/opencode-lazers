@@ -69,7 +69,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.lazers-dashboard .lazers-details-body p {
+.lazers-dashboard-detail {
   padding: 0 8px;
   overflow-wrap: anywhere;
 }

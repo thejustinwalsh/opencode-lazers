@@ -122,8 +122,8 @@ export function DashboardShell(props: {
             </div>
           }
         >
-          <p>{previewTasks.find((task) => task.id === selected())?.detail}</p>
-          <p>Layout preview only. These are not live records.</p>
+          <p class="lazers-dashboard-detail">{previewTasks.find((task) => task.id === selected())?.detail}</p>
+          <p class="lazers-dashboard-detail">Layout preview only. These are not live records.</p>
         </DetailsPane>
       </section>
     </div>

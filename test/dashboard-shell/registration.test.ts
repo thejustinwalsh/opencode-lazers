@@ -3,6 +3,7 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Window } from "happy-dom"
+import type { setupDashboard as SetupDashboard, Command as CommandKind, TitlebarItem as TitlebarItemKind, createRoot as CreateRoot } from "./entry.ts"
 const dom = new Window()
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
 Object.defineProperty(globalThis, "window", { configurable: true, value: dom })
@@ -28,7 +29,12 @@ await build({
 })
 const { setupDashboard, Command, TitlebarItem, createRoot } = (await import(
   pathToFileURL(`${output}/entry.js`).href
-)) as typeof import("./entry.ts")
+)) as {
+  setupDashboard: typeof SetupDashboard
+  Command: typeof CommandKind
+  TitlebarItem: typeof TitlebarItemKind
+  createRoot: typeof CreateRoot
+}
 if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow)
 else delete (globalThis as Record<string, unknown>).window
 import { previewFlow } from "../../src/dashboard/preview.ts"
