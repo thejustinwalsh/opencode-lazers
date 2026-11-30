@@ -229,7 +229,28 @@ function fixture(options: FixtureOptions = {}) {
         .find((candidate) => candidate.session_id === input.sessionID)
       if (!attempt || input.attemptID !== attempt.id || input.directory !== attempt.workspace)
         throw new Error("repair prompt changed attempt or workspace")
-      if (input.text.includes("Concrete defect to repair:")) {
+      const repair = store.latestRetainedRepair<{
+        operationID: string
+        attemptID: string
+        messageID: string
+        defect: string
+      }>(attempt.plan_id, attempt.task_id)
+      // Bind both initial and resumed repair prompts by their durable input, not their prose.
+      const repairPrompt =
+        repair?.attemptID === attempt.id &&
+        input.id === attempt.message_id &&
+        store.effects(attempt.plan_id).some((effect) => {
+          if (effect.attempt_id !== attempt.id || effect.kind !== "prompt") return false
+          const payload = JSON.parse(effect.payload)
+          return (
+            payload.messageID === input.id &&
+            payload.repairID === repair.operationID &&
+            payload.repairMessageID === repair.messageID
+          )
+        })
+      if (repairPrompt) {
+        if (!input.text.includes(repair.defect))
+          throw new Error("repair prompt omitted recorded defect")
         if (!input.text.includes("Escaped delimiters are parsed incorrectly."))
           throw new Error("repair prompt omitted concrete defect")
         if (input.moveIfNeeded !== false)
@@ -253,7 +274,7 @@ function fixture(options: FixtureOptions = {}) {
       session.turn = { inputID: input.id, state: "completed" }
       session.tokens = 150
       session.tools = 3
-      if (input.text.includes("Concrete defect to repair:") && options.ambiguousRepair)
+      if (repairPrompt && options.ambiguousRepair)
         throw new Error("repair prompt response was lost")
       return Promise.resolve()
     },
@@ -497,9 +518,7 @@ test("explicit retained repair preserves accepted history and usage and re-verif
   expect(f.prompts).toHaveLength(2)
   expect(f.prompts[1]?.sessionID).toBe(prior.session_id)
   expect(f.prompts[1]?.directory).toBe(oldWorkspace)
-  expect(f.prompts[1]?.text).toContain(
-    "Concrete defect to repair: Escaped delimiters are parsed incorrectly.",
-  )
+  expect(f.prompts[1]?.text).toContain("Escaped delimiters are parsed incorrectly.")
   expect(f.created).toHaveLength(1)
   expect(f.store.attempts(f.planID)).toHaveLength(1)
 
