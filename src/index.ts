@@ -84,6 +84,8 @@ import { registerCodeReview } from "./code-review/comparisons/rpc.ts"
 import { registerCodeReviewIntegrations } from "./code-review/integrations/rpc.ts"
 import { registerCodeReviewDiscussions } from "./code-review/discussions/rpc.ts"
 import { registerReadReviewTool } from "./code-review/discussions/read-tool.ts"
+import { registerGambitBuilder } from "./gambits/register.ts"
+import { registerGambits } from "./gambits/rpc.ts"
 
 /**
  * Per-location adapter. OpenCode boots this once per location, so it only registers
@@ -162,6 +164,10 @@ export default Plugin.define({
         ),
       )
       yield* sectionEffect("setup:ModelTools", () => registerModelTools(ctx, repository))
+      const agentRoutes = agentRouteReader(repository)
+      yield* sectionEffect("setup:GambitBuilder", () =>
+        registerGambitBuilder(ctx, agentRoutes).pipe(Effect.orDie),
+      )
       yield* sectionEffect("setup:ModelsServer", () =>
         registerModelsServer(ctx, repository, undefined, undefined, {
           prewarmDecision: true,
@@ -178,8 +184,12 @@ export default Plugin.define({
           priceProvider: managedUsagePriceProvider,
         }),
       )
-      const agentRoutes = agentRouteReader(repository)
       yield* sectionEffect("setup:Architect", () => registerArchitect(ctx, agentRoutes))
+      yield* sectionEffect("setup:Gambits", () =>
+        registerGambits(ctx, core.gambits, projectID, repository.projectDirectory).pipe(
+          Effect.orDie,
+        ),
+      )
       // This location's audit tools run on this module copy's analyzer; the core holds its own.
       yield* Effect.acquireRelease(Effect.sync(acquireFallowAnalyzer), (release) =>
         Effect.promise(release),

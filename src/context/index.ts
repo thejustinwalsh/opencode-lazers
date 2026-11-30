@@ -37,7 +37,7 @@ function validSourcePath(path: string) {
 }
 
 /** Reads at most maxFile+1 bytes. Rejects symlinks and changed inode/metadata. */
-async function readSource(root: string, path: string): Promise<string> {
+async function readSource(root: string, path: string, maxBytes = maxFile): Promise<string> {
   if (isAbsolute(path) || path.split("/").some((p) => p === ".." || p === "."))
     throw new Error("Invalid source path")
   let parent = root
@@ -52,8 +52,8 @@ async function readSource(root: string, path: string): Promise<string> {
   const handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const before = await handle.stat()
-    if (!before.isFile() || before.size > maxFile) throw new Error("Source exceeds per-file bound")
-    const bytes = Buffer.alloc(Math.min(maxFile + 1, before.size + 1))
+    if (!before.isFile() || before.size > maxBytes) throw new Error("Source exceeds per-file bound")
+    const bytes = Buffer.alloc(Math.min(maxBytes + 1, before.size + 1))
     let offset = 0
     while (offset < bytes.length) {
       const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, null)
@@ -63,7 +63,7 @@ async function readSource(root: string, path: string): Promise<string> {
     const after = await handle.stat(),
       linked = await lstat(absolute)
     if (
-      offset > maxFile ||
+      offset > maxBytes ||
       after.size !== offset ||
       before.size !== after.size ||
       before.mtimeMs !== after.mtimeMs ||
@@ -216,6 +216,26 @@ export class ProjectIndex {
     }
     return { workspace: this.root, tokens, entries, deferred }
   }
+
+  /** Read bounded package/source inputs only after native project-index permission succeeds. */
+  async readPackageFile(
+    principal: Principal,
+    path: string,
+    maxBytes: number,
+  ): Promise<string | undefined> {
+    principal.signal?.throwIfAborted()
+    if (!validSourcePath(path) || !Number.isSafeInteger(maxBytes) || maxBytes < 1) return undefined
+    if (!(await this.allow(path, principal, this.root))) return undefined
+    try {
+      const content = await readSource(this.root, path, maxBytes)
+      principal.signal?.throwIfAborted()
+      return content
+    } catch {
+      principal.signal?.throwIfAborted()
+      return undefined
+    }
+  }
+
   async repositorySnapshot(principal: Principal, input: RepositorySnapshotRequest) {
     principal.signal?.throwIfAborted()
     return await this.repositorySnapshots.create(input, principal.signal)

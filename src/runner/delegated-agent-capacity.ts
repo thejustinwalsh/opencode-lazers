@@ -779,6 +779,27 @@ export class DelegatedAgentCapacity {
     )
   }
 
+  /**
+   * Admit a queued native child without waiting for a slot. Shared-scheduler participants use this
+   * probe so maintenance can leave the drain immediately while its durable request waits behind
+   * user work; capacity changes wake the same participant to try again.
+   */
+  async tryAdmitNative(requestID: string) {
+    const projectKey = await this.projectKey()
+    return this.repository.atomic((db) => {
+      const now = this.clock.now()
+      const key = this.projectKeyInTransaction(db)
+      this.settle(db, key)
+      return tryAdmitQueued(db, {
+        requestID,
+        projectKey,
+        kind: "native",
+        processID: this.processID(),
+        now,
+      })
+    })
+  }
+
   async waitForNative(requestID: string, signal: AbortSignal) {
     return this.waitForAdmission(requestID, "native", signal)
   }

@@ -1,5 +1,6 @@
 import { installAutomataSchema } from "../../automata/schema.ts"
 import { installAuditHistorySchema } from "../../audit/history.ts"
+import { GambitStore } from "../../gambits/store.ts"
 import { installRepositorySnapshotSchema } from "../../context/repository-snapshots.ts"
 import { installHostMessageSchema } from "../../core/host-messages.ts"
 import { ensureObservationRevision } from "../../observability/source-revision.ts"
@@ -121,6 +122,7 @@ function installRuntimeSchemas(repository: TaskRepository) {
   installRetentionSchema(repository)
   installAutomataSchema(repository)
   new ManagedUsageStore(repository)
+  new GambitStore(repository)
   repository.installSchema(
     "recovery-handoff",
     schemaModules["recovery-handoff"].generation,

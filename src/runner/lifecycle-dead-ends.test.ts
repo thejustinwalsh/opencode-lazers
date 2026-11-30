@@ -151,6 +151,26 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
     architect: ["cancelled"],
     terminal: ["reviewed", "failed", "cancelled"],
   },
+  gambitRun: {
+    observable: [
+      "waiting-capacity",
+      "creating",
+      "running",
+      "deferred-no-parent",
+      "partial",
+      "failed",
+      "cancelling",
+      "cancelled",
+      "completed",
+    ],
+    architect: ["queued", "cancelled"],
+    terminal: ["completed"],
+  },
+  gambitRevision: {
+    observable: ["candidate", "active", "retired"],
+    architect: [],
+    terminal: ["retired"],
+  },
   // Review annotations can be resolved and reopened without changing task workflow.
   discussion: { observable: ["open", "resolved"], architect: [], terminal: [] },
   // A round reports, stops or loses its candidate by itself; starting, rejecting and landing it are

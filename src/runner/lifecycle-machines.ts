@@ -166,6 +166,25 @@ const planningRunMachine = defineLifecycle("lazers-planning-run", "starting", {
   failed: [],
   cancelled: [],
 })
+/** A native Gambit Builder execution, including durable deferral and cancellation boundaries. */
+const gambitRunMachine = defineLifecycle("lazers-gambit-run", "queued", {
+  queued: ["waiting-capacity", "deferred-no-parent", "failed", "cancelled", "completed"],
+  "waiting-capacity": ["waiting-capacity", "creating", "deferred-no-parent", "failed", "cancelled"],
+  "deferred-no-parent": ["queued", "cancelled"],
+  creating: ["running", "deferred-no-parent", "partial", "failed", "cancelling", "cancelled"],
+  running: ["running", "completed", "partial", "failed", "cancelling"],
+  cancelling: ["cancelled", "partial", "failed"],
+  partial: ["queued", "cancelled"],
+  failed: ["queued", "cancelled"],
+  cancelled: ["queued"],
+  completed: [],
+})
+/** An immutable guidance revision, eligible only after observed evaluation promotes it. */
+const gambitRevisionMachine = defineLifecycle("lazers-gambit-revision", "candidate", {
+  candidate: ["active", "retired"],
+  active: ["retired"],
+  retired: [],
+})
 /** Review discussions remain local annotations; resolving one has no task-workflow effect. */
 const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussion", "open", {
   open: ["resolved"],
@@ -280,6 +299,8 @@ export const lifecycleMachines = {
   takeover: takeoverMachine,
   planning: planningMachine,
   planningRun: planningRunMachine,
+  gambitRun: gambitRunMachine,
+  gambitRevision: gambitRevisionMachine,
   discussion: codeReviewDiscussionMachine,
   integrationReview: integrationReviewMachine,
   capacity: capacityMachine,

@@ -66,6 +66,8 @@ test("runner lifecycle graphs have no accidental sink states", () => {
       automata: ["archived"],
       automataRun: ["succeeded", "failed", "cancelled", "skipped"],
       automataLocation: ["removed"],
+      gambitRun: ["completed", "partial", "failed", "cancelled"],
+      gambitRevision: ["retired"],
     }
     for (const start of Object.keys(machine.config.states ?? {})) {
       const seen = new Set<string>()

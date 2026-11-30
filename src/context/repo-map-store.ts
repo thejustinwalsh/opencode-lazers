@@ -56,6 +56,19 @@ export function repoMapSource(
   }
 }
 
+/** The current source authority and its origin, for consumers that need provenance as well as bytes. */
+export async function currentRepoMapSource(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string = directory,
+): Promise<{ source: SourceDefinition; origin: "profile" | "stored" | "derived" }> {
+  const profile = activeProfile(repository, projectDirectory)
+  if (profile) return { source: profile.profile.source, origin: "profile" }
+  const stored = repoMapSource(repository, directory)
+  if (stored) return { source: stored, origin: "stored" }
+  return { source: await deriveSourceDefinition(directory), origin: "derived" }
+}
+
 /**
  * Build the map for a checkout. The source is, in order: the project's confirmed profile (any
  * language, exported names for TypeScript only), a stored source filter, else the derived default.
@@ -66,11 +79,8 @@ export async function currentRepoMap(
   directory: string,
   projectDirectory: string = directory,
 ): Promise<RepoMap> {
-  const profile = activeProfile(repository, projectDirectory)
-  if (profile) return await buildRepoMap(directory, profile.profile.source, { anyExtension: true })
-  const definition =
-    repoMapSource(repository, directory) ?? (await deriveSourceDefinition(directory))
-  return await buildRepoMap(directory, definition)
+  const { source, origin } = await currentRepoMapSource(repository, directory, projectDirectory)
+  return await buildRepoMap(directory, source, { anyExtension: origin === "profile" })
 }
 
 type FrozenRow = {

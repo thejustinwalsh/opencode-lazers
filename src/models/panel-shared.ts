@@ -66,6 +66,7 @@ export const modelPersonaLabels = {
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
   "lazers-planning": "Planning agents",
+  "gambit-builder": "Gambit Builder",
 } as const
 export const modelTaskKindLabels: Record<ModelDecisionTaskKind, string> = {
   "bug-repair": "Bug repair",

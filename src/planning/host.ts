@@ -9,6 +9,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect } from "effect"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
+import { nativeSessionRead } from "../host-sessions/native-read.ts"
 import { PLANNING_ROUTE_ID } from "./register.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
 import { retainedNativeInputID } from "../runner/native-input.ts"
@@ -74,12 +75,6 @@ export interface PlanningHost {
   stop(sessionID: string, messageID: string): Promise<boolean>
 }
 
-const isNotFound = (error: unknown) =>
-  typeof error === "object" &&
-  error !== null &&
-  "_tag" in error &&
-  (error._tag === "Session.NotFoundError" || error._tag === "SessionNotFoundError")
-
 /**
  * The model the planning agents run on: the shared `lazers-planning` route, else the
  * Implementor's. Undefined means the registered agent's own route applies.
@@ -94,15 +89,7 @@ export function planningHost(
   native?: PlanningNative,
 ): PlanningHost {
   const session = ctx.session
-  const read = (sessionID: string) =>
-    Effect.runPromise(
-      session.get({ sessionID: Session.ID.make(sessionID) }).pipe(
-        Effect.map((value) => ({ found: true as const, value })),
-        Effect.catch((error) =>
-          isNotFound(error) ? Effect.succeed({ found: false as const }) : Effect.fail(error),
-        ),
-      ),
-    )
+  const read = (sessionID: string) => nativeSessionRead(ctx, sessionID)
   return {
     async create(input) {
       const model = input.model
