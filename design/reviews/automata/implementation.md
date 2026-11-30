@@ -10,11 +10,11 @@
 
 ## Current correction checks
 
-The subsequent [Stop family correction](stop-family-20261130.md) closes the independent review's manual/command-child P1. Its final native selection passes 25 cases; focused host/engine/hook/store tests pass 112. The earlier 317-test run below predates that correction.
+The subsequent [Stop family correction](stop-family-20261130.md) closes the independent review's manual/command-child P1. Its final native selection passes 25 cases; focused host/engine/hook/store tests pass 112. The integrated 434-test selection below includes that correction.
 
 The parent took over the remaining Stop hook correction after `b501b2033`. Retained native input bindings now survive compaction, delayed original child admission, settlement and wall-clock changes. A known Stop failure prevents the model request. Later distinct human/LAZERS input and foreign workers remain free. See [the Stop correction](stop-hook-20261130.md).
 
-Final parent run: **317 pass, 0 fail** across Automata, streams and panel-project tests, including the 18 native cases. `bun run verify` exits 0 (122 existing warnings); 1,800 files typecheck. Logs: `/private/tmp/lz-automata-final-tests.log`, `/private/tmp/lz-automata-final-verify.log`. No live Desktop feature acceptance follows from these tests.
+Integrated main: **434 pass, 0 fail**, 4,797 assertions across 40 files, including 25 native cases. `bun run verify` exits 0 (122 existing warnings); 1,800 files typecheck. `bun run build` passes. Logs: `/private/tmp/lz-automata-merged-tests.log`, `/private/tmp/lz-automata-merge-final-verify.log`. [Regular Desktop observation](live-desktop-20261130.md) records manual/scheduled artifact updates and cleanup, separately from those tests.
 
 The regular database contained **no `automata_*` tables** before integration. This is the feature's first installation there; prior candidate schemas ran only in temporary test databases.
 
