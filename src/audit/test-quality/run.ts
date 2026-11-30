@@ -326,6 +326,14 @@ async function trials(
   return context.signal?.aborted ? { classified, stopped: context.signal.reason } : { classified }
 }
 
+/** Redundancy needs complete trials whose every kill names its failing tests. */
+function redundancyOf(complete: boolean, killed: readonly KilledTrial[], unattributed: number) {
+  if (!complete) return "not-established: trials or execution evidence are incomplete"
+  if (unattributed > 0)
+    return `not-established: ${unattributed} killed mutants have no recognized failing test names`
+  return killed.length === 0 ? "not-established: no mutant was killed" : "candidates"
+}
+
 function storeResults(
   context: Pick<Context, "history" | "runID" | "command">,
   input: Results,
@@ -405,13 +413,7 @@ function storeResults(
             .map((m) => ({ path: m.path, line: m.line, function: m.function, mutantID: m.id }))
         : [],
   })
-  const redundancyStatus = !complete
-    ? "not-established: trials or execution evidence are incomplete"
-    : unattributed > 0
-      ? `not-established: ${unattributed} killed mutants have no recognized failing test names`
-      : killed.length === 0
-        ? "not-established: no mutant was killed"
-        : "candidates"
+  const redundancyStatus = redundancyOf(complete, killed, unattributed)
   context.history.section(context.runID, "killMatrix", {
     summary: {
       status: complete ? "complete" : "incomplete",
