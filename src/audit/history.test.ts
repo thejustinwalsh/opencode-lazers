@@ -14,6 +14,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { getTaskDetail } from "../tasks/stream-query.ts"
 import { taskInstructions } from "../tasks/instructions.ts"
@@ -32,6 +34,8 @@ function fixture() {
   const connections: TaskRepository[] = []
   const open = (project = workspace) => {
     const r = new TaskRepository(path, project)
+    // Task detail reads managed reviews, as the plugin installs them at startup.
+    installExtensions(r, [integrationReviewInstallationExtension])
     connections.push(r)
     return r
   }
