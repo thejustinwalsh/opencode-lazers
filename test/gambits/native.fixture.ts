@@ -1,6 +1,6 @@
 /** Public pinned SDK, isolated storage, scripted transport: no listener or paid inference. */
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Exit, Scope, Schema } from "effect"
@@ -15,6 +15,12 @@ import type { HostMessageClient } from "../../src/core/host-messages.ts"
 import { createGambitHost } from "../../src/gambits/host.ts"
 import { registerGambitBuilder } from "../../src/gambits/register.ts"
 import type { NativeInboxClient } from "../../src/runner/native.ts"
+import { TaskRepository } from "../../src/storage.ts"
+import { RunnerStore } from "../../src/runner/store.ts"
+import { DelegatedAgentCapacity } from "../../src/runner/delegated-agent-capacity.ts"
+import { ProjectIndex } from "../../src/context/index.ts"
+import { nativeContextPermission } from "../../src/context/tools.ts"
+import { GambitService } from "../../src/gambits/service.ts"
 
 const root = mkdtempSync(join(tmpdir(), "gambit-native-"))
 for (const path of ["work", "config", "data", "cache"]) mkdirSync(join(root, path))
@@ -46,6 +52,8 @@ const { OpenCode } = await import("@opencode/sdk/effect")
 const scope = Effect.runSync(Scope.make())
 const directory = join(root, "work")
 let ctx: Plugin.Context | undefined
+let repository: TaskRepository | undefined
+let index: ProjectIndex | undefined
 const route = { providerID: "custom", id: "m" }
 try {
   const sdk = await Effect.runPromise(
@@ -72,6 +80,12 @@ try {
           effect: (context) =>
             Effect.gen(function* () {
               ctx = context
+              yield* context.agent.transform((editor) =>
+                editor.update(Agent.ID.make("architect"), (agent) => {
+                  agent.name = Agent.Name.make("Architect")
+                  agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+                }),
+              )
               yield* registerGambitBuilder(context, () => ({
                 scope: "project",
                 revision: 1,
@@ -128,7 +142,7 @@ try {
   const parent = await Effect.runPromise(
     sdk.session.create({
       location: { directory: AbsolutePath.make(directory) },
-      agent: Agent.ID.make("general"),
+      agent: Agent.ID.make("architect"),
       model: { providerID: Provider.ID.make(route.providerID), id: Model.ID.make(route.id) },
     }),
   )
@@ -172,10 +186,117 @@ try {
   assert.equal(await host.stop(id, queuedID), true)
   assert.equal((await native.session.inbox.list({ sessionID: id })).length, 0)
   assert.equal(calls, 1)
+  await Effect.runPromise(
+    sdk.session.synthetic({
+      sessionID: Session.ID.make(id),
+      text: "Resume the native turn.",
+      metadata: { notice: "restart" },
+    }),
+  )
+  await Effect.runPromise(sdk.experimental.session.wait({ sessionID: Session.ID.make(id) }))
+  assert.equal(
+    ((await host.observe(id, messageID)) as { inputState?: string }).inputState,
+    "settled",
+  )
+  assert.equal(calls, 2)
+  // The production coordinator, index permission, SQLite and shared capacity, not a fake host.
+  mkdirSync(join(directory, "src"))
+  writeFileSync(join(directory, "src", "main.js"), 'import { createSignal } from "solid-js"\n')
+  writeFileSync(
+    join(directory, "package.json"),
+    JSON.stringify({ dependencies: { "solid-js": "^1.9.0" } }),
+  )
+  writeFileSync(
+    join(directory, "bun.lock"),
+    JSON.stringify({
+      workspaces: { "": { dependencies: { "solid-js": "^1.9.0" } } },
+      packages: { "solid-js": ["solid-js@1.9.18", "", {}] },
+    }),
+  )
+  repository = new TaskRepository(join(root, "tasks.sqlite"), directory)
+  new RunnerStore(repository)
+  const capacity = new DelegatedAgentCapacity(repository, "probe")
+  index = new ProjectIndex(
+    directory,
+    join(root, "context"),
+    repository,
+    nativeContextPermission(ctx),
+  )
+  const deps = {
+    repository,
+    capacity,
+    host,
+    projectID: String(parent.projectID),
+    projectKey: Promise.resolve("probe"),
+    projectDirectory: directory,
+    indexFor: () => index!,
+    configuredRoute: async () => route,
+    wake: () => {},
+  }
+  const service = new GambitService(deps)
+  const initialized = await service.initialize({ sessionID: String(parent.id) })
+  assert.ok(initialized.ok, JSON.stringify(initialized))
+  const run = service.store.openRun("probe")!
+  assert.equal(service.store.inventory(run.inventoryID)?.inventory.packages[0]?.version, "1.9.18")
+  const prompt = host.prompt.bind(host)
+  host.prompt = async (input) => {
+    await prompt(input)
+    throw new Error("Lost acknowledgement after native admission")
+  }
+  await service.tick()
+  assert.equal(service.store.openRun("probe")?.id, run.id)
+  assert.ok(await capacity.nativeExecution(run.sessionID))
+  await Effect.runPromise(
+    sdk.experimental.session.wait({ sessionID: Session.ID.make(run.sessionID) }),
+  )
+  host.prompt = prompt
+  const restarted = new GambitService(deps)
+  await restarted.tick()
+  assert.equal(
+    restarted.store.latestRun("probe")?.state,
+    "completed",
+    JSON.stringify({
+      run: restarted.store.latestRun("probe"),
+      inventoryDirectory: service.store.inventory(run.inventoryID)?.workspaceDirectory,
+      observation: await host.observe(run.sessionID, run.messageID),
+    }),
+  )
+  assert.equal(await capacity.nativeExecution(run.sessionID), undefined)
+  assert.equal(calls, 3)
+  await restarted.initialize({ sessionID: String(parent.id) })
+  const unprompted = restarted.store.openRun("probe")!
+  const create = host.create.bind(host)
+  host.create = async (input) => {
+    const result = await create(input)
+    void restarted.dispose()
+    return result
+  }
+  await restarted.tick()
+  assert.equal(restarted.store.openRun("probe")?.state, "creating")
+  assert.equal(await host.hasPrompt(unprompted.sessionID, unprompted.messageID), false)
+  host.create = create
+  const replacement = new GambitService(deps)
+  await replacement.tick()
+  await Effect.runPromise(
+    sdk.experimental.session.wait({ sessionID: Session.ID.make(unprompted.sessionID) }),
+  )
+  await replacement.tick()
+  assert.equal(replacement.store.latestRun("probe")?.state, "completed")
+  assert.equal(calls, 4)
   console.log(
-    JSON.stringify({ nativePrompt: true, nativeReply: true, scriptedCalls: calls, parentReports }),
+    JSON.stringify({
+      nativePrompt: true,
+      nativeReply: true,
+      nativeInitialization: true,
+      lostAcknowledgementRecovered: true,
+      scriptedCalls: calls,
+      unpromptedCreationResumed: true,
+      parentReports,
+    }),
   )
 } finally {
   await Effect.runPromise(Scope.close(scope, Exit.void))
+  index?.close()
+  repository?.close()
   rmSync(root, { recursive: true, force: true })
 }

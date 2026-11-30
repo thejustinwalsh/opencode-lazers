@@ -187,38 +187,22 @@ function tokenize(source: string): Token[] {
 function dynamicImport(tokens: Token[], index: number): ImportUse | undefined {
   const token = tokens[index]!
   if (token.kind !== "word" || tokens[index - 1]?.value === ".") return undefined
-  if (token.value === "import" && tokens[index + 1]?.value === "(") {
-    const literal = tokens[index + 2]
-    return literal?.kind === "string" && [")", ","].includes(tokens[index + 3]?.value ?? "")
-      ? {
-          specifier: literal.value,
-          apis: [],
-          line: token.line,
-          dynamic: true,
-          unsupported: "literal dynamic import; runtime condition is not resolved",
-        }
-      : {
-          specifier: "<dynamic>",
-          apis: [],
-          line: token.line,
-          dynamic: true,
-          unsupported: "non-literal dynamic import",
-        }
+  if (!["import", "require"].includes(token.value) || tokens[index + 1]?.value !== "(")
+    return undefined
+  const require = token.value === "require"
+  const literal = tokens[index + 2]
+  const endings = require ? [")"] : [")", ","]
+  const resolved = literal?.kind === "string" && endings.includes(tokens[index + 3]?.value ?? "")
+  const reason = require
+    ? ["CommonJS require import", "non-literal require"]
+    : ["literal dynamic import; runtime condition is not resolved", "non-literal dynamic import"]
+  return {
+    specifier: resolved ? literal.value : require ? "<require>" : "<dynamic>",
+    apis: [],
+    line: token.line,
+    dynamic: true,
+    unsupported: reason[resolved ? 0 : 1]!,
   }
-  if (token.value === "require" && tokens[index + 1]?.value === "(") {
-    const literal = tokens[index + 2]
-    return {
-      specifier:
-        literal?.kind === "string" && tokens[index + 3]?.value === ")"
-          ? literal.value
-          : "<require>",
-      apis: [],
-      line: token.line,
-      dynamic: true,
-      unsupported: literal?.kind === "string" ? "CommonJS require import" : "non-literal require",
-    }
-  }
-  return undefined
 }
 
 function staticImportPath(tokens: Token[], index: number) {

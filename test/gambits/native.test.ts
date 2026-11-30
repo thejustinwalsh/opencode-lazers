@@ -14,6 +14,9 @@ test("Builder admission, queued-input cancellation and result reads use the publ
   expect(JSON.parse(stdout)).toMatchObject({
     nativePrompt: true,
     nativeReply: true,
-    scriptedCalls: 1,
+    nativeInitialization: true,
+    lostAcknowledgementRecovered: true,
+    scriptedCalls: 4,
+    unpromptedCreationResumed: true,
   })
 })

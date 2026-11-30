@@ -1,11 +1,8 @@
 import { Plugin, Style, bindPlugin } from "@opencode/plugin/gui"
-import { createSignal, onCleanup, onMount, Show } from "solid-js"
+import { Show } from "solid-js"
 import { SettingLabel } from "../settings-label.tsx"
-import { Gambits } from "./contract.ts"
+import { createGambitController } from "./gui-controller.ts"
 
-const POLL_MS = 5_000
-const REQUEST_MS = 15_000
-type CurrentSession = NonNullable<ReturnType<Parameters<Plugin.Setup>[0]["sessions"]["current"]>>
 type GambitContext = Parameters<Plugin.Setup>[0]
 
 /**
@@ -17,110 +14,7 @@ export function setupGambits(ctx: Parameters<Plugin.Setup>[0]) {
   return bindPlugin(() => <GambitPanel context={ctx} />)
 }
 
-function createGambitController(ctx: GambitContext) {
-  const [status, setStatus] = createSignal<Awaited<ReturnType<typeof read>> | undefined>()
-  const [busy, setBusy] = createSignal("")
-  const [error, setError] = createSignal("")
-  const [notice, setNotice] = createSignal("")
-  const signal = () => AbortSignal.any([ctx.signal, AbortSignal.timeout(REQUEST_MS)])
-  const options = (session: CurrentSession) =>
-    session.location
-      ? { location: { directory: session.location.directory }, signal: signal() }
-      : undefined
-
-  async function read() {
-    const session = ctx.sessions.current()
-    if (!session?.location) return undefined
-    return session.server.client.rpc(Gambits).read({ sessionID: session.id }, options(session)!)
-  }
-
-  const refresh = async () => {
-    try {
-      setStatus(await read())
-      setError("")
-    } catch (cause) {
-      if (!ctx.signal.aborted) setError(`Gambit status is unavailable: ${String(cause)}`)
-    }
-  }
-  const perform = async (
-    name: "initialize" | "retry" | "reviewNow" | "setReviewInterval",
-    run: (session: CurrentSession) => Promise<unknown>,
-  ) => {
-    const session = ctx.sessions.current()
-    if (!session?.location || busy()) return
-    setBusy(name)
-    setError("")
-    setNotice("")
-    try {
-      const result = await run(session)
-      if (isRefusal(result)) setError(String(result.message))
-      else setNotice("Gambit settings updated.")
-      await refresh()
-    } catch (cause) {
-      if (!ctx.signal.aborted) setError(`Could not ${name}: ${String(cause)}`)
-    } finally {
-      setBusy("")
-    }
-  }
-  const initialize = () =>
-    perform("initialize", async (session) =>
-      session.server.client.rpc(Gambits).initialize({ sessionID: session.id }, options(session)!),
-    )
-  const retry = () =>
-    perform("retry", async (session) =>
-      session.server.client.rpc(Gambits).retry({ sessionID: session.id }, options(session)!),
-    )
-  const reviewNow = () =>
-    perform("reviewNow", async (session) =>
-      session.server.client.rpc(Gambits).reviewNow({ sessionID: session.id }, options(session)!),
-    )
-  const setReviewInterval = (interval: "off" | "weekly") =>
-    perform("setReviewInterval", async (session) =>
-      session.server.client
-        .rpc(Gambits)
-        .setReviewInterval({ sessionID: session.id, interval }, options(session)!),
-    )
-  const progress = () => {
-    const current = status()
-    const run = current?.latestRun
-    const resolved = current?.inventory?.packages.filter(
-      (pkg) => pkg.versionStatus === "resolved",
-    ).length
-    if (run) return `${run.purpose} · ${run.state}${run.error ? ` · ${run.error}` : ""}`
-    return current?.initializedAt
-      ? `Initialized · ${resolved ?? 0} resolved package uses`
-      : "Not initialized"
-  }
-  onMount(() => {
-    void refresh()
-    const timer = setInterval(() => void refresh(), POLL_MS)
-    onCleanup(() => clearInterval(timer))
-  })
-  return {
-    status,
-    busy,
-    error,
-    notice,
-    refresh,
-    initialize,
-    retry,
-    reviewNow,
-    setReviewInterval,
-    progress,
-  }
-}
-
 type GambitController = ReturnType<typeof createGambitController>
-
-function isRefusal(result: unknown): result is { ok: false; message: string } {
-  return (
-    typeof result === "object" &&
-    result !== null &&
-    "ok" in result &&
-    result.ok === false &&
-    "message" in result
-  )
-}
 
 function GambitPanel(props: { context: GambitContext }) {
   const Ui = props.context.ui

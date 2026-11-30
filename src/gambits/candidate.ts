@@ -93,13 +93,19 @@ function candidateIssue(
 ): { use: PackageUse } | string {
   if (seenIDs.has(input.gambitID)) return "repeats a Gambit id"
   seenIDs.add(input.gambitID)
-  const use = packageUse(inventory, input.packageName, input.packageVersion)
-  if (!use) return "does not identify an observed resolved package"
-  if (input.apis.some((api) => !use.apis.includes(api)))
-    return "names an API absent from the observed imports"
-  const importedPaths = new Set(use.locations.map((location) => location.path))
-  if (input.paths.some((path) => !importedPaths.has(path)))
-    return "names a source path absent from the observed imports"
+  const uses = inventory.packages.filter(
+    (entry) =>
+      entry.name === input.packageName &&
+      entry.version === input.packageVersion &&
+      entry.versionStatus === "resolved",
+  )
+  if (!uses.length) return "does not identify an observed resolved package"
+  const use = uses.find(
+    (entry) =>
+      input.apis.every((api) => entry.apis.includes(api)) &&
+      input.paths.every((path) => entry.locations.some((location) => location.path === path)),
+  )
+  if (!use) return "names APIs or paths absent from a matching observed workspace"
   if (!input.sources.length || input.sources.some((source) => !parseHttpsSource(source)))
     return "has no valid HTTPS research source"
   if (

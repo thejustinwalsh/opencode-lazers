@@ -1,5 +1,5 @@
 import type { NativeInboxClient } from "../runner/native.ts"
-import { retainedNativeInputID } from "../runner/native-input.ts"
+import { isNativeInput, retainedNativeInputID } from "../runner/native-input.ts"
 
 /** Facts about the recorded Builder input, not an inference from session timestamps. */
 export type GambitInputState = "missing" | "pending" | "active" | "settled" | "superseded"
@@ -15,7 +15,13 @@ export async function gambitInputState(
   const pending = await client.session.inbox.list({ sessionID })
   if (pending.some((entry) => entry.id === messageID)) return "pending"
   if (!(await hasPrompt())) return "missing"
-  const current = await retainedNativeInputID(client, sessionID)
+  const current = await retainedNativeInputID(
+    client,
+    sessionID,
+    (message) =>
+      isNativeInput(message) &&
+      (message as { metadata?: { notice?: unknown } }).metadata?.notice !== "restart",
+  )
   if (current !== messageID) return "superseded"
   const active = await client.session.active()
   const session = await client.session.get({ sessionID })

@@ -154,9 +154,9 @@ function unversionedModule(specifier: string) {
 function readDependencies(raw: Record<string, unknown>) {
   const result = new Map<string, { requested: string; kind: string }>()
   for (const kind of [
-    "dependencies",
-    "devDependencies",
     "peerDependencies",
+    "devDependencies",
+    "dependencies",
     "optionalDependencies",
   ]) {
     for (const [name, spec] of Object.entries(object(raw[kind]))) {
@@ -371,7 +371,6 @@ function planWorkspaces(
   manifests: Manifest[],
   patterns: string[],
   selected: Set<string>,
-  source: SourceDefinition,
 ): WorkspacePlan {
   const memberRoots = manifests
     .filter((manifest) => manifest.root !== "" && globsMatch(patterns, manifest.root))
@@ -383,14 +382,7 @@ function planWorkspaces(
     nearestFirst.find((manifest) => manifest.root === "" || path.startsWith(`${manifest.root}/`))
   const packageFiles = paths.filter((path) => {
     if (!SOURCE.test(path)) return false
-    if (selected.has(path)) return true
-    if (classify(path) !== "test") return false
-    return (
-      source.include.some((pattern) => new Bun.Glob(pattern).match(path)) ||
-      [...activeRoots].some((workspaceRoot) =>
-        workspaceRoot ? path.startsWith(`${workspaceRoot}/`) : true,
-      )
-    )
+    return selected.has(path)
   })
   return { activeRoots, manifests: workspaceManifests, nearestManifest, packageFiles }
 }
@@ -822,7 +814,7 @@ export async function scanPackageUsage(input: ScanInput): Promise<PackageInvento
   }
   const manifests = await readManifests(root, paths, input, coverage, unsupported)
   const patterns = await readWorkspacePatterns(root, paths, manifests, input, unsupported)
-  const workspacePlan = planWorkspaces(paths, manifests, patterns, selected, source)
+  const workspacePlan = planWorkspaces(paths, manifests, patterns, selected)
   const scanned = await scanSources(root, workspacePlan, input, coverage, unsupported)
   const locks = await collectLocks(root, paths, workspacePlan, input, coverage, unsupported)
   const lockMetadataValue = lockMetadata(locks)

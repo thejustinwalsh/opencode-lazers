@@ -6,6 +6,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { AbsolutePath } from "@opencode/schema/schema"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect } from "effect"
+import { realpath } from "node:fs/promises"
 import type { HostMessageClient } from "../core/host-messages.ts"
 import { trailingAssistants } from "../core/host-messages.ts"
 import { hostPage } from "../core/host-page.ts"
@@ -141,13 +142,17 @@ export function createGambitHost(
             ),
           )
         : undefined
-      const info = current.value
+      const latest = messageID ? await read(sessionID) : current
+      if (!latest.found) return { found: false }
+      const info = latest.value
       return {
         found: true,
         id: String(info.id),
         projectID: String(info.projectID),
         agent: info.agent ? String(info.agent) : null,
-        directory: String(info.location.directory),
+        directory: await realpath(String(info.location.directory)).catch(() =>
+          String(info.location.directory),
+        ),
         archived: info.time.archived !== undefined,
         updatedAt: DateTime.toEpochMillis(info.time.updated),
         ...(typeof (info.metadata as Record<string, unknown> | undefined)?.lazersGambitRun ===

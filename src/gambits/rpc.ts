@@ -28,6 +28,7 @@ export function registerGambits(
     sessionID: string,
     action: (typeof ACTIONS)[keyof typeof ACTIONS],
     writable = false,
+    signal?: AbortSignal,
   ) => {
     const session = await authorizeModels(
       ctx,
@@ -35,7 +36,7 @@ export function registerGambits(
       projectID,
       action,
       [projectDirectory],
-      AbortSignal.timeout(30_000),
+      AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(30_000)]),
       { reading: !writable },
     )
     if (writable && String(session.agent) !== "architect")
@@ -49,9 +50,9 @@ export function registerGambits(
         return service.read()
       }),
     initialize: (input) =>
-      Effect.promise(async () => {
-        await authorize(input.sessionID, ACTIONS.initialize, true)
-        return service.initialize({ sessionID: input.sessionID })
+      Effect.promise(async (signal) => {
+        await authorize(input.sessionID, ACTIONS.initialize, true, signal)
+        return service.initialize({ sessionID: input.sessionID, signal })
       }),
     retry: (input) =>
       Effect.promise(async () => {
@@ -59,9 +60,9 @@ export function registerGambits(
         return service.retry({ sessionID: input.sessionID })
       }),
     reviewNow: (input) =>
-      Effect.promise(async () => {
-        await authorize(input.sessionID, ACTIONS.review, true)
-        return service.reviewNow({ sessionID: input.sessionID })
+      Effect.promise(async (signal) => {
+        await authorize(input.sessionID, ACTIONS.review, true, signal)
+        return service.reviewNow({ sessionID: input.sessionID, signal })
       }),
     setReviewInterval: (input) =>
       Effect.promise(async () => {

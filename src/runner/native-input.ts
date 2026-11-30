@@ -32,6 +32,7 @@ export function isNativeInput(message: unknown): message is { id?: string } {
 export async function retainedNativeInputID(
   client: Pick<ReturnType<typeof OpenCode.make>, "message">,
   sessionID: string,
+  isInput: (message: unknown) => boolean = isNativeInput,
 ): Promise<string | undefined> {
   const [users, latestSynthetics] = await Promise.all(
     (["user", "synthetic"] as const).map((type) =>
@@ -41,7 +42,7 @@ export async function retainedNativeInputID(
   const user = users!.data[0]
   let synthetics = latestSynthetics!
   const cursors = new Set<string>()
-  while (synthetics.data.length && !isNativeInput(synthetics.data[0])) {
+  while (synthetics.data.length && !isInput(synthetics.data[0])) {
     const cursor = synthetics.cursor.next
     if (!cursor) return user?.id
     if (cursors.has(cursor)) throw new Error("Native input history cursor did not advance")

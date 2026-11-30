@@ -20,6 +20,7 @@ import { registerProjectAgentInstructionDelivery } from "../../src/projects/agen
 import { ModelMappingStore } from "../../src/models/mapping-store.ts"
 import { assignmentSettingsOf } from "../../src/models/assignment-settings.ts"
 import { setProjectSetting } from "../../src/projects/settings.ts"
+import { parseBuilderResult } from "../../src/gambits/candidate.ts"
 
 const roots: string[] = []
 const repositories: TaskRepository[] = []
@@ -297,6 +298,25 @@ test("ProjectIndex enforces native permission and bounded reads for inventory in
   ).toBe('{"name":"bounded"}')
 })
 
+test("inventory respects source exclusions even for tests", async () => {
+  const { projectDirectory } = projectFixture()
+  writeFileSync(
+    join(projectDirectory, "packages/app/src/main.test.js"),
+    'import { onMount } from "solid-js"',
+  )
+  await indexFiles(projectDirectory)
+  const inventory = await scanPackageUsage({
+    root: projectDirectory,
+    source: { include: ["packages/app/**/*.js"], exclude: ["**/*.test.js"] },
+    sourceOrigin: "profile",
+    read: inventoryReader(projectDirectory),
+  })
+  expect(inventory.packages.find((entry) => entry.name === "solid-js")?.apis).toEqual([
+    "createSignal",
+  ])
+  expect(inventory.coverage.testsScanned).toBe(0)
+})
+
 type ChildState = Extract<GambitSessionObservation, { found: true }>
 
 function hostFixture(
@@ -353,6 +373,7 @@ function hostFixture(
       projectID === PROJECT_ID,
     create: async ({ id, directory, projectID, runID }) => {
       if (child?.id === id) return "exists"
+      promptID = ""
       child = {
         found: true,
         id,
@@ -390,7 +411,12 @@ function hostFixture(
     }),
     stop: async () => {
       if (child)
-        child = { ...child, inputState: "settled", idleAt: NOW + 2, outcome: "interrupted" }
+        child = {
+          ...child,
+          inputState: promptID ? "settled" : "missing",
+          idleAt: NOW + 2,
+          outcome: "interrupted",
+        }
       return true
     },
   }
@@ -669,6 +695,55 @@ test("Off during native creation prevents a subsequent research prompt", async (
   await fixture.service.tick()
   expect(prompted).toBe(false)
   expect(fixture.service.store.openRun(PROJECT_KEY)).toBeUndefined()
+  expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("cancelled")
+})
+
+test("a transient native reply read does not turn completed research into a failed run", async () => {
+  const fixture = await serviceFixture({ autoFinish: true })
+  await fixture.service.initialize({ sessionID: "parent" })
+  await fixture.service.tick()
+  const reply = fixture.host.host.reply
+  fixture.host.host.reply = async () => {
+    throw new Error("Native reader temporarily unavailable")
+  }
+  await fixture.service.tick()
+  expect(fixture.service.store.openRun(PROJECT_KEY)?.state).toBe("running")
+  fixture.host.host.reply = reply
+  await fixture.service.tick()
+  expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("completed")
+  expect(fixture.service.store.candidates(PROJECT_KEY)).toHaveLength(1)
+})
+
+test("core disposal drains an in-flight creation without prompting or abandoning its durable run", async () => {
+  const fixture = await serviceFixture()
+  await fixture.service.initialize({ sessionID: "parent" })
+  let entered: () => void = () => {}
+  let release: () => void = () => {}
+  const creating = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const create = fixture.host.host.create
+  fixture.host.host.create = async (input) => {
+    entered()
+    await held
+    return create(input)
+  }
+  const tick = fixture.service.tick()
+  await creating
+  const disposing = fixture.service.dispose()
+  release()
+  await Promise.all([tick, disposing])
+  expect(fixture.host.promptText()).toBe("")
+  expect(fixture.service.store.openRun(PROJECT_KEY)?.state).toBe("creating")
+  const restarted = fixture.newService()
+  await restarted.tick()
+  expect({
+    state: restarted.store.openRun(PROJECT_KEY)?.state,
+    error: restarted.store.openRun(PROJECT_KEY)?.error,
+  }).toEqual({ state: "running", error: null })
 })
 
 test("weekly no-parent review settles as visible deferral without acquiring capacity", async () => {
@@ -697,6 +772,46 @@ test("weekly no-parent review settles as visible deferral without acquiring capa
           .get()!.count,
     ),
   ).toBe(0)
+})
+
+test("weekly review researches unchanged package use and Off prevents the next dispatch", async () => {
+  const fixture = await serviceFixture({ autoFinish: true })
+  await fixture.service.initialize({ sessionID: "parent" })
+  await fixture.service.tick()
+  await fixture.service.tick()
+  fixture.service.store.setSettings(PROJECT_KEY, { nextDueAt: NOW - 1 })
+  await fixture.service.tick()
+  expect(fixture.service.store.openRun(PROJECT_KEY)?.purpose).toBe("review")
+  await fixture.service.setReviewInterval({ sessionID: "parent", interval: "off" })
+  expect(fixture.service.store.openRun(PROJECT_KEY)).toBeUndefined()
+  await fixture.service.tick()
+  expect(fixture.service.store.openRun(PROJECT_KEY)).toBeUndefined()
+})
+
+test("candidate provenance selects the matching workspace for a shared package version", async () => {
+  const fixture = await serviceFixture()
+  const inventory = await scanPackageUsage({
+    root: fixture.projectDirectory,
+    source: { include: ["packages/**/*.js"], exclude: [] },
+    read: inventoryReader(fixture.projectDirectory),
+  })
+  // Independent candidate-validation input: two workspace rows for the same package version.
+  const app = inventory.packages.find((entry) => entry.name === "solid-js")!
+  inventory.packages.push({
+    ...app,
+    workspace: "packages/other",
+    apis: ["onMount"],
+    locations: [{ path: "packages/other/main.js", line: 1, sourceClass: "product" }],
+  })
+  const reply = await fixture.host.host.reply("unused")
+  const result = parseBuilderResult(
+    reply!.text
+      .replaceAll("createSignal", "onMount")
+      .replaceAll("packages/app/src/main.js", "packages/other/main.js"),
+    inventory,
+  )
+  expect(result.invalid).toEqual([])
+  expect(result.candidates[0]?.use.workspace).toBe("packages/other")
 })
 
 test("the registered Builder uses only its configured model and read-only research permissions", async () => {

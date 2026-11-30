@@ -443,6 +443,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     scheduleLease.release()
     await automata.dispose()
     await registration.dispose()
+    await gambits.dispose()
     await schedulerStatus.stop()
     await runtime.stop()
     await retention.close()

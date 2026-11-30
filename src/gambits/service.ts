@@ -108,6 +108,8 @@ function gambitBuilderPrompt(inventory: Awaited<ReturnType<typeof scanPackageUsa
 export class GambitService {
   readonly store: GambitStore
   private tickPromise: Promise<void> | undefined
+  private disposed = false
+  private readonly lifetime = new AbortController()
 
   constructor(private readonly deps: GambitServiceDeps) {
     this.store = deps.store ?? new GambitStore(deps.repository)
@@ -208,6 +210,7 @@ export class GambitService {
     const stored = this.store.saveInventory(projectKey, inventory)
     const prompt = gambitBuilderPrompt(inventory)
     const route = await this.deps.configuredRoute()
+    input.signal?.throwIfAborted()
     if (packageCount(inventory) > 0 && !routeIsExact(route))
       return {
         ok: false,
@@ -305,6 +308,7 @@ export class GambitService {
     }
     const stored = this.store.saveInventory(projectKey, inventory)
     const prompt = gambitBuilderPrompt(inventory)
+    input.signal?.throwIfAborted()
     try {
       const run = this.createRun(parent, projectKey, stored.id, "review", route, prompt.hash)
       this.store.setSettings(projectKey, {
@@ -410,11 +414,19 @@ export class GambitService {
   }
 
   async tick(): Promise<void> {
+    if (this.disposed) return
     if (this.tickPromise) return this.tickPromise
     this.tickPromise = this.advance().finally(() => {
       this.tickPromise = undefined
     })
     return this.tickPromise
+  }
+
+  /** Retire the local coordinator, not the durable native run a replacement core will resume. */
+  async dispose() {
+    this.disposed = true
+    this.lifetime.abort()
+    await this.tickPromise?.catch(() => undefined)
   }
 
   private async advance() {
@@ -499,16 +511,10 @@ export class GambitService {
       return
     }
     try {
-      const inventory = await this.inventoryFor(parent)
+      const inventory = await this.inventoryFor(parent, this.lifetime.signal)
+      if (this.disposed) return
       if (this.store.settings(projectKey).reviewInterval !== "weekly") return
       const stored = this.store.saveInventory(projectKey, inventory)
-      if (stored.inventoryHash === latest.inventoryHash) {
-        this.store.setSettings(projectKey, {
-          parentSessionID: parent.id,
-          nextDueAt: now + WEEK_MS,
-        })
-        return
-      }
       const prompt = gambitBuilderPrompt(inventory)
       this.createRun(parent, projectKey, stored.id, "review", route, prompt.hash)
       this.store.setSettings(projectKey, {
@@ -516,6 +522,7 @@ export class GambitService {
         nextDueAt: now + WEEK_MS,
       })
     } catch (error) {
+      if (this.disposed) return
       const run = this.createRun(
         parent,
         projectKey,
@@ -599,7 +606,7 @@ export class GambitService {
       requestID = await this.ensureAdmission(run, existingSessionID, true)
       admitted = await this.deps.capacity.tryAdmitNative(requestID)
     }
-    if (admitted === "admitted") return requestID
+    if (admitted === "admitted" || admitted === "already-admitted") return requestID
     if (run.state === "queued")
       this.store.moveRun(run.id, "waiting-capacity", { capacityRequestID: requestID })
     return undefined
@@ -628,16 +635,20 @@ export class GambitService {
     if (!this.launchable(run)) return
     const created = await this.createNativeChild(run, inventory, requestID)
     if (created === undefined) return
+    if (this.disposed) return
     if (!this.launchable(run)) {
       await this.deps.host.stop(run.sessionID, run.messageID)
       return
     }
-    if (await this.resumeCreatedChild(run, inventory, created)) return
+    if (await this.resumeCreatedChild(run, inventory)) return
     await this.promptBuilder(run, inventory)
   }
 
   private launchable(run: GambitRun) {
-    return ["queued", "waiting-capacity", "creating"].includes(this.store.run(run.id)!.state)
+    return (
+      !this.disposed &&
+      ["queued", "waiting-capacity", "creating"].includes(this.store.run(run.id)!.state)
+    )
   }
 
   private async parentAvailableForCreation(
@@ -694,11 +705,10 @@ export class GambitService {
   private async resumeCreatedChild(
     run: GambitRun,
     inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
-    created: "created" | "exists",
   ) {
-    if (created !== "exists") return false
     const observation = await this.deps.host.observe(run.sessionID, run.messageID)
-    if (!observation.found) return false
+    if (!observation.found)
+      throw new Error("The created native Builder session could not be read back.")
     if (observation.found && !this.ownsChild(run, inventory, observation))
       return this.failRun(run, "The existing native session does not match this Gambit run.").then(
         () => true,
@@ -724,6 +734,7 @@ export class GambitService {
       messageID: run.messageID,
       text: prompt.text,
     })
+    if (this.disposed) return
     const current = this.store.run(run.id)!
     if (current.state === "cancelling") {
       await this.deps.host.stop(run.sessionID, run.messageID)
@@ -808,21 +819,16 @@ export class GambitService {
   }
 
   private async readBuilderReply(run: GambitRun, observation: GambitSessionObservation) {
-    if (!observation.found) return undefined
-    try {
-      const reply = await this.deps.host.reply(run.sessionID)
-      if (!reply) return undefined
-      this.store.patchRun(run.id, {
-        replyText: reply.text,
-        inputTokens: reply.inputTokens,
-        outputTokens: reply.outputTokens,
-        cacheReadTokens: reply.cacheReadTokens,
-      })
-      return reply
-    } catch (error) {
-      this.store.patchRun(run.id, { error: `Builder reply could not be read: ${safeError(error)}` })
-      return undefined
-    }
+    if (!observation.found || observation.inputState !== "settled") return undefined
+    const reply = await this.deps.host.reply(run.sessionID)
+    if (!reply) return undefined
+    this.store.patchRun(run.id, {
+      replyText: reply.text,
+      inputTokens: reply.inputTokens,
+      outputTokens: reply.outputTokens,
+      cacheReadTokens: reply.cacheReadTokens,
+    })
+    return reply
   }
 
   private saveBuilderResults(
