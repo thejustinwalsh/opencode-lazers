@@ -153,3 +153,25 @@ observation**.
 
 Omitted: Desktop walkthrough cases (driver-owned, pending); server build (no
 server source in this candidate).
+
+### Final composition with current main (2026-11-29)
+
+The Parent merged current `main` `84107380` into this branch at
+`846ec5050f9f5787bfa111a57fc2c68a27472c14`. That `main` contains the driver
+guidance `c482`, the selective cancel `009a55020` and the reviewed LZ-321. The
+merge brings no 305 or `858` code and no change under `src/code-review/`
+(`git diff --stat d86888176 846ec5050 -- src/code-review` is empty). The target
+base for landing is now `main` `84107380`, not `bdd865e3e`.
+
+| Command (at `846ec5050`)                                                                                                                                                                                                                                                                                                                      | Exit | Result                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------- |
+| `bun run verify && git diff --check`                                                                                                                                                                                                                                                                                                          | 0    | clean, nothing reformatted                                                                            |
+| `bun test --timeout 120000 src/code-review/ui/ test/code-review/reading-experience/ test/code-review/renderer-lifecycle/ test/code-review/progressive-loading/ test/code-review/scope-presentation/ test/code-review/consumer-integration/ ./test/studies/system-one/ scripts/planning-report.test.ts src/planning/decision/deciders.test.ts` | 0    | 238 pass, 0 fail, 62 files                                                                            |
+| `bun run build:gui`                                                                                                                                                                                                                                                                                                                           | 0    | `dist/gui-experimental.cjs` sha256 `33efa09efd0d4ef8601a1afd5b2fe8d0abfffe8acce67fa4ecaf88b350e78078` |
+
+The GUI hash changed from `2293099b…` because `main` brings bundled modules
+outside the Changes UI, such as `src/task.ts`. This composed hash is the one to
+verify in Desktop. Fallow was not rerun: no Changes UI source changed since the
+`65ec95389` audit (verdict warn, 0 errors, the same 5 complexity warnings).
+No known structural navigation defect remains. All Desktop walkthrough cases
+above remain pending driver observation; nothing here claims a Desktop pass.
