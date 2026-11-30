@@ -17,8 +17,93 @@ import {
 } from "../runtime.fixture.ts"
 import type { HostSession } from "../host.ts"
 import { IntegrationReviewStore } from "./store.ts"
+import { assertModelSwitchSession } from "../owned-model-switch.ts"
 
 useRuntimeFixtureCleanup()
+
+test("authorized stopped review route change recovers the same review, session and worktree after a lost acknowledgement", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = () => undefined
+  await review.round("start")
+  await advanceIntegrationReviews(f)
+  const stopped = review.current()
+  expect(stopped.state).toBe("stopped")
+  const session = f.sessions.get(stopped.sessionID!)!
+  Object.assign(session, { pendingInput: false, pendingPermissions: 0, pendingForms: 0 })
+  let switches = 0
+  f.host.switchModel = async (input) => {
+    await input.confirm()
+    assertModelSwitchSession(session, input)
+    switches++
+    session.model = input.to
+    throw new Error("native acknowledgement lost after commit")
+  }
+  const to = { providerID: "openai", id: "gpt-6.1-sol", variant: "high" }
+  const command = {
+    requestID: "review-authorized-model",
+    action: "change-model",
+    reviewID: stopped.id,
+    expectedModel: stopped.model,
+    model: to,
+    reason: "Justin authorized Sol high for retained Auditors",
+  }
+  expect(await review.control.execute(command)).toMatchObject({ status: "review-model-changed" })
+  await review.control.execute(command)
+  expect(switches).toBe(1)
+  expect(review.current()).toMatchObject({
+    id: stopped.id,
+    sessionID: stopped.sessionID,
+    workspace: stopped.workspace,
+    state: "stopped",
+    round: stopped.round,
+    model: to,
+  })
+  const resumed = await review.round("resume", "Continue the same review on the authorized route.")
+  expect(resumed).toMatchObject({
+    sessionID: stopped.sessionID,
+    workspace: stopped.workspace,
+    round: stopped.round + 1,
+    model: to,
+  })
+  expect(creations(f)).toHaveLength(1)
+})
+
+for (const refused of ["busy", "foreign", "mismatch", "cancelled"] as const)
+  test(`stopped review model change refuses ${refused} without native delivery`, async () => {
+    const { f, plan } = await mergedCandidate()
+    const review = await stage(f, plan.id)
+    f.auditor.report = () => undefined
+    await review.round("start")
+    await advanceIntegrationReviews(f)
+    const stopped = review.current()
+    const session = f.sessions.get(stopped.sessionID!)!
+    Object.assign(session, { pendingInput: false, pendingPermissions: 0, pendingForms: 0 })
+    let sends = 0
+    f.host.switchModel = async () => {
+      sends++
+    }
+    if (refused === "busy") session.busy = true
+    if (refused === "foreign") session.metadata = { lazersIntegrationReviewID: "foreign" }
+    if (refused === "mismatch") session.model = { providerID: "foreign", id: "foreign" }
+    if (refused === "cancelled")
+      await f.runtime.command(
+        { requestID: "cancel-model-test", planID: plan.id, action: "cancel" },
+        "owner",
+      )
+    await expect(
+      review.control.execute({
+        requestID: "refused-review-model",
+        action: "change-model",
+        reviewID: stopped.id,
+        expectedModel: stopped.model,
+        model: { providerID: "openai", id: "gpt-6.1-sol", variant: "high" },
+        reason: "Explicit authorization does not override ownership or cancellation",
+      }),
+    ).rejects.toThrow()
+    expect(sends).toBe(0)
+    expect(review.current().model).toEqual(stopped.model)
+  })
 
 type F = ReturnType<typeof fixture>
 

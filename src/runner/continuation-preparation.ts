@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs"
+import { changedAttemptModel } from "./attempt-model.ts"
 import { sameModelSnapshot } from "./model-route.ts"
 
 import type { HostSession } from "./host.ts"
@@ -93,6 +94,7 @@ export class ContinuationPreparation {
       this.matchesWorkerInput,
     )
     let continuationPlan = plan
+    const changedModel = attempt ? changedAttemptModel(this.store, attempt) : undefined
     if (attempt) {
       try {
         const attemptPolicy = JSON.parse(attempt.policy) as {
@@ -111,6 +113,9 @@ export class ContinuationPreparation {
       } catch {
         // The retained attempt remains fail-closed if its route snapshot is malformed.
       }
+      if (changedModel) continuationPlan = { ...plan, model: JSON.stringify(changedModel) }
+      else if (this.store.latestTransition(plan.id, null, "PLAN_MODEL_CHANGED"))
+        continuationPlan = { ...plan, model: JSON.stringify(JSON.parse(attempt.policy).model) }
     }
     const effects = this.store.effects(plan.id)
     const stoppedRepair = Boolean(attempt && this.stoppedRepair(plan, node, attempt))
@@ -166,6 +171,7 @@ export class ContinuationPreparation {
       plan: continuationPlan,
       node,
       attempt,
+      model: changedModel,
       latestAttemptID: attempt?.id,
       commandTaskID: command.taskID,
       commandAttemptID: command.attemptID,

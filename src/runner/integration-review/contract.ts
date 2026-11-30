@@ -98,6 +98,16 @@ export const IntegrationReviewInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     requestID: RequestID,
+    action: z.literal("change-model"),
+    reviewID: ReviewID,
+    expectedModel: ModelPolicy,
+    model: ModelPolicy,
+    reason: Reason.describe(
+      "Explicit authorization for changing this stopped review's exact route; does not resume it.",
+    ),
+  }),
+  z.strictObject({
+    requestID: RequestID,
     action: z.literal("reject"),
     reviewID: ReviewID,
     reason: Reason,

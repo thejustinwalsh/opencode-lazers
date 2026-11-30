@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite"
 import { pendingTaskCancel } from "./task-cancel.ts"
+import { attemptModel } from "./attempt-model.ts"
 import { messageID, isRerunnableEffect } from "./runtime-helpers.ts"
 import type { CommandContext, StartupRecoveryAuthorization } from "./runtime-helpers.ts"
 import { type BaseReach } from "./integration-proof.ts"
 import type { HostSession } from "./host.ts"
-import { ModelPolicy, PlanInput } from "./schema.ts"
+import { PlanInput } from "./schema.ts"
 import type { NodeRow } from "./store.ts"
 import { matchesReviewInputAlias, parseReviewInputAlias } from "./review-input.ts"
 import { startupFailureSettlementFromReceipt } from "./startup-recovery.ts"
@@ -547,7 +548,7 @@ export class CommandsRecovery {
       )
         throw new Error("Review input worker assignment changed during native observation")
 
-      const policy = ModelPolicy.parse(JSON.parse(latest.policy).model)
+      const policy = attemptModel(this.store, latest)
       if (
         policy.providerID !== binding.model.providerID ||
         policy.id !== binding.model.id ||

@@ -1,9 +1,10 @@
 import type { RetainedRepairSeed } from "./runtime-helpers.ts"
 import { messageID, isCommitID } from "./runtime-helpers.ts"
+import { attemptModel } from "./attempt-model.ts"
 import { existsSync, realpathSync } from "node:fs"
 import { commitIsAncestor, gitAsync } from "./artifacts.ts"
 import type { HostSession } from "./host.ts"
-import { ModelPolicy, PlanInput } from "./schema.ts"
+import { PlanInput } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import { PlanMovedDuringCommand } from "./plan-commands.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
@@ -318,7 +319,7 @@ export class RetainedRepairPreparation {
         "Review input reconciliation must name the exact current running or verifying task attempt",
       )
 
-    const model = ModelPolicy.parse(JSON.parse(latest.policy).model)
+    const model = attemptModel(this.store, latest)
     const binding: ReviewInputBinding = {
       projectDirectory: this.directory,
       projectID: this.projectID,

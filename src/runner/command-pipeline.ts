@@ -12,6 +12,7 @@ import type {
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
 import { workerAgent } from "./worker-agent.ts"
+import { changePlanModel } from "./plan-model-change.ts"
 import {
   baseReachable,
   proofForArtifact,
@@ -282,6 +283,15 @@ export class CommandPipeline {
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
     const old = await this.admitCommandPlan(command, caller, admission)
+    if (command.action === "change-model")
+      return changePlanModel(
+        this.core,
+        command,
+        caller,
+        old,
+        this.validArchitect,
+        this.prepareResumeContinuation,
+      )
     const baseVersion = old.version
     // Only moving an attempt into the shared home reads that home's checkout as its source.
     if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)

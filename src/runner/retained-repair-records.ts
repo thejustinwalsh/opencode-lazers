@@ -1,4 +1,5 @@
 import type { RetainedRepairRecord } from "./runtime-helpers.ts"
+import { changedAttemptModel } from "./attempt-model.ts"
 import { sameModelSnapshot, sameNativeModel } from "./model-route.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import { fingerprint } from "../identity.ts"
@@ -81,6 +82,8 @@ export class RetainedRepairRecords {
     return model
   }
   retainedAttemptModel(plan: PlanRow, attempt: AttemptRow): ModelPolicy | undefined {
+    const changed = changedAttemptModel(this.store, attempt)
+    if (changed) return changed
     try {
       const policy = JSON.parse(attempt.policy) as {
         model?: unknown

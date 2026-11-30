@@ -39,6 +39,8 @@ export type TerminalWorkerContinuationFacts = {
       >
     | undefined
   latestAttemptID: string | undefined
+  /** Committed explicit route change; admission policy remains immutable. */
+  model?: ModelPolicy
   commandTaskID: string | undefined
   commandAttemptID: string | undefined
   caller: string
@@ -166,8 +168,8 @@ export function terminalWorkerContinuationProblem(
     return "Native worker session is not the owned attempt"
   if (
     !plan.model ||
-    !sameRoute(policyModel(attempt.policy), storedRoute(plan.model)) ||
-    !sameRoute(worker.model, policyModel(attempt.policy))
+    !sameRoute(facts.model ?? policyModel(attempt.policy), storedRoute(plan.model)) ||
+    !sameRoute(worker.model, facts.model ?? policyModel(attempt.policy))
   )
     return "Native worker route does not match the retained attempt policy"
   if (
