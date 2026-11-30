@@ -40,7 +40,7 @@ function topLevelIndex(tokens: Token[], target: string, start = 0) {
   return -1
 }
 
-function parameterBinding(parameter: Token[]) {
+function parameterBinding(parameter: Token[], context: SourceBindings) {
   const name = parameter[0]
   if (name?.kind !== "identifier") return
   const colon = topLevelIndex(parameter, ":")
@@ -53,6 +53,8 @@ function parameterBinding(parameter: Token[]) {
           .slice(colon + 1, typeEnd)
           .filter((token) => token.kind === "string" || token.kind === "template")
           .flatMap((token) => (token.value === undefined ? [] : [token.value]))
+  if (defaultValue >= 0)
+    values.push(...expressionValues(parameter.slice(defaultValue + 1), context))
   return { name: name.text, values }
 }
 
@@ -76,9 +78,18 @@ function staticString(token: Token | undefined) {
 }
 
 function functionBodyOpen(tokens: Token[], close: number) {
-  if (tokens[close + 1]?.text === "{") return close + 1
-  if (tokens[close + 1]?.text === "=>" && tokens[close + 2]?.text === "{") return close + 2
-  return -1
+  let next = close + 1
+  if (tokens[next]?.text === ":") next = namedReturnTypeEnd(tokens, next + 1)
+  if (tokens[next]?.text === "=>") next++
+  return tokens[next]?.text === "{" ? next : -1
+}
+
+/** A named return type (including arrays) may precede a method or arrow's body. */
+function namedReturnTypeEnd(tokens: Token[], start: number) {
+  let next = start
+  while (tokens[next]?.kind === "identifier" || [".", "[", "]"].includes(tokens[next]?.text ?? ""))
+    next++
+  return next
 }
 
 function isParameterList(tokens: Token[], open: number, close: number, body: number) {
@@ -114,6 +125,8 @@ function parameterScopes(source: TokenizedSource) {
   const { tokens } = source
   const scopes = new Map<number, Map<string, Binding>>()
   const methodOpenParens = new Set<number>()
+  constantScopes(source, scopes)
+  const context = { source, scopes, methodOpenParens }
 
   for (let open = 0; open < tokens.length; open++) {
     if (tokens[open]!.text !== "(") continue
@@ -125,7 +138,7 @@ function parameterScopes(source: TokenizedSource) {
     if (bodyScope === undefined) continue
     methodOpenParens.add(open)
     for (const parameter of callArguments(tokens, open) ?? []) {
-      const binding = parameterBinding(parameter)
+      const binding = parameterBinding(parameter, context)
       if (binding) bind(scopes, bodyScope, binding.name, binding.values)
     }
   }
@@ -142,7 +155,6 @@ function constantScopes(source: TokenizedSource, scopes: Map<number, Map<string,
 
 function sourceBindings(source: TokenizedSource): SourceBindings {
   const { scopes, methodOpenParens } = parameterScopes(source)
-  constantScopes(source, scopes)
   return { source, scopes, methodOpenParens }
 }
 

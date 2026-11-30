@@ -103,6 +103,8 @@ function scopeToken(
 
 function nextScannerToken(scanner: ReturnType<typeof createScanner>, previous: Token | undefined) {
   const kind = scanner.scan()
+  if (kind === SyntaxKind.PrivateIdentifier && scanner.getTokenStart() === scanner.getTokenEnd())
+    return scanner.reScanHashToken()
   return kind === SyntaxKind.SlashToken && canStartRegex(previous)
     ? scanner.reScanSlashToken()
     : kind

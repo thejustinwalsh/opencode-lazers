@@ -31,22 +31,19 @@ const sources: Record<string, { columns: Columns; key: string[]; detail?: Column
   "trajectory.transcript": { columns: trajectoryTranscriptColumns, key: ["id"] },
 }
 let active = false
+const longStep = {
+  ref: "step:long",
+  kind: "assistant-step",
+  message_id: "long",
+  at: rows["trajectory.attempts"]![0]!.started_at,
+  completed_at: rows["trajectory.attempts"]![0]!.last_event_at,
+  sort_at: rows["trajectory.attempts"]![0]!.started_at,
+  sort_key: "long",
+  attempt_id: "a",
+}
 const streams = streamAnswers(sources, (open) => {
   let items = rows[open.source] ?? []
-  if (open.source === "trajectory.events" && active)
-    items = [
-      ...items,
-      {
-        ref: "step:long",
-        kind: "assistant-step",
-        message_id: "long",
-        at: rows["trajectory.attempts"]![0]!.started_at,
-        completed_at: rows["trajectory.attempts"]![0]!.last_event_at,
-        sort_at: rows["trajectory.attempts"]![0]!.started_at,
-        sort_key: "long",
-        attempt_id: "a",
-      },
-    ]
+  if (open.source === "trajectory.events" && active) items = [...items, longStep]
   const kinds = open.filter.kinds as string[] | undefined
   if (kinds) items = items.filter((row) => kinds.includes(String(row.kind)))
   return items

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { discoverRecordedTransitions } from "./recorded-transitions.ts"
+import { tokensOf } from "./source-tokens.ts"
 
 const fixture = async (name: string) => ({
   path: name,
@@ -48,6 +49,44 @@ test("regular-expression literals do not hide following persistence producers", 
   expect(discoverRecordedTransitions([source])).toContain("AFTER_REGEX_EVENT")
 })
 
+test("JSX text with a standalone hash does not hide later persistence producers", () => {
+  const source = {
+    path: "jsx-hash.tsx",
+    source: `
+      const target = <span> · PR #{pull().number}</span>
+      store.record("plan", "task", "AFTER_JSX_HASH_EVENT")
+    `,
+  }
+
+  expect(discoverRecordedTransitions([source])).toContain("AFTER_JSX_HASH_EVENT")
+})
+
+test("a standalone hash in JSX text is emitted and scanning continues", () => {
+  const { tokens } = tokensOf("const line = <span>PR #{pull().number}</span>;")
+
+  expect(tokens.map((token) => token.text)).toEqual([
+    "const",
+    "line",
+    "=",
+    "<",
+    "span",
+    ">",
+    "PR",
+    "#",
+    "{",
+    "pull",
+    "(",
+    ")",
+    ".",
+    "number",
+    "}",
+    "</",
+    "span",
+    ">",
+    ";",
+  ])
+})
+
 test("constant lookup respects source and lexical bindings", async () => {
   const sources = await Promise.all([
     fixture("src/runner/outcome-delivery.ts"),
@@ -66,4 +105,44 @@ test("raw SQL inserts into runner_transitions contribute their literal event", a
 
   expect(discoverRecordedTransitions([source])).toContain("RAW_SQL_EVENT")
   expect(discoverRecordedTransitions([source])).not.toContain("PRIVATE_API_KEY")
+})
+
+test("typed wrapper returns keep event parameter unions in the method body scope", () => {
+  expect(
+    discoverRecordedTransitions([
+      {
+        path: "typed-wrapper.ts",
+        source: `
+          class Recorder {
+            append(event: "TYPED_WRAPPER_EVENT"): Recorded[] {
+              store.record("plan", "task", event)
+              return []
+            }
+          }
+        `,
+      },
+    ]),
+  ).toEqual(["TYPED_WRAPPER_EVENT"])
+})
+
+test("default event parameters resolve their lexical constant without leaking across sources", () => {
+  expect(
+    discoverRecordedTransitions([
+      {
+        path: "default-wrapper.ts",
+        source: `
+          const DEFAULT_EVENT = "DEFAULT_WRAPPER_EVENT"
+          class Recorder {
+            append(event: string = DEFAULT_EVENT) {
+              store.record("plan", "task", event)
+            }
+          }
+        `,
+      },
+      {
+        path: "unrelated-default.ts",
+        source: `const DEFAULT_EVENT = "NOT_RECORDED"`,
+      },
+    ]),
+  ).toEqual(["DEFAULT_WRAPPER_EVENT"])
 })

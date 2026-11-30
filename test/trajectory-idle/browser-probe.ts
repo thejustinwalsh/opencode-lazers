@@ -3,6 +3,7 @@ import solid from "vite-plugin-solid"
 import { mkdtemp, readFile, rm, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { messageRows } from "../../src/streams/sources/trajectory-host.ts"
 import { ORIGIN, MINUTE, idleMessages, rawTranscript, sessionID } from "./fixture.ts"
 
@@ -82,7 +83,7 @@ try {
       write: false,
       minify: false,
       lib: {
-        entry: resolve("test/trajectory-idle/browser-entry.ts"),
+        entry: fileURLToPath(new URL("./browser-entry.ts", import.meta.url)),
         name: "IdleProbe",
         formats: ["iife"],
       },
