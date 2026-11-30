@@ -233,6 +233,23 @@ export class AutomataEngine {
     })
   }
 
+  /** Run the input the session holds: OpenCode answers the same message id with the input it has. */
+  private async wake(run: AutomataRunRow) {
+    const { store, host, projectDirectory } = this.deps
+    const directory = run.directory ?? projectDirectory
+    const scratch = store.location(run.id)?.directory
+    await host.prompt({
+      sessionID: run.session_id,
+      messageID: run.message_id,
+      text: this.prompt(
+        run,
+        store.config(run.automata_id, run.revision),
+        scratch === directory ? undefined : scratch,
+      ),
+      directory,
+    })
+  }
+
   private prompt(run: AutomataRunRow, config: AutomataConfig, scratch?: string) {
     const { store } = this.deps
     const prior = store.priorRuns(run)
@@ -278,7 +295,7 @@ export class AutomataEngine {
   }
 
   private async observe(run: AutomataRunRow) {
-    const { store, host, projectDirectory } = this.deps
+    const { store } = this.deps
     const seen = await this.look(run)
     const decision = decideRun(run, seen)
     if (seen.found && seen.busyAt !== undefined && seen.busyAt >= (run.prompted_at ?? 0))
@@ -291,19 +308,7 @@ export class AutomataEngine {
           store.move(run.id, from, decision.to, { attention: decision.attention, error: null })
         else store.note(run.id, { attention: decision.attention, error: null })
         if (decision.wake && store.run(run.id)?.state === "running") {
-          // The same message id is the same input: this only wakes the session that holds input.
-          const directory = run.directory ?? projectDirectory
-          const scratch = store.location(run.id)?.directory
-          await host.prompt({
-            sessionID: run.session_id,
-            messageID: run.message_id,
-            text: this.prompt(
-              run,
-              store.config(run.automata_id, run.revision),
-              scratch === directory ? undefined : scratch,
-            ),
-            directory,
-          })
+          await this.wake(run)
           const current = store.run(run.id)
           if (current?.state === "stopping" || current?.state === "cancelled")
             await this.finishStop(current)
@@ -422,21 +427,10 @@ export class AutomataEngine {
     for (const child of children)
       if (child.executing) await host.interrupt(child.id)
       else await this.release(child.id, child.directory)
-    if (turn)
-      await host.interrupt(
-        run.session_id,
-        // Input that came after the stop runs once the run's turn is gone.
-        seen.pending.some((input) => !own(input) && input.createdAt > since),
-      )
+    if (turn) await host.interrupt(run.session_id)
     if (seen.cutOff && !seen.pending.some((input) => input.kind === "move"))
       // Repeating input the session already took only wakes it, and nothing below it.
-      if (await host.took(run.session_id, run.message_id))
-        await host.prompt({
-          sessionID: run.session_id,
-          messageID: run.message_id,
-          text: this.prompt(run, this.deps.store.config(run.automata_id, run.revision)),
-          directory: seen.directory,
-        })
+      if (await host.took(run.session_id, run.message_id)) await this.wake(run)
       else await this.release(run.session_id, seen.directory)
     const left = await this.look(run)
     if (!left.found) return { clear: true, cutOff: false }
@@ -444,15 +438,21 @@ export class AutomataEngine {
     const before = new Set([...withdrawn, ...seen.pending.map((input) => input.id)])
     if (left.pending.some((input) => own(input) && !before.has(input.id)))
       return this.halt(run, before)
-    return {
-      clear:
-        !left.pending.some(own) &&
-        !(left.busy && later === undefined) &&
-        !left.cutOff &&
-        !left.jobs.some((job) => mine(job.startedAt)) &&
-        !left.children.some((child) => mine(child.createdAt)),
-      cutOff: seen.cutOff,
-    }
+    const clear =
+      !left.pending.some(own) &&
+      !(left.busy && later === undefined) &&
+      !left.cutOff &&
+      !left.jobs.some((job) => mine(job.startedAt)) &&
+      !left.children.some((child) => mine(child.createdAt))
+    // The interrupt left input that came after the stop held. It runs once the run's turn is gone.
+    if (
+      !left.busy &&
+      !left.pending.some(own) &&
+      left.pending.some((input) => input.kind === "input" && !own(input) && input.createdAt > since)
+    )
+      if (await host.took(run.session_id, run.message_id)) await this.wake(run)
+      else await host.interrupt(run.session_id, true)
+    return { clear, cutOff: seen.cutOff }
   }
 
   /**

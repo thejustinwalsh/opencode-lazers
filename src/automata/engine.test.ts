@@ -889,6 +889,41 @@ describe("stopping a run's own work", () => {
     expect(session.busy).toBe(true)
   })
 
+  test("a person's message the interrupt left held is run; one from before the stop is not", async () => {
+    for (const [createdAt, taken, expected] of [
+      [NINE + 10, true, "prompt"],
+      [NINE + 10, false, "interrupt"],
+      [NINE - 10, true, undefined],
+    ] as const) {
+      const f = fixture()
+      const id = await f.create()
+      const run = await dispatch(f, id)
+      const observe = f.host.observe.bind(f.host)
+      let held = false
+      f.host.observe = async (target) => {
+        const seen = await observe(target)
+        return seen.found && held
+          ? { ...seen, pending: [{ id: "msg_person", kind: "input", createdAt }] }
+          : seen
+      }
+      const interrupts: (boolean | undefined)[] = []
+      const interrupt = f.host.interrupt.bind(f.host)
+      // It lands after the stop read the session and before the turn is gone.
+      f.host.interrupt = async (target: string, resume?: boolean) => {
+        held = true
+        interrupts.push(resume)
+        await interrupt(target)
+      }
+      f.host.took = async () => taken
+      f.host.calls.length = 0
+      await f.operations.stop(run.id)
+      expect(f.runs(id)[0]!.state).toBe("cancelled")
+      expect(f.host.calls).not.toContain("cancel msg_person")
+      expect(f.host.calls.includes(`prompt ${run.message_id}`)).toBe(expected === "prompt")
+      expect(interrupts).toEqual(expected === "interrupt" ? [undefined, true] : [undefined])
+    }
+  })
+
   test("a message the session had not taken is withdrawn, and the folder is then free", async () => {
     const f = fixture()
     const id = await f.create({ location: { kind: "on-demand" } })
