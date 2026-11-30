@@ -191,6 +191,44 @@ test("the rendered split tracks repeated input, cancels capture, and persists on
   })
 })
 
+test("the splitter follows the pointer and arrow keys in a right-to-left window", () => {
+  withDashboard((fixture, container) => {
+    container.style.direction = "rtl"
+    fixture.command.run()
+    fixture.show()
+    const grid = container.querySelector<HTMLElement>(".lazers-dashboard-split")!
+    const divider = container.querySelector<HTMLElement>(".lazers-dashboard-divider")!
+    const value = () => divider.getAttribute("aria-valuenow")
+    grid.getBoundingClientRect = () => ({ left: 20, right: 820, width: 800 }) as DOMRect
+    // Grid columns start from the right: 55% of 800 puts the divider's right edge at 380.
+    divider.getBoundingClientRect = () => ({ left: 372, right: 380 }) as DOMRect
+    divider.setPointerCapture = () => {}
+    divider.hasPointerCapture = () => false
+    const pointer = (type: string, clientX: number) =>
+      divider.dispatchEvent(
+        new dom.PointerEvent(type, {
+          button: 0,
+          clientX,
+          pointerId: 1,
+        }) as unknown as Event,
+      )
+    pointer("pointerdown", 374)
+    pointer("pointermove", 374)
+    expect(value()).toBe("55")
+    pointer("pointermove", 294)
+    expect(value()).toBe("65")
+    pointer("pointerup", 294)
+    key(divider, "ArrowLeft")
+    expect(value()).toBe("70")
+    key(divider, "ArrowRight")
+    expect(value()).toBe("65")
+    key(divider, "Home")
+    expect(value()).toBe("25")
+    key(divider, "End")
+    expect(value()).toBe("75")
+  })
+})
+
 test("disposal cancels a dialog before the host mounts it", () => {
   withDashboard((fixture, container) => {
     fixture.command.run()

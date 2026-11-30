@@ -15,24 +15,28 @@ test("a linear axis is the identity on percent", () => {
   expect(axis.idle).toEqual([])
 })
 
-test("only stretches of a minute or more without activity compress", () => {
-  const axis = buildAxis(10 * MIN, [0, 30_000, 59_000, 2 * MIN, 9 * MIN], true)
+test("only explicit proven idle stretches of a minute or more compress", () => {
+  const axis = buildAxis(10 * MIN, [
+    { startMs: 59_000, endMs: 2 * MIN },
+    { startMs: 3 * MIN, endMs: 9 * MIN },
+  ])
   expect(axis.idle).toEqual([
     { startMs: 59_000, endMs: 2 * MIN },
-    { startMs: 2 * MIN, endMs: 9 * MIN },
+    { startMs: 3 * MIN, endMs: 9 * MIN },
   ])
-  expect(buildAxis(10 * MIN, [0, 30_000, 59_000, 100_000], true).idle).toEqual([])
-  expect(buildAxis(10 * MIN, [0, 9 * MIN], false).idle).toEqual([])
+  expect(buildAxis(10 * MIN, [{ startMs: 0, endMs: 59_000 }]).idle).toEqual([])
+  expect(buildAxis(10 * MIN, []).idle).toEqual([])
 })
 
 test("compression is monotonic, keeps endpoints and shrinks idle below its real share", () => {
-  const axis = buildAxis(10 * MIN, [0, 30_000, 9 * MIN, 9 * MIN + 30_000, 10 * MIN], true)
+  const axis = buildAxis(10 * MIN, [{ startMs: 30_000, endMs: 9 * MIN }])
   expect(axis.place(0)).toBe(0)
   expect(axis.place(10 * MIN)).toBe(100)
   let previous = -1
   for (let at = 0; at <= 10 * MIN; at += 5_000) {
     expect(axis.place(at)).toBeGreaterThanOrEqual(previous)
     previous = axis.place(at)
+    expect(axis.elapsed(axis.place(at))).toBeCloseTo(at, 6)
   }
   expect(axis.idle).toEqual([{ startMs: 30_000, endMs: 9 * MIN }])
   const shown = axis.place(9 * MIN) - axis.place(30_000)
@@ -79,7 +83,12 @@ test("idle breaks and every mark are placed by the same transform", () => {
     checks: [],
     firstAttemptAt: origin,
   }
-  const timeline = buildTimeline(recorded, null, [origin + 10_000, origin + 6 * MIN], true)
+  const timeline = buildTimeline(
+    recorded,
+    null,
+    [origin + 10_000, origin + 6 * MIN],
+    [{ startMs: origin + 10_000, endMs: origin + 6 * MIN }],
+  )
   expect(timeline.breaks).toHaveLength(1)
   const idle = timeline.breaks![0]!
   expect(idle.label).toBe("5m50s idle")
@@ -92,6 +101,6 @@ test("idle breaks and every mark are placed by the same transform", () => {
   const segment = timeline.attempts[0]!.segments[0]!
   expect(timeline.axis!.place(6 * MIN + 30_000)).toBeCloseTo(segment.left + segment.width, 6)
   // Without compression the same marks are placed linearly.
-  const linear = buildTimeline(recorded, null, [origin + 6 * MIN], false)
+  const linear = buildTimeline(recorded, null, [origin + 6 * MIN])
   expect(linear.breaks).toEqual([])
 })

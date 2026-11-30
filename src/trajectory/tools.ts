@@ -20,8 +20,8 @@ type ToolContext = Pick<Plugin.Context, "permission" | "tool">
  * The task's summary (task, plans, attempts, effort, coverage, privacy: `summary.ts`, stored rows
  * only) and one window of its timeline (`trajectory.events`, the stream the Trajectory panel
  * reads), read on the server with the tool's own permission check. The continuation is the edge:
- * the `ref` of the last row, which the next call reads from (a stream anchored on a key starts at
- * it).
+ * the `ref` of the last row, which the next call reads from. A short start-anchored window may
+ * include earlier rows; the continuation discards everything through its marker.
  *
  * `schemaVersion` 2: the sections of version 1 (the pre-stream read) under the same names, with
  * three differences an old reader would see. Events are `trajectory.events` rows, not the old
@@ -108,9 +108,12 @@ async function readTrajectoryWindow(
       // Rows of the timeline before this page: the exact count the source keeps.
       let before = typeof stream.before === "number" ? stream.before : 0
       if (input.cursor) {
-        if (rows[0]?.ref !== input.cursor) throw new Error("Invalid trajectory cursor")
-        rows.shift()
-        before++
+        const marker = rows.findIndex((row) => row.ref === input.cursor)
+        if (marker < 0) throw new Error("Invalid trajectory cursor")
+        // Start anchors backfill at the tail. Those earlier rows and the marker belong to the
+        // preceding pages, not this continuation; keep their exact count for page and total.
+        rows.splice(0, marker + 1)
+        before += marker + 1
       }
       const events = rows.slice(0, input.limit)
       const more = rows.length > input.limit

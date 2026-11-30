@@ -21,6 +21,7 @@ import {
   trajectoryTranscriptRef,
 } from "./streams.ts"
 import { checkKey, detailedChecks, reportEffortSchema } from "./projection.ts"
+import { idleStreamsReady } from "./idle-coverage.ts"
 import type {
   RecordedAttempt,
   RecordedCheck,
@@ -81,6 +82,8 @@ export type PanelData = {
   partial: boolean
   /** The selected attempt's message text has not arrived yet. */
   loadingTranscript: boolean
+  /** Every stored track is loaded/current; native per-session idle proof is still required. */
+  idleCoverageReady?: boolean
   loading: boolean
   stale: boolean
   error: string
@@ -419,8 +422,34 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     return { report, checkList, attemptList }
   }
 
-  const attemptOf = (items: readonly TrajectoryAttempt[], session: string) =>
-    items.find((attempt) => attempt.sessionID === session)
+  /** Merge the current windows and selected detail once, preserving arrival order on time ties. */
+  function windowEvents(
+    value: Bundle | undefined,
+    id: string,
+    attempts: TrajectoryAttempt[],
+    selected: Selection | null,
+  ) {
+    if (!value) return []
+    const merged = new Map<string, TrajectoryEvent>()
+    const put = (event: TrajectoryEvent) =>
+      merged.set(event.id, { ...merged.get(event.id), ...event })
+    for (const item of value.timeline.items()) put(eventFromRow(rowOf(item), id))
+    const session = value.sessionOf()?.sessionID
+    const attempt = session ? attempts.find((item) => item.sessionID === session) : undefined
+    for (const item of value.transcript()?.items() ?? [])
+      put(eventFromTranscript(rowOf(item), attempt))
+    const detailed = value.detail()?.items()[0]
+    const full = detailed ? eventFromDetail(rowOf(detailed).detail) : undefined
+    if (full && selected?.kind === "event") {
+      const existing = merged.get(selected.id)
+      const key = existing?.id ?? full.id
+      merged.set(key, { ...full, ...existing, id: key })
+    }
+    // Array.sort is stable: equal (including untimed) events keep the map's insertion order.
+    return [...merged.values()].sort(
+      (a, b) => (a.at ?? Number.POSITIVE_INFINITY) - (b.at ?? Number.POSITIVE_INFINITY),
+    )
+  }
 
   const data = createMemo((): PanelData => {
     const id = taskID()
@@ -433,30 +462,8 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const attemptList = built.attemptList ?? []
     const timelineRows = value?.timeline.items() ?? []
     const transcript = value?.transcript()
-    const merged = new Map<string, TrajectoryEvent>()
-    const put = (event: TrajectoryEvent) =>
-      merged.set(event.id, { ...merged.get(event.id), ...event })
-    for (const item of timelineRows) put(eventFromRow(rowOf(item), id ?? ""))
-    for (const item of transcript?.items() ?? []) {
-      const session = value?.sessionOf()?.sessionID
-      put(eventFromTranscript(rowOf(item), session ? attemptOf(attemptList, session) : undefined))
-    }
     const selected = selection()
-    const detailed = value?.detail()?.items()[0]
-    const full = detailed ? eventFromDetail(rowOf(detailed).detail) : undefined
-    if (full && selected?.kind === "event") {
-      const existing = merged.get(selected.id)
-      const key = existing?.id ?? full.id
-      merged.set(key, { ...full, ...existing, id: key })
-    }
-    const ordered = [...merged.values()]
-      .map((event, index) => ({ event, index }))
-      .sort(
-        (a, b) =>
-          (a.event.at ?? Number.POSITIVE_INFINITY) - (b.event.at ?? Number.POSITIVE_INFINITY) ||
-          a.index - b.index,
-      )
-      .map(({ event }) => event)
+    const ordered = windowEvents(value, id ?? "", attemptList, selected)
     const count = (side: number | "more") => (typeof side === "number" ? side : 0)
     const errors = [
       choices.error(),
@@ -512,6 +519,8 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
         count(value?.timeline.after() ?? 0),
       partial: value ? value.timeline.before() !== 0 || value.timeline.after() !== 0 : false,
       loadingTranscript: transcript ? !transcript.loaded() : false,
+      idleCoverageReady:
+        !error && idleStreamsReady([value?.timeline, value?.attempts, value?.checks, transcript]),
       // Before a task is chosen the panel is loading until the task choices answer, so it never
       // says "no tasks" for a list that has not arrived.
       loading:

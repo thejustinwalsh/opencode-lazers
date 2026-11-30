@@ -15,7 +15,7 @@ export type GuiStreamOptions<F> = {
   anchor?: StreamAnchorInput
 }
 
-export type ChangedEvent = { stream: string; seq: number } | "resync"
+export type ChangedEvent = { stream: string; seq: number } | "disconnected" | "resync"
 
 /** What the stream needs from the server; `rpcStreamsTransport` is the plugin RPC one. */
 export type StreamsTransport = {
@@ -32,7 +32,7 @@ export type StreamsTransport = {
   read(stream: string): Promise<StreamFrame>
   touch(stream: string): Promise<{ alive: boolean }>
   close(stream: string): Promise<void>
-  /** Pushed notifications; `"resync"` after the event stream was lost and resubscribed. */
+  /** Pushed notifications, including loss and resubscription of the event stream. */
   onChanged(listener: (event: ChangedEvent) => void): () => void
 }
 
@@ -45,6 +45,8 @@ export type GuiStream<C extends Columns> = {
   error: Accessor<Error | undefined>
   /** The first frame of the current options has arrived; false again while a reopen is pending. */
   loaded: Accessor<boolean>
+  /** A frame is loaded and event delivery has not lapsed since its last successful refresh. */
+  fresh: Accessor<boolean>
   /** Move the window by items; the new frame replaces `items`. */
   slide(delta: number): void
   seek(anchor: StreamAnchorInput): void
@@ -81,6 +83,7 @@ export function createStream<F, C extends Columns>(
   const [revision, setRevision] = createSignal(0)
   const [error, setError] = createSignal<Error | undefined>(undefined)
   const [loaded, setLoaded] = createSignal(false)
+  const [fresh, setFresh] = createSignal(false)
   let controls: { slide(delta: number): void; seek(anchor: StreamAnchorInput): void } | undefined
   onCleanup(() => {
     batch(() => {
@@ -90,6 +93,7 @@ export function createStream<F, C extends Columns>(
       setRevision(0)
       setError(undefined)
       setLoaded(false)
+      setFresh(false)
     })
   })
 
@@ -107,6 +111,8 @@ export function createStream<F, C extends Columns>(
     }
     let current: Opening | undefined
     let closed = false
+    // A request issued before a lost subscription cannot confirm coverage for its replacement.
+    let connection: object | undefined = {}
 
     const currentOpening = (opening: Opening) => !closed && current === opening && !opening.retired
 
@@ -116,30 +122,38 @@ export function createStream<F, C extends Columns>(
     }
 
     const apply = (opening: Opening, frame: StreamFrame) => {
-      if (!currentOpening(opening) || frame.seq <= opening.applied) return
-      opening.applied = frame.seq
-      opening.failed = false
-      if (frame.anchor) opening.anchor = frame.anchor
+      if (frame.seq <= opening.applied) return
       const bytes = base64ToBytes(frame.data)
       const decoded = readFrame(bytes.buffer, bytes.byteOffset, columns)
-      batch(() => {
-        setItems(Array.from({ length: decoded.header.count }, (_, i) => decoded.row(i) as Row<C>))
-        setBefore(decoded.header.before)
-        setAfter(decoded.header.after)
-        setRevision(decoded.header.revision)
-        setError(undefined)
-        setLoaded(true)
-      })
+      opening.applied = frame.seq
+      if (frame.anchor) opening.anchor = frame.anchor
+      setItems(Array.from({ length: decoded.header.count }, (_, i) => decoded.row(i) as Row<C>))
+      setBefore(decoded.header.before)
+      setAfter(decoded.header.after)
+      setRevision(decoded.header.revision)
+      setLoaded(true)
+    }
+
+    const confirm = (opening: Opening, requested: typeof connection) => {
+      if (!requested || requested !== connection) return
+      // The server may return the already-applied frame if nothing changed.
+      opening.failed = false
+      setError(undefined)
+      setFresh(true)
     }
 
     const guard = async (opening: Opening, call: () => Promise<StreamFrame>) => {
+      const requested = connection
       try {
         const frame = await call()
         if (!currentOpening(opening)) {
           retire(opening)
           return
         }
-        apply(opening, frame)
+        batch(() => {
+          apply(opening, frame)
+          confirm(opening, requested)
+        })
       } catch (failure) {
         if (!currentOpening(opening)) {
           retire(opening)
@@ -168,6 +182,7 @@ export function createStream<F, C extends Columns>(
       }
       current = opening
       setLoaded(false)
+      setFresh(false)
       if (previous) retire(previous)
       void guard(opening, async () => {
         const frame = await transport.open({
@@ -194,17 +209,26 @@ export function createStream<F, C extends Columns>(
         void guard(opening, () => transport.seek(opening.stream, anchor))
       },
     }
+    const readChanged = (opening: Opening) => {
+      void guard(opening, () => transport.read(opening.stream))
+    }
+    const resync = (opening: Opening | undefined) => {
+      connection = {}
+      setFresh(false)
+      if (!opening) return
+      if (opening.opened) readChanged(opening)
+      else start(opening.anchor)
+    }
     const off = transport.onChanged((event) => {
       const opening = current
-      if (event === "resync" && opening?.failed && !opening.opened) {
-        start(opening.anchor)
+      if (event === "disconnected") {
+        connection = undefined
+        setFresh(false)
         return
       }
-      if (
-        opening?.opened &&
-        (event === "resync" || (event.stream === opening.stream && event.seq > opening.applied))
-      )
-        void guard(opening, () => transport.read(opening.stream))
+      if (event === "resync") return resync(opening)
+      if (opening?.opened && event.stream === opening.stream && event.seq > opening.applied)
+        readChanged(opening)
     })
     const lease = setInterval(() => {
       const opening = current
@@ -238,6 +262,7 @@ export function createStream<F, C extends Columns>(
     revision,
     error,
     loaded,
+    fresh,
     slide: (delta) => controls?.slide(delta),
     seek: (anchor) => controls?.seek(anchor),
   }
@@ -295,9 +320,19 @@ export function rpcStreamsTransport(
   }
   const listeners = new Set<(event: ChangedEvent) => void>()
   let subscription: AbortController | undefined
-  let subscribedBefore = false
+  let delivery: "initial" | "subscribed" | "disconnected" = "initial"
   const emit = (event: ChangedEvent) => {
     for (const listener of [...listeners]) listener(event)
+  }
+  const subscribed = () => {
+    const resync = delivery !== "initial"
+    delivery = "subscribed"
+    if (resync) emit("resync")
+  }
+  const disconnected = () => {
+    if (delivery === "disconnected") return
+    delivery = "disconnected"
+    emit("disconnected")
   }
   const listen = async (controller: AbortController) => {
     const lifetime = AbortSignal.any([signal, controller.signal])
@@ -308,8 +343,7 @@ export function rpcStreamsTransport(
         try {
           const source = rpc().events.subscribe("changed", { signal: lifetime })
           // A stream opened before the first subscription needs no resync; after a loss every one does.
-          if (subscribedBefore) emit("resync")
-          subscribedBefore = true
+          subscribed()
           for await (const event of source) {
             if (lifetime.aborted) break
             emit(event.data)
@@ -318,6 +352,7 @@ export function rpcStreamsTransport(
           // Resubscribe below; the first frame after it resyncs every stream.
         }
         if (lifetime.aborted) break
+        disconnected()
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer)
@@ -355,6 +390,7 @@ export function rpcStreamsTransport(
     onChanged(listener) {
       if (signal.aborted) return () => {}
       listeners.add(listener)
+      if (delivery === "disconnected") listener("disconnected")
       if (!subscription || subscription.signal.aborted) {
         subscription = new AbortController()
         void listen(subscription)

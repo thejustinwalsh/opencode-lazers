@@ -2,6 +2,8 @@ import { resolvePanelProject } from "../panel-project.ts"
 import { Store, bindPlugin, createKeyed, createLatest, usePanel } from "@opencode/plugin/gui"
 import type { PanelProps, SetupContext } from "@opencode/plugin/gui"
 import { Schema } from "effect"
+import { coveredIdle } from "./idle-coverage.ts"
+import { preserveAxisViewport } from "./axis-viewport.ts"
 import {
   For,
   Index,
@@ -496,15 +498,8 @@ function PanelView(
       },
       capturedAt(),
       trackTimes(loadedEvents()),
-      !value.partial && !value.loadingTranscript,
+      props.session.server.connected ? coveredIdle(value) : [],
     )
-  })
-  // The time in view: the stream windows move to it.
-  createEffect(() => {
-    const line = timeline()
-    if (!line || line.origin === null) return setViewRange(undefined)
-    const from = line.origin + pan() * line.durationMs
-    setViewRange({ from, to: from + line.durationMs / zoom() })
   })
   const attemptStates = createMemo(
     () => new Map((report()?.attempts ?? []).map((attempt) => [attempt.id, attempt.state])),
@@ -794,21 +789,6 @@ function PanelView(
   // A memo, so saving the zoom preference (which re-notifies `selectedAttempt`) cannot reset it.
   const selectedAttemptID = createMemo(() => selectedAttempt()?.id)
   const selectedReviewPath = createMemo(() => eventReviewPath(selectedEvent()))
-  createEffect(
-    on(
-      selectedAttemptID,
-      () => {
-        if (zoom() === 1) return
-        setZoom(1)
-        setPan(0)
-        save({ zoom: 1 })
-        queueMicrotask(() => {
-          if (timelineScroll) timelineScroll.scrollLeft = 0
-        })
-      },
-      { defer: true },
-    ),
-  )
   /** Before the first measurement (and without layout) assume a typical narrow panel. */
   const trackFit = () => fitPx() || 240
   /** Zoom ceiling: the shortest event or gap becomes comfortably wide; the floor is fit. */
@@ -852,6 +832,15 @@ function PanelView(
     }
     queueMicrotask(applyPan)
   }
+  preserveAxisViewport({
+    timeline,
+    taskID: () => currentData()?.taskID,
+    view: () => ({ zoom: zoom(), scrollLeft: pan() * trackFit() * zoom() }),
+    fitPx: trackFit,
+    selectedAt: () => selectedEvent()?.at ?? selectedCheck()?.startedAt,
+    commit: commitView,
+    range: setViewRange,
+  })
   /** Zoom to `next`, keeping the time under `anchorPx` (from the track's left edge) in place. */
   const zoomTo = (next: number, anchorPx = trackFit() / 2) =>
     commitView(zoomAbout(currentView(), next, anchorPx, trackFit(), zoomCeiling()))
