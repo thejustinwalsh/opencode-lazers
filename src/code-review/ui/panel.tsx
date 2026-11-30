@@ -59,7 +59,7 @@ import {
 } from "./adapters/comparison-selection.ts"
 import { ReviewControls } from "./components/review-controls.tsx"
 import { readingImportance } from "./reading/importance.ts"
-import { createChangeTraversal } from "./reading/change-traversal.ts"
+import { createChangeSteps } from "./reading/change-steps.ts"
 import { ReadingFileRow } from "./reading/file-row.tsx"
 import { exactSymbolForRange } from "./sections/loading.ts"
 import { navigateToCorrectiveIntegration } from "./discussions/correction-navigation.ts"
@@ -498,7 +498,13 @@ export function ReviewPanel(
   })
 
   // Selection: a gutter selection from Pierre, or text selected in the code.
-  const traversal = createChangeTraversal()
+  const traversal = createChangeSteps({
+    session,
+    handle,
+    selection: () => selection(),
+    topPath: (h) => topPathOf(h) || lastTop,
+    begin: () => beginNavigation(true),
+  })
   const [selection, setSelection] = createSignal<CodeSelection>()
   createEffect(
     on(session, () => {
@@ -658,8 +664,10 @@ export function ReviewPanel(
   let navigationEpoch = 0
   const navigation = createNavigationArbiter()
   onCleanup(() => navigation.cancel())
-  const beginNavigation = () => {
+  /** A newer navigation supersedes the last; only Previous/Next keeps its reached region. */
+  const beginNavigation = (keepTraversal = false) => {
     navigationEpoch++
+    if (!keepTraversal) traversal.reset()
     return navigation.next()
   }
   createEffect(() => {
@@ -771,7 +779,7 @@ export function ReviewPanel(
     const top = topPathOf(h, ids)
     if (top && top !== lastTop) {
       lastTop = top
-      traversal.reset()
+      traversal.moved()
       save({ topPath: top })
     }
     saveReading()
@@ -779,35 +787,8 @@ export function ReviewPanel(
 
   // Next and previous change across files, from the row at the top of the view.
   const step = (direction: 1 | -1) => {
-    const s = session()
-    const h = handle()
-    if (!s || !h) return
-    const signal = beginNavigation()
+    void traversal.step(direction)
     if (untrack(() => view().target)) save({ target: null })
-    const picked = selection()
-    const topPath = topPathOf(h) || lastTop
-    const visible = h.visibleLine()
-    const origin =
-      picked ??
-      (visible && visible.itemID === topPath
-        ? {
-            path: visible.itemID,
-            side: visible.side === "deletions" ? ("base" as const) : ("head" as const),
-            startLine: visible.line,
-            endLine: visible.line,
-          }
-        : undefined)
-    void traversal.step({
-      session: s,
-      handle: h,
-      topPath,
-      selection: origin,
-      direction,
-      signal,
-      onTarget: setSelection,
-      isCurrent: () =>
-        !signal.aborted && session() === s && handle() === h && selection() === picked,
-    })
   }
   const jumpTo = (path: string) => {
     const s = session()
@@ -815,7 +796,6 @@ export function ReviewPanel(
     if (!s || !h) return
     const signal = beginNavigation()
     if (untrack(() => view().target)) save({ target: null })
-    traversal.reset()
     void s.ensureSource(path, signal)
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
