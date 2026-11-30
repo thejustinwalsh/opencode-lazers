@@ -353,6 +353,11 @@ export const schemaModules = {
     source: "src/context/repository-snapshots.ts",
     tables: ["context_repo_snapshots"],
   },
+  "context-source-search": {
+    generation: 1,
+    source: "src/context/search/store.ts",
+    tables: ["context_source_search_indexes", "context_source_search_facts"],
+  },
   observability: {
     generation: 1,
     source: "src/observability/source-revision.ts",

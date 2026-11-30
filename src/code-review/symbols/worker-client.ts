@@ -1,8 +1,9 @@
 import { Worker } from "node:worker_threads"
 import { workerURL } from "../../worker-url.ts"
-import type { SymbolWorkerRequest } from "./worker-protocol.ts"
-import { SymbolWorkerResponseSchema } from "./worker-protocol.ts"
+import type { SymbolWorkerBatchRequest, SymbolWorkerRequest } from "./worker-protocol.ts"
+import { SymbolWorkerBatchResponseSchema, SymbolWorkerResponseSchema } from "./worker-protocol.ts"
 import type { SymbolWorkerResult } from "./worker/index.ts"
+import type { SymbolWorkerBatchResult } from "./worker-protocol.ts"
 
 class SymbolWorkerError extends Error {
   constructor() {
@@ -20,6 +21,31 @@ export function runSymbolWorker(
   signal: AbortSignal,
   options: { workerFactory?: () => Worker } = {},
 ): Promise<SymbolWorkerResult> {
+  return runOwnedSymbolWorker(request, signal, options, (message) => {
+    const response = SymbolWorkerResponseSchema.safeParse(message)
+    return response.success && response.data.ok
+      ? { state: response.data.state, facts: response.data.facts }
+      : undefined
+  })
+}
+
+export function runSymbolWorkerBatch(
+  request: SymbolWorkerBatchRequest,
+  signal: AbortSignal,
+  options: { workerFactory?: () => Worker } = {},
+): Promise<SymbolWorkerBatchResult[]> {
+  return runOwnedSymbolWorker(request, signal, options, (message) => {
+    const response = SymbolWorkerBatchResponseSchema.safeParse(message)
+    return response.success && response.data.ok ? response.data.results : undefined
+  })
+}
+
+function runOwnedSymbolWorker<Result>(
+  request: SymbolWorkerRequest | SymbolWorkerBatchRequest,
+  signal: AbortSignal,
+  options: { workerFactory?: () => Worker },
+  decode: (message: unknown) => Result | undefined,
+): Promise<Result> {
   if (signal.aborted) return Promise.reject(cancelled())
   let worker: Worker
   try {
@@ -36,9 +62,7 @@ export function runSymbolWorker(
       signal.removeEventListener("abort", abort)
       worker.removeAllListeners()
     }
-    const settle = async (
-      result: ({ ok: true } & SymbolWorkerResult) | { ok: false; error: Error },
-    ) => {
+    const settle = async (result: { ok: true; value: Result } | { ok: false; error: Error }) => {
       if (settled) return
       settled = true
       cleanup()
@@ -48,23 +72,24 @@ export function runSymbolWorker(
         reject(new SymbolWorkerError())
         return
       }
-      if (result.ok) resolve(result)
+      if (result.ok) resolve(result.value)
       else reject(result.error)
     }
     const abort = () => {
       void settle({ ok: false, error: cancelled() })
     }
     worker.on("message", (message: unknown) => {
-      const response = SymbolWorkerResponseSchema.safeParse(message)
-      if (!response.success || !response.data.ok) {
+      let value: Result | undefined
+      try {
+        value = decode(message)
+      } catch {
+        value = undefined
+      }
+      if (value === undefined) {
         void settle({ ok: false, error: new SymbolWorkerError() })
         return
       }
-      void settle({
-        ok: true,
-        state: response.data.state,
-        facts: response.data.facts,
-      })
+      void settle({ ok: true, value })
     })
     worker.once("error", () => void settle({ ok: false, error: new SymbolWorkerError() }))
     worker.once("exit", () => {
