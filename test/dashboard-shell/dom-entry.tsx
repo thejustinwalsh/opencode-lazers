@@ -12,7 +12,7 @@ import { setupDashboard } from "../../src/dashboard/registration.tsx"
 import { detailsPaneStyles } from "../../src/details-pane.css.ts"
 import radarStyles from "../../src/radar/panel.css?inline"
 
-/** Model only the public host seam: deferred mount, native chrome and disposal. */
+/** Browser fixture for the public host seam: deferred mount, dialog chrome and disposal. */
 export function mountDashboard(container: HTMLElement) {
   let mount: (() => void) | undefined
   let unmount: (() => void) | undefined

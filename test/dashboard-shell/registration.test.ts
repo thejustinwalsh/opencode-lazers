@@ -19,7 +19,7 @@ await build({
     emptyOutDir: true,
     minify: false,
     lib: {
-      entry: fileURLToPath(new URL("./entry.tsx", import.meta.url)),
+      entry: fileURLToPath(new URL("./dom-entry.tsx", import.meta.url)),
       formats: ["es"],
       fileName: "entry",
     },
@@ -43,7 +43,7 @@ function installDom() {
 
 const restoreDom = installDom()
 const { mountDashboard } = await (
-  import(pathToFileURL(`${output}/entry.js`).href) as Promise<typeof import("./entry.tsx")>
+  import(pathToFileURL(`${output}/entry.js`).href) as Promise<typeof import("./dom-entry.tsx")>
 ).finally(restoreDom)
 
 function withDashboard(
