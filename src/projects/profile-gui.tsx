@@ -255,7 +255,9 @@ export function VerificationGroup(props: {
         description={
           <span class="lazers-projects-detail">
             <Show when={summary.error()}>
-              <span class="lazers-projects-refusal" role="alert">Setup status unavailable.</span>
+              <span class="lazers-projects-refusal" role="alert">
+                Setup status unavailable.
+              </span>
             </Show>
             <Show when={!summary.error() && !summary.loaded()}>
               <span class="lazers-projects-note">Loading setup status…</span>
@@ -276,8 +278,10 @@ export function VerificationGroup(props: {
                   <Show when={row().proofCounts.failed > 0}>
                     <span class="lazers-projects-note">
                       {row().proofCounts.failed} setup proof(s) failed
-                      {row().proofDate ? ` on ${new Date(row().proofDate!).toLocaleDateString()}` : ""}.
-                      This is historical proof, not current health.
+                      {row().proofDate
+                        ? ` on ${new Date(row().proofDate!).toLocaleDateString()}`
+                        : ""}
+                      . This is historical proof, not current health.
                     </span>
                   </Show>
                 </>
@@ -285,37 +289,37 @@ export function VerificationGroup(props: {
             </Show>
             <details>
               <summary>Advanced profile details</summary>
-            <Show when={view()?.active}>
-              {(active) => (
-                <>
-                  <span class="lazers-projects-note">
-                    Revision {active().revision}, set by {active().author.kind}{" "}
-                    {new Date(active().createdAt).toLocaleDateString()}: {active().reason}
-                  </span>
-                  <Show when={active().mapPreview}>
-                    {(map) => (
+              <Show when={view()?.active}>
+                {(active) => (
+                  <>
+                    <span class="lazers-projects-note">
+                      Revision {active().revision}, set by {active().author.kind}{" "}
+                      {new Date(active().createdAt).toLocaleDateString()}: {active().reason}
+                    </span>
+                    <Show when={active().mapPreview}>
+                      {(map) => (
+                        <span class="lazers-projects-note">
+                          Map: {map().files} files, {map().names} names, {map().tokens} tokens
+                        </span>
+                      )}
+                    </Show>
+                    <Revision revision={active()} />
+                  </>
+                )}
+              </Show>
+              <Show when={(view()?.history.length ?? 0) > 0}>
+                <div class="lazers-projects-detail">
+                  <span>Earlier revisions</span>
+                  <For each={view()?.history ?? []}>
+                    {(revision) => (
                       <span class="lazers-projects-note">
-                        Map: {map().files} files, {map().names} names, {map().tokens} tokens
+                        Revision {revision.revision}, set by {revision.author.kind}{" "}
+                        {new Date(revision.createdAt).toLocaleDateString()}: {revision.reason}
                       </span>
                     )}
-                  </Show>
-                  <Revision revision={active()} />
-                </>
-              )}
-            </Show>
-            <Show when={(view()?.history.length ?? 0) > 0}>
-              <div class="lazers-projects-detail">
-                <span>Earlier revisions</span>
-                <For each={view()?.history ?? []}>
-                  {(revision) => (
-                    <span class="lazers-projects-note">
-                      Revision {revision.revision}, set by {revision.author.kind}{" "}
-                      {new Date(revision.createdAt).toLocaleDateString()}: {revision.reason}
-                    </span>
-                  )}
-                </For>
-              </div>
-            </Show>
+                  </For>
+                </div>
+              </Show>
             </details>
             <Show when={problem()}>
               {(message) => (
