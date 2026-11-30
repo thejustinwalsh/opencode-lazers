@@ -6,6 +6,7 @@ import { TaskRepository } from "../storage.ts"
 import { registerAutomataAgent } from "./agent.ts"
 import { automataRoot, ownedRunFolder } from "./location.ts"
 import { AutomataStore } from "./store.ts"
+import { nativeHost } from "../runner/native.ts"
 import { registerStoppedTurns } from "./stopped-turns.ts"
 import { registerAutomataTool } from "./tool.ts"
 
@@ -34,10 +35,7 @@ function resolved(path: string) {
  * folder is temporary work of the Automata's project, so it gets no project core, identity, index
  * or scheduler of its own; the project's core drives the run.
  */
-export function registerRunLocation(
-  ctx: Pick<Plugin.Context, "agent" | "tool" | "permission" | "session">,
-  databasePath: string,
-) {
+export function registerRunLocation(ctx: Plugin.Context, databasePath: string) {
   return Effect.gen(function* () {
     const repository = yield* Effect.acquireRelease(
       Effect.sync(
@@ -49,7 +47,7 @@ export function registerRunLocation(
       (opened) => Effect.sync(() => opened.close()),
     )
     yield* registerAutomataAgent(ctx)
-    yield* registerStoppedTurns(ctx, repository)
+    yield* registerStoppedTurns(ctx, repository, nativeHost(ctx, repository).messages)
     // The tool finds its run by session, whichever project the Automata belongs to.
     yield* registerAutomataTool(ctx, new AutomataStore(repository))
   })

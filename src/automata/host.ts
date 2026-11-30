@@ -544,7 +544,7 @@ export function automataHost(
     async continuedAt(sessionID, stop) {
       let earliest: number | undefined
       for await (const message of sinceRun(sessionID, stop.messageID)) {
-        if (millis(message.time.created) < stop.since) break
+        if (stop.before === undefined && millis(message.time.created) < stop.since) break
         earliest = takenOver([message], stop, delegated) ?? earliest
       }
       return earliest

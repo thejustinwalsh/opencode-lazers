@@ -4,7 +4,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const roots: string[] = []
-afterEach(() => {
+const children = new Set<{ kill(): void; exited: Promise<number> }>()
+afterEach(async () => {
+  for (const child of children) child.kill()
+  await Promise.allSettled([...children].map((child) => child.exited))
+  children.clear()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -41,10 +45,13 @@ function processes(script: string) {
         stderr: "pipe",
       },
     )
+    children.add(child)
     const [output, errors] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ])
+    await child.exited
+    children.delete(child)
     const last = output.trim().split("\n").at(-1)
     if (!last?.startsWith("{")) throw new Error(`${step}: ${output}\n${errors}`)
     return JSON.parse(last) as Report
@@ -131,6 +138,32 @@ describe("who takes a stopped session over", () => {
       state: "cancelled",
       survived: true,
       outcome: "succeeded",
+    })
+  })
+})
+
+describe("retained Stop input binding", () => {
+  test("an original native child input taken after root Stop stays stopped", async () => {
+    expect(await processes("turn")("child-late-input")).toMatchObject({
+      child: 0,
+      childOutcome: "interrupted",
+      assignedAfterStop: true,
+    })
+  })
+  test("a compaction does not transfer the selected original request", async () => {
+    expect(await processes("turn")("compacted-stop")).toMatchObject({
+      state: "cancelled",
+      claimed: false,
+      run: 0,
+      outcome: "interrupted",
+    })
+  })
+  test("a failed interrupt of known stopped work prevents the model request", async () => {
+    expect(await processes("turn")("hook-stop-refused")).toMatchObject({
+      state: "cancelled",
+      claimed: false,
+      run: 0,
+      outcome: "failed",
     })
   })
 })

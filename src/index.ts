@@ -439,7 +439,7 @@ export default Plugin.define({
       yield* sectionEffect("setup:Automata", () =>
         Effect.gen(function* () {
           yield* registerAutomataAgent(ctx)
-          yield* registerStoppedTurns(ctx, repository)
+          yield* registerStoppedTurns(ctx, repository, core.host.messages)
           yield* registerAutomataTool(ctx, core.automata.store)
           yield* registerAutomataRpc(ctx, core.automata.operations, {
             id: projectID,

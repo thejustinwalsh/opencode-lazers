@@ -8,6 +8,14 @@
 | Base     | `473303e11`                                                              |
 | Brief    | `design/automata-implementation-brief.md`                                |
 
+## Current correction checks
+
+The parent took over the remaining Stop hook correction after `b501b2033`. Retained native input bindings now survive compaction, delayed original child admission, settlement and wall-clock changes. A known Stop failure prevents the model request. Later distinct human/LAZERS input and foreign workers remain free. See [the Stop correction](stop-hook-20261130.md).
+
+Final parent run: **317 pass, 0 fail** across Automata, streams and panel-project tests, including the 18 native cases. `bun run verify` exits 0 (122 existing warnings); 1,800 files typecheck. Logs: `/private/tmp/lz-automata-final-tests.log`, `/private/tmp/lz-automata-final-verify.log`. No live Desktop feature acceptance follows from these tests.
+
+The regular database contained **no `automata_*` tables** before integration. This is the feature's first installation there; prior candidate schemas ran only in temporary test databases.
+
 ## Review findings
 
 Dispositions of `design/reviews/automata-adversarial-20261130.md`.

@@ -71,7 +71,7 @@ const call = (name: string, input: object) =>
     [{}, "tool_calls"],
   ])
 const hang = () => new Promise<Response>(() => {})
-const crashing = step === "crash"
+const crashing = step === "crash" || step === "child-late-input"
 const go = join(root, "go")
 const until = async (done: () => boolean | Promise<boolean>) => {
   while (!(await done())) await Bun.sleep(10)
@@ -142,14 +142,44 @@ repository.atomic(installIntegrationReviewSchema)
 installAutomataSchema(repository)
 const store = new AutomataStore(repository)
 let ctx: Plugin.Context | undefined
+let clientReady: () => void
+const ready = new Promise<void>((resolve) => {
+  clientReady = resolve
+})
 const plugin = {
   id: "lazers",
   effect: (context: Plugin.Context) =>
     Effect.gen(function* () {
       ctx ??= context
       yield* registerAutomataAgent(context)
+      if (step === "compacted-stop" || step === "hook-stop-refused")
+        yield* context.session.hook("context", () =>
+          Effect.promise(async () => {
+            writeFileSync(join(root, "selected"), "")
+            await until(() => existsSync(go))
+          }),
+        )
       // Alone, the engine's own reading of the conversation has to end the turn.
-      if (step !== "unreachable") yield* registerStoppedTurns(context, repository)
+      if (step !== "unreachable")
+        yield* registerStoppedTurns(
+          step === "hook-stop-refused"
+            ? {
+                session: {
+                  ...context.session,
+                  interrupt: () => Effect.fail(new Error("Native stop refused")),
+                },
+              }
+            : context,
+          repository,
+          {
+            message: {
+              list: async (input) => {
+                await ready
+                return client.message.list(input)
+              },
+            },
+          },
+        )
     }),
 }
 const scope = Effect.runSync(Scope.make())
@@ -197,6 +227,7 @@ const client: OpenCodeClient = OpenCode.make({
   fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
     embedded.fetch(input instanceof Request ? input : new Request(input, init))) as typeof fetch,
 })
+clientReady!()
 const boot = async () => {
   await client.location.get({ location: { directory: project } })
   await until(() => ctx !== undefined)
@@ -299,6 +330,85 @@ if (step === "late") {
 }
 await boot()
 switch (step) {
+  case "child-late-input": {
+    const { engine } = engineOf(() => ({
+      interrupt: async () => {
+        throw new Error("unreachable")
+      },
+    }))
+    await start(engine)
+    await until(() => calls("run") > 0)
+    const child = await client.session.create({
+      parentID: run().session_id,
+      title: "Original native child",
+    })
+    const inputID = "msg_native_child_original"
+    await client.session.prompt({
+      sessionID: child.id,
+      id: inputID,
+      text: "CHILD-TASK",
+      resume: false,
+    })
+    await engine.stop(run().id)
+    await Bun.sleep(10)
+    await client.session.prompt({ sessionID: child.id, id: inputID, text: "CHILD-TASK" })
+    await until(
+      async () =>
+        calls("child") > 0 ||
+        (await client.session.get({ sessionID: child.id })).outcome === "interrupted",
+    )
+    const taken = await client.session.message.get({ sessionID: child.id, messageID: inputID })
+    finish({
+      childOutcome: (await client.session.get({ sessionID: child.id })).outcome,
+      assignedAfterStop: taken.time.created >= run().stopped_at!,
+    })
+    break
+  }
+  case "compacted-stop":
+  case "hook-stop-refused": {
+    const { engine } = engineOf(() => ({
+      interrupt: async () => {
+        throw new Error("unreachable")
+      },
+    }))
+    await start(engine)
+    await until(() => existsSync(join(root, "selected")))
+    await engine.stop(run().id)
+    if (step === "compacted-stop") {
+      const db = new Database(join(root, "opencode.db"))
+      const at = Date.now()
+      db.run(
+        "INSERT INTO session_message(id,session_id,type,seq,time_created,time_updated,data) VALUES(?,?,'compaction',(SELECT coalesce(max(seq),-1)+1 FROM session_message WHERE session_id=?),?,?,?)",
+        [
+          "msg_native_compacted",
+          run().session_id,
+          run().session_id,
+          at,
+          at,
+          JSON.stringify({
+            status: "completed",
+            reason: "manual",
+            summary: "Only original RUN-TASK; no new input",
+            time: { created: at },
+          }),
+        ],
+      )
+      // The fixture marker occupies a native message sequence; subsequent real publications
+      // must retain the same event/message ordering invariant.
+      db.run(
+        "UPDATE event_sequence SET seq=max(seq,(SELECT max(seq) FROM session_message WHERE session_id=?)) WHERE aggregate_id=?",
+        [run().session_id, run().session_id],
+      )
+      db.close()
+    }
+    writeFileSync(go, "")
+    await until(() => !claimed())
+    await engine.tick()
+    await until(ended)
+    finish({ outcome: (await client.session.get({ sessionID: run().session_id })).outcome })
+    break
+  }
+
   case "crash": {
     const { engine, tick } = engineOf()
     await start(engine)

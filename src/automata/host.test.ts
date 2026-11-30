@@ -563,3 +563,15 @@ test("failure reads the newest turn's own error, not an earlier turn's", async (
     }).host.failure("ses_run"),
   ).toBeUndefined()
 })
+
+test("exact stop input binding follows native order after the wall clock moves backward", async () => {
+  const { host } = scripted({
+    messages: [
+      { id: "msg_run", type: "user", time: { created: 90 } },
+      { id: "msg_new_person", type: "user", time: { created: 99 } },
+    ],
+  })
+  expect(await host.continuedAt("ses_run", { messageID: "msg_run", since: 100, before: [] })).toBe(
+    99,
+  )
+})
