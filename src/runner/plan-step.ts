@@ -573,6 +573,16 @@ export class PlanStep {
         await this.timed("step:cancelWorkers", () => this.cancelWorkers(plan!, fence))
         return
       }
+      const retryReady = active.some(
+        (attempt) =>
+          attempt.state === "verifying" &&
+          this.store.node(attempt.plan_id, attempt.task_id)?.state === "ready",
+      )
+      if (retryReady) {
+        // This plan was ranked for verification. Rank its new dispatch with other ready work.
+        this.requestRetick()
+        return
+      }
     }
     // Attempt advancement may have settled a cancellation since the first edge reconciliation.
     plan = this.reconcileCancelledDependencies(plan.id, fence)

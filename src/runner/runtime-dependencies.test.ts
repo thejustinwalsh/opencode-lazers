@@ -82,6 +82,36 @@ test("runtime dispatch breaks submission ties by plan order and shared ordinal o
   expect(actual).toEqual([f.tasks[0]!.id])
 })
 
+test("a verification retry returns to dispatch priority when it releases an overlapping reservation", async () => {
+  const f = fixture({
+    independent: true,
+    commit: true,
+    repair: true,
+    delayed: true,
+    checkCommand: (name) => (name === "repair" ? "exit 7" : "true"),
+    taskFiles: [{ name: "repair", path: "src/repair.txt", scope: ["src/**"] }],
+  })
+  const repairing = f.receipt.planID
+  await runPlan(f, repairing, "verification-priority-first")
+  await drive(f.runtime, 3)
+  const original = f.store.attempts(repairing)[0]!
+  expect(original.state).toBe("running")
+
+  const waitingTask = f.createTask("waiting", "src/waiting.txt", ["src/**"])
+  const waiting = f.store.submit(
+    { ...f.inputFor([waitingTask], { requestID: "verification-priority-waiter" }), priority: 0 },
+    "owner",
+  ).planID
+  await runPlan(f, waiting, "verification-priority-second")
+  expect(f.store.attempts(waiting)).toHaveLength(0)
+
+  f.completeWorker(original.session_id)
+  await drive(f.runtime, 12)
+  expect(f.store.attempts(waiting)).toMatchObject([{ state: "running" }])
+  expect(f.store.attempts(repairing)).toMatchObject([{ state: "failed" }])
+  expect(f.store.nodes(repairing)[0]?.state).toBe("ready")
+})
+
 test("afterPlans dispatches from combined integration while prerequisite cleanup is still pending", async () => {
   for (const childPriority of [10, 0]) {
     const f = fixture({
