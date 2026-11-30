@@ -1,6 +1,18 @@
 import { z } from "zod"
 import { ModelPolicy } from "../runner/schema.ts"
-import { ModelMappingSubject } from "./agent-ids.ts"
+import { ModelMappingSubject, ModelMappingSubjectKind, isAgentSubject } from "./agent-ids.ts"
+
+export const mappingSubjectFields = {
+  persona: ModelMappingSubject,
+  /** Omitted uses historical inference; explicit native-agent distinguishes colliding IDs. */
+  subjectKind: ModelMappingSubjectKind.optional(),
+}
+
+export function mappingSubjectKind(persona: string, kind?: ModelMappingSubjectKind) {
+  if (kind === "persona" && isAgentSubject(persona))
+    throw new Error(`Unknown worker persona "${persona}"`)
+  return isAgentSubject(persona, kind) ? "native-agent" : "persona"
+}
 
 export const ModelMappingTargetInputSchema = z.discriminatedUnion("scope", [
   z.strictObject({ scope: z.literal("shared") }),
@@ -21,7 +33,7 @@ const ModelMappingTargetSchema = z.discriminatedUnion("scope", [
 
 export const ModelMappingUpdateSchema = z.strictObject({
   target: ModelMappingTargetInputSchema,
-  persona: ModelMappingSubject,
+  ...mappingSubjectFields,
   expectedRevision: z.int().nonnegative(),
   /** Null removes an override while retaining its revision in history. */
   route: ModelPolicy.nullable(),
@@ -45,7 +57,7 @@ export const ModelMappingToolInput = z.preprocess(
 export const ModelMappingRecordSchema = z.strictObject({
   schemaVersion: z.literal(1),
   target: ModelMappingTargetSchema,
-  persona: ModelMappingSubject,
+  ...mappingSubjectFields,
   revision: z.int().positive(),
   route: ModelPolicy.nullable(),
   updatedAt: z.int().nonnegative(),
@@ -53,7 +65,7 @@ export const ModelMappingRecordSchema = z.strictObject({
 export type ModelMappingRecord = z.infer<typeof ModelMappingRecordSchema>
 
 export const ModelMappingResolutionInputSchema = z.strictObject({
-  persona: ModelMappingSubject,
+  ...mappingSubjectFields,
   taskID: z.uuid().optional(),
 })
 
@@ -66,7 +78,7 @@ export const ModelMappingResolutionSchema = z.discriminatedUnion("status", [
   z.strictObject({
     schemaVersion: z.literal(1),
     status: z.literal("assigned"),
-    persona: ModelMappingSubject,
+    ...mappingSubjectFields,
     personaLabel: z.string().min(1),
     route: ModelPolicy,
     provenance: ModelMappingProvenanceSchema,
@@ -74,7 +86,7 @@ export const ModelMappingResolutionSchema = z.discriminatedUnion("status", [
   z.strictObject({
     schemaVersion: z.literal(1),
     status: z.literal("unassigned"),
-    persona: ModelMappingSubject,
+    ...mappingSubjectFields,
     personaLabel: z.string().min(1),
     route: z.null(),
     provenance: z.null(),

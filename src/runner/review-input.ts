@@ -1,6 +1,5 @@
 import { workerHasBackgroundWork } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
 import { z } from "zod"
 import type { RunnerHostMessage, HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
@@ -75,6 +74,7 @@ export type ReviewInputBinding = {
   taskID: string
   attemptID: string
   sessionID: string
+  agentID: string
   workspace: string
   assignedMessageID: string
   reviewInputID: string
@@ -116,7 +116,7 @@ export function observeReviewInput(worker: HostSession, binding: ReviewInputBind
     worker.id !== binding.sessionID ||
     worker.projectID !== binding.projectID ||
     worker.directory !== binding.workspace ||
-    !isWorkerAgent(worker.agent) ||
+    worker.agent !== binding.agentID ||
     worker.archived ||
     worker.metadata?.lazersAttemptID !== binding.attemptID
   )

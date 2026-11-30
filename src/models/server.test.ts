@@ -927,6 +927,38 @@ test("registered tool and Desktop RPC share exact persisted mappings after setup
     } finally {
       db.close()
     }
+
+    const nativeWrite = {
+      sessionID: "ses-native",
+      target: { scope: "project" },
+      persona: "systems",
+      subjectKind: "native-agent",
+      expectedRevision: 0,
+      route: { ...project, id: "same-named-agent" },
+    }
+    expect(await Effect.runPromise(methods.configure(nativeWrite))).toMatchObject({
+      status: "updated",
+      mapping: {
+        persona: "systems",
+        subjectKind: "native-agent",
+        revision: 1,
+        route: nativeWrite.route,
+      },
+    })
+    expect(
+      await Effect.runPromise(methods.configure({ ...nativeWrite, route: null })),
+    ).toMatchObject({
+      status: "conflict",
+      currentRevision: 1,
+    })
+    expect(
+      await Effect.runPromise(
+        methods.configure({ ...nativeWrite, expectedRevision: 1, route: null }),
+      ),
+    ).toMatchObject({
+      status: "updated",
+      mapping: { subjectKind: "native-agent", route: null, revision: 2 },
+    })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

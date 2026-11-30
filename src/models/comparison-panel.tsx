@@ -21,7 +21,7 @@ export { modelsStores } from "./panel-shared.ts"
 
 function personaFilterLabel(persona: ModelsPreference["persona"]) {
   if (!persona) return "All personas"
-  return persona === "small-refactoring" ? "Refactor" : modelPersonaLabels[persona]
+  return persona === "small-refactoring" ? "Refactor" : (modelPersonaLabels[persona] ?? persona)
 }
 
 function PanelHeader(props: { ctl: ModelsController }) {
@@ -124,7 +124,7 @@ function PanelHeader(props: { ctl: ModelsController }) {
                     onSelect: () => changeDecisionFilters({ persona: null }),
                   },
                   ...(["ui", "systems", "small-refactoring"] as const).map((persona) => ({
-                    label: modelPersonaLabels[persona],
+                    label: modelPersonaLabels[persona] ?? persona,
                     onSelect: () => changeDecisionFilters({ persona }),
                   })),
                 ]}

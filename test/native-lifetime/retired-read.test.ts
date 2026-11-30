@@ -51,6 +51,7 @@ test("a retired native read is fenced from its closed store while the replacemen
     planID: "plan",
     attemptID: "attempt",
     attemptState: "running",
+    agentID: "lazers-implementor",
     sessionID: "ses-retired",
     assignedMessageID: "msg",
     workspace: directory,

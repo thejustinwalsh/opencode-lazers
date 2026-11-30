@@ -3,7 +3,6 @@ import { commandPrograms } from "./command-programs.ts"
 import { commandOutcome } from "./command-outcome.ts"
 import { installHostMessageSchema } from "../core/host-messages.ts"
 import { observationRevisionStamp, StampGate } from "../core/stamp-gate.ts"
-import { isWorkerAgent } from "../runner/worker-agent.ts"
 import { isNativeInput } from "../runner/native-input.ts"
 import { DateTime } from "effect"
 import { createHash } from "node:crypto"
@@ -54,6 +53,7 @@ export type ProgressAssignment = {
   planID: string
   attemptID: string
   attemptState: string
+  agentID: string
   sessionID: string
   assignedMessageID: string
   workspace: string
@@ -178,16 +178,32 @@ type RecoveryFingerprintValue = null | boolean | number | string | RecoveryFinge
 const MAX_RECONCILE_STATES = 256
 /** Message ids bound per stamp query; SQLite's host-parameter limit is far above this. */
 const STAMP_QUERY_IDS = 500
+/** Bound assignment scans while retaining rowid cursor progress across history pages. */
+const ASSIGNMENT_PAGE_ROWS = 500
 
 type AssignmentRow = {
   plan_id: string
   task_id: string
   attempt_id: string
   attempt_state: string
+  agent_id: string | null
   session_id: string
   message_id: string
   workspace: string
   project_directory: string
+}
+
+function sameAssignment(left: ProgressAssignment, right: ProgressAssignment): boolean {
+  return (
+    left.projectID === right.projectID &&
+    left.planID === right.planID &&
+    left.taskID === right.taskID &&
+    left.attemptID === right.attemptID &&
+    left.agentID === right.agentID &&
+    left.sessionID === right.sessionID &&
+    left.assignedMessageID === right.assignedMessageID &&
+    left.workspace === right.workspace
+  )
 }
 
 /**
@@ -1546,7 +1562,12 @@ export class ProgressRecorder {
   }
 
   private assignmentFromRow(db: Database, row: AssignmentRow): ProgressAssignment | undefined {
-    if (row.project_directory !== this.store.repository.projectDirectory) return undefined
+    if (
+      row.project_directory !== this.store.repository.projectDirectory ||
+      !row.agent_id ||
+      row.agent_id.length > 200
+    )
+      return undefined
     const projectID = this.taskProject(db, row)
     if (projectID === false) return undefined
     return {
@@ -1555,6 +1576,7 @@ export class ProgressRecorder {
       planID: row.plan_id,
       attemptID: row.attempt_id,
       attemptState: row.attempt_state,
+      agentID: row.agent_id,
       sessionID: row.session_id,
       assignedMessageID: row.message_id,
       workspace: row.workspace,
@@ -1570,6 +1592,7 @@ export class ProgressRecorder {
           task_id: string
           attempt_id: string
           attempt_state: string
+          agent_id: string | null
           session_id: string
           message_id: string
           workspace: string
@@ -1578,6 +1601,7 @@ export class ProgressRecorder {
         [string, string, string]
       >(
         `SELECT a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
+                json_extract(a.policy,'$.agent') AS agent_id,
                 a.session_id,a.message_id,a.workspace,p.project_directory
          FROM runner_attempts a
          JOIN runner_plans p ON p.id=a.plan_id
@@ -1667,20 +1691,31 @@ export class ProgressRecorder {
   }
 
   private scanAssignments(db: Database): ProgressAssignment[] {
-    const rows = db
-      .query<AssignmentRow, [string, string]>(
-        `SELECT a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
+    const assignments: ProgressAssignment[] = []
+    const directory = this.store.repository.projectDirectory
+    let afterRowID = 0
+    while (true) {
+      const rows = db
+        .query<AssignmentRow & { rowid: number }, [number, string, string, number]>(
+          `SELECT a.rowid,a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
+                  json_extract(a.policy,'$.agent') AS agent_id,
                   a.session_id,a.message_id,a.workspace,p.project_directory
            FROM runner_attempts a
            JOIN runner_plans p ON p.id=a.plan_id
            JOIN tasks t ON t.id=a.task_id AND t.project_directory=p.project_directory
-           WHERE p.project_directory=? AND t.project_directory=? ORDER BY a.started_at,a.number`,
-      )
-      .all(this.store.repository.projectDirectory, this.store.repository.projectDirectory)
-    return rows.flatMap((row) => {
-      const assignment = this.assignmentFromRow(db, row)
-      return assignment ? [assignment] : []
-    })
+           WHERE a.rowid>? AND p.project_directory=? AND t.project_directory=?
+           ORDER BY a.rowid LIMIT ?`,
+        )
+        .all(afterRowID, directory, directory, ASSIGNMENT_PAGE_ROWS)
+      for (const row of rows) {
+        const assignment = this.assignmentFromRow(db, row)
+        if (assignment) assignments.push(assignment)
+      }
+      const lastRowID = rows.at(-1)?.rowid
+      if (lastRowID === undefined || rows.length < ASSIGNMENT_PAGE_ROWS) break
+      afterRowID = lastRowID
+    }
+    return assignments
   }
 
   private appendIn(db: Database, assignment: ProgressAssignment, fact: Fact): number {
@@ -2181,8 +2216,6 @@ export class ProgressRecorder {
     messageID: string
     message: unknown
   }): { sequence: number; text: string } {
-    if (!isWorkerAgent(input.agent))
-      throw new Error("Only an assigned LAZERS implementor may report progress")
     const parsed = ProgressInput.parse({ message: input.message })
     const stats = privacyStats()
     // Redaction still applies; length does not: the stored note is the whole note.
@@ -2190,8 +2223,12 @@ export class ProgressRecorder {
     if (!safeMessage) throw new Error("Progress message is empty after privacy filtering")
     const result = this.store.atomic((db) => {
       const assignment = this.assignmentQuery(db, "session", input.sessionID)
-      if (!assignment || !activeAttempt(assignment.attemptState))
-        throw new Error("Progress reports require an active assigned worker session")
+      if (
+        !assignment ||
+        !activeAttempt(assignment.attemptState) ||
+        assignment.agentID !== input.agent
+      )
+        throw new Error("Progress reports require the exact active assigned worker agent")
       return this.appendIn(db, assignment, {
         source: "tool-commentary",
         kind: "commentary",
@@ -2251,9 +2288,9 @@ export class ProgressRecorder {
     }
     return this.store.atomic((db) => {
       this.appendToolCallIn(db, call.sessionID, fact)
-      if (call.tool === "lz-report-progress" || !isWorkerAgent(call.agent)) return undefined
+      if (call.tool === "lz-report-progress") return undefined
       const assignment = this.assignmentQuery(db, "session", call.sessionID)
-      return assignment ? this.appendIn(db, assignment, fact) : undefined
+      return assignment?.agentID === call.agent ? this.appendIn(db, assignment, fact) : undefined
     })
   }
 
@@ -2267,7 +2304,6 @@ export class ProgressRecorder {
     input: unknown
   }): number | undefined {
     if (
-      !isWorkerAgent(call.agent) ||
       !call.tool ||
       call.tool.length > 160 ||
       !call.sessionID ||
@@ -2280,7 +2316,8 @@ export class ProgressRecorder {
       return undefined
 
     const initial = this.assignmentForSession(call.sessionID)
-    if (!initial || !activeAttempt(initial.attemptState)) return undefined
+    if (!initial || !activeAttempt(initial.attemptState) || initial.agentID !== call.agent)
+      return undefined
     const fileTargets = observeFileTargets(call.tool, call.input, initial.workspace)
     const detail = toolDetail(call.tool, call.input, this.pathScope(call.sessionID))
     if (!fileTargets && detail === null) return undefined
@@ -2290,13 +2327,7 @@ export class ProgressRecorder {
       if (
         !assignment ||
         !activeAttempt(assignment.attemptState) ||
-        assignment.projectID !== initial.projectID ||
-        assignment.planID !== initial.planID ||
-        assignment.taskID !== initial.taskID ||
-        assignment.attemptID !== initial.attemptID ||
-        assignment.sessionID !== initial.sessionID ||
-        assignment.assignedMessageID !== initial.assignedMessageID ||
-        assignment.workspace !== initial.workspace
+        !sameAssignment(assignment, initial)
       )
         return undefined
 

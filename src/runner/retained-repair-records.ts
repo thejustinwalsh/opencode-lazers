@@ -1,7 +1,7 @@
 import type { RetainedRepairRecord } from "./runtime-helpers.ts"
 import { changedAttemptModel, retainedRepairModel } from "./attempt-model.ts"
 import { sameModelSnapshot, sameNativeModel } from "./model-route.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { fingerprint } from "../identity.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy, PlanInput } from "./schema.ts"
@@ -134,7 +134,7 @@ export class RetainedRepairRecords {
       worker.id !== attempt.session_id ||
       worker.projectID !== this.projectID ||
       worker.directory !== attempt.workspace ||
-      !isWorkerAgent(worker.agent) ||
+      !matchesAttemptWorkerAgent(worker.agent, attempt.policy) ||
       worker.archived ||
       worker.metadata?.lazersAttemptID !== attempt.id ||
       !this.sameModel(worker.model, model)

@@ -529,6 +529,7 @@ export function registerModelsServer(
                 const update = {
                   target: request.target,
                   persona: request.persona,
+                  ...(request.subjectKind ? { subjectKind: request.subjectKind } : {}),
                   expectedRevision: request.expectedRevision,
                   route: request.route,
                 }
@@ -537,7 +538,10 @@ export function registerModelsServer(
                 )
                 // An agent's route is applied by its transform: run the transforms again so OpenCode
                 // starts the next session of that agent on the new model, without a restart.
-                if (written.status === "updated" && isAgentSubject(update.persona)) {
+                if (
+                  written.status === "updated" &&
+                  isAgentSubject(update.persona, update.subjectKind)
+                ) {
                   await Effect.runPromise(ctx.agent.reload(), { signal })
                   await refreshHostAgents()
                 }

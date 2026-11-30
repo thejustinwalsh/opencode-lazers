@@ -13,8 +13,9 @@ const MappingResolutionInputSchema = z.strictObject({
   resolution: ModelMappingResolutionSchema,
 })
 
-const ConfiguredImplementorInputSchema = z.strictObject({
-  source: z.literal("native-implementor-selection"),
+const ConfiguredAgentInputSchema = z.strictObject({
+  source: z.literal("native-agent-selection"),
+  agentID: z.string().min(1).max(200),
   route: ModelPolicy.nullable(),
 })
 
@@ -27,7 +28,7 @@ const DispatchRouteInputSchema = z
     taskID: z.uuid().optional(),
     explicitOverride: ExplicitOverrideInputSchema.nullable(),
     mappingResolution: MappingResolutionInputSchema,
-    configuredImplementor: ConfiguredImplementorInputSchema,
+    configuredAgent: ConfiguredAgentInputSchema,
   })
   .superRefine((input, context) => {
     const resolution = input.mappingResolution.resolution
@@ -119,6 +120,16 @@ const ConfiguredImplementorDecisionSchema = z.strictObject({
   provenance: z.null(),
 })
 
+const ConfiguredAgentDecisionSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  status: z.literal("resolved"),
+  persona: WorkerPersona,
+  source: z.literal("native-agent-selection"),
+  agentID: z.string().min(1).max(200),
+  route: ModelPolicy,
+  provenance: z.null(),
+})
+
 const UnavailableDecisionSchema = z.strictObject({
   schemaVersion: z.literal(1),
   status: z.literal("unavailable"),
@@ -136,6 +147,7 @@ export const DispatchRouteDecisionSchema = z.discriminatedUnion("source", [
   ProjectMappingDecisionSchema,
   SharedMappingDecisionSchema,
   ConfiguredImplementorDecisionSchema,
+  ConfiguredAgentDecisionSchema,
   UnavailableDecisionSchema,
 ])
 export type DispatchRouteDecision = z.infer<typeof DispatchRouteDecisionSchema>
@@ -181,13 +193,14 @@ export function resolveDispatchRoute(input: unknown): DispatchRouteDecision {
   const mapping = request.mappingResolution.resolution
   if (mapping.status === "assigned") return decisionFromMapping(request.persona, mapping)
 
-  if (request.configuredImplementor.route !== null)
+  if (request.configuredAgent.route !== null)
     return DispatchRouteDecisionSchema.parse({
       schemaVersion: 1,
       status: "resolved",
       persona: request.persona,
-      source: "native-implementor-selection",
-      route: request.configuredImplementor.route,
+      source: "native-agent-selection",
+      agentID: request.configuredAgent.agentID,
+      route: request.configuredAgent.route,
       provenance: null,
     })
 

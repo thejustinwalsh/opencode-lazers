@@ -2,7 +2,7 @@ import { planWaitOf } from "./plan-machine.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
@@ -341,7 +341,7 @@ export class WorkerObservation {
       session.id !== attempt.session_id ||
       session.projectID !== this.projectID ||
       session.directory !== attempt.workspace ||
-      !isWorkerAgent(session.agent) ||
+      !matchesAttemptWorkerAgent(session.agent, attempt.policy) ||
       session.archived ||
       session.metadata?.lazersAttemptID !== attempt.id ||
       session.pendingInput !== false ||

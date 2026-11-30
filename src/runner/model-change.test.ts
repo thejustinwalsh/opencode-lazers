@@ -64,10 +64,10 @@ test("a failed retained repair changes its current route without rewriting its r
   expect(f.store.attempts(planID)[0]!.policy).toBe(failed.policy)
 })
 
-async function stopped() {
+async function stopped(workerAgent = "auditor") {
   const f = fixture({
     delayed: true,
-    workerAgent: "auditor",
+    workerAgent,
     workerModel: from,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
@@ -92,6 +92,21 @@ async function stopped() {
   }
   return { f, ...state, command, switches: () => switches }
 }
+
+test("a retained custom worker can switch only its own native route", async () => {
+  const { f, worker, attempt, command, switches } = await stopped("project-reviewer")
+  worker.agent = "other-native-agent"
+  await expect(f.runtime.command(command, "owner")).rejects.toThrow()
+  expect(switches()).toBe(0)
+
+  worker.agent = "project-reviewer"
+  expect(await f.runtime.command(command, "owner")).toMatchObject({
+    status: "retained-model-changed",
+  })
+  expect(switches()).toBe(1)
+  expect(attemptModel(f.store, attempt)).toEqual(to)
+  expect(f.store.attempts(command.planID)[0]!.policy).toBe(attempt.policy)
+})
 
 test("explicit provider and effort change continues the same failed attempt without rewriting admission policy", async () => {
   const { f, attempt, worker, command, switches } = await stopped()

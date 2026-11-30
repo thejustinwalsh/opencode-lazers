@@ -902,6 +902,11 @@ test("cleanup audit reports the first sampled worker blocker without exposing ob
     expect(diagnostic.firstBlocker).toBeNull()
     expect(diagnostic.stages.every((stage) => stage.status === "passed")).toBe(true)
   }
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?) WHERE id=?")
+      .run("auditor", attempt.id),
+  )
   const auditor = await sample("cleanup-audit-current-auditor", (session) => {
     session.agent = "auditor"
   })
@@ -990,7 +995,6 @@ test("cleanup audit is neutral, receipt-safe, and later requests sample fresh ob
       .cleanupDiagnostics.workers[0]?.firstBlocker,
   ).toBeNull()
   expect(sessionCalls).toHaveLength(2)
-  await f.runtime.tick()
   expect(f.store.plan(planID)?.state).toBe("cleanup-blocked")
   expect(worktreeReads).toBe(0)
   expect(removals).toBe(0)

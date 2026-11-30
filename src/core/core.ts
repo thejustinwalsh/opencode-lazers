@@ -36,6 +36,7 @@ import { spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { ProgressRecorder } from "../progress/recorder.ts"
 import { nativeHost } from "../runner/native.ts"
+import { WorkerAgentWorktreeSetup } from "../runner/agents/worktree-setup.ts"
 import { TaskRuntime } from "../runner/runtime.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
@@ -68,6 +69,7 @@ const built = (name: string) => {
 }
 
 export type LazersCore = {
+  readonly workerAgentSetup: WorkerAgentWorktreeSetup
   readonly repository: TaskRepository
   readonly runnerStore: RunnerStore
   readonly progress: ProgressRecorder
@@ -239,7 +241,8 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   )
   const progress = new ProgressRecorder(runnerStore, projectID)
   built("progress")
-  const nativeRunnerHost = nativeHost(host, repository)
+  const workerAgentSetup = new WorkerAgentWorktreeSetup()
+  const nativeRunnerHost = nativeHost(host, repository, undefined, workerAgentSetup)
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
@@ -409,6 +412,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const registration = scheduler
 
   const core: LazersCore = {
+    workerAgentSetup,
     repository,
     runnerStore,
     progress,

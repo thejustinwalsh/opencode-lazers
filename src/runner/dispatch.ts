@@ -1,5 +1,6 @@
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
-import { workerAgent } from "./worker-agent.ts"
+import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
+import type { WorkerAgent } from "./worker-agent.ts"
 import {
   evaluatePrerequisiteIntegration,
   evaluateTaskPrerequisiteIntegration,
@@ -36,6 +37,12 @@ import type { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { planIs } from "./identity-read.ts"
 
 type PlanReservation = { shared: boolean; scopes: string[]; workspaceKey: string }
+type WorkerDispatchRoute = {
+  selectedAgent: WorkerAgent
+  persona: NonNullable<PlanInput["nodes"][number]["persona"]> | undefined
+  routeDecision: DispatchRouteDecision | undefined
+  model: ModelPolicy
+}
 
 /** What dispatch reads from the coordinator and its sibling modules; each call is a lazy arrow. */
 export type DispatchDeps = {
@@ -402,32 +409,9 @@ export class Dispatch {
       return
     }
     const input = PlanInput.parse(JSON.parse(plan.body))
-    const persona = input.nodes.find((candidate) => candidate.taskID === task.id)?.persona
-    const configuredImplementor = input.workerModel
-      ? null
-      : persona
-        ? ((await this.host.workerModel?.(workerAgent(input.workerAgent))) ?? null)
-        : plan.model
-          ? ModelPolicy.parse(JSON.parse(plan.model))
-          : null
-    const routeDecision =
-      persona && input.workerAgent !== "auditor"
-        ? this.resolveTaskDispatchRoute(input, task.id, persona, configuredImplementor)
-        : undefined
-    if (routeDecision?.status === "unavailable") {
-      this.hold(plan, `No native worker route is available for the ${persona} persona`)
-      return
-    }
-    const model =
-      routeDecision?.status === "resolved"
-        ? routeDecision.route
-        : plan.model
-          ? ModelPolicy.parse(JSON.parse(plan.model))
-          : null
-    if (!model) {
-      this.hold(plan, "Select an implementor model in native OpenCode agent configuration")
-      return
-    }
+    const workerRoute = await this.workerDispatchRoute(plan, task.id, input)
+    if (!workerRoute) return
+    const { selectedAgent, persona, routeDecision, model } = workerRoute
     const id = crypto.randomUUID()
     // Isolated work inherits its dependency artifacts. A new shared node
     // starts at the actual reviewed checkout, so intervening integrated repairs
@@ -460,7 +444,7 @@ export class Dispatch {
         : null,
     })
     const policy = {
-      agent: workerAgent(input.workerAgent),
+      agent: selectedAgent,
       workspaceMode: input.workspaceMode,
       model,
       ...(routeDecision ? { routeDecision } : {}),
@@ -769,11 +753,111 @@ export class Dispatch {
     )
   }
 
+  private async workerDispatchRoute(
+    plan: PlanRow,
+    taskID: string,
+    input: PlanInput,
+  ): Promise<WorkerDispatchRoute | undefined> {
+    const selectedAgent = workerAgent(input.workerAgent)
+    if (!(await this.selectedAgentAvailable(plan, selectedAgent))) return undefined
+    const persona = input.nodes.find((candidate) => candidate.taskID === taskID)?.persona
+    const configuredAgent = await this.currentAgentRoute(plan, selectedAgent, input.workerModel)
+    if (configuredAgent === undefined) return undefined
+    const routeDecision = this.workerRouteDecision(
+      input,
+      taskID,
+      persona,
+      selectedAgent,
+      configuredAgent,
+    )
+    if (routeDecision?.status === "unavailable") {
+      this.hold(
+        plan,
+        `No native worker route is available for the ${persona} persona using agent "${selectedAgent}"`,
+      )
+      return undefined
+    }
+    const model = this.workerRouteModel(input.workerModel, configuredAgent, routeDecision)
+    if (!model) {
+      this.hold(
+        plan,
+        `Select a native model for worker agent "${selectedAgent}" or set an explicit plan workerModel`,
+      )
+      return undefined
+    }
+    return { selectedAgent, persona, routeDecision, model }
+  }
+
+  private workerRouteDecision(
+    input: PlanInput,
+    taskID: string,
+    persona: NonNullable<PlanInput["nodes"][number]["persona"]> | undefined,
+    selectedAgent: WorkerAgent,
+    configuredAgent: ModelPolicy | null,
+  ): DispatchRouteDecision | undefined {
+    return persona
+      ? this.resolveTaskDispatchRoute(input, taskID, persona, selectedAgent, configuredAgent)
+      : undefined
+  }
+
+  private workerRouteModel(
+    override: PlanInput["workerModel"],
+    configuredAgent: ModelPolicy | null,
+    decision: DispatchRouteDecision | undefined,
+  ): ModelPolicy | null {
+    if (decision?.status === "resolved") return decision.route
+    return override ?? configuredAgent
+  }
+
+  private async selectedAgentAvailable(
+    plan: PlanRow,
+    selectedAgent: WorkerAgent,
+  ): Promise<boolean> {
+    if (!this.host.workerAgentDefinition) {
+      if (isWorkerAgent(selectedAgent)) return true
+      this.hold(
+        plan,
+        `Native worker agent discovery is unavailable for "${selectedAgent}"; no custom agent was started.`,
+      )
+      return false
+    }
+    try {
+      await this.host.workerAgentDefinition(selectedAgent)
+      return true
+    } catch (error) {
+      this.hold(
+        plan,
+        error instanceof Error
+          ? error.message
+          : `Native worker agent "${selectedAgent}" could not be resolved: ${String(error)}`,
+      )
+      return false
+    }
+  }
+
+  private async currentAgentRoute(
+    plan: PlanRow,
+    selectedAgent: WorkerAgent,
+    override: PlanInput["workerModel"],
+  ): Promise<ModelPolicy | null | undefined> {
+    if (override) return null
+    try {
+      return (await this.host.workerModel?.(selectedAgent)) ?? null
+    } catch (error) {
+      this.hold(
+        plan,
+        `Could not read the current native route for worker agent "${selectedAgent}": ${error instanceof Error ? error.message : String(error)}`,
+      )
+      return undefined
+    }
+  }
+
   resolveTaskDispatchRoute(
     proposal: PlanInput,
     taskID: string,
     persona: NonNullable<PlanInput["nodes"][number]["persona"]>,
-    configuredImplementor: NonNullable<PlanInput["workerModel"]> | null,
+    selectedAgent: string,
+    configuredAgent: NonNullable<PlanInput["workerModel"]> | null,
   ): DispatchRouteDecision {
     return resolveDispatchRoute({
       schemaVersion: 1,
@@ -787,9 +871,10 @@ export class Dispatch {
         source: "model-mapping-resolver",
         resolution: this.modelMappingResolver.resolve({ persona, taskID }),
       },
-      configuredImplementor: {
-        source: "native-implementor-selection",
-        route: proposal.workerModel ? null : configuredImplementor,
+      configuredAgent: {
+        source: "native-agent-selection",
+        agentID: selectedAgent,
+        route: proposal.workerModel ? null : configuredAgent,
       },
     })
   }

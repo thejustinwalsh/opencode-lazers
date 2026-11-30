@@ -5,6 +5,7 @@ import { nativeWorkerOptions } from "./catalog.ts"
 
 test("worker route advice reads live native choices without gating catalog metadata", async () => {
   const listedAt: string[] = []
+  const lookedUp: { agentID: string; location: { directory: string } }[] = []
   const selected = { providerID: "private-provider", id: "not-in-the-catalog", variant: "careful" }
   const ctx = {
     location: { directory: "/project" },
@@ -45,14 +46,21 @@ test("worker route advice reads live native choices without gating catalog metad
       },
     },
     agent: {
-      get: () => Effect.succeed({ data: { model: selected } }),
+      get: (input: { agentID: string; location: { directory: string } }) => {
+        lookedUp.push(input)
+        return Effect.succeed({ data: { model: selected } })
+      },
     },
   } as unknown as Plugin.Context
 
   const result = await nativeWorkerOptions(ctx)
   expect(listedAt).toEqual(["/project"])
   expect(result.advisoryOnly).toBe(true)
-  expect(JSON.parse(JSON.stringify(result.configuredImplementor))).toEqual(selected)
+  expect(lookedUp).toEqual([{ agentID: "lazers-implementor", location: { directory: "/project" } }])
+  expect(result.configuredAgent).toMatchObject({
+    agentID: "lazers-implementor",
+    route: selected,
+  })
   expect(result.options).toHaveLength(2)
   expect(result.options[0]).toMatchObject({
     providerID: "opencode-go",
@@ -71,4 +79,26 @@ test("worker route advice reads live native choices without gating catalog metad
     variants: [],
   })
   expect(result.note).toContain("not rejected or substituted")
+})
+
+test("worker route advice looks up an exact custom agent ID", async () => {
+  const lookedUp: string[] = []
+  const customRoute = { providerID: "provider", id: "model", variant: "native-effort" }
+  const ctx = {
+    location: { directory: "/project" },
+    model: { list: () => Effect.succeed({ data: [] }) },
+    agent: {
+      get: (input: { agentID: string }) => {
+        lookedUp.push(input.agentID)
+        return Effect.succeed({ data: { model: customRoute } })
+      },
+    },
+  } as unknown as Plugin.Context
+
+  const result = await nativeWorkerOptions(ctx, "project-reviewer")
+  expect(lookedUp).toEqual(["project-reviewer"])
+  expect(result.configuredAgent).toMatchObject({
+    agentID: "project-reviewer",
+    route: customRoute,
+  })
 })

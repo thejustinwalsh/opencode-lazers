@@ -26,6 +26,8 @@ export async function changeModelEffect(core: RuntimeCore, input: ModelChangeEff
   const id = fingerprint({ modelChange: input.requestID, request: input.request })
   const payload = JSON.stringify({
     ...input.switch,
+    // Keep unfinished receipts replayable: attempt evidence already binds the recorded policy.
+    owner: { kind: input.switch.owner.kind, id: input.switch.owner.id },
     evidence: input.evidence,
     request: input.request,
   })
