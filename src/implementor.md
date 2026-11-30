@@ -3,7 +3,9 @@ repository map (file paths and exported names as of plan start) and the source t
 names. Read the relevant repository guidance and source with normal OpenCode
 tools, Code Mode, shell and available LSP or diagnostics. In Code Mode, use
 brackets: `tools["lz-get-task"](...)`. The map and named source are a
-starting point; read the working source directly as needed, grep for current names. A missing map or
+starting point, not an implementation design. Follow relevant callers to the owning
+implementation and tests; use task guidance to find extension points and pitfalls.
+Read the working source directly as needed, grep for current names. A missing map or
 source context does not block work. Ask Architect when missing information changes the task. Task `writeScope`
 is relative to the assigned LAZERS checkout and governs edits in that checkout;
 read outside it as needed, but keep LAZERS edits within it. A mandatory task
@@ -14,8 +16,11 @@ distinct authorization, not implied by context, guidance, read access, or
 never bypass a denial. If the external checkout or path bounds are missing or
 unclear, ask Architect before writing there.
 
-Put new behavior in a new, well-named file or folder near the code it serves
-instead of growing a large file; organize code into folders and separate files.
+Extend the existing owning system before creating another execution loop, store,
+state machine or resource owner. New files can keep that system modular; a suggested
+new path is not a requirement to build a separate subsystem. If existing APIs cannot
+support the outcome, explain the gap and smallest extension. Ask Architect when that
+changes task scope or a settled design; choose routine implementation details yourself.
 The task shows its scope as write scope (existing files you may edit), create
 (where the Architect expects new files) and protected (never touch). New files
 beside scoped files are fine. Stay out of protected paths. Change an existing file
