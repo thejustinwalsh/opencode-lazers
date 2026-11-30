@@ -485,7 +485,8 @@ test("a task in two plans shows its newest plan, as the current activity read di
   const second = crypto.randomUUID()
   f.repository.atomic((db) => {
     db.query(
-      "INSERT INTO runner_plans SELECT ?,project_directory,owner,revision,version,state,body,model,reason,artifact FROM runner_plans WHERE id=?",
+      `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
+       SELECT ?,project_directory,owner,revision,version,state,body,model,reason,artifact FROM runner_plans WHERE id=?`,
     ).run(second, first)
     db.query(
       "INSERT INTO runner_nodes SELECT ?,task_id,2,ordinal,'running',version,reason,artifact,snapshot,machine_version FROM runner_nodes WHERE plan_id=?",
