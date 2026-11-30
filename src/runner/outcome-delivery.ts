@@ -659,6 +659,15 @@ export class OutcomeDelivery {
             route = await this.runtime.architectRouteForPlan(plan, target, stream)
           }
         }
+        // A process can stop after native creation/adoption but before notify. On retry the
+        // durable stream metadata routes here as `initial`; seed that first delivery again.
+        if (
+          route.action === "reuse" &&
+          route.reason === "initial" &&
+          stream &&
+          target.metadata?.lazersStreamTaskIDs
+        )
+          freshStreamContexts.set(target.id, this.freshArchitectStreamContext(plan, stream.taskIDs))
         this.runtime.recordArchitectRoute(plan, route, target)
         if (
           route.action === "fresh" &&

@@ -223,9 +223,21 @@ test("production stream routing preserves independent Architect affinity within 
       route: configured,
     }).status,
   ).toBe("updated")
+  expect(
+    await ownership.architectRouteForPlan(plan, owner, stream(taskA, "delivery-mapped")),
+  ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
   const created = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
   expect(created?.model).toEqual(configured)
   expect(created?.metadata?.lazersStreamTaskIDs).toEqual([taskA])
+  const retryRoute = await ownership.architectRouteForPlan(
+    plan,
+    created!,
+    stream(taskA, "delivery-a"),
+  )
+  expect(retryRoute).toEqual({ action: "reuse", sessionID: created!.id, reason: "initial" })
+  expect((f.runtime as any).outcomeDelivery.freshArchitectStreamContext(plan, [taskA])).toContain(
+    "Write a.txt",
+  )
   const creates = f.events.filter((event) => event.startsWith("create-architect:")).length
   const retried = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
   expect(retried?.id).toBe(created?.id)

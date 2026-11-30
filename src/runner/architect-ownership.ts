@@ -298,7 +298,7 @@ export class ArchitectOwnership {
         directory: owner.directory,
         taskIDs: stream.taskIDs,
         dependentTaskIDs: stream.dependentTaskIDs,
-        model: owner.model,
+        model: this.architectSessionModel(owner.model),
       },
       this.now(),
       this.architectRouting,
