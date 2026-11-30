@@ -232,14 +232,16 @@ const automataMachine = defineLifecycle("lazers-automata", "active", {
  * One occurrence of an Automata. Every open state exits on a native fact: the session and prompt
  * were admitted, the turn went busy or idle, a permission or form opened or closed, the session is
  * gone. An interrupted run is still watched, because the host or the person can continue its turn;
- * the next occurrence ends it.
+ * the next occurrence ends it. `stopping` is a person's stop, recorded before the session is
+ * touched; it ends once the host reports the session idle or gone.
  */
 const automataRunMachine = defineLifecycle("lazers-automata-run", "queued", {
-  queued: ["launching", "skipped", "failed", "cancelled"],
-  launching: ["running", "failed", "cancelled"],
-  running: ["waiting", "interrupted", "succeeded", "failed", "cancelled"],
-  waiting: ["running", "interrupted", "succeeded", "failed", "cancelled"],
-  interrupted: ["running", "waiting", "succeeded", "failed", "cancelled"],
+  queued: ["launching", "skipped", "failed", "stopping"],
+  launching: ["running", "failed", "stopping"],
+  running: ["waiting", "interrupted", "succeeded", "failed", "stopping"],
+  waiting: ["running", "interrupted", "succeeded", "failed", "stopping"],
+  interrupted: ["running", "waiting", "succeeded", "failed", "stopping"],
+  stopping: ["cancelled"],
   succeeded: [],
   failed: [],
   cancelled: [],
@@ -318,6 +320,7 @@ export type AutomataRunState =
   | "running"
   | "waiting"
   | "interrupted"
+  | "stopping"
   | "succeeded"
   | "failed"
   | "cancelled"

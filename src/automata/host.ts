@@ -6,9 +6,13 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { latestMessages, type HostMessageClient } from "../core/host-messages.ts"
+import { hostPage } from "../core/host-page.ts"
 import { planningHost } from "../planning/host.ts"
 import type { RunnerHost } from "../runner/host.ts"
 import type { AutomataModel } from "./contract.ts"
+
+/** Sessions per inventory page; pages repeat until the last. */
+const SESSION_PAGE = 100
 
 /** What the host says about a run's session now. Nothing here is remembered from an earlier read. */
 export type AutomataObservation =
@@ -63,6 +67,8 @@ export interface AutomataHost {
   interrupt(sessionID: string): Promise<void>
   /** Unload a folder's location; a session in it keeps running it loaded. */
   retire(directory: string): Promise<void>
+  /** Every session placed in a folder, archived ones and children included. */
+  sessionsIn(directory: string): Promise<string[]>
   /** Place a session in another folder, so it stays openable after its own is removed. */
   move(sessionID: string, directory: string): Promise<void>
 }
@@ -136,6 +142,23 @@ export function automataHost(
     interrupt: (sessionID) => native.interrupt(sessionID),
     async retire(directory) {
       await runner.retireWorktreeLocation?.(directory)
+    },
+    async sessionsIn(directory) {
+      const found: string[] = []
+      let cursor: Session.ListCursor | undefined
+      for (;;) {
+        const page = await Effect.runPromise(
+          ctx.session.list({
+            directory: AbsolutePath.make(directory),
+            limit: SESSION_PAGE,
+            ...hostPage("desc", cursor),
+          }),
+        )
+        found.push(...page.data.map((session) => String(session.id)))
+        const next = page.cursor.next
+        if (!next || next === cursor) return found
+        cursor = next
+      }
     },
     async move(sessionID, directory) {
       await Effect.runPromise(

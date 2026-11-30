@@ -35,6 +35,7 @@ test("only a finished run is green, and no two states share word and glyph", () 
     "running",
     "waiting",
     "interrupted",
+    "stopping",
     "succeeded",
     "failed",
     "cancelled",
@@ -104,7 +105,7 @@ describe("the editor's draft", () => {
     expect(issue({ frequency: "weekly", days: [] })).toBe("days")
     expect(issue({ frequency: "monthly", day: "32" })).toBe("day")
     expect(issue({ location: "directory", directory: "work" })).toBe("directory")
-    expect(issue({ kind: "architect", location: "on-demand" })).toBe("location")
+    expect(issue({ kind: "architect", location: "on-demand" })).toBeUndefined()
   })
 
   test("previews its next occurrences before it has a name", () => {

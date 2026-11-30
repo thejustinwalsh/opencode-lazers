@@ -56,6 +56,9 @@ export type AutomataEngineDeps = {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export class AutomataEngine {
+  /** Runs whose launch is between its host calls here; a stop leaves finishing to that launch. */
+  private readonly launching = new Set<string>()
+
   constructor(private readonly deps: AutomataEngineDeps) {}
 
   /** One pass: claim what is due, advance every open run, clean the folders of ended ones. */
@@ -77,11 +80,36 @@ export class AutomataEngine {
     let run: AutomataRunRow | undefined = row
     if (run.state === "queued") run = this.deps.store.move(run.id, "queued", "launching")
     if (run?.state === "launching") run = await this.launch(run)
-    if (run && ["running", "waiting", "interrupted"].includes(run.state)) await this.observe(run)
+    if (run?.state === "stopping") await this.finishStop(run)
+    else if (run && ["running", "waiting", "interrupted"].includes(run.state))
+      await this.observe(run)
+  }
+
+  /**
+   * The launch, then whatever a person decided meanwhile: each host call is awaited, and a stop can
+   * land inside any of them. A prompt already on its way when the stop landed is interrupted here.
+   */
+  private async launch(run: AutomataRunRow): Promise<AutomataRunRow | undefined> {
+    if (this.launching.has(run.id)) return undefined
+    this.launching.add(run.id)
+    let launched: AutomataRunRow | undefined
+    try {
+      launched = await this.start(run)
+    } finally {
+      this.launching.delete(run.id)
+    }
+    const current = this.deps.store.run(run.id)
+    if (current?.state === "stopping" || current?.state === "cancelled")
+      await this.finishStop(current)
+    return launched
+  }
+
+  private stillLaunching(id: string) {
+    return this.deps.store.run(id)?.state === "launching"
   }
 
   /** Every step is keyed by an id or path recorded before it, so a repeated launch changes nothing. */
-  private async launch(run: AutomataRunRow): Promise<AutomataRunRow | undefined> {
+  private async start(run: AutomataRunRow): Promise<AutomataRunRow | undefined> {
     const { store, host, now, projectDirectory } = this.deps
     const config = store.config(run.automata_id, run.revision)
     const fail = (error: string) =>
@@ -94,6 +122,7 @@ export class AutomataEngine {
         `The folder ${folder} does not exist. Choose another location, then run it again.`,
       )
     }
+    if (!this.stillLaunching(run.id)) return undefined
     const model = modelOf(run.requested_model_json)
     try {
       await host.create({
@@ -109,6 +138,7 @@ export class AutomataEngine {
       if (!(await host.observe(run.session_id)).found)
         return fail(`The session could not start: ${message(error)}`)
     }
+    if (!this.stillLaunching(run.id)) return undefined
     const text = this.prompt(run, config)
     const promptedAt = run.prompted_at ?? now()
     if (run.prompted_at === null)
@@ -177,7 +207,7 @@ export class AutomataEngine {
         if (decision.to !== from)
           store.move(run.id, from, decision.to, { attention: decision.attention, error: null })
         else store.note(run.id, { attention: decision.attention, error: null })
-        if (decision.wake)
+        if (decision.wake && store.run(run.id)?.state === "running") {
           // The same message id is the same input: this only wakes the session that holds it.
           await host.prompt({
             sessionID: run.session_id,
@@ -185,6 +215,10 @@ export class AutomataEngine {
             text: this.prompt(run, store.config(run.automata_id, run.revision)),
             directory: run.directory ?? projectDirectory,
           })
+          const current = store.run(run.id)
+          if (current?.state === "stopping" || current?.state === "cancelled")
+            await this.finishStop(current)
+        }
         return
       case "interrupted":
         if (from !== "interrupted")
@@ -217,12 +251,7 @@ export class AutomataEngine {
           }
         : {}),
     }
-    if (decision.to === "succeeded" && !reply?.text)
-      store.move(run.id, run.state, "failed", {
-        ...facts,
-        error: "It ended without a report. Open its session to see what it did.",
-      })
-    else if (decision.to === "succeeded")
+    if (decision.to === "succeeded")
       store.move(run.id, run.state, "succeeded", { ...facts, error: null })
     else
       store.move(run.id, run.state, "failed", {
@@ -235,27 +264,50 @@ export class AutomataEngine {
     if (store.location(run.id)) await this.clean(run.id)
   }
 
-  /** Stop a run a person no longer wants. Its session and links stay. */
+  /**
+   * Stop a run a person no longer wants. The decision is stored first, so it survives a host that
+   * cannot answer, a restart and a launch in flight; the session is then interrupted. Its session
+   * and links stay.
+   */
   async stop(runID: string): Promise<boolean> {
+    const { store } = this.deps
+    for (;;) {
+      const run = store.run(runID)
+      if (!run || ENDED.includes(run.state)) return false
+      const stopping =
+        run.state === "stopping"
+          ? run
+          : store.move(runID, run.state, "stopping", { attention: null })
+      // The run moved between the read and the write: decide again on its new state.
+      if (!stopping) continue
+      if (this.launching.has(runID)) return true
+      await this.finishStop(stopping).catch((error) => {
+        // Still stopping: the next pass interrupts it again.
+        store.note(runID, { error: message(error) })
+        this.deps.onError?.(error, runID)
+      })
+      return true
+    }
+  }
+
+  /** Interrupt a stopped run's session; the run is cancelled once the host reports it idle or gone. */
+  private async finishStop(run: AutomataRunRow) {
     const { store, host, now } = this.deps
-    const run = store.run(runID)
-    if (!run) return false
-    if (run.state === "running" || run.state === "waiting" || run.state === "launching")
-      if ((await host.observe(run.session_id)).found) await host.interrupt(run.session_id)
-    const current = store.run(runID)!
-    if (ENDED.includes(current.state)) return false
-    const moved = store.move(runID, current.state, "cancelled", {
-      ended_at: now(),
-      attention: null,
-      error: null,
-    })
-    return moved !== undefined
+    let seen = await host.observe(run.session_id)
+    if (seen.found && seen.busy) {
+      await host.interrupt(run.session_id)
+      seen = await host.observe(run.session_id)
+      // Cleanup of the interrupted turn is still going: its end wakes the next pass.
+      if (seen.found && seen.busy) return
+    }
+    store.move(run.id, "stopping", "cancelled", { ended_at: now(), error: null })
   }
 
   /**
-   * Remove the folder of an ended run once its session is idle and every file in it is kept as an
-   * artifact; otherwise keep it with the reason. The session moves to the project first removed
-   * from disk, so it stays openable. Every step can be repeated.
+   * Remove the folder of an ended run once the sessions in it are idle and every file in it is kept
+   * as an artifact; otherwise keep it with the reason. The sessions move to the project first, and
+   * the folder goes only once the host reports none left in it, so a kept session never points at a
+   * folder that is gone. Each pass reads every fact again and every step can be repeated.
    */
   async clean(runID: string, discard = false): Promise<"removed" | "retained" | "busy"> {
     const { store, host, now, projectDirectory, root } = this.deps
@@ -263,23 +315,33 @@ export class AutomataEngine {
     const run = store.run(runID)
     if (!location || !run || location.state === "removed") return "removed"
     if (!ENDED.includes(run.state)) return "busy"
-    const seen = await host.observe(run.session_id)
-    if (seen.found && (seen.busy || seen.pendingInput || seen.background > 0)) return "busy"
-    if (!discard) {
-      const unsaved = await unsavedFiles(location.directory, (hash) =>
-        store.holdsContent(run.automata_id, hash),
-      )
-      if (unsaved.length) {
-        if (location.state === "creating") store.moveLocation(runID, "creating", "active")
-        store.moveLocation(runID, "active", "retained", {
-          reason: `Not saved as artifacts: ${unsaved.join(", ")}`,
-        })
-        return "retained"
-      }
+    const unsaved = async () =>
+      discard
+        ? []
+        : unsavedFiles(location.directory, (hash) => store.holdsContent(run.automata_id, hash))
+    const retain = (files: string[]) => {
+      if (location.state === "creating") store.moveLocation(runID, "creating", "active")
+      store.moveLocation(runID, "active", "retained", {
+        reason: `Not saved as artifacts: ${files.join(", ")}`,
+      })
+      return "retained" as const
+    }
+    const placed = await host.sessionsIn(location.directory)
+    for (const sessionID of placed) {
+      const seen = await host.observe(sessionID)
+      if (seen.found && (seen.busy || seen.pendingInput || seen.background > 0)) return "busy"
+    }
+    const files = await unsaved()
+    if (files.length) return retain(files)
+    if (placed.length) {
+      for (const sessionID of placed) await host.move(sessionID, projectDirectory)
+      // OpenCode moves an idle session on its own turn; the move's end wakes the next pass.
+      if ((await host.sessionsIn(location.directory)).length) return "busy"
+      const left = await unsaved()
+      if (left.length) return retain(left)
     }
     await host.retire(location.directory)
     await removeRunDirectory(root, location.directory)
-    if (seen.found) await host.move(run.session_id, projectDirectory)
     store.moveLocation(runID, location.state, "removed", { reason: null, removed_at: now() })
     return "removed"
   }

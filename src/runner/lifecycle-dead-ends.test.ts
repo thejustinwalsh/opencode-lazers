@@ -180,8 +180,9 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
       "succeeded",
       "failed",
       "skipped",
+      "cancelled",
     ],
-    architect: ["cancelled"],
+    architect: ["stopping"],
     terminal: ["succeeded", "failed", "cancelled", "skipped"],
   },
   automataLocation: {

@@ -106,7 +106,9 @@ export function startAutomata(input: {
           return
         }
         await engine.tick()
-        watched = new Set(store.openRuns().map((run) => run.session_id))
+        watched = new Set(
+          [...store.openRuns(), ...store.locationsToClean()].map((row) => row.session_id),
+        )
         const due = store.nextDueAt()
         const wait = due === undefined ? Infinity : due - Date.now()
         // Still due after a pass means a dispatch pause holds it; unpausing wakes this participant.

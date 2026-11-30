@@ -36,23 +36,18 @@ const Trimmed = z
   .transform((text) => text.trim())
   .pipe(z.string().min(1))
 
-export const AutomataConfig = z
-  .strictObject({
-    name: Trimmed,
-    kind: AutomataKind,
-    prompt: Trimmed,
-    /** Null runs on the agent's own configured model. */
-    model: AutomataModel.nullable(),
-    schedule: AutomataSchedule,
-    timezone: AutomataTimezone,
-    location: AutomataLocation,
-    /** The task new artifacts are associated with. */
-    taskID: z.string().min(1).nullable(),
-  })
-  .refine((config) => config.kind !== "architect" || config.location.kind !== "on-demand", {
-    path: ["location"],
-    message: "An Architect plans in a repository; choose the project or a folder",
-  })
+export const AutomataConfig = z.strictObject({
+  name: Trimmed,
+  kind: AutomataKind,
+  prompt: Trimmed,
+  /** Null runs on the agent's own configured model. */
+  model: AutomataModel.nullable(),
+  schedule: AutomataSchedule,
+  timezone: AutomataTimezone,
+  location: AutomataLocation,
+  /** The task new artifacts are associated with. */
+  taskID: z.string().min(1).nullable(),
+})
 export type AutomataConfig = z.infer<typeof AutomataConfig>
 
 /** The caller's session: it proves the caller may read this project. */

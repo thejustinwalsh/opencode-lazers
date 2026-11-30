@@ -62,7 +62,7 @@ function installAutomataTables(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS automata_runs_history ON automata_runs(automata_id, seq);
     CREATE INDEX IF NOT EXISTS automata_runs_open ON automata_runs(project_directory, automata_id)
-      WHERE state IN ('queued','launching','running','waiting','interrupted');
+      WHERE state IN ('queued','launching','running','waiting','interrupted','stopping');
     CREATE TABLE IF NOT EXISTS automata_locations (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id TEXT NOT NULL UNIQUE REFERENCES automata_runs(id),

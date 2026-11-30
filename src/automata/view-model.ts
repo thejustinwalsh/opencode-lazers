@@ -19,6 +19,7 @@ const RUN_STATES: Record<string, StateView> = {
   running: { word: "Running", glyph: "ring-progress", tone: "interactive" },
   waiting: { word: "Needs you", glyph: "warning", tone: "warning" },
   interrupted: { word: "Interrupted", glyph: "warning", tone: "warning" },
+  stopping: { word: "Stopping", glyph: "ring-minus", tone: "warning" },
   succeeded: { word: "Finished", glyph: "disc-check", tone: "success" },
   failed: { word: "Failed", glyph: "failed", tone: "critical" },
   cancelled: { word: "Stopped", glyph: "ring-minus", tone: "weak" },
@@ -28,7 +29,7 @@ export const runStateView = (state: string): StateView =>
   RUN_STATES[state] ?? { word: state, glyph: "ring", tone: "neutral" }
 
 export const isLiveRun = (state: string | null | undefined) =>
-  ["queued", "launching", "running", "waiting"].includes(state ?? "")
+  ["queued", "launching", "running", "waiting", "stopping"].includes(state ?? "")
 
 /**
  * What an Automata's row says. A run in hand comes first, then why it needs attention, then its
@@ -215,8 +216,6 @@ export function draftConfig(
   if ("field" in schedule) return { issue: schedule }
   if (draft.location === "directory" && !/^(\/|[A-Za-z]:[\\/])/.test(draft.directory.trim()))
     return issue("directory", "Use an absolute folder path.")
-  if (draft.kind === "architect" && draft.location === "on-demand")
-    return issue("location", "An Architect plans in a repository. Choose the project or a folder.")
   return {
     config: {
       name: draft.name.trim(),

@@ -285,11 +285,13 @@ function ArtifactView(props: {
     order: "newest",
     window: 1,
   }))
+  const historyWindow = createGrowingWindow()
   const history = createStream(props.connection.transport, automataRefs.revisions, () => ({
     filter: { sessionID: props.connection.session, artifactID: text(props.artifact.id) },
     order: "newest",
-    window: RUN_PAGE,
+    window: historyWindow.window(),
   }))
+  historyWindow.follow(history)
   const row = () => content.items()[0] as Cell | undefined
   const media = () => text(props.artifact.media_type)
   return (

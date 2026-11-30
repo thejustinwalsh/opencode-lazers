@@ -314,7 +314,7 @@ test("a stream reads only the service's own project, for an eligible session", a
   expect(automataRefs.list.name).toBe(AUTOMATA_SOURCES.list)
 })
 
-test("an Architect needs a repository, and a bad schedule or zone is refused", async () => {
+test("any kind can use any location; a bad schedule, zone or prompt is refused", async () => {
   const f = fixture()
   const save = (change: Record<string, unknown>) =>
     f.operations.save({
@@ -322,14 +322,16 @@ test("an Architect needs a repository, and a bad schedule or zone is refused", a
       expectedRevision: 0,
       config: { ...config(), ...change },
     })
-  expect(await save({ kind: "architect", location: { kind: "on-demand" } })).toMatchObject({
-    ok: false,
-    refusal: "INVALID",
-  })
   expect(await save({ timezone: "Nowhere/None" })).toMatchObject({ ok: false, refusal: "INVALID" })
   expect(await save({ prompt: "   " })).toMatchObject({ ok: false, refusal: "INVALID" })
   expect(f.store.nextDueAt()).toBeUndefined()
-  expect(await save({})).toMatchObject({ ok: true, revision: 1 })
+  for (const kind of ["artifact", "architect"])
+    for (const location of [
+      { kind: "project" },
+      { kind: "directory", directory: f.project },
+      { kind: "on-demand" },
+    ])
+      expect(await save({ kind, location })).toMatchObject({ ok: true, revision: 1 })
   expect(f.store.nextDueAt()).toBe(at("2026-11-29T09:00:00Z"))
   expect(START).toBeLessThan(NINE)
 })

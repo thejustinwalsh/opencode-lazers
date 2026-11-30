@@ -91,8 +91,8 @@ const RUN_COLUMNS =
 const ARTIFACT_COLUMNS = "id,automata_id,name,media_type,task_id,revision,bytes,run_id,updated_at"
 
 /** Open states a new occurrence must not overlap. An interrupted run does not hold its Automata. */
-const LIVE = "('queued','launching','running','waiting')"
-const OPEN = "('queued','launching','running','waiting','interrupted')"
+const LIVE = "('queued','launching','running','waiting','stopping')"
+const OPEN = "('queued','launching','running','waiting','interrupted','stopping')"
 
 /** Rows a scan reads per statement; scans repeat until a page is short. */
 const PAGE = 100
@@ -260,14 +260,21 @@ export class AutomataStore {
    * become one run for the newest of them. A project or global dispatch pause leaves them due.
    */
   claimDue(now: number): AutomataRunRow[] {
-    const due = this.repository.read((db) =>
-      db
-        .query<{ id: string }, [string, number]>(
-          `SELECT id FROM automata WHERE project_directory=? AND state='active' AND next_due_at<=?
-           ORDER BY next_due_at,seq LIMIT ${PAGE}`,
-        )
-        .all(this.project, now),
-    )
+    const due = this.repository.read((db) => {
+      const rows: { id: string; due: number; seq: number }[] = []
+      for (;;) {
+        const last = rows.at(-1)
+        const page = db
+          .query<{ id: string; due: number; seq: number }, [string, number, number, number]>(
+            `SELECT id,next_due_at AS due,seq FROM automata
+             WHERE project_directory=? AND state='active' AND next_due_at<=? AND (next_due_at,seq)>(?,?)
+             ORDER BY next_due_at,seq LIMIT ${PAGE}`,
+          )
+          .all(this.project, now, last?.due ?? -1, last?.seq ?? 0)
+        rows.push(...page)
+        if (page.length < PAGE) return rows
+      }
+    })
     const claimed: AutomataRunRow[] = []
     for (const { id } of due) {
       const run = this.write((db) => {
@@ -455,7 +462,7 @@ export class AutomataStore {
     return this.write((db) => this.moveIn(db, id, from, to, set))
   }
 
-  /** A fact about a run that is not a state change; written only when it differs. */
+  /** A fact about an open run that is not a state change; written only when it differs. */
   note(
     id: string,
     set: Partial<
@@ -467,7 +474,7 @@ export class AutomataStore {
       db
         .query(
           `UPDATE automata_runs SET ${entries.map(([key]) => `${key}=?`).join(",")}
-           WHERE id=? AND (${entries.map(([key]) => `${key} IS NOT ?`).join(" OR ")})`,
+           WHERE id=? AND state IN ${OPEN} AND (${entries.map(([key]) => `${key} IS NOT ?`).join(" OR ")})`,
         )
         .run(
           ...entries.map(([, value]) => value as string | number | null),
@@ -544,13 +551,13 @@ export class AutomataStore {
   }
 
   links(runID: string): { kind: string; target_id: string }[] {
-    return this.repository.read((db) =>
+    return this.paged((db, after) =>
       db
-        .query<{ kind: string; target_id: string }, [string]>(
-          `SELECT kind,target_id FROM automata_links WHERE run_id=? ORDER BY seq LIMIT ${PAGE}`,
+        .query<{ seq: number; kind: string; target_id: string }, [string, number]>(
+          `SELECT seq,kind,target_id FROM automata_links WHERE run_id=? AND seq>? ORDER BY seq LIMIT ${PAGE}`,
         )
-        .all(runID),
-    )
+        .all(runID, after),
+    ).map(({ kind, target_id }) => ({ kind, target_id }))
   }
 
   // Locations
@@ -597,30 +604,31 @@ export class AutomataStore {
     )
   }
 
-  /** Folders of ended runs that cleanup has not decided yet. */
-  locationsToClean(): (AutomataLocationRow & { session_id: string; automata_id: string })[] {
-    return this.repository.read((db) =>
+  /** Folders of ended runs that cleanup has not decided yet, with the session that used each. */
+  locationsToClean(): (AutomataLocationRow & { session_id: string })[] {
+    return this.paged((db, after) =>
       db
-        .query<AutomataLocationRow & { session_id: string; automata_id: string }, [string]>(
-          `SELECT l.run_id,l.directory,l.state,l.reason,r.session_id,r.automata_id
+        .query<AutomataLocationRow & { session_id: string; seq: number }, [string, number]>(
+          `SELECT l.seq,l.run_id,l.directory,l.state,l.reason,r.session_id
            FROM automata_locations l JOIN automata_runs r ON r.id=l.run_id
            WHERE l.project_directory=? AND l.state IN ('creating','active') AND l.state<>'removed'
-             AND r.state NOT IN ${OPEN} ORDER BY l.seq LIMIT ${PAGE}`,
+             AND r.state NOT IN ${OPEN} AND l.seq>? ORDER BY l.seq LIMIT ${PAGE}`,
         )
-        .all(this.project),
+        .all(this.project, after),
     )
   }
 
   // Artifacts
 
   artifacts(automataID: string): ArtifactRow[] {
-    return this.repository.read((db) =>
+    return this.paged((db, after) =>
       db
-        .query<ArtifactRow, [string]>(
-          `SELECT ${ARTIFACT_COLUMNS} FROM automata_artifacts WHERE automata_id=? ORDER BY name LIMIT 1000`,
+        .query<ArtifactRow & { seq: number }, [string, number]>(
+          `SELECT seq,${ARTIFACT_COLUMNS} FROM automata_artifacts
+           WHERE automata_id=? AND seq>? ORDER BY seq LIMIT ${PAGE}`,
         )
-        .all(automataID),
-    )
+        .all(automataID, after),
+    ).map(({ seq: _seq, ...artifact }) => artifact)
   }
 
   artifact(automataID: string, name: string): ArtifactRow | undefined {

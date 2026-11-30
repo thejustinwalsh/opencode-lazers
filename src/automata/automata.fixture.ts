@@ -28,7 +28,11 @@ export type FakeSession = Seen & {
 export class FakeHost implements AutomataHost {
   sessions = new Map<string, FakeSession>()
   calls: string[] = []
-  fail: Partial<Record<"create" | "prompt" | "observe" | "interrupt", string>> = {}
+  fail: Partial<Record<"create" | "prompt" | "observe" | "interrupt" | "move" | "retire", string>> =
+    {}
+  /** A move is admitted and lands later (`settleMoves`), as OpenCode's does. */
+  deferMoves = false
+  private moves: [string, string][] = []
   /** The call takes effect and its response is lost. */
   lose: Partial<Record<"create" | "prompt", boolean>> = {}
   constructor(readonly now: () => number) {}
@@ -81,10 +85,26 @@ export class FakeHost implements AutomataHost {
   }
   async retire(directory: string) {
     this.calls.push(`retire ${directory}`)
+    if (this.fail.retire) throw new Error(this.fail.retire)
   }
   async move(id: string, directory: string) {
     this.calls.push(`move ${id}`)
-    this.sessions.get(id)!.directory = directory
+    if (this.fail.move) throw new Error(this.fail.move)
+    if (this.deferMoves) {
+      this.moves.push([id, directory])
+      this.sessions.get(id)!.pendingInput = true
+    } else this.sessions.get(id)!.directory = directory
+  }
+  async sessionsIn(directory: string) {
+    return [...this.sessions].flatMap(([id, session]) =>
+      session.directory === directory ? [id] : [],
+    )
+  }
+  settleMoves() {
+    for (const [id, directory] of this.moves.splice(0)) {
+      this.sessions.get(id)!.directory = directory
+      this.sessions.get(id)!.pendingInput = false
+    }
   }
 
   finish(id: string, outcome: "succeeded" | "failed" | "interrupted", text = "Done.") {

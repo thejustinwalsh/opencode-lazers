@@ -324,6 +324,117 @@ describe("failure and recovery", () => {
     expect(f.operations.run({ id, requestID: crypto.randomUUID() }).ok).toBe(true)
   })
 
+  test("a stop that lands while the session is being created never prompts it", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const create = f.host.create.bind(f.host)
+    f.host.create = async (input) => {
+      await create(input)
+      await f.operations.stop(f.runs(id)[0]!.id)
+    }
+    const run = await dispatch(f, id)
+    expect(run.state).toBe("cancelled")
+    expect(f.host.sessions.get(run.session_id)).toMatchObject({ messages: [], busy: false })
+  })
+
+  test("a stop that lands before the session exists creates none", async () => {
+    const f = fixture()
+    const id = await f.create({ location: { kind: "on-demand" } })
+    f.clock.now = NINE
+    const [run] = f.store.claimDue(NINE)
+    await f.operations.stop(run!.id)
+    await f.engine.tick()
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
+    expect(f.host.sessions.size).toBe(0)
+  })
+
+  test("a stop that lands while the prompt is on its way interrupts the turn it started", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const prompt = f.host.prompt.bind(f.host)
+    f.host.prompt = async (input) => {
+      await f.operations.stop(f.runs(id)[0]!.id)
+      await prompt(input)
+    }
+    const run = await dispatch(f, id)
+    expect(run).toMatchObject({ state: "cancelled", error: null })
+    expect(f.host.sessions.get(run.session_id)!.busy).toBe(false)
+    expect(f.host.calls).toContain(`interrupt ${run.session_id}`)
+  })
+
+  test("a stop from another process during a launch is kept, and its turn interrupted", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const other = f.open()
+    const prompt = f.host.prompt.bind(f.host)
+    f.host.prompt = async (input) => {
+      await other.operations.stop(f.runs(id)[0]!.id)
+      await prompt(input)
+    }
+    const run = await dispatch(f, id)
+    expect(run.state).toBe("cancelled")
+    expect(f.host.sessions.get(run.session_id)!.busy).toBe(false)
+  })
+
+  test("a stop the host cannot answer is kept and finished after a restart", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    f.host.fail = { interrupt: "unreachable" }
+    expect(await f.operations.stop(run.id)).toEqual({ ok: true })
+    expect(f.runs(id)[0]).toMatchObject({ state: "stopping", error: "unreachable" })
+    // The turn it interrupts cannot be reported as the run's result meanwhile.
+    expect(f.operations.run({ id, requestID: crypto.randomUUID() })).toMatchObject({
+      refusal: "BUSY",
+    })
+    f.host.fail = {}
+    await f.open().engine.tick()
+    expect(f.runs(id)[0]).toMatchObject({ state: "cancelled", error: null })
+    expect(f.host.sessions.get(run.session_id)!.busy).toBe(false)
+  })
+
+  test("a stop that lands as the turn settles keeps one outcome and touches nothing after it", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    f.host.finish(run.session_id, "succeeded")
+    const reply = f.host.reply.bind(f.host)
+    f.host.reply = async (session) => {
+      await f.operations.stop(run.id)
+      return reply(session)
+    }
+    await f.engine.tick()
+    expect(f.runs(id)[0]).toMatchObject({ state: "cancelled", result: null })
+    f.store.note(run.id, { error: "late" })
+    expect(f.runs(id)[0]!.error).toBeNull()
+  })
+
+  test("a turn that succeeded without closing text is a success", async () => {
+    const f = fixture()
+    const id = await f.create({ kind: "architect" })
+    const run = await dispatch(f, id)
+    f.host.finish(run.session_id, "succeeded", "")
+    await f.engine.tick()
+    expect(f.runs(id)[0]).toMatchObject({ state: "succeeded", result: null })
+  })
+
+  test("more due Automata than one page are all dispatched in the same pass", async () => {
+    const f = fixture()
+    for (let i = 0; i < 230; i++) await f.create({ name: `Automata ${i}` })
+    f.clock.now = NINE
+    await f.engine.tick()
+    expect(f.host.sessions.size).toBe(230)
+  })
+
+  test("a question shows as waiting for an answer", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    f.host.sessions.get(run.session_id)!.forms = 1
+    await f.engine.tick()
+    expect(f.runs(id)[0]).toMatchObject({ state: "waiting", attention: "Waiting for an answer" })
+  })
+
   test("one run that cannot be read does not hold another", async () => {
     const f = fixture()
     const broken = await f.create({ name: "Broken" })
@@ -494,5 +605,75 @@ describe("on-demand folders", () => {
     await f.open().engine.tick()
     expect(existsSync(directory)).toBe(false)
     expect(f.store.location(run.id)!.state).toBe("removed")
+  })
+
+  test("an Architect can run in an on-demand folder", async () => {
+    const f = fixture()
+    const id = await f.create({ kind: "architect", location: { kind: "on-demand" } })
+    const run = await dispatch(f, id)
+    const session = f.host.sessions.get(run.session_id)!
+    expect(session).toMatchObject({
+      agent: "architect",
+      directory: f.store.location(run.id)!.directory,
+    })
+    f.host.finish(run.session_id, "succeeded", "Researched.")
+    await f.engine.tick()
+    expect(f.runs(id)[0]).toMatchObject({ state: "succeeded", result: "Researched." })
+    expect(session.directory).toBe(f.project)
+  })
+
+  test("the sessions leave before the folder goes; a failed move keeps both and is retried", async () => {
+    const f = fixture()
+    const id = await f.create({ location: { kind: "on-demand" } })
+    const run = await dispatch(f, id)
+    const directory = f.store.location(run.id)!.directory
+    const session = f.host.sessions.get(run.session_id)!
+    // A subagent's session is placed in its parent's folder.
+    f.host.sessions.set("ses_child", { ...session, busy: false, messages: [] })
+    f.host.finish(run.session_id, "succeeded")
+    f.host.fail = { move: "destination unavailable" }
+    await f.engine.tick()
+    expect(f.runs(id)[0]!.state).toBe("succeeded")
+    expect(existsSync(directory)).toBe(true)
+    expect(session.directory).toBe(directory)
+    expect(f.store.location(run.id)!.state).toBe("active")
+
+    f.host.fail = {}
+    f.host.deferMoves = true
+    await f.engine.tick()
+    expect(existsSync(directory)).toBe(true)
+    f.host.settleMoves()
+    f.host.fail = { retire: "busy location" }
+    await f.engine.tick()
+    expect(existsSync(directory)).toBe(true)
+    expect(session.directory).toBe(f.project)
+    f.host.fail = {}
+    await f.engine.tick()
+    expect(existsSync(directory)).toBe(false)
+    expect(f.host.sessions.get("ses_child")!.directory).toBe(f.project)
+    const order = f.host.calls.filter((call) => /^(move|retire)/.test(call))
+    expect(order.at(-1)).toBe(`retire ${directory}`)
+    expect(order.findIndex((call) => call.startsWith("retire"))).toBeGreaterThan(
+      order.findLastIndex((call) => call.startsWith("move")),
+    )
+    expect(f.store.location(run.id)!.state).toBe("removed")
+  })
+
+  test("a file written while the session leaves is kept", async () => {
+    const f = fixture()
+    const id = await f.create({ location: { kind: "on-demand" } })
+    const run = await dispatch(f, id)
+    const directory = f.store.location(run.id)!.directory
+    f.host.finish(run.session_id, "succeeded")
+    const move = f.host.move.bind(f.host)
+    f.host.move = async (session, target) => {
+      writeFileSync(join(directory, "late.txt"), "late")
+      await move(session, target)
+    }
+    await f.engine.tick()
+    expect(f.store.location(run.id)).toMatchObject({
+      state: "retained",
+      reason: "Not saved as artifacts: late.txt",
+    })
   })
 })

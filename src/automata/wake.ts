@@ -53,24 +53,32 @@ function canonical(path: string) {
   }
 }
 
-/** Projects with work that needs a core, and when: now for an open run, else the due time. */
+/** Projects per statement; pages repeat until one is short, so every project is reached. */
+const PAGE = 500
+
+/** Every project with work that needs a core, and when: now for an open run, else the due time. */
 export function projectsToWake(path: string): { directory: string; at: number }[] {
   const db = new Database(path, { readonly: true })
   try {
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automata_runs'").get())
       return []
-    // At most one row per project: bounded by the projects that have Automata.
-    return db
-      .query<{ directory: string; at: number }, []>(
-        `SELECT directory, min(at) AS at FROM (
-           SELECT project_directory AS directory, min(next_due_at) AS at FROM automata
-             WHERE next_due_at IS NOT NULL GROUP BY project_directory
-           UNION ALL
-           SELECT DISTINCT project_directory, 0 FROM automata_runs
-             WHERE state IN ('queued','launching','running','waiting')
-         ) GROUP BY directory LIMIT 10000`,
-      )
-      .all()
+    const query = db.query<{ directory: string; at: number }, [string, string]>(
+      `SELECT directory, min(at) AS at FROM (
+         SELECT project_directory AS directory, next_due_at AS at FROM automata
+           WHERE next_due_at IS NOT NULL AND project_directory>?
+         UNION ALL
+         SELECT project_directory, 0 FROM automata_runs
+           WHERE state IN ('queued','launching','running','waiting','stopping')
+             AND project_directory>?
+       ) GROUP BY directory ORDER BY directory LIMIT ${PAGE}`,
+    )
+    const projects: { directory: string; at: number }[] = []
+    for (;;) {
+      const after = projects.at(-1)?.directory ?? ""
+      const page = query.all(after, after)
+      projects.push(...page)
+      if (page.length < PAGE) return projects
+    }
   } finally {
     db.close()
   }
@@ -79,8 +87,8 @@ export function projectsToWake(path: string): { directory: string; at: number }[
 export class AutomataWake {
   private timer: unknown
   private stopped = false
-  private checking = false
-  private again = false
+  /** Projects being booted, so a slow one is neither booted twice nor waited for by the others. */
+  private readonly booting = new Map<string, Promise<void>>()
   private readonly clock: Clock
   private readonly loaded: () => readonly string[]
 
@@ -103,43 +111,40 @@ export class AutomataWake {
     this.timer = undefined
   }
 
+  /** Boot what is due and unloaded, and arm the next check. Resolves once those boots ended. */
   async check(): Promise<void> {
     if (this.stopped) return
-    if (this.checking) {
-      this.again = true
-      return
-    }
-    this.checking = true
+    let projects: ReturnType<typeof projectsToWake> = []
+    let next = Infinity
     try {
-      let projects: ReturnType<typeof projectsToWake>
-      try {
-        projects = projectsToWake(this.path)
-      } catch (error) {
-        this.deps.onError?.(error, this.path)
-        projects = []
-      }
-      const loaded = new Set(this.loaded().map(canonical))
-      const now = this.clock.now()
-      let next = Infinity
-      for (const { directory, at } of projects) {
-        const due = at <= now
-        // A loaded project claims its own; its location may still be evicted before the next check.
-        next = Math.min(next, due ? Infinity : at - now, PROJECT_RECONCILIATION_INTERVAL_MS)
-        if (!due || loaded.has(canonical(directory))) continue
-        try {
-          await this.deps.boot(directory)
-        } catch (error) {
-          this.deps.onError?.(error, directory)
-        }
-      }
-      this.arm(next)
-    } finally {
-      this.checking = false
-      if (this.again) {
-        this.again = false
-        void this.check()
-      }
+      projects = projectsToWake(this.path)
+    } catch (error) {
+      // Unreadable now: look again instead of leaving every project asleep.
+      next = PROJECT_RECONCILIATION_INTERVAL_MS
+      this.deps.onError?.(error, this.path)
     }
+    const loaded = new Set(this.loaded().map(canonical))
+    const now = this.clock.now()
+    const boots: Promise<void>[] = []
+    for (const { directory, at } of projects) {
+      const due = at <= now
+      // A loaded project claims its own; its location may still be evicted before the next check.
+      next = Math.min(next, due ? Infinity : at - now, PROJECT_RECONCILIATION_INTERVAL_MS)
+      if (due && !loaded.has(canonical(directory))) boots.push(this.boot(directory))
+    }
+    this.arm(next)
+    await Promise.all(boots)
+  }
+
+  private boot(directory: string): Promise<void> {
+    const held = this.booting.get(directory)
+    if (held) return held
+    const booted = this.deps
+      .boot(directory)
+      .catch((error: unknown) => this.deps.onError?.(error, directory))
+      .finally(() => this.booting.delete(directory))
+    this.booting.set(directory, booted)
+    return booted
   }
 
   private arm(delayMs: number) {
