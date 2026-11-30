@@ -162,6 +162,22 @@ export class ArchitectRenewal {
     const input = PlanInput.parse(JSON.parse(plan.body))
     return input.title ?? input.objective.slice(0, 120)
   }
+  /** Only unfinished plans belong in the model handoff; ownership/history remain unchanged. */
+  workPlanIDs(planIDs: string[]) {
+    return this.store.read(
+      (db) =>
+        JSON.parse(
+          db
+            .query<{ ids: string }, [string, string]>(
+              `
+      SELECT json_group_array(p.id) AS ids FROM runner_plans p JOIN json_each(?) ids ON ids.value=p.id
+      WHERE p.project_directory=? AND p.state NOT IN ('integrated','cancelled')
+    `,
+            )
+            .get(JSON.stringify(planIDs), this.directory)!.ids,
+        ) as string[],
+    )
+  }
   renewalContinuity(renewal: ArchitectRenewalRow) {
     if (!renewal.continuity_json)
       throw new Error("Architect renewal has no explicit continuity checkpoint")
@@ -446,6 +462,7 @@ export class ArchitectRenewal {
             planID: renewal.anchor_plan_id,
             version: anchor.version + 1,
             planIDs,
+            workPlanIDs: this.workPlanIDs(planIDs),
             label,
             continuity,
             continuityCoverage: this.renewalContinuityCoverage(renewal),
@@ -666,6 +683,9 @@ export class ArchitectRenewal {
       status: "architect-handoff",
       planID: renewal.anchor_plan_id,
       planIDs: this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id),
+      workPlanIDs: this.workPlanIDs(
+        this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id),
+      ),
       label: knownLabel ?? this.renewalLabel(renewal),
       continuity: this.renewalContinuity(renewal),
       continuityCoverage: this.renewalContinuityCoverage(renewal),

@@ -177,3 +177,23 @@ test("the planning runbooks exist, are retrievable, and the Architect's prompt g
   ])
     expect(runbook(topic as never)).not.toContain("not written yet")
 })
+
+test("Architect handoff shows current work instead of source-scan bookkeeping", () => {
+  const notice = outcomeText(
+    JSON.stringify({
+      status: "architect-handoff",
+      label: "Finish Changes",
+      planIDs: ["closed-plan", "current-plan"],
+      workPlanIDs: ["current-plan"],
+      sourceCoverage: { cursor: "internal-cursor", complete: false },
+      continuity: { decisions: ["Keep the existing public API."], unresolvedQuestions: [] },
+    }),
+  )
+  expect(notice).toContain("current-plan")
+  expect(notice).toContain("Keep the existing public API.")
+  expect(notice).toContain("lz-inspect-plan")
+  expect(notice).not.toContain("closed-plan")
+  expect(notice).not.toContain("internal-cursor")
+  expect(notice).not.toContain("scans remain required")
+  expect(notice).not.toContain("do not restart")
+})

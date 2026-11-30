@@ -101,7 +101,7 @@ test("task instructions preserve goal, acceptance, boundaries, guidance, verific
   expect(instructions).toContain("## Implementation guidance (advisory)")
   expect(instructions).toContain("keep advice advisory")
   expect(instructions).toContain(
-    "## Verification\n- tests: bun test (inactivity allowance: none unless the project sets one; hard backstop: none unless the project sets one; legacy timeout: 60000ms (historical; not used for execution))",
+    "## Verification\n- tests: bun test (inactivity allowance: none unless the project sets one; hard backstop: none unless the project sets one)",
   )
   expect(instructions).toContain("## Context references\n- README.md (revision abc123)")
   expect(instructions).toContain("## Optional skill suggestions")
@@ -164,7 +164,8 @@ test("worker instructions describe authored timing and unresolved project defaul
   ])
   expect(legacyOnly).toContain("inactivity allowance: none unless the project sets one")
   expect(legacyOnly).toContain("hard backstop: none unless the project sets one")
-  expect(legacyOnly).toContain("legacy timeout: 12345ms (historical; not used for execution)")
+  expect(legacyOnly).not.toContain("legacy timeout")
+  expect(legacyOnly).not.toContain("12345")
 
   const dual = instructionsForVerification([
     {
@@ -177,7 +178,7 @@ test("worker instructions describe authored timing and unresolved project defaul
   ])
   expect(dual).toContain("inactivity allowance: 15000ms (authored)")
   expect(dual).toContain("hard backstop: 90000ms (authored)")
-  expect(dual).toContain("legacy timeout: 60000ms (historical; not used for execution)")
+  expect(dual).not.toContain("legacy timeout")
 
   const partial = instructionsForVerification([
     { id: "tests", command: "bun test", inactivityTimeoutMs: 30_000 },

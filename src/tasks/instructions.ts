@@ -143,8 +143,6 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
           `inactivity allowance: ${timing(check.inactivityTimeoutMs)}`,
           `hard backstop: ${timing(check.hardTimeoutMs)}`,
         ]
-        if (check.timeoutMs !== undefined)
-          values.push(`legacy timeout: ${check.timeoutMs}ms (historical; not used for execution)`)
         return `${check.id}: ${check.command} (${values.join("; ")})`
       }),
     ) +

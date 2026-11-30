@@ -42,8 +42,9 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
     case HEALTH_CHECK_STATUS:
       return healthCheckText(serialized)
     case "architect-handoff": {
-      const planIDs = Array.isArray(payload.planIDs)
-        ? payload.planIDs.filter((id: unknown): id is string => typeof id === "string")
+      const listedPlans = Array.isArray(payload.workPlanIDs) ? payload.workPlanIDs : payload.planIDs
+      const planIDs = Array.isArray(listedPlans)
+        ? listedPlans.filter((id: unknown): id is string => typeof id === "string")
         : [payload.planID].filter((id: unknown): id is string => typeof id === "string")
       const continuity =
         typeof payload.continuity === "object" && payload.continuity !== null
@@ -57,25 +58,18 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
             (item: unknown): item is string => typeof item === "string",
           )
         : []
-      const coverage =
-        typeof payload.sourceCoverage === "object" && payload.sourceCoverage !== null
-          ? (payload.sourceCoverage as Record<string, unknown>)
-          : {}
       return [
         "LAZERS Architect continuity handoff",
         `Purpose: ${typeof payload.label === "string" ? payload.label : "Continue the existing project work"}`,
         `Predecessor: ${String(payload.predecessorSessionID ?? "unknown")} (archived; linked as parent).`,
-        `Plan IDs: ${planIDs.join(", ") || "none recorded"}.`,
-        `Predecessor input-history scan: ${coverage.complete === true ? "complete for the recorded pass" : `continuing at cursor ${String(coverage.cursor ?? "unknown")}`}; later scans remain required.`,
-        "Native input IDs, dispositions and assistant-result changes remain in the durable predecessor source journal. Page the metadata journal and explicitly fetch selected original messages when needed.",
+        `Plans requiring work: ${planIDs.join(", ") || "none"}.`,
         ...(decisions.length
           ? ["Recorded decisions:", ...decisions.map((item) => `- ${item}`)]
-          : ["Recorded decisions: none."]),
+          : []),
         ...(unresolvedQuestions.length
           ? ["Unresolved questions:", ...unresolvedQuestions.map((item) => `- ${item}`)]
-          : ["Unresolved questions: none."]),
-        "No prior transcript was replayed. Fetch current durable state with lz-inspect-plan for these IDs and review the current outcomes before deciding.",
-        "Existing workers continue unchanged; do not restart them.",
+          : []),
+        "Read current state with lz-inspect-plan for the listed plans and continue their pending work. Recover failed attempts through runtime controls; preserve active workers.",
       ].join("\n")
     }
     case "task-accepted":
