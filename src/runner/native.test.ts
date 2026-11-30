@@ -2198,3 +2198,70 @@ test("the assistant text before the current turn is one assistant-only page that
   // Nothing precedes the first turn.
   expect(await fixture.host.earlierAssistantText?.("ses_worker", 2)).toBeUndefined()
 })
+
+test("a steered worker message keeps its own description and metadata, never resumes, and refuses another worker", async () => {
+  const sent: Record<string, unknown>[] = []
+  const session = { agent: "lazers-implementor", attempt: "attempt" }
+  const host = nativeHost(
+    {
+      app: { version: "2.2.5" },
+      location: { directory: "/project", project: { id: "project" } },
+      session: {
+        get: () =>
+          Effect.succeed({
+            id: "ses_worker",
+            agent: session.agent,
+            projectID: "project",
+            location: { directory: "/worker" },
+            metadata: { lazersAttemptID: session.attempt },
+            time: {},
+          }),
+      },
+    } as unknown as Plugin.Context,
+    { projectDirectory: "/project" } as TaskRepository,
+    {
+      discover: async () => ({ url: "https://opencode.localhost", auth: undefined }),
+      make: () =>
+        ({
+          server: { info: async () => ({ pid: 42, version: "2.2.5" }) },
+          session: {
+            synthetic: async (input: Record<string, unknown>) => void sent.push(input),
+            get: async () => ({ projectID: "project" }),
+          },
+        }) as unknown as NativeInboxClient,
+      processID: () => 42,
+    } as NativeInboxDependencies,
+  )
+  const input = {
+    sessionID: "ses_worker",
+    attemptID: "attempt",
+    directory: "/worker",
+    agent: "lazers-implementor",
+    id: "msg_status",
+    text: "Status?",
+    description: "LAZERS status request",
+    metadata: { lazersRecoveryCheckpoint: "request" },
+  }
+  await host.steerWorker!(input)
+  expect(sent).toEqual([
+    {
+      sessionID: "ses_worker",
+      id: "msg_status",
+      text: "Status?",
+      metadata: { lazersRecoveryCheckpoint: "request", lazersAttemptID: "attempt" },
+      resume: false,
+      delivery: "steer",
+      description: "LAZERS status request",
+    },
+  ] as never)
+  const refused = () => {
+    throw new Error("replaced")
+  }
+  await expect(host.steerWorker!({ ...input, confirm: refused })).rejects.toThrow("replaced")
+  session.agent = "auditor"
+  await expect(host.steerWorker!(input)).rejects.toThrow("not the owned worker attempt")
+  session.agent = "lazers-implementor"
+  session.attempt = "another"
+  await expect(host.steerWorker!(input)).rejects.toThrow("not the owned worker attempt")
+  expect(sent).toHaveLength(1)
+})

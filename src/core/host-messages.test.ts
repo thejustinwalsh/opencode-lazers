@@ -5,6 +5,7 @@ import {
   installHostMessageSchema,
   latestTurn,
   newMessages,
+  firstCompletedStepAfter,
   precedesInSession,
   trailingAssistants,
   sessionToolCount,
@@ -184,4 +185,26 @@ test("precedesInSession pages past the first page by cursor alone", async () => 
   const early = (message: { id: string }) => message.id === "early"
   expect(await precedesInSession(host.client, "ses", early, "late", 2)).toBe(true)
   expect(host.calls.length).toBe(3)
+})
+
+test("the first completed step after a message is found from the tail; none is unfinished or earlier", async () => {
+  const step = (id: string, created: number, completed?: number) => ({
+    id,
+    type: "assistant",
+    time: { created, ...(completed ? { completed } : {}) },
+  })
+  const host = fakeHost([
+    step("before", 1, 2),
+    { id: "steer", type: "synthetic", time: { created: 3 } },
+    { id: "other", type: "synthetic", time: { created: 4 } },
+    step("first", 5, 6),
+    step("second", 7, 8),
+    step("running", 9),
+  ] as never)
+  expect(await firstCompletedStepAfter(host.client, "ses", "steer", 2)).toEqual({
+    messageID: "first",
+    at: 5,
+  })
+  expect(await firstCompletedStepAfter(host.client, "ses", "running", 2)).toBeUndefined()
+  expect(await firstCompletedStepAfter(host.client, "ses", "absent", 2)).toBeUndefined()
 })

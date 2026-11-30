@@ -256,3 +256,34 @@ export async function precedesInSession(
     cursor = next
   }
 }
+
+/**
+ * The first completed assistant message after message `messageID`: the step that had it in
+ * context. Reads newest page first and stops at the message; undefined while none completed.
+ */
+export async function firstCompletedStepAfter(
+  client: HostMessageClient,
+  sessionID: string,
+  messageID: string,
+  pageSize = HOST_MESSAGE_PAGE_SIZE,
+): Promise<{ messageID: string; at: number } | undefined> {
+  let first: { messageID: string; at: number } | undefined
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (;;) {
+    const page = await client.message.list({
+      sessionID: sessionID as never,
+      limit: pageSize,
+      ...hostPage("desc", cursor),
+    })
+    for (const message of page.data) {
+      if (message.id === messageID) return first
+      if (message.type === "assistant" && message.time.completed !== undefined)
+        first = { messageID: message.id, at: Number(message.time.created) }
+    }
+    const next = page.cursor.next
+    if (!next || seen.has(next)) return undefined
+    seen.add(next)
+    cursor = next
+  }
+}

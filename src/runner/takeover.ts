@@ -502,6 +502,8 @@ export class TakeoverExecution {
         directory: attempt.workspace,
         id: payload.noticeID,
         text: takeoverNotice(payload, attempt, Math.round(this.windowMs / 60_000)),
+        description: "LAZERS takeover notice",
+        metadata: { lazersTakeoverNotice: payload.noticeID },
       })
     } catch (error) {
       // Delivery is unknown; the notice is never resent. The window still bounds the wait.

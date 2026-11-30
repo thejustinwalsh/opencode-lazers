@@ -19,6 +19,7 @@ import type {
 } from "./host.ts"
 import type { TaskRepository } from "../storage.ts"
 import {
+  firstCompletedStepAfter,
   HOST_MESSAGE_PAGE_SIZE,
   installHostMessageSchema,
   latestMessages,
@@ -679,7 +680,7 @@ export function nativeHost(
   }
   /** The attempt's own unarchived worker session in its assigned worktree, or the given refusal. */
   const assertOwnedWorker = async (
-    input: { sessionID: string; attemptID: string; directory: string },
+    input: { sessionID: string; attemptID: string; directory: string; agent?: string },
     refusal: string,
   ) => {
     const sessionID = Session.ID.make(input.sessionID)
@@ -687,6 +688,7 @@ export function nativeHost(
     if (
       session.id !== input.sessionID ||
       !isWorkerAgent(session.agent) ||
+      (input.agent !== undefined && session.agent !== input.agent) ||
       session.projectID !== ctx.location.project.id ||
       session.location.directory !== input.directory ||
       session.metadata?.lazersAttemptID !== input.attemptID ||
@@ -1347,20 +1349,27 @@ export function nativeHost(
     async steerWorker(input) {
       const sessionID = await assertOwnedWorker(
         input,
-        "Takeover notice target is not the owned worker attempt",
+        `${input.description}: target is not the owned worker attempt`,
       )
       const client = await connectedClient()
+      input.confirm?.()
       await runNative(client, () =>
         client.session.synthetic({
           sessionID,
           id: SessionMessage.ID.make(input.id),
           text: input.text,
-          metadata: { lazersTakeoverNotice: input.id, lazersAttemptID: input.attemptID },
+          metadata: { ...input.metadata, lazersAttemptID: input.attemptID },
           resume: false,
           delivery: "steer",
-          description: "LAZERS takeover notice",
+          description: input.description,
         }),
       )
+    },
+    async steeredMessage(sessionID, messageID) {
+      // One lookup first: a message still in the inbox is not worth reading the transcript for.
+      if (!(await host.message(sessionID, messageID))) return undefined
+      const seen = await firstCompletedStepAfter(messages, sessionID, messageID)
+      return seen ? { seen } : {}
     },
     async updateInstruction(input) {
       const sessionID = Session.ID.make(input.sessionID)
