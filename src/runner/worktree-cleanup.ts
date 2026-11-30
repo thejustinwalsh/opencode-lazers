@@ -626,6 +626,8 @@ export class WorktreeCleanup {
         ? WORKTREE_CLEANUP_LIVE_RETRY_MS
         : WORKTREE_CLEANUP_FALLBACK_MS
       if (elapsed < 0 || elapsed >= interval) return true
+      // Cleanup stops at this worktree, so the ones after it cannot be due yet.
+      return false
     }
     return false
   }
