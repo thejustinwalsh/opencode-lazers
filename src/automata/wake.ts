@@ -1,0 +1,182 @@
+import { Database } from "bun:sqlite"
+import { OpenCode } from "@opencode/client"
+import { Service } from "@opencode/client/service"
+import { realpathSync } from "node:fs"
+import { loadedProjectDirectories } from "../core/registry.ts"
+import { processShared } from "../core/process-shared.ts"
+import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../runner/scheduler-coordinator.ts"
+
+/**
+ * Wakes projects nobody has loaded. OpenCode evicts a location after an hour without session
+ * events, and LAZERS' project core, its scheduler participant included, goes with it, so a daily
+ * Automata would otherwise run only when a person happens to open the project.
+ *
+ * ```
+ *   a loaded core                         no loaded core
+ *   its own participant claims            this timer ── due ──► location.get(project)
+ *                                           └► OpenCode boots the location ► LAZERS core ► claims
+ * ```
+ *
+ * One timer per task database per process, on globalThis: it reads two indexed queries on a
+ * connection it opens and closes, and holds no plugin context, so it outlives the last location.
+ * With no Automata due anywhere there is no timer. A newer plugin generation replaces it. It ends
+ * with the OpenCode process; the first LAZERS location of the next process arms it again.
+ */
+type Clock = {
+  now(): number
+  set(run: () => void, delayMs: number): { unref?(): void }
+  clear(handle: unknown): void
+}
+const systemClock: Clock = {
+  now: Date.now,
+  set: (run, delayMs) => setTimeout(run, delayMs),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+export type AutomataWakeDeps = {
+  boot(directory: string): Promise<void>
+  loaded?: () => readonly string[]
+  clock?: Clock
+  onError?: (error: unknown, directory: string) => void
+}
+
+function canonical(path: string) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/** Projects with work that needs a core, and when: now for an open run, else the due time. */
+export function projectsToWake(path: string): { directory: string; at: number }[] {
+  const db = new Database(path, { readonly: true })
+  try {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automata_runs'").get())
+      return []
+    // At most one row per project: bounded by the projects that have Automata.
+    return db
+      .query<{ directory: string; at: number }, []>(
+        `SELECT directory, min(at) AS at FROM (
+           SELECT project_directory AS directory, min(next_due_at) AS at FROM automata
+             WHERE next_due_at IS NOT NULL GROUP BY project_directory
+           UNION ALL
+           SELECT DISTINCT project_directory, 0 FROM automata_runs
+             WHERE state IN ('queued','launching','running','waiting')
+         ) GROUP BY directory LIMIT 10000`,
+      )
+      .all()
+  } finally {
+    db.close()
+  }
+}
+
+export class AutomataWake {
+  private timer: unknown
+  private stopped = false
+  private checking = false
+  private again = false
+  private readonly clock: Clock
+  private readonly loaded: () => readonly string[]
+
+  constructor(
+    private readonly path: string,
+    private readonly deps: AutomataWakeDeps,
+  ) {
+    this.clock = deps.clock ?? systemClock
+    this.loaded = deps.loaded ?? loadedProjectDirectories
+  }
+
+  /** Due times may have changed. */
+  changed(): void {
+    void this.check()
+  }
+
+  stop(): void {
+    this.stopped = true
+    if (this.timer !== undefined) this.clock.clear(this.timer)
+    this.timer = undefined
+  }
+
+  async check(): Promise<void> {
+    if (this.stopped) return
+    if (this.checking) {
+      this.again = true
+      return
+    }
+    this.checking = true
+    try {
+      let projects: ReturnType<typeof projectsToWake>
+      try {
+        projects = projectsToWake(this.path)
+      } catch (error) {
+        this.deps.onError?.(error, this.path)
+        projects = []
+      }
+      const loaded = new Set(this.loaded().map(canonical))
+      const now = this.clock.now()
+      let next = Infinity
+      for (const { directory, at } of projects) {
+        const due = at <= now
+        // A loaded project claims its own; its location may still be evicted before the next check.
+        next = Math.min(next, due ? Infinity : at - now, PROJECT_RECONCILIATION_INTERVAL_MS)
+        if (!due || loaded.has(canonical(directory))) continue
+        try {
+          await this.deps.boot(directory)
+        } catch (error) {
+          this.deps.onError?.(error, directory)
+        }
+      }
+      this.arm(next)
+    } finally {
+      this.checking = false
+      if (this.again) {
+        this.again = false
+        void this.check()
+      }
+    }
+  }
+
+  private arm(delayMs: number) {
+    if (this.timer !== undefined) this.clock.clear(this.timer)
+    this.timer = undefined
+    if (this.stopped || delayMs === Infinity) return
+    const timer = this.clock.set(() => {
+      this.timer = undefined
+      void this.check()
+    }, delayMs)
+    timer.unref?.()
+    this.timer = timer
+  }
+}
+
+/** Boot a location in this OpenCode process: its location services load LAZERS, whose core claims. */
+export function bootLocation(version: string) {
+  return async (directory: string) => {
+    const endpoint = await Service.discover({ version })
+    if (!endpoint) throw new Error(`No OpenCode ${version} service to load ${directory}`)
+    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+    const info = await client.server.info()
+    if (info.pid !== process.pid)
+      throw new Error("The discovered OpenCode service is another process")
+    await client.location.get({ location: { directory } })
+  }
+}
+
+type Held = { generation: string; wake: AutomataWake }
+
+/** The process's wake for a database; a newer generation's takes over from an older one's. */
+export function automataWake(
+  path: string,
+  generation: string,
+  deps: AutomataWakeDeps,
+): AutomataWake {
+  const all = processShared("automata-wake.v1", () => new Map<string, Held>())
+  const key = canonical(path)
+  const held = all.get(key)
+  if (held?.generation === generation) return held.wake
+  held?.wake.stop()
+  const wake = new AutomataWake(key, deps)
+  all.set(key, { generation, wake })
+  return wake
+}

@@ -13,6 +13,9 @@ import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents } from "./planning/register.ts"
+import { registerAutomataAgent } from "./automata/agent.ts"
+import { registerAutomataRpc } from "./automata/rpc.ts"
+import { registerAutomataTool } from "./automata/tool.ts"
 import {
   createPlanningDecisions,
   createPlanningReviews,
@@ -405,7 +408,10 @@ export default Plugin.define({
               : null
           },
           loaded: loadedProjectDirectories,
-          wake: () => core.wake(),
+          wake: () => {
+            core.wake()
+            core.automata.wake()
+          },
           dataDirectory: dirname(taskDatabasePath(dataDirectory)),
           proofWorkspace: {
             create: ({ base, name }) =>
@@ -417,6 +423,16 @@ export default Plugin.define({
           },
           defaults: projectsDefaultsOf(ctx.options),
         }).pipe(Effect.orDie),
+      )
+      yield* sectionEffect("setup:Automata", () =>
+        Effect.gen(function* () {
+          yield* registerAutomataAgent(ctx)
+          yield* registerAutomataTool(ctx, core.automata.store)
+          yield* registerAutomataRpc(ctx, core.automata.operations, {
+            id: projectID,
+            directory: repository.projectDirectory,
+          }).pipe(Effect.orDie)
+        }),
       )
       yield* sectionEffect("setup:RunnerTools", () =>
         registerRunnerTools(ctx, runtime, async (planID) => {
