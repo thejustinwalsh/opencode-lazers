@@ -218,11 +218,13 @@ defineSource({
 /** A revision's bytes, a stored piece per row: a reader holds its window of them. */
 defineSource({
   name: AUTOMATA_SOURCES.content,
-  table: `(SELECT c.ord AS ord, c.artifact_id AS artifact_id, c.revision AS revision,
+  table: `(SELECT c.ord AS ord, v.artifact_id AS artifact_id, v.revision AS revision,
       a.project_directory AS project_directory, hex(c.content) AS hex
-    FROM automata_artifact_chunks c JOIN automata_artifacts a ON a.id=c.artifact_id)
+    FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id
+    JOIN automata_artifact_chunks c ON c.content_id=v.content_id)
     AS automata_artifact_content`,
-  tables: ["automata_artifact_chunks", "automata_artifacts"],
+  // Pieces are written before their revision, which is what makes them readable.
+  tables: ["automata_artifact_revisions", "automata_artifacts"],
   key: ["ord"],
   orders: { content: [{ column: "ord", direction: "asc" }] },
   authorize: ownProject<AutomataContentFilter>,

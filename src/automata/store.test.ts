@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { keyedProposal, validProposal } from "../../test/proposal.ts"
@@ -308,7 +308,7 @@ test("a binary artifact's exact bytes and a kept folder's files are read on dema
   await f.engine.tick()
   const run = f.runs(id)[0]!
   const bytes = Uint8Array.from({ length: 256 }, (_, i) => i)
-  const saved = f.store.saveArtifact({
+  const saved = await f.store.saveArtifact({
     run,
     sessionID: run.session_id,
     name: "chart.png",
@@ -331,7 +331,7 @@ test("a binary artifact's exact bytes and a kept folder's files are read on dema
   const large = new Uint8Array(ARTIFACT_PIECE * 3 + 17).map((_, i) => i % 251)
   const path = join(f.root, "large.bin")
   writeFileSync(path, large)
-  const kept = f.store.saveArtifact({
+  const kept = await f.store.saveArtifact({
     run,
     sessionID: run.session_id,
     name: "large.bin",
@@ -369,6 +369,101 @@ test("a binary artifact's exact bytes and a kept folder's files are read on dema
   const files = await rows(f, AUTOMATA_SOURCES.files, { runID: run.id }, "found", 50)
   expect(files.rows).toHaveLength(50)
   expect(files.after).toBe("more")
+})
+
+describe("saving a large artifact", () => {
+  const save = async (f: Awaited<ReturnType<typeof started>>, change: object = {}) => {
+    const path = join(f.root, "large.bin")
+    if (!existsSync(path)) writeFileSync(path, new Uint8Array(ARTIFACT_PIECE * 200).fill(7))
+    const run = f.runs(f.id)[0]!
+    return f.store.saveArtifact({
+      run,
+      sessionID: run.session_id,
+      name: "large.bin",
+      mediaType: "application/octet-stream",
+      content: { path },
+      expectedRevision: 0,
+      now: NINE,
+      ...change,
+    })
+  }
+  const started = async () => {
+    const f = fixture()
+    const id = await f.create()
+    f.clock.now = NINE
+    await f.engine.tick()
+    return Object.assign(f, { id })
+  }
+  const count = (f: ReturnType<typeof fixture>, table: string) =>
+    f.repository.read(
+      (db) => db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n,
+    )
+
+  test("leaves the process to others, and shows nothing until it is whole", async () => {
+    const f = await started()
+    const seen: number[] = []
+    let saved = false
+    const others = (async () => {
+      while (!saved) {
+        // Another connection writes between the pieces.
+        f.open().repository.atomic((db) => db.exec("UPDATE automata SET updated_at=updated_at+1"))
+        if (f.store.artifact(f.id, "large.bin") === undefined)
+          seen.push(count(f, "automata_artifact_chunks"))
+        await Bun.sleep(1)
+      }
+    })()
+    await save(f)
+    saved = true
+    await others
+    expect(seen.some((pieces) => pieces > 0 && pieces < 200)).toBe(true)
+    expect(f.store.artifact(f.id, "large.bin")).toMatchObject({ revision: 1 })
+    expect(count(f, "automata_artifact_chunks")).toBe(200)
+    expect(count(f, "automata_artifact_uploads")).toBe(0)
+  })
+
+  test("two at once keep one revision and its pieces only", async () => {
+    const f = await started()
+    const other = join(f.root, "other.bin")
+    writeFileSync(other, new Uint8Array(ARTIFACT_PIECE * 3).fill(9))
+    const results = await Promise.all([save(f), save(f, { content: { path: other } })])
+    expect(results.filter((result) => "conflict" in result)).toEqual([{ conflict: 1 }])
+    const { bytes } = f.store.artifacts(f.id)[0]!
+    expect(count(f, "automata_artifact_chunks")).toBe(bytes / ARTIFACT_PIECE)
+    expect(count(f, "automata_artifact_uploads")).toBe(0)
+  })
+
+  test("pieces a dead process left are dropped; a live save's are not", async () => {
+    const f = await started()
+    const gone = Bun.spawnSync([process.execPath, "-e", ""]).pid
+    f.repository.atomic((db) => {
+      for (const [content, pid] of [
+        ["dead", gone],
+        ["elsewhere", process.ppid],
+      ] as const) {
+        db.query("INSERT INTO automata_artifact_uploads VALUES(?,?)").run(content, pid)
+        db.query("INSERT INTO automata_artifact_chunks(content_id,ord,content) VALUES(?,0,?)").run(
+          content,
+          new Uint8Array(1),
+        )
+      }
+    })
+    const saving = save(f)
+    while (count(f, "automata_artifact_uploads") < 3) await Bun.sleep(0)
+    await f.engine.tick()
+    await saving
+    expect(
+      f.repository.read((db) =>
+        db
+          .query<{ content_id: string }, []>(
+            "SELECT DISTINCT content_id FROM automata_artifact_chunks WHERE content_id IN ('dead','elsewhere')",
+          )
+          .all(),
+      ),
+    ).toEqual([{ content_id: "elsewhere" }])
+    expect([...f.store.artifactContent(f.store.artifact(f.id, "large.bin")!.id, 1)]).toHaveLength(
+      200,
+    )
+  })
 })
 
 function context(f: ReturnType<typeof fixture>, allowed = true): StreamContext {

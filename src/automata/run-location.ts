@@ -6,6 +6,7 @@ import { TaskRepository } from "../storage.ts"
 import { registerAutomataAgent } from "./agent.ts"
 import { automataRoot, ownedRunFolder } from "./location.ts"
 import { AutomataStore } from "./store.ts"
+import { registerStoppedTurns } from "./stopped-turns.ts"
 import { registerAutomataTool } from "./tool.ts"
 
 /** The run whose folder a location is, reading the database's own path as the folders record it. */
@@ -29,7 +30,7 @@ function resolved(path: string) {
 }
 
 /**
- * LAZERS in the folder of one Automata run: the Automata agent and its tool, nothing else. The
+ * LAZERS in the folder of one Automata run: the Automata agent, its tool and Stop, nothing else. The
  * folder is temporary work of the Automata's project, so it gets no project core, identity, index
  * or scheduler of its own; the project's core drives the run.
  */
@@ -48,6 +49,7 @@ export function registerRunLocation(
       (opened) => Effect.sync(() => opened.close()),
     )
     yield* registerAutomataAgent(ctx)
+    yield* registerStoppedTurns(ctx, repository)
     // The tool finds its run by session, whichever project the Automata belongs to.
     yield* registerAutomataTool(ctx, new AutomataStore(repository))
   })

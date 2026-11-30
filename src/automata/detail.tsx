@@ -390,14 +390,14 @@ function ArtifactView(props: {
   createEffect(on([shown, artifactID], dropImage, { defer: true }))
   /** The shown revision's exact bytes, read a few pieces at a time. */
   const read = async () => {
-    const parts: Uint8Array<ArrayBuffer>[] = []
+    const parts: Blob[] = []
     for (;;) {
       const rows = await readWindow(props.connection.transport, automataRefs.content, {
         filter: contentFilter(parts.length),
         order: "content",
         window: SAVE_PIECES,
       })
-      for (const piece of rows) parts.push(bytesOfHex(text(piece.hex)))
+      for (const piece of rows) parts.push(new Blob([bytesOfHex(text(piece.hex))]))
       if (rows.length < SAVE_PIECES) return new Blob(parts, { type: media() })
     }
   }

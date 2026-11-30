@@ -170,7 +170,7 @@ export function automataToolOperations(
       ? await inside(await folders(run, sessionID), input.path, false)
       : undefined
     const content = sourcePath ? { path: sourcePath } : new TextEncoder().encode(input.content)
-    const saved = store.saveArtifact({
+    const saved = await store.saveArtifact({
       run,
       sessionID,
       name,

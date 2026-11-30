@@ -124,6 +124,31 @@ test("stopping an Architect run leaves a worker of its submitted plan to the run
   expect(["verifying", "accepted"]).toContain(f.store.attempts(f.receipt.planID)[0]!.state)
 })
 
+test("an owner is looked up by index, whichever table holds it", () => {
+  const f = fixture({ taskFiles: [{ name: "a", path: "a.txt" }] })
+  f.repository.atomic(installIntegrationReviewSchema)
+  installAutomataSchema(f.repository)
+  const queries: string[] = []
+  const db = {
+    query: (sql: string) => {
+      queries.push(sql)
+      return { all: () => [] }
+    },
+  }
+  delegatedSessions({ read: (run: (db: never) => never) => run(db as never) } as never)(["ses"])
+  const scans = f.repository.read((read) =>
+    queries.flatMap((sql) =>
+      read
+        .query<{ detail: string }, [string]>(`EXPLAIN QUERY PLAN ${sql}`)
+        .all('["ses"]')
+        .map(({ detail }) => detail)
+        .filter((detail) => detail.startsWith("SCAN") && !detail.startsWith("SCAN j")),
+    ),
+  )
+  expect(queries).toHaveLength(1)
+  expect(scans).toEqual([])
+})
+
 test("every session LAZERS delegates is its owner's; a native subagent is the run's", async () => {
   const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
   await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")

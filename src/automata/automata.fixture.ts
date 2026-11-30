@@ -119,6 +119,9 @@ export class FakeHost implements AutomataHost {
       session.notices = session.notices.filter((notice) => notice !== inputID)
     else session.pendingInput = false
   }
+  async inputs(_id: string, _messageID: string): Promise<string[]> {
+    return []
+  }
   async continuedAt(id: string) {
     const session = this.sessions.get(id)
     return session?.continuedBy && session.continuedBy !== "host"

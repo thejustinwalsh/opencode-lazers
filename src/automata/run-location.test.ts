@@ -46,6 +46,7 @@ test("the plugin in a run's folder registers the agent and its tool, and stores 
   }
   const added: Tool[] = []
   const agents: string[] = []
+  const hooks: string[] = []
   const touched = new Set<string>()
   const ctx = {
     options: { dataDirectory: `${f.root}/data` },
@@ -66,7 +67,10 @@ test("the plugin in a run's folder registers the agent and its tool, and stores 
         Effect.sync(() => edit({ add: (tool: Tool) => added.push(tool) })),
     },
     permission: { assert: () => Effect.succeed(undefined) },
-    session: { get: () => Effect.succeed({ location: { directory } }) },
+    session: {
+      get: () => Effect.succeed({ location: { directory } }),
+      hook: (name: string) => Effect.sync(() => void hooks.push(name)),
+    },
   }
   const guarded = new Proxy(ctx, {
     get(target, key) {
@@ -89,7 +93,9 @@ test("the plugin in a run's folder registers the agent and its tool, and stores 
   expect(output).toEqual({ name: "n.md", revision: 1, changed: true })
   expect(agents).toEqual(["lazers-automata"])
   expect(added.map((tool) => tool.name)).toEqual(["lz-automata"])
-  // No RPC, stream, hook, project core or storage key of a project's own.
+  // What keeps a stopped run stopped.
+  expect(hooks).toEqual(["context"])
+  // No RPC, stream, project core or storage key of a project's own.
   for (const surface of ["rpc", "storage", "event", "worktree"])
     expect(touched.has(surface)).toBe(false)
   expect(loadedProjectDirectories()).not.toContain(directory)

@@ -141,7 +141,7 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await until(() => shown().includes("Running") && button("Stop"), "the running run")
 
   const run = f.runs(id)[0]!
-  f.store.saveArtifact({
+  await f.store.saveArtifact({
     run,
     sessionID: run.session_id,
     name: "report.md",

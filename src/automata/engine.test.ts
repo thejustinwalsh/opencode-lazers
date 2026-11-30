@@ -891,13 +891,16 @@ describe("stopping a run's own work", () => {
 
   test("a person's message the interrupt left held is run; one from before the stop is not", async () => {
     for (const [createdAt, taken, expected] of [
+      // In the stop's own millisecond: only which input the session had then tells them apart.
+      [NINE, true, "prompt"],
+      [NINE, false, "interrupt"],
+      [NINE, true, undefined],
       [NINE + 10, true, "prompt"],
-      [NINE + 10, false, "interrupt"],
-      [NINE - 10, true, undefined],
     ] as const) {
       const f = fixture()
       const id = await f.create()
       const run = await dispatch(f, id)
+      if (!expected) f.host.inputs = async () => ["msg_person"]
       const observe = f.host.observe.bind(f.host)
       let held = false
       f.host.observe = async (target) => {
@@ -983,15 +986,21 @@ describe("stopping a run's own work", () => {
       `prompt ${run.message_id}`,
     ])
     expect(session.messages).toHaveLength(1)
-    // The sweep had already chosen it: the same process stops that turn.
-    Object.assign(session, { busy: true, continuedBy: "host" })
-    await restarted.engine.tick()
-    expect(session.busy).toBe(false)
-    // A person may continue the session.
-    Object.assign(session, { busy: true, continuedBy: "msg_person" })
-    await restarted.engine.tick()
-    expect(session.busy).toBe(true)
-    expect(restarted.engine.watched()).not.toContain(run.session_id)
+  })
+
+  test("a stop whose host cannot say what input there was is stored all the same", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    f.host.inputs = async () => {
+      throw new Error("unreachable")
+    }
+    f.host.fail = { observe: "unreachable" }
+    await f.operations.stop(run.id)
+    expect(f.runs(id)[0]).toMatchObject({ state: "stopping", stopped_inputs: null })
+    f.host.fail = {}
+    await f.engine.tick()
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
   })
 
   test("untaken input of a cut-off turn is withdrawn, then its session moved in place", async () => {

@@ -42,10 +42,13 @@ export type OwnedChild = {
   executing: boolean
 }
 
-/** Input a session has admitted and not taken. `notice`: a result of its own delegated work. */
+/**
+ * Input a session has admitted and not taken. `notice`: a result of its own delegated work.
+ * `input`: a person's, or another LAZERS authority's. `other`: nobody's that the host names.
+ */
 export type PendingInput = {
   id: string
-  kind: "notice" | "move" | "input"
+  kind: "notice" | "move" | "input" | "other"
   createdAt: number
 }
 
@@ -117,14 +120,10 @@ export interface AutomataHost {
   cancelJob(jobID: string): Promise<void>
   /** Whether the session took an input: it is a message of the conversation. */
   took(sessionID: string, messageID: string): Promise<boolean>
-  /**
-   * When the session first took input after `since` that is neither the run's message nor a result
-   * of its own delegated work: a person's message, or an outcome LAZERS delivers.
-   */
-  continuedAt(
-    sessionID: string,
-    run: { messageID: string; since: number },
-  ): Promise<number | undefined>
+  /** The input of people and other authorities that the session has had since the run's message. */
+  inputs(sessionID: string, messageID: string): Promise<string[]>
+  /** When the session first took such input after a stop. */
+  continuedAt(sessionID: string, stop: StopPoint): Promise<number | undefined>
   /** Unload a folder's location; anything but `evicted` or `not-loaded` leaves it in use. */
   retire(directory: string): Promise<WorktreeLocationRetirement>
   /** Where a session is placed now; undefined when it is gone. */
@@ -136,6 +135,13 @@ export interface AutomataHost {
   /** Place a session in another folder, so it stays openable after its own is removed. */
   move(sessionID: string, directory: string): Promise<void>
 }
+
+/** Where in a session a stop fell: the input it had then, or when the host could not say, the time. */
+export type StopPoint = { messageID: string; since: number; before?: readonly string[] }
+
+/** Whether input came after a stop. A message's own time is when it was taken, not when it was sent. */
+export const isAfterStop = (stop: StopPoint, id: string, at: number) =>
+  stop.before ? !stop.before.includes(id) : at >= stop.since
 
 /** What OpenCode names as the source of a delegated job's result (`metadata.source`). */
 const JOB_SOURCES: ReadonlySet<unknown> = new Set([
@@ -160,8 +166,54 @@ const isOwnNotice = (metadata: Metadata, delegated: DelegatedSessions) =>
       delegated([metadata.childID]).size > 0
     ))
 
+/** What a session took or holds that starts or steers a turn. */
+type Input = { id: string; type: string; metadata?: Metadata }
+
+/**
+ * Who an input is from. OpenCode writes others inside a session's own turn, such as a loaded
+ * instruction file or an output-limit continuation; only a person or a LAZERS authority that
+ * identifies itself takes a session over.
+ */
+export function producerOf(
+  input: Input,
+  delegated: DelegatedSessions,
+): "person" | "authority" | "host" | "unnamed" {
+  if (input.type === "user" || input.type === "skill") return "person"
+  const { metadata } = input
+  if (isOwnNotice(metadata, delegated)) return "host"
+  if (
+    typeof metadata?.lazersMessageID === "string" ||
+    typeof metadata?.lazersKind === "string" ||
+    metadata?.source === "subagent"
+  )
+    return "authority"
+  return "unnamed"
+}
+const isInput = (message: { type: string }) =>
+  message.type === "user" || message.type === "skill" || message.type === "synthetic"
+const isAnothers = (input: Input, messageID: string, delegated: DelegatedSessions) =>
+  isInput(input) &&
+  String(input.id) !== messageID &&
+  ["person", "authority"].includes(producerOf(input, delegated))
+
+/** When a conversation, newest first, first took another's input after a stop. */
+export function takenOver(
+  newestFirst: readonly (Input & { time: { created: unknown } })[],
+  stop: StopPoint,
+  delegated: DelegatedSessions,
+): number | undefined {
+  let earliest: number | undefined
+  for (const message of newestFirst) {
+    const at = millis(message.time.created)
+    if (isAnothers(message, stop.messageID, delegated) && isAfterStop(stop, String(message.id), at))
+      earliest = at
+  }
+  return earliest
+}
+
 type Member = { id: string; directory: string; createdAt: number; busyAt: number; idleAt: number }
-const millis = (value: unknown): number =>
+const KIND = { person: "input", authority: "input", host: "notice", unnamed: "other" } as const
+export const millis = (value: unknown): number =>
   typeof value === "number" ? value : DateTime.isDateTime(value) ? DateTime.toEpochMillis(value) : 0
 
 /** The sessions a session started, at any depth, without those another authority owns or theirs. */
@@ -289,6 +341,24 @@ export function automataHost(
         ),
       ),
     )
+  /** The conversation from its end back to the run's message, in the host's order. */
+  async function* sinceRun(sessionID: string, messageID: string) {
+    let cursor: string | undefined
+    for (;;) {
+      const page = await messages.message.list({
+        sessionID: sessionID as never,
+        limit: HOST_MESSAGE_PAGE_SIZE,
+        ...hostPage("desc", cursor),
+      })
+      for (const message of page.data) {
+        if (String(message.id) === messageID) return
+        yield message
+      }
+      const next = page.cursor.next
+      if (!next || next === cursor) return
+      cursor = next
+    }
+  }
   return {
     async create(input) {
       const model = input.model
@@ -350,9 +420,18 @@ export function automataHost(
               kind:
                 entry.type === "move"
                   ? "move"
-                  : entry.type === "synthetic" && isOwnNotice(entry.payload.metadata, delegated)
-                    ? "notice"
-                    : "input",
+                  : entry.type === "compaction"
+                    ? "other"
+                    : KIND[
+                        producerOf(
+                          {
+                            id: String(entry.id),
+                            type: entry.type,
+                            metadata: entry.payload.metadata,
+                          },
+                          delegated,
+                        )
+                      ],
             })),
           }
         })
@@ -454,28 +533,21 @@ export function automataHost(
             },
           ),
       ),
-    async continuedAt(sessionID, run) {
+    async inputs(sessionID, messageID) {
+      // Held input first: one taken between the two reads is in the conversation.
+      const held = await runner.connected((client) => client.session.inbox.list({ sessionID }))
+      const found = held.filter((entry) => entry.type !== "move").map((entry) => String(entry.id))
+      for await (const message of sinceRun(sessionID, messageID))
+        if (isAnothers(message, messageID, delegated)) found.push(String(message.id))
+      return found
+    },
+    async continuedAt(sessionID, stop) {
       let earliest: number | undefined
-      let cursor: string | undefined
-      for (;;) {
-        const page = await messages.message.list({
-          sessionID: sessionID as never,
-          limit: HOST_MESSAGE_PAGE_SIZE,
-          ...hostPage("desc", cursor),
-        })
-        for (const message of page.data) {
-          const created = millis(message.time.created)
-          if (created <= run.since) return earliest
-          if (
-            (message.type === "user" && String(message.id) !== run.messageID) ||
-            (message.type === "synthetic" && !isOwnNotice(message.metadata, delegated))
-          )
-            earliest = created
-        }
-        const next = page.cursor.next
-        if (!next || next === cursor) return earliest
-        cursor = next
+      for await (const message of sinceRun(sessionID, stop.messageID)) {
+        if (millis(message.time.created) < stop.since) break
+        earliest = takenOver([message], stop, delegated) ?? earliest
       }
+      return earliest
     },
     // A host without the method cannot say the folder is free.
     retire: async (directory) =>

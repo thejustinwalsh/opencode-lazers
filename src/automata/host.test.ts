@@ -122,8 +122,15 @@ function scripted(
                   },
                 }
               : id.startsWith("msg_outcome")
-                ? { id, type: "synthetic", delivery: "queue", payload: { text: "", metadata: {} } }
-                : { id, type: "user", delivery: "steer", payload: { text: "" } },
+                ? {
+                    id,
+                    type: "synthetic",
+                    delivery: "queue",
+                    payload: { text: "", metadata: { lazersMessageID: id } },
+                  }
+                : id.startsWith("msg_unnamed")
+                  ? { id, type: "synthetic", delivery: "queue", payload: { text: "" } }
+                  : { id, type: "user", delivery: "steer", payload: { text: "" } },
           ),
         cancel: async ({ inboxID }: { inboxID: string }) => {
           calls.push(`cancel ${inboxID}`)
@@ -375,7 +382,7 @@ describe("stopping through the native session, inbox and job controls", () => {
       run: [busy],
       active: ["ses_run", "ses_child", "ses_other"],
       children: { ses_run: [{ id: "ses_child" }] },
-      inbox: ["msg_run", "msg_person", "msg_notice", "msg_outcome"],
+      inbox: ["msg_run", "msg_person", "msg_notice", "msg_outcome", "msg_unnamed"],
       jobs: [
         { id: "sh_own", sessionID: "ses_child" },
         { id: "sh_other", sessionID: "ses_other" },
@@ -391,6 +398,7 @@ describe("stopping through the native session, inbox and job controls", () => {
         { id: "msg_notice", kind: "notice" },
         // A LAZERS outcome for an Architect is not a result of the session's own work.
         { id: "msg_outcome", kind: "input" },
+        { id: "msg_unnamed", kind: "other" },
       ],
       children: [{ id: "ses_child", executing: true }],
       jobs: [{ id: "sh_own", running: true }],
@@ -472,6 +480,9 @@ test("what continued a session after a stop is someone else's input, never the h
   expect(await after([own])).toBeUndefined()
   expect(await after([own, synthetic(110, { notice: "restart" })])).toBeUndefined()
   expect(await after([own, synthetic(110, { source: "shell" })])).toBeUndefined()
+  // What OpenCode writes inside a turn: a loaded instruction file, an output-limit continuation.
+  expect(await after([own, synthetic(110, { instruction: { paths: ["/a"] } })])).toBeUndefined()
+  expect(await after([own, message("msg_c", 110, { type: "synthetic" })])).toBeUndefined()
   // Before the stop it was part of the run.
   expect(await after([own, message("msg_steer", 95, { type: "user" })])).toBeUndefined()
   expect(
@@ -482,8 +493,35 @@ test("what continued a session after a stop is someone else's input, never the h
       message("msg_second", 130, { type: "user" }),
     ]),
   ).toBe(120)
-  // An outcome LAZERS delivers to an Architect.
+  // What LAZERS delivers to an Architect: an outcome, a review, a worker's report.
   expect(await after([own, synthetic(140, { lazersMessageID: "m" })])).toBe(140)
+  expect(await after([own, synthetic(140, { lazersKind: "planning-review" })])).toBe(140)
+  const s = scripted({
+    messages: [own, synthetic(140, { source: "subagent", childID: "ses_worker" })],
+    delegated: ["ses_worker"],
+  })
+  expect(await s.host.continuedAt("ses_run", run)).toBe(140)
+  expect(await after([own, message("msg_skill", 150, { type: "skill" })])).toBe(150)
+})
+
+test("which input came after a stop is its identity, not its time", async () => {
+  const messages = ["msg_run", "msg_before", "msg_held", "msg_after"].map((id, index) => ({
+    id,
+    type: "user",
+    time: { created: index === 0 ? 90 : 100 },
+  }))
+  const stop = { messageID: "msg_run", since: 100 }
+  // At the stop one had been taken and one was held; a message's time is when it was taken.
+  const at = scripted({ messages: messages.slice(0, 2), inbox: ["msg_held", "msg_notice"] })
+  const before = await at.host.inputs("ses_run", "msg_run")
+  expect(before.sort()).toEqual(["msg_before", "msg_held", "msg_notice"])
+  const { host } = scripted({ messages: messages.slice(0, 3) })
+  expect(await host.continuedAt("ses_run", { ...stop, before })).toBeUndefined()
+  const later = scripted({ messages })
+  expect(await later.host.continuedAt("ses_run", { ...stop, before })).toBe(100)
+  // A host that could not say leaves the time, where a tie is kept for the person.
+  expect(await later.host.continuedAt("ses_run", stop)).toBe(100)
+  expect(await later.host.continuedAt("ses_run", { ...stop, since: 101 })).toBeUndefined()
 })
 
 test("an input is taken when the conversation holds it; an unanswered lookup says neither", async () => {

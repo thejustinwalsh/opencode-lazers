@@ -370,6 +370,7 @@ export const schemaModules = {
       "automata_artifacts",
       "automata_artifact_revisions",
       "automata_artifact_chunks",
+      "automata_artifact_uploads",
       "automata_links",
     ],
   },

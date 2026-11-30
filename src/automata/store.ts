@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, openSync, readSync } from "node:fs"
+import { open } from "node:fs/promises"
 import type { Database } from "bun:sqlite"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { processShared } from "../core/process-shared.ts"
 import { outerPauseIn } from "../projects/pause.ts"
 import {
   registerLifecycleTransitions,
@@ -12,6 +13,7 @@ import {
 } from "../runner/lifecycle-machines.ts"
 import type { TaskRepository } from "../storage.ts"
 import { AutomataConfig, type AutomataModel } from "./contract.ts"
+import type { StopPoint } from "./host.ts"
 import { AUTOMATA_AGENT } from "./agent-id.ts"
 import { AutomataSchedule, coalesceMissed, nextOccurrence } from "./schedule.ts"
 
@@ -65,6 +67,8 @@ export type AutomataRunRow = {
   started_at: number | null
   /** When a person stopped it; input its session takes later is not the run's. */
   stopped_at: number | null
+  /** The ids of others' input the session had then; null when the host could not say. */
+  stopped_inputs: string | null
   ended_at: number | null
 }
 
@@ -90,7 +94,7 @@ export type ArtifactRow = {
 const AUTOMATA_COLUMNS =
   "id,project_directory,project_id,name,kind,state,revision,schedule_json,timezone,next_due_at,created_at,updated_at"
 const RUN_COLUMNS =
-  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,stopped_at,ended_at"
+  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,stopped_at,stopped_inputs,ended_at"
 const ARTIFACT_COLUMNS = "id,automata_id,name,media_type,task_id,revision,bytes,run_id,updated_at"
 
 /** Open states a new occurrence must not overlap. An interrupted run does not hold its Automata. */
@@ -574,6 +578,20 @@ export class AutomataStore {
   }
 
   /** Whether any of these sessions is a run's of this project's Automata. */
+  /** The stopped run a session is, of any project. */
+  stoppedRun(sessionID: string): AutomataRunRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<AutomataRunRow, [string]>(
+            `SELECT ${RUN_COLUMNS} FROM automata_runs
+             WHERE session_id=? AND state IN ('stopping','cancelled') AND stopped_at IS NOT NULL`,
+          )
+          .get(sessionID),
+      ) ?? undefined
+    )
+  }
+
   ownsSession(sessionIDs: readonly string[]): boolean {
     return this.repository.read(
       (db) =>
@@ -748,7 +766,9 @@ export class AutomataStore {
       const piece = this.repository.read((db) =>
         db
           .query<{ content: Uint8Array }, [string, number, number]>(
-            "SELECT content FROM automata_artifact_chunks WHERE artifact_id=? AND revision=? AND ord=?",
+            `SELECT c.content FROM automata_artifact_revisions v
+             JOIN automata_artifact_chunks c ON c.content_id=v.content_id
+             WHERE v.artifact_id=? AND v.revision=? AND c.ord=?`,
           )
           .get(artifactID, revision, ord),
       )
@@ -771,10 +791,11 @@ export class AutomataStore {
   }
 
   /**
-   * Append a revision. The content is read, hashed and stored a piece at a time. `expectedRevision` is the revision the author read (0 creates): when another
-   * landed since, nothing is written. Unchanged content is not a new revision.
+   * Append a revision. `expectedRevision` is the revision the author read (0 creates): when another
+   * landed since, nothing is kept. Unchanged content is not a new revision. A file is read and
+   * stored a piece per write; the revision, written last, is what makes the pieces part of it.
    */
-  saveArtifact(input: {
+  async saveArtifact(input: {
     run: Pick<AutomataRunRow, "id" | "automata_id" | "project_directory">
     sessionID: string
     name: string
@@ -786,107 +807,181 @@ export class AutomataStore {
     sourcePath?: string
     note?: string
     now: number
-  }): { id: string; revision: number; changed: boolean } | { conflict: number } {
-    const pieces = () => piecesOf(input.content)
-    const hash = createHash("sha256")
-    for (const piece of pieces()) hash.update(piece)
-    const sha256 = hash.digest("hex")
-    return this.repository.atomic((db) => {
+  }): Promise<{ id: string; revision: number; changed: boolean } | { conflict: number }> {
+    /** What the artifact is now settles the save without writing: unchanged, or another's edit. */
+    const settled = (db: Database, sha256: string) => {
       const current = db
-        .query<{ id: string; revision: number }, [string, string]>(
-          "SELECT id,revision FROM automata_artifacts WHERE automata_id=? AND name=?",
+        .query<{ id: string; revision: number; sha256: string }, [string, string]>(
+          `SELECT a.id,a.revision,v.sha256 FROM automata_artifacts a
+           JOIN automata_artifact_revisions v ON v.artifact_id=a.id AND v.revision=a.revision
+           WHERE a.automata_id=? AND a.name=?`,
         )
         .get(input.run.automata_id, input.name)
-      const held = current
-        ? db
-            .query<{ sha256: string }, [string, number]>(
-              "SELECT sha256 FROM automata_artifact_revisions WHERE artifact_id=? AND revision=?",
-            )
-            .get(current.id, current.revision)?.sha256
-        : undefined
-      if (current && held === sha256)
-        return { id: current.id, revision: current.revision, changed: false }
-      if ((current?.revision ?? 0) !== input.expectedRevision)
-        return { conflict: current?.revision ?? 0 }
-      const id = current?.id ?? randomUUID()
-      const revision = (current?.revision ?? 0) + 1
-      const insert = db.query(
-        "INSERT INTO automata_artifact_chunks(artifact_id,revision,ord,content) VALUES(?,?,?,?)",
+      if (current?.sha256 === sha256)
+        return { done: { id: current.id, revision: current.revision, changed: false } }
+      const revision = current?.revision ?? 0
+      if (revision !== input.expectedRevision) return { done: { conflict: revision } }
+      return { id: current?.id ?? randomUUID(), revision: revision + 1 }
+    }
+    const hash = createHash("sha256")
+    for await (const piece of piecesOf(input.content)) hash.update(piece)
+    const sha256 = hash.digest("hex")
+    const early = this.repository.read((db) => settled(db, sha256))
+    if (early.done) return early.done
+    const contentID = randomUUID()
+    uploads().add(contentID)
+    try {
+      this.repository.atomic((db) =>
+        db
+          .query("INSERT INTO automata_artifact_uploads(content_id,process_id) VALUES(?,?)")
+          .run(contentID, process.pid),
       )
       // Hashed again as stored: a file can change between the two reads.
       const stored = createHash("sha256")
       let bytes = 0
       let ord = 0
-      for (const piece of pieces()) {
-        insert.run(id, revision, ord++, piece)
+      for await (const piece of piecesOf(input.content)) {
+        this.repository.atomic((db) =>
+          db
+            .query("INSERT INTO automata_artifact_chunks(content_id,ord,content) VALUES(?,?,?)")
+            .run(contentID, ord++, piece),
+        )
         stored.update(piece)
         bytes += piece.byteLength
       }
-      db.query(
-        `INSERT INTO automata_artifacts(id,automata_id,project_directory,name,media_type,task_id,revision,bytes,run_id,created_at,updated_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(automata_id,name) DO UPDATE SET media_type=excluded.media_type,
-           task_id=COALESCE(excluded.task_id,task_id),revision=excluded.revision,
-           bytes=excluded.bytes,run_id=excluded.run_id,updated_at=excluded.updated_at`,
-      ).run(
-        id,
-        input.run.automata_id,
-        input.run.project_directory,
-        input.name,
-        input.mediaType,
-        input.taskID ?? null,
-        revision,
-        bytes,
-        input.run.id,
-        input.now,
-        input.now,
+      const saved = stored.digest("hex")
+      const result = this.repository.atomic((db) => {
+        const target = settled(db, saved)
+        if (target.done) return target.done
+        const { id, revision } = target
+        db.query(
+          `INSERT INTO automata_artifacts(id,automata_id,project_directory,name,media_type,task_id,revision,bytes,run_id,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(automata_id,name) DO UPDATE SET media_type=excluded.media_type,
+             task_id=COALESCE(excluded.task_id,task_id),revision=excluded.revision,
+             bytes=excluded.bytes,run_id=excluded.run_id,updated_at=excluded.updated_at`,
+        ).run(
+          id,
+          input.run.automata_id,
+          input.run.project_directory,
+          input.name,
+          input.mediaType,
+          input.taskID ?? null,
+          revision,
+          bytes,
+          input.run.id,
+          input.now,
+          input.now,
+        )
+        db.query(
+          `INSERT INTO automata_artifact_revisions(artifact_id,revision,run_id,session_id,content_id,bytes,sha256,source_path,note,created_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        ).run(
+          id,
+          revision,
+          input.run.id,
+          input.sessionID,
+          contentID,
+          bytes,
+          saved,
+          input.sourcePath ?? null,
+          input.note ?? null,
+          input.now,
+        )
+        db.query("DELETE FROM automata_artifact_uploads WHERE content_id=?").run(contentID)
+        return { id, revision, changed: true }
+      })
+      if ("conflict" in result || !result.changed) await this.dropUpload(contentID)
+      return result
+    } catch (error) {
+      await this.dropUpload(contentID)
+      throw error
+    } finally {
+      uploads().delete(contentID)
+    }
+  }
+
+  /** Drop the pieces of saves whose process ended before the revision was written. */
+  async dropAbandonedUploads() {
+    const held = this.repository.read((db) =>
+      db
+        .query<{ content_id: string; process_id: number }, []>(
+          `SELECT content_id,process_id FROM automata_artifact_uploads LIMIT ${PAGE}`,
+        )
+        .all(),
+    )
+    for (const { content_id, process_id } of held)
+      if (process_id === process.pid ? !uploads().has(content_id) : !isAlive(process_id))
+        await this.dropUpload(content_id)
+  }
+
+  private async dropUpload(contentID: string) {
+    for (;;) {
+      const dropped = this.repository.atomic(
+        (db) =>
+          db
+            .query(
+              `DELETE FROM automata_artifact_chunks WHERE seq IN
+               (SELECT seq FROM automata_artifact_chunks WHERE content_id=? LIMIT ${PAGE})`,
+            )
+            .run(contentID).changes,
       )
-      db.query(
-        `INSERT INTO automata_artifact_revisions(artifact_id,revision,run_id,session_id,bytes,sha256,source_path,note,created_at)
-         VALUES(?,?,?,?,?,?,?,?,?)`,
-      ).run(
-        id,
-        revision,
-        input.run.id,
-        input.sessionID,
-        bytes,
-        stored.digest("hex"),
-        input.sourcePath ?? null,
-        input.note ?? null,
-        input.now,
-      )
-      return { id, revision, changed: true }
-    })
+      if (dropped < PAGE) break
+      await Bun.sleep(0)
+    }
+    this.repository.atomic((db) =>
+      db.query("DELETE FROM automata_artifact_uploads WHERE content_id=?").run(contentID),
+    )
+  }
+}
+
+/** The saves this process is writing, across plugin copies. */
+const uploads = () => processShared("automata-uploads.v1", () => new Set<string>())
+
+function isAlive(processID: number) {
+  try {
+    process.kill(processID, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
   }
 }
 
 /** Bytes per stored piece: what one read of an artifact holds in memory. */
 export const ARTIFACT_PIECE = 128 * 1024
 
-function* piecesOf(content: Uint8Array | { path: string }): Generator<Uint8Array> {
+async function* piecesOf(content: Uint8Array | { path: string }): AsyncGenerator<Uint8Array> {
   if (content instanceof Uint8Array) {
     for (let at = 0; at < content.byteLength; at += ARTIFACT_PIECE)
       yield content.subarray(at, at + ARTIFACT_PIECE)
     return
   }
-  const file = openSync(content.path, "r")
+  const file = await open(content.path, "r")
   try {
     for (;;) {
       const piece = new Uint8Array(ARTIFACT_PIECE)
       let length = 0
       // A short read is not the end of the file: pieces are whole so far as it goes.
       for (;;) {
-        const read = readSync(file, piece, length, ARTIFACT_PIECE - length, null)
-        length += read
-        if (read === 0 || length === ARTIFACT_PIECE) break
+        const { bytesRead } = await file.read(piece, length, ARTIFACT_PIECE - length, null)
+        length += bytesRead
+        if (bytesRead === 0 || length === ARTIFACT_PIECE) break
       }
       if (length === 0) return
       yield piece.subarray(0, length)
     }
   } finally {
-    closeSync(file)
+    await file.close()
   }
 }
 
 export const modelOf = (json: string | null): AutomataModel | undefined =>
   json ? (JSON.parse(json) as AutomataModel) : undefined
+
+export const stopPoint = (
+  run: Pick<AutomataRunRow, "message_id" | "stopped_at" | "stopped_inputs">,
+): StopPoint => ({
+  messageID: run.message_id,
+  since: run.stopped_at ?? 0,
+  ...(run.stopped_inputs ? { before: JSON.parse(run.stopped_inputs) as string[] } : {}),
+})

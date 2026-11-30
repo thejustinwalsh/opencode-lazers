@@ -1,5 +1,11 @@
 import type { AutomataConfig } from "./contract.ts"
-import type { AutomataHost, AutomataObservation, OwnedJob, PendingInput } from "./host.ts"
+import {
+  isAfterStop,
+  type AutomataHost,
+  type AutomataObservation,
+  type OwnedJob,
+  type PendingInput,
+} from "./host.ts"
 import {
   createRunDirectory,
   isDirectory,
@@ -8,7 +14,7 @@ import {
   unsavedFiles,
 } from "./location.ts"
 import { runPrompt } from "./prompt.ts"
-import { modelOf, type AutomataRunRow, type AutomataStore } from "./store.ts"
+import { modelOf, stopPoint, type AutomataRunRow, type AutomataStore } from "./store.ts"
 
 /** Where one open run goes next, from what the host reports now. */
 export type RunDecision =
@@ -75,8 +81,6 @@ type Placement = { directory: string; scratch?: string }
 export class AutomataEngine {
   /** Runs whose launch is between its host calls here; a stop leaves finishing to that launch. */
   private readonly launching = new Set<string>()
-  /** Runs stopped while a restarted server may already have chosen to resume their turn. */
-  private readonly resumable = new Set<string>()
   /** The sessions of each open run's family, as last observed: their events concern the run. */
   private readonly families = new Map<string, readonly string[]>()
 
@@ -92,8 +96,7 @@ export class AutomataEngine {
         store.note(run.id, { error: message(error) })
         this.deps.onError?.(error, run.id)
       })
-    for (const id of this.resumable)
-      await this.stayStopped(id).catch((error) => this.deps.onError?.(error, id))
+    await store.dropAbandonedUploads()
     for (const location of store.locationsToClean()) await this.cleanNoted(location.run_id)
   }
 
@@ -106,7 +109,6 @@ export class AutomataEngine {
     return [
       ...open.flatMap((run) => [run.session_id, ...(this.families.get(run.id) ?? [])]),
       ...store.locationsToClean().map((location) => location.session_id),
-      ...[...this.resumable].flatMap((id) => store.run(id)?.session_id ?? []),
     ]
   }
 
@@ -369,16 +371,22 @@ export class AutomataEngine {
    * and links stay.
    */
   async stop(runID: string): Promise<boolean> {
-    const { store } = this.deps
+    const { store, host } = this.deps
     for (;;) {
       const run = store.run(runID)
       if (!run || ENDED.includes(run.state)) return false
+      // Which input came before the stop; a host that cannot say does not hold the decision up.
+      const before =
+        run.state === "stopping" || run.prompted_at === null || this.launching.has(runID)
+          ? []
+          : await host.inputs(run.session_id, run.message_id).catch(() => undefined)
       const stopping =
         run.state === "stopping"
           ? run
           : store.move(runID, run.state, "stopping", {
               attention: null,
               stopped_at: this.deps.now(),
+              stopped_inputs: before ? JSON.stringify(before) : null,
             })
       // The run moved between the read and the write: decide again on its new state.
       if (!stopping) continue
@@ -405,11 +413,11 @@ export class AutomataEngine {
   private async halt(
     run: AutomataRunRow,
     withdrawn: ReadonlySet<string> = new Set(),
-  ): Promise<{ clear: boolean; cutOff: boolean }> {
+  ): Promise<boolean> {
     const { host } = this.deps
-    const since = run.stopped_at ?? 0
+    const stop = stopPoint(run)
     const seen = await this.look(run)
-    if (!seen.found) return { clear: true, cutOff: false }
+    if (!seen.found) return true
     const own = (input: PendingInput) => input.id === run.message_id || input.kind === "notice"
     for (const input of seen.pending.filter(own)) {
       // Taken meanwhile, or refused: what the host reports next says which.
@@ -418,7 +426,7 @@ export class AutomataEngine {
         if (now.found && now.pending.some((held) => held.id === input.id)) throw error
       })
     }
-    const later = await host.continuedAt(run.session_id, { messageID: run.message_id, since })
+    const later = await host.continuedAt(run.session_id, stop)
     const mine = (startedAt: number) => later === undefined || startedAt < later
     const jobs = seen.jobs.filter((job) => mine(job.startedAt))
     const children = seen.children.filter((child) => mine(child.createdAt))
@@ -433,7 +441,7 @@ export class AutomataEngine {
       if (await host.took(run.session_id, run.message_id)) await this.wake(run)
       else await this.release(run.session_id, seen.directory)
     const left = await this.look(run)
-    if (!left.found) return { clear: true, cutOff: false }
+    if (!left.found) return true
     // An interrupted turn can leave the message it had not taken, or a result, behind.
     const before = new Set([...withdrawn, ...seen.pending.map((input) => input.id)])
     if (left.pending.some((input) => own(input) && !before.has(input.id)))
@@ -448,11 +456,14 @@ export class AutomataEngine {
     if (
       !left.busy &&
       !left.pending.some(own) &&
-      left.pending.some((input) => input.kind === "input" && !own(input) && input.createdAt > since)
+      left.pending.some(
+        (input) =>
+          input.kind === "input" && !own(input) && isAfterStop(stop, input.id, input.createdAt),
+      )
     )
       if (await host.took(run.session_id, run.message_id)) await this.wake(run)
       else await host.interrupt(run.session_id, true)
-    return { clear, cutOff: seen.cutOff }
+    return clear
   }
 
   /**
@@ -468,33 +479,13 @@ export class AutomataEngine {
   /** A stopped run is cancelled once the host reports none of its work left; until then it is asked again. */
   private async finishStop(run: AutomataRunRow) {
     const { store, now } = this.deps
-    const { clear, cutOff } = await this.halt(run)
-    if (cutOff) this.resumable.add(run.id)
-    if (!clear || run.state !== "stopping") return
+    if (!(await this.halt(run)) || run.state !== "stopping") return
     store.move(run.id, "stopping", "cancelled", {
       ...(await this.facts(run)),
       attention: null,
       ended_at: now(),
       error: null,
     })
-  }
-
-  /**
-   * A restart's resume sweep may have chosen the session just before its claim was released. Until
-   * someone else's input takes it, a turn the host starts there is the stopped one.
-   */
-  private async stayStopped(id: string) {
-    const { store, host } = this.deps
-    const run = store.run(id)
-    const seen = run ? await host.observe(run.session_id) : undefined
-    const later = run
-      ? await host.continuedAt(run.session_id, {
-          messageID: run.message_id,
-          since: run.stopped_at ?? 0,
-        })
-      : undefined
-    if (!run || !seen?.found || later !== undefined) this.resumable.delete(id)
-    else if (seen.busy) await this.halt(run)
   }
 
   /** A person's request to delete a run's folder with whatever it holds, kept until it is done. */

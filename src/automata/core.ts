@@ -21,7 +21,7 @@ import { AutomataStore } from "./store.ts"
 import { automataWake, bootLocation } from "./wake.ts"
 
 /** Host events that can move a run of one of this project's Automata. */
-const EVENTS = [
+export const EVENTS = [
   "session.inbox.enqueued",
   "session.execution.started",
   "session.execution.succeeded",
