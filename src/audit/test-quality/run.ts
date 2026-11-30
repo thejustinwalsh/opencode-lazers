@@ -491,7 +491,7 @@ type LineRanges = Record<string, Array<[number, number]>>
  * two spellings of one file, and a reversed range are refused: a filter must never fall away and
  * leave its file mutated whole.
  */
-export function canonicalScope(
+function canonicalScope(
   files: readonly string[],
   lines: LineRanges | undefined,
 ): { files: string[]; lines?: LineRanges } {
