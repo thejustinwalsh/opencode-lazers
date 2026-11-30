@@ -299,9 +299,14 @@ export class PlanDrafts {
         )
     for (const question of this.store.questions(planningID)) {
       const finding = findings.find((f) => f.id === question.findingId)
-      if (!finding || question.route !== "owner-answered" || !question.answer) continue
+      if (
+        !finding ||
+        !["architect", "conversation", "owner-answered"].includes(question.route ?? "") ||
+        !question.answer
+      )
+        continue
       lines.push(
-        `Planning ${question.source} on ${finding.field ?? "plan"}: ${text(question.body)} — resolved owner-answered: ${question.answer}`,
+        `Planning ${question.source} on ${finding.field ?? "plan"}: ${text(question.body)} — resolved ${question.route}: ${question.answer}`,
       )
     }
     return {
@@ -552,6 +557,17 @@ export const ResolveInput = z.strictObject({
       z.discriminatedUnion("route", [
         z.strictObject({
           questionID: z.string(),
+          route: z.literal("architect"),
+          answer: z.string().min(1),
+          reason: z
+            .string()
+            .min(1)
+            .describe(
+              "Code-grounded answer or routine choice within existing requirements; do not invent a user decision.",
+            ),
+        }),
+        z.strictObject({
+          questionID: z.string(),
           route: z.literal("conversation"),
           answer: z.string().min(1),
           citation: z.strictObject({ messageID: z.string(), quote: z.string().min(8).max(2000) }),
@@ -603,8 +619,8 @@ const questionOptions = (question: QuestionRow): string[] => {
 
 /**
  * `lz-plan-resolve`: the Architect records what it did with each finding and question. A question
- * is answered by the Architect only on a verbatim citation of this conversation; every other
- * question goes to the owner in one batch.
+ * can be resolved from code and existing requirements without inventing a user answer.
+ * Unresolved product choices go to the user in one batch.
  */
 export class PlanResolver {
   constructor(
@@ -698,7 +714,7 @@ export class PlanResolver {
       }
       const answered = (answer: string, citation: object) => {
         this.store.updateQuestion(question.id, {
-          route: item.route as "conversation" | "owner-answered",
+          route: item.route as "conversation" | "architect" | "owner-answered",
           answer,
           citationJson: JSON.stringify(citation),
           answeredAt: this.now(),
@@ -707,12 +723,13 @@ export class PlanResolver {
         if (finding && (finding.resolution === "open" || finding.resolution === "to-owner"))
           this.store.updateFinding(finding.id, { resolution: "answered" })
       }
-      if (item.route === "conversation") {
+      if (item.route === "architect") answered(item.answer, { reason: item.reason })
+      else if (item.route === "conversation") {
         const message = await this.messageText(caller.sessionID, item.citation.messageID)
         if (!message?.includes(item.citation.quote)) {
           refused.push({
             id: question.id,
-            reason: `citation not found in ${item.citation.messageID}`,
+            reason: `citation not found in ${item.citation.messageID}; correct the citation, or use route architect for a code-grounded answer. Ask the user only for an unresolved product decision or access.`,
           })
           continue
         }
@@ -815,7 +832,7 @@ export function registerPlanResolveTool(
     editor.add({
       name: "lz-plan-resolve",
       description:
-        "Record what you did with a plan review's findings and questions. A finding is revised (give the revision that fixes it; refused if its field did not change), contested (give evidence a reviewer could read) or passed to the owner. A question is answered by you only with a verbatim quote of this conversation and its message id; merged into one about the same field; or sent to the owner. The result lists refusals, the owner's questions as one numbered batch to ask in a single question form, and how many items stay open.",
+        "Resolve plan-review findings and questions. A finding is revised (give the changed revision), contested (give supporting facts), or passed to the user. Answer source facts and routine technical choices with route architect, answer and reason; use conversation with a citation for a prior user answer. Merge duplicate questions about the same field. Send only unresolved product choices or access requests to the user. The result lists refusals, pending user questions and open items.",
       input: ResolveInput,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, permission: "lz-plan-resolve" },

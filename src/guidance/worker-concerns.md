@@ -21,7 +21,7 @@ Then choose one:
   procedure for finishing the task and submitting it.
 - **Split or re-plan**: submit the remaining work as new tasks, then cancel.
 - **Cancel**: `lz-plan-command cancel`, for work that is no longer wanted.
-- **Ask**: the native question, when you have investigated and no clear path remains.
+- **Ask**: the native question for an unresolved product decision or access you cannot obtain after investigation.
 
 `assess` means a correction did not hold or a cycle repeats: the same check failed the
 same way in a run that began after the worker saw the correction. A different diagnosis

@@ -29,8 +29,8 @@ round caps; running the flow on simple asks.
 8. owner steers, or says LGTM
 9. the pre-selected planning agents review the stored plan in fresh context:
    typed findings plus questions
-10. Architect sorts the questions (answers only what the conversation states, with a citation;
-    merges duplicates; orders by weight); every other question goes to the owner; owner answers
+10. Architect resolves technical questions from code and existing requirements, cites earlier
+    user answers, and merges duplicates; only unresolved product choices or access requests go to the user
 11. one final planning agent pass; the Architect updates the plan once; the Architect makes tasks
     with the existing task tools
 ```

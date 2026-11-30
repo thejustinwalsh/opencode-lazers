@@ -24,4 +24,4 @@
 
 **Fallow.** Once the profile is set, if `audit` is `fallow` and no repository config exists, call `lz-fallow-config` to suggest, then dry-run, then `lz-fallow-config-set`.
 
-**No profile.** When the project has no runnable verify command, say so and stop. The owner can dismiss the notice. Nothing changes without a profile.
+**No profile.** When the project has no runnable verify command, report that limitation and continue the requested work with applicable checks. The user can dismiss the setup notice; a missing profile does not block work.

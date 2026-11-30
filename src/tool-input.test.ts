@@ -151,7 +151,12 @@ test("every inventoried LAZERS tool carries recovery and escalation instructions
     expect(failure.error.message, name).toStartWith("Current prerequisite missing")
     expect(failure.error.message, name).toContain("Next action:")
     expect(failure.error.message, name).toContain("Do not end with the refusal alone")
-    expect(failure.error.message, name).toContain("native question")
+    expect(failure.error.message, name).toContain(
+      "Architect investigates and completes routine recovery",
+    )
+    expect(failure.error.message, name).toContain(
+      "ask the user only for an unresolved product decision or access you cannot obtain",
+    )
     expect(failure.error.message, name).toContain("lz-report-progress")
   }
 })

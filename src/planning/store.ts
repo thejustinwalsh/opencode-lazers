@@ -9,7 +9,7 @@ import type { TaskRepository } from "../storage.ts"
 
 type Storage = Pick<TaskRepository, "read" | "atomic">
 
-/** Additive tables for the planning flow. No existing table changes. */
+/** Planning tables and migrations; existing review history survives upgrades. */
 export function installPlanningSchema(repository: TaskRepository): void {
   const module = schemaModules.planning
   repository.installSchema("planning", module.generation, module.tables, (db) => {
@@ -72,7 +72,7 @@ export function installPlanningSchema(repository: TaskRepository): void {
         agent_question_id TEXT, revision INTEGER NOT NULL, finding_id TEXT, weight TEXT,
         body TEXT NOT NULL,
         route TEXT NOT NULL DEFAULT 'open'
-          CHECK(route IN ('open','conversation','owner','merged','owner-answered')),
+          CHECK(route IN ('open','conversation','architect','owner','merged','owner-answered')),
         merged_into TEXT, answer TEXT, citation_json TEXT, answered_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS planning_questions_planning ON planning_questions(planning_id);
@@ -92,6 +92,24 @@ export function installPlanningSchema(repository: TaskRepository): void {
     // Generation 3: the observations the decision model answered, with the piece of each maximum.
     if (!columns.includes("observations_json"))
       db.exec("ALTER TABLE planning_decisions ADD COLUMN observations_json TEXT")
+    // Generation 5: technical answers need no invented user quotation.
+    const questionsDDL = db
+      .query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name='planning_questions'")
+      .get()!.sql
+    if (!questionsDDL.includes("'architect'"))
+      db.exec(`
+        ALTER TABLE planning_questions RENAME TO planning_questions_previous;
+        CREATE TABLE planning_questions (
+          id TEXT PRIMARY KEY, planning_id TEXT NOT NULL, review_id TEXT NOT NULL, source TEXT NOT NULL,
+          agent_question_id TEXT, revision INTEGER NOT NULL, finding_id TEXT, weight TEXT,
+          body TEXT NOT NULL, route TEXT NOT NULL DEFAULT 'open'
+            CHECK(route IN ('open','conversation','architect','owner','merged','owner-answered')),
+          merged_into TEXT, answer TEXT, citation_json TEXT, answered_at INTEGER
+        );
+        INSERT INTO planning_questions SELECT * FROM planning_questions_previous ORDER BY rowid;
+        DROP TABLE planning_questions_previous;
+        CREATE INDEX planning_questions_planning ON planning_questions(planning_id);
+      `)
   })
 }
 
@@ -257,7 +275,8 @@ export interface FindingRow {
   resolutionJson?: string | null
   resolvedRevision?: number | null
 }
-export type QuestionRoute = "open" | "conversation" | "owner" | "merged" | "owner-answered"
+export type QuestionRoute =
+  "open" | "conversation" | "architect" | "owner" | "merged" | "owner-answered"
 export interface QuestionRow {
   id: string
   planningId: string

@@ -5,7 +5,7 @@ A plan is a task plan (tasks with objective, acceptance, verification, write sco
 
 ## Working room
 
-Grep and read line ranges before whole files; never read a file twice; stop reading once a claim is settled. If plan plus map exceed about half your window, review the plan in sections and say so in `checked`.
+Read the source relevant to each claim; revisit it when callers, edits or new findings require it. Stop investigating settled claims. Review a large plan in sections and record the sections in `checked`.
 
 ## Evidence and questions
 

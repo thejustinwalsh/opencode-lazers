@@ -56,6 +56,54 @@ test("installing the schema twice is a no-op", () => {
   expect(tables.map((row) => row.name)).toContain("planning_tasked")
 })
 
+test("generation 4 question history survives the Architect-answer migration", () => {
+  const { repository, store, planning } = fixture()
+  const id = planning()
+  repository.atomic((db) => {
+    const sql = db
+      .query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name='planning_questions'")
+      .get()!.sql
+    db.exec("DROP TABLE planning_questions")
+    db.exec(sql.replace("'architect',", ""))
+    db.exec("CREATE INDEX planning_questions_planning ON planning_questions(planning_id)")
+    db.exec("UPDATE schema_modules SET generation=4 WHERE module='planning'")
+  })
+  for (const route of ["open", "conversation", "owner", "merged", "owner-answered"] as const)
+    store.addQuestion({
+      id: route,
+      planningId: id,
+      reviewId: "r",
+      source: "critic",
+      revision: 1,
+      body: JSON.stringify({ question: route }),
+      route,
+      answer: "retained answer",
+      citationJson: '{"messageID":"m1"}',
+      answeredAt: 7,
+    })
+  const before = store.questions(id)
+  installPlanningSchema(repository)
+  expect(store.questions(id)).toEqual(before)
+  store.updateQuestion("open", {
+    route: "architect",
+    answer: "Technical answer",
+    citationJson: '{"reason":"existing implementation"}',
+  })
+  expect(store.questions(id).find((q) => q.id === "open")?.route).toBe("architect")
+  expect(
+    repository.read(
+      (db) =>
+        db
+          .query<{ generation: number }, []>(
+            "SELECT generation FROM schema_modules WHERE module='planning'",
+          )
+          .get()!.generation,
+    ),
+  ).toBe(5)
+  installPlanningSchema(repository)
+  expect(store.questions(id)).toHaveLength(5)
+})
+
 test("recording the same session and message decision twice keeps the first row", () => {
   const { store } = fixture()
   const node = (decisionId: string) => ({ decisionId, nodeId: "root", depth: 0 })

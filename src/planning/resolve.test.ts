@@ -6,7 +6,7 @@ import { TaskRepository } from "../storage.ts"
 import { fieldHashes, PlanningBody, validateBody } from "./draft.ts"
 import { planningView } from "./read.ts"
 import { PlanningStore } from "./store.ts"
-import { PlanResolver, ResolveInput } from "./tools.ts"
+import { PlanDrafts, PlanResolver, ResolveInput } from "./tools.ts"
 import { planningViewModel } from "./view-model.ts"
 
 const cleanup: (() => void)[] = []
@@ -86,7 +86,7 @@ function fixture() {
     resolver.call(ResolveInput.parse({ planningID: PID, ...(input as object) }), {
       sessionID: "arch",
     })
-  return { store, finding, question, run }
+  return { repository, store, finding, question, run }
 }
 
 test("a conversation answer needs its quote in the cited message", async () => {
@@ -110,11 +110,53 @@ test("a conversation answer needs its quote in the cited message", async () => {
     ],
   })
   expect(result.applied).toBe(1)
-  expect(result.refused).toEqual([{ id: "q2", reason: "citation not found in m1" }])
+  expect(result.refused).toEqual([
+    {
+      id: "q2",
+      reason: expect.stringContaining(
+        "citation not found in m1; correct the citation, or use route architect",
+      ),
+    },
+  ])
   expect(f.store.questions(PID).map((q) => [q.id, q.route])).toEqual([
     ["q1", "conversation"],
     ["q2", "open"],
   ])
+})
+
+test("Architect resolves a technical review question without a user message and retains material user questions", async () => {
+  const f = fixture()
+  f.finding("f1", "write-scope")
+  f.question("technical", { findingId: "f1", text: "Which existing module owns this behavior?" })
+  f.question("product", { text: "Should this data be shared across projects?" })
+  const result = await f.run({
+    questions: [
+      {
+        questionID: "technical",
+        route: "architect",
+        answer: "Extend src/b.ts.",
+        reason: "The existing implementation is in src/b.ts; revision 2 already scopes it.",
+      },
+      { questionID: "product", route: "owner" },
+    ],
+  })
+  expect(result.refused).toEqual([])
+  expect(result.applied).toBe(2)
+  expect(result.openCount).toBe(1)
+  expect(result.ownerBatch).toContain("Should this data be shared across projects?")
+  expect(result.ownerBatch).not.toContain("Which existing module")
+  const answer = f.store.questions(PID).find((q) => q.id === "technical")!
+  expect(answer.route).toBe("architect")
+  expect(answer.answer).toBe("Extend src/b.ts.")
+  expect(JSON.parse(answer.citationJson!)).toEqual({
+    reason: "The existing implementation is in src/b.ts; revision 2 already scopes it.",
+  })
+  expect(f.store.findings(PID)[0]!.resolution).toBe("answered")
+  const packet = await new PlanDrafts(f.repository, "proj").call(
+    { action: "evidence", planningID: PID, draftID: "plan-link" },
+    { sessionID: "arch" },
+  )
+  expect(JSON.stringify(packet)).toContain("resolved architect: Extend src/b.ts.")
 })
 
 test("a finding is revised only when its field changed since it was raised", async () => {

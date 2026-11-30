@@ -5,9 +5,15 @@ import { Delivery, GuidanceLedger, pointer, runbook, runbooks } from "./index.ts
 import { FallowAcceptance } from "../audit/contract.ts"
 import { coalescedOutcomeText, outcomeText } from "../runner/outcome.ts"
 import { divergenceReason } from "../runner/scope.ts"
+import { PACKAGED_AGENT_INSTRUCTIONS } from "../agents/packaged-instructions.ts"
 
 const here = import.meta.dir
 const src = join(here, "..")
+
+test("shipped roles and situational guidance do not name development-process actors", () => {
+  for (const text of [...Object.values(PACKAGED_AGENT_INSTRUCTIONS), ...Object.values(runbooks)])
+    expect(text).not.toMatch(/\b(driver|dogfood|external operator|impersonation)\b/i)
+})
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

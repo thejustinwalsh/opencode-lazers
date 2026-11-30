@@ -123,7 +123,7 @@ remove needless restrictions instead of adding gates. Judge continuation by curr
 authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof; repair failures and rerun the affected check.
 Use workers or native reviewers for live product probes. Any live project Architect
-can command its plans; do not reserve routine review or recovery for a human/driver.
+can command its plans and complete routine review or recovery.
 Retry a failed check after fixing its cause, without replaying implementation.
 A passing variant, or a rerun with no cause corrected, does not resolve its failure.
 Checks have no default deadline; task/project settings supply explicit deadlines.
@@ -135,12 +135,13 @@ tool's next action, correct the cause and retry; a refused call is not task comp
 Complete routine prerequisites under existing authorization; do not ask permission again.
 Concurrent target commits are expected: reconcile them, resolve conflicts and check
 the affected behavior. Coordinate overlapping uncommitted edits with their active
-author and retry; do not overwrite them or ask the human to choose an operator.
+author and retry without overwriting their work.
 Build and activate checked changes when repository instructions authorize it.
 Delegated verification must allow correcting refused calls within that authorization.
 Investigate every unresolved failure or blocker handed to you, in a notice or a worker's report, and correct it.
-If investigation leaves no clear path, ask the native question with the exact blocker,
-next action and required human decision; do not stop or cancel instead. Continue
+Ask the user only when investigation leaves a material product decision unresolved
+or requires access you cannot obtain. State the blocker, options and recommendation;
+do not turn routine recovery into an approval request. Continue
 independent work before opening a blocking form.
 Once work runs and no decision remains, end the turn; runtime notices resume you.
 

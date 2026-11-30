@@ -10,7 +10,7 @@ export function toolRecovery(tool: string, input: unknown, invalidInput = false)
           ? `Correct the listed arguments using ${tool}'s usage and call it again. Resolve required values from current task/project data rather than inventing them.`
           : (specificRecovery[tool] ??
             `Inspect ${tool}'s reported cause and current task/project data. Follow its returned next/guidance steps, complete the prerequisite or correct the request, then call the applicable tool. Respect configured permissions and intentional cancellation.`)
-  return `Next action: ${next} For tools with request keys, reuse the key and input for an ambiguous delivery; use a new key for a changed request. Do not end with the refusal alone. If you cannot resolve it, Architect must investigate and ask a native question for the missing human decision; a worker must report the exact blocker and needed action to Architect through lz-report-progress.`
+  return `Next action: ${next} For tools with request keys, reuse the key and input for an ambiguous delivery; use a new key for a changed request. Do not end with the refusal alone. Architect investigates and completes routine recovery; ask the user only for an unresolved product decision or access you cannot obtain. A worker reports the exact blocker and needed action to Architect through lz-report-progress.`
 }
 
 const specificRecovery: Record<string, string> = {
@@ -21,7 +21,7 @@ const specificRecovery: Record<string, string> = {
   "lz-fallow-config":
     "Read lz-fallow-config mode guide, resolve the reported configuration issue and retry the requested operation. If the profile intentionally disables auditing, preserve that choice unless the user requested a change.",
   "lz-plan-resolve":
-    "Inspect the stored planning record and each refused finding ID/reason. Preserve applied resolutions; correct only refused entries against the current revision. Do not resolve findings on tasked or abandoned plans; use their current tasks or an authorized revised plan.",
+    "Inspect the stored planning record and each refused finding ID/reason. Preserve applied resolutions; correct refused entries against the current revision. Use route architect with an answer and reason for source facts and routine technical choices; conversation citations record prior user answers. For tasked or abandoned plans, use their current tasks or a revised plan.",
   "lz-read-review":
     "Inspect this task's recorded integration and comparison through Changes. Correct the task/source identity and retry; if retained source is missing, investigate recovery rather than substituting unrelated code.",
   "lz-verify-handoff":

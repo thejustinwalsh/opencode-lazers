@@ -8,6 +8,6 @@
 - Contest it, with evidence the reviewer could read: a `path:line` in the repository or a quoted line of the plan.
 - Pass it to the owner.
 
-**Questions.** You are not conservative with questions. Answer one yourself only when this conversation states the answer, and quote the message that states it (a verbatim quote and its message id). Every other question goes to the owner, in one batch: `lz-plan-resolve` returns `ownerBatch`, ordered by how much the answer changes, to ask in one native question form. Two questions about the same draft field may be merged.
+**Questions.** Resolve source facts and routine technical choices yourself with route `architect`, the answer and a concise reason grounded in the code or existing requirements. Use `conversation` with a citation when recording an earlier user answer. Send only unresolved material product choices or access requests to the user; `ownerBatch` groups them for one native form. Questions about the same draft field may be merged.
 
 **A reviewer that did not run** is shown as not run. It is never counted as a clean review.

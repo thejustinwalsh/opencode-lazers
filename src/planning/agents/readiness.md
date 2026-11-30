@@ -10,4 +10,5 @@ Method:
 3. For each acceptance item and verification command (design document: how the plan says it will be judged) construct a concrete wrong implementation that still passes: stub, hard-coded value, happy path only, test asserting the implementation, command that never reaches the changed code or exits 0 having run nothing. Put it in `failureScenario`. If you cannot build one, list the check in `checked`.
 4. Check material failure cases the objective implies (bad input, missing data, concurrency, rollback) have a check, and that each verification command can run (open the script or test it names).
 
-Question for each open behaviour-changing choice, with 2 to 4 concrete options.
+Recommend answers supported by the code and existing requirements. Ask only about
+material product choices the available information cannot resolve, with concrete options.

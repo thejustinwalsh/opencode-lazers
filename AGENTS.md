@@ -69,9 +69,16 @@ Before launching or restarting a development, preview, documentation, Storybook,
 
 This applies to project-owned servers. OpenCode Desktop and its service are third-party developer tooling and follow the skill's developer-tool exclusion. Project previews inside them still use Portless.
 
-### Dogfood operator workflow
+### Verification in this repository
 
-When the external driver (currently Claude Code) operates this repository's dogfood loop, LAZERS Architect owns worker coordination, integration and validation. The driver loads the current integrated plugin in the regular OpenCode Desktop session and exercises the changed behavior there. These instructions govern this repository's operator session. Before dispatching work, check the regular Desktop for pending Architect questions, answer what the existing user decisions cover, and confirm the form cleared. Build the GUI bundle after GUI changes and check the updated plugin in the regular Desktop. A full Desktop window reload requires a user request; never implement automatic window reloads for memory or error recovery. Reload the regular service for server changes and confirm the changed behavior in the app. If a walkthrough finds a defect, give the worker the reproduction and ask it to update its branch. Integrate the follow-up and rerun the affected walkthrough in the same session. Launch a separate Desktop verification profile only when the user explicitly asks for one, and close the profile and its service when finished.
+Architect owns worker coordination, integration and validation. Check changed behavior
+in the regular OpenCode Desktop with the current integrated plugin. Build the GUI
+after GUI changes; build and confirm the service after server changes. A full Desktop
+window reload requires a user request; never reload automatically for memory or error
+recovery. Return reproductions to the worker, integrate its correction and repeat the
+affected check. Launch a separate Desktop profile only on explicit user request and
+close it and its service when finished. The explicitly invoked `dogfood` skill defines
+the external testing procedure; it is not a product agent role or an activation gate.
 
 ## Stacked pull requests
 

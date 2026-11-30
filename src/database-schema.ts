@@ -118,7 +118,7 @@ export const schemaModules = {
     tables: ["repo_map_sources", "repo_maps", "repo_map_deliveries"],
   },
   planning: {
-    generation: 4,
+    generation: 5,
     source: "src/planning/store.ts",
     tables: [
       "planning_decisions",
