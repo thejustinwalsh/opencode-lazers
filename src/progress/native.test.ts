@@ -1699,9 +1699,7 @@ test.each(["get", "context"] as const)(
             yield* Effect.sleep(10)
             expect(oldResolved).toBe(true)
             expect(activeReplacementContexts).toBe(1)
-            expect(
-              (fixture.store.repository as unknown as { connection?: unknown }).connection,
-            ).toBeUndefined()
+            expect(fixture.store.repository.isClosed).toBe(true)
 
             releaseReplacementLate.resolve()
             yield* Effect.promise(() =>
