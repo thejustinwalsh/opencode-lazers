@@ -650,7 +650,10 @@ test("a definitive mapping refusal is editable after settings reload without rem
       configure: async () => {
         throw {
           type: "models_error",
-          data: { code: "permission_denied", message: "Permission denied" },
+          data: {
+            _tag: "Permission.BlockedError",
+            message: "Permission denied",
+          },
         }
       },
     }),

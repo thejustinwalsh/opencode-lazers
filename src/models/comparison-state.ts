@@ -95,21 +95,24 @@ function object(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/** Only explicit host refusals are settled failures; lost acknowledgements stay uncertain. */
+const DEFINITIVE_ASSIGNMENT_ERROR_TAGS = new Set([
+  "Permission.BlockedError",
+  "Permission.CorrectedError",
+  "Permission.DeclinedError",
+  "Permission.NotFoundError",
+  "Session.NotFoundError",
+  "SessionNotFoundError",
+])
+
+/** Only real host error tags are settled failures; lost acknowledgements stay uncertain. */
 function isDefinitiveAssignmentRefusal(value: unknown): boolean {
   const message = errorMessage(value)
   if (message === ARCHIVED_SESSION_MESSAGE) return true
   const error = object(value)
   const data = object(error?.data)
   const nested = object(error?.error)
-  const codes = [error?.code, error?.type, data?.code, data?.type, nested?.code, nested?.type]
-  return codes.some(
-    (code) =>
-      typeof code === "string" &&
-      /^(?:archived(?:[-_]session)?|permission(?:[-_]denied)?|validation(?:[-_]error)?|scope(?:[-_]unavailable)?)$/i.test(
-        code,
-      ),
-  )
+  const tags = [error?._tag, error?.name, data?._tag, data?.name, nested?._tag, nested?.name]
+  return tags.some((tag) => typeof tag === "string" && DEFINITIVE_ASSIGNMENT_ERROR_TAGS.has(tag))
 }
 
 export type ModelTask = Extract<TaskDetail, { status: "found" }> | undefined
