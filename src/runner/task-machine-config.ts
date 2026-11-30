@@ -54,6 +54,7 @@ export const taskMachineConfig = {
     accepted: { on: { RETAINED_REPAIR: "ready" } },
     failed: {
       on: {
+        CANCEL: "cancelled",
         RESUME: "running",
         RETRY: "ready",
         ADOPT_ACCEPT: "accepted",
@@ -61,7 +62,7 @@ export const taskMachineConfig = {
       },
     },
     cancelled: { on: { RESUME: "running", RETRY: "ready" } },
-    exhausted: { on: { RESUME: "running", RETRY: "ready" } },
+    exhausted: { on: { RESUME: "running", RETRY: "ready", CANCEL: "cancelled" } },
     incorporated: { type: "final" },
   },
 } as const

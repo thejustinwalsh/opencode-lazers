@@ -1,3 +1,4 @@
+import { planWorkSettled } from "./plan-machine.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { ArchitectRenewal } from "./architect-renewal.ts"
 import type { HostSession } from "./host.ts"
@@ -168,7 +169,7 @@ export class OutcomeDelivery {
       if (
         older.status === "task-accepted" &&
         plan.state === "running" &&
-        this.runtime.store.nodes(plan.id).every((node) => node.state === "accepted")
+        planWorkSettled(this.runtime.store.nodes(plan.id))
       )
         continue
       const replacement = STANDING_STATUSES.has(older.status)

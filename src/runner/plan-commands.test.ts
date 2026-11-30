@@ -38,15 +38,16 @@ test("an unavailable action names the state and the actions that apply", () => {
   expect(planCommandProblem("integrated", { action: "cancel" })).toBe(
     `Plan is integrated; cancel is not available. Available: ${availablePlanCommands("integrated").join(", ") || "none"}.`,
   )
+  // N6: landed work stays integrated while cleanup remains pending.
   expect(planCommandProblem("cleanup-blocked", { action: "cancel" })).toContain(
-    "Plan is cleanup-blocked; cancel is not available. Available:",
+    "cancel is not available",
   )
   expect(planCommandProblem("running", { action: "integrated" })).toContain(
     "Plan is running; integrated is not available.",
   )
   expect(
     planCommandProblem("accepted", { action: "resume", taskID: crypto.randomUUID() }),
-  ).toContain("Plan is accepted; resume is not available.")
+  ).toBeUndefined()
   expect(planCommandProblem("integrated", { action: "retry" })).toBe(
     "Plan is integrated; retry is not available. Available: none.",
   )

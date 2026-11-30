@@ -1,3 +1,4 @@
+import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { AdoptionSeed } from "./runtime-helpers.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 
@@ -347,7 +348,7 @@ export class AdoptionPreparation {
         .some(
           (candidate) =>
             candidate.task_id !== command.taskID &&
-            !["accepted", "incorporated"].includes(candidate.state),
+            !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
         )
     )
       throw new Error("All other plan tasks must be accepted before adopting a descendant")
@@ -399,7 +400,10 @@ export class AdoptionPreparation {
         `Worker artifact contains changes outside the task's authorized scope: ${violations.slice(0, 20).join(", ")}`,
       )
     const candidateTree = await gitAsync(directory, ["rev-parse", `${descendantCommit}^{tree}`])
-    const branches = input.integrationOrder.map((taskID) => {
+    const branches = remainingIntegrationOrder(
+      input.integrationOrder,
+      this.store.nodes(plan.id),
+    ).map((taskID) => {
       if (taskID === command.taskID) return descendantCommit
       const other = this.store.nodes(plan.id).find((candidate) => candidate.task_id === taskID)
       if (!other?.artifact || !["accepted", "incorporated"].includes(other.state))

@@ -448,7 +448,11 @@ export class WorktreeCleanup {
           "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=? AND state IN ('intended','uncertain')",
         )
         .run(
-          JSON.stringify({ notSent: true, reason: "Cleanup was superseded before removal" }),
+          JSON.stringify({
+            notSent: true,
+            superseded: true,
+            reason: "Cleanup was superseded before removal",
+          }),
           effect.id,
         ).changes
       if (changed)
@@ -580,8 +584,8 @@ export class WorktreeCleanup {
         ? WORKTREE_CLEANUP_LIVE_RETRY_MS
         : WORKTREE_CLEANUP_FALLBACK_MS
       if (elapsed < 0 || elapsed >= interval) return true
-      // Cleanup stops at this worktree, so the ones after it cannot be due yet.
-      return false
+      // Other owned worktrees may have an independently changed blocker.
+      continue
     }
     return false
   }
@@ -623,12 +627,15 @@ export class WorktreeCleanup {
           .map((effect) => JSON.parse(effect.receipt!).workspace as string),
       ),
     ]
+    const blockers = new Map<string, string>()
     for (const workspace of owned) {
       if (this.isCanonicalOrPlanHome(plan.id, workspace))
         throw new Error("Refusing to remove the canonical or user-owned plan home checkout")
       const previous = effects.find(
         (entry) =>
-          entry.kind === "worktree-remove" && JSON.parse(entry.payload).workspace === workspace,
+          entry.kind === "worktree-remove" &&
+          entry.state !== "failed" &&
+          JSON.parse(entry.payload).workspace === workspace,
       )
       const effect =
         previous ??
@@ -648,11 +655,26 @@ export class WorktreeCleanup {
         facts,
       }
       try {
-        if ((await this.removeOwnedWorktree(run)) === "stop") return
+        if ((await this.removeOwnedWorktree(run)) === "stop") {
+          if (!cleanupCurrent()) return
+          const pending = this.runtime.store.effects(plan.id).find((e) => e.id === effect.id)
+          const receipt = pending?.receipt ? JSON.parse(pending.receipt) : {}
+          blockers.set(
+            workspace,
+            receipt.lastObservation?.error ??
+              receipt.error ??
+              `Native cleanup remains pending: ${workspace}`,
+          )
+        }
       } catch (error) {
-        await this.recordCleanupFailure(run, error)
-        return
+        const reason = await this.recordCleanupFailure(run, error)
+        if (!cleanupCurrent()) return
+        if (reason) blockers.set(workspace, reason)
       }
+    }
+    if (blockers.size) {
+      this.recordCleanupHold(plan, fence, mode, blockers)
+      return
     }
     this.settleCleanedPlan(plan, fence, mode, owned)
   }
@@ -847,7 +869,7 @@ export class WorktreeCleanup {
 
   /** A removal that could not be proven safe: record why, and block or hold the plan. */
   private async recordCleanupFailure(run: WorktreeCleanupRun, error: unknown) {
-    const { plan, fence, mode, workspace, effect } = run
+    const { plan, fence, workspace, effect } = run
     const reason = errorText(error)
     if (!run.retryFacts && run.source)
       run.retryFacts = this.retryFactsOrUnavailable(
@@ -862,7 +884,6 @@ export class WorktreeCleanup {
       this.abandonCleanupEffect(effect, fence)
       return
     }
-    let blocked = false
     this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
       const held = !run.removalStarted && (!run.previous || run.previous.state === "held")
       const current = db
@@ -886,6 +907,22 @@ export class WorktreeCleanup {
         )
         .run(held ? "held" : "uncertain", receipt, effect.id).changes
       if (recorded !== 1) throw new Error("Native cleanup uncertainty lost its durable effect row")
+    })
+    return reason
+  }
+
+  private recordCleanupHold(
+    plan: PlanRow,
+    fence: number,
+    mode: "integration" | "cancellation",
+    blockers: Map<string, string>,
+  ) {
+    const entries = [...blockers.entries()].sort(([a], [b]) => a.localeCompare(b))
+    const [workspace, first] = entries[0]!
+    const reason =
+      entries.length === 1 ? first : `${first} (${entries.length - 1} other cleanup blockers)`
+    let blocked = false
+    this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
       blocked =
         db
           .query(
@@ -899,7 +936,11 @@ export class WorktreeCleanup {
           plan.id,
           null,
           mode === "integration" ? "CLEANUP_BLOCKED" : "CANCELLATION_CLEANUP_HELD",
-          { workspace, reason },
+          {
+            workspace,
+            reason,
+            blockers: entries.map(([workspace, reason]) => ({ workspace, reason })),
+          },
         )
     })
     if (!blocked) return
@@ -910,7 +951,7 @@ export class WorktreeCleanup {
           status: "cleanup-blocked",
           reason,
           artifact: plan.artifact,
-          allowedActions: ["integrated", "cancel"],
+          allowedActions: ["integrated", "reconcile"],
         },
         true,
       )

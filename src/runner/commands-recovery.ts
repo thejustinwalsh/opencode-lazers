@@ -114,7 +114,12 @@ export class CommandsRecovery {
     if (retry && node?.state === "cancelled" && !attempt)
       return this.commandRequeueUnstartedTask(db, ctx, plan, node, ownerSession)
     if (
-      !["blocked", "cancelled", "failed"].includes(plan.state) ||
+      (!["blocked", "cancelled", "failed"].includes(plan.state) &&
+        !(
+          node?.state === "cancelled" &&
+          ["cancelled", "failed", "exhausted"].includes(attempt?.state ?? "") &&
+          ["running", "accepted"].includes(plan.state)
+        )) ||
       !node ||
       !["exhausted", "cancelled", "running", "verifying", "failed", "blocked"].includes(
         node.state,
@@ -193,7 +198,7 @@ export class CommandsRecovery {
       ).run(resumedMessageID, attempt.id)
     }
     db.query(
-      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=?",
     ).run(plan.id)
     this.store.record(plan.id, node.task_id, retry ? "RETRY_REQUESTED" : "ATTEMPT_RESUMED", {
       attemptID: attempt.id,
@@ -322,7 +327,7 @@ export class CommandsRecovery {
       reason: command.reason,
     })
     db.query(
-      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=?",
     ).run(plan.id)
     return {
       status: "verification-resumed",
@@ -338,10 +343,7 @@ export class CommandsRecovery {
     ownerSession: HostSession,
   ) {
     const { command, caller, preflight, obs } = ctx
-    if (
-      !["blocked", "cancelled", "failed", "running"].includes(plan.state) ||
-      plan.artifact !== null
-    )
+    if (!["blocked", "cancelled", "failed", "running", "accepted"].includes(plan.state))
       throw new Error("Only an admitted, nonintegrated plan can requeue an unstarted task")
     if (ownerSession.id !== plan.owner || ownerSession.projectID !== this.projectID)
       throw new Error("Foreign owner session")
@@ -370,7 +372,7 @@ export class CommandsRecovery {
     this.store.move(plan.id, node.task_id, "RETRY", command.reason)
     if (plan.state !== "running")
       db.query(
-        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=?",
       ).run(plan.id)
     this.store.record(plan.id, node.task_id, "UNSTARTED_TASK_REQUEUED", {
       caller,
@@ -441,7 +443,7 @@ export class CommandsRecovery {
       attempt.id,
     )
     db.query(
-      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=? AND state='blocked' AND version=?",
+      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=? AND state='blocked' AND version=?",
     ).run(plan.id, plan.version)
     this.store.record(plan.id, attempt!.task_id, "STARTUP_RECOVERY_AUTHORIZED", authorization)
     this.store.record(plan.id, attempt!.task_id, "ATTEMPT_RESUMED", {
@@ -613,7 +615,7 @@ export class CommandsRecovery {
     }
     if (plan.state === "blocked") {
       db.query(
-        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+        "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,artifact=NULL,version=version+1 WHERE id=?",
       ).run(plan.id)
       for (const node of this.store.nodes(plan.id))
         if (

@@ -39,8 +39,8 @@ const PLAN_COMMANDS: Readonly<
     ],
   },
   reassign: { from: "any" },
-  resume: { event: "running", from: ["blocked", "cancelled", "failed", "running"] },
-  retry: { event: "running", from: ["blocked", "cancelled", "failed", "running"] },
+  resume: { event: "running", from: ["blocked", "cancelled", "failed", "running", "accepted"] },
+  retry: { event: "running", from: ["blocked", "cancelled", "failed", "running", "accepted"] },
   integrated: { event: "cleaning", from: ["accepted", "cleanup-blocked"] },
   "integration-target": { from: ["draft", "running", "blocked", "accepted"] },
   schedule: { from: ["draft", "running", "blocked"] },
@@ -72,6 +72,8 @@ function machineAccepts(state: string, event: string) {
  * the task's own accepted artifact, not by the plan state.
  */
 function legal(state: string, action: PlanAction, command?: Pick<CommandInput, "taskID">) {
+  if (state === "accepted" && (action === "resume" || action === "retry") && !command?.taskID)
+    return false
   if (action === "integrated" && command?.taskID) return state !== "integrated"
   if (action === "resume" && command && !command.taskID) return state === "blocked"
   const spec = PLAN_COMMANDS[action]

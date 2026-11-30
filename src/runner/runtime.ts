@@ -708,6 +708,7 @@ export class TaskRuntime {
       verificationTarget: (...args) => this.checkActivities.verificationTarget(...args),
     })
     this.planStep = new PlanStep(this.core, {
+      cancelPlan: (...args) => this.commandsControl.cancelPlan(...args),
       advanceAttempt: (...args) => this.attemptAdvance.advanceAttempt(...args),
       architectRoute: (...args) => this.ownership.architectRoute(...args),
       recordArchitectRoute: (...args) => this.ownership.recordArchitectRoute(...args),

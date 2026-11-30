@@ -1,3 +1,4 @@
+import { settledPlanWorkStates } from "./plan-machine.ts"
 import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
@@ -1686,7 +1687,7 @@ export class RunnerStore {
       ) OR (state='running' AND EXISTS (
         SELECT 1 FROM runner_nodes n WHERE n.plan_id=runner_plans.id AND n.state='accepted'
       ) AND NOT EXISTS (
-        SELECT 1 FROM runner_nodes n WHERE n.plan_id=runner_plans.id AND n.state<>'accepted'
+        SELECT 1 FROM runner_nodes n WHERE n.plan_id=runner_plans.id AND n.state NOT IN (${settledPlanWorkStates.map((state) => `'${state}'`).join(",")})
       )) THEN 1 ELSE 0 END`
     let cursor: Candidate | undefined
     for (;;) {

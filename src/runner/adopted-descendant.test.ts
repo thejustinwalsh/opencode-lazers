@@ -1,3 +1,5 @@
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
@@ -34,6 +36,7 @@ function fixture(
   mode: Mode,
   sharedAssertionID?: string,
   options: {
+    cancelledSibling?: boolean
     manualTicks?: boolean
     taskTiming?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
@@ -68,6 +71,7 @@ function fixture(
   const graphRelease = join(data, "graph-check-release")
   const initialValue = mode === "failed-task" ? "bad" : "old"
   const repository = new TaskRepository(repositoryPath, root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const taskCommand =
     mode === "failed-task"
@@ -277,19 +281,30 @@ function fixture(
       }
     },
   }
+  const cancelledSibling = options.cancelledSibling
+    ? repository.insert({
+        ...task,
+        id: crypto.randomUUID(),
+        proposal: { ...task.proposal, writeScope: ["cancelled.txt"] },
+      })
+    : undefined
   const planInput = {
     requestID: "adoption-test-plan",
     objective: "Verify and accept an explicitly reviewed descendant without another worker turn",
     workspaceMode: "isolated" as const,
     baseCommit: base,
     workerModel: { providerID: "fixture", id: "worker" },
-    nodes: [{ taskID: task.id, revision: 1 as const }],
+    nodes: [
+      { taskID: task.id, revision: 1 as const },
+      ...(cancelledSibling ? [{ taskID: cancelledSibling.id, revision: 1 as const }] : []),
+    ],
     dependencies: [],
-    integrationOrder: [task.id],
+    integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
     verification: [{ id: "combined-check", command: graphCommand, timeoutMs: 5000 }],
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
+  if (cancelledSibling) store.move(submitted.planID, cancelledSibling.id, "CANCEL")
   const runtimeOptions = (verificationTimeoutDefaults = options.verificationTimeoutDefaults) => ({
     ...(options.manualTicks ? { requestTick: () => Promise.resolve() } : {}),
     ...(verificationTimeoutDefaults ? { verificationTimeoutDefaults } : {}),
@@ -1767,4 +1782,18 @@ test("an adoption check whose run never reported is run again and the adoption i
   expect(
     f.store.adoptionChecks(requested.adoptionID).every((check) => check.state === "completed"),
   ).toBe(true)
+})
+
+test("a cancelled sibling without an artifact does not block descendant adoption", async () => {
+  const f = fixture("failed-task", undefined, { cancelledSibling: true })
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const requested = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, requested.adoptionID, "accepted")
+  expect(f.store.adoption(requested.adoptionID)?.state).toBe("accepted")
+  expect(f.store.nodes(f.planID).map((n) => n.state)).toEqual(["accepted", "cancelled"])
+  expect(f.store.attempts(f.planID)).toHaveLength(1)
 })

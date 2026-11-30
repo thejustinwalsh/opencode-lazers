@@ -7,62 +7,8 @@ import { profileRevisionMachine } from "../projects/profile-machine.ts"
 import type { Database } from "bun:sqlite"
 import { createMachine, transition } from "xstate"
 
-const planStates = {
-  draft: { on: { running: "running", blocked: "blocked", cancelling: "cancelling" } },
-  running: {
-    on: {
-      running: "running",
-      blocked: "blocked",
-      accepted: "accepted",
-      cancelling: "cancelling",
-    },
-  },
-  blocked: {
-    on: {
-      blocked: "blocked",
-      running: "running",
-      accepted: "accepted",
-      cancelling: "cancelling",
-    },
-  },
-  accepted: {
-    on: {
-      accepted: "accepted",
-      running: "running",
-      blocked: "blocked",
-      cleaning: "cleaning",
-      cancelling: "cancelling",
-    },
-  },
-  cancelling: { on: { cancelled: "cancelled", blocked: "blocked", cancelling: "cancelling" } },
-  cancelled: { on: { running: "running", blocked: "blocked", cancelled: "cancelled" } },
-  failed: { on: { running: "running", blocked: "blocked", cancelling: "cancelling" } },
-  cleaning: {
-    on: {
-      cancelling: "cancelling",
-      "cleanup-blocked": "cleanup-blocked",
-      integrated: "integrated",
-      blocked: "blocked",
-    },
-  },
-  "cleanup-blocked": {
-    on: {
-      "cleanup-blocked": "cleanup-blocked",
-      cleaning: "cleaning",
-      integrated: "integrated",
-      blocked: "blocked",
-      running: "running",
-      cancelling: "cancelling",
-    },
-  },
-  integrated: { type: "final" },
-} as const
-
-const planMachine = createMachine({
-  id: "runner-plan",
-  initial: "draft",
-  states: planStates,
-})
+import { planMachine, type PlanLifecycleState } from "./plan-machine.ts"
+export type { PlanLifecycleState } from "./plan-machine.ts"
 
 const attemptStates = {
   unknown: { on: { preparing: "preparing", failed: "failed", cancelled: "cancelled" } },
@@ -330,8 +276,7 @@ export function registerLifecycleTransitions(db: Database) {
 export type PlanningState =
   "drafted" | "in-review" | "questions-open" | "final-review" | "ready" | "tasked" | "abandoned"
 export type PlanningRunState = "starting" | "running" | "reviewed" | "failed" | "cancelled"
-export type PlanLifecycleState = keyof typeof planStates
 /** Every plan state, for a read that names the states it does not want. */
-export const planStateNames = Object.keys(planStates) as PlanLifecycleState[]
+export const planStateNames = Object.keys(planMachine.config.states!) as PlanLifecycleState[]
 export type AttemptLifecycleState = keyof typeof attemptStates
 export type EffectLifecycleState = keyof typeof effectStates

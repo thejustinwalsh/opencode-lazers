@@ -91,6 +91,8 @@ export class RuntimeJournal {
         )
         .get(plan.id)
       if (!current) throw new Error("Plan not found")
+      // A late failure cannot reverse an already-authorized cancellation or final integration.
+      if (["cancelling", "cancelled", "integrated"].includes(current.state)) return false
       const previousBlocked = db
         .query<{ payload: string }, [string]>(
           `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id IS NULL AND event='BLOCKED' ORDER BY id DESC LIMIT 1`,
@@ -249,15 +251,16 @@ export class RuntimeJournal {
         const runs = db
           .query<
             { count: number; closed: number },
-            [number, string, string, string, string, string]
+            [number, string, string, string, string, string, string]
           >(
             `SELECT count(*) AS count,
-               coalesce(sum(state='failed' AND (?=1 OR coalesce(json_extract(receipt,'$.superseded'),0)=1)),0) AS closed
+               coalesce(sum(state='failed' AND (?=1 OR coalesce(json_extract(receipt,'$.superseded'),0)=1 OR (?='worktree-remove' AND coalesce(json_extract(receipt,'$.notSent'),0)=1))),0) AS closed
              FROM runner_effects WHERE plan_id=? AND kind=? AND payload=?
                AND (id=? OR id LIKE ?||':%')`,
           )
           .get(
             Number(isRerunnableEffect(kind)),
+            kind,
             planID,
             kind,
             JSON.stringify(payload),

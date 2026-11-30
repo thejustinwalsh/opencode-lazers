@@ -1,3 +1,4 @@
+import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { gitRun, isObjectID } from "../integration/git.ts"
 import { proofForArtifact, requireIntegration } from "../integration-proof.ts"
@@ -160,7 +161,13 @@ export async function prepareIntegrationReview(
   // The reviewed range starts where the candidate left the target, so it covers what will land.
   const baselineHead = await commitOf(
     directory,
-    ["merge-base", candidateHead, target?.observedHead ?? planInput.baseCommit],
+    [
+      "merge-base",
+      candidateHead,
+      cancelledSharedSources(store, plan.id).length
+        ? planInput.baseCommit
+        : (target?.observedHead ?? planInput.baseCommit),
+    ],
     "The candidate shares no history with the selected target",
   )
   for (const source of [

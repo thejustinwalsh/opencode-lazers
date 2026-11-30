@@ -1,3 +1,4 @@
+import { cancelledSharedSources } from "./plan-shared-sources.ts"
 import {
   sameVerificationCheckIdentity,
   errorText,
@@ -17,6 +18,7 @@ import {
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { checkSucceeded } from "./checks.ts"
 import { PlanInput } from "./schema.ts"
+import { planWorkDecision, remainingIntegrationOrder } from "./plan-machine.ts"
 import type { NodeRow, PlanRow } from "./store.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import type { CheckActivities } from "./check-activities.ts"
@@ -120,6 +122,8 @@ export class PlanFinish {
       baseCommit: input.baseCommit,
       targets,
     })
+    const current = this.store.plan(plan.id)
+    if (current?.state !== "running" || current.version !== plan.version) return undefined
     if (source.status === "target-unavailable") {
       this.hold(plan, `Plan integration target unavailable: ${source.reason}`)
       return undefined
@@ -155,9 +159,27 @@ export class PlanFinish {
   private async startFinish(plan: PlanRow) {
     const current = this.store.plan(plan.id)
     if (current?.state !== "running") return undefined
+    if (
+      current.version !== plan.version ||
+      planWorkDecision(
+        {
+          nodes: this.store.nodes(plan.id),
+          selected: 0,
+          outstanding: 0,
+          reservations: 0,
+          paused: false,
+        },
+        current.state,
+      )?.kind !== "finish"
+    )
+      return undefined
     const verificationPlanVersion = current.version
     const sourceGeneration = this.retainedRepairGeneration(plan.id)
     const input = PlanInput.parse(JSON.parse(plan.body))
+    input.integrationOrder = remainingIntegrationOrder(
+      input.integrationOrder,
+      this.store.nodes(plan.id),
+    )
     const finishInputs = await this.prepareFinishInputs(plan, input)
     if (!finishInputs) return undefined
     return { verificationPlanVersion, sourceGeneration, input, ...finishInputs }
@@ -423,11 +445,14 @@ export class PlanFinish {
       fence,
     )
     if (planFallow === "pending") return
-    if (!(await artifactUnchanged(workspace, artifact))) {
+    const unchanged = await artifactUnchanged(workspace, artifact)
+    if (!acceptedInputsCurrent()) return
+    if (!unchanged) {
       this.hold(plan, "Combined candidate changed after verification")
       return
     }
     const missing = await this.missingEvidence(workspace, input.acceptance, receipts)
+    if (!acceptedInputsCurrent()) return
     if (missing.length) {
       this.hold(plan, `Combined artifact evidence missing: ${missing.join(", ")}`)
       return
@@ -437,7 +462,10 @@ export class PlanFinish {
       db.query(
         "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'accepted'),artifact=?,version=version+1 WHERE id=?",
       ).run(artifact, plan.id)
+      const shared = cancelledSharedSources(this.store, plan.id)
+      const retained = shared.length ? { cancelledSharedWork: shared } : {}
       this.store.record(plan.id, null, "PLAN_ACCEPTED", {
+        ...retained,
         artifact,
         checks: receipts,
         ...fallowAcceptance(planFallow),
@@ -446,6 +474,7 @@ export class PlanFinish {
         plan.id,
         {
           status: "accepted",
+          ...retained,
           artifact,
           evidence: receipts,
           taskIDs: input.integrationOrder,

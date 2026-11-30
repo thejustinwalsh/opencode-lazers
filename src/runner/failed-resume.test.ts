@@ -1,3 +1,5 @@
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
@@ -33,6 +35,7 @@ function fixture() {
   const base = git(root, ["rev-parse", "HEAD"])
   const stateDirectory = mkdtempSync(join(tmpdir(), "lazers-failed-resume-data-"))
   const repository = new TaskRepository(join(stateDirectory, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const proposal = validProposal()
   proposal.objective = "Write a resumed result"

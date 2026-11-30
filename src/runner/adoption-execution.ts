@@ -1,3 +1,4 @@
+import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { CheckActivities } from "./check-activities.ts"
 import type { AdoptionPreparation } from "./adoption-preparation.ts"
@@ -152,7 +153,7 @@ export class AdoptionExecution {
         .some(
           (candidate) =>
             candidate.task_id !== adoption.task_id &&
-            !["accepted", "incorporated"].includes(candidate.state),
+            !(settledPlanWorkStates as readonly string[]).includes(candidate.state),
         )
     )
       throw new Error("Combined adoption inputs are no longer fully accepted")
@@ -261,7 +262,10 @@ export class AdoptionExecution {
       throw new Error(
         `Candidate contains out-of-scope changes: ${violations.slice(0, 20).join(", ")}`,
       )
-    const branches = input.integrationOrder.map((taskID) => {
+    const branches = remainingIntegrationOrder(
+      input.integrationOrder,
+      this.runtime.store.nodes(plan.id),
+    ).map((taskID) => {
       if (taskID === adoption.task_id) return candidate
       const other = this.runtime.store.nodes(plan.id).find((item) => item.task_id === taskID)
       if (!other?.artifact || !["accepted", "incorporated"].includes(other.state))
