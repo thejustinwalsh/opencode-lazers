@@ -7,6 +7,7 @@ import { validProposal } from "../../test/proposal.ts"
 import { git } from "./artifacts.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { OutcomeDelivery } from "./outcome-delivery.ts"
+import type { ArchitectRoute } from "./architect-routing.ts"
 import { RecoveryBundles } from "./recovery-bundle.ts"
 import { RunnerStore } from "./store.ts"
 import { RecoveryDetector } from "../recovery/detector.ts"
@@ -91,7 +92,7 @@ export function fixture() {
       directory: root,
       ensureArchitectOwner,
       host: host as never,
-      owner,
+      owner: owner as ReturnType<Crypto["randomUUID"]>,
       projectID: "project",
       reconcilePlan: async (
         _id: string,
@@ -103,9 +104,24 @@ export function fixture() {
       },
       store,
       validArchitect,
-      architectRoute: () => ({ action: "reuse" }),
+      architectRoute: (session): ArchitectRoute =>
+        session
+          ? { action: "reuse", sessionID: session.id, reason: "warm" }
+          : { action: "fresh", sessionID: null, reason: "missing" },
+      architectRouteForPlan: async (_plan, session) => ({
+        action: "reuse",
+        sessionID: session.id,
+        reason: "warm",
+      }),
+      createArchitectStream: async () => {
+        throw new Error("Unexpected Architect stream creation in recovery fixture")
+      },
+      adoptArchitectOwner: () => {
+        throw new Error("Unexpected Architect adoption in recovery fixture")
+      },
+      considerArchitectRenewal: async () => false,
       recordArchitectRoute: () => {},
-    } as never)
+    })
     return { bundles, delivery, owner, fence: store.claim(owner, clock.at)! }
   }
   let count = 0
