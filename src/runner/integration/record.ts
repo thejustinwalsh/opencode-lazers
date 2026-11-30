@@ -10,6 +10,8 @@ import type { ManagedTargetIntegration, ManagedIntegrationRecord } from "./targe
 import { requireIntegration, type IntegrationProof } from "../integration-proof.ts"
 import type { CommandInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
+import { integrationTaskSources } from "./task-sources.ts"
+import { acceptedIntegrationSource, sameIntegrationSource } from "./accepted-source.ts"
 import {
   landIntegrationReviewIn,
   requireIntegrationReviewIn,
@@ -105,11 +107,12 @@ function recordManagedIntegrationEvent(
     id: record.id,
     target,
     taskID: record.taskID,
-    planID: record.attempt.plan_id,
-    attemptID: record.attempt.id,
-    sourceBaseRevision: record.attempt.base_commit,
+    planID: record.source.planID,
+    attemptID: record.source.attemptID,
+    sourceBaseRevision: record.source.baseCommit,
     sourceArtifactRevision: record.artifact,
-    sourceWorkspaceID: record.attempt.workspace,
+    sourceWorkspaceID: record.source.workspace,
+    ...(record.source.qualification ? { retainedQualification: record.source.qualification } : {}),
     targetBeforeRevision: managed.targetBeforeRevision,
     targetAfterRevision: managed.targetAfterRevision,
     landedCommits: managed.landedCommits,
@@ -129,13 +132,14 @@ function recordManagedIntegrationEvent(
     integration,
     record.comparison.comparison.identity.comparisonID,
   )
-  input.store.record(record.attempt.plan_id, record.taskID, "TASK_INTEGRATION_RECORDED", {
+  input.store.record(record.source.planID, record.taskID, "TASK_INTEGRATION_RECORDED", {
     artifact: record.artifact,
     branch,
     head,
     reason,
     integrationID: record.id,
-    attemptID: record.attempt.id,
+    attemptID: record.source.attemptID,
+    ...(record.source.qualification ? { retainedQualification: record.source.qualification } : {}),
     targetID: target.id,
     targetBeforeRevision: managed.targetBeforeRevision,
     targetAfterRevision: managed.targetAfterRevision,
@@ -146,69 +150,27 @@ function recordManagedIntegrationEvent(
   })
 }
 
-function assertManagedSourceNodeCurrent(input: IntegrationInput, record: ManagedIntegrationRecord) {
-  const node = input.db
-    .query<{ state: string; artifact: string | null }, [string, string, string]>(
-      `SELECT n.state,n.artifact FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id
-       WHERE p.project_directory=? AND n.plan_id=? AND n.task_id=?`,
-    )
-    .get(input.store.repository.projectDirectory, record.attempt.plan_id, record.taskID)
-  if (node?.state !== "accepted" || node.artifact !== record.artifact)
-    throw new Error(
-      `Accepted task source changed or became ambiguous before integration was recorded: ${record.taskID}`,
-    )
-}
-
-function matchingManagedSourceAttempts(
-  input: IntegrationInput,
-  record: ManagedIntegrationRecord,
-): number {
-  const attempt = input.db
-    .query<
-      {
-        base_commit: string
-        workspace: string
-        matching_attempts: number
-      },
-      [string, string, string, string, string]
-    >(
-      `SELECT a.base_commit,a.workspace,
-         (SELECT COUNT(*) FROM runner_attempts matching
-          WHERE matching.plan_id=a.plan_id AND matching.task_id=a.task_id
-            AND matching.artifact=a.artifact) AS matching_attempts
-       FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
-       WHERE p.project_directory=? AND a.plan_id=? AND a.task_id=? AND a.id=? AND a.artifact=?`,
-    )
-    .get(
-      input.store.repository.projectDirectory,
-      record.attempt.plan_id,
+function assertManagedSourcesCurrent(input: IntegrationInput, managed: ManagedTargetIntegration) {
+  const selected = new Map(
+    (input.command.integrationAttempts ?? []).map(({ taskID, attemptID }) => [taskID, attemptID]),
+  )
+  const sources = integrationTaskSources(
+    input.store,
+    managed.records.map((record) => record.taskID),
+    selected,
+  )
+  for (const record of managed.records) {
+    const current = acceptedIntegrationSource(
+      input.store,
+      sources.get(record.taskID),
       record.taskID,
-      record.attempt.id,
-      record.artifact,
+      selected.get(record.taskID),
     )
-  if (
-    !attempt ||
-    attempt.base_commit !== record.attempt.base_commit ||
-    attempt.workspace !== record.attempt.workspace
-  )
-    throw new Error(
-      `Accepted task source changed or became ambiguous before integration was recorded: ${record.taskID}`,
-    )
-  return attempt.matching_attempts
-}
-
-function assertManagedSourceAttemptSelection(
-  input: IntegrationInput,
-  record: ManagedIntegrationRecord,
-  matchingAttempts: number,
-) {
-  const selected = input.command.integrationAttempts?.some(
-    (selection) => selection.taskID === record.taskID && selection.attemptID === record.attempt.id,
-  )
-  if (matchingAttempts > 1 && !selected)
-    throw new Error(
-      `Accepted task source changed or became ambiguous before integration was recorded: ${record.taskID}`,
-    )
+    if (!sameIntegrationSource(record.source, current))
+      throw new Error(
+        `Accepted task source changed or became ambiguous before integration was recorded: ${record.taskID}`,
+      )
+  }
 }
 
 function assertManagedIntegrationRange(
@@ -221,11 +183,7 @@ function assertManagedIntegrationRange(
   const primary = managed.records.find((record) => record.taskID === input.command.taskID)
   if (!primary || primary.artifact !== input.command.artifact)
     throw new Error("The primary task does not match the prepared integration range")
-  for (const record of managed.records) {
-    assertManagedSourceNodeCurrent(input, record)
-    const matchingAttempts = matchingManagedSourceAttempts(input, record)
-    assertManagedSourceAttemptSelection(input, record, matchingAttempts)
-  }
+  assertManagedSourcesCurrent(input, managed)
 }
 
 function advanceManagedTarget(
@@ -295,7 +253,7 @@ function recordManagedTaskIntegration(
   assertManagedIntegrationRange(input, head, managed)
   const target = advanceManagedTarget(input, branch, managed)
   persistManagedIntegrationRecords(input, target, managed, branch, reason, head, review)
-  const planIDs = new Set(managed.records.map((record) => record.attempt.plan_id))
+  const planIDs = new Set(managed.records.map((record) => record.source.planID))
   for (const planID of planIDs)
     input.db
       .query("UPDATE runner_plans SET version=version+1 WHERE id=? AND project_directory=?")

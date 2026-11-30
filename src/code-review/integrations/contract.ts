@@ -51,6 +51,19 @@ export const CodeReviewIntegrationSchema = z
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .nullable(),
     sourceWorkspaceID: z.string().min(1).max(512).nullable(),
+    /** The durable pass that qualified a candidate without changing its original worker attempt. */
+    retainedQualification: z
+      .strictObject({
+        operationID: z.uuid(),
+        planRevision: z.int().positive(),
+        taskRevision: z.int().positive(),
+        originalAttemptID: z.uuid(),
+        originalArtifact: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        originalSessionID: z.string().min(1),
+        originalMessageID: z.string().min(1),
+        originalWorkspace: z.string().min(1),
+      })
+      .optional(),
     targetBeforeRevision: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)

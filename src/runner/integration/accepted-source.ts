@@ -1,0 +1,185 @@
+import { isDeepStrictEqual } from "node:util"
+import { sameProject } from "../../project-key.ts"
+import { RetainedVerificationSchema } from "../retained-verification/schema.ts"
+import type { RetainedVerification } from "../retained-verification/schema.ts"
+import type { AttemptRow, NodeRow, RunnerStore } from "../store.ts"
+import type { IntegrationTaskSource } from "./task-sources.ts"
+
+/** A retained candidate is not an attempt result. Its original native binding stays historical. */
+export type AcceptedIntegrationSource = {
+  planID: string
+  taskID: string
+  artifact: string
+  attemptID: string | null
+  baseCommit: string
+  workspace: string
+  qualification?: {
+    operationID: string
+    planRevision: number
+    taskRevision: number
+    originalAttemptID: string
+    originalArtifact: string
+    originalSessionID: string
+    originalMessageID: string
+    originalWorkspace: string
+  }
+}
+
+function latestQualification(store: RunnerStore, node: NodeRow) {
+  // Read only the current call for this task. A failed, cancelled or different call cannot
+  // lend an older acceptance to the candidate. Cleanup does not revoke qualification.
+  const row = store.repository.read((db) => {
+    const present = db
+      .query("SELECT 1 FROM sqlite_master WHERE name='runner_retained_verifications'")
+      .get()
+    return present
+      ? db
+          .query<{ id: string; state: string; payload: string }, [string, string, string]>(
+            `SELECT id,state,payload FROM runner_retained_verifications
+             WHERE project_directory=? AND plan_id=? AND task_id=? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(store.repository.projectDirectory, node.plan_id, node.task_id)
+      : null
+  })
+  if (!row) return undefined
+  const operation = RetainedVerificationSchema.parse(JSON.parse(row.payload))
+  return row.id === operation.id && row.state === "accepted" && operation.state === "accepted"
+    ? operation
+    : undefined
+}
+
+function qualificationTaskCurrent(
+  store: RunnerStore,
+  node: NodeRow,
+  operation: RetainedVerification,
+) {
+  const plan = store.plan(node.plan_id)
+  const task = store.repository.get(node.task_id)
+  if (!plan || !task || store.repository.taskDisposition(node.task_id)) return false
+  const expected = {
+    projectDirectory: store.repository.projectDirectory,
+    planID: node.plan_id,
+    taskID: node.task_id,
+    artifact: node.artifact,
+    planRevision: plan.revision,
+    taskRevision: task.revision,
+    failureReason: null,
+  }
+  const actual = {
+    projectDirectory: operation.projectDirectory,
+    planID: operation.planID,
+    taskID: operation.taskID,
+    artifact: operation.artifact,
+    planRevision: operation.planRevision,
+    taskRevision: operation.taskRevision,
+    failureReason: operation.failureReason,
+  }
+  return (
+    isDeepStrictEqual(actual, expected) &&
+    sameProject(operation.projectID, task.provenance.projectID) &&
+    task.provenance.projectDirectory === operation.projectDirectory
+  )
+}
+
+function qualificationAttemptCurrent(
+  store: RunnerStore,
+  node: NodeRow,
+  operation: RetainedVerification,
+  attempt: AttemptRow,
+) {
+  const originalArtifact =
+    operation.external?.previousArtifact ?? operation.repair?.previousArtifact ?? operation.artifact
+  return isDeepStrictEqual(
+    {
+      planID: attempt.plan_id,
+      taskID: attempt.task_id,
+      latestAttemptID: store.latestAttemptID(node.plan_id, node.task_id),
+      sessionID: attempt.session_id,
+      messageID: attempt.message_id,
+      workspace: attempt.workspace,
+      state: attempt.state,
+      artifact: attempt.artifact,
+    },
+    {
+      planID: node.plan_id,
+      taskID: node.task_id,
+      latestAttemptID: attempt.id,
+      sessionID: operation.originalSessionID,
+      messageID: operation.originalMessageID,
+      workspace: operation.originalWorkspace,
+      state: "failed",
+      artifact: originalArtifact,
+    },
+  )
+}
+
+function qualifiedSource(store: RunnerStore, source: IntegrationTaskSource) {
+  const { node } = source
+  const operation = latestQualification(store, node)
+  const attempt = operation ? store.attempt(operation.attemptID) : undefined
+  if (
+    !operation ||
+    !attempt ||
+    !qualificationTaskCurrent(store, node, operation) ||
+    !qualificationAttemptCurrent(store, node, operation, attempt)
+  )
+    throw new Error(`Accepted task ${node.task_id} has no current accepted retained qualification`)
+  return {
+    planID: node.plan_id,
+    taskID: node.task_id,
+    artifact: operation.artifact,
+    attemptID: attempt.artifact === operation.artifact ? attempt.id : null,
+    baseCommit: attempt.base_commit,
+    workspace: operation.originalWorkspace,
+    qualification: {
+      operationID: operation.id,
+      planRevision: operation.planRevision,
+      taskRevision: operation.taskRevision,
+      originalAttemptID: attempt.id,
+      originalArtifact: attempt.artifact!,
+      originalSessionID: operation.originalSessionID,
+      originalMessageID: operation.originalMessageID,
+      originalWorkspace: operation.originalWorkspace,
+    },
+  } satisfies AcceptedIntegrationSource
+}
+
+/** Shared by review staging, managed preparation and the transaction's source recheck. */
+export function acceptedIntegrationSource(
+  store: RunnerStore,
+  source: IntegrationTaskSource | undefined,
+  taskID: string,
+  selectedAttemptID?: string,
+): AcceptedIntegrationSource {
+  if (source?.node.state !== "accepted" || !source.node.artifact)
+    throw new Error(`Only accepted task artifacts can be recorded as integrated: ${taskID}`)
+  if (source.attempts.length > 1)
+    throw new Error(
+      `Accepted task ${taskID} has multiple matching attempts; specify integrationAttempts`,
+    )
+  const attempt = source.attempts[0]
+  if (attempt?.state !== "accepted") {
+    if (!attempt && selectedAttemptID)
+      throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
+    const qualified = qualifiedSource(store, source)
+    if (selectedAttemptID && selectedAttemptID !== qualified.attemptID)
+      throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
+    return qualified
+  }
+  return {
+    planID: source.node.plan_id,
+    taskID,
+    artifact: source.node.artifact,
+    attemptID: attempt.id,
+    baseCommit: attempt.base_commit,
+    workspace: attempt.workspace,
+  }
+}
+
+/** Resource cleanup is deliberately absent from this identity. */
+export function sameIntegrationSource(
+  before: AcceptedIntegrationSource,
+  after: AcceptedIntegrationSource,
+): boolean {
+  return isDeepStrictEqual(before, after)
+}

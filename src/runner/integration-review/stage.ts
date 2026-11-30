@@ -4,6 +4,7 @@ import { gitRun, isObjectID } from "../integration/git.ts"
 import { proofForArtifact, requireIntegration } from "../integration-proof.ts"
 import { resolveLocalTargetHead } from "../integration/target-ref.ts"
 import { integrationTaskSources } from "../integration/task-sources.ts"
+import { acceptedIntegrationSource } from "../integration/accepted-source.ts"
 import { PlanInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import type {
@@ -14,6 +15,16 @@ import type {
 } from "./contract.ts"
 
 type StageCommand = Extract<IntegrationReviewInput, { action: "stage" }>
+
+function selectedReviewAttempts(input: StageCommand, taskIDs: readonly string[]) {
+  const choices = input.attemptIDs ?? []
+  if (
+    new Set(choices.map((choice) => choice.taskID)).size !== choices.length ||
+    choices.some((choice) => !taskIDs.includes(choice.taskID))
+  )
+    throw new Error("Select at most one attempt for each staged review participant")
+  return new Map(choices.map((selected) => [selected.taskID, selected.attemptID]))
+}
 
 /** The tasks one landing covers: the task or batch named, else every accepted task of the plan. */
 export function integrationScope(
@@ -41,28 +52,25 @@ export function integrationScope(
 }
 
 /** Accepted sources of a landing as they are recorded now. */
-export function integrationParticipants(
+function integrationParticipants(
   store: RunnerStore,
   taskIDs: readonly string[],
   selectedAttempts: ReadonlyMap<string, string>,
 ): IntegrationReviewParticipant[] {
   const sources = integrationTaskSources(store, taskIDs, selectedAttempts)
   return taskIDs.map((taskID) => {
-    const source = sources.get(taskID)
-    if (source?.node.state !== "accepted" || !source.node.artifact)
-      throw new Error(`Review participant ${taskID} has no accepted artifact`)
-    if (source.attempts.length > 1)
-      throw new Error(
-        `Review participant ${taskID} has multiple matching attempts; select attemptIDs explicitly`,
-      )
-    const attempt = source.attempts[0]
-    if (!attempt && selectedAttempts.has(taskID))
-      throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
+    const source = acceptedIntegrationSource(
+      store,
+      sources.get(taskID),
+      taskID,
+      selectedAttempts.get(taskID),
+    )
     return {
       taskID,
-      attemptID: attempt?.id ?? null,
-      artifact: source.node.artifact,
-      baseCommit: attempt?.base_commit ?? null,
+      attemptID: source.attemptID,
+      artifact: source.artifact,
+      // Preserve the established null-participant identity of adopted candidates.
+      baseCommit: source.attemptID ? source.baseCommit : null,
     }
   })
 }
@@ -135,7 +143,7 @@ export async function prepareIntegrationReview(
   const participants = integrationParticipants(
     store,
     taskIDs,
-    new Map((input.attemptIDs ?? []).map((selected) => [selected.taskID, selected.attemptID])),
+    selectedReviewAttempts(input, taskIDs),
   )
   const accepted = taskID
     ? participants.find((participant) => participant.taskID === taskID)!.artifact

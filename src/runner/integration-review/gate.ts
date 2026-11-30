@@ -4,7 +4,13 @@ import type { ManagedTargetIntegration } from "../integration/target.ts"
 import type { CommandInput } from "../schema.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import type { IntegrationReviewParticipant, IntegrationReviewRecord } from "./contract.ts"
-import { integrationParticipants, integrationScope } from "./stage.ts"
+import { integrationScope } from "./stage.ts"
+import { integrationTaskSources } from "../integration/task-sources.ts"
+import {
+  acceptedIntegrationSource,
+  sameIntegrationSource,
+  type AcceptedIntegrationSource,
+} from "../integration/accepted-source.ts"
 import {
   integrationReviewIn,
   integrationReviewsForScopeIn,
@@ -13,7 +19,8 @@ import {
 } from "./store.ts"
 
 /** The review a landing may use, proven against Git before the transaction, or why none applies. */
-export type ReviewLanding = { reviewID: string; version: number } | { problem: string }
+export type ReviewLanding =
+  { reviewID: string; version: number; sources: AcceptedIntegrationSource[] } | { problem: string }
 
 export type LandedReview = { integrationReviewID: string; auditorFinalCommit: string }
 
@@ -49,7 +56,12 @@ export async function prepareReviewLanding(input: {
   before: string | undefined
 }): Promise<ReviewLanding> {
   const { store, plan, command } = input
-  const { scope, taskID } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
+  const { scope, taskID, taskIDs } = integrationScope(
+    store,
+    plan,
+    command.taskID,
+    command.batchTaskIDs,
+  )
   const artifact = command.artifact
   const reviews = store.repository
     .read((db) =>
@@ -63,8 +75,9 @@ export async function prepareReviewLanding(input: {
     .filter((review) => review.artifact === artifact)
   let problem: string | undefined
   for (const review of reviews) {
+    const sources = landingSources(store, review, taskIDs, command)
     const found = await reviewProblem(review, input.directory, input.head, input.before)
-    if (!found) return { reviewID: review.id, version: review.version }
+    if (!found) return { reviewID: review.id, version: review.version, sources }
     problem ??= `Review ${review.id}: ${found}`
   }
   return {
@@ -73,19 +86,12 @@ export async function prepareReviewLanding(input: {
   }
 }
 
-function landingParticipants(
+function landingSources(
   store: RunnerStore,
   review: IntegrationReviewRecord,
   taskIDs: readonly string[],
   command: CommandInput,
-  managed: ManagedTargetIntegration | undefined,
-): Pick<IntegrationReviewParticipant, "taskID" | "attemptID" | "artifact">[] {
-  if (managed)
-    return managed.records.map((record) => ({
-      taskID: record.taskID,
-      attemptID: record.attempt.id,
-      artifact: record.artifact,
-    }))
+): AcceptedIntegrationSource[] {
   // Without an explicit selection, the reviewed attempt lands while it still holds the artifact.
   const selected = new Map(
     review.participants.flatMap(({ taskID, attemptID }) =>
@@ -94,10 +100,15 @@ function landingParticipants(
   )
   for (const choice of command.integrationAttempts ?? [])
     selected.set(choice.taskID, choice.attemptID)
-  return integrationParticipants(store, taskIDs, selected)
+  const sources = integrationTaskSources(store, taskIDs, selected)
+  return taskIDs.map((taskID) =>
+    acceptedIntegrationSource(store, sources.get(taskID), taskID, selected.get(taskID)),
+  )
 }
 
-const identity = (participants: ReturnType<typeof landingParticipants>) =>
+const identity = (
+  participants: Pick<IntegrationReviewParticipant, "taskID" | "attemptID" | "artifact">[],
+) =>
   participants
     .map(({ taskID, attemptID, artifact }) => `${taskID} ${attemptID} ${artifact}`)
     .toSorted()
@@ -123,10 +134,16 @@ export function requireIntegrationReviewIn(
   if (!review || review.version !== landing.version)
     throw new Error("The Auditor review changed while it was being proven; retry")
   const { taskIDs } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
+  const sources = landingSources(store, review, taskIDs, command)
   if (
-    identity(landingParticipants(store, review, taskIDs, command, input.managed)) !==
-    identity(review.participants)
+    sources.length !== landing.sources.length ||
+    sources.some((source, index) => !sameIntegrationSource(source, landing.sources[index]!))
   )
+    throw new Error("Accepted task source changed while its Auditor review was being proven; retry")
+  const participants = input.managed
+    ? input.managed.records.map((record) => record.source)
+    : sources
+  if (identity(participants) !== identity(review.participants))
     throw new Error(
       `Auditor review ${review.id} covered different attempts than this landing; stage the current candidate`,
     )

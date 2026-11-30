@@ -15,12 +15,13 @@ import type { AttemptRow, NodeRow, PlanRow, RunnerStore } from "../store.ts"
 import type { CommandInput } from "../schema.ts"
 import { integrationTaskSources } from "./task-sources.ts"
 import { retainIntegrationSource } from "./source-retention.ts"
+import { acceptedIntegrationSource, type AcceptedIntegrationSource } from "./accepted-source.ts"
 
 export type ManagedIntegrationRecord = {
   id: string
   taskID: string
   artifact: string
-  attempt: AttemptRow
+  source: AcceptedIntegrationSource
   proof: IntegrationProof
   proofID: string
   comparison: PreparedIntegrationComparison
@@ -114,20 +115,14 @@ async function landedRange(root: string, before: string, after: string): Promise
 function acceptedManagedSource(
   preparation: ManagedTargetPreparation,
   taskID: string,
-): { node: NodeRow; artifact: string; attempt: AttemptRow } {
-  const source = preparation.sources.get(taskID)
-  const node = source?.node
-  if (!node || node.state !== "accepted" || !node.artifact)
-    throw new Error(`Only accepted task artifacts can be recorded as integrated: ${taskID}`)
-  const matchingAttempts = source.attempts
-  const attempt = matchingAttempts.length === 1 ? matchingAttempts[0] : undefined
-  if (!attempt)
-    throw new Error(
-      matchingAttempts.length > 1
-        ? `Accepted task ${taskID} has multiple matching attempts; specify integrationAttempts`
-        : `Accepted integration task has no retained attempt: ${taskID}`,
-    )
-  return { node, artifact: node.artifact, attempt }
+): AcceptedIntegrationSource {
+  return acceptedIntegrationSource(
+    preparation.input.store,
+    preparation.sources.get(taskID),
+    taskID,
+    preparation.input.command.integrationAttempts?.find((choice) => choice.taskID === taskID)
+      ?.attemptID,
+  )
 }
 
 async function managedIntegrationRecord(
@@ -137,15 +132,16 @@ async function managedIntegrationRecord(
 ): Promise<ManagedIntegrationRecord> {
   const { input, target, before, after } = preparation
   const { command, store } = input
-  const { artifact, attempt } = acceptedManagedSource(preparation, taskID)
+  const source = acceptedManagedSource(preparation, taskID)
+  const { artifact } = source
 
   const proof = await proofForArtifact(
     (run) => store.repository.read(run),
     store.repository.projectDirectory,
     {
       artifact,
-      attemptID: attempt.id,
-      base: attempt.base_commit,
+      ...(source.attemptID ? { attemptID: source.attemptID } : {}),
+      base: source.baseCommit,
       target: after,
     },
   )
@@ -164,7 +160,7 @@ async function managedIntegrationRecord(
     targetBeforeRevision: before,
     targetAfterRevision: after,
     taskID,
-    attemptID: attempt.id,
+    source,
     artifact,
     containment: proof.containment,
   })
@@ -173,19 +169,14 @@ async function managedIntegrationRecord(
     projectID: input.projectID,
     integrationID: id,
     taskID,
-    planID: attempt.plan_id,
-    attemptID: attempt.id,
+    planID: source.planID,
+    attemptID: source.attemptID,
     baseRevision: before,
     headRevision: after,
     capturedAt: createdAt,
   })
-  await retainIntegrationSource(
-    store.repository.projectDirectory,
-    id,
-    attempt.base_commit,
-    artifact,
-  )
-  return { id, taskID, artifact, attempt, proof, proofID, comparison }
+  await retainIntegrationSource(store.repository.projectDirectory, id, source.baseCommit, artifact)
+  return { id, taskID, artifact, source, proof, proofID, comparison }
 }
 
 export async function prepareManagedTargetIntegration(input: {
