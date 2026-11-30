@@ -3,7 +3,7 @@ import type { CheckActivities } from "./check-activities.ts"
 import type { AdoptionPreparation } from "./adoption-preparation.ts"
 import type { VerificationReview } from "./verification-review.ts"
 import type { EffectReconciliation } from "./effect-reconciliation.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fingerprint } from "../identity.ts"
@@ -192,7 +192,7 @@ export class AdoptionExecution {
       worker.id !== attempt.session_id ||
       worker.projectID !== this.runtime.projectID ||
       worker.directory !== attempt.workspace ||
-      !isWorkerAgent(worker.agent) ||
+      !matchesAttemptWorkerAgent(worker.agent, attempt.policy) ||
       worker.archived ||
       worker.metadata?.lazersAttemptID !== attempt.id ||
       !this.runtime.adoptionWorkerIdle(attempt, worker)

@@ -5,10 +5,16 @@ import { Effect } from "effect"
 /** Read-only native catalog context for an Architect's user-guided route choice. */
 export async function nativeWorkerOptions(
   ctx: Pick<Plugin.Context, "agent" | "location" | "model">,
+  agentID = "lazers-implementor",
 ) {
   const [{ data: models }, { data: worker }] = await Promise.all([
     Effect.runPromise(ctx.model.list({ location: { directory: ctx.location.directory } })),
-    Effect.runPromise(ctx.agent.get({ agentID: Agent.ID.make("lazers-implementor") })),
+    Effect.runPromise(
+      ctx.agent.get({
+        agentID: Agent.ID.make(agentID),
+        location: { directory: ctx.location.directory },
+      }),
+    ),
   ])
 
   const selected = worker.model
@@ -17,13 +23,16 @@ export async function nativeWorkerOptions(
     observedAt: new Date().toISOString(),
     advisoryOnly: true,
     note: "Catalog metadata informs advice only. Native OpenCode governs route availability; an explicit user selection is not rejected or substituted by LAZERS.",
-    configuredImplementor: selected
-      ? {
-          providerID: selected.providerID,
-          id: selected.id,
-          ...(selected.variant !== undefined ? { variant: selected.variant } : {}),
-        }
-      : null,
+    configuredAgent: {
+      agentID,
+      route: selected
+        ? {
+            providerID: selected.providerID,
+            id: selected.id,
+            ...(selected.variant !== undefined ? { variant: selected.variant } : {}),
+          }
+        : null,
+    },
     options: models.map((model) => ({
       providerID: model.providerID,
       id: model.id,

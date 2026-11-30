@@ -6,7 +6,6 @@ import {
 } from "../core/host-messages.ts"
 import { joinNativeEvents } from "../core/event-hub.ts"
 import { hostSessionHint } from "../host-sessions/fold.ts"
-import { isWorkerAgent } from "../runner/worker-agent.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -138,7 +137,7 @@ function reminderEffect(
       if (
         session.id !== sessionID ||
         session.projectID !== assignment.projectID ||
-        !isWorkerAgent(session.agent) ||
+        session.agent !== assignment.agentID ||
         session.location.directory !== assignment.workspace
       )
         return
@@ -211,7 +210,7 @@ async function reconstructSession(
   if (
     session.id !== assignment.sessionID ||
     session.projectID !== assignment.projectID ||
-    !isWorkerAgent(session.agent) ||
+    session.agent !== assignment.agentID ||
     session.location.directory !== assignment.workspace
   ) {
     recorder.markRecoveryGap(

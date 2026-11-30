@@ -58,7 +58,7 @@ export type ModelsContext = SetupContext<{ stores: typeof modelsStores }>
 export type Tab = "compare" | "assignments"
 export type ModelsPreference = typeof Preference.Type
 export const modelsInitialPreference = initial
-export const modelPersonaLabels = {
+const knownModelPersonaLabels: Record<string, string> = {
   ui: "UI",
   systems: "Systems",
   "small-refactoring": "Small task / refactoring",
@@ -66,7 +66,15 @@ export const modelPersonaLabels = {
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
   "lazers-planning": "Planning agents",
-} as const
+}
+export const modelPersonaLabels = new Proxy(knownModelPersonaLabels, {
+  get: (labels, subject: string | symbol) =>
+    typeof subject === "string"
+      ? Object.hasOwn(labels, subject)
+        ? labels[subject]!
+        : subject
+      : Reflect.get(labels, subject),
+})
 export const modelTaskKindLabels: Record<ModelDecisionTaskKind, string> = {
   "bug-repair": "Bug repair",
   "feature-implementation": "Feature implementation",

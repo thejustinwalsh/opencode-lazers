@@ -7,7 +7,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { DateTime, Effect, Exit, Fiber, Queue, Scope, Stream } from "effect"
 import { hostPageOf } from "../../test/host-list-fake.ts"
-import { firstAttemptID, makeFixture, secondAttemptID } from "../../test/trajectory/fixture.ts"
+import { firstAttemptID, makeFixture, secondAttemptID } from "./test-fixture.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { TaskRepository } from "../storage.ts"
 import { ProgressRecorder } from "./recorder.ts"
@@ -1700,7 +1700,7 @@ test.each(["get", "context"] as const)(
             expect(oldResolved).toBe(true)
             expect(activeReplacementContexts).toBe(1)
             expect(
-              (fixture.store.repository as unknown as { connection?: unknown }).connection,
+              (fixture.store.repository as unknown as { shared?: unknown }).shared,
             ).toBeUndefined()
 
             releaseReplacementLate.resolve()

@@ -157,6 +157,15 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
     make: () => client,
     processID: () => 42,
   }
+  const repository = {
+    projectDirectory,
+    read: (run: (db: never) => unknown) =>
+      run({
+        query: () => ({
+          get: () => ({ policy: JSON.stringify({ agent: "lazers-implementor" }) }),
+        }),
+      } as never),
+  } as unknown as TaskRepository
   const host = nativeHost(
     {
       app: { version: "2.3.0" },
@@ -165,7 +174,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
         project: { id: "current-project", canonical: projectDirectory },
       },
     } as unknown as Plugin.Context,
-    { projectDirectory } as TaskRepository,
+    repository,
     dependencies,
   )
 
@@ -173,6 +182,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
     await host.retireIntegratedWorker!({
       projectID: "current-project",
       attemptID: "attempt-1",
+      agentID: "lazers-implementor",
       sessionID: "ses_worker",
       workspace,
     })
@@ -184,6 +194,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
       host.retireIntegratedWorker!({
         projectID: "current-project",
         attemptID: "attempt-1",
+        agentID: "lazers-implementor",
         sessionID: "ses_worker",
         workspace,
       }),
@@ -197,6 +208,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
       host.retireIntegratedWorker!({
         projectID: "current-project",
         attemptID: "attempt-1",
+        agentID: "lazers-implementor",
         sessionID: "ses_worker",
         workspace,
       }),
@@ -217,6 +229,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
           host.retireIntegratedWorker!({
             projectID: "current-project",
             attemptID: "attempt-1",
+            agentID: "lazers-implementor",
             sessionID: "ses_worker",
             workspace,
           }),

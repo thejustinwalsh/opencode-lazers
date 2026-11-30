@@ -48,6 +48,18 @@ test("regular-expression literals do not hide following persistence producers", 
   expect(discoverRecordedTransitions([source])).toContain("AFTER_REGEX_EVENT")
 })
 
+test("JSX text with a standalone hash does not hide later persistence producers", () => {
+  const source = {
+    path: "jsx-hash.tsx",
+    source: `
+      const target = <span> · PR #{pull().number}</span>
+      store.record("plan", "task", "AFTER_JSX_HASH_EVENT")
+    `,
+  }
+
+  expect(discoverRecordedTransitions([source])).toContain("AFTER_JSX_HASH_EVENT")
+})
+
 test("constant lookup respects source and lexical bindings", async () => {
   const sources = await Promise.all([
     fixture("src/runner/outcome-delivery.ts"),

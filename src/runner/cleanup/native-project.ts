@@ -1,6 +1,5 @@
 import type { NativeInboxClient } from "../native.ts"
 import type { RunnerHost } from "../host.ts"
-import { isWorkerAgent } from "../worker-agent.ts"
 import { sameCanonicalProjectDirectory } from "./canonical-ownership.ts"
 
 type NativeWorkerSession = Awaited<ReturnType<NativeInboxClient["session"]["get"]>>
@@ -48,16 +47,21 @@ function nativeWorkerBindingMatches(
 ) {
   return (
     session.id === input.sessionID &&
+    session.agent === input.agentID &&
     projectMatches &&
     session.location.directory === input.workspace &&
     session.metadata?.lazersAttemptID === input.attemptID
   )
 }
 
-function nativeWorkerIsIdle(session: NativeWorkerSession, after: NativeWorkerSession) {
+function nativeWorkerIsIdle(
+  session: NativeWorkerSession,
+  after: NativeWorkerSession,
+  expectedAgentID: string,
+) {
   if (!session.outcome || !session.time.idle) return false
   return (
-    isWorkerAgent(session.agent) &&
+    session.agent === expectedAgentID &&
     (session.time.busy ?? 0) < session.time.idle &&
     JSON.stringify(session) === JSON.stringify(after)
   )
@@ -70,7 +74,8 @@ export function nativeWorkerIdentityMatches(
   projectMatches: boolean,
 ) {
   return (
-    nativeWorkerBindingMatches(session, input, projectMatches) && nativeWorkerIsIdle(session, after)
+    nativeWorkerBindingMatches(session, input, projectMatches) &&
+    nativeWorkerIsIdle(session, after, input.agentID)
   )
 }
 

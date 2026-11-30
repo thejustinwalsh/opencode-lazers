@@ -4,7 +4,7 @@ import { DateTime } from "effect"
 import { TaskRepository } from "../storage.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { Tool } from "@opencode/schema/tool"
-import { makeFixture, firstAttemptID, secondAttemptID } from "../../test/trajectory/fixture.ts"
+import { makeFixture, firstAttemptID, secondAttemptID } from "./test-fixture.ts"
 import { ProgressRecorder } from "./recorder.ts"
 import { projectProgressFact } from "./projection.ts"
 import { ProgressInput } from "./schema.ts"
@@ -191,7 +191,7 @@ function observeReplayWork(recorder: ProgressRecorder) {
 }
 
 function addTerminalAssignments(fixture: ReturnType<typeof makeFixture>, count: number) {
-  const base = fixture.attempts[0]!
+  const base = fixture.store.attempts(fixture.receipt.planID)[0]!
   const assignments = Array.from({ length: count }, (_, index) => ({
     attemptID: crypto.randomUUID(),
     number: index + 3,
@@ -238,7 +238,11 @@ test.each(["lazers-implementor", "auditor"])(
     let reopened: TaskRepository | undefined
     try {
       fixture.store.atomic((db) =>
-        db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(firstAttemptID),
+        db
+          .query(
+            "UPDATE runner_attempts SET state='running',policy=json_set(policy,'$.agent',?) WHERE id=?",
+          )
+          .run(agent, firstAttemptID),
       )
       const recorder = new ProgressRecorder(fixture.store, "project")
       const otherRepository = new TaskRepository(fixture.repository.path, fixture.directory)
@@ -621,7 +625,7 @@ test("two database connections allocate unique ordered sequences and reports res
         messageID: "wrong-agent-message",
         message: "not allowed",
       }),
-    ).toThrow("Only an assigned LAZERS implementor")
+    ).toThrow("Progress reports require the exact active assigned worker agent")
     expect(fixture.store.progressFacts([secondAttemptID])).toEqual([])
   } finally {
     secondRepository?.close()

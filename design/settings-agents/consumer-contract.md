@@ -298,3 +298,60 @@ The composition guarantee concerns the actual model input, not a wrapper in ever
   location cannot be read or written through the current location's RPC.
 - Delivery errors are reported without failing prompt admission. Managed workers retain the
   existing uncapped execution policy; native request settings and routes remain preserved.
+
+## Native worker catalog, mapping, and trajectory
+
+The scheduler uses OpenCode's native agent registry for the definition and exact ID. It does not
+mirror custom definitions into LAZERS storage.
+
+### Catalog and selection
+
+`PlanInput` in [`src/runner/schema.ts`](../../src/runner/schema.ts) accepts an optional
+`workerAgent` string (1–200 characters). Omission alone defaults to `lazers-implementor`. An
+explicit ID is never substituted: the canonical native definition must exist, be enabled, and use
+`subagent` or `all` mode. Primary-only, missing, disabled, or unavailable custom definitions fail
+dispatch before an attempt starts.
+
+The registered Code Mode tool is `lz-worker-catalog`
+([`registerWorkerTools`](../../src/runner/tools.ts)); its read implementation is
+[`nativeWorkerOptions`](../../src/runner/catalog.ts). Input `{ agentID?: string }` reads that exact
+agent at the caller's native location; omission reads `lazers-implementor`. Its `configuredAgent`
+contains `{ agentID, route }`, while `options` are the live model catalog. The tool is advisory:
+catalog metadata does not validate, rewrite, or change a selected route and it does not start model
+inference.
+
+### Mapping producer and route resolution
+
+The existing versioned `model_mappings` store accepts worker personas and exact native agent IDs
+through `ModelMappingSubject` in
+[`src/models/agent-ids.ts`](../../src/models/agent-ids.ts), and the input/record/resolution schemas
+in [`src/models/mapping-schema.ts`](../../src/models/mapping-schema.ts). A route keeps its exact
+provider, model, and optional variant. Agent routes are shared or project scoped; only personas
+have a task layer.
+
+The registered tools are `lz-configure-models` and `lz-get-model-settings`, installed by
+[`registerModelTools`](../../src/models/tools.ts). Configure accepts the exact native ID in
+`persona`, writes into the existing shared/project mapping layers, and returns the saved mapping.
+Get accepts `{ taskID?: string, agentID?: string }`; supplying `agentID` includes that exact
+subject beside the historical persona and built-in entries, with the same revision, layers,
+resolution and provenance. `ModelMappingResolver.resolve({ persona })` and
+`ModelMappingStore.agentRoute(agentID)` are the code consumers for dispatch and native agent
+transforms. Unknown IDs receive their literal ID as the stable display label; inherited object
+property names such as `constructor` are ordinary IDs, not labels.
+
+For a new managed dispatch, route precedence is explicit plan `workerModel`, then the selected
+persona's task/project/shared mapping, then the selected native agent's current route. The route
+read is repeated at dispatch; the attempt freezes the actual agent and route. Running attempts
+keep those recorded values.
+
+### Trajectory facts and navigation
+
+The registered `trajectory.attempts` source is
+[`trajectoryAttemptsSource`](../../src/streams/sources/trajectory.ts). Its public source name,
+filter and columns are in [`trajectory-ref.ts`](../../src/streams/sources/trajectory-ref.ts):
+`TRAJECTORY_SOURCES.attempts` and `trajectoryAttemptColumns`. The `agent_id` column is the exact
+native ID from `runner_attempts.policy.agent`; `model` is the route from the same frozen policy.
+The source is registered through [`src/streams/sources/index.ts`](../../src/streams/sources/index.ts).
+`lz-inspect-trajectory` uses [`inspectTrajectory`](../../src/trajectory/read.ts); each attempt
+summary exposes `agentID` and its admitted model from that policy. Historical built-in attempts
+remain readable, and no observed session identity is substituted for the recorded attempt fact.

@@ -6,12 +6,19 @@ import type { HostSession } from "./host.ts"
 import { ModelPolicy, PlanInput } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import { PlanMovedDuringCommand } from "./plan-commands.ts"
+import { attemptWorkerAgent } from "./worker-agent.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { samePhysicalWorkspace } from "./workspace-location.ts"
 import { observeReviewInput } from "./review-input.ts"
 import type { ReviewInputBinding, ReviewInputEvidence } from "./review-input.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import { sameProject } from "../project-key.ts"
+
+function requiredAttemptAgent(policy: string) {
+  const agentID = attemptWorkerAgent(policy)
+  if (!agentID) throw new Error("Review input attempt has no recorded native worker agent")
+  return agentID
+}
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
@@ -319,6 +326,7 @@ export class RetainedRepairPreparation {
       )
 
     const model = ModelPolicy.parse(JSON.parse(latest.policy).model)
+    const agentID = requiredAttemptAgent(latest.policy)
     const binding: ReviewInputBinding = {
       projectDirectory: this.directory,
       projectID: this.projectID,
@@ -326,6 +334,7 @@ export class RetainedRepairPreparation {
       taskID: latest.task_id,
       attemptID: latest.id,
       sessionID: latest.session_id,
+      agentID,
       workspace: latest.workspace,
       assignedMessageID: latest.message_id,
       reviewInputID: command.reviewInputID,

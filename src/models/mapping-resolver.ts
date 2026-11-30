@@ -1,9 +1,9 @@
 import { workerPersonaLabels } from "../personas/index.ts"
-import { agentLabels, isAgentSubject } from "./agent-ids.ts"
+import { isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
 
 const subjectLabel = (subject: string) =>
   isAgentSubject(subject)
-    ? agentLabels[subject]
+    ? modelSubjectLabel(subject)
     : workerPersonaLabels[subject as keyof typeof workerPersonaLabels]
 import {
   ModelMappingResolutionInputSchema,

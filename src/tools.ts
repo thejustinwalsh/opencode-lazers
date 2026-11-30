@@ -28,7 +28,7 @@ import {
   repoMapBlock,
 } from "./context/repo-map-store.ts"
 import type { RepoMap } from "./context/repo-map.ts"
-import { isWorkerAgent } from "./runner/worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./runner/worker-agent.ts"
 import { TaskDispositionInput } from "./task-disposition.ts"
 import { TaskClassificationToolInput } from "./task-classification.ts"
 import { tolerantJsonSchema } from "./legacy-fields.ts"
@@ -50,6 +50,20 @@ const toolError = (error: unknown): Tool.Error =>
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error) })
 
 const listInput = z.strictObject({ limit: z.int().min(1).max(100) })
+
+function isAssignedWorker(repository: TaskRepository, sessionID: string, agentID: string): boolean {
+  const policy = repository.read(
+    (db) =>
+      db
+        .query<{ policy: string }, [string]>(
+          `SELECT policy FROM runner_attempts
+         WHERE session_id=? AND state IN ('preparing','running','verifying')
+         ORDER BY started_at DESC LIMIT 1`,
+        )
+        .get(sessionID)?.policy,
+  )
+  return policy !== undefined && matchesAttemptWorkerAgent(agentID, policy)
+}
 
 function result<T>(
   run: () => T | Promise<T>,
@@ -438,6 +452,11 @@ export function registerTaskTools(
                   const { format, sessionID, ...query } = AgentGetInput.extend({
                     format: z.enum(["instructions", "structured"]).optional(),
                   }).parse(input)
+                  const assignedWorker = isAssignedWorker(
+                    repository,
+                    context.sessionID,
+                    context.agent,
+                  )
                   const detail = await getTaskDetail(repository, {
                     ...query,
                     ...(sessionID ? { creator: sessionID } : {}),
@@ -459,10 +478,7 @@ export function registerTaskTools(
                         detail.advice?.current.revision ?? 0,
                       )
                     })
-                  if (
-                    (format ?? (isWorkerAgent(context.agent) ? "instructions" : "structured")) ===
-                    "structured"
-                  )
+                  if ((format ?? (assignedWorker ? "instructions" : "structured")) === "structured")
                     return { content: JSON.stringify(detail), output: detail }
                   let instructions = taskInstructions(
                     detail,

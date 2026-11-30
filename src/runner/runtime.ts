@@ -83,6 +83,7 @@ import { gitAsync } from "./artifacts.ts"
 
 import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
+import type { TaskSpec } from "../task.ts"
 
 import type { StartTaskInput, StartTaskResult } from "../tasks/contract.ts"
 
@@ -208,6 +209,9 @@ export class TaskRuntime {
   private readonly repairRecords: RetainedRepairRecords
   private running = false
   private stopped = false
+  private activeStarts = 0
+  private startDrain: Promise<void> = Promise.resolve()
+  private resolveStartDrain: (() => void) | undefined
   private tickRequested = false
   private tickPromise: Promise<void> | undefined
   private readonly idleWaiters: (() => void)[] = []
@@ -908,11 +912,39 @@ export class TaskRuntime {
   }
 
   async startTask(input: StartTaskInput): Promise<StartTaskResult> {
-    const actor = await this.host.session(input.sessionID)
+    this.beginStart()
+    try {
+      return await this.startTaskOperation(input)
+    } finally {
+      this.finishStart()
+    }
+  }
+
+  private async startTaskOperation(input: StartTaskInput): Promise<StartTaskResult> {
+    await this.assertStartActor(input.sessionID)
+    const task = this.startableTask(input)
+    const prepared = await this.prepareTaskStart(input, task)
+    if ("result" in prepared) return prepared.result
+    const { plan, created } = prepared
+    if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${task.id}:1`)
+    await this.requestTick()
+    const execution = this.store.execution(task.id)
+    if (!execution) throw new Error("Runtime did not record task execution")
+    return {
+      status: created ? "started" : "existing",
+      planID: execution.planID,
+      state: execution.state,
+    }
+  }
+
+  private async assertStartActor(sessionID: string): Promise<void> {
+    const actor = await this.host.session(sessionID)
     if (!actor || actor.projectID !== this.projectID)
       throw new Error("Start requires a live session in this project")
     if (actor.archived) throw new ArchivedSessionError()
+  }
 
+  private startableTask(input: StartTaskInput): TaskSpec {
     const task = this.store.repository.get(input.taskID)
     if (
       !task ||
@@ -923,51 +955,67 @@ export class TaskRuntime {
     if (task.revision !== input.revision) throw new Error("Stale task revision")
     if (this.store.repository.taskDisposition(task.id))
       throw new Error("Task has been retired; inspect its disposition")
+    return task
+  }
 
-    let existing = this.store.execution(task.id)
-    // Read the native implementor selection, not the Architect's model. A plan
-    // already carrying an explicit route keeps that route unchanged.
-    let workerModel: ModelPolicy | undefined
-    if (!existing) {
-      workerModel = await this.host.workerModel?.()
-      existing = this.store.execution(task.id)
-      if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
-    }
-    let plan: PlanRow
-    let created = false
-    if (existing) {
-      plan = this.store.plan(existing.planID)!
-      if (plan.state !== "draft" || !["queued", "ready"].includes(existing.state)) {
-        if (plan.state === "running" && ["queued", "ready"].includes(existing.state))
-          await this.requestTick()
-        return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
-      }
-    } else {
-      const refused = await this.fallowGate()
-      if (refused) throw new FallowConfigRequiredError(refused)
-      if (task.status !== "submitted") throw new Error("Task cannot be started")
-      if (task.provenance.startingRevision.kind !== "git")
-        throw new Error("Task has no committed starting revision")
-      const creator = await this.creatorPlanWorkspace(input.sessionID)
-      const receipt = this.store.submit(
-        taskStartPlanInput(task, creator.observation.head),
-        task.provenance.sessionID,
-        this.verificationTimeoutDefaults,
-        { ...creator.binding, sourceMode: "home-head" },
-      )
-      plan = this.store.plan(receipt.planID)!
-      created = true
-    }
+  private async prepareTaskStart(
+    input: StartTaskInput,
+    task: TaskSpec,
+  ): Promise<{ plan: PlanRow; created: boolean } | { result: StartTaskResult }> {
+    const existing = await this.startableTaskExecution(task)
+    if (!existing) return { plan: await this.createTaskStartPlan(input, task), created: true }
 
-    if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${task.id}:1`)
-    await this.requestTick()
-    const execution = this.store.execution(task.id)
-    if (!execution) throw new Error("Runtime did not record task execution")
+    const plan = this.store.plan(existing.planID)!
+    if (plan.state === "draft" && ["queued", "ready"].includes(existing.state))
+      return { plan, created: false }
+    if (plan.state === "running" && ["queued", "ready"].includes(existing.state))
+      await this.requestTick()
     return {
-      status: created ? "started" : "existing",
-      planID: execution.planID,
-      state: execution.state,
+      result: {
+        status: "existing",
+        planID: plan.id,
+        state: this.store.execution(task.id)!.state,
+      },
     }
+  }
+
+  private async startableTaskExecution(task: TaskSpec) {
+    const existing = this.store.execution(task.id)
+    if (existing) return existing
+    // Read native Implementor settings, not the Architect's model. A plan with
+    // an explicit route will be preserved by admission.
+    const workerModel = await this.host.workerModel?.()
+    const current = this.store.execution(task.id)
+    if (!current && !workerModel) assertTaskPersonaForManualStart(task)
+    return current
+  }
+
+  private async createTaskStartPlan(input: StartTaskInput, task: TaskSpec): Promise<PlanRow> {
+    const refused = await this.fallowGate()
+    if (refused) throw new FallowConfigRequiredError(refused)
+    if (task.status !== "submitted") throw new Error("Task cannot be started")
+    if (task.provenance.startingRevision.kind !== "git")
+      throw new Error("Task has no committed starting revision")
+    const creator = await this.creatorPlanWorkspace(input.sessionID)
+    const receipt = this.store.submit(
+      taskStartPlanInput(task, creator.observation.head),
+      task.provenance.sessionID,
+      this.verificationTimeoutDefaults,
+      { ...creator.binding, sourceMode: "home-head" },
+    )
+    return this.store.plan(receipt.planID)!
+  }
+
+  private beginStart() {
+    if (this.stopped) throw new Error("Runtime is stopped")
+    if (this.activeStarts === 0)
+      this.startDrain = new Promise((resolve) => (this.resolveStartDrain = resolve))
+    this.activeStarts++
+  }
+
+  private finishStart() {
+    this.activeStarts--
+    if (this.activeStarts === 0) this.resolveStartDrain?.()
   }
 
   private taskStartID(plan: PlanRow): string | undefined {
@@ -1312,6 +1360,7 @@ export class TaskRuntime {
   }
   async stop() {
     this.stopped = true
+    await this.startDrain
     for (const controller of this.retainedVerificationAborts.values()) controller.abort()
     const activities = new Map<string, VerificationActivity>()
     const abortOwnedActivities = async () => {

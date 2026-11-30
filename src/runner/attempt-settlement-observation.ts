@@ -1,7 +1,7 @@
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { AttemptRow } from "./store.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 
 export type AttemptSettlementObservation = {
   schema: "lazers-attempt-settlement-observation/v1"
@@ -53,7 +53,7 @@ export function completedIdleAttemptSettlementObservation(input: {
     session.id !== attempt.session_id ||
     session.projectID !== projectID ||
     session.directory !== attempt.workspace ||
-    !isWorkerAgent(session.agent) ||
+    !matchesAttemptWorkerAgent(session.agent, attempt.policy) ||
     session.archived ||
     session.metadata?.lazersAttemptID !== attempt.id ||
     session.busy ||

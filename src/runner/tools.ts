@@ -9,6 +9,8 @@ import { ArchitectContinuityInput, CommandInput, PlanSubmissionInput } from "./s
 import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
 
+const WorkerCatalogInput = z.strictObject({ agentID: z.string().min(1).max(200).optional() })
+
 /** Submits a plan and captures its repository map: the body of `lz-submit-plan`, shared with tasking a stored plan. */
 export async function submitPlanReceipt(
   runtime: Pick<TaskRuntime, "submitPlan">,
@@ -90,9 +92,10 @@ export function registerRunnerTools(
       {
         name: "lz-worker-catalog",
         description:
-          "Read the live native OpenCode model catalog, current implementor selection, listed prices, variants and capability metadata to advise the user. Informational only: does not infer a ranking, validate or change a route, or launch model inference.",
-        schema: z.strictObject({}),
-        run: (_input: unknown, _sessionID: string) => nativeWorkerOptions(ctx),
+          "Read the live native OpenCode model catalog and one native agent's exact configured route, listed prices, variants and capability metadata to advise the user. Pass agentID to inspect a selected custom worker; omission uses lazers-implementor. Informational only: does not infer a ranking, validate or change a route, or launch model inference.",
+        schema: WorkerCatalogInput,
+        run: (input: unknown, _sessionID: string) =>
+          nativeWorkerOptions(ctx, WorkerCatalogInput.parse(input).agentID),
       },
     ]) {
       editor.add({

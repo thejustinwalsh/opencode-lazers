@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { makeFixture, firstAttemptID } from "../../test/trajectory/fixture.ts"
+import { makeFixture, firstAttemptID } from "./test-fixture.ts"
 import { asLegacyHistory } from "../runner/identity.fixture.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { ProgressRecorder } from "./recorder.ts"

@@ -1,4 +1,4 @@
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import type { HostSession } from "./host.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
@@ -127,7 +127,8 @@ export class CleanupAudit {
     pass("project-id")
     if (session.directory !== attempt.workspace) return fail("directory", "directory-mismatch")
     pass("directory")
-    if (!isWorkerAgent(session.agent)) return fail("agent", "agent-mismatch")
+    if (!matchesAttemptWorkerAgent(session.agent, attempt.policy))
+      return fail("agent", "agent-mismatch")
     pass("agent")
     if (session.metadata?.lazersAttemptID !== attempt.id)
       return fail("attempt-id", "attempt-id-mismatch")

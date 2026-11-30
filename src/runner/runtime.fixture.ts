@@ -160,7 +160,7 @@ export function fixture(
     repair?: boolean
     wrongFirstB?: boolean
     skillSuggestions?: string[]
-    workerAgent?: "auditor"
+    workerAgent?: string
     workerModel?: { providerID: string; id: string; variant?: string }
     personas?: (WorkerPersona | undefined)[]
     startOnly?: boolean
@@ -311,6 +311,20 @@ export function fixture(
   const admissionOwners = new Map<string, string>()
   const host: RunnerHost = {
     workerModel: async () => options.workerModel ?? { providerID: "openai", id: "test-model" },
+    workerAgentDefinition: async (agentID) => {
+      if (
+        agentID !== "lazers-implementor" &&
+        agentID !== "auditor" &&
+        agentID !== options.workerAgent
+      )
+        throw new Error(
+          `Native worker agent "${agentID}" is missing or disabled in the canonical project`,
+        )
+      return {
+        ...Agent.Info.default(Agent.ID.make(agentID)),
+        mode: "subagent",
+      } as Agent.Info
+    },
     worktree: async ({ directory, base }) => {
       git(root, ["worktree", "add", "--detach", directory, base])
       if (options.loseWorktreeResponse) {

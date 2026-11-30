@@ -1,5 +1,5 @@
 import type { AdoptionSeed } from "./runtime-helpers.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 
 import { fingerprint } from "../identity.ts"
 import {
@@ -360,7 +360,7 @@ export class AdoptionPreparation {
       worker.id !== latest.session_id ||
       worker.projectID !== this.projectID ||
       worker.directory !== latest.workspace ||
-      !isWorkerAgent(worker.agent) ||
+      !matchesAttemptWorkerAgent(worker.agent, latest.policy) ||
       worker.archived ||
       worker.metadata?.lazersAttemptID !== latest.id
     )

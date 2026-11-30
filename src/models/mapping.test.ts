@@ -7,6 +7,9 @@ import type { WorkerPersona } from "../runner/schema.ts"
 import { TaskRepository } from "../storage.ts"
 import { ModelMappingResolver } from "./mapping-resolver.ts"
 import { ModelMappingStore } from "./mapping-store.ts"
+import { ModelMappingSubject, isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
+import { modelPersonaLabels } from "./panel-shared.ts"
+import { ModelSettingsService } from "./service.ts"
 
 const directories: string[] = []
 const repositories: TaskRepository[] = []
@@ -142,6 +145,79 @@ test("all personas resolve task > project > shared, with explicit absence and in
       provenance: null,
     })
   }
+})
+
+test("custom native IDs use the existing shared/project mapping store without route rewriting", () => {
+  const repository = open(databasePath(), "/project")
+  const mappings = new ModelMappingStore(repository)
+  const resolver = new ModelMappingResolver(mappings)
+  const service = new ModelSettingsService(repository)
+  const agentID = "project-reviewer"
+  const assigned = {
+    providerID: "native-provider-alias",
+    id: "uncatalogued-native-model",
+    variant: "native/effort+future",
+  }
+
+  expect(String(ModelMappingSubject.parse(agentID))).toBe(agentID)
+  expect(isAgentSubject(agentID)).toBe(true)
+  expect(
+    mappings.update({
+      target: { scope: "project" },
+      persona: agentID,
+      expectedRevision: 0,
+      route: assigned,
+    }),
+  ).toMatchObject({ status: "updated", mapping: { persona: agentID, route: assigned } })
+  expect(resolver.resolve({ persona: agentID })).toEqual({
+    schemaVersion: 1,
+    status: "assigned",
+    persona: agentID,
+    personaLabel: agentID,
+    route: assigned,
+    provenance: {
+      target: { scope: "project", projectDirectory: "/project" },
+      revision: 1,
+    },
+  })
+  expect(mappings.agentRoute(agentID)).toEqual({
+    route: assigned,
+    scope: "project",
+    revision: 1,
+  })
+  expect(
+    service.settings({ agentID }).personas.find((entry) => entry.persona === agentID),
+  ).toMatchObject({
+    persona: agentID,
+    personaLabel: agentID,
+    resolution: { status: "assigned", route: assigned },
+  })
+})
+
+test("native mapping labels treat inherited object names as exact IDs", () => {
+  const repository = open(databasePath(), "/project")
+  const resolver = new ModelMappingResolver(new ModelMappingStore(repository))
+
+  for (const agentID of ["constructor", "toString", "__proto__", "custom-reviewer"]) {
+    expect(modelSubjectLabel(agentID)).toBe(agentID)
+    expect(modelPersonaLabels[agentID]).toBe(agentID)
+    expect(resolver.resolve({ persona: agentID })).toMatchObject({
+      status: "unassigned",
+      persona: agentID,
+      personaLabel: agentID,
+    })
+  }
+  expect(modelSubjectLabel("ui")).toBe("UI")
+  expect(modelSubjectLabel("auditor")).toBe("Auditor")
+  expect(modelPersonaLabels.ui).toBe("UI")
+  expect(modelPersonaLabels.auditor).toBe("Auditor")
+  const settings = new ModelSettingsService(open(databasePath(), "/project")).settings({
+    agentID: "__proto__",
+  })
+  expect(settings.personas.find((entry) => entry.persona === "__proto__")).toMatchObject({
+    persona: "__proto__",
+    personaLabel: "__proto__",
+  })
 })
 
 test("project and task assignments are isolated while shared routes inherit across projects", () => {
