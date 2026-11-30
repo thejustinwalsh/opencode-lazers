@@ -64,6 +64,34 @@ in 34 s. The suite covers end to end, a failing baseline, cancel, timeout,
 qualification, scoped writes and parsing. `src/audit/` ran 163 tests, and all
 passed.
 
+## Independent review repairs
+
+Each item was reproduced by a failing regression in
+`test/auditor-test-quality/review-repairs.test.ts` before it was fixed.
+
+| Defect (reproduced)                                                                                                                                          | Repair                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tests import a checked-in build (`dist/limit.js`). Coverage was `unavailable`, every trial passed, and the run said `complete`, ratio 0, all survivors weak. | `complete` now also requires measured execution. With coverage `unavailable` the run is `incomplete`, the ratio is null, `weak` is empty, and the raw survived outcomes are kept.                                                                                                                                          |
+| `lines: {"./src/limit.ts": …}` with `files: ["src/limit.ts"]` missed the key in the module and mutated the whole file.                                       | `canonicalScope` gives files and filter keys one spelling (`ScopedSourceFiles.canonical`). It refuses unmatched keys, duplicates, reversed ranges and `..` paths before a run starts. A range past the end of the file interrupts the run before any test.                                                                 |
+| Interrupting the registered tool's Effect returned at once; the run was still `collecting` and its worktree still present.                                   | `settledOnInterrupt` (`Effect.callback`) aborts the run and waits for its `finally`. A cancelled command now raises cancellation instead of counting as a failed baseline or a kill. After the interruption returns, the run is `interrupted`, sources are restored, the worktree is removed and the test process is gone. |
+| A worktree that could not be removed still left a `completed` run.                                                                                           | Failed restore or removal finishes the run `interrupted` with `cleanup incomplete`. Outcomes stay stored.                                                                                                                                                                                                                  |
+
+A `workspace` section (worktree, HEAD, command) is stored as soon as the
+worktree exists, before any test runs.
+
+## Crash and reload limits
+
+- A service crash or reload during a run leaves the run `collecting`. It may
+  also leave its worktree under `<root>.worktrees/test-quality-<run>`, with
+  instrumented sources and possibly running test processes (they run detached
+  in their own process group). No startup recovery claims these. The
+  `workspace` section names the path; removing it is manual, through the
+  native worktree API.
+- `lz-get-audit` documents that a `collecting` run has only its saved
+  results. Its scanner may be gone.
+- An interrupted tool call is settled before it returns, as shown by the regression. A
+  killed service process cannot run that cleanup.
+
 ## Remaining limits
 
 - Static reach reads direct relative imports only. Aliases, package imports

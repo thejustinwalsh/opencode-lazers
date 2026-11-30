@@ -1,5 +1,5 @@
 import { readFile, realpath, writeFile } from "node:fs/promises"
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path"
 
 /**
  * The mutation runtime the instrumented files carry. Fallow's prelude asks
@@ -41,6 +41,20 @@ export function withRuntime(code: string): string | undefined {
 export class ScopedSourceFiles {
   private readonly originals = new Map<string, Buffer>()
   private constructor(private readonly root: string) {}
+
+  /**
+   * The one spelling of a root-relative path (`./a.ts` and `a.ts` are the same file), refused when
+   * it is absolute or leaves the root. Requested files and line-filter keys both pass through it,
+   * so a filter always binds to the file it names.
+   */
+  static canonical(path: string): string {
+    if (isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path))
+      throw new Error(`Refused absolute source path: ${path}`)
+    const normal = posix.normalize(path.replaceAll("\\", "/"))
+    if (normal === "." || normal === ".." || normal.startsWith("../"))
+      throw new Error(`Refused source path outside the audit worktree: ${path}`)
+    return normal
+  }
 
   static async open(root: string): Promise<ScopedSourceFiles> {
     return new ScopedSourceFiles(await realpath(root))

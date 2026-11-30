@@ -120,7 +120,7 @@ async function run(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   )
-  return runCheck(
+  const receipt = await runCheck(
     context.root,
     context.head,
     { id, command, ...(hardTimeoutMs === undefined ? {} : { hardTimeoutMs }) },
@@ -131,6 +131,9 @@ async function run(
       ...(context.signal ? { signal: context.signal } : {}),
     },
   )
+  // A cancelled command is not a test result: it never becomes a failed baseline or a kill.
+  if (receipt.aborted) throw new Error(`cancelled during ${id}`)
+  return receipt
 }
 
 async function install(context: Context): Promise<RunnerCheckReceipt | undefined> {
@@ -177,7 +180,6 @@ const item = (m: Classified) => ({
 /** The outcome one finished trial receipt establishes. */
 function classify(mutant: Mutant, receipt: RunnerCheckReceipt): Classified {
   const durationMs = receipt.endedAt - receipt.startedAt
-  if (receipt.aborted) return { ...mutant, outcome: "incomplete", reason: "cancelled", durationMs }
   if (receipt.processCleanup?.state === "uncertain")
     return {
       ...mutant,
@@ -237,7 +239,10 @@ function storeResults(
   const { classified, covered, reach } = input
   const by = (outcome: Outcome) => classified.filter((m) => m.outcome === outcome).map(item)
   const unfinished = classified.filter((m) => m.outcome === "not-run" || m.outcome === "incomplete")
-  const complete = unfinished.length === 0 && input.skipped.length === 0
+  // Without measured execution of the mutated source, a passing trial proves nothing about the
+  // tests (they may import a build or a copy): no ratio, and no survivor is called weak.
+  const complete =
+    unfinished.length === 0 && input.skipped.length === 0 && covered.status === "measured"
   const killed: KilledTrial[] = classified
     .filter((m) => m.outcome === "killed")
     .map((m) => ({ mutantID: m.id, tests: m.tests ?? [] }))
@@ -256,7 +261,7 @@ function storeResults(
       skippedFiles: input.skipped.length,
       detectedRatio: scoreOf(classified, complete),
       scoreBasis:
-        "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline",
+        "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline and execution of the mutated source was measured",
       baselines: input.baselines,
     },
     survived: by("survived"),
@@ -297,7 +302,7 @@ function storeResults(
         : [],
   })
   const redundancyStatus = !complete
-    ? "not-established: trials are incomplete"
+    ? "not-established: trials or execution evidence are incomplete"
     : unattributed > 0
       ? `not-established: ${unattributed} killed mutants have no recognized failing test names`
       : killed.length === 0
@@ -315,7 +320,7 @@ function storeResults(
     },
     matrix: matrixRows(killed),
     weak: classified
-      .filter((m) => m.outcome === "survived")
+      .filter((m) => m.outcome === "survived" && covered.ids.has(m.id))
       .map((m) => ({ ...item(m), staticTests: reach.get(m.path) ?? [] })),
     redundant: redundancyStatus === "candidates" ? redundancyCandidates(killed) : [],
   })
@@ -350,6 +355,19 @@ function storeBaselineFailure(context: Context, stage: string, receipt: RunnerCh
     },
     `${stage} failed (exit ${facts.exitCode}${facts.timedOut ? ", timed out" : ""}${facts.aborted ? ", cancelled" : ""}); no mutant trial ran`,
   )
+}
+
+/** Every requested range lies inside its file at HEAD; one past the end is refused, not dropped. */
+async function checkLineBounds(context: Context) {
+  for (const [path, ranges] of Object.entries(context.input.lines ?? {})) {
+    const text = await context.files.read(path)
+    const count = text.split("\n").length - (text.endsWith("\n") ? 1 : 0)
+    const beyond = ranges.find(([, end]) => end > count)
+    if (beyond)
+      throw new Error(
+        `Line range ${beyond[0]}-${beyond[1]} of ${path} is past the end (${count} lines)`,
+      )
+  }
 }
 
 /** Instruments the selected files in the worktree; returns their mutants and skipped files. */
@@ -398,6 +416,7 @@ async function measured(hitsPath: string, mutants: readonly Mutant[]) {
 }
 
 async function audit(context: Context): Promise<void> {
+  await checkLineBounds(context)
   const tracked = (await gitAsync(context.root, ["ls-files"])).split("\n").filter(Boolean)
   const reach = await staticReach(context.root, tracked, context.input.files)
   storeStaticReach(context, reach)
@@ -465,6 +484,34 @@ async function settle(
   }
 }
 
+type LineRanges = Record<string, Array<[number, number]>>
+
+/**
+ * Files and line-filter keys in one canonical spelling. A filter key that names no requested file,
+ * two spellings of one file, and a reversed range are refused: a filter must never fall away and
+ * leave its file mutated whole.
+ */
+export function canonicalScope(
+  files: readonly string[],
+  lines: LineRanges | undefined,
+): { files: string[]; lines?: LineRanges } {
+  const canonical = files.map((path) => ScopedSourceFiles.canonical(path))
+  if (new Set(canonical).size !== canonical.length)
+    throw new Error(`A source file is named twice: ${files.join(", ")}`)
+  if (!lines) return { files: canonical }
+  const bound: LineRanges = {}
+  for (const [key, ranges] of Object.entries(lines)) {
+    const path = ScopedSourceFiles.canonical(key)
+    if (!canonical.includes(path)) throw new Error(`Line filter ${key} is not among the files`)
+    if (bound[path]) throw new Error(`Line filter for ${path} is named twice`)
+    for (const [start, end] of ranges)
+      if (!(start >= 1 && start <= end))
+        throw new Error(`Line range ${start}-${end} of ${path} is reversed or not 1-based`)
+    bound[path] = ranges.map(([start, end]) => [start, end])
+  }
+  return { files: canonical, lines: bound }
+}
+
 export async function runTestQualityAudit(
   history: AuditHistory,
   input: TestQualityInput,
@@ -477,6 +524,7 @@ export async function runTestQualityAudit(
     ? `${check.command} ${input.testTargets.map(quote).join(" ")}`
     : check.command
   if (input.files.length === 0) throw new Error("Name at least one source file to mutate")
+  input = { ...input, ...canonicalScope(input.files, input.lines) }
   const workspace = await realpath(input.workspace)
   const start = history.start(
     {
@@ -502,6 +550,8 @@ export async function runTestQualityAudit(
       name: `test-quality-${runID.slice(0, 8)}`,
     })
     files = await ScopedSourceFiles.open(root)
+    // Known before any test runs: the worktree a crash would leave behind.
+    history.section(runID, "workspace", { summary: { worktree: root, head, command } })
     await audit({
       history,
       runID,
@@ -520,6 +570,9 @@ export async function runTestQualityAudit(
     const lifecycle = await settle(root, files, dependencies.workspace)
     history.section(runID, "lifecycle", { summary: lifecycle })
     await rm(scratch, { recursive: true, force: true })
+    // A worktree left behind or a source not restored keeps the run incomplete, whatever ran.
+    if (lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true))
+      interrupted ??= `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}`
     history.finish(runID, interrupted)
   }
   return history.summary(history.get(runID))

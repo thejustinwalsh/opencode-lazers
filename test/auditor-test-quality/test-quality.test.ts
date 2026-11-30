@@ -56,6 +56,7 @@ test("killed, survived and uncovered mutants, measured coverage and a kill matri
     "lifecycle",
     "mutation",
     "staticReach",
+    "workspace",
   ])
 
   const mutation = section(f.history, summary.runID, "mutation")!.report as {

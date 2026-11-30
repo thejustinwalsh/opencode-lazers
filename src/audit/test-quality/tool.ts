@@ -28,6 +28,27 @@ const TestQualityToolInput = z.strictObject({
   baselineRunID: z.uuid().optional(),
 })
 
+/**
+ * Runs `work` and, when the tool call is interrupted, aborts it and waits until it has settled:
+ * the run's own `finally` stops the test processes, restores the sources, removes the worktree
+ * and finishes the history record before the interruption completes. `Effect.tryPromise` alone
+ * aborts the signal and returns at once, leaving that cleanup unobserved.
+ */
+function settledOnInterrupt<A>(work: (signal: AbortSignal) => Promise<A>) {
+  return Effect.callback<A, Tool.Error>((resume) => {
+    const controller = new AbortController()
+    const running = Promise.resolve().then(() => work(controller.signal))
+    running.then(
+      (value) => resume(Effect.succeed(value)),
+      (error: unknown) => resume(Effect.fail(new Tool.Error({ message: String(error) }))),
+    )
+    return Effect.promise(async () => {
+      controller.abort(new Error("tool call interrupted"))
+      await running.catch(() => undefined)
+    })
+  })
+}
+
 /** `lz-test-quality`: the mutation audit through the project's own tests, saved in audit history. */
 export function testQualityTool(
   ctx: Pick<Plugin.Context, "permission" | "location">,
@@ -52,32 +73,29 @@ export function testQualityTool(
         })
         .pipe(
           Effect.flatMap(() =>
-            Effect.tryPromise({
-              try: async (signal) => {
-                if (!workspace) throw new Error("Native audit worktrees are unavailable here")
-                const profile = activeProfile(repository, repository.projectDirectory)
-                if (!profile)
-                  throw new Error(
-                    "No active project profile: its verify command is the test suite this audit runs",
-                  )
-                const output = await runTestQualityAudit(
-                  history,
-                  {
-                    ...input,
-                    requestID: input.requestID ?? call.id,
-                    workspace: ctx.location.directory,
-                  },
-                  { sessionID: call.sessionID, agent: call.agent },
-                  {
-                    workspace,
-                    profile,
-                    scratchDirectory: testQualityScratch(repository.path),
-                  },
-                  signal,
+            settledOnInterrupt(async (signal) => {
+              if (!workspace) throw new Error("Native audit worktrees are unavailable here")
+              const profile = activeProfile(repository, repository.projectDirectory)
+              if (!profile)
+                throw new Error(
+                  "No active project profile: its verify command is the test suite this audit runs",
                 )
-                return { content: JSON.stringify(output), output }
-              },
-              catch: (error) => new Tool.Error({ message: String(error) }),
+              const output = await runTestQualityAudit(
+                history,
+                {
+                  ...input,
+                  requestID: input.requestID ?? call.id,
+                  workspace: ctx.location.directory,
+                },
+                { sessionID: call.sessionID, agent: call.agent },
+                {
+                  workspace,
+                  profile,
+                  scratchDirectory: testQualityScratch(repository.path),
+                },
+                signal,
+              )
+              return { content: JSON.stringify(output), output }
             }),
           ),
         ),
