@@ -1,6 +1,11 @@
 import { mkdir, readFile, realpath, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { gitAsync, runCheck, type RunnerCheckReceipt } from "../../runner/artifacts.ts"
+import {
+  checkResourcesSettled,
+  gitAsync,
+  runCheck,
+  type RunnerCheckReceipt,
+} from "../../runner/artifacts.ts"
 import { checkSucceeded } from "../../runner/checks.ts"
 import type { ProjectProfile } from "../../projects/profile.ts"
 import type { ProofWorkspace } from "../../projects/profile-proof.ts"
@@ -47,6 +52,8 @@ export type TestQualityDependencies = {
   profile: ActiveProfile
   /** The bundled module by default; tests inject failures. */
   mutate?: typeof fallowMutate
+  /** The runner's `runCheck` by default; tests inject receipts the OS cannot produce on demand. */
+  runCheck?: typeof runCheck
   /** Where receipts and hit files live while the run lasts (outside the worktree). */
   scratchDirectory: string
 }
@@ -83,7 +90,28 @@ type Classified = Mutant & {
   durationMs?: number
 }
 
+/** What a run learns that its cleanup and its final summaries depend on. */
+type Settlement = {
+  /** Commands whose processes were not proven gone (`checkResourcesSettled` false, or unknown). */
+  unsettled: string[]
+  /** Trial outcomes, stored only after cleanup so their summaries reflect it. */
+  results?: Results
+}
+
+type Results = {
+  mutants: readonly Mutant[]
+  skipped: Array<{ path: string; reason: string }>
+  covered: { status: "measured" | "unavailable"; ids: Set<string> }
+  classified: readonly Classified[]
+  reach: Map<string, string[]>
+  baselines: Record<string, unknown>
+}
+
+/** Test processes of a command may still be running: trials stop and the worktree is kept. */
+class UnsettledProcesses extends Error {}
+
 type Context = {
+  settlement: Settlement
   history: AuditHistory
   runID: string
   root: string
@@ -120,20 +148,71 @@ async function run(
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   )
-  const receipt = await runCheck(
-    context.root,
-    context.head,
-    { id, command, ...(hardTimeoutMs === undefined ? {} : { hardTimeoutMs }) },
-    join(context.scratch, `${id}.json`),
-    {
-      environment,
-      profile: checkRunProfile(context.dependencies.profile),
-      ...(context.signal ? { signal: context.signal } : {}),
-    },
-  )
+  // Nothing is started once the run is cancelled, so a later failure cannot be a launch race.
+  if (context.signal?.aborted) throw new Error(`cancelled before ${id}`)
+  const check = context.dependencies.runCheck ?? runCheck
+  let receipt: RunnerCheckReceipt
+  try {
+    receipt = await check(
+      context.root,
+      context.head,
+      { id, command, ...(hardTimeoutMs === undefined ? {} : { hardTimeoutMs }) },
+      join(context.scratch, `${id}.json`),
+      {
+        environment,
+        profile: checkRunProfile(context.dependencies.profile),
+        ...(context.signal ? { signal: context.signal } : {}),
+      },
+    )
+  } catch (error) {
+    // runCheck threw after launching: its termination was not observed to finish.
+    context.settlement.unsettled.push(id)
+    storeProcessFacts(context, id, { command, error: message(error) })
+    throw new UnsettledProcesses(`${id}: process cleanup unknown: ${message(error)}`)
+  }
+  const settled = checkResourcesSettled(receipt)
+  if (receipt.aborted || !settled) storeProcessFacts(context, id, processFacts(receipt))
+  if (!settled) {
+    context.settlement.unsettled.push(id)
+    throw new UnsettledProcesses(
+      `${id}: test processes may still run (${receipt.processCleanup?.state ?? "unknown"} ${receipt.processCleanup?.capability ?? ""} cleanup)`,
+    )
+  }
   // A cancelled command is not a test result: it never becomes a failed baseline or a kill.
   if (receipt.aborted) throw new Error(`cancelled during ${id}`)
   return receipt
+}
+
+/** The receipt's identity and every process-cleanup fact, as needed to find what is left. */
+function processFacts(receipt: RunnerCheckReceipt) {
+  return {
+    command: receipt.command,
+    ...(receipt.effectiveCommand ? { effectiveCommand: receipt.effectiveCommand } : {}),
+    cwd: receipt.cwd,
+    startedAt: receipt.startedAt,
+    endedAt: receipt.endedAt,
+    exitCode: receipt.exitCode,
+    aborted: receipt.aborted === true,
+    timedOut: receipt.timedOut,
+    stopCause: receipt.stopCause ?? null,
+    settled: checkResourcesSettled(receipt),
+    processCleanup: receipt.processCleanup ?? null,
+    ...(receipt.phases
+      ? {
+          phases: receipt.phases.map((phase) => ({
+            command: phase.command,
+            exitCode: phase.exitCode,
+            processCleanup: phase.processCleanup ?? null,
+          })),
+          phasesComplete: receipt.phasesComplete ?? null,
+        }
+      : {}),
+  }
+}
+
+/** Stored before anything is decided from the receipt: one history section per command. */
+function storeProcessFacts(context: Context, id: string, facts: Record<string, unknown>) {
+  context.history.section(context.runID, `process:${id}`, { summary: { id, ...facts } })
 }
 
 async function install(context: Context): Promise<RunnerCheckReceipt | undefined> {
@@ -180,13 +259,6 @@ const item = (m: Classified) => ({
 /** The outcome one finished trial receipt establishes. */
 function classify(mutant: Mutant, receipt: RunnerCheckReceipt): Classified {
   const durationMs = receipt.endedAt - receipt.startedAt
-  if (receipt.processCleanup?.state === "uncertain")
-    return {
-      ...mutant,
-      outcome: "incomplete",
-      reason: `test processes may outlive the trial: ${receipt.processCleanup.detail ?? "uncertain cleanup"}`,
-      durationMs,
-    }
   if (receipt.timedOut) return { ...mutant, outcome: "timeout", durationMs }
   if (receipt.exitCode === 0) return { ...mutant, outcome: "survived", durationMs }
   const tests = failedTests(`${receipt.stdout}\n${receipt.stderr}`)
@@ -204,6 +276,7 @@ async function trial(
     const env = { [MUTANT_ENV]: mutant.id, [HITS_ENV]: "" }
     return classify(mutant, await run(context, `trial-${index}`, context.command, env, limitMs))
   } catch (error) {
+    if (error instanceof UnsettledProcesses) throw error
     return { ...mutant, outcome: "incomplete", reason: message(error) }
   }
 }
@@ -213,36 +286,47 @@ async function trials(
   context: Context,
   queue: readonly Mutant[],
   limitMs: number,
-): Promise<{ classified: Classified[]; cancelled?: unknown }> {
+): Promise<{ classified: Classified[]; stopped?: unknown }> {
   const classified: Classified[] = []
   const max = context.input.maxMutants ?? DEFAULT_MAX_MUTANTS
-  for (const [index, mutant] of queue.entries())
-    classified.push(
-      index >= max
-        ? { ...mutant, outcome: "not-run", reason: `beyond maxMutants ${max}` }
-        : await trial(context, mutant, index, limitMs),
-    )
-  return context.signal?.aborted ? { classified, cancelled: context.signal.reason } : { classified }
+  let stopped: UnsettledProcesses | undefined
+  for (const [index, mutant] of queue.entries()) {
+    if (stopped) {
+      classified.push({ ...mutant, outcome: "incomplete", reason: "stopped: unsettled processes" })
+      continue
+    }
+    if (index >= max) {
+      classified.push({ ...mutant, outcome: "not-run", reason: `beyond maxMutants ${max}` })
+      continue
+    }
+    try {
+      classified.push(await trial(context, mutant, index, limitMs))
+    } catch (error) {
+      stopped = error as UnsettledProcesses
+      classified.push({ ...mutant, outcome: "incomplete", reason: stopped.message })
+    }
+  }
+  if (stopped) return { classified, stopped }
+  return context.signal?.aborted ? { classified, stopped: context.signal.reason } : { classified }
 }
 
 function storeResults(
-  context: Context,
-  input: {
-    mutants: readonly Mutant[]
-    skipped: Array<{ path: string; reason: string }>
-    covered: { status: "measured" | "unavailable"; ids: Set<string> }
-    classified: readonly Classified[]
-    reach: Map<string, string[]>
-    baselines: Record<string, unknown>
-  },
+  context: Pick<Context, "history" | "runID" | "command">,
+  input: Results,
+  /** Why the run's resources are not settled, if they are not; it withholds every derived claim. */
+  cleanupFailure: string | undefined,
 ) {
   const { classified, covered, reach } = input
   const by = (outcome: Outcome) => classified.filter((m) => m.outcome === outcome).map(item)
   const unfinished = classified.filter((m) => m.outcome === "not-run" || m.outcome === "incomplete")
   // Without measured execution of the mutated source, a passing trial proves nothing about the
   // tests (they may import a build or a copy): no ratio, and no survivor is called weak.
+  // Nor does a run whose test processes or worktree were left behind.
   const complete =
-    unfinished.length === 0 && input.skipped.length === 0 && covered.status === "measured"
+    unfinished.length === 0 &&
+    input.skipped.length === 0 &&
+    covered.status === "measured" &&
+    cleanupFailure === undefined
   const killed: KilledTrial[] = classified
     .filter((m) => m.outcome === "killed")
     .map((m) => ({ mutantID: m.id, tests: m.tests ?? [] }))
@@ -259,9 +343,10 @@ function storeResults(
       notRun: by("not-run").length,
       incomplete: by("incomplete").length,
       skippedFiles: input.skipped.length,
+      cleanup: cleanupFailure ?? "settled",
       detectedRatio: scoreOf(classified, complete),
       scoreBasis:
-        "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline and execution of the mutated source was measured",
+        "advisory: (killed + timeout) / all selected mutants, given only when every mutant was classified after a passing baseline, execution of the mutated source was measured and cleanup settled",
       baselines: input.baselines,
     },
     survived: by("survived"),
@@ -315,6 +400,7 @@ function storeResults(
       killed: killed.length,
       unattributed,
       redundancy: redundancyStatus,
+      cleanup: cleanupFailure ?? "settled",
       weakBasis:
         "weak: mutants the tests executed (measured) that no test failed for; static reach lists the test files importing that source",
     },
@@ -355,6 +441,21 @@ function storeBaselineFailure(context: Context, stage: string, receipt: RunnerCh
     },
     `${stage} failed (exit ${facts.exitCode}${facts.timedOut ? ", timed out" : ""}${facts.aborted ? ", cancelled" : ""}); no mutant trial ran`,
   )
+}
+
+/**
+ * Two requested paths that are one real file (a symlink inside the worktree) are refused before
+ * anything is instrumented: the second write would instrument already instrumented text, and its
+ * restore would write that text back.
+ */
+async function checkAliases(context: Context) {
+  const seen = new Map<string, string>()
+  for (const path of context.input.files) {
+    const real = await context.files.resolve(path)
+    const first = seen.get(real)
+    if (first) throw new Error(`${path} and ${first} are the same file`)
+    seen.set(real, path)
+  }
 }
 
 /** Every requested range lies inside its file at HEAD; one past the end is refused, not dropped. */
@@ -416,6 +517,7 @@ async function measured(hitsPath: string, mutants: readonly Mutant[]) {
 }
 
 async function audit(context: Context): Promise<void> {
+  await checkAliases(context)
   await checkLineBounds(context)
   const tracked = (await gitAsync(context.root, ["ls-files"])).split("\n").filter(Boolean)
   const reach = await staticReach(context.root, tracked, context.input.files)
@@ -436,8 +538,8 @@ async function audit(context: Context): Promise<void> {
     return storeBaselineFailure(context, "instrumented-baseline", instrumented)
   const { covered, queue, uncovered } = await measured(hitsPath, mutants)
   const limitMs = trialLimit(instrumented.endedAt - instrumented.startedAt)
-  const { classified, cancelled } = await trials(context, queue, limitMs)
-  storeResults(context, {
+  const { classified, stopped } = await trials(context, queue, limitMs)
+  context.settlement.results = {
     mutants,
     skipped,
     covered,
@@ -447,17 +549,34 @@ async function audit(context: Context): Promise<void> {
       baseline: receiptFacts(original),
       instrumentedBaseline: receiptFacts(instrumented),
     },
-  })
-  if (cancelled !== undefined) throw cancelled instanceof Error ? cancelled : new Error("cancelled")
+  }
+  if (stopped !== undefined) throw stopped instanceof Error ? stopped : new Error("cancelled")
 }
 
 async function settle(
   root: string | undefined,
   files: ScopedSourceFiles | undefined,
   workspace: ProofWorkspace,
+  unsettled: readonly string[],
+  scratch: string,
 ) {
   const lifecycle: Record<string, unknown> = { worktree: root ?? null }
   if (!root) return { ...lifecycle, created: false, restored: null, removed: false }
+  // A test process that may still run may still write: restoring, resetting or removing under it
+  // could race it, so the worktree, its instrumented sources and the receipts are all kept.
+  if (unsettled.length > 0)
+    return {
+      ...lifecycle,
+      created: true,
+      restored: false,
+      removed: false,
+      retained: {
+        reason: "test processes not proven gone",
+        commands: unsettled,
+        instrumented: files?.changed ?? [],
+        receipts: scratch,
+      },
+    }
   const unrestored = files ? await files.restore() : []
   const dirty = await gitAsync(root, ["status", "--porcelain", "--untracked-files=no"]).catch(
     (error: unknown) => `unknown: ${message(error)}`,
@@ -542,6 +661,7 @@ export async function runTestQualityAudit(
   let root: string | undefined
   let files: ScopedSourceFiles | undefined
   let interrupted: string | undefined
+  const settlement: Settlement = { unsettled: [] }
   try {
     await mkdir(scratch, { recursive: true, mode: 0o700 })
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
@@ -553,6 +673,7 @@ export async function runTestQualityAudit(
     // Known before any test runs: the worktree a crash would leave behind.
     history.section(runID, "workspace", { summary: { worktree: root, head, command } })
     await audit({
+      settlement,
       history,
       runID,
       root,
@@ -567,12 +688,24 @@ export async function runTestQualityAudit(
   } catch (error) {
     interrupted = signal?.aborted ? `cancelled: ${message(signal.reason ?? error)}` : message(error)
   } finally {
-    const lifecycle = await settle(root, files, dependencies.workspace)
-    history.section(runID, "lifecycle", { summary: lifecycle })
-    await rm(scratch, { recursive: true, force: true })
+    const lifecycle = await settle(
+      root,
+      files,
+      dependencies.workspace,
+      settlement.unsettled,
+      scratch,
+    )
     // A worktree left behind or a source not restored keeps the run incomplete, whatever ran.
-    if (lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true))
-      interrupted ??= `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}`
+    const cleanupFailure =
+      lifecycle.created && (lifecycle.restored !== true || lifecycle.removed !== true)
+        ? `cleanup incomplete: restored ${lifecycle.restored}, removed ${lifecycle.removed}${settlement.unsettled.length ? `, unsettled ${settlement.unsettled.join(", ")}` : ""}`
+        : undefined
+    if (settlement.results)
+      storeResults({ history, runID, command }, settlement.results, cleanupFailure)
+    history.section(runID, "lifecycle", { summary: lifecycle })
+    // Receipts stay with a retained worktree: they name the processes that may still run.
+    if (settlement.unsettled.length === 0) await rm(scratch, { recursive: true, force: true })
+    if (cleanupFailure) interrupted ??= cleanupFailure
     history.finish(runID, interrupted)
   }
   return history.summary(history.get(runID))

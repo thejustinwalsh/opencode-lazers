@@ -79,6 +79,30 @@ Each item was reproduced by a failing regression in
 A `workspace` section (worktree, HEAD, command) is stored as soon as the
 worktree exists, before any test runs.
 
+## Architect review repairs
+
+- **Process-cleanup facts were lost.** A cancelled receipt was thrown away
+  before its process-cleanup facts were saved. An unsettled one was only
+  classified, and cleanup then reset and removed the worktree under a writer
+  that might still be running.
+  - Every cancelled or unsettled `runCheck` receipt is now stored first as a
+    `process:<id>` section. It keeps the command, times, exit code, stop cause,
+    `processCleanup` (state, capability, root PID, detail) and the phases.
+  - If `checkResourcesSettled` is false, or `runCheck` throws after launch,
+    trials stop. The worktree, its instrumented sources and the receipts are
+    kept and listed under `lifecycle.retained`.
+- **Summaries were final before cleanup.** Mutation and kill-matrix sections
+  are now stored after cleanup. A failed restore or removal, or unsettled
+  processes, give `status: "incomplete"`, `detectedRatio: null` and the
+  failure in `cleanup`. Raw outcomes and measured coverage are kept.
+- **Symlink aliases.** Two requested paths that resolve to one real file are
+  refused before instrumentation.
+
+The uncertain-cleanup regression runs the real check and then sets the
+uncertain process-group outcome on the receipt; no test can produce that OS
+state safely. The real registered-tool cancel test still proves settled
+cleanup.
+
 ## Crash and reload limits
 
 - A service crash or reload during a run leaves the run `collecting`. It may
@@ -91,6 +115,10 @@ worktree exists, before any test runs.
   results. Its scanner may be gone.
 - An interrupted tool call is settled before it returns, as shown by the regression. A
   killed service process cannot run that cleanup.
+- A run with unsettled test processes keeps its worktree and receipts on
+  purpose. The `process:<id>` sections name the process group. Ending it and
+  removing the worktree is manual. The audit never signals a recorded PID
+  later, because the PID may have been reused.
 
 ## Remaining limits
 

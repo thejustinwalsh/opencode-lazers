@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, symlinkSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, Fiber } from "effect"
 import { registerProject, resetProjectAliasCache } from "../../src/project-key.ts"
 import { parseProfile } from "../../src/projects/profile.ts"
 import { activateRevision } from "../../src/projects/profile-store.ts"
 import { runTestQualityAudit } from "../../src/audit/test-quality/run.ts"
+import { runCheck } from "../../src/runner/artifacts.ts"
 import { testQualityTool } from "../../src/audit/test-quality/tool.ts"
-import { actor, profile, project, section, worktrees } from "./fixture.ts"
+import { actor, git, profile, project, section, worktrees } from "./fixture.ts"
 
 /** Independent-review regressions: execution evidence, line-range binding, tool cancellation. */
 const LIMIT = `export function qualifies(score: number): boolean {
@@ -216,10 +217,141 @@ test("ten", () => expect(qualifies(10)).toBe(true))
     removed: false,
     removeFailure: "worktree is locked",
   })
-  // The outcomes are kept; the workspace section names the worktree left behind.
-  expect(section(f.history, summary.runID, "mutation")).toBeDefined()
+  // The raw outcomes are kept, but no ratio or completeness is claimed over a stuck worktree.
+  const mutation = section(f.history, summary.runID, "mutation")!.report as {
+    summary: Record<string, unknown>
+    killed: unknown[]
+  }
+  expect(mutation.killed.length).toBeGreaterThan(0)
+  expect(mutation.summary).toMatchObject({ status: "incomplete", detectedRatio: null })
+  expect(String(mutation.summary.cleanup)).toContain("removed false")
+  const matrix = section(f.history, summary.runID, "killMatrix")!.report as {
+    summary: Record<string, unknown>
+  }
+  expect(matrix.summary.status).toBe("incomplete")
+  expect(String(matrix.summary.redundancy)).toContain("not-established")
   expect(
     (section(f.history, summary.runID, "workspace")!.report as { summary: { worktree: string } })
       .summary.worktree,
   ).toBe(native.created[0]!)
+})
+
+const TEN_TEST = `import { expect, test } from "bun:test"
+import { qualifies } from "../src/limit.ts"
+
+test("ten", () => expect(qualifies(10)).toBe(true))
+`
+
+test("a trial whose processes are not proven gone keeps its facts, stops and retains the worktree", async () => {
+  const f = fixture({ "src/limit.ts": LIMIT, "test/limit.test.ts": TEN_TEST })
+  const native = worktrees(f.root)
+  disposers.unshift(() => {
+    for (const directory of native.created) git(f.root, "worktree", "remove", "--force", directory)
+  })
+  let trialsRun = 0
+  const summary = await runTestQualityAudit(
+    f.history,
+    { requestID: "uncertain", workspace: f.root, files: ["src/limit.ts"] },
+    actor,
+    {
+      workspace: native,
+      profile: profile(COMMAND),
+      scratchDirectory: f.scratchDirectory,
+      // The real check runs; its receipt is then given the cleanup outcome an OS failure reports
+      // (a process group whose exit could not be observed), which no test can cause safely.
+      runCheck: async (...args) => {
+        const receipt = await runCheck(...args)
+        if (!receipt.id.startsWith("trial-")) return receipt
+        trialsRun++
+        return {
+          ...receipt,
+          processCleanup: {
+            state: "uncertain",
+            capability: "process-group",
+            rootPID: 424242,
+            detail: "process group did not exit",
+          },
+          phases: [
+            {
+              command: "phase",
+              exitCode: 0,
+              timedOut: false,
+              stdout: "",
+              stderr: "",
+              environmentIdentity: "e",
+              processCleanup: { state: "uncertain", capability: "process-group", rootPID: 424243 },
+            },
+          ],
+        }
+      },
+    },
+  )
+  // The first unsettled trial stops the rest.
+  expect(trialsRun).toBe(1)
+  expect(summary.state).toBe("interrupted")
+  expect(summary.error).toContain("trial-0")
+  const facts = section(f.history, summary.runID, "process:trial-0")!.report as {
+    summary: Record<string, unknown>
+  }
+  expect(facts.summary).toMatchObject({
+    id: "trial-0",
+    settled: false,
+    processCleanup: {
+      state: "uncertain",
+      capability: "process-group",
+      rootPID: 424242,
+      detail: "process group did not exit",
+    },
+    phases: [{ command: "phase", processCleanup: { rootPID: 424243 } }],
+  })
+  expect(facts.summary.startedAt).toEqual(expect.any(Number))
+  // Nothing destructive ran under a possibly live writer: worktree, sources and receipts stay.
+  const worktree = native.created[0]!
+  expect(existsSync(worktree)).toBe(true)
+  expect(readFileSync(join(worktree, "src/limit.ts"), "utf8")).toContain("__fallow_m_a")
+  expect(existsSync(join(f.scratchDirectory, summary.runID, "trial-0.json"))).toBe(true)
+  const lifecycle = section(f.history, summary.runID, "lifecycle")!.report as {
+    summary: Record<string, unknown>
+  }
+  expect(lifecycle.summary).toMatchObject({
+    restored: false,
+    removed: false,
+    retained: { commands: ["trial-0"], instrumented: ["src/limit.ts"] },
+  })
+  const mutation = section(f.history, summary.runID, "mutation")!.report as {
+    summary: Record<string, unknown>
+    incomplete: Array<{ reason: string }>
+  }
+  expect(mutation.summary).toMatchObject({ status: "incomplete", detectedRatio: null })
+  expect(mutation.incomplete.length).toBeGreaterThan(1)
+  expect(mutation.incomplete[0]!.reason).toContain("trial-0")
+})
+
+test("two names of one real file are refused before anything is instrumented", async () => {
+  const f = fixture({ "src/limit.ts": LIMIT, "test/limit.test.ts": TEN_TEST })
+  symlinkSync("limit.ts", join(f.root, "src/alias.ts"))
+  git(f.root, "add", "src/alias.ts")
+  git(f.root, "-c", "user.name=t", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "alias")
+  let mutated = 0
+  const summary = await runTestQualityAudit(
+    f.history,
+    { requestID: "alias", workspace: f.root, files: ["src/limit.ts", "src/alias.ts"] },
+    actor,
+    {
+      workspace: worktrees(f.root),
+      profile: profile(COMMAND),
+      scratchDirectory: f.scratchDirectory,
+      mutate: async () => {
+        mutated++
+        return []
+      },
+    },
+  )
+  expect(mutated).toBe(0)
+  expect(summary.state).toBe("interrupted")
+  expect(summary.error).toContain("same file")
+  expect(section(f.history, summary.runID, "mutation")).toBeUndefined()
+  expect(
+    (section(f.history, summary.runID, "lifecycle")!.report as { summary: object }).summary,
+  ).toMatchObject({ restored: true, removed: true })
 })
