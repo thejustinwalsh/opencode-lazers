@@ -1,6 +1,7 @@
 # Recovery signal and execution repair
 
-Status: Opus code and research reviews received, 2026-11-29; revisions below accepted.
+Status: implemented directly and activated in regular OpenCode, 2026-11-30.
+See [checks, live observations and remaining boundaries](reviews/recovery-rollout-20261130.md).
 Implement directly here. Preserve native workers, retained commits and the existing task graph.
 This is the operator's remediation plan, not an installed agent prompt or another
 runtime queue. The user authorizes a regular OpenCode restart after the fixes.
@@ -17,7 +18,11 @@ and give Architect enough information to choose a useful correction or takeover.
 Record whether the correction worked. Keep normal implementation and integration
 moving without extra acceptance gates or a parallel execution subsystem.
 
-## Confirmed baseline
+## Pre-review baseline
+
+This section records the original investigation. The code review corrects the
+counts, candidate state and `RecoveryBundles` symbol below; its measured findings
+supersede this preliminary baseline. Current implementation is in the rollout report.
 
 - `readTrajectoryFacts()` counts runtime `VERIFY` and `REPAIR` transitions;
   worker-run failing shell checks do not increment its verification failures.
