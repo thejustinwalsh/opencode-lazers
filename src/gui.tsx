@@ -52,6 +52,8 @@ import { nativeBusyStyles } from "./native-busy-styles.ts"
 import { budgetStores, setupBudget } from "./budget/gui.tsx"
 import { setupNotice } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
+import { setupAgents } from "./agents/gui/section.tsx"
+import { setupCapacity } from "./settings/capacity.tsx"
 import { setupRetention } from "./retention/gui.tsx"
 import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
@@ -122,6 +124,8 @@ export default Plugin.define({
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
+    const AgentsSection = setupAgents(ctx)
+    const CapacitySection = setupCapacity(ctx)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
     setupNotice(ctx)
@@ -198,6 +202,8 @@ export default Plugin.define({
           >
             <BudgetSection />
             <ProjectsSection />
+            <AgentsSection />
+            <CapacitySection />
             <RetentionSection />
             <GambitsSection />
           </Ui.SettingsLayout>
@@ -631,6 +637,8 @@ export default Plugin.define({
           </Ui.SettingsSection>
           <BudgetSection />
           <ProjectsSection />
+          <AgentsSection />
+          <CapacitySection />
           <RetentionSection />
           <GambitsSection />
           <details class="lazers-local lazers-local-diagnostics">
