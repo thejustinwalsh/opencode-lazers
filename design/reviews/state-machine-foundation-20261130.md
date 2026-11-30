@@ -20,3 +20,9 @@ Runner schema generation **23** adds nullable `runner_plans.wait_context` throug
 - `bun run verify` passes with 122 existing warnings. Pinned native suite: **26 pass, zero fail**, including the runner job-result case.
 
 An existing `runtime-worker-observation.test.ts` case, `the plan machine refuses accepted plan + retry with its state and options`, expects a different refusal string. It also fails against an untouched `c82f56f70` source archive. It is not weakened or removed. Baseline log: `/private/tmp/lz-state-existing-retry-failure.log`.
+
+## Regular Desktop activation
+
+Committed as `a935c4fd`; `bun run build:server` passed. Regular Desktop loaded Tasks with eight open items and kept the existing provider-choice form. No window reload or separate Desktop instance was used.
+
+Read-only checks before/after activation showed **269 plans, 331 tasks and 334 attempts** in both observations. `wait_context` and `runner_plan_wait_reset` are installed in the live database. No direct SQL repair or model-route change was made.
