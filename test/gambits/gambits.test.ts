@@ -102,6 +102,37 @@ function inventoryReader(root: string) {
   }
 }
 
+test("a denied workspace manifest cannot lend child imports to the root's resolved version", async () => {
+  const { projectDirectory } = projectFixture()
+  writeFileSync(
+    join(projectDirectory, "package.json"),
+    JSON.stringify({
+      name: "fixture",
+      workspaces: ["packages/*"],
+      dependencies: { "solid-js": "1.9.18" },
+    }),
+  )
+  writeFileSync(
+    join(projectDirectory, "bun.lock"),
+    JSON.stringify({
+      lockfileVersion: 2,
+      workspaces: { "": { name: "fixture", dependencies: { "solid-js": "1.9.18" } } },
+      packages: { "solid-js": ["solid-js@1.9.18", "", {}] },
+    }),
+  )
+  await indexFiles(projectDirectory)
+  const read = inventoryReader(projectDirectory)
+  const inventory = await scanPackageUsage({
+    root: projectDirectory,
+    source: { include: ["packages/app/**/*.js"], exclude: [] },
+    read: (path) =>
+      path === "packages/app/package.json" ? Promise.resolve(undefined) : read(path),
+  })
+  expect(inventory.packages.filter((pkg) => pkg.name === "solid-js")).toMatchObject([
+    { workspace: "packages/app", version: null, versionStatus: "unsupported" },
+  ])
+})
+
 test("inventory resolves workspace and lockfile versions from actual JavaScript imports", async () => {
   const { projectDirectory, source } = projectFixture()
   writeFileSync(
