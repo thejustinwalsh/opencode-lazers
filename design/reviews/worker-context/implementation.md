@@ -139,3 +139,26 @@ changed-file lint; it is unrelated to scope delivery and was left unchanged.
 - The SDK probe establishes native delivery, not a live provider's cache hit rate.
 - Canonical fallback is confined to named task/advice references. Repository maps,
   source search/expansion and package inventory keep their existing authorities.
+
+## Retained policy repair
+
+Preserved candidate `04efd7904` in the assigned workspace. Reproduced the policy
+failure with `bun scripts/check-unbounded-reads.ts` (exit 1): the bounded latest
+scope-effect query still used `SELECT *`. It now selects only `id,state,receipt`
+and types that projection explicitly. Attempt/plan filtering, row ordering,
+single-row limit and native-confirmation semantics are unchanged; no allowlist
+or ownership change was needed.
+
+Read current durable baseline `c184274e-1345-423d-8429-36645a42ec1d` for this
+helper. Its existing function-size finding is unchanged by the projection repair.
+Runtime owns the follow-up audit and full acceptance pipeline.
+
+| Command | Result |
+| --- | --- |
+| `bun scripts/check-unbounded-reads.ts && git diff --check` | Passed; 201 existing listed reads, 0 todo |
+| `bun test --timeout 120000 ./test/worker-context/ src/runner/scope-narrowing/narrowing.test.ts src/runner/runtime-scope.test.ts` | 40 pass, 0 fail; restart/lost acknowledgement, narrowing reservation and native SDK probe included |
+| `bun check` | Passed; 1,885 files |
+
+The continuation probe measured 200 → 100 map-symbol occurrences and
+2,244 → 1,400 serialized-request tokens in this run. No external setup, live
+bundle replacement, service mutation or reload was performed for this repair.

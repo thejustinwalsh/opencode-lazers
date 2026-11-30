@@ -15,8 +15,8 @@ export async function prepareScopeInstruction(
   const latest = () =>
     core.store.read((db) =>
       db
-        .query<EffectRow, [string, string]>(
-          `SELECT * FROM runner_effects WHERE plan_id=? AND attempt_id=? AND kind='scope-instruction'
+        .query<Pick<EffectRow, "id" | "state" | "receipt">, [string, string]>(
+          `SELECT id,state,receipt FROM runner_effects WHERE plan_id=? AND attempt_id=? AND kind='scope-instruction'
        ORDER BY rowid DESC LIMIT 1`,
         )
         .get(attempt.plan_id, attempt.id),
