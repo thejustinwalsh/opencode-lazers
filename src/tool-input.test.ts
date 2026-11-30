@@ -138,7 +138,7 @@ test("the shared after-hook explains invalid input and runtime failures without 
   expect(ok.result).toEqual({ content: "ok" })
 })
 
-test("every inventoried LAZERS tool carries recovery and escalation instructions on failure", async () => {
+test("every inventoried LAZERS tool carries a compact next operation on failure", async () => {
   const run = hooked()
   for (const [name, tool] of tools) {
     const failure = {
@@ -150,14 +150,9 @@ test("every inventoried LAZERS tool carries recovery and escalation instructions
     await run(failure)
     expect(failure.error.message, name).toStartWith("Current prerequisite missing")
     expect(failure.error.message, name).toContain("Next action:")
-    expect(failure.error.message, name).toContain("Do not end with the refusal alone")
-    expect(failure.error.message, name).toContain(
-      "Architect investigates and completes routine recovery",
-    )
-    expect(failure.error.message, name).toContain(
-      "ask the user only for an unresolved product decision or access you cannot obtain",
-    )
-    expect(failure.error.message, name).toContain("lz-report-progress")
+    const next = failure.error.message.split("Next action: ")[1]!
+    expect(next.length, name).toBeLessThan(500)
+    expect(next, name).not.toMatch(/do not|must not|never|cannot|can't/i)
   }
 })
 
@@ -178,8 +173,8 @@ test("integration refusal explains the corrected plan versus task call without a
   }
   await run(event)
   expect(event.error.message).toContain("targetBranch, accepted artifact and reason")
-  expect(event.error.message).toContain("for plan settlement omit taskID and integrationAttempts")
-  expect(event.error.message).toContain("Do not choose main or another branch by assumption")
+  expect(event.error.message).toContain("omit taskID and integrationAttempts for plan settlement")
+  expect(event.error.message).toContain("plan's recorded integration target")
   expect(event.error.metadata).toEqual({ retained: true })
   await run(event)
   expect(event.error.message.match(/Next action:/g)).toHaveLength(1)
@@ -278,7 +273,7 @@ test("native tool failures in this project carry recovery, while foreign session
     error: new Tool.Error({ message: "Permission denied" }),
   }
   await run(event)
-  expect(event.error.message).toContain("Respect configured permissions")
+  expect(event.error.message).toStartWith("Permission denied")
   expect(event.error.message).toContain("Next action:")
   const foreign = {
     ...event,
@@ -314,4 +309,48 @@ test("invalid arguments do not hide a permission refusal behind input repair gui
   expect(event.error.message).toStartWith("Permission denied by configured project rules")
   expect(event.error.message).toContain("message: required, missing")
   expect(event.error.message).toContain("Next action:")
+})
+
+test("an empty repository selection gives a path-discovery retry instead of generic recovery policy", async () => {
+  const event = {
+    tool: "lz-repo-snapshot",
+    input: {
+      repository: "anomalyco/opencode",
+      ref: "pinned",
+      include: ["packages/ui/src/components/dialog/**"],
+    },
+    status: "error",
+    error: new Tool.Error({ message: "Repository selection contains no source files" }),
+  }
+  await hooked()(event)
+  expect(event.error.message).toContain("same repository and ref with include omitted")
+  expect(event.error.message).toContain("select the relevant paths from that snapshot")
+  expect(event.error.message).not.toMatch(
+    /request key|permission|cancellation|lz-report-progress|do not/i,
+  )
+})
+
+test("keyed transport retries preserve identity; corrected arguments use their own next operation", async () => {
+  const run = hooked()
+  const event = {
+    tool: "lz-plan-command",
+    input: {
+      requestID: "settle",
+      planID: "123e4567-e89b-42d3-a456-426614174000",
+      action: "integrated",
+    },
+    status: "error",
+    error: new Tool.Error({ message: "Connection reset before acknowledgement" }),
+  }
+  await run(event)
+  expect(event.error.message).toContain("same request key and input")
+  expect(event.error.message).not.toContain("remaining review")
+  const invalid = {
+    ...event,
+    input: { requestID: "settle", action: "integrated" },
+    error: new Tool.Error({ message: "Invalid arguments" }),
+  }
+  await run(invalid)
+  expect(invalid.error.message).toContain("Correct the listed arguments")
+  expect(invalid.error.message).not.toContain("same request key and input")
 })
