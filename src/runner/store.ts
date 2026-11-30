@@ -95,6 +95,7 @@ export type PlanRow = {
   model: string | null
   reason: string | null
   artifact: string | null
+  wait_context?: string | null
 }
 type ActivityRow = {
   id: number
@@ -923,6 +924,18 @@ export type DetailPage = {
 /** How long a scheduler lease lasts without a renewal. */
 const LEASE_TERM_MS = 30_000
 
+/** Upgrade current wait context without rewriting plans or transition history. */
+export function installPlanWaitContext(db: Database) {
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(runner_plans)").all()
+  if (!columns.some((column) => column.name === "wait_context"))
+    db.exec("ALTER TABLE runner_plans ADD COLUMN wait_context TEXT")
+  // A new state decision invalidates its prior wait. The owning handler sets the new context
+  // after the state update, inside the same transaction; other decisions cannot inherit it.
+  db.exec(`CREATE TRIGGER IF NOT EXISTS runner_plan_wait_reset
+    AFTER UPDATE OF state ON runner_plans WHEN NEW.wait_context IS NOT NULL
+    BEGIN UPDATE runner_plans SET wait_context=NULL WHERE id=NEW.id; END`)
+}
+
 export class RunnerStore {
   /** Settles once the plan-scoped transition indexes exist (or the background build gave up). */
   readonly transitionIndexes: Promise<void>
@@ -1156,6 +1169,7 @@ export class RunnerStore {
         attempts INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL
       );
     `)
+        installPlanWaitContext(db)
         const toolCallColumns = new Set(
           db
             .query<{ name: string }, []>("PRAGMA table_info(native_tool_calls)")

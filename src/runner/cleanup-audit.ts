@@ -17,6 +17,7 @@ const cleanupObservationStages = [
   "pending-forms",
   "running-shells",
   "active-children",
+  "pending-jobs",
 ] as const
 type CleanupObservationStage = (typeof cleanupObservationStages)[number]
 type CleanupObservationCheck = {
@@ -146,6 +147,7 @@ export class CleanupAudit {
     if ((session.runningShells ?? 0) !== 0) return fail("running-shells", "running-shells")
     pass("running-shells")
     if ((session.activeChildren ?? 0) !== 0) return fail("active-children", "active-children")
+    if ((session.pendingJobs ?? 0) !== 0) return fail("pending-jobs", "pending-jobs")
     pass("active-children")
     return { binding, firstBlocker: null, stages }
   }

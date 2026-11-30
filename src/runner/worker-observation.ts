@@ -1,3 +1,5 @@
+import { planWaitOf } from "./plan-machine.ts"
+import { workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import type { HostSession } from "./host.ts"
@@ -184,7 +186,9 @@ export class WorkerObservation {
   backgroundBlockReason(session: HostSession): string | undefined {
     const shells = session.runningShells ?? 0
     const children = session.activeChildren ?? 0
-    if (shells === 0 && children === 0) return undefined
+    if (!workerHasBackgroundWork(session)) return undefined
+    if (session.pendingJobs)
+      return `Waiting for ${session.pendingJobs} background job${session.pendingJobs === 1 ? "" : "s"}`
     return `Worker has ${shells} running shell(s) and ${children} active child session(s)`
   }
 
@@ -366,7 +370,9 @@ export class WorkerObservation {
     const reason = current?.reason
     const observationReason = reason?.replace(/^Worker execution (?:failed|completed); /, "")
     // Legacy holds named the retired experimental.idle report; they clear the same way.
+    const currentWait = planWaitOf(current?.wait_context)
     const backgroundWait =
+      (currentWait?.kind === "worker-background" && currentWait.attemptID === attempt.id) ||
       observationReason?.startsWith("Native idle background observation") ||
       /^Worker has \d+ known background job\(s\)/.test(observationReason ?? "") ||
       /^Worker has \d+ running shell\(s\) and \d+ active child session\(s\)/.test(
@@ -419,6 +425,7 @@ export class WorkerObservation {
     const background = {
       runningShells: session.runningShells ?? 0,
       activeChildren: session.activeChildren ?? 0,
+      ...(session.pendingJobs ? { pendingJobs: session.pendingJobs } : {}),
     }
     const previous = this.store.latestTransition<{
       attemptID?: string

@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import type { HostSession } from "./host.ts"
@@ -198,7 +199,7 @@ export function terminalWorkerContinuationProblem(
   )
     return "Terminal worker hold does not match the current assigned input lineage"
 
-  if ((worker.runningShells ?? 0) > 0 || (worker.activeChildren ?? 0) > 0)
+  if (workerHasBackgroundWork(worker))
     return "Running shells or child sessions must finish before the terminal attempt can continue"
 
   return undefined

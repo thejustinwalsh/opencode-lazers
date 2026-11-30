@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { AttemptRow } from "./store.ts"
@@ -61,8 +62,7 @@ export function completedIdleAttemptSettlementObservation(input: {
     session.pendingPermissions !== 0 ||
     session.pendingForms !== 0 ||
     session.observationUnstable ||
-    runningShells !== 0 ||
-    activeChildren !== 0 ||
+    workerHasBackgroundWork(session) ||
     session.outcome !== undefined ||
     session.turn?.state !== "completed" ||
     typeof inputID !== "string" ||

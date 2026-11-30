@@ -845,3 +845,23 @@ test("a running plan over an effect that cannot settle is held and notified, and
   await f.runtime.tick()
   expect(f.store.plan(planID)!.version).toBe(held.version)
 })
+
+test("takeover stops an archived worker's live delegated work", async () => {
+  const { f, worker } = await takeoverFixture()
+  const session = f.sessions.get(worker.session_id)!
+  session.archived = true
+  session.busy = false
+  session.pendingJobs = 1
+  const interrupt = f.host.interrupt.bind(f.host)
+  const interrupted: string[] = []
+  f.host.interrupt = async (id) => {
+    interrupted.push(id)
+    await interrupt(id)
+  }
+  await f.runtime.takeover(
+    { attemptID: worker.id, reason: "Continue retained work", requestID: "archived-job" },
+    "owner",
+  )
+  await f.runtime.tick()
+  expect(interrupted).toContain(worker.session_id)
+})

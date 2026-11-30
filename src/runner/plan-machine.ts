@@ -1,6 +1,19 @@
 import { assign, createMachine, transition } from "xstate"
 import type { NodeRow } from "./store.ts"
 
+/** Current blocked-plan context; diagnostic wording is not transition authority. */
+export type PlanWait = { kind: "worker-background"; attemptID: string }
+export function planWaitOf(json: string | null | undefined): PlanWait | undefined {
+  try {
+    const value = json ? JSON.parse(json) : undefined
+    return value?.kind === "worker-background" && typeof value.attemptID === "string"
+      ? value
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 type WorkNode = Pick<NodeRow, "task_id" | "state" | "reason">
 export type PlanWorkFacts = {
   nodes: readonly WorkNode[]

@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { runnerAdmissionIn } from "./capacity/admissions.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
@@ -190,8 +191,7 @@ export class AttemptAdvance {
             (session.pendingPermissions ?? 0) > 0 ||
             (session.pendingForms ?? 0) > 0 ||
             session.observationUnstable ||
-            (session.runningShells ?? 0) > 0 ||
-            (session.activeChildren ?? 0) > 0
+            workerHasBackgroundWork(session)
           )
             continue
           target = plan.state === "blocked" ? "failed" : "cancelled"
@@ -205,8 +205,7 @@ export class AttemptAdvance {
           session.pendingPermissions === 0 &&
           session.pendingForms === 0 &&
           !session.observationUnstable &&
-          (session.runningShells ?? 0) === 0 &&
-          (session.activeChildren ?? 0) === 0
+          !workerHasBackgroundWork(session)
         ) {
           if (!attempt.session_id) continue
           const currentPlan = this.store.plan(plan.id)
@@ -397,8 +396,7 @@ export class AttemptAdvance {
       session.busy ||
       !session.pendingInput ||
       session.observationUnstable ||
-      (session.runningShells ?? 0) > 0 ||
-      (session.activeChildren ?? 0) > 0 ||
+      workerHasBackgroundWork(session) ||
       (session.pendingPermissions ?? 0) > 0 ||
       (session.pendingForms ?? 0) > 0
     )
@@ -546,6 +544,7 @@ export class AttemptAdvance {
         ["audit", "reconcile", "cancel"],
         unchanged ? previousHold : undefined,
         observation,
+        { kind: "worker-background", attemptID: attempt.id },
       )
       this.backgroundWait(plan, attempt, session, backgroundReason, fence)
       return true
@@ -609,6 +608,7 @@ export class AttemptAdvance {
       ["audit", "reconcile", "cancel"],
       this.terminalWorkerObservation(attempt, session),
       observation,
+      backgroundReason ? { kind: "worker-background", attemptID: attempt.id } : undefined,
     )
     if (!backgroundReason)
       await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation)
@@ -633,10 +633,14 @@ export class AttemptAdvance {
         ["audit", "reconcile", "cancel"],
         this.terminalWorkerObservation(attempt, session),
         observation,
+        { kind: "worker-background", attemptID: attempt.id },
       )
       return
     }
-    this.hold(plan, backgroundReason, ["audit", "reconcile", "cancel"], undefined, observation)
+    this.hold(plan, backgroundReason, ["audit", "reconcile", "cancel"], undefined, observation, {
+      kind: "worker-background",
+      attemptID: attempt.id,
+    })
     this.backgroundWait(plan, attempt, session, backgroundReason, fence)
   }
 

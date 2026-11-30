@@ -75,6 +75,8 @@ export type HostSession = {
    */
   runningShells?: number
   activeChildren?: number
+  /** Native jobs still running or awaiting result consumption, independent of location loading. */
+  pendingJobs?: number
   /**
    * Last time a running shell's output grew: the newest modification time of the output files
    * of this worker's running shells (their start when the file cannot be read). A shell that
@@ -267,3 +269,14 @@ export type SteerWorkerInput = {
 }
 /** `seen` is the first completed step after the message and when that step began. */
 export type SteeredMessage = { seen?: { messageID: string; at: number } }
+
+/** Foreground idleness does not settle delegated work or its undelivered result. */
+export function workerHasBackgroundWork(
+  session: Pick<HostSession, "runningShells" | "activeChildren" | "pendingJobs">,
+): boolean {
+  return (
+    (session.runningShells ?? 0) > 0 ||
+    (session.activeChildren ?? 0) > 0 ||
+    (session.pendingJobs ?? 0) > 0
+  )
+}

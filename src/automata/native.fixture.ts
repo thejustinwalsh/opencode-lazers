@@ -15,7 +15,7 @@ import { Effect, Layer, Scope, Stream } from "effect"
 // The SDK exports no in-process server; the host it builds one from is internal to the pinned version.
 import { EmbeddedHost } from "../../node_modules/@opencode/sdk/dist/internal/host.js"
 import { installIntegrationReviewSchema } from "../runner/integration-review/schema.ts"
-import type { NativeInboxClient } from "../runner/native.ts"
+import { nativeHost, type NativeInboxClient } from "../runner/native.ts"
 import { sharedScheduler } from "../runner/scheduler-coordinator.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { TaskRepository } from "../storage.ts"
@@ -128,7 +128,14 @@ async function model(body: Body): Promise<Response> {
         ? call("read", { path: join(nested, "x.txt") })
         : say("cut", "length")
     case "shell":
-      if (!tool) return call("shell", { command: "sleep 1; echo SHELL-DONE", background: true })
+      if (!tool)
+        return call("shell", {
+          command:
+            step === "runner-jobs"
+              ? `while [ ! -f '${go}' ]; do sleep 0.05; done; echo SHELL-DONE`
+              : "sleep 1; echo SHELL-DONE",
+          background: true,
+        })
       return /SHELL-DONE\\+n|cancelled/i.test(JSON.stringify(body.messages.at(-1)))
         ? say("FINAL")
         : say("interim")
@@ -578,6 +585,31 @@ switch (step) {
     await until(() => calls("person") > 0)
     await until(() => !claimed())
     finish(own)
+    break
+  }
+  case "runner-jobs": {
+    const { engine } = engineOf()
+    await start(engine)
+    const sessionID = run().session_id
+    await until(
+      async () =>
+        (await client.session.get({ sessionID })).outcome === "succeeded" &&
+        (await client.experimental.job.list({ sessionID })).length > 0,
+    )
+    const runner = nativeHost(ctx!, repository, {
+      discover: async () => ({ url: "https://embedded.localhost", auth: undefined }),
+      make: () => client as unknown as NativeInboxClient,
+      processID: () => process.pid,
+    })
+    const before = await runner.session(sessionID)
+    writeFileSync(go, "release job")
+    await until(ended)
+    const after = await runner.session(sessionID)
+    finish({
+      before: { pendingJobs: before?.pendingJobs, outcome: before?.outcome ?? null },
+      after: { pendingJobs: after?.pendingJobs, outcome: after?.outcome },
+      result: run().result,
+    })
     break
   }
   case "natural": {

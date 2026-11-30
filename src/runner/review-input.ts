@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { isWorkerAgent } from "./worker-agent.ts"
 import { z } from "zod"
@@ -147,7 +148,7 @@ export function observeReviewInput(worker: HostSession, binding: ReviewInputBind
   const review = reviewMetadata(message, binding)
   if (!review)
     throw new Error("Native input is not a confirmed same-task, same-attempt review input")
-  if ((worker.runningShells ?? 0) !== 0 || (worker.activeChildren ?? 0) !== 0)
+  if (workerHasBackgroundWork(worker))
     throw new Error("Review input requires a worker with no running shells or child sessions")
 
   return {

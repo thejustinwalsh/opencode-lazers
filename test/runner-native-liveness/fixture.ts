@@ -39,6 +39,8 @@ export type NativeLivenessFixtureOptions = {
   }>
   /** Other native sessions by ID, e.g. children of the worker. */
   sessions?: Record<string, { parentID?: string; directory: string }>
+  jobs?: unknown[]
+  jobsError?: Error
   messages?: unknown[]
   /** Runs as the host serves a current-turn page: a change that lands between the bracketing reads. */
   onTurnRead?: () => void
@@ -84,6 +86,14 @@ export function nativeLivenessFixture(options: NativeLivenessFixtureOptions = {}
     clients++
     const clientNumber = clients
     return {
+      experimental: {
+        job: {
+          list: async () => {
+            if (options.jobsError) throw options.jobsError
+            return options.jobs ?? []
+          },
+        },
+      },
       server: {
         info: async () => {
           identityReads++

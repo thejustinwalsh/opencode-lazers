@@ -15,6 +15,7 @@ type NativeWorkerActivity = {
   locationPendingForms: number
   locationPendingPermissions: number
   runningShells: number
+  pendingJobs?: number
 }
 type IntegratedWorkerRetirement = Parameters<NonNullable<RunnerHost["retireIntegratedWorker"]>>[0]
 
@@ -86,6 +87,7 @@ export function nativeWorkerHasUnsettledActivity(
     inventory.pendingInput ||
     inventory.locationPendingForms ||
     inventory.locationPendingPermissions ||
-    inventory.runningShells
+    inventory.runningShells ||
+    (inventory.pendingJobs ?? 0)
   )
 }

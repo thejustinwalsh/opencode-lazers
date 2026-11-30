@@ -223,9 +223,8 @@ export class AutomataEngine {
       const seen = await host.observe(run.session_id)
       const admitted =
         seen.found &&
-        (seen.busy ||
-          seen.pending.some((input) => input.id === run.message_id) ||
-          (seen.busyAt !== undefined && seen.busyAt >= promptedAt))
+        (seen.pending.some((input) => input.id === run.message_id) ||
+          (await host.took(run.session_id, run.message_id)))
       if (!admitted) return fail(`The session could not be prompted: ${message(error)}`)
     }
     return store.move(run.id, "launching", "running", {

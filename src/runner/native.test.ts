@@ -83,6 +83,7 @@ function nativeRevalidationHost(
   let sessionReads = 0
   const locationReads: Array<{ kind: string; requested: string; returned: string }> = []
   const nativeClient = {
+    experimental: { job: { list: async () => [] } },
     server: { info: async () => ({ pid: 42, version: "2.2.5" }) },
     session: {
       message: {
@@ -953,6 +954,7 @@ function nativeOutcomeFixture(options: {
   const messageQueries: { sessionID?: string; cursor?: string; order?: string; limit?: number }[] =
     []
   const client = {
+    experimental: { job: { list: async () => [] } },
     server: { info: async () => ({ pid: options.pid ?? 42, version: "2.2.5" }) },
     session: {
       get: async (input?: { sessionID?: string }) => ({
@@ -2401,4 +2403,58 @@ test("a steered worker message keeps its own description and metadata, never res
   session.attempt = "another"
   await expect(host.steerWorker!(input)).rejects.toThrow("not the owned worker attempt")
   expect(sent).toHaveLength(1)
+})
+
+test("native job results prevent false completion even when the location is unloaded", async () => {
+  for (const unloadedLocation of [false, true]) {
+    const options = {
+      unloadedLocation,
+      idle: DateTime.nowUnsafe(),
+      jobs: [{ id: "job_result", sessionID: "ses_worker", kind: "shell", status: "completed" }],
+    }
+    const f = nativeLivenessFixture(options)
+    const before = await f.host.session("ses_worker")
+    expect(before).toMatchObject({ busy: false, pendingInput: false, pendingJobs: 1 })
+    expect(before?.outcome).toBeUndefined()
+    if (unloadedLocation) expect(f.locationReads).toEqual([])
+    options.jobs.length = 0
+    expect(await f.host.session("ses_worker")).toMatchObject({
+      pendingJobs: 0,
+      outcome: "succeeded",
+    })
+  }
+})
+
+test("an unreadable native job ledger is retried, never reported as idle", async () => {
+  const options = {
+    idle: DateTime.nowUnsafe(),
+    jobsError: new Error("job ledger disconnected") as Error | undefined,
+  }
+  const f = nativeLivenessFixture(options)
+  await expect(f.host.session("ses_worker")).rejects.toThrow("job ledger disconnected")
+  options.jobsError = undefined
+  expect(await f.host.session("ses_worker")).toMatchObject({ pendingJobs: 0, outcome: "succeeded" })
+})
+
+test("an undelivered job result does not fabricate active foreground execution", async () => {
+  const f = nativeLivenessFixture({
+    idle: DateTime.nowUnsafe(),
+    active: { ses_worker: { type: "running" } },
+    jobs: [{ id: "job_result", sessionID: "ses_worker", kind: "shell", status: "completed" }],
+    messages: [
+      { id: "msg_user", type: "user", text: "Work" },
+      {
+        id: "msg_done",
+        type: "assistant",
+        finish: "stop",
+        time: { created: 1, completed: 2 },
+        content: [],
+      },
+    ],
+  })
+  expect(await f.host.session("ses_worker")).toMatchObject({
+    busy: false,
+    pendingJobs: 1,
+    outcome: undefined,
+  })
 })

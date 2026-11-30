@@ -1,3 +1,4 @@
+import type { PlanWait } from "./plan-machine.ts"
 import { fingerprint } from "../identity.ts"
 import { holdActions } from "./hold-actions.ts"
 import type { AdoptionExecution } from "./adoption-execution.ts"
@@ -80,14 +81,15 @@ export class RuntimeJournal {
     requestedActions: readonly string[] = ["audit", "reconcile", "cancel"],
     workerObservation?: TerminalWorkerHold,
     observationFence?: WorkerObservationFence,
+    waitFor?: PlanWait,
   ) {
     // A hold advertises every action that unblocks its reason.
     const allowedActions = holdActions(reason, requestedActions)
     const currentObservation = this.store.atomic((db) => {
       if (observationFence && !this.workerObservationCurrent(observationFence)) return false
       const current = db
-        .query<{ state: string; reason: string | null }, [string]>(
-          "SELECT state,reason FROM runner_plans WHERE id=?",
+        .query<{ state: string; reason: string | null; wait_context: string | null }, [string]>(
+          "SELECT state,reason,wait_context FROM runner_plans WHERE id=?",
         )
         .get(plan.id)
       if (!current) throw new Error("Plan not found")
@@ -98,12 +100,14 @@ export class RuntimeJournal {
           `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id IS NULL AND event='BLOCKED' ORDER BY id DESC LIMIT 1`,
         )
         .get(plan.id)
+      let previousWait: unknown
       let previousObservation: unknown
       try {
         previousObservation = previousBlocked
           ? (JSON.parse(previousBlocked.payload) as { workerObservation?: unknown })
               .workerObservation
           : undefined
+        previousWait = current.wait_context ? JSON.parse(current.wait_context) : undefined
       } catch {
         previousObservation = undefined
       }
@@ -112,13 +116,24 @@ export class RuntimeJournal {
           ? JSON.stringify(previousObservation) !== JSON.stringify(workerObservation)
           : previousObservation !== undefined
       const changedReason = current.state !== "blocked" || current.reason !== reason
-      if (!observationChanged && !changedReason) return true
+      if (
+        !observationChanged &&
+        !changedReason &&
+        JSON.stringify(previousWait) === JSON.stringify(waitFor)
+      )
+        return true
       db.query(
         "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'blocked'),reason=?,version=version+1 WHERE id=?",
       ).run(reason, plan.id)
+      if (waitFor)
+        db.query("UPDATE runner_plans SET wait_context=? WHERE id=?").run(
+          JSON.stringify(waitFor),
+          plan.id,
+        )
       this.store.record(plan.id, null, "BLOCKED", {
         reason,
         ...(workerObservation ? { workerObservation } : {}),
+        ...(waitFor ? { waitFor } : {}),
       })
       this.outcome(plan.id, { status: "blocked", reason, allowedActions }, true)
       return true

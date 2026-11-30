@@ -58,7 +58,7 @@ Before this change, `src/` contained no `AGENTS.md`. The files below give neares
 | `src/verification`     |           23 | `src/verification/AGENTS.md`     |
 | `src/webgpu`           |           87 | `src/webgpu/AGENTS.md`           |
 
-There are **28 source guidance files, 1642 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` names the shared Stop/input ownership helpers and pinned native tests. Its 70 words replace the earlier candidate guidance; it contains no review history.
+There are **28 source guidance files, 1636 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` names the shared Stop/input ownership helpers and pinned native tests. Its 70 words replace the earlier candidate guidance; it contains no review history.
 
 Distinct nested guidance: `runner/plan-workspace`, `runner/integration-review`, `runner/cleanup`, `audit/test-quality`. All other nested directories inherit. `details`, `review`, `fixtures`, `personas`, `guidance` and `studies` need no duplicated lifecycle policy. `budget`, `managed-usage`, `observability`, `events`, and `transcript-meta` inherit host/data rules and retain their existing typed contracts.
 
@@ -70,6 +70,6 @@ Historical snag coverage: current-authority recovery and integration (`runner`);
 
 A misleading `progress/session-owners.ts` comment was corrected: assignment caching supports attempt attribution, not eligibility for all-agent native capture. This is documentation only; capture behavior did not change.
 
-## Remaining checks
+## Current disposition
 
-Automata corrections and native regression checks are in progress in `feat/automata`; this audit does not close them. Main’s associated cancellation/scope corrections pass 120 relevant tests and `bun run verify`; the durable pinned-native planning probe confirms claim drain, preserved foreign workers and zero cancelled-prompt model calls. The existing runner's unloaded-location inventory assumption also needs a targeted native check before broadening its isolated-worktree semantics; the Automata reproduction alone does not prove every runner path fails. No new blocker or gate is added for that investigation.
+Automata is integrated. Its [regular Desktop observation](automata/live-desktop-20261130.md) records manual and scheduled artifact updates and cleanup. The [runner correction](state-machine-foundation-20261130.md) adds native job/result facts to idle decisions and typed current wait context to recovery. Existing plans upgrade without rewriting their history. The earlier unloaded-location assumption is no longer used as proof that delegated work ended.

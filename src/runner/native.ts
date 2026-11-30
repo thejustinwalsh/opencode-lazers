@@ -171,6 +171,7 @@ type NativeWorkerObservation = {
   forms: string
   shells: string
   runningShells: number
+  pendingJobs: number
   /** Newest output-file modification of the running shells; their start when unreadable. */
   shellOutputAt: number | undefined
 }
@@ -246,8 +247,8 @@ async function workerObservation(
   confirmedAbsent = false,
 ): Promise<NativeWorkerObservation> {
   // Location-scoped reads boot an unloaded location (plugin instantiation,
-  // watchers) and it is evicted right after. A location that is not loaded has no
-  // permission requests, forms or shells, so read them only when it is loaded.
+  // watchers) and it is evicted right after. Read location-local inventories only
+  // while loaded; unfinished native jobs are read independently below.
   // A host that cannot list loaded locations cannot prove the location is idle:
   // inspect it, never report a false idle.
   const loadedLocations =
@@ -260,6 +261,12 @@ async function workerObservation(
       loadedLocations.some((location) => resolve(location.directory) === resolve(directory)))
   if (inspectLocation && requireLocationShells && typeof client.shell?.list !== "function")
     throw new Error("Native worker location shell inventory is unavailable")
+  // Native jobs outlive a foreground turn and can retain an undelivered result in an unloaded
+  // location. Read them before the inbox: consumption moves a result from this ledger to input.
+  const jobs = await client.experimental.job.list({ sessionID }).catch((error: unknown) => {
+    if (confirmedAbsent && isMissingNativeSession(error, sessionID)) return []
+    throw error
+  })
   const [active, inbox, permissions, forms, shells] = await Promise.all([
     client.session.active(),
     client.session.inbox.list({ sessionID }).catch((error: unknown) => {
@@ -282,6 +289,7 @@ async function workerObservation(
       : Promise.resolve(undefined),
   ])
   if (
+    !Array.isArray(jobs) ||
     !active ||
     typeof active !== "object" ||
     Array.isArray(active) ||
@@ -340,6 +348,7 @@ async function workerObservation(
     forms: formIDs.join("\n"),
     shells: shellEntries.sort().join("\n"),
     runningShells,
+    pendingJobs: jobs.length,
     shellOutputAt: outputTimes.length ? Math.max(...outputTimes) : undefined,
   }
 }
@@ -654,6 +663,7 @@ function hostSessionView(input: {
     | { inputID: string | null; state: "pending" | "completed" | "interrupted" | "unknown" }
     | undefined
   runningShells: number
+  pendingJobs: number
   activeChildren: number
   shellOutputAt: number | undefined
   idleAt: number
@@ -684,6 +694,7 @@ function hostSessionView(input: {
     ...(turn ? { turn } : {}),
     runningShells: input.runningShells,
     activeChildren: input.activeChildren,
+    pendingJobs: input.pendingJobs,
     ...(input.shellOutputAt === undefined ? {} : { shellOutputAt: input.shellOutputAt }),
     ...(idleAt ? { idleAt } : {}),
     // Last model activity: request start or completion, whichever is later.
@@ -985,6 +996,7 @@ export function nativeHost(
         activeSessionLineage(client, id, latest.location.directory),
       )
       const activeChildren = lineage.activeDescendants.length
+      const pendingJobs = Math.max(before.pendingJobs, after.pendingJobs)
       // `session.active()` can keep listing a session whose execution is gone
       // (a hung turn that was interrupted). It is contradicted when nothing else
       // holds the worker and its newest turn already completed.
@@ -1029,7 +1041,7 @@ export function nativeHost(
           }
         : undefined
       const outcome =
-        active || pendingInput || pendingInteraction || observationUnstable
+        active || pendingInput || pendingInteraction || observationUnstable || pendingJobs > 0
           ? undefined
           : interrupted
             ? "interrupted"
@@ -1051,6 +1063,7 @@ export function nativeHost(
         turn,
         runningShells,
         activeChildren,
+        pendingJobs,
         shellOutputAt: outputTimes.length ? Math.max(...outputTimes) : undefined,
         idleAt,
         busyAt,
@@ -1421,7 +1434,7 @@ export function nativeHost(
       await assertOwnedWorker(input, "Stranded input target is not the owned worker attempt")
       const client = await connectedClient()
       const worker = await observeWorker(client, input.sessionID, input.directory)
-      if (worker.active || worker.runningShells > 0)
+      if (worker.active || worker.runningShells > 0 || worker.pendingJobs > 0)
         throw new Error("Worker is running; its inbox is not stranded")
       const cancelled: string[] = []
       for (const entry of await runNative(client, () =>

@@ -1282,3 +1282,22 @@ test("a later root input keeps its cut-off restart claim when the old Stop settl
   expect(session.cutOff).toBe(true)
   expect(f.store.run(run.id)!.state).toBe("cancelled")
 })
+
+test("a failed prompt does not adopt another input's active turn", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const create = f.host.create.bind(f.host)
+  f.host.create = async (input) => {
+    await create(input)
+    const session = f.host.sessions.get(input.id)!
+    session.busy = true
+    session.busyAt = NINE + 1
+    session.messages.push({ id: "other-person-input", text: "Unrelated work" })
+  }
+  f.host.fail.prompt = "not admitted"
+  const run = await dispatch(f, id)
+  expect(run.state).toBe("failed")
+  expect(run.error).toContain("not admitted")
+  expect(f.host.sessions.get(run.session_id)?.busy).toBe(true)
+  expect(f.host.calls).not.toContain(`interrupt ${run.session_id}`)
+})

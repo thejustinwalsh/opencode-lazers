@@ -7,7 +7,7 @@ import type { NativeInboxClient, NativeInboxDependencies } from "../native.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { TaskRepository } from "../../storage.ts"
 
-type NativeWorkerActivity = "input" | "form" | "permission" | "shell" | "child"
+type NativeWorkerActivity = "input" | "form" | "permission" | "shell" | "child" | "job"
 
 test("native cleanup resolves a changed session project ID through the exact project registry record", async () => {
   const projectDirectory = mkdtempSync(join(tmpdir(), "lazers-native-cleanup-project-"))
@@ -81,6 +81,12 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
   })
   let projectCanonical = projectDirectory
   const client = {
+    experimental: {
+      job: {
+        list: async () =>
+          injectedActivity === "job" ? [{ id: "pending-result", status: "completed" }] : [],
+      },
+    },
     server: { info: async () => ({ pid: 42, version: "2.3.0" }) },
     project: {
       list: async () => {
@@ -205,7 +211,7 @@ test("native integrated-worker retirement accepts project-ID drift only for the 
 
     projectCanonical = projectDirectory
     for (const lookup of [1, 2]) {
-      for (const activity of ["input", "form", "permission", "shell", "child"] as const) {
+      for (const activity of ["input", "form", "permission", "shell", "child", "job"] as const) {
         archived = false
         busy = false
         projectLookups = 0

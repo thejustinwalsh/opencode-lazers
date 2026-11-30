@@ -176,7 +176,31 @@ test("terminal verification waits for active foreground, exact input completion,
   // The hold clears on the next tick once the host observes no live activity.
   worker.runningShells = 0
   worker.activeChildren = 0
-  await settleVerification(f.runtime)
+  worker.pendingJobs = 1
+  await f.runtime.tick()
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("blocked")
+  expect(f.store.plan(f.receipt.planID)?.reason).toContain("1 background job")
+  expect(
+    f.store.effects(f.receipt.planID).some((effect) => effect.kind.startsWith("verify:")),
+  ).toBe(false)
+  // Result consumption clears the same XState hold; no new worker or manual resume.
+  worker.pendingJobs = 0
+  // Presentation changes cannot strand the typed current wait after restart.
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_plans SET reason=? WHERE id=?")
+      .run("Waiting for the native result", f.receipt.planID),
+  )
+  const restarted = new TaskRuntime(f.store, f.host, "project")
+  try {
+    await f.runtime.stop()
+    f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
+    await restarted.tick()
+    expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
+    await drive(restarted)
+  } finally {
+    await restarted.stop()
+  }
   expect(f.store.plan(f.receipt.planID)?.state).toBe("accepted")
   expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
   expect(

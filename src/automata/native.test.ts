@@ -202,3 +202,11 @@ describe("Stop captures a native child's current assignment", () => {
     })
   })
 })
+
+test("runner idle decisions include native delegated work until result consumption", async () => {
+  expect(await processes("shell")("runner-jobs")).toMatchObject({
+    before: { pendingJobs: 1, outcome: null },
+    after: { pendingJobs: 0, outcome: "succeeded" },
+    result: "FINAL",
+  })
+})

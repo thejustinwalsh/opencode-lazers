@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
 import type { HostSession } from "./host.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
@@ -136,8 +137,8 @@ export class Cancellation {
   ): Promise<boolean> {
     let session = await this.host.session(attempt.session_id)
     if (!session) return !this.cancelMissingWorker(plan, attempt, fence)
-    if (session.archived && !session.busy) {
-      // An archived session can never run again: it counts as stopped.
+    if (session.archived && !session.busy && !workerHasBackgroundWork(session)) {
+      // Archive is presentation state; only a quiet archived session counts as stopped.
       this.store.fenced(this.owner, fence, () =>
         this.store.recordOnce(plan.id, attempt.task_id, "CANCEL_WORKER_ARCHIVED", {
           attemptID: attempt.id,

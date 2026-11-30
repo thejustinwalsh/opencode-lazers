@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "./host.ts"
 import type { Database } from "bun:sqlite"
 import { join } from "node:path"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
@@ -573,11 +574,7 @@ export class TakeoverExecution {
     const attempt = this.worker(row)!
     if (this.cancelForAccepted(row)) return
     const session = await host.session(attempt.session_id)
-    const busy = Boolean(
-      session &&
-      !session.archived &&
-      (session.busy || (session.runningShells ?? 0) > 0 || (session.activeChildren ?? 0) > 0),
-    )
+    const busy = Boolean(session && (session.busy || workerHasBackgroundWork(session)))
     if (busy) {
       if (payload.stopDeadline === undefined) {
         payload = { ...payload, stopDeadline: now() + this.stopWaitMs }

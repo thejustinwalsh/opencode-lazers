@@ -1,3 +1,4 @@
+import { workerHasBackgroundWork } from "../host.ts"
 import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { existsSync } from "node:fs"
 import { ModelMappingStore } from "../../models/mapping-store.ts"
@@ -50,8 +51,7 @@ export function reviewSessionUnsettled(session: HostSession) {
     session.pendingPermissions ||
     session.pendingForms ||
     session.observationUnstable ||
-    session.runningShells ||
-    session.activeChildren,
+    workerHasBackgroundWork(session),
   )
 }
 
