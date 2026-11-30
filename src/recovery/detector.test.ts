@@ -83,16 +83,20 @@ test("each rule advises one action from the recovery vocabulary and names the to
     "steer",
     expect.stringContaining("lz-checkpoint-recovery-worker"),
   ])
-  // The same failure after more spend is advice to take over.
-  expect(evaluate({ verifyFailures: 1, tokens: t.verifyTakeoverTokens })[0]).toMatchObject({
-    action: "takeover",
-    because: expect.stringContaining("lz-request-handoff"),
+  // Size never recommends a takeover: it asks the Architect to look and name the cause.
+  expect(evaluate({ verifyFailures: 1, tokens: 140_000_000 })[0]).toMatchObject({
+    ruleID: "verify-rounds-repeated",
+    action: "steer",
   })
-  expect(evaluate({ repairsAndResumes: 3, tokens: t.repairCycleTokens })[0]?.because).toContain(
-    "takeover-submit",
-  )
-  expect(evaluate({ reopenedAfterAccept: 3 })[0]?.action).toBe("takeover")
-  expect(evaluate({}, { tokensWithoutFileChange: 13_000_000 })[0]?.action).toBe("takeover")
+  for (const sized of [
+    evaluate({ repairsAndResumes: 3, tokens: t.repairCycleTokens })[0],
+    evaluate({ reopenedAfterAccept: 3 })[0],
+    evaluate({}, { tokensWithoutFileChange: 13_000_000 })[0],
+    evaluate({ tokens: t.tokens })[0],
+  ]) {
+    expect(sized?.action).toBe("assess")
+    expect(sized?.because).toContain("name the cause")
+  }
   expect(evaluate({}, { trailingToolFailures: 6 })[0]).toMatchObject({ action: "steer" })
   expect(evaluate({}, { callsWithoutFileChange: 200 })[0]?.action).toBe("steer")
   expect(evaluate({ interruptions: 3 })[0]?.action).toBe("acknowledge")

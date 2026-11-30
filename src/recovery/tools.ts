@@ -1,9 +1,10 @@
+import { deliverCheckpoint, type SteerWorker } from "./checkpoint-delivery.ts"
+import { readRecoveryBrief } from "./brief.ts"
 import { precedesInSession, type HostMessageClient } from "../core/host-messages.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Tool } from "@opencode/schema/tool"
 import { Session } from "@opencode/schema/session"
-import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect } from "effect"
 import { z } from "zod"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
@@ -54,14 +55,16 @@ function output(value: unknown) {
   return { content: JSON.stringify(value ?? null), output: value ?? null }
 }
 
-function safeMessage(error: unknown): string {
-  return String(error).slice(0, 500)
-}
-
 export function registerRecoveryTools(
   ctx: RecoveryContext,
   repository: TaskRepository,
   messages: HostMessageClient,
+  runtime: {
+    /** Steers the attempt's own running worker; never starts an idle one. */
+    steer: SteerWorker
+    /** Look at the new record now instead of at the next reconciliation. */
+    wake: () => void
+  },
 ) {
   const store = new HandoffStore(repository)
   /**
@@ -94,11 +97,12 @@ export function registerRecoveryTools(
     editor.add({
       name: "lz-inspect-recovery",
       description:
-        "Read bounded, source-attached recovery concerns, evidence boundaries and Architect decisions for one exact attempt. This is read-only: it does not prompt a worker, change execution, or mark acceptance.",
+        "Read an attempt's recovery concerns and decisions (paged with cursor). For an Architect it also gives the task's recovery brief (failing checks, corrections and their results, the worker's account) and its recovery history, paged with historyCursor. Read-only: it does not prompt a worker, change execution, or mark acceptance.",
       input: z.strictObject({
         attemptID: z.uuid(),
         limit: concernLimit,
         cursor: z.string().optional(),
+        historyCursor: z.string().optional(),
       }),
       output: z.unknown(),
       options: { codemode: true, permission: "lz-inspect-recovery" },
@@ -110,7 +114,26 @@ export function registerRecoveryTools(
             action: "lz-inspect-recovery",
             resources: ["*"],
           })
-          .pipe(busy(() => output(store.readConcerns(input, actor(call))))),
+          .pipe(
+            busy(() => {
+              const { historyCursor, ...page } = input
+              const caller = actor(call)
+              const concerns = store.readConcerns(page, caller)
+              if (!concerns || caller.role !== "architect") return output(concerns)
+              const history = store.readControlHistory(
+                {
+                  attemptID: input.attemptID,
+                  limit: input.limit,
+                  ...(historyCursor ? { cursor: historyCursor } : {}),
+                },
+                caller,
+              )
+              const brief = repository.read((db) =>
+                readRecoveryBrief(db, repository.projectDirectory, concerns.source, Date.now()),
+              )
+              return output({ ...concerns, brief, history })
+            }),
+          ),
     })
 
     editor.add({
@@ -180,7 +203,7 @@ export function registerRecoveryTools(
     editor.add({
       name: "lz-checkpoint-recovery-worker",
       description:
-        "Prepare and steer one immutable checkpoint to the exact current admitted worker for the selected concern. It asks the worker to continue the same task and workspace; admission is not consumption or response, and uncertain delivery is never resent.",
+        'Steer one checkpoint to the exact current worker for the selected concern; the worker continues the same task and workspace and an idle worker is not started. intent "status" asks for an account. intent "correction" gives a diagnosis: state in guidance what is wrong, what approach must change, the existing APIs or tests to use and the remaining outcome, and name in check the exact command that will show improvement; the same check failing again after a change returns to you for assessment. Admission is not proof it was read, and uncertain delivery is never resent.',
       input: ignoreLegacyVersion(
         z.strictObject({
           ...RecoveryCheckpointInput.shape,
@@ -207,68 +230,14 @@ export function registerRecoveryTools(
                   if (prepared.status === "conflict") return output(prepared)
                   if (prepared.status === "replayed")
                     return output(store.checkpointStateForArchitect(requestID, caller))
-                  const command = store.claimCheckpointDelivery(prepared.record.requestID, caller)
-                  if (!command)
-                    return output(
-                      store.checkpointStateForArchitect(prepared.record.requestID, caller),
-                    )
-                  try {
-                    const session = await Effect.runPromise(
-                      ctx.session.get({ sessionID: Session.ID.make(command.source.sessionID) }),
-                    )
-                    if (
-                      session.id !== command.source.sessionID ||
-                      session.projectID !== command.source.projectID ||
-                      session.agent !== command.source.workerAgent ||
-                      session.location.directory !== command.source.workspace
-                    ) {
-                      const state = store.finishCheckpointDelivery(
-                        command.requestID,
-                        command.messageID,
-                        false,
-                        "Native session project, agent, or workspace no longer matches the source attempt.",
-                      )
-                      return output(state)
-                    }
-                    store.assertCheckpointTarget(command.requestID, caller)
-                    const admitted = await Effect.runPromise(
-                      ctx.session.synthetic({
-                        sessionID: Session.ID.make(command.source.sessionID),
-                        id: SessionMessage.ID.make(command.messageID),
-                        description: "LAZERS recovery checkpoint — continue in place",
-                        text: [
-                          "Architect checkpoint request (continue the same task and workspace; do not stop or surrender ownership):",
-                          `requestID: ${command.requestID}`,
-                          `concernID: ${command.concernID} version ${command.expectedVersion}`,
-                          `evidence boundary: ${command.evidenceBoundary.fromSequence}–${command.evidenceBoundary.throughSequence}`,
-                          command.guidance ??
-                            "Report concrete progress, current blockers, and the next useful approach.",
-                          "After reassessing the agreed outcome, use lz-respond-recovery-checkpoint with this requestID. A response is a report, not completion or proof of quiescence.",
-                        ].join("\n"),
-                        metadata: { lazersRecoveryCheckpoint: command.requestID },
-                        delivery: "steer",
-                      }),
-                    )
-                    return output(
-                      store.finishCheckpointDelivery(
-                        command.requestID,
-                        command.messageID,
-                        admitted.id === command.messageID,
-                        admitted.id === command.messageID
-                          ? undefined
-                          : "Native admission returned a different message identity; delivery remains unknown.",
-                      ),
-                    )
-                  } catch (error) {
-                    return output(
-                      store.finishCheckpointDelivery(
-                        command.requestID,
-                        command.messageID,
-                        false,
-                        `Native admission outcome is unknown: ${safeMessage(error)}`,
-                      ),
-                    )
-                  }
+                  return output(
+                    (await deliverCheckpoint(
+                      store,
+                      runtime.steer,
+                      prepared.record.requestID,
+                      caller,
+                    )) ?? store.checkpointStateForArchitect(prepared.record.requestID, caller),
+                  )
                 },
                 catch: (error) => new Tool.Error({ message: String(error) }),
               }),
@@ -318,16 +287,14 @@ export function registerRecoveryTools(
                     throw new Error(
                       "The exact checkpoint request is not observed before this response",
                     )
-                  return output(
-                    store.recordCheckpointResponse(
-                      {
-                        ...input,
-                        responseID: call.id,
-                      },
-                      caller,
-                      call.id,
-                    ),
+                  const receipt = store.recordCheckpointResponse(
+                    { ...input, responseID: call.id },
+                    caller,
+                    call.id,
                   )
+                  // The notice is read back from the stored response, so a lost wake loses nothing.
+                  if (receipt.status === "recorded") runtime.wake()
+                  return output(receipt)
                 },
                 catch: (error) => new Tool.Error({ message: String(error) }),
               }),

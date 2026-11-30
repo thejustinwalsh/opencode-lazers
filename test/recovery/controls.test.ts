@@ -11,6 +11,7 @@ import {
   HandoffStore,
 } from "../../src/recovery/handoff/store.ts"
 import { registerRecoveryTools } from "../../src/recovery/tools.ts"
+import type { SteerWorkerInput } from "../../src/runner/host.ts"
 import { TaskRepository } from "../../src/storage.ts"
 import { makeFixture, secondAttemptID } from "../trajectory/fixture.ts"
 
@@ -245,9 +246,27 @@ async function setup(
       },
     },
   }
+  const wakes: string[] = []
+  // The host's steering operation: it reads the session, confirms the target, then sends.
+  const steer = async (input: SteerWorkerInput) => {
+    await Effect.runPromise(fakeContext.session.get({ sessionID: input.sessionID as never }))
+    input.confirm?.()
+    await Effect.runPromise(
+      fakeContext.session.synthetic({
+        sessionID: input.sessionID as never,
+        id: input.id as never,
+        text: input.text,
+      }),
+    )
+  }
   const register = (repository: TaskRepository = fixture.repository) =>
     Effect.runPromise(
-      Effect.scoped(registerRecoveryTools(fakeContext, repository, hostMessages as never)),
+      Effect.scoped(
+        registerRecoveryTools(fakeContext, repository, hostMessages as never, {
+          steer,
+          wake: () => void wakes.push("wake"),
+        }),
+      ),
     )
   await register()
   cleanup.push(() => fixture.close())
@@ -259,6 +278,7 @@ async function setup(
     reviewInputs,
     messages,
     listCalls,
+    wakes,
     register,
     invoke: async <T = unknown>(
       name: string,
@@ -451,6 +471,7 @@ test("registered controls preserve concern decisions, tracked same-worker checkp
   expect(f.listCalls.at(-1)).toEqual({ order: "desc", limit: 50, cursor: undefined })
   expect(f.listCalls).toHaveLength(2)
   expect(response.record.observedCallID).toBe(String(responseCall.id))
+  expect(f.wakes).toEqual(["wake"])
   expect(response.record.reportedBy.sessionID).toBe("ses-accepted")
   const completedCheckpoint = await f.invoke<CheckpointState>(
     "lz-checkpoint-recovery-worker",
@@ -1434,6 +1455,59 @@ test("stale concern versions, foreign workers, and replacement attempts cannot s
     f.invoke("lz-checkpoint-recovery-worker", checkpointInput, architect("replacement-try")),
   ).rejects.toThrow("replaced")
   expect(f.syntheticCalls).toHaveLength(0)
+})
+
+test("an Architect's inspection carries the brief and paged history; a worker's does not", async () => {
+  const f = await setup()
+  const concernID = crypto.randomUUID()
+  await f.invoke(
+    "lz-record-recovery-concern",
+    {
+      requestID: "brief-concern",
+      concernID,
+      sourceAttemptID: secondAttemptID,
+      ruleID: "stalled",
+      reason: "The same check fails.",
+      evidenceBoundary: { fromSequence: 1, throughSequence: 2 },
+      evidence: [{ kind: "trajectory", reference: "attempt:current" }],
+    },
+    architect("brief-concern"),
+  )
+  await f.invoke(
+    "lz-checkpoint-recovery-worker",
+    {
+      requestID: "brief-correction",
+      attemptID: secondAttemptID,
+      concernID,
+      evidenceBoundary: { fromSequence: 1, throughSequence: 2 },
+      guidance: "Regenerate the fixture.",
+      intent: "correction",
+      check: { command: "bun test src/a.test.ts" },
+    },
+    architect("brief-correction"),
+  )
+  expect(f.syntheticCalls[0]?.text).toContain("Regenerate the fixture.")
+  expect(f.syntheticCalls[0]?.text).toContain("bun test src/a.test.ts")
+  const page = await f.invoke<{
+    brief: { corrections: { requestID: string; result: string; delivery: string }[] }
+    history: { events: { kind: string }[]; nextCursor: string | null }
+  }>("lz-inspect-recovery", { attemptID: secondAttemptID, limit: 1 }, architect("brief-read"))
+  expect(page.brief.corrections).toMatchObject([
+    { requestID: "brief-correction", result: "unseen", delivery: "admitted" },
+  ])
+  expect(page.history.events.map((event) => event.kind)).toEqual(["checkpoint-admitted"])
+  const older = await f.invoke<typeof page>(
+    "lz-inspect-recovery",
+    { attemptID: secondAttemptID, historyCursor: page.history.nextCursor! },
+    architect("brief-older"),
+  )
+  expect(older.history.events.at(-1)?.kind).toBe("concern-recorded")
+  const own = await f.invoke<object>(
+    "lz-inspect-recovery",
+    { attemptID: secondAttemptID },
+    worker("brief-worker"),
+  )
+  expect(Object.keys(own).toSorted()).toEqual(["concerns", "nextCursor", "source"])
 })
 
 test("permission denial occurs before recovery reads and does not prompt", async () => {

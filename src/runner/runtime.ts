@@ -45,7 +45,8 @@ import { AdoptionExecution } from "./adoption-execution.ts"
 import { WorktreeCleanup } from "./worktree-cleanup.ts"
 import { OutcomeDelivery } from "./outcome-delivery.ts"
 import { RecoveryBundles } from "./recovery-bundle.ts"
-import { RecoveryDetector } from "../recovery/detector.ts"
+import { openConcerns, RecoveryDetector } from "../recovery/detector.ts"
+import { WorkerAccounts } from "../recovery/worker-accounts.ts"
 import { TakeoverExecution, takeoverAwareHost, type TakeoverResult } from "./takeover.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
 
@@ -171,6 +172,7 @@ export class TaskRuntime {
   private readonly outcomeDelivery: OutcomeDelivery
   private readonly recoveryBundles: RecoveryBundles
   private readonly recoveryDetector: RecoveryDetector
+  private readonly workerAccounts: WorkerAccounts
   private readonly takeovers: TakeoverExecution
   private readonly worktreeCleanup: WorktreeCleanup
   private readonly adoptionExecution: AdoptionExecution
@@ -476,10 +478,23 @@ export class TaskRuntime {
       outcomeDelivery: this.outcomeDelivery,
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
+    const recoveryError = (planID: string, taskID: string, error: unknown) => {
+      if (errorText(error).includes("Stale scheduler fence")) throw error
+      this.store.recordOnce(planID, taskID, "RECOVERY_BUNDLE_FAILED", {
+        error: errorText(error).slice(0, 300),
+      })
+    }
+    this.workerAccounts = new WorkerAccounts({
+      store: this.store,
+      handoff: new HandoffStore(this.store.repository),
+      host: this.host,
+      onError: recoveryError,
+    })
     this.recoveryDetector = new RecoveryDetector({
       store: this.store,
       handoff: new HandoffStore(this.store.repository),
       now: this.now,
+      onError: recoveryError,
       ...(options.workerSpendCeilingTokens === undefined
         ? {}
         : { spendCeilingTokens: options.workerSpendCeilingTokens }),
@@ -1288,19 +1303,31 @@ export class TaskRuntime {
       }
       // Stale failed or held work is handed to an Architect as one bundle, then delivered below.
       await sectionAsync("tick:recoveryBundle", async () => {
-        try {
-          this.recoveryDetector.evaluate(this.owner, fence)
-          await this.recoveryBundles.reconcile(fence)
-        } catch (error) {
-          if (errorText(error).includes("Stale scheduler fence")) throw error
-          const anchorID = this.store.anchorPlanID()
-          if (anchorID)
-            this.store.fenced(this.owner, fence, () =>
-              this.store.recordOnce(anchorID, null, "RECOVERY_BUNDLE_FAILED", {
-                error: errorText(error).slice(0, 300),
-              }),
-            )
+        // Each step stands alone: one that fails is recorded and the rest still run.
+        const step = async (run: () => unknown) => {
+          try {
+            await run()
+          } catch (error) {
+            if (errorText(error).includes("Stale scheduler fence")) throw error
+            const anchorID = this.store.anchorPlanID()
+            if (anchorID)
+              this.store.fenced(this.owner, fence, () =>
+                this.store.recordOnce(anchorID, null, "RECOVERY_BUNDLE_FAILED", {
+                  error: errorText(error).slice(0, 300),
+                }),
+              )
+          }
         }
+        // What workers have seen comes first: the rules read it. The account is asked for last,
+        // and the notice does not wait for it.
+        await step(() => this.workerAccounts.observe())
+        await step(() => this.recoveryDetector.evaluate(this.owner, fence))
+        const concerns = this.store.read((db) =>
+          openConcerns(db, this.directory, { healthChecks: true }),
+        )
+        await step(() => this.recoveryBundles.raiseHealthChecks(fence, concerns))
+        await step(() => this.recoveryBundles.reconcile(fence))
+        await step(() => this.workerAccounts.request(concerns))
       })
       // Notices held for a retryable reason are tried again soon, not at the next full interval.
       if (await sectionAsync("tick:deliver", () => this.outcomeDelivery.deliver(fence)))

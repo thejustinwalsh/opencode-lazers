@@ -163,7 +163,6 @@ src/runner/takeover.ts:256 | all | runner_takeovers | takeovers of one attempt o
 src/runner/takeover.ts:268 | star | runner_takeovers | takeovers of one attempt or plan | SELECT * FROM runner_takeovers WHERE id=?
 src/runner/takeover.ts:305 | star | runner_takeovers | takeovers of one attempt or plan | SELECT * FROM runner_takeovers WHERE project_directory=? AND (attempt_id=? OR id=?) ORDER
 src/runner/takeover.ts:664 | star | runner_takeovers | takeovers of one attempt or plan | SELECT t.* FROM runner_takeovers t JOIN runner_attempts a ON a.id=t.attempt_id WHERE t.pro
-src/runner/takeover.ts:709 | all | runner_evidence | verification receipts of one attempt | SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification' ORDER BY rowid
 src/storage.ts:324 | all | task_changes | one row per project from an indexed aggregate | SELECT project_directory, MAX(id) AS newest FROM task_changes GROUP BY project_directory
 src/storage.ts:1156 | star | task_classifications | one row by request or review key | SELECT * FROM task_classifications WHERE project_directory=? AND request_id=?
 src/storage.ts:1209 | star | task_classifications | one row by request or review key | SELECT * FROM task_classifications WHERE project_directory=? AND request_id=?

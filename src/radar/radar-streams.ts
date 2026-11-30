@@ -102,7 +102,7 @@ export type WorkerAttempt = {
   task?: { state: string; reason: string | null; planState: string; planReason: string | null }
   concern?: {
     line: string
-    action?: "acknowledge" | "steer" | "takeover" | "cancel"
+    action?: "assess" | "acknowledge" | "steer" | "takeover" | "cancel"
     because?: string
   }
   takeover?: true
@@ -132,7 +132,7 @@ function summaryOf(
   }
 }
 
-const CONCERN_ACTIONS = new Set(["acknowledge", "steer", "takeover", "cancel"])
+const CONCERN_ACTIONS = new Set(["assess", "acknowledge", "steer", "takeover", "cancel"])
 
 /**
  * The stored concern (`task_schedule.concern`): its line, with the rule's recommended action and

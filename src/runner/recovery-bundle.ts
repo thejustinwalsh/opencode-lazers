@@ -8,7 +8,15 @@ import { holdFamily, holdActions, unblockingActions } from "./hold-actions.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { availablePlanCommands, planCommandProblem } from "./plan-commands.ts"
 import { messageID } from "./runtime-helpers.ts"
-import { openConcerns } from "../recovery/detector.ts"
+import { readRecoveryBrief, renderRecoveryBrief } from "../recovery/brief.ts"
+import { healthConcernID } from "../recovery/concern-id.ts"
+import { readCheckpoints } from "../recovery/corrections.ts"
+import {
+  HEALTH_CHECK_RULE,
+  isTakeoverAttempt,
+  openConcerns,
+  type OpenConcern,
+} from "../recovery/detector.ts"
 import { runbook } from "../guidance/index.ts"
 import { noticeMarker } from "./notice-marker.ts"
 import { addOutboxReceipt } from "./store.ts"
@@ -38,6 +46,7 @@ const RECOVERY_RETRY_MS = 5 * 60_000
 const RECOVERY_TEXT_ITEMS = 60
 
 export const RECOVERY_BUNDLE_STATUS = "recovery-bundle"
+export const HEALTH_CHECK_STATUS = "worker-health-check"
 export const RECOVERY_BUNDLE_EVENT = "RECOVERY_BUNDLE_RAISED"
 
 /**
@@ -120,6 +129,8 @@ const RecoveryItem = z.strictObject({
   actions: z.array(z.string()),
   reuse: RecoveryReuse,
   recommendation: RecoveryRecommendation,
+  /** What decides a live item, as the notice prints it; read when the notice is raised. */
+  brief: z.array(z.string()).optional(),
   /** The recorded concern behind a live item. */
   concern: z
     .strictObject({
@@ -149,6 +160,8 @@ export const RecoveryBundle = z.strictObject({
   staleAfterMs: z.number(),
   /** The outbox row this bundle replaces, when an earlier one was still open. */
   replaces: z.string().nullable(),
+  /** Items an earlier bundle already gave in full; this one only names them. */
+  told: z.array(z.string()).optional(),
   items: z.array(RecoveryItem),
 })
 export type RecoveryBundle = z.infer<typeof RecoveryBundle>
@@ -301,7 +314,7 @@ const OPEN_PLAN_STATES = new Set([
 
 export type RecoveryDeps = {
   store: RunnerStore
-  host: Pick<RunnerHost, "session">
+  host: Pick<RunnerHost, "session" | "outcomeInbox">
   directory: string
   projectID: string
   owner: string
@@ -452,14 +465,25 @@ export class RecoveryBundles {
   }
 
   /**
-   * Open worker concerns: the deterministic detector's findings that no Architect decision
-   * covers yet. They are live work, so they are listed whether or not the plan is idle.
+   * Worker concerns that need a decision: the detector's findings no Architect decision covers,
+   * and decided ones whose worker has answered since. They are live work, so they are listed
+   * whether or not the plan is idle.
    */
   private async concernItems(head: () => Promise<string | null>): Promise<RecoveryItem[]> {
     const { store } = this.deps
     const found: RecoveryItem[] = []
-    const concerns = store.read((db) => openConcerns(db, store.repository.projectDirectory))
-    for (const concern of concerns) {
+    const project = store.repository.projectDirectory
+    const { open, standing, decided } = store.read((db) => ({
+      open: new Set(openConcerns(db, project).map((concern) => concern.concernID)),
+      standing: openConcerns(db, project, { healthChecks: true }),
+      decided: openConcerns(db, project, { decided: true, healthChecks: true }),
+    }))
+    const concerns = [...standing, ...decided].flatMap((concern) => {
+      if (open.has(concern.concernID)) return [{ concern, answer: this.answerTo(concern) }]
+      const answer = this.answerAfterDecision(concern)
+      return answer ? [{ concern, answer }] : []
+    })
+    for (const { concern, answer } of concerns) {
       const plan = store.plan(concern.planID)
       const node = store.nodes(concern.planID).find((n) => n.task_id === concern.taskID)
       const task = store.repository.get(concern.taskID)
@@ -476,8 +500,12 @@ export class RecoveryBundles {
         ...(reference ? { reference } : {}),
       })
       found.push({
-        // A new version of the concern is a new decision; the same version is one notice.
-        key: fingerprint({ concernID: concern.concernID, version: concern.version }),
+        // A new version of the concern or a new answer is a new decision; otherwise one notice.
+        key: fingerprint({
+          concernID: concern.concernID,
+          version: concern.version,
+          ...(answer ? { answer } : {}),
+        }),
         kind: "worker-concern",
         planID: plan.id,
         taskID: concern.taskID,
@@ -508,6 +536,138 @@ export class RecoveryBundles {
       })
     }
     return found
+  }
+
+  /**
+   * The worker's newest answer that bears on an open concern: to a checkpoint about it, or to a
+   * status request answered after it was recorded. The health check's own account is not news.
+   */
+  private answerTo(concern: OpenConcern): string | undefined {
+    return this.answers(concern).find(
+      ({ command, response }) =>
+        command.concernID === concern.concernID ||
+        (command.intent === "status" && response.createdAt >= concern.recordedAt),
+    )?.response.responseID
+  }
+
+  /**
+   * The answer to an Architect's or the runtime's checkpoint recorded after the decision on it.
+   * An account of the first health check waits in the focused read instead.
+   */
+  private answerAfterDecision(concern: OpenConcern): string | undefined {
+    const { store } = this.deps
+    const answer = this.answers(concern).find(
+      ({ command }) =>
+        command.concernID === concern.concernID &&
+        !(concern.ruleID === HEALTH_CHECK_RULE && command.requestedBy.role === "runtime"),
+    )
+    if (!answer) return undefined
+    const [responded, decided] = store.read((db) => [
+      db
+        .query<{ sequence: number }, [string, string]>(
+          `SELECT sequence FROM recovery_control_events
+            WHERE project_directory=? AND kind='checkpoint-responded' AND record_id=?`,
+        )
+        .get(store.repository.projectDirectory, `${answer.command.requestID}:responded`),
+      db
+        .query<{ sequence: number }, [string, string, string]>(
+          `SELECT max(e.sequence) AS sequence FROM recovery_concern_dispositions d
+             JOIN recovery_control_events e ON e.project_directory=d.project_directory
+              AND e.kind='concern-disposition' AND e.record_id=d.request_id
+            WHERE d.project_directory=? AND d.concern_id=? AND e.attempt_id=?`,
+        )
+        .get(store.repository.projectDirectory, concern.concernID, concern.attemptID),
+    ])
+    return responded && responded.sequence > (decided?.sequence ?? 0)
+      ? answer.response.responseID
+      : undefined
+  }
+
+  /** The answered checkpoints of the concern's task, newest answer first. */
+  private answers(concern: OpenConcern) {
+    const { store } = this.deps
+    return store
+      .read((db) => readCheckpoints(db, store.repository.projectDirectory, concern.taskID))
+      .flatMap(({ command, response }) => (response ? [{ command, response }] : []))
+      .toSorted((a, b) => b.response.createdAt.localeCompare(a.response.createdAt))
+  }
+
+  /** The item's facts as its notice prints them, read when the notice is raised. */
+  private brief(planID: string, taskID: string): string[] {
+    const { store } = this.deps
+    try {
+      return store.read((db) =>
+        renderRecoveryBrief(
+          readRecoveryBrief(db, store.repository.projectDirectory, { planID, taskID }, Date.now()),
+        ),
+      )
+    } catch (error) {
+      // One task's unreadable record must not keep the other items from the Architect.
+      return [`Recovery facts could not be read: ${String(error).slice(0, 300)}`]
+    }
+  }
+
+  /**
+   * One notice per first health check, as its own outbox row: the row's identity is the check's,
+   * so ticks, reloads and later outcomes neither repeat nor replace it.
+   */
+  raiseHealthChecks(fence: number, concerns = this.lookedAt()): void {
+    const { store, owner } = this.deps
+    for (const concern of concerns) {
+      const { taskID, concernID } = concern
+      if (concernID !== healthConcernID(taskID) || concern.version !== 1) continue
+      const id = fingerprint({ kind: HEALTH_CHECK_STATUS, concernID })
+      if (store.outboxRowByID(id)) continue
+      const plan = store.plan(concern.planID)
+      const attempt = store.attempts(concern.planID).findLast((own) => own.task_id === taskID)
+      if (plan?.state !== "running" || !attempt || isTakeoverAttempt(attempt.policy)) continue
+      if (store.repository.taskDisposition(taskID)) continue
+      const reference = store.repository.referenceFor(taskID) ?? null
+      const payload = HealthCheckNotice.parse({
+        status: HEALTH_CHECK_STATUS,
+        planID: plan.id,
+        version: plan.version,
+        taskID: taskID,
+        attemptID: attempt.id,
+        concernID,
+        reference,
+        title: taskTitle(store.repository.get(taskID)!.proposal.objective),
+        reason: concern.reason,
+        brief: this.brief(plan.id, taskID),
+      })
+      const nativeMessageID = messageID()
+      store.fenced(owner, fence, (db) => {
+        db.query(
+          "INSERT OR IGNORE INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
+        ).run(
+          id,
+          plan.id,
+          plan.owner,
+          nativeMessageID,
+          JSON.stringify(payload),
+          JSON.stringify({
+            lazersKind: "runner-outcome",
+            lazersProjectID: this.deps.projectID,
+            lazersProjectDirectory: this.deps.directory,
+            lazersPlanID: plan.id,
+            lazersOutboxID: id,
+            lazersMessageID: nativeMessageID,
+            lazersSessionID: plan.owner,
+            lazersStatus: HEALTH_CHECK_STATUS,
+            lazersVersion: plan.version,
+          }),
+        )
+        store.repository.changed()
+      })
+    }
+  }
+
+  /** Open concerns, first health checks included. */
+  private lookedAt(): OpenConcern[] {
+    const { store } = this.deps
+    return store.read((db) =>
+      openConcerns(db, store.repository.projectDirectory, { healthChecks: true }),
+    )
   }
 
   /** Every item that needs an Architect decision now. Read-only. */
@@ -749,6 +909,34 @@ export class RecoveryBundles {
     }
   }
 
+  /** Whether a bundle that reached an Architect already carried this item. */
+  private delivered(key: string): boolean {
+    return this.deps.store.read((db) =>
+      Boolean(
+        db
+          .query(
+            `SELECT 1 FROM runner_transitions t
+               JOIN runner_plans p ON ${planJoin(db, "runner_transitions", "t", "p.id")}
+               JOIN runner_outbox o ON o.id=json_extract(t.payload,'$.outboxID')
+              WHERE p.project_directory=? AND t.event=? AND o.state='delivered'
+                AND EXISTS (SELECT 1 FROM json_each(t.payload,'$.keys') k WHERE k.value=?) LIMIT 1`,
+          )
+          .get(this.deps.directory, RECOVERY_BUNDLE_EVENT, key),
+      ),
+    )
+  }
+
+  /** Whether a delivered notice still waits unread; an inbox that cannot be read counts as unread. */
+  private async unread(row: OutboxRow): Promise<boolean> {
+    if (!this.deps.host.outcomeInbox) return false
+    try {
+      const inbox = await this.deps.host.outcomeInbox(row.session_id)
+      return inbox.some((entry) => entry.id === row.message_id)
+    } catch {
+      return true
+    }
+  }
+
   /**
    * Hand the Architect one bundle when an item is not covered by the open one. Idempotent: the
    * outbox id is derived from the generation and content, so two reconcilers or a restart
@@ -757,10 +945,25 @@ export class RecoveryBundles {
   async reconcile(fence: number): Promise<RecoveryBundle | undefined> {
     const { store, now, owner } = this.deps
     if (store.architectContactPaused()) return undefined
-    const items = await this.collect()
-    if (!items.length) return undefined
+    const collected = await this.collect()
+    if (!collected.length) return undefined
     const latest = this.latestBundle()
     const row = latest ? store.outboxRowByID(latest.outboxID) : undefined
+    const unread = row?.state === "delivered" && (await this.unread(row))
+    // An answer to a decided concern is told once; an open concern returns until it is decided.
+    const open = new Set(
+      store
+        .read((db) => openConcerns(db, store.repository.projectDirectory))
+        .map((concern) => concern.concernID),
+    )
+    const items = collected.filter(
+      (item) =>
+        !item.concern ||
+        open.has(item.concern.concernID) ||
+        (unread && latest!.keys.includes(item.key)) ||
+        !this.delivered(item.key),
+    )
+    if (!items.length) return undefined
     const at = now()
     const covering =
       latest &&
@@ -778,6 +981,12 @@ export class RecoveryBundles {
     const anchor = store.plan(items[0]!.planID)!
     const generation = (latest?.generation ?? 0) + 1
     const replaces = covering && row ? row.id : null
+    // Read in full already, unless that notice is unread and about to be replaced.
+    const read = covering && row.state === "delivered" && !unread
+    const told = read ? items.filter((item) => covered.has(item.key)) : []
+    for (const item of items)
+      if (item.kind === "worker-concern" && item.taskID && !told.includes(item))
+        item.brief = this.brief(item.planID, item.taskID)
     const bundle = RecoveryBundle.parse({
       status: RECOVERY_BUNDLE_STATUS,
       planID: anchor.id,
@@ -788,6 +997,7 @@ export class RecoveryBundles {
       planIDs: [...new Set(items.map((item) => item.planID))],
       staleAfterMs: RECOVERY_STALE_MS,
       replaces,
+      ...(told.length ? { told: told.map((item) => item.key) } : {}),
       items,
     })
     const id = fingerprint({
@@ -866,6 +1076,44 @@ export function isRecoveryBundleRow(row: Pick<OutboxRow, "payload">): boolean {
   }
 }
 
+export function isHealthCheckRow(row: Pick<OutboxRow, "payload">): boolean {
+  try {
+    return (JSON.parse(row.payload) as { status?: unknown }).status === HEALTH_CHECK_STATUS
+  } catch {
+    return false
+  }
+}
+
+const HealthCheckNotice = z.strictObject({
+  status: z.literal(HEALTH_CHECK_STATUS),
+  planID: z.string(),
+  version: z.number().int().nonnegative(),
+  taskID: z.string(),
+  attemptID: z.string(),
+  concernID: z.string(),
+  reference: z.string().nullable(),
+  title: z.string(),
+  reason: z.string(),
+  brief: z.array(z.string()),
+})
+
+/** A look at a running task after its first hour; nothing is asked for and nothing is stopped. */
+export function healthCheckText(serialized: string): string {
+  const notice = HealthCheckNotice.parse(JSON.parse(serialized))
+  const marker = noticeMarker({
+    kind: HEALTH_CHECK_STATUS,
+    plan: notice.planID,
+    v: notice.version,
+    task: notice.taskID,
+  })
+  return [
+    `LAZERS health check: ${notice.reference ?? `task ${notice.taskID}`} ${JSON.stringify(notice.title)}. ${notice.reason}; the worker is still running. This is the first look, not an alarm: long work is often healthy. Let it continue, or set a follow-up with lz-disposition-recovery-concern.`,
+    ...(marker ? [marker] : []),
+    `plan ${notice.planID} task ${notice.taskID} attempt ${notice.attemptID} concern ${notice.concernID}`,
+    ...notice.brief.map((line) => `   ${line}`),
+  ].join("\n")
+}
+
 function ago(ms: number) {
   const hours = ms / 3_600_000
   return hours < 48 ? `${Math.max(1, Math.round(hours))}h` : `${Math.round(hours / 24)}d`
@@ -874,9 +1122,14 @@ function ago(ms: number) {
 /** The notice the Architect reads: the whole backlog, each item with its facts and advice. */
 export function recoveryBundleText(serialized: string): string {
   const bundle = RecoveryBundle.parse(JSON.parse(serialized))
-  const listed = bundle.items.slice(0, RECOVERY_TEXT_ITEMS)
+  const told = new Set(bundle.told)
+  const running = bundle.items.filter((item) => item.kind === "worker-concern")
+  const waiting = bundle.items.filter((item) => item.kind !== "worker-concern")
+  const full = [...running, ...waiting].filter((item) => !told.has(item.key))
+  const listed = full.slice(0, RECOVERY_TEXT_ITEMS)
+  const named = [...full.slice(listed.length), ...bundle.items.filter((i) => told.has(i.key))]
+  const ref = (item: RecoveryItem) => item.reference ?? `plan ${item.planID.slice(0, 8)}`
   const lines = listed.flatMap((item, index) => {
-    const ref = item.reference ?? `plan ${item.planID.slice(0, 8)}`
     const reuse = [
       item.reuse.artifact
         ? `artifact ${item.reuse.artifact.slice(0, 8)} ${
@@ -893,10 +1146,13 @@ export function recoveryBundleText(serialized: string): string {
       `worker ${item.reuse.worker}`,
     ].join("; ")
     return [
-      `${index + 1}. ${ref} ${JSON.stringify(item.title)} - ${item.stateLabel} (${item.kind}${item.holdFamily ? `, ${item.holdFamily}` : ""}), idle ${ago(item.ageMs)}; plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}`,
+      `${index + 1}. ${ref(item)} ${JSON.stringify(item.title)} - ${item.stateLabel} (${item.kind}${item.holdFamily ? `, ${item.holdFamily}` : ""}), ${item.kind === "worker-concern" ? `worker ${item.reuse.worker}` : `idle ${ago(item.ageMs)}`}; plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}`,
       ...(item.concern
-        ? [`   Concern ${item.concern.ruleID} (still running): ${item.concern.line}`]
+        ? [
+            `   Concern ${item.concern.ruleID} ${item.concern.concernID} version ${item.concern.version}: ${item.concern.line}`,
+          ]
         : []),
+      ...(item.brief ?? []).map((line) => `   ${line}`),
       ...(item.explanation ? [`   Why: ${item.explanation}`] : []),
       ...(item.reason ? [`   Recorded: ${item.reason}`] : []),
       `   Reuse: ${reuse}`,
@@ -910,22 +1166,31 @@ export function recoveryBundleText(serialized: string): string {
     gen: bundle.generation,
   })
   return [
-    `LAZERS recovery bundle: ${bundle.count} item(s) across ${bundle.planIDs.length} plan(s) have waited at least ${ago(bundle.staleAfterMs)} for a decision and nothing live is working on them.`,
+    `LAZERS recovery bundle: ${[
+      ...(running.length
+        ? [
+            `${running.length} task(s) not finished need an assessment; their workers were not stopped`,
+          ]
+        : []),
+      ...(waiting.length
+        ? [
+            `${waiting.length} item(s) across ${new Set(waiting.map((item) => item.planID)).size} plan(s) have waited at least ${ago(bundle.staleAfterMs)} for a decision and nothing live is working on them`,
+          ]
+        : []),
+    ].join("; ")}.`,
     ...(marker ? [marker] : []),
-    runbook("recovery-bundle"),
-    ...(bundle.items.some((item) => item.kind === "worker-concern")
-      ? [runbook("worker-concerns"), runbook("recovery-controls")]
-      : []),
+    ...(waiting.length ? [runbook("recovery-bundle")] : []),
+    ...(running.length ? [runbook("worker-concerns"), runbook("recovery-controls")] : []),
     ...(bundle.replaces ? ["This bundle replaces the earlier one; ignore the earlier list."] : []),
     "",
     ...lines,
-    ...(bundle.items.length > listed.length
+    ...(named.length
       ? [
-          `${bundle.items.length - listed.length} more, identified only; inspect each with lz-inspect-plan before acting:`,
-          ...bundle.items.slice(listed.length).map((item, index) => {
-            const ref = item.reference ?? `plan ${item.planID.slice(0, 8)}`
-            return `${listed.length + index + 1}. ${ref} - ${item.stateLabel} (${item.kind}); plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}; actions: ${item.actions.join(", ") || "none"}`
-          }),
+          `${named.length} more, identified only${told.size ? " (given in full before, or beyond this notice)" : ""}; inspect each with lz-inspect-plan (a worker-concern with lz-inspect-recovery) before acting:`,
+          ...named.map(
+            (item, index) =>
+              `${listed.length + index + 1}. ${ref(item)} - ${item.stateLabel} (${item.kind}); plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}; actions: ${item.actions.join(", ") || "none"}`,
+          ),
         ]
       : []),
     `bundle ${bundle.generation} raised ${new Date(bundle.raisedAt).toISOString()}`,

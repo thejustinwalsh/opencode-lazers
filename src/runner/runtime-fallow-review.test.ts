@@ -636,11 +636,23 @@ test("stale held work reaches one Architect as one recovery bundle once contact 
   expect(bundles()).toHaveLength(0)
   expect(f.store.latestTransition(planID, null, "RECOVERY_BUNDLE_RAISED")).toBeUndefined()
 
-  // Unpausing delivers one bundle to the live Architect; further ticks add none.
+  // Unpausing raises one bundle for the live Architect; further ticks raise none. A later outcome
+  // that replaces the notice unread carries it along, so one unread notice holds it.
   f.store.setArchitectContact("enabled", "")
   await f.runtime.tick()
   await f.runtime.tick()
-  expect(bundles()).toHaveLength(1)
+  await f.runtime.tick()
+  const raised = f.store.read(
+    (db) =>
+      db
+        .query<{ n: number }, []>(
+          "SELECT count(*) AS n FROM runner_transitions WHERE event='RECOVERY_BUNDLE_RAISED'",
+        )
+        .get()!.n,
+  )
+  expect(raised).toBe(1)
+  const unread = (await f.host.outcomeInbox!(bundles()[0]!.sessionID)).map((entry) => entry.id)
+  expect(bundles().filter((notice) => unread.includes(notice.id))).toHaveLength(1)
   // The archived owner was replaced by the existing continuation path during the first tick.
   const receiver = f.store.plan(planID)!.owner
   expect(bundles()[0]!.sessionID).toBe(receiver)

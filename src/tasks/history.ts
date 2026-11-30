@@ -15,6 +15,7 @@ const names: Readonly<Record<string, string>> = {
   PLAN_STEP_FAILED: "Plan step failed",
   WORKER_STARTED: "Worker started",
   WORKER_STOPPED: "Worker stopped",
+  WORKER_HEALTH_CHECK: "First health check",
   WORKER_APPROVAL_WAIT: "Worker waiting for approval",
   WORKER_BACKGROUND_WAIT: "Worker waiting on background work",
   WORKER_BACKGROUND_UNKNOWN: "Worker background work unclear",
