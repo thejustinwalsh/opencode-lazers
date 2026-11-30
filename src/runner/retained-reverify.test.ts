@@ -20,9 +20,12 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { validProposal } from "../../test/proposal.ts"
 import { parseProfile } from "../projects/profile.ts"
-import { activateRevision } from "../projects/profile-store.ts"
+import { activateRevision, pinnedProfileRevision } from "../projects/profile-store.ts"
+import { setPause } from "../projects/pause.ts"
 import { registerProject, resetProjectAliasCache } from "../project-key.ts"
 import { TaskRepository } from "../storage.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { git } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import {
@@ -31,6 +34,7 @@ import {
 } from "./verification-activities.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { TaskRuntime } from "./runtime.ts"
+import { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import type { TaskRuntimeOptions } from "./runtime.ts"
 import { RunnerStore } from "./store.ts"
 import { ProbeRepository } from "../verification/probe/store.ts"
@@ -81,6 +85,7 @@ function fixture(
     projectBuild?: boolean
     verificationScript?: string
     beforeRetainedCheckBegin?: TaskRuntimeOptions["beforeRetainedCheckBegin"]
+    protectedScope?: string[]
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "lazers-retained-reverify-project-"))
@@ -249,11 +254,13 @@ function fixture(
   git(root, ["commit", "-m", "baseline"])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const model = { providerID: "openai", id: "retained-check-test", variant: "high" }
   const proposal = validProposal()
   proposal.objective = "Write and verify an exact retained candidate"
   proposal.writeScope = ["result.txt"]
+  if (options.protectedScope) proposal.protectedScope = options.protectedScope
   const taskCheckCommand =
     typeof options.taskCheckCommand === "function"
       ? options.taskCheckCommand({ root, state })
@@ -1733,6 +1740,368 @@ test("retained verification refuses a physical destination alias of another work
   expect(Object.getOwnPropertyDescriptor(crypto, "randomUUID")).toEqual(descriptor)
   expect(f.store.attempts(old.planID)).toEqual([old.attempt])
   expect(f.store.plan(f.planID)?.state).toBe("blocked")
+})
+
+async function externalCandidateFixture(
+  options: Parameters<typeof fixture>[0] = {},
+  path = "result.txt",
+) {
+  const f = await failedFixture(options)
+  expect(f.attempt.state).toBe("failed")
+  await f.runtime.command(
+    {
+      requestID: "pause-external-qualification",
+      planID: f.planID,
+      action: "pause",
+      reason: "Review external repair without new dispatch",
+    },
+    "owner",
+  )
+  f.store.atomic((db) => {
+    f.store.move(f.planID, f.task.id, "RETRY")
+    db.query(
+      "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
+    ).run(f.planID)
+  })
+  const externalWorkspace = await f.host.worktree({
+    directory: canonicalProjectWorktreePath(f.root, "reviewed-external"),
+    base: f.artifact,
+  })
+  writeFileSync(join(externalWorkspace, path), "retained candidate externally reviewed\n")
+  git(externalWorkspace, ["add", path])
+  git(externalWorkspace, ["commit", "-m", "fix: reviewed external labels"])
+  const candidate = git(externalWorkspace, ["rev-parse", "HEAD"])
+  const command = {
+    requestID: "verify-external-candidate",
+    planID: f.planID,
+    action: "verify-retained" as const,
+    projectID: "project",
+    planRevision: f.store.plan(f.planID)!.revision,
+    taskID: f.task.id,
+    taskRevision: f.task.revision,
+    attemptID: f.attempt.id,
+    artifact: candidate,
+    externalPredecessor: f.artifact,
+    reason: "Qualify the exact reviewed external descendant without replaying the failed worker",
+  }
+  return {
+    ...f,
+    externalWorkspace,
+    candidate,
+    command,
+    control: await registeredPlanCommand(f.runtime),
+  }
+}
+
+test("paused READY task qualifies an external descendant through the registered retained command", async () => {
+  const f = await externalCandidateFixture()
+  writeFileSync(join(f.root, "untracked-draft.md"), "preserve home draft\n")
+  writeFileSync(join(f.attempt.workspace, "untracked-draft.md"), "preserve original draft\n")
+  const before = {
+    attempts: f.store.attempts(f.planID),
+    effects: f.store.effects(f.planID).filter((effect) => effect.attempt_id === f.attempt.id),
+    session: structuredClone(f.sessions.get(f.attempt.session_id)),
+    prompts: f.prompts.length,
+    pause: f.store.effectiveDispatchPause(f.planID),
+    head: git(f.attempt.workspace, ["rev-parse", "HEAD"]),
+    status: git(f.attempt.workspace, ["status", "--porcelain", "--untracked-files=all"]),
+  }
+  const result = (await f.control.execute(f.command)) as { operationID: string; status: string }
+  expect(result.status).toBe("retained-verification-requested")
+  expect(await f.control.execute(f.command)).toEqual(result)
+  await waitForRetainedOperationState(
+    f,
+    result.operationID,
+    ["accepted"],
+    "external descendant qualification",
+  )
+  await waitForFixtureCondition(
+    f,
+    "ordinary combined acceptance after external qualification",
+    () => f.store.plan(f.planID)?.state === "accepted",
+  )
+  await waitForFixtureEffectsSettled(f, "external qualification effects")
+  expect(f.store.nodes(f.planID)[0]).toMatchObject({ state: "accepted", artifact: f.candidate })
+  expect(f.store.attempts(f.planID)).toEqual(before.attempts)
+  expect(f.store.effects(f.planID).filter((effect) => effect.attempt_id === f.attempt.id)).toEqual(
+    before.effects,
+  )
+  expect(f.sessions.get(f.attempt.session_id)).toEqual(before.session)
+  expect(f.prompts).toHaveLength(before.prompts)
+  expect(f.store.effectiveDispatchPause(f.planID)).toEqual(before.pause)
+  expect(git(f.attempt.workspace, ["rev-parse", "HEAD"])).toBe(before.head)
+  expect(git(f.attempt.workspace, ["status", "--porcelain", "--untracked-files=all"])).toBe(
+    before.status,
+  )
+  expect(readFileSync(join(f.root, "untracked-draft.md"), "utf8")).toBe("preserve home draft\n")
+  expect(readFileSync(join(f.oldHome, "profile", "sentinel"), "utf8")).toBe("preexisting\n")
+  const checks = f.store.atomic((db) => retainedVerificationChecks(db, result.operationID))
+  expect(checks).toHaveLength(1)
+  expect(checks[0]).toMatchObject({
+    artifact: f.candidate,
+    state: "completed",
+    cleanupState: "complete",
+  })
+  expect(JSON.parse(checks[0]!.receipt!)).toMatchObject({ exitCode: 0, artifact: f.candidate })
+})
+
+test("external retained qualification refuses stale and unbound lineage before creating resources", async () => {
+  const f = await externalCandidateFixture()
+  const before = f.worktreeCreations.length
+  const cases = [
+    { planRevision: f.command.planRevision + 1 },
+    { taskRevision: f.task.revision + 1 },
+    { attemptID: crypto.randomUUID() },
+    { externalPredecessor: f.attempt.base_commit },
+    { artifact: f.artifact }, // equality is not external descent
+    { artifact: f.attempt.base_commit }, // predecessor is not an ancestor
+    { externalPredecessor: undefined }, // no implicit external adoption
+  ]
+  for (const [index, changes] of cases.entries())
+    await expect(
+      f.control.execute({ ...f.command, ...changes, requestID: `refuse-external-${index}` }),
+    ).rejects.toThrow()
+  f.store.setDispatchPause(f.planID, null, {})
+  await expect(
+    f.control.execute({ ...f.command, requestID: "external-not-paused" }),
+  ).rejects.toThrow("paused running plan")
+  expect(f.worktreeCreations).toHaveLength(before)
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+  expect(f.store.nodes(f.planID)[0]?.state).toBe("ready")
+})
+
+test("external retained qualification rejects out-of-scope paths", async () => {
+  const f = await externalCandidateFixture({}, "seed.txt")
+  await expect(f.control.execute(f.command)).rejects.toThrow("out-of-scope paths: seed.txt")
+  expect(f.store.nodes(f.planID)[0]?.state).toBe("ready")
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+})
+
+test("external retained qualification honors only an exact protected-path release", async () => {
+  const path = "src/runner/protected.ts"
+  const f = await externalCandidateFixture({ protectedScope: ["src/runner/**"] }, path)
+  await expect(f.control.execute(f.command)).rejects.toThrow("protected or out-of-scope paths")
+  await f.control.execute({
+    requestID: "external-release-exact-path",
+    planID: f.planID,
+    action: "amend-scope",
+    taskID: f.task.id,
+    scopeAdditions: [path],
+    reason: "Release this exact reviewed external change, not its protected siblings",
+  })
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  await waitForRetainedOperationState(
+    f,
+    result.operationID,
+    ["accepted"],
+    "external protected exception",
+  )
+  expect(f.store.effectiveScope(f.task.id).released).toContain(path)
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+})
+
+for (const change of ["pause", "attempt-binding", "cancel", "scope", "concurrency"] as const)
+  test(`external retained qualification rejects ${change} changes during checks`, async () => {
+    const f = await externalCandidateFixture({ gatedVerificationTest: true })
+    const result = (await f.control.execute(f.command)) as { operationID: string }
+    const context = await waitForRetainedCheckStart(f, result.operationID)
+    if (change === "pause")
+      f.store.setDispatchPause(f.planID, { reason: "Changed coordination", untilPlans: [] }, {})
+    if (change === "attempt-binding")
+      f.store.atomic((db) =>
+        db
+          .query("UPDATE runner_attempts SET artifact=? WHERE id=?")
+          .run(f.attempt.base_commit, f.attempt.id),
+      )
+    if (change === "cancel")
+      await f.control.execute({
+        requestID: "cancel-external-during-check",
+        planID: f.planID,
+        taskID: f.task.id,
+        action: "cancel",
+        reason: "Explicit cancellation wins",
+      })
+    if (change === "scope")
+      f.store.record(f.planID, f.task.id, "SCOPE_AMENDED", {
+        writeScope: [],
+        baseline: ["result.txt"],
+        reason: "Scope revoked during check",
+        taskRevision: f.task.revision,
+      })
+    if (change === "concurrency") {
+      const other = await addCompetingAttempt(f)
+      f.store.atomic((db) =>
+        db
+          .query("UPDATE runner_attempts SET plan_id=?,task_id=?,number=2 WHERE id=?")
+          .run(f.planID, f.task.id, other.attempt.id),
+      )
+    }
+    writeFileSync(join(context, "home", "release"), "release\n")
+    await waitForRetainedOperationState(
+      f,
+      result.operationID,
+      ["failed", "cancelled"],
+      `external stale ${change}`,
+    )
+    expect(f.store.nodes(f.planID)[0]?.state).not.toBe("accepted")
+    expect(f.prompts).toHaveLength(1)
+    expect(f.store.attempts(f.planID)[0]?.state).toBe("failed")
+  })
+
+test("external retained qualification keeps a failed receipt and supports a fresh request", async () => {
+  const f = await externalCandidateFixture({ failRetainedCheck: true })
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  await waitForRetainedOperationState(f, result.operationID, ["failed"], "external failed check")
+  const checks = f.store.atomic((db) => retainedVerificationChecks(db, result.operationID))
+  expect(checks).toHaveLength(1)
+  expect(JSON.parse(checks[0]!.receipt!).exitCode).not.toBe(0)
+  expect(await f.control.execute(f.command)).toEqual(result)
+  const fresh = (await f.control.execute({
+    ...f.command,
+    requestID: "external-fresh-after-failure",
+  })) as { operationID: string }
+  expect(fresh.operationID).not.toBe(result.operationID)
+  await waitForRetainedOperationState(
+    f,
+    fresh.operationID,
+    ["failed"],
+    "external fresh failed check",
+  )
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+  expect(f.store.nodes(f.planID)[0]?.state).toBe("ready")
+})
+
+test("external retained qualification uses the effective global pause without a plan pause", async () => {
+  const f = await externalCandidateFixture()
+  setPause(
+    f.store.repository,
+    { kind: "global" },
+    { paused: true, reason: "No new workers", by: "owner" },
+  )
+  f.store.setDispatchPause(f.planID, null, {})
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  await waitForRetainedOperationState(
+    f,
+    result.operationID,
+    ["accepted"],
+    "external effective pause",
+  )
+  expect(f.store.dispatchPause(f.planID)).toBeUndefined()
+  expect(f.store.effectiveDispatchPause(f.planID)?.level).toBe("global")
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+})
+
+test("external retained qualification preserves a verifier-mutated checkout without acceptance", async () => {
+  const f = await externalCandidateFixture({
+    taskCheckCommand: "bun run verify",
+    verificationScript:
+      'if (!process.env.LAZERS_VERIFICATION_SQLITE) process.exit(1); await Bun.write("result.txt", "mutated by check\\n")',
+  })
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  await waitForRetainedOperationState(
+    f,
+    result.operationID,
+    ["failed"],
+    "external mutating verifier",
+  )
+  const check = f.store.atomic((db) => retainedVerificationChecks(db, result.operationID))[0]!
+  expect(JSON.parse(check.receipt!).exitCode).toBe(0)
+  expect(readFileSync(join(check.workspace, "result.txt"), "utf8")).toBe("mutated by check\n")
+  expect(f.store.nodes(f.planID)[0]?.state).toBe("ready")
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+  expect(readFileSync(join(f.externalWorkspace, "result.txt"), "utf8")).toBe(
+    "retained candidate externally reviewed\n",
+  )
+})
+
+test("external retained qualification rechecks authority after preparation and before publication", async () => {
+  const f = await externalCandidateFixture()
+  const prepare = RetainedVerificationPreparation.prototype.prepareRetainedVerification
+  const preparation = spyOn(
+    RetainedVerificationPreparation.prototype,
+    "prepareRetainedVerification",
+  ).mockImplementation(async function (this: RetainedVerificationPreparation, ...args) {
+    const seed = await prepare.apply(this, args)
+    setPause(
+      f.store.repository,
+      { kind: "global" },
+      { paused: true, reason: "Concurrent outer pause", by: "owner" },
+    )
+    return seed
+  })
+  try {
+    // An outer pause does not advance the plan version. Reservation still checks live authority.
+    await expect(f.control.execute(f.command)).rejects.toThrow("changed before reservation")
+  } finally {
+    preparation.mockRestore()
+  }
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  const remove = f.host.removeWorktree
+  f.host.removeWorktree = async (workspace) => {
+    await remove(workspace)
+    if (workspace.includes(`retained-${result.operationID}`))
+      setPause(f.store.repository, { kind: "global" }, { paused: false, reason: "", by: "owner" })
+  }
+  await waitForRetainedOperationState(
+    f,
+    result.operationID,
+    ["failed"],
+    "external publication pause race",
+  )
+  expect(f.store.nodes(f.planID)[0]?.state).toBe("ready")
+  expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+})
+
+test("external retained qualification survives restart and preserves the pinned profile on replay", async () => {
+  const f = await externalCandidateFixture({ gatedVerificationTest: true })
+  const registered = await registerProject(f.store.repository, {
+    directory: f.root,
+    opencodeProjectID: "project",
+  })
+  cleanups.push(() => resetProjectAliasCache())
+  const parsed = parseProfile({
+    source: { include: ["src/**"] },
+    toolchains: ["bun"],
+    verify: [{ id: "tests", command: "bun test src/runner/retained-check.test.ts" }],
+  })
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  const activate = (reason: string) =>
+    activateRevision(f.store.repository, {
+      projectKey: registered.key,
+      profile: parsed.profile,
+      author: { kind: "architect", sessionID: "owner", agent: "architect" },
+      reason,
+      proofs: [],
+    })
+  activate("Initial retained profile")
+  const result = (await f.control.execute(f.command)) as { operationID: string }
+  await f.runtime.stop()
+  const restarted = new TaskRuntime(withFallowConfig(f.store), f.host, "project")
+  try {
+    f.runtime = restarted
+    const control = await registeredPlanCommand(restarted)
+    expect(await control.execute(f.command)).toEqual(result)
+    const context = await waitForRetainedCheckStart(f, result.operationID)
+    const pinned = pinnedProfileRevision(f.store.repository, `retained:${result.operationID}`)
+    expect(pinned).toBeGreaterThan(0)
+    activate("New active profile while retained check runs")
+    writeFileSync(join(context, "home", "release"), "release\n")
+    await waitForRetainedOperationState(
+      f,
+      result.operationID,
+      ["accepted"],
+      "external restarted verification",
+    )
+    expect(pinnedProfileRevision(f.store.repository, `retained:${result.operationID}`)).toBe(pinned)
+    expect(await control.execute(f.command)).toEqual(result)
+    expect(f.store.atomic((db) => retainedVerificationChecks(db, result.operationID))).toHaveLength(
+      1,
+    )
+    expect(f.store.attempts(f.planID)).toEqual([f.attempt])
+    expect(f.prompts).toHaveLength(1)
+  } finally {
+    await restarted.stop()
+  }
 })
 
 test("owner verifies an exact failed-attempt candidate with zero replacement prompts", async () => {

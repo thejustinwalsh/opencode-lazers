@@ -11,6 +11,7 @@ import type { PlanRow, AttemptRow } from "./store.ts"
 import { canonicalProjectWorktreePath, samePhysicalWorkspace } from "./workspace-location.ts"
 import { activeRetainedVerifications } from "./retained-verification/store.ts"
 import type { RetainedVerification } from "./retained-verification/schema.ts"
+import { prepareExternalRetainedCandidate } from "./retained-verification/external-candidate.ts"
 import { retainedVerificationEnvironmentIdentity } from "./retained-verification/isolation.ts"
 import { sameProject } from "../project-key.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -233,8 +234,22 @@ export class RetainedVerificationPreparation {
         "Retained verification must name the current task revision and latest original attempt",
       )
     const stoppedPlan = ["blocked", "accepted", "cleanup-blocked"].includes(plan.state)
-    if (!stoppedPlan) throw new Error("Retained verification requires a stopped or accepted plan")
-    const repairingCandidate = attempt.artifact !== null && attempt.artifact !== command.artifact
+    if (!stoppedPlan && !command.externalPredecessor)
+      throw new Error("Retained verification requires a stopped or accepted plan")
+    const external = command.externalPredecessor !== undefined
+    if (
+      external &&
+      (attempt.state !== "failed" ||
+        attempt.artifact !== command.externalPredecessor ||
+        node.state !== "ready" ||
+        plan.state !== "running" ||
+        !this.store.effectiveDispatchPause(plan.id))
+    )
+      throw new Error(
+        "External retained verification requires a paused running plan, ready task and latest failed predecessor",
+      )
+    const repairingCandidate =
+      !external && attempt.artifact !== null && attempt.artifact !== command.artifact
     const repair = repairingCandidate ? this.retainedRepairForAttempt(attempt) : undefined
     const repairBinding =
       repair && attempt.artifact
@@ -252,6 +267,7 @@ export class RetainedVerificationPreparation {
         "Candidate does not match the recorded result or current authorized retained repair",
       )
     if (
+      !external &&
       !repairingCandidate &&
       ((attempt.artifact !== null && attempt.artifact !== command.artifact) ||
         (node.artifact !== null && node.artifact !== command.artifact))
@@ -286,6 +302,7 @@ export class RetainedVerificationPreparation {
         "Candidate must be an exact committed Git identity in the original attempt repository",
       )
     if (
+      !external &&
       (attempt.artifact === null || repairingCandidate) &&
       (await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])) !== command.artifact
     )
@@ -314,6 +331,15 @@ export class RetainedVerificationPreparation {
     }
     if (!(await commitIsAncestor(attempt.workspace, attempt.base_commit, command.artifact)))
       throw new Error("Candidate is not based on the original attempt's committed baseline")
+    const externalBinding = command.externalPredecessor
+      ? await prepareExternalRetainedCandidate(
+          this.store,
+          plan,
+          attempt,
+          command.externalPredecessor,
+          command.artifact,
+        )
+      : undefined
     const changed = (
       await gitAsync(attempt.workspace, [
         "diff",
@@ -349,6 +375,7 @@ export class RetainedVerificationPreparation {
       originalWorkspace: originalWorkspace,
       artifact: command.artifact,
       ...(repairBinding ? { repair: repairBinding } : {}),
+      ...(externalBinding ? { external: externalBinding } : {}),
       taskWorkspace,
       taskWorkspaceState: null,
       environmentIdentity,

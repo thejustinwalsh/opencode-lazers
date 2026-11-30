@@ -31,6 +31,22 @@ export const RetainedVerificationSchema = z.strictObject({
   originalMessageID: z.string().min(1).max(200),
   originalWorkspace: z.string().min(1).max(1_024),
   artifact: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  external: z
+    .strictObject({
+      previousArtifact: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+      pause: z.strictObject({
+        reason: z.string(),
+        untilPlans: z.array(z.string()),
+        level: z.enum(["project", "global"]).optional(),
+      }),
+      changes: z.array(
+        z.strictObject({
+          path: z.string().min(1),
+          status: z.enum(["added", "modified", "deleted"]),
+        }),
+      ),
+    })
+    .optional(),
   repair: z
     .strictObject({
       operationID: z.string().min(1),
