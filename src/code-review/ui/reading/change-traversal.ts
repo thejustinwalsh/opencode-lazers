@@ -7,7 +7,7 @@ type TraversalInput = {
   session: ReviewSession
   handle: ReviewCodeViewHandle
   topPath: string
-  /** The reader's explicit, visible selection; it always wins over the reached region. */
+  /** The reader's explicit, visible selection; a different one discards the reached region. */
   selection: CodeSelection | undefined
   /** The reading row, used when there is neither a selection nor a reached region. */
   reading?: CodeSelection
@@ -28,6 +28,8 @@ type TraversalCursor = {
 type ReachedRegion = {
   session: ReviewSession
   handle: ReviewCodeViewHandle
+  /** The explicit selection in force when it was reached; any other selection invalidates it. */
+  from: CodeSelection | undefined
   selection: CodeSelection
 }
 
@@ -49,7 +51,10 @@ export function createChangeTraversal() {
   }
 
   const reachedOrigin = (input: TraversalInput) =>
-    reached && reached.session === input.session && reached.handle === input.handle
+    reached &&
+    reached.session === input.session &&
+    reached.handle === input.handle &&
+    reached.from === input.selection
       ? reached.selection
       : undefined
 
@@ -85,12 +90,19 @@ export function createChangeTraversal() {
       return
     }
     if (result.selection)
-      reached = { session: input.session, handle: input.handle, selection: result.selection }
+      reached = {
+        session: input.session,
+        handle: input.handle,
+        from: input.selection,
+        selection: result.selection,
+      }
     cursor = nextCursor(input, currentPath, origin, result)
   }
 
+  // A region reached under the same explicit selection continues from there; otherwise the
+  // explicit selection, then the reading row, is the origin.
   const originOf = (input: TraversalInput) =>
-    input.selection ?? reachedOrigin(input) ?? input.reading
+    reachedOrigin(input) ?? input.selection ?? input.reading
 
   return { reset, moved, step }
 }

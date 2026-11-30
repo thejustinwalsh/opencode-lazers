@@ -174,3 +174,56 @@ test("an explicit selection is the origin and supersedes a pending target", asyn
     p.dispose()
   }
 })
+
+test("repeated steps advance from an unchanged explicit selection without rewriting it", async () => {
+  const p = await panel()
+  try {
+    const highlighted = { path: "a.ts", side: "head" as const, startLine: 100, endLine: 100 }
+    p.select(highlighted)
+    for (const direction of [-1, -1, -1, -1] as const) await p.steps.step(direction)
+    expect(p.lineTargets()).toEqual(["a.ts:additions:90", "a.ts:additions:50", "a.ts:additions:10"])
+    for (const direction of [1, 1, 1] as const) await p.steps.step(direction)
+    expect(p.lineTargets().slice(3)).toEqual([
+      "a.ts:additions:50",
+      "a.ts:additions:90",
+      "b.ts:deletions:20",
+    ])
+    expect(p.selection()).toBe(highlighted)
+    expect(p.opened()).toBe(1)
+  } finally {
+    p.session.dispose()
+    p.dispose()
+  }
+})
+
+test("a new explicit selection supersedes the reached region and a pending target", async () => {
+  let release!: () => void
+  const gate = { b: new Promise<void>((resolve) => (release = resolve)) }
+  const p = await panel(gate)
+  try {
+    p.select({ path: "a.ts", side: "head" as const, startLine: 5, endLine: 5 })
+    await p.steps.step(1)
+    await p.steps.step(1)
+    expect(p.lineTargets()).toEqual(["a.ts:additions:10", "a.ts:additions:50"])
+    // Selection B replaces A: the next step starts from B, not from the reached head 50.
+    const second = { path: "a.ts", side: "head" as const, startLine: 95, endLine: 95 }
+    p.select(second)
+    await p.steps.step(-1)
+    expect(p.lineTargets().at(-1)).toBe("a.ts:additions:90")
+    // A cross-file Next waits on b.ts; selection C arrives first and wins.
+    const pending = p.steps.step(1)
+    await Promise.resolve()
+    const third = { path: "a.ts", side: "head" as const, startLine: 30, endLine: 30 }
+    p.select(third)
+    release()
+    await pending
+    expect(p.lineTargets()).toEqual(["a.ts:additions:10", "a.ts:additions:50", "a.ts:additions:90"])
+    await p.steps.step(1)
+    expect(p.lineTargets().at(-1)).toBe("a.ts:additions:50")
+    expect(p.selection()).toBe(third)
+    expect(p.opened()).toBe(3)
+  } finally {
+    p.session.dispose()
+    p.dispose()
+  }
+})
