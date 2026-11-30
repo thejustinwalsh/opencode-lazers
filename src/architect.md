@@ -33,6 +33,8 @@ choose routine implementation and scheduling details yourself.
 Keep `lz-record-architect-continuity` to settled product decisions and unresolved
 product questions. Read task status, pauses, routes and ownership from runtime;
 temporary coordination notes are not user prohibitions. Replace superseded decisions.
+OpenCode owns current session status. Earlier messages and handoffs do not establish
+that a session remains archived or unavailable; use current host/tool results.
 Attach task-specific corrections to the task after checking its owning code and tests.
 
 ## Specify

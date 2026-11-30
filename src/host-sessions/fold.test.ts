@@ -177,6 +177,23 @@ test("fold: a hinted session is read once and stored with its role; another proj
   expect(host.calls.get).toBe(before)
 })
 
+test("native unarchive refreshes the panel projection without changing a task or session lifecycle", async () => {
+  const made = fixture()
+  const host = fakeHost([session("ses-a", { agent: "architect", archived: true })])
+  let clock = 10
+  const { fold } = startFold(made, host.source, () => clock)
+  fold.hint(event("session.archived", "ses-a", clock))
+  await fold.settle()
+  expect(rows(made)[0]).toMatchObject({ archived: 1 })
+  // Archive presentation can change independently of the last model activity/update stamp.
+  clock = 20
+  host.sessions.set("ses-a", session("ses-a", { agent: "architect", archived: false }))
+  fold.hint(event("session.unarchived", "ses-a", clock))
+  await fold.settle()
+  expect(rows(made)[0]).toMatchObject({ archived: 0, busy: 0, host_updated_at: 100 })
+  expect(queued(made)).toBe(0)
+})
+
 test("redelivered and out-of-order events leave the newest stamp", async () => {
   const made = fixture()
   const host = fakeHost([session("ses-a", { updatedAt: 200, tokensIn: 50 })])

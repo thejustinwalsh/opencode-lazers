@@ -61,7 +61,7 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       return [
         "LAZERS Architect continuity handoff",
         `Purpose: ${typeof payload.label === "string" ? payload.label : "Continue the existing project work"}`,
-        `Predecessor: ${String(payload.predecessorSessionID ?? "unknown")} (archived; linked as parent).`,
+        `Previous session: ${String(payload.predecessorSessionID ?? "unknown")}.`,
         `Plans requiring work: ${planIDs.join(", ") || "none"}.`,
         ...(decisions.length
           ? ["Recorded decisions:", ...decisions.map((item) => `- ${item}`)]
