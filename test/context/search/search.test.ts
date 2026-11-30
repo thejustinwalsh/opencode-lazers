@@ -14,6 +14,7 @@ import { MAX_SOURCE_BYTES } from "../../../src/context/source.ts"
 import { decodeHit, encodeHit, MAX_TOTAL_SOURCE_BYTES } from "../../../src/context/search/model.ts"
 import {
   currentSourceFiles,
+  currentRepoMap,
   frozenPlanMap,
   freezePlanMap,
   repoMapSource,
@@ -416,6 +417,37 @@ test("source filters and confidential paths constrain results; syntax errors sta
     .expansions[0]
   expect(expansion).toMatchObject({ status: "unsupported", parseState: "syntax-error" })
   expect(expansion.code).toContain("broken-canary")
+})
+
+test("a worktree uses the canonical project's stored filter, not a participant-local authority", async () => {
+  const files = {
+    "src/public.ts": "export const publicValue = 'public-canary'\n",
+    "src/private.ts": "export const privateValue = 'private-canary'\n",
+  }
+  const canonical = await setup(files)
+  const participant = await setup(files)
+  canonical.repository.atomic((db) => {
+    const insert = db.query(
+      "INSERT INTO repo_map_sources(project_directory,include,exclude,updated_at) VALUES(?,?,?,?)",
+    )
+    insert.run(canonical.repository.projectDirectory, '["src/**"]', '["src/private.ts"]', 1)
+    insert.run(participant.index.root, '["src/**"]', "[]", 2)
+  })
+  const index = new ProjectIndex(
+    participant.root,
+    join(participant.root, "shared-cache"),
+    canonical.repository,
+    async () => true,
+  )
+  cleanups.push(() => index.close())
+  const result = await index.searchSources(principal, { query: "private-canary" })
+  expect(result.hits).toEqual([])
+  expect(
+    (await currentSourceFiles(canonical.repository, participant.index.root, canonical.root)).files,
+  ).toEqual(["src/public.ts"])
+  const map = await currentRepoMap(canonical.repository, participant.index.root, canonical.root)
+  expect(map.text).toContain("src/public.ts")
+  expect(map.text).not.toContain("src/private.ts")
 })
 
 test("read permission is checked again for expansion and denied paths never appear in search", async () => {
