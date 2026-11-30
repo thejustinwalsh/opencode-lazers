@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { ARCHIVED_SESSION_MESSAGE } from "../session-archived.ts"
 import { Database } from "bun:sqlite"
 import { Location } from "@opencode/plugin/effect"
@@ -48,6 +50,7 @@ function taskToolDomain(onAdd: (tool: RegisteredTool) => void = () => {}) {
 test("fourteen loaded locations publish one project task revision", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-read-rpc-fanout-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), "/fanout-project")
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const versions: number[] = []
   const runtime = {
     projectID: "project",
@@ -104,6 +107,7 @@ test("RPC invalidations catch independent connections and retry transient read a
   const directory = mkdtempSync(join(tmpdir(), "lazers-read-rpc-"))
   const path = join(directory, "tasks.sqlite")
   const repository = new TaskRepository(path, "/project")
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const other = new TaskRepository(path, "/project")
   const versions: number[] = []
   let attempts = 0
@@ -187,6 +191,7 @@ test("RPC invalidations catch independent connections and retry transient read a
 test("native advice attachment is Architect-only, replay-safe, and returned through task reads", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-advice-rpc-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), "/project")
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const task = repository.insert({
     schemaVersion: 1,
     id: crypto.randomUUID(),
@@ -395,6 +400,7 @@ test("native advice attachment is Architect-only, replay-safe, and returned thro
 test("Start RPC checks actor ownership and native permission before entering runtime", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-start-rpc-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), "/project")
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const taskID = crypto.randomUUID()
   const planID = crypto.randomUUID()
   const checks: unknown[] = []

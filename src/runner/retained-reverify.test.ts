@@ -1,4 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import {
   existsSync,
@@ -249,6 +251,7 @@ function fixture(
   git(root, ["commit", "-m", "baseline"])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   const model = { providerID: "openai", id: "retained-check-test", variant: "high" }
   const proposal = validProposal()

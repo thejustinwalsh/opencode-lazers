@@ -45,6 +45,7 @@ function fixture(options: FixtureOptions = {}) {
   git(root, ["commit", "-m", "baseline"])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
+  installExtensions(repository, [integrationReviewInstallationExtension])
   const store = new RunnerStore(repository)
   installExtensions(repository, [integrationReviewInstallationExtension])
   const model = { providerID: "openai", id: "repair-test-model", variant: "high" }
