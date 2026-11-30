@@ -2,6 +2,7 @@ import type { CodeReviewReviewedBaseline } from "../../contract.ts"
 import type { CodeReviewIntegration } from "../../integrations/contract.ts"
 import type { SinceChoice } from "../model/since-options.ts"
 import type { ReviewIntegrationsTransport } from "./transport.ts"
+import { integrationLabel } from "./label.ts"
 
 function matchesReviewedRange(
   baseline: CodeReviewReviewedBaseline,
@@ -41,14 +42,6 @@ function followsRecordedOrder(from: CodeReviewIntegration, to: CodeReviewIntegra
     to.createdAt > from.createdAt ||
     (to.createdAt === from.createdAt && to.id.localeCompare(from.id) > 0)
   )
-}
-
-function headLabel(integration: CodeReviewIntegration): string {
-  const target = integration.target!
-  const pull = target.pullRequest?.number ? ` · PR #${target.pullRequest.number}` : ""
-  const before = integration.targetBeforeRevision!.slice(0, 7)
-  const after = integration.targetAfterRevision!.slice(0, 7)
-  return `Landed · ${target.branch}${pull} · ${before} → ${after}`
 }
 
 /** Only offer newer proven ranges on the target that contains the reviewed baseline. */
@@ -102,6 +95,6 @@ export async function sinceLandedHeadChoices(input: {
     )
     .map((integration) => ({
       value: `integration:${integration.id}`,
-      label: headLabel(integration),
+      label: integrationLabel(integration),
     }))
 }
