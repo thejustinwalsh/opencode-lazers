@@ -47,15 +47,15 @@ LZ-231 history, user settings, retained work and native authority were not chang
 
 ## Behavior measurements
 
-| Probe | Before | After |
-| --- | --- | --- |
-| Ten-minute operation, sparse endpoints | “10m idle”, spanning the whole axis | No idle break; real duration remains ten minutes |
-| Native idle from +30s to +9m, complete non-overlapping tracks | Inferred from points without coverage | Explicit “8m30s idle”; less than 20% of the fitted width |
-| Tool/model/check overlaps native idle | Could compress their interior | Activity excludes the overlap; missing/reversed endpoints stay unknown |
-| Missing native neighbor, hidden immediate neighbor, host page boundary | No explicit proof contract | No bridging or invented interval |
-| Unloaded/error/reconnecting track, recording gap, compaction | Acquisition exhaustion could be confused with recording completeness | Unknown, uncompressed |
-| Compressed window acquisition | Linear timestamp fraction | Exact inverse of the rendered axis |
-| Frame replaces idle with long model activity | No time anchor | Selected time stays within 1.5 CSS px at feasible zoom |
+| Probe                                                                  | Before                                                               | After                                                                  |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Ten-minute operation, sparse endpoints                                 | “10m idle”, spanning the whole axis                                  | No idle break; real duration remains ten minutes                       |
+| Native idle from +30s to +9m, complete non-overlapping tracks          | Inferred from points without coverage                                | Explicit “8m30s idle”; less than 20% of the fitted width               |
+| Tool/model/check overlaps native idle                                  | Could compress their interior                                        | Activity excludes the overlap; missing/reversed endpoints stay unknown |
+| Missing native neighbor, hidden immediate neighbor, host page boundary | No explicit proof contract                                           | No bridging or invented interval                                       |
+| Unloaded/error/reconnecting track, recording gap, compaction           | Acquisition exhaustion could be confused with recording completeness | Unknown, uncompressed                                                  |
+| Compressed window acquisition                                          | Linear timestamp fraction                                            | Exact inverse of the rendered axis                                     |
+| Frame replaces idle with long model activity                           | No time anchor                                                       | Selected time stays within 1.5 CSS px at feasible zoom                 |
 
 The file-only browser probe bundles the **production panel**, uses the existing
 website mock host and stream codec, and supplies transcript rows from the real
@@ -64,9 +64,9 @@ to long model activity, checks the selected time's screen anchor, restores idle
 and fits the timeline. This is not an activated Desktop observation.
 
 | Exact iframe viewport | Body width before/after | Idle bands before/after | Result |
-| --- | --- | --- | --- |
-| 360 × 900 | 360 / 360 | 1 / 1 | Pass |
-| 1280 × 900 | 1280 / 1280 | 1 / 1 | Pass |
+| --------------------- | ----------------------- | ----------------------- | ------ |
+| 360 × 900             | 360 / 360               | 1 / 1                   | Pass   |
+| 1280 × 900            | 1280 / 1280             | 1 / 1                   | Pass   |
 
 Both intermediate active frames had zero idle bands and retained zoom. Mark hit
 targets and labelled zoom controls remained selectable; neither viewport had
