@@ -355,3 +355,105 @@ test("two names of one real file are refused before anything is instrumented", a
     (section(f.history, summary.runID, "lifecycle")!.report as { summary: object }).summary,
   ).toMatchObject({ restored: true, removed: true })
 })
+
+test("a failed store of unsettled process facts still stops trials and retains everything", async () => {
+  const f = fixture({ "src/limit.ts": LIMIT, "test/limit.test.ts": TEN_TEST })
+  const native = worktrees(f.root)
+  disposers.unshift(() => {
+    for (const directory of native.created) git(f.root, "worktree", "remove", "--force", directory)
+  })
+  // Storage fails only for the process facts; every other section is stored normally.
+  const section_ = f.history.section.bind(f.history)
+  f.history.section = (runID, analysis, report, error) => {
+    if (analysis.startsWith("process:")) throw new Error("disk full")
+    return section_(runID, analysis, report, error)
+  }
+  let trialsRun = 0
+  const summary = await runTestQualityAudit(
+    f.history,
+    { requestID: "store-fails", workspace: f.root, files: ["src/limit.ts"] },
+    actor,
+    {
+      workspace: native,
+      profile: profile(COMMAND),
+      scratchDirectory: f.scratchDirectory,
+      runCheck: async (...args) => {
+        const receipt = await runCheck(...args)
+        if (!receipt.id.startsWith("trial-")) return receipt
+        trialsRun++
+        return {
+          ...receipt,
+          processCleanup: { state: "uncertain", capability: "process-group", rootPID: 424242 },
+        }
+      },
+    },
+  )
+  expect(trialsRun).toBe(1)
+  expect(summary.state).toBe("interrupted")
+  expect(summary.error).toContain("disk full")
+  expect(section(f.history, summary.runID, "process:trial-0")).toBeUndefined()
+  const worktree = native.created[0]!
+  expect(existsSync(worktree)).toBe(true)
+  expect(readFileSync(join(worktree, "src/limit.ts"), "utf8")).toContain("__fallow_m_a")
+  expect(existsSync(join(f.scratchDirectory, summary.runID, "trial-0.json"))).toBe(true)
+  expect(
+    (section(f.history, summary.runID, "lifecycle")!.report as { summary: object }).summary,
+  ).toMatchObject({ restored: false, removed: false, retained: { commands: ["trial-0"] } })
+  const mutation = section(f.history, summary.runID, "mutation")!.report as {
+    summary: Record<string, unknown>
+  }
+  expect(mutation.summary).toMatchObject({ status: "incomplete", detectedRatio: null })
+})
+
+test("a cancel that arrives after the last trial gives an interrupted run with no ratio", async () => {
+  const f = fixture({
+    "src/count.ts": "export function count(n: number): number {\n  return n + 1\n}\n",
+    "test/count.test.ts": `import { expect, test } from "bun:test"
+import { count } from "../src/count.ts"
+
+test("counts", () => expect(count(1)).toBe(2))
+`,
+  })
+  const controller = new AbortController()
+  const native = worktrees(f.root)
+  const summary = await runTestQualityAudit(
+    f.history,
+    {
+      requestID: "late-cancel",
+      workspace: f.root,
+      files: ["src/count.ts"],
+      operators: ["return-value"],
+    },
+    actor,
+    {
+      workspace: native,
+      profile: profile(COMMAND),
+      scratchDirectory: f.scratchDirectory,
+      runCheck: async (...args) => {
+        const receipt = await runCheck(...args)
+        // The only mutant's trial has finished and been classified when the cancel arrives.
+        if (receipt.id === "trial-0") controller.abort(new Error("late cancel"))
+        return receipt
+      },
+    },
+    controller.signal,
+  )
+  expect(summary.state).toBe("interrupted")
+  const mutation = section(f.history, summary.runID, "mutation")!.report as {
+    summary: Record<string, unknown>
+    killed: unknown[]
+  }
+  expect(mutation.summary).toMatchObject({
+    mutants: 1,
+    killed: 1,
+    status: "incomplete",
+    detectedRatio: null,
+  })
+  expect(String(mutation.summary.interrupted)).toContain("late cancel")
+  expect(mutation.killed).toHaveLength(1)
+  const matrix = section(f.history, summary.runID, "killMatrix")!.report as {
+    summary: { status: string }
+  }
+  expect(matrix.summary.status).toBe("incomplete")
+  expect(existsSync(native.created[0]!)).toBe(false)
+})
