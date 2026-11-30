@@ -56,6 +56,8 @@ export class OutcomeDelivery {
       directory: TaskRuntime["directory"]
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
+      architectRouteForPlan: ArchitectOwnership["architectRouteForPlan"]
+      adoptArchitectOwner: ArchitectOwnership["adoptArchitectOwner"]
       recordArchitectRoute: ArchitectOwnership["recordArchitectRoute"]
       considerArchitectRenewal: ArchitectRenewal["considerArchitectRenewal"]
       host: TaskRuntime["host"]
@@ -543,7 +545,7 @@ export class OutcomeDelivery {
             )
         }
         if (!current.length) return
-        const target: HostSession | undefined = await this.architect(plan)
+        let target: HostSession | undefined = await this.architect(plan)
         if (!target) {
           retry = true
           this.hold(
@@ -557,7 +559,15 @@ export class OutcomeDelivery {
         // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
         // Architect is replaced and the notices follow the plan to its successor. An idle
         // Architect that already has the news is left alone.
-        const route = this.runtime.architectRoute(target)
+        let route = await this.runtime.architectRouteForPlan(plan, target)
+        if (route.sessionID && route.sessionID !== target.id) {
+          const candidate = await this.runtime.host.session(route.sessionID)
+          if (this.runtime.validArchitect(candidate)) {
+            if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
+            else target = (await this.architect(plan)) ?? target
+          }
+          route = await this.runtime.architectRouteForPlan(plan, target)
+        }
         this.runtime.recordArchitectRoute(plan, route, target)
         if (
           route.action === "fresh" &&

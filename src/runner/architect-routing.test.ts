@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test"
-import { DEFAULT_ARCHITECT_CACHE_WINDOW_MS, routeArchitect } from "./architect-routing.ts"
+import {
+  DEFAULT_ARCHITECT_CACHE_WINDOW_MS,
+  routeArchitect,
+  routeArchitectStream,
+} from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
 
 const options = {
@@ -16,6 +20,7 @@ function architect(overrides: Partial<HostSession> = {}): HostSession {
     archived: false,
     busy: false,
     idleAt: now - 60_000,
+    activityAt: now - 60_000,
     tokens: 200_000,
     tools: 0,
     cost: null,
@@ -33,23 +38,42 @@ test("a warm owner is reused", () => {
 })
 
 test("a cold owner with a large context gets a fresh Architect", () => {
-  expect(routeArchitect(architect({ idleAt: now - 10 * 60_000 }), now, options)).toEqual({
+  expect(
+    routeArchitect(
+      architect({ idleAt: now - 10 * 60_000, activityAt: now - 10 * 60_000 }),
+      now,
+      options,
+    ),
+  ).toEqual({
     action: "fresh",
     sessionID: null,
     reason: "cache-cold",
   })
 })
 
+test("control-only idle timestamps do not keep a cache warm", () => {
+  expect(
+    routeArchitect(architect({ activityAt: undefined, idleAt: now - 1_000 }), now, options),
+  ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
+})
+
 test("unknown context size does not extend cache lifetime", () => {
   expect(
-    routeArchitect(architect({ idleAt: 1, tokens: null, contextTokens: undefined }), now, options)
-      .reason,
+    routeArchitect(
+      architect({ idleAt: 1, activityAt: 1, tokens: null, contextTokens: undefined }),
+      now,
+      options,
+    ).reason,
   ).toBe("cache-cold")
 })
 
 test("a cold owner renews even with a small context", () => {
   expect(
-    routeArchitect(architect({ idleAt: 1, tokens: 9_000_000, contextTokens: 8_000 }), now, options),
+    routeArchitect(
+      architect({ idleAt: 1, activityAt: 1, tokens: 9_000_000, contextTokens: 8_000 }),
+      now,
+      options,
+    ),
   ).toEqual({
     action: "fresh",
     sessionID: null,
@@ -69,15 +93,15 @@ test("cumulative session spend is never read as the context size", () => {
   // A small current prompt does not extend cache lifetime.
   expect(
     routeArchitect(
-      architect({ idleAt: 1, tokens: 2_300_000_000, usage, contextTokens: 9_000 }),
+      architect({ idleAt: 1, activityAt: 1, tokens: 2_300_000_000, usage, contextTokens: 9_000 }),
       now,
       options,
     ).reason,
   ).toBe("cache-cold")
   // Without a measured prompt size the same cache expiry rule applies.
-  expect(routeArchitect(architect({ idleAt: 1, tokens: 1, usage }), now, options).reason).toBe(
-    "cache-cold",
-  )
+  expect(
+    routeArchitect(architect({ idleAt: 1, activityAt: 1, tokens: 1, usage }), now, options).reason,
+  ).toBe("cache-cold")
 })
 
 test("an archived, foreign-role or missing owner gets a fresh Architect", () => {
@@ -98,17 +122,17 @@ test("a busy warm owner is queued", () => {
   expect(routeArchitect(architect({ busy: true }), now, options)).toEqual({
     action: "queue",
     sessionID: "ses_owner",
-    reason: "warm",
+    reason: "active",
   })
   expect(routeArchitect(architect({ busy: true, idleAt: undefined }), now, options).action).toBe(
     "queue",
   )
 })
 
-test("a busy cold owner with a large context gets a fresh Architect", () => {
+test("a busy owner queues without claiming a cache hit", () => {
   expect(
     routeArchitect(architect({ busy: true, activityAt: now - 20 * 60_000 }), now, options),
-  ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
+  ).toEqual({ action: "queue", sessionID: "ses_owner", reason: "active" })
 })
 
 test("activityAt takes precedence over idleAt", () => {
@@ -125,4 +149,79 @@ test("the cache expiry boundary renews without waiting for a larger prompt", () 
       options,
     ),
   ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
+})
+
+test("stream routing prefers the warm Architect with the most direct task overlap", () => {
+  const stream = {
+    projectID: "project",
+    directory: "/project",
+    taskIDs: ["task-2"],
+  }
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({ id: "dependent", activityAt: now - 1_000 }),
+          taskIDs: ["task-1"],
+          dependentTaskIDs: ["task-2"],
+        },
+        {
+          session: architect({ id: "direct", activityAt: now - 1_000 }),
+          taskIDs: ["task-2"],
+        },
+      ],
+      stream,
+      now,
+      options,
+    ),
+  ).toEqual({ action: "reuse", sessionID: "direct", reason: "warm" })
+})
+
+test("stream routing creates a fresh Architect when matching history is cold", () => {
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({ id: "cold", activityAt: now - 10 * 60_000 }),
+          taskIDs: ["task-1"],
+        },
+      ],
+      { projectID: "project", directory: "/project", taskIDs: ["task-1"] },
+      now,
+      options,
+    ),
+  ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
+})
+
+test("stream routing does not reuse another model or project", () => {
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({
+            id: "other-model",
+            activityAt: now - 1_000,
+            model: { providerID: "other", id: "model" },
+          }),
+          taskIDs: ["task-1"],
+        },
+        {
+          session: architect({
+            id: "other-project",
+            activityAt: now - 1_000,
+            projectID: "other",
+          }),
+          taskIDs: ["task-1"],
+        },
+      ],
+      {
+        projectID: "project",
+        directory: "/project",
+        taskIDs: ["task-1"],
+        model: { providerID: "expected", id: "model" },
+      },
+      now,
+      options,
+    ),
+  ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
 })

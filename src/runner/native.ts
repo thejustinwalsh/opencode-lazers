@@ -637,6 +637,16 @@ export function latestContextTokens(messages: readonly NativeMessage[]): number 
   return last.tokens.input + last.tokens.cache.read + last.tokens.cache.write
 }
 
+/** The last provider request or completion, independent of session lifecycle/control markers. */
+function latestModelActivity(messages: readonly NativeMessage[]): number | undefined {
+  const assistant = messages.findLast((message) => message.type === "assistant")
+  if (!assistant) return undefined
+  const times = [assistant.time.created, assistant.time.completed]
+    .filter((value): value is NonNullable<typeof value> => value !== undefined)
+    .map((value) => (typeof value === "number" ? value : DateTime.toEpochMillis(value)))
+  return times.length ? Math.max(...times) : undefined
+}
+
 /**
  * An Architect's prompt size from its newest assistant requests: one descending page of the
  * assistant-only list, never the conversation. The newest request may not report tokens yet,
@@ -649,7 +659,11 @@ async function architectContextTokens(client: NativeInboxClient, sessionID: stri
     order: "desc",
     limit: 8,
   })
-  return latestContextTokens([...page.data].reverse())
+  const messages = [...page.data].reverse()
+  return {
+    contextTokens: latestContextTokens(messages),
+    activityAt: latestModelActivity(messages),
+  }
 }
 
 function hostSessionView(input: {
@@ -675,6 +689,7 @@ function hostSessionView(input: {
   tools: number
   detailed: boolean
   contextTokens: number | undefined
+  modelActivityAt: number | undefined
 }) {
   const { latest, active, contradicted, observationUnstable, pendingInput } = input
   const { pendingPermissions, pendingForms, turn, idleAt, busyAt } = input
@@ -698,8 +713,15 @@ function hostSessionView(input: {
     pendingJobs: input.pendingJobs,
     ...(input.shellOutputAt === undefined ? {} : { shellOutputAt: input.shellOutputAt }),
     ...(idleAt ? { idleAt } : {}),
-    // Last model activity: request start or completion, whichever is later.
-    ...(Math.max(busyAt, idleAt) > 0 ? { activityAt: Math.max(busyAt, idleAt) } : {}),
+    // Architect cache warmth uses the native assistant timestamp. Other workers retain their
+    // existing liveness timestamp because scheduler no-progress accounting is not cache routing.
+    ...(latest.agent === "architect"
+      ? input.modelActivityAt === undefined
+        ? {}
+        : { activityAt: input.modelActivityAt }
+      : Math.max(busyAt, idleAt) > 0
+        ? { activityAt: Math.max(busyAt, idleAt) }
+        : {}),
     outcome: input.outcome,
     model: latest.model,
     ...sessionUsage(latest),
@@ -1049,13 +1071,14 @@ export function nativeHost(
             ? "interrupted"
             : latest.outcome
       // An Architect's routing needs its prompt size, which the cumulative usage cannot give.
-      const contextTokens =
+      const context =
         latest.agent === "architect"
           ? await runNative(client, () => architectContextTokens(client, id)).catch(() => undefined)
           : undefined
       return hostSessionView({
         latest,
-        contextTokens,
+        contextTokens: context?.contextTokens,
+        modelActivityAt: context?.activityAt,
         active,
         contradicted,
         observationUnstable,

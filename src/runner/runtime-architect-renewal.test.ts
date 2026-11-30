@@ -45,6 +45,7 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
   expect(owner.archived).toBe(false)
 
   owner.idleAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS
+  owner.activityAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS
   // The warm owner already received the first notice; renewal waits for new news.
   queueArchitectNotice(f)
   const peer = new TaskRuntime(f.store, f.host, "project", undefined, {
@@ -381,6 +382,7 @@ test("idle-window overrides, busy sessions, unsupported hooks, and pre-create in
   await overridden.runtime.tick()
   expect(overridden.events.filter((event) => event.startsWith("create-architect:")).length).toBe(0)
   overridden.sessions.get("owner")!.idleAt = now - 5_000
+  overridden.sessions.get("owner")!.activityAt = now - 5_000
   queueArchitectNotice(overridden)
   await overridden.runtime.tick()
   expect(overridden.store.architectRenewalForPlan(overridden.receipt.planID)?.state).toBe(

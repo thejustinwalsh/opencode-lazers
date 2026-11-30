@@ -2102,6 +2102,8 @@ export async function prepareIdleArchitect(
   const owner = f.sessions.get("owner")!
   owner.busy = false
   owner.idleAt = now - idleFor
+  // Architect cache warmth is based on provider activity, not the lifecycle idle marker.
+  owner.activityAt = now - idleFor
   // Renewal is judged only when a plan has news for an Architect whose cache expired.
   f.store.atomic((db) =>
     db
