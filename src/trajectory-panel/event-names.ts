@@ -86,6 +86,7 @@ export const runnerTransitions: Record<string, string> = {
   CANCELLATION_CLEANUP_HELD: "Cancel cleanup held",
   CANCELLED_WORKTREES_RECONCILED: "Cancelled worktrees reconciled",
   CANCELLED_TASK_HOLD_RELEASED: "Cancelled task hold released",
+  CANDIDATE_CAPTURED: "Verification candidate captured",
   CLEANUP_BLOCKED: "Cleanup blocked",
   CONTEXT_RESOLVED: "Context resolved",
   DEPENDENCIES_INTEGRATED: "Dependencies integrated",

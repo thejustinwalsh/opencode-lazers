@@ -94,6 +94,7 @@ test("every runner transition has a display name", async () => {
       "ARCHITECT_RENEWAL_NATIVE_INPUT_OBSERVED",
       "WORKER_STARTED",
       "TAKEOVER_HANDOFF_RECEIVED",
+      "CANDIDATE_CAPTURED",
     ]),
   )
   const missing = found.filter((name) => !(name in runnerTransitions))
@@ -125,6 +126,9 @@ test("row titles are words: raw names never reach the display", () => {
     "Context resolved",
   )
   expect(eventLabel(event({ kind: "runner-transition", event: "DISPATCH" }))).toBe("Dispatched")
+  expect(eventLabel(event({ kind: "runner-transition", event: "CANDIDATE_CAPTURED" }))).toBe(
+    "Verification candidate captured",
+  )
   expect(eventLabel(event({ kind: "worker-execution-outcome" }))).toBe("Worker outcome")
   expect(eventLabel(event({ kind: "worker-provider-retry" }))).toBe("Provider retry")
   expect(eventLabel(event({ kind: "worker-gap" }))).toBe("Recording gap")
