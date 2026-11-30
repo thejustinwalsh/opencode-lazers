@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import type { CommandInput } from "./schema.ts"
-import type { PlanRow, RunnerStore } from "./store.ts"
+import { planIs } from "./identity-read.ts"
+import type { NodeRow, PlanRow, RunnerStore } from "./store.ts"
 
 /** The durable intent of a task-scoped cancel, recorded before any worker is stopped. */
 const TASK_CANCEL_REQUESTED = "TASK_CANCEL_REQUESTED"
@@ -38,6 +39,56 @@ export function pendingTaskCancel(
     reason: intent.reason ?? null,
     caller: intent.caller ?? "",
   }
+}
+
+/**
+ * Nodes as plan work reads them. A cancelled task is dropped work only when a task or plan
+ * cancellation was requested since its previous cancellation. A reservation the runtime released
+ * while its plan was held is also `cancelled`, yet it is unfinished work the Architect recovers:
+ * it holds the plan instead of letting it finish without the task or cancel itself.
+ */
+export function planWorkNodes(store: RunnerStore, planID: string): NodeRow[] {
+  const nodes = store.nodes(planID)
+  if (!nodes.some((node) => node.state === "cancelled")) return nodes
+  const requested = store.read((db) => {
+    const plan = planIs(db, "runner_transitions")
+    const cancels = db.query<{ id: number }, [string, string]>(
+      `SELECT id FROM runner_transitions WHERE ${plan} AND task_id=? AND event='CANCEL'
+       ORDER BY id DESC LIMIT 2`,
+    )
+    const request = db.query<{ found: number }, [string, number, string, number, string, number]>(
+      `SELECT 1 AS found FROM runner_transitions
+       WHERE ${plan} AND id>? AND task_id=? AND event='${TASK_CANCEL_REQUESTED}' AND id<?
+       UNION ALL
+       SELECT 1 FROM runner_transitions
+       WHERE ${plan} AND id>? AND task_id IS NULL AND event='CANCEL_REQUESTED'
+       LIMIT 1`,
+    )
+    return new Set(
+      nodes
+        .filter((node) => {
+          if (node.state !== "cancelled") return false
+          const [latest, previous] = cancels.all(planID, node.task_id).map(({ id }) => id)
+          const after = previous ?? 0
+          return Boolean(
+            request.get(
+              planID,
+              after,
+              node.task_id,
+              latest ?? Number.MAX_SAFE_INTEGER,
+              planID,
+              after,
+            ),
+          )
+        })
+        .map((node) => node.task_id),
+    )
+  })
+  return nodes.map((node) =>
+    node.state !== "cancelled" || requested.has(node.task_id)
+      ? node
+      : { ...node, state: "blocked", reason: node.reason ?? "cancelled" },
+  )
 }
 
 /**
