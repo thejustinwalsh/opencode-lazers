@@ -397,6 +397,10 @@ export function fixture(
           lazersContinuation: true,
           lazersPlanID: input.planID,
           ...(input.planIDs ? { lazersPlanIDs: input.planIDs } : {}),
+          ...(input.streamTaskIDs ? { lazersStreamTaskIDs: input.streamTaskIDs } : {}),
+          ...(input.streamDependentTaskIDs
+            ? { lazersStreamDependentTaskIDs: input.streamDependentTaskIDs }
+            : {}),
           lazersSourceSessionID: input.sourceSessionID,
         },
         model: input.model,

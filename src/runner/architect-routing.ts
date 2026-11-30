@@ -18,6 +18,7 @@ export type ArchitectRoutingOptions = {
 
 export type ArchitectRoute =
   | { action: "reuse"; sessionID: string; reason: "warm" }
+  | { action: "reuse"; sessionID: string; reason: "initial" }
   | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
 
@@ -35,6 +36,8 @@ export type ArchitectStreamCandidate = {
   session: HostSession
   taskIDs: readonly string[]
   dependentTaskIDs?: readonly string[]
+  /** The caller created this session for the current stream before its first model request. */
+  initial?: boolean
 }
 
 export function architectCacheWindowMs(value: unknown): number {
@@ -58,6 +61,15 @@ function cacheWarm(session: HostSession, now: number, cacheWindowMs: number) {
   // refreshed the provider cache. Active requests are handled as `active` by the caller;
   // only the native assistant activity timestamp establishes reusable warmth.
   return session.activityAt !== undefined && now - session.activityAt < cacheWindowMs
+}
+
+function streamInitial(session: HostSession) {
+  return (
+    session.activityAt === undefined &&
+    session.outcome === undefined &&
+    (Array.isArray(session.metadata?.lazersStreamTaskIDs) ||
+      typeof session.metadata?.lazersStreamTaskIDs === "string")
+  )
 }
 
 function overlap(left: readonly string[] | undefined, right: ReadonlySet<string>) {
@@ -106,7 +118,11 @@ export function routeArchitectStream(
 
   const warm = matching
     .filter(
-      ({ session }) => !session.busy && cacheWarm(session, now, options.architectCacheWindowMs),
+      (candidate) =>
+        !candidate.session.busy &&
+        ((candidate.initial ?? false) ||
+          cacheWarm(candidate.session, now, options.architectCacheWindowMs) ||
+          streamInitial(candidate.session)),
     )
     .toSorted(
       (left, right) =>
@@ -120,7 +136,11 @@ export function routeArchitectStream(
     return {
       action: "reuse",
       sessionID: selected.id,
-      reason: "warm",
+      reason:
+        matching.find((candidate) => candidate.session.id === selected.id)?.initial ||
+        streamInitial(selected)
+          ? "initial"
+          : "warm",
     }
   }
   // An active request cannot be replaced safely. Queue behind it, but do not call it a cache hit;

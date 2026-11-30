@@ -1338,6 +1338,10 @@ export function nativeHost(
             lazersContinuation: true,
             lazersPlanID: input.planID,
             ...(input.planIDs ? { lazersPlanIDs: input.planIDs } : {}),
+            ...(input.streamTaskIDs ? { lazersStreamTaskIDs: input.streamTaskIDs.join(",") } : {}),
+            ...(input.streamDependentTaskIDs
+              ? { lazersStreamDependentTaskIDs: input.streamDependentTaskIDs.join(",") }
+              : {}),
             lazersSourceSessionID: input.sourceSessionID,
           },
         }),

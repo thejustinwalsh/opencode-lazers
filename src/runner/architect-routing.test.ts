@@ -193,6 +193,23 @@ test("stream routing creates a fresh Architect when matching history is cold", (
   ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
 })
 
+test("stream routing reuses a newly created stream before its first model request", () => {
+  expect(
+    routeArchitectStream(
+      [
+        {
+          session: architect({ id: "new-stream", activityAt: undefined }),
+          taskIDs: ["task-1"],
+          initial: true,
+        },
+      ],
+      { projectID: "project", directory: "/project", taskIDs: ["task-1"] },
+      now,
+      options,
+    ),
+  ).toEqual({ action: "reuse", sessionID: "new-stream", reason: "initial" })
+})
+
 test("stream routing does not reuse another model or project", () => {
   expect(
     routeArchitectStream(

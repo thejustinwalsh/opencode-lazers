@@ -39,6 +39,52 @@ function replaceable(row: OutboxRow) {
   }
 }
 
+/** Task-scoped outcome fields define the stream; plan-wide notices intentionally do not. */
+function outcomeStream(plan: PlanRow, rows: readonly OutboxRow[]) {
+  const taskIDs = new Set<string>()
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(row.payload) as {
+        taskID?: unknown
+        taskIDs?: unknown
+        reviewableTasks?: unknown
+      }
+      if (typeof payload.taskID === "string") taskIDs.add(payload.taskID)
+      if (Array.isArray(payload.taskIDs))
+        for (const taskID of payload.taskIDs) if (typeof taskID === "string") taskIDs.add(taskID)
+      if (Array.isArray(payload.reviewableTasks))
+        for (const task of payload.reviewableTasks)
+          if (
+            typeof task === "object" &&
+            task &&
+            "taskID" in task &&
+            typeof task.taskID === "string"
+          )
+            taskIDs.add(task.taskID)
+    } catch {
+      // Malformed notices are handled by the normal delivery path; they do not define affinity.
+    }
+  }
+  if (!taskIDs.size) return undefined
+  let dependentTaskIDs: string[] = []
+  try {
+    const body = JSON.parse(plan.body) as {
+      dependencies?: Array<{ prerequisite?: unknown; successor?: unknown }>
+    }
+    dependentTaskIDs = (body.dependencies ?? [])
+      .filter(
+        (edge) =>
+          typeof edge.prerequisite === "string" &&
+          typeof edge.successor === "string" &&
+          taskIDs.has(edge.successor),
+      )
+      .map((edge) => edge.prerequisite as string)
+  } catch {
+    // Stream selection can still use the directly named task IDs.
+  }
+  return { taskIDs: [...taskIDs], dependentTaskIDs }
+}
+
 /**
  * Outcome delivery keeps at most one pending LAZERS notice in an Architect's
  * OpenCode inbox. OpenCode delivers one queued input per idle transition, so every
@@ -57,6 +103,7 @@ export class OutcomeDelivery {
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
       architectRouteForPlan: ArchitectOwnership["architectRouteForPlan"]
+      createArchitectStream: ArchitectOwnership["createArchitectStream"]
       adoptArchitectOwner: ArchitectOwnership["adoptArchitectOwner"]
       recordArchitectRoute: ArchitectOwnership["recordArchitectRoute"]
       considerArchitectRenewal: ArchitectRenewal["considerArchitectRenewal"]
@@ -559,18 +606,29 @@ export class OutcomeDelivery {
         // Fresh-versus-reuse is decided here, when there is news to deliver: a cold
         // Architect is replaced and the notices follow the plan to its successor. An idle
         // Architect that already has the news is left alone.
-        let route = await this.runtime.architectRouteForPlan(plan, target)
+        const stream = outcomeStream(plan, current)
+        let route = await this.runtime.architectRouteForPlan(plan, target, stream)
+        let streamCreated = false
         if (route.sessionID && route.sessionID !== target.id) {
           const candidate = await this.runtime.host.session(route.sessionID)
           if (this.runtime.validArchitect(candidate)) {
             if (this.runtime.adoptArchitectOwner(plan, candidate.id)) target = candidate
             else target = (await this.architect(plan)) ?? target
           }
-          route = await this.runtime.architectRouteForPlan(plan, target)
+          route = await this.runtime.architectRouteForPlan(plan, target, stream)
+        }
+        if (route.action === "fresh" && stream) {
+          const created = await this.runtime.createArchitectStream(plan, target, stream)
+          if (created) {
+            target = created
+            streamCreated = true
+            route = await this.runtime.architectRouteForPlan(plan, target, stream)
+          }
         }
         this.runtime.recordArchitectRoute(plan, route, target)
         if (
           route.action === "fresh" &&
+          !streamCreated &&
           (await this.runtime.considerArchitectRenewal(plan, target, fence))
         ) {
           // Committed: the notices now belong to the successor. Otherwise they wait for the

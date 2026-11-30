@@ -141,6 +141,65 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
   expect(committed.wakeContext.bytes).toBeGreaterThan(0)
 })
 
+test("production stream routing preserves independent Architect affinity within one plan", async () => {
+  const now = 2_000_000_010_000
+  const f = fixture({
+    now: () => now,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+    independent: true,
+  })
+  const plan = f.store.plan(f.receipt.planID)!
+  const owner = f.sessions.get("owner")!
+  owner.activityAt = now - DEFAULT_ARCHITECT_CACHE_WINDOW_MS - 1
+  const taskA = f.tasks[0]!.id
+  const taskB = f.tasks[1]!.id
+  for (const [id, taskID] of [
+    ["architect-a", taskA],
+    ["architect-b", taskB],
+  ] as const) {
+    f.sessions.set(id, {
+      ...structuredClone(owner),
+      id,
+      activityAt: now - 1_000,
+      metadata: { lazersStreamTaskIDs: [taskID] },
+    })
+    f.store.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'delivered',1,?,NULL)",
+        )
+        .run(
+          `stream-${id}`,
+          plan.id,
+          id,
+          `message-${id}`,
+          JSON.stringify({ taskID }),
+          JSON.stringify({ lazersKind: "runner-outcome" }),
+        ),
+    )
+  }
+  const ownership = (f.runtime as any).ownership
+  const stream = (taskID: string) => ({ taskIDs: [taskID] })
+  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
+    "architect-a",
+  )
+  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskB))).sessionID).toBe(
+    "architect-b",
+  )
+  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
+    "architect-a",
+  )
+  const created = await ownership.createArchitectStream(plan, owner, stream(taskA))
+  expect(created?.metadata?.lazersStreamTaskIDs).toEqual([taskA])
+  const creates = f.events.filter((event) => event.startsWith("create-architect:")).length
+  const retried = await ownership.createArchitectStream(plan, owner, stream(taskA))
+  expect(retried?.id).toBe(created?.id)
+  expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(creates)
+})
+
 test("a cold small-context Architect renews once when a notice needs judgment", async () => {
   const now = 2_000_000_200_000
   const f = fixture({

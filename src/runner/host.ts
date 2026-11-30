@@ -193,6 +193,9 @@ export interface RunnerHost {
     title: string
     planID: string
     planIDs?: string[]
+    /** Task stream affinity for a fresh named context; absent for plan-level planning. */
+    streamTaskIDs?: string[]
+    streamDependentTaskIDs?: string[]
     sourceSessionID: string
   }): Promise<void>
   /** Exact native session archive control; renewal requires this and input observation. */

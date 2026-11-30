@@ -1643,6 +1643,19 @@ export class RunnerStore {
   eachPlan(): Generator<PlanRow> {
     return this.planPages<PlanRow>("*")
   }
+  /** Current plan owners only; historical settled plans never participate in Architect routing. */
+  activePlanOwners(): string[] {
+    return this.read((db) =>
+      db
+        .query<{ owner: string }, [string]>(
+          `SELECT DISTINCT owner FROM runner_plans
+           WHERE project_directory=? AND state NOT IN ('accepted','incorporated','cancelled')
+           ORDER BY owner LIMIT 256`,
+        )
+        .all(this.repository.projectDirectory)
+        .map(({ owner }) => owner),
+    )
+  }
   /**
    * One page of plans with their bodies in display order: at most `limit`, starting after the
    * plan `after` names (a cursor from a previous page). `next` is the cursor of the following
@@ -3509,6 +3522,59 @@ export class RunnerStore {
   }
   outboxForDelivery(projectDirectory = this.repository.projectDirectory): OutboxRow[] {
     return [...this.pendingOutbox(projectDirectory)]
+  }
+  /** Task IDs previously delivered to an Architect, limited to live plan work. */
+  architectStreamTaskIDs(sessionID: string): string[] {
+    const rows = this.read((db) =>
+      db
+        .query<{ payload: string }, [string, string]>(
+          `SELECT o.payload FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
+           WHERE p.project_directory=? AND o.session_id=?
+             AND o.state IN ('pending','delivered')
+             AND p.state NOT IN ('accepted','incorporated','cancelled')
+           ORDER BY o.rowid DESC LIMIT 100`,
+        )
+        .all(this.repository.projectDirectory, sessionID),
+    )
+    const taskIDs = new Set<string>()
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(row.payload) as {
+          taskID?: unknown
+          taskIDs?: unknown
+          reviewableTasks?: unknown
+        }
+        if (typeof payload.taskID === "string") taskIDs.add(payload.taskID)
+        if (Array.isArray(payload.taskIDs))
+          for (const taskID of payload.taskIDs) if (typeof taskID === "string") taskIDs.add(taskID)
+        if (Array.isArray(payload.reviewableTasks))
+          for (const task of payload.reviewableTasks)
+            if (
+              typeof task === "object" &&
+              task &&
+              "taskID" in task &&
+              typeof task.taskID === "string"
+            )
+              taskIDs.add(task.taskID)
+      } catch {
+        // A malformed historical notice cannot establish stream affinity.
+      }
+    }
+    return [...taskIDs]
+  }
+  /** Native Architect recipients that still have task-scoped notices for live plans. */
+  architectStreamSessionIDs(): string[] {
+    return this.read((db) =>
+      db
+        .query<{ session_id: string }, [string]>(
+          `SELECT DISTINCT o.session_id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
+           WHERE p.project_directory=? AND o.state IN ('pending','delivered')
+             AND p.state NOT IN ('accepted','incorporated','cancelled')
+           ORDER BY o.session_id LIMIT 256`,
+        )
+        .all(this.repository.projectDirectory)
+        .map(({ session_id }) => session_id),
+    )
   }
   outboxRowByMessage(sessionID: string, messageID: string): OutboxRow | undefined {
     return this.read(

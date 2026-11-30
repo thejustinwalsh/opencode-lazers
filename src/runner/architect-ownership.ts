@@ -9,12 +9,12 @@ import {
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { PlanRow } from "./store.ts"
-import { PlanInput } from "./schema.ts"
 import type { ArchitectRoutingOptions } from "./architect-routing.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { existsSync } from "node:fs"
 import { sessionID } from "./runtime-helpers.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
+import { fingerprint } from "../identity.ts"
 
 type ContinuationIdentity = { directory: string; parent_id: string | null }
 
@@ -199,7 +199,13 @@ export class ArchitectOwnership {
   }
   adoptArchitectOwner(plan: PlanRow, sessionID: string) {
     return this.store.atomic(() => {
-      if (!this.store.adoptPlanOwner(plan.id, plan.owner, sessionID)) return false
+      const current = this.store.plan(plan.id)
+      if (!current) return false
+      if (current.owner === sessionID) {
+        this.wakeRecoveredArchitect(plan.id)
+        return true
+      }
+      if (!this.store.adoptPlanOwner(plan.id, current.owner, sessionID)) return false
       // Persist the replacement's wake with ownership so a restart cannot split them.
       this.wakeRecoveredArchitect(plan.id)
       return true
@@ -240,38 +246,47 @@ export class ArchitectOwnership {
   }
   /**
    * Route a plan's next Architect notice by related task stream. The store already owns the
-   * current plan graph, so no second affinity database is needed: live plan owners provide the
-   * candidate stream metadata and native session reads provide current authority.
+   * current plan graph, so no second affinity database is needed: active plan owners provide live
+   * native sessions and fresh stream assignments live in their native metadata.
    */
-  async architectRouteForPlan(plan: PlanRow, owner: HostSession): Promise<ArchitectRoute> {
-    let input: ReturnType<typeof PlanInput.parse>
-    try {
-      input = PlanInput.parse(JSON.parse(plan.body))
-    } catch {
-      return this.architectRoute(owner)
-    }
-    const candidates = new Map<string, { taskIDs: string[]; dependentTaskIDs: string[] }>()
-    for (const candidatePlan of this.store.eachPlan()) {
-      let candidateInput: ReturnType<typeof PlanInput.parse>
-      try {
-        candidateInput = PlanInput.parse(JSON.parse(candidatePlan.body))
-      } catch {
-        continue
-      }
-      const previous = candidates.get(candidatePlan.owner) ?? {
-        taskIDs: [],
-        dependentTaskIDs: [],
-      }
-      previous.taskIDs.push(...candidateInput.nodes.map((node) => node.taskID))
-      previous.dependentTaskIDs.push(
-        ...candidateInput.dependencies.flatMap((edge) => [edge.prerequisite, edge.successor]),
-      )
-      candidates.set(candidatePlan.owner, previous)
-    }
+  async architectRouteForPlan(
+    plan: PlanRow,
+    owner: HostSession,
+    stream?: { taskIDs: readonly string[]; dependentTaskIDs?: readonly string[] },
+  ): Promise<ArchitectRoute> {
+    if (!stream?.taskIDs.length) return this.architectRoute(owner)
+    const metadataIDs = (value: unknown): string[] =>
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === "string")
+        : typeof value === "string"
+          ? value.split(",").filter(Boolean)
+          : []
+    const candidateIDs = new Set([
+      ...this.store.activePlanOwners(),
+      ...this.store.architectStreamSessionIDs(),
+    ])
+    candidateIDs.add(owner.id)
     const live = await Promise.all(
-      [...candidates].map(async ([sessionID, taskIDs]) => {
+      [...candidateIDs].map(async (sessionID) => {
         const session = await this.host.session(sessionID)
-        return session ? { session, ...taskIDs } : undefined
+        if (!session || session.archived || session.agent !== "architect") return undefined
+        const taskIDs = metadataIDs(session.metadata?.lazersStreamTaskIDs)
+        const dependentTaskIDs = metadataIDs(session.metadata?.lazersStreamDependentTaskIDs)
+        const recordedTaskIDs = taskIDs.length
+          ? taskIDs
+          : this.store.architectStreamTaskIDs(session.id)
+        // The current owner was created during initial planning before a stream assignment
+        // existed; keep it eligible for that plan's first targeted notice only.
+        return sessionID === owner.id && !taskIDs.length
+          ? {
+              session,
+              taskIDs: [...stream.taskIDs],
+              dependentTaskIDs: [...(stream.dependentTaskIDs ?? [])],
+              initial: session.activityAt === undefined && session.outcome === undefined,
+            }
+          : recordedTaskIDs.length
+            ? { session, taskIDs: recordedTaskIDs, dependentTaskIDs }
+            : undefined
       }),
     )
     return routeArchitectStream(
@@ -281,13 +296,51 @@ export class ArchitectOwnership {
       {
         projectID: this.projectID,
         directory: owner.directory,
-        taskIDs: input.nodes.map((node) => node.taskID),
-        dependentTaskIDs: input.dependencies.flatMap((edge) => [edge.prerequisite, edge.successor]),
+        taskIDs: stream.taskIDs,
+        dependentTaskIDs: stream.dependentTaskIDs,
         model: owner.model,
       },
       this.now(),
       this.architectRouting,
     )
+  }
+  /** Create a fresh named context for one cold task stream without transferring sibling plans. */
+  async createArchitectStream(
+    plan: PlanRow,
+    source: HostSession,
+    stream: { taskIDs: readonly string[]; dependentTaskIDs?: readonly string[] },
+  ): Promise<HostSession | null> {
+    const streamKey = {
+      planID: plan.id,
+      taskIDs: [...new Set(stream.taskIDs)].toSorted(),
+      dependentTaskIDs: [...new Set(stream.dependentTaskIDs ?? [])].toSorted(),
+    }
+    const id = `ses_${fingerprint(streamKey).slice(0, 32)}`
+    let created = await this.host.session(id)
+    if (!created) {
+      try {
+        await this.host.createArchitect({
+          id,
+          directory: source.directory,
+          model: source.model,
+          title: this.sessionTitle(`stream ${plan.id.slice(0, 8)}`),
+          planID: plan.id,
+          streamTaskIDs: streamKey.taskIDs,
+          ...(streamKey.dependentTaskIDs.length
+            ? { streamDependentTaskIDs: streamKey.dependentTaskIDs }
+            : {}),
+          sourceSessionID: source.id,
+        })
+      } catch (error) {
+        // A retry after a lost create response reads the deterministic session before failing.
+        created = await this.host.session(id)
+        if (!created) throw error
+      }
+      created ??= await this.host.session(id)
+    }
+    if (!this.validArchitect(created) || created.projectID !== this.projectID) return null
+    if (!this.adoptArchitectOwner(plan, created.id)) return null
+    return created
   }
   /** Record the routing decision once per change, with its reason, before acting on it. */
   recordArchitectRoute(
