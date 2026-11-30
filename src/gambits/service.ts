@@ -12,7 +12,6 @@ import { GambitStore } from "./store.ts"
 import type { GambitRun, GambitRunPurpose, GambitRunState, GambitReviewInterval } from "./store.ts"
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
-const STARTUP_GRACE_MS = 2 * 60 * 1000
 const PROMPT_PACKAGE_LIMIT = 200
 const PROMPT_SOURCE_LIMIT = 40
 const PROMPT_SOURCE_CHARS = 1200
@@ -406,7 +405,7 @@ export class GambitService {
     if (run.state === "creating" || run.state === "running") {
       this.store.patchRun(run.id, { error: reason })
       this.store.moveRun(run.id, "cancelling", { reason })
-      await this.deps.host.interrupt(run.sessionID).catch(() => undefined)
+      await this.deps.host.stop(run.sessionID, run.messageID)
     }
   }
 
@@ -426,7 +425,13 @@ export class GambitService {
         if (open.state === "running" || open.state === "cancelling") await this.observeRun(open)
         else await this.advanceRun(open)
       } catch (error) {
-        await this.failRun(open, `Gambit Builder coordinator failed: ${safeError(error)}`)
+        const message = `Gambit Builder coordinator failed: ${safeError(error)}`
+        const current = this.store.run(open.id)!
+        // Admission or observation may have committed before its acknowledgement failed.
+        // Retain the recorded child/input and capacity until native facts settle that intent.
+        if (["creating", "running", "cancelling"].includes(current.state))
+          this.store.patchRun(open.id, { error: message })
+        else await this.failRun(current, message)
       }
       return
     }
@@ -495,6 +500,7 @@ export class GambitService {
     }
     try {
       const inventory = await this.inventoryFor(parent)
+      if (this.store.settings(projectKey).reviewInterval !== "weekly") return
       const stored = this.store.saveInventory(projectKey, inventory)
       if (stored.inventoryHash === latest.inventoryHash) {
         this.store.setSettings(projectKey, {
@@ -529,7 +535,8 @@ export class GambitService {
   private async advanceRun(run: GambitRun) {
     const inventory = this.store.inventory(run.inventoryID)
     if (!inventory) return this.failRun(run, "The Gambit run's immutable inventory is unavailable.")
-    const existing = await this.deps.host.observe(run.sessionID)
+    const existing = await this.deps.host.observe(run.sessionID, run.messageID)
+    if (!this.launchable(run)) return
     if (existing.found && !this.ownsChild(run, inventory, existing))
       return this.failRun(run, "The native child session does not match this Gambit run.")
     if (await this.resumeObservedChild(run, existing)) return
@@ -547,7 +554,8 @@ export class GambitService {
   }
 
   private async resumeObservedChild(run: GambitRun, observation: GambitSessionObservation) {
-    if (!observation.found || (observation.busyAt ?? 0) < run.startedAt) return false
+    if (!observation.found || !observation.inputState || observation.inputState === "missing")
+      return false
     let current = run
     if (current.state === "deferred-no-parent") {
       this.store.moveRun(current.id, "queued", { sessionID: observation.id, resumed: true })
@@ -565,10 +573,9 @@ export class GambitService {
     if (current.state === "waiting-capacity")
       this.store.moveRun(current.id, "creating", { sessionID: observation.id, resumed: true })
     current = this.store.run(current.id)!
-    if (observation.idleAt !== undefined && observation.idleAt >= observation.busyAt!)
-      await this.settleRun(current, observation)
-    else if (current.state === "creating")
+    if (current.state === "creating")
       this.store.moveRun(current.id, "running", { sessionID: observation.id, resumed: true })
+    await this.observeRun(this.store.run(current.id)!)
     return true
   }
 
@@ -618,10 +625,19 @@ export class GambitService {
     existing: GambitSessionObservation,
   ) {
     if (!(await this.parentAvailableForCreation(run, requestID, existing))) return
+    if (!this.launchable(run)) return
     const created = await this.createNativeChild(run, inventory, requestID)
     if (created === undefined) return
+    if (!this.launchable(run)) {
+      await this.deps.host.stop(run.sessionID, run.messageID)
+      return
+    }
     if (await this.resumeCreatedChild(run, inventory, created)) return
     await this.promptBuilder(run, inventory)
+  }
+
+  private launchable(run: GambitRun) {
+    return ["queued", "waiting-capacity", "creating"].includes(this.store.run(run.id)!.state)
   }
 
   private async parentAvailableForCreation(
@@ -681,22 +697,17 @@ export class GambitService {
     created: "created" | "exists",
   ) {
     if (created !== "exists") return false
-    const observation = await this.deps.host.observe(run.sessionID)
+    const observation = await this.deps.host.observe(run.sessionID, run.messageID)
     if (!observation.found) return false
     if (observation.found && !this.ownsChild(run, inventory, observation))
       return this.failRun(run, "The existing native session does not match this Gambit run.").then(
         () => true,
       )
-    if (
-      observation.found &&
-      observation.busyAt !== undefined &&
-      observation.busyAt >= run.startedAt
-    ) {
+    if (observation.inputState && observation.inputState !== "missing") {
       const current = this.store.run(run.id)!
-      if (observation.idleAt !== undefined && observation.idleAt >= observation.busyAt)
-        await this.settleRun(current, observation)
-      else if (current.state === "creating")
+      if (current.state === "creating")
         this.store.moveRun(run.id, "running", { sessionID: run.sessionID, resumed: true })
+      await this.observeRun(this.store.run(run.id)!)
       return true
     }
     return false
@@ -706,6 +717,7 @@ export class GambitService {
     run: GambitRun,
     inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
   ) {
+    if (!this.launchable(run)) return
     const prompt = gambitBuilderPrompt(inventory.inventory)
     await this.deps.host.prompt({
       sessionID: run.sessionID,
@@ -713,6 +725,10 @@ export class GambitService {
       text: prompt.text,
     })
     const current = this.store.run(run.id)!
+    if (current.state === "cancelling") {
+      await this.deps.host.stop(run.sessionID, run.messageID)
+      return
+    }
     if (current.state === "creating")
       this.store.moveRun(run.id, "running", {
         sessionID: run.sessionID,
@@ -722,7 +738,9 @@ export class GambitService {
   }
 
   private async observeRun(run: GambitRun) {
-    const observation = await this.deps.host.observe(run.sessionID)
+    if (run.state === "cancelling" && !(await this.deps.host.stop(run.sessionID, run.messageID)))
+      return
+    const observation = await this.deps.host.observe(run.sessionID, run.messageID)
     if (!observation.found) {
       if (run.state === "cancelling") return this.settleRun(run, observation, "interrupted")
       return this.failRun(run, "The native Gambit Builder session is no longer available.")
@@ -730,12 +748,21 @@ export class GambitService {
     const inventory = this.store.inventory(run.inventoryID)
     if (!inventory || !this.ownsChild(run, inventory, observation))
       return this.failRun(run, "The native child session does not match this Gambit run.")
-    if (observation.busyAt === undefined || observation.busyAt < run.startedAt) {
-      if (run.state === "cancelling" || this.now() - run.updatedAt >= STARTUP_GRACE_MS)
-        return this.settleRun(run, observation, "interrupted")
+    if (observation.inputState === "superseded")
+      return this.failRun(
+        run,
+        "A later input took over the Builder session; it was left untouched.",
+      )
+    if (run.state === "cancelling") return this.settleRun(run, observation, "interrupted")
+    if (observation.inputState === "missing") {
+      await this.deps.host.prompt({
+        sessionID: run.sessionID,
+        messageID: run.messageID,
+        text: gambitBuilderPrompt(inventory.inventory).text,
+      })
       return
     }
-    if (observation.idleAt === undefined || observation.idleAt < observation.busyAt) return
+    if (observation.inputState !== "settled") return
     await this.settleRun(run, observation, observation.outcome)
   }
 

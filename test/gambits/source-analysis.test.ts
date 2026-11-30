@@ -2,6 +2,32 @@ import { describe, expect, test } from "bun:test"
 import { importUses } from "../../src/gambits/source-analysis.ts"
 
 describe("package import source analysis", () => {
+  test("does not count ordinary exports, property calls or computed specifiers as direct imports", () => {
+    expect(
+      importUses(
+        [
+          "export const answer = 42",
+          'import { createSignal } from "solid-js"',
+          "export function unrelated() { return 1 }",
+          'import { onMount } from "solid-js"',
+          'obj.import("fake")',
+          'obj.require("fake")',
+          'const key = "import"',
+          'import("solid-js" + suffix)',
+        ].join("\n"),
+      ),
+    ).toEqual([
+      { specifier: "solid-js", apis: ["createSignal"], line: 2, dynamic: false },
+      { specifier: "solid-js", apis: ["onMount"], line: 4, dynamic: false },
+      {
+        specifier: "<dynamic>",
+        apis: [],
+        line: 8,
+        dynamic: true,
+        unsupported: "non-literal dynamic import",
+      },
+    ])
+  })
   test("finds static package APIs without reading comments, templates, or regular expressions", () => {
     const source = [
       String.raw`const pattern = /import\s*\(['"]fake['"]\)/`,

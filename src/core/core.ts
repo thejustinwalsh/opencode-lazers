@@ -267,7 +267,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const gambits = new GambitService({
     repository,
     capacity: runtime.delegatedAgentCapacity,
-    host: createGambitHost(host, nativeRunnerHost.messages),
+    host: createGambitHost(host, nativeRunnerHost.messages, nativeRunnerHost),
     projectID,
     projectKey: delegatedAgentProjectKey,
     projectDirectory: repository.projectDirectory,

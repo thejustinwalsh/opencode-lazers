@@ -352,7 +352,7 @@ function hostFixture(
       (sessionID === "parent" || sessionID === PARENT_SESSION_ID) &&
       projectID === PROJECT_ID,
     create: async ({ id, directory, projectID, runID }) => {
-      if (child) return "exists"
+      if (child?.id === id) return "exists"
       child = {
         found: true,
         id,
@@ -372,6 +372,7 @@ function hostFixture(
       promptID = messageID
       child = {
         ...child,
+        inputState: options.autoFinish ? "settled" : "active",
         busyAt: NOW + 1,
         ...(options.autoFinish ? { idleAt: NOW + 2, outcome: options.outcome ?? "succeeded" } : {}),
       }
@@ -387,8 +388,10 @@ function hostFixture(
       outputTokens: 80,
       cacheReadTokens: 0,
     }),
-    interrupt: async () => {
-      if (child) child = { ...child, idleAt: NOW + 2, outcome: "interrupted" }
+    stop: async () => {
+      if (child)
+        child = { ...child, inputState: "settled", idleAt: NOW + 2, outcome: "interrupted" }
+      return true
     },
   }
   return {
@@ -399,7 +402,7 @@ function hostFixture(
       parentLive = value
     },
     finish(outcome: "succeeded" | "failed" = "succeeded") {
-      if (child) child = { ...child, idleAt: NOW + 2, outcome }
+      if (child) child = { ...child, inputState: "settled", idleAt: NOW + 2, outcome }
     },
   }
 }
@@ -628,6 +631,44 @@ test("a reloaded coordinator settles provider failure as partial and retains usa
   expect(restarted.store.latestRun(PROJECT_KEY)?.error).toContain("failed")
   expect(restarted.store.candidates(PROJECT_KEY)).toHaveLength(1)
   expect(restarted.store.openRun(PROJECT_KEY)).toBeUndefined()
+})
+
+test("a lost prompt acknowledgement retains the same native run and its admission", async () => {
+  const fixture = await serviceFixture()
+  const prompt = fixture.host.host.prompt
+  fixture.host.host.prompt = async (input) => {
+    await prompt(input)
+    throw new Error("prompt response lost after admission")
+  }
+  await fixture.service.initialize({ sessionID: "parent" })
+  const run = fixture.service.store.openRun(PROJECT_KEY)!
+  await fixture.service.tick()
+  expect(fixture.service.store.openRun(PROJECT_KEY)?.id).toBe(run.id)
+  expect(await fixture.capacity.nativeExecution(run.sessionID)).toBeDefined()
+  fixture.host.finish()
+  await fixture.newService().tick()
+  expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("completed")
+})
+
+test("Off during native creation prevents a subsequent research prompt", async () => {
+  const fixture = await serviceFixture({ autoFinish: true })
+  await fixture.service.initialize({ sessionID: "parent" })
+  await fixture.service.tick()
+  await fixture.service.tick()
+  await fixture.service.reviewNow({ sessionID: "parent" })
+  const create = fixture.host.host.create
+  let prompted = false
+  fixture.host.host.create = async (input) => {
+    await fixture.service.setReviewInterval({ sessionID: "parent", interval: "off" })
+    return create(input)
+  }
+  fixture.host.host.prompt = async () => {
+    prompted = true
+  }
+  await fixture.service.tick()
+  await fixture.service.tick()
+  expect(prompted).toBe(false)
+  expect(fixture.service.store.openRun(PROJECT_KEY)).toBeUndefined()
 })
 
 test("weekly no-parent review settles as visible deferral without acquiring capacity", async () => {

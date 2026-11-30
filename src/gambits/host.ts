@@ -11,6 +11,10 @@ import { trailingAssistants } from "../core/host-messages.ts"
 import { hostPage } from "../core/host-page.ts"
 import { nativeSessionRead } from "../host-sessions/native-read.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
+import { planningHost } from "../planning/host.ts"
+import type { NativeInboxClient } from "../runner/native.ts"
+import { gambitInputState } from "./native-input.ts"
+import type { GambitInputState } from "./native-input.ts"
 
 export type GambitSessionObservation =
   | { found: false }
@@ -26,6 +30,7 @@ export type GambitSessionObservation =
       updatedAt: number
       runID?: string
       outcome?: "succeeded" | "failed" | "interrupted"
+      inputState?: GambitInputState
     }
 
 export type GambitReply = {
@@ -48,17 +53,19 @@ export interface GambitHost {
   }): Promise<"created" | "exists">
   hasPrompt(sessionID: string, messageID: string): Promise<boolean>
   prompt(input: { sessionID: string; messageID: string; text: string }): Promise<void>
-  observe(sessionID: string): Promise<GambitSessionObservation>
+  observe(sessionID: string, messageID?: string): Promise<GambitSessionObservation>
   reply(sessionID: string): Promise<GambitReply | undefined>
-  interrupt(sessionID: string): Promise<void>
+  stop(sessionID: string, messageID: string): Promise<boolean>
 }
 
 export function createGambitHost(
   ctx: Pick<Plugin.Context, "session">,
   messages: HostMessageClient,
+  native: { connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A> },
 ): GambitHost {
   const session = ctx.session
   const read = (sessionID: string) => nativeSessionRead(ctx, sessionID)
+  const cancellation = planningHost(ctx, messages, native)
   return {
     async validateParent(sessionID, projectID) {
       const current = await read(sessionID)
@@ -98,7 +105,7 @@ export function createGambitHost(
     async hasPrompt(sessionID, messageID) {
       let cursor: string | undefined
       const seen = new Set<string>()
-      for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
+      for (;;) {
         const page = await messages.message.list({
           sessionID: sessionID as never,
           limit: 50,
@@ -106,13 +113,15 @@ export function createGambitHost(
         })
         if (page.data.some((message) => String(message.id) === messageID)) return true
         const next = page.cursor.next
-        if (!next || seen.has(next)) return false
+        if (!next) return false
+        if (seen.has(next)) throw new Error("Native Gambit message cursor did not advance")
         seen.add(next)
         cursor = next
       }
-      return false
     },
     async prompt(input) {
+      // Replaying taken input wakes an empty native execution and appends another idle marker.
+      // Keep its closing result intact. Native reconciles a queued copy of this recorded id.
       if (await this.hasPrompt(input.sessionID, input.messageID)) return
       await Effect.runPromise(
         session.prompt({
@@ -122,9 +131,16 @@ export function createGambitHost(
         }),
       )
     },
-    async observe(sessionID) {
+    async observe(sessionID, messageID) {
       const current = await read(sessionID)
       if (!current.found) return { found: false }
+      const inputState = messageID
+        ? await native.connected((client) =>
+            gambitInputState(client, sessionID, messageID, () =>
+              this.hasPrompt(sessionID, messageID),
+            ),
+          )
+        : undefined
       const info = current.value
       return {
         found: true,
@@ -143,6 +159,7 @@ export function createGambitHost(
         ...(info.time.busy ? { busyAt: DateTime.toEpochMillis(info.time.busy) } : {}),
         ...(info.time.idle ? { idleAt: DateTime.toEpochMillis(info.time.idle) } : {}),
         ...(info.outcome ? { outcome: info.outcome } : {}),
+        ...(inputState ? { inputState } : {}),
       }
     },
     async reply(sessionID) {
@@ -163,8 +180,8 @@ export function createGambitHost(
         cacheReadTokens: sum(steps.map((step) => step.tokens?.cache.read)),
       }
     },
-    async interrupt(sessionID) {
-      await Effect.runPromise(session.interrupt({ sessionID: Session.ID.make(sessionID) }))
+    async stop(sessionID, messageID) {
+      return cancellation.stop(sessionID, messageID)
     },
   }
 }

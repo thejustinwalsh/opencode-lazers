@@ -186,9 +186,10 @@ function tokenize(source: string): Token[] {
 
 function dynamicImport(tokens: Token[], index: number): ImportUse | undefined {
   const token = tokens[index]!
+  if (token.kind !== "word" || tokens[index - 1]?.value === ".") return undefined
   if (token.value === "import" && tokens[index + 1]?.value === "(") {
     const literal = tokens[index + 2]
-    return literal?.kind === "string"
+    return literal?.kind === "string" && [")", ","].includes(tokens[index + 3]?.value ?? "")
       ? {
           specifier: literal.value,
           apis: [],
@@ -207,7 +208,10 @@ function dynamicImport(tokens: Token[], index: number): ImportUse | undefined {
   if (token.value === "require" && tokens[index + 1]?.value === "(") {
     const literal = tokens[index + 2]
     return {
-      specifier: literal?.kind === "string" ? literal.value : "<require>",
+      specifier:
+        literal?.kind === "string" && tokens[index + 3]?.value === ")"
+          ? literal.value
+          : "<require>",
       apis: [],
       line: token.line,
       dynamic: true,
@@ -225,6 +229,8 @@ function staticImportPath(tokens: Token[], index: number) {
     tokens[end]!.value !== ";" &&
     tokens[end]!.line <= declaration.line + 40
   ) {
+    if (["import", "export", "const", "let", "function", "="].includes(tokens[end]!.value))
+      return undefined
     if (tokens[end]!.value === "from" && tokens[end + 1]?.kind === "string") break
     if (tokens[end]!.kind === "string" && declaration.value === "import" && end === index + 1) break
     end++
@@ -267,8 +273,12 @@ function staticApis(kind: string, clause: Token[]) {
 
 function staticImport(tokens: Token[], index: number): ImportUse | undefined {
   const declaration = tokens[index]!
+  if (declaration.kind !== "word" || tokens[index - 1]?.value === ".") return undefined
   if (declaration.value !== "import" && declaration.value !== "export") return undefined
   if (declaration.value === "import" && tokens[index + 1]?.value === ".") return undefined
+  const binding = tokens[index + 1]?.value === "type" ? index + 2 : index + 1
+  if (declaration.value === "export" && !["{", "*"].includes(tokens[binding]?.value ?? ""))
+    return undefined
   const path = staticImportPath(tokens, index)
   if (!path) return undefined
   const clause = tokens.slice(index + 1, path.end)
