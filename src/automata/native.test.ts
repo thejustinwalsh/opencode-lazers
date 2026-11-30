@@ -181,3 +181,24 @@ describe("Stop scope preserves later unbound native children", () => {
         })
       })
 })
+
+describe("Stop captures a native child's current assignment", () => {
+  for (const target of ["child", "root"])
+    test(`continued native child: Stop during ${target} work`, async () => {
+      expect(await processes("turn")(`followup-${target}`)).toMatchObject({
+        state: "cancelled",
+        claimed: false,
+        afterStop: [],
+        prompts: 2,
+      })
+    })
+  test("a later person continues the same stopped child after its second assignment", async () => {
+    expect(await processes("turn")("followup-child-person")).toMatchObject({
+      state: "cancelled",
+      afterStop: [],
+      person: 1,
+      prompts: 3,
+      childOutcome: "succeeded",
+    })
+  })
+})

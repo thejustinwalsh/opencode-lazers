@@ -87,6 +87,29 @@ async function model(body: Body): Promise<Response> {
         : "run"
   appendFileSync(callLog, `${step} ${who}\n`)
   const tool = body.messages.some((message) => message.role === "tool")
+  if (step.startsWith("followup")) {
+    if (who === "person") return say("ANSWERED")
+    if (who === "child")
+      return text.includes("SECOND") && step.startsWith("followup-child")
+        ? hang()
+        : say(text.includes("SECOND") ? "RESULT-TWO" : "RESULT-ONE")
+    if (!tool) return subagent()
+    if (text.includes("RESULT-TWO")) return hang()
+    if (text.includes("RESULT-ONE")) {
+      if (text.includes("SECOND")) return say("waiting two")
+      const childID = /ses_[A-Za-z0-9]+/.exec(
+        JSON.stringify(body.messages.filter((message) => message.role === "tool")),
+      )![0]
+      return call("subagent", {
+        agent: "general",
+        description: "Again",
+        prompt: "CHILD-TASK SECOND",
+        sessionID: childID,
+        background: true,
+      })
+    }
+    return say("interim")
+  }
   if (who === "person") return say("ANSWERED")
   if (who === "helper") {
     await until(() => existsSync(join(root, "helper-go")))
@@ -339,6 +362,40 @@ if (step === "late") {
 }
 await boot()
 switch (step) {
+  case "followup-child":
+  case "followup-root":
+  case "followup-child-person": {
+    const { engine } = engineOf()
+    await start(engine)
+    const sessionID = run().session_id
+    if (step.startsWith("followup-child")) await until(() => calls("child") > 1)
+    else
+      await until(
+        async () =>
+          JSON.stringify((await client.message.list({ sessionID, limit: 50 })).data).includes(
+            "RESULT-TWO",
+          ) && Object.hasOwn(await client.session.active(), sessionID),
+      )
+    const [child] = (await client.session.list({ parentID: sessionID })).data
+    await engine.stop(run().id)
+    await until(ended)
+    await until(() => !claimed())
+    const afterStop = Object.keys(await client.session.active())
+    if (step === "followup-child-person") {
+      await client.session.prompt({ sessionID: child!.id, text: "A-PERSON continues the child" })
+      await until(() => calls("person") > 0)
+      await until(
+        async () => (await client.session.get({ sessionID: child!.id })).outcome === "succeeded",
+      )
+    }
+    finish({
+      afterStop,
+      prompts: (await client.message.list({ sessionID: child!.id, type: "user" })).data.length,
+      childOutcome: (await client.session.get({ sessionID: child!.id })).outcome,
+    })
+    break
+  }
+
   case "later-helpers-cancelled-direct":
   case "later-helpers-cancelled-command":
   case "later-helpers-stopping-direct":

@@ -7,7 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { DateTime, Effect } from "effect"
 import { resolve } from "node:path"
-import { isNativeInput } from "../runner/native-input.ts"
+import { isNativeInput, retainedNativeInputID } from "../runner/native-input.ts"
 import { hostPage } from "../core/host-page.ts"
 import {
   HOST_MESSAGE_PAGE_SIZE,
@@ -126,6 +126,8 @@ export interface AutomataHost {
   took(sessionID: string, messageID: string): Promise<boolean>
   /** The input of people and other authorities that the session has had since the run's message. */
   inputs(sessionID: string, messageID: string): Promise<string[]>
+  /** Current taken input and queued ids at the same Stop action. */
+  stopInputs(sessionID: string): Promise<string[]>
   /** When the session first took such input after a stop. */
   continuedAt(sessionID: string, stop: StopPoint): Promise<number | undefined>
   ownsStoppedSession(rootID: string, sessionID: string, stop: StopPoint): Promise<boolean>
@@ -147,6 +149,7 @@ export type StopPoint = {
   since: number
   before?: readonly string[]
   sessions?: readonly string[]
+  sessionInputs?: Readonly<Record<string, readonly string[]>>
 }
 
 /** Whether input came after a stop. A message's own time is when it was taken, not when it was sent. */
@@ -273,7 +276,12 @@ export async function stoppedSessionOwned(
         if (message.id !== from) continue
         reached = true
       }
-      if (message.id === own) return true
+      if (
+        message.id === own ||
+        stop.sessionInputs?.[id]?.includes(message.id) ||
+        (id === rootID && stop.before?.includes(message.id))
+      )
+        return true
       if (!isInput(message)) continue
       const metadata = message.metadata
       if (
@@ -293,8 +301,7 @@ export async function stoppedSessionOwned(
       const producer = producerOf(message, delegated)
       if (producer === "unnamed" && settled) return false
       if (producer !== "person" && producer !== "authority") continue
-      // These exact inputs were already part of the run when Stop was recorded.
-      return id === rootID && stop.before?.includes(message.id) === true
+      return false
     }
     return false
   }
@@ -664,9 +671,16 @@ export function automataHost(
       const held = await runner.connected((client) => client.session.inbox.list({ sessionID }))
       const found = held.filter((entry) => entry.type !== "move").map((entry) => String(entry.id))
       for await (const message of sinceRun(sessionID, messageID))
-        if (isAnothers(message, messageID, delegated)) found.push(String(message.id))
+        if (isAnothers(message, messageID, delegated) || isNativeInput(message))
+          found.push(String(message.id))
       return found
     },
+    stopInputs: (sessionID) =>
+      runner.connected(async (client) => {
+        const held = await client.session.inbox.list({ sessionID })
+        const taken = await retainedNativeInputID(client, sessionID)
+        return [...new Set([...held.map((input) => String(input.id)), ...(taken ? [taken] : [])])]
+      }),
     ownsStoppedSession: (rootID, sessionID, stop) =>
       stoppedSessionOwned(
         rootID,

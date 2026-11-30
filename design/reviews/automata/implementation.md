@@ -10,7 +10,7 @@
 
 ## Current correction checks
 
-The subsequent [Stop family correction](stop-family-20261130.md) closes the independent review's manual/command-child P1. Its final native selection passes 22 cases; focused host/engine/hook/store tests pass 110. The earlier 317-test run below predates that correction.
+The subsequent [Stop family correction](stop-family-20261130.md) closes the independent review's manual/command-child P1. Its final native selection passes 25 cases; focused host/engine/hook/store tests pass 112. The earlier 317-test run below predates that correction.
 
 The parent took over the remaining Stop hook correction after `b501b2033`. Retained native input bindings now survive compaction, delayed original child admission, settlement and wall-clock changes. A known Stop failure prevents the model request. Later distinct human/LAZERS input and foreign workers remain free. See [the Stop correction](stop-hook-20261130.md).
 

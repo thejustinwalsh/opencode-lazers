@@ -385,7 +385,14 @@ export class AutomataEngine {
           ? undefined
           : await host
               .observe(run.session_id)
-              .then((seen) => (seen.found ? seen.family : [run.session_id]))
+              .then(async (seen) =>
+                Promise.all(
+                  (seen.found ? seen.family : [run.session_id]).map(async (id) => ({
+                    id,
+                    inputs: await host.stopInputs(id).catch(() => undefined),
+                  })),
+                ),
+              )
               .catch(() => undefined)
       const stopping =
         run.state === "stopping"
@@ -393,7 +400,14 @@ export class AutomataEngine {
           : store.move(runID, run.state, "stopping", {
               attention: null,
               stopped_at: this.deps.now(),
-              stopped_inputs: before ? JSON.stringify(before) : null,
+              stopped_inputs: before
+                ? JSON.stringify([
+                    ...new Set([
+                      ...before,
+                      ...(family?.find((session) => session.id === run.session_id)?.inputs ?? []),
+                    ]),
+                  ])
+                : null,
               stopped_sessions: family ? JSON.stringify(family) : null,
             })
       // The run moved between the read and the write: decide again on its new state.

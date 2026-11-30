@@ -69,7 +69,7 @@ export type AutomataRunRow = {
   stopped_at: number | null
   /** The ids of others' input the session had then; null when the host could not say. */
   stopped_inputs: string | null
-  /** Non-foreign native sessions present when Stop was recorded; null if unavailable. */
+  /** Non-foreign native sessions and their current input ids at Stop; null if unavailable. */
   stopped_sessions: string | null
   ended_at: number | null
 }
@@ -982,9 +982,23 @@ export const modelOf = (json: string | null): AutomataModel | undefined =>
 
 export const stopPoint = (
   run: Pick<AutomataRunRow, "message_id" | "stopped_at" | "stopped_inputs" | "stopped_sessions">,
-): StopPoint => ({
-  messageID: run.message_id,
-  since: run.stopped_at ?? 0,
-  ...(run.stopped_inputs ? { before: JSON.parse(run.stopped_inputs) as string[] } : {}),
-  ...(run.stopped_sessions ? { sessions: JSON.parse(run.stopped_sessions) as string[] } : {}),
-})
+): StopPoint => {
+  const sessions = run.stopped_sessions
+    ? (JSON.parse(run.stopped_sessions) as (string | { id: string; inputs?: string[] })[])
+    : undefined
+  return {
+    messageID: run.message_id,
+    since: run.stopped_at ?? 0,
+    ...(run.stopped_inputs ? { before: JSON.parse(run.stopped_inputs) as string[] } : {}),
+    ...(sessions
+      ? {
+          sessions: sessions.map((session) => (typeof session === "string" ? session : session.id)),
+          sessionInputs: Object.fromEntries(
+            sessions.flatMap((session) =>
+              typeof session === "string" || !session.inputs ? [] : [[session.id, session.inputs]],
+            ),
+          ),
+        }
+      : {}),
+  }
+}

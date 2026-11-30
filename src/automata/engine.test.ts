@@ -1181,7 +1181,9 @@ test("an old recorded child with a later human input is free while Stop drains",
   session.background = 1
   await f.operations.stop(run.id)
   expect(f.store.run(run.id)!.state).toBe("stopping")
-  expect(JSON.parse(f.store.run(run.id)!.stopped_sessions!)).toContain("ses_child_0")
+  expect(
+    JSON.parse(f.store.run(run.id)!.stopped_sessions!).map((session: { id: string }) => session.id),
+  ).toContain("ses_child_0")
   f.host.sessions.set("ses_child_0", {
     ...session,
     background: 0,

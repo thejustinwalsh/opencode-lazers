@@ -14,3 +14,11 @@ For an untaken root claim, move-in-place waits for active foreign child work bec
 - Native fixture subprocesses settled. No live database, GUI or provider configuration changed during these checks.
 
 The later-root restart-claim correction has focused unit coverage, without a separate native crash reproduction. Native subagent progress identifies the child session, not the sender of every subsequent child input; the implementation preserves distinct later inputs rather than inventing sender proof.
+
+## Current-input follow-up
+
+The independent closure review closed the manual/command-child defect but reproduced a regression: a second prompt assigned to the same child before Stop was misclassified as human work. Its result could then falsely transfer root control, allowing cancellation with owned work still active.
+
+`host.stopInputs` now captures each family session's current/queued IDs through `retainedNativeInputID`. The existing `stopped_sessions` JSON stores these bindings. `host.inputs` retains already-taken root result notices; `stoppedSessionOwned` checks captured IDs before reclassifying provenance. No additional table, column or state was needed.
+
+Final checks: **25 native tests pass; 112 focused tests pass; `bun run verify` exits 0** (122 existing warnings). New native cases stop both the child's second assignment and the root consuming its result, clear the claim, and permit later human work on that child. No owned test processes remain. These results supersede the earlier 22/110 selection above.

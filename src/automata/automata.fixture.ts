@@ -128,6 +128,12 @@ export class FakeHost implements AutomataHost {
       ? (session.continuedAt ?? this.now())
       : undefined
   }
+  async stopInputs(sessionID: string) {
+    const session = this.sessions.get(sessionID)
+    return session
+      ? [...session.notices, ...session.messages.slice(-1).map((message) => message.id)]
+      : []
+  }
   async ownsStoppedSession(
     _rootID: string,
     sessionID: string,

@@ -575,3 +575,18 @@ test("exact stop input binding follows native order after the wall clock moves b
     99,
   )
 })
+
+test("Stop captures taken native result notices before any later ownership reclassification", async () => {
+  const { host } = scripted({
+    messages: [
+      { id: "msg_run", type: "user", time: { created: 1 } },
+      {
+        id: "msg_native_result",
+        type: "synthetic",
+        time: { created: 2 },
+        metadata: { source: "subagent", childID: "ses_child" },
+      },
+    ],
+  })
+  expect(await host.inputs("ses_run", "msg_run")).toContain("msg_native_result")
+})

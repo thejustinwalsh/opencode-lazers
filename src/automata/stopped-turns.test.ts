@@ -275,3 +275,20 @@ test("a later native tool binding under the stopped run owns a helper outside th
   })
   expect(await s.holds("ses_theirs")).toBe(true)
 })
+
+test("the Stop snapshot owns a child's current follow-up, while a later human id stays free", async () => {
+  const s = await stopped("stopping")
+  s.history.ses_child!.push(message("msg_second_assignment", "user"))
+  s.f.repository.atomic((db) =>
+    db.query("UPDATE automata_runs SET stopped_sessions=? WHERE id=?").run(
+      JSON.stringify([
+        { id: s.run.session_id, inputs: [s.run.message_id] },
+        { id: "ses_child", inputs: ["msg_second_assignment"] },
+      ]),
+      s.run.id,
+    ),
+  )
+  expect(await s.holds("ses_child")).toBe(true)
+  s.history.ses_child!.push(message("msg_later_human", "user"))
+  expect(await s.holds("ses_child")).toBe(false)
+})
