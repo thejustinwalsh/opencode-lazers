@@ -1,3 +1,4 @@
+import { commandPrograms } from "./command-programs.ts"
 import { privacyStats, safeText } from "../trajectory/privacy.ts"
 import { redactCommand, relativize, type PathScope } from "./tool-detail.ts"
 
@@ -18,18 +19,23 @@ export function commandOutcome(
   const meta = record(metadata)
   // Terminal native events omit the tool name; a process exit is still a host fact.
   if (
-    tool !== "shell" &&
+    !(tool && /^(shell|bash|sh|zsh)$/.test(tool.toLowerCase())) &&
     !(tool === undefined && (Number.isInteger(meta.exit) || typeof args.command === "string"))
   )
     return {}
   const command: Record<string, unknown> = {}
   const stats = privacyStats()
-  if (typeof args.command === "string")
+  const source = args.command ?? args.cmd
+  if (typeof source === "string") {
     command.text = safeText(
-      relativize(redactCommand(args.command), scope),
+      relativize(redactCommand(source), scope),
       stats,
       Number.MAX_SAFE_INTEGER,
     )
+    command.programs = commandPrograms(command.text as string)
+    command.programSource = "command-text"
+  }
+  if (typeof args.shell === "string") command.interpreter = safeText(args.shell, stats)
   const cwd = args.workdir ?? args.cwd
   if (typeof cwd === "string")
     command.workdir = safeText(relativize(cwd, scope), stats, Number.MAX_SAFE_INTEGER)

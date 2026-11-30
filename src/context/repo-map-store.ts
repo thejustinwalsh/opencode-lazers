@@ -4,6 +4,7 @@ import type { TaskRepository } from "../storage.ts"
 import {
   buildRepoMap,
   deriveSourceDefinition,
+  sourceFiles,
   type RepoMap,
   type SourceDefinition,
 } from "./repo-map.ts"
@@ -57,6 +58,37 @@ export function repoMapSource(
 }
 
 /**
+ * The current selected source paths for retrieval. Keep this on the same authority as the
+ * orientation map: active profile, stored filter, then the derived checkout default.
+ */
+async function currentSourceSelection(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string,
+): Promise<{ definition: SourceDefinition; profileRevision: number | null }> {
+  const profile = activeProfile(repository, projectDirectory)
+  const definition =
+    profile?.profile.source ??
+    repoMapSource(repository, projectDirectory) ??
+    (await deriveSourceDefinition(directory))
+  return { definition, profileRevision: profile?.revisionID ?? null }
+}
+
+export async function currentSourceFiles(
+  repository: Pick<TaskRepository, "read">,
+  directory: string,
+  projectDirectory: string = directory,
+): Promise<{ files: string[]; definition: SourceDefinition; profileRevision: number | null }> {
+  const selection = await currentSourceSelection(repository, directory, projectDirectory)
+  return {
+    files: await sourceFiles(directory, selection.definition, {
+      ...(selection.profileRevision !== null ? { anyExtension: true } : {}),
+    }),
+    ...selection,
+  }
+}
+
+/**
  * Build the map for a checkout. The source is, in order: the project's confirmed profile (any
  * language, exported names for TypeScript only), a stored source filter, else the derived default.
  * `projectDirectory` names the project whose profile applies; it defaults to the checkout.
@@ -66,11 +98,10 @@ export async function currentRepoMap(
   directory: string,
   projectDirectory: string = directory,
 ): Promise<RepoMap> {
-  const profile = activeProfile(repository, projectDirectory)
-  if (profile) return await buildRepoMap(directory, profile.profile.source, { anyExtension: true })
-  const definition =
-    repoMapSource(repository, directory) ?? (await deriveSourceDefinition(directory))
-  return await buildRepoMap(directory, definition)
+  const selection = await currentSourceSelection(repository, directory, projectDirectory)
+  return await buildRepoMap(directory, selection.definition, {
+    ...(selection.profileRevision !== null ? { anyExtension: true } : {}),
+  })
 }
 
 type FrozenRow = {

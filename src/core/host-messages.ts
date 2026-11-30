@@ -111,15 +111,22 @@ function toolsIn(messages: readonly HostMessage[]): number {
  * The row also keeps `tool_count`: the tool parts of every message before the anchor page. It
  * moves with the anchor, so the tail page that is delivered again is never counted twice, and
  * the generator returns the session's cumulative total (`base + tail page`).
+ * Check the reader's lifetime inside the generator: an empty page never yields to its caller,
+ * and a consumer can retire while holding a yielded page. Neither may advance a retired cursor.
  */
 export async function* newMessages(
   repository: TaskRepository,
   client: HostMessageClient,
   sessionID: string,
   pageSize = HOST_MESSAGE_PAGE_SIZE,
-  reader?: string,
+  options: { reader?: string; isCurrent?: () => boolean } = {},
 ): AsyncGenerator<readonly HostMessage[], { tools: number }, void> {
-  const key = rowKey(sessionID, reader)
+  const assertCurrent = () => {
+    if (repository.isClosed || options.isCurrent?.() === false)
+      throw new DOMException("Host message reader was retired", "AbortError")
+  }
+  assertCurrent()
+  const key = rowKey(sessionID, options.reader)
   const stored = readRow(repository, key)
   let cursor = stored.anchor
   let base = stored.tools
@@ -130,7 +137,9 @@ export async function* newMessages(
       limit: pageSize,
       ...hostPage("asc", cursor),
     })
+    assertCurrent()
     if (page.data.length > 0) yield page.data
+    assertCurrent()
     const here = toolsIn(page.data)
     const next = page.cursor.next
     if (!next || next === cursor || seen.has(next)) {
@@ -155,7 +164,9 @@ export async function sessionToolCount(
   client: HostMessageClient,
   sessionID: string,
 ): Promise<number> {
-  const pages = newMessages(repository, client, sessionID, HOST_MESSAGE_PAGE_SIZE, "tools")
+  const pages = newMessages(repository, client, sessionID, HOST_MESSAGE_PAGE_SIZE, {
+    reader: "tools",
+  })
   for (;;) {
     const step = await pages.next()
     if (step.done) return step.value.tools

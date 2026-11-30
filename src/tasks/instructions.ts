@@ -150,7 +150,7 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
     ) +
     (profile
       ? workerVerificationSection(profile)
-      : "\n\nRun the project's formatter and linter automatic fixes before these checks, then commit the fixes. Formatting and lint failures those fixes resolve need no report.") +
+      : "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs these checks. Use focused tests for diagnosis; do not repeat the acceptance pipeline after each edit.") +
     section(
       "Context references",
       proposal.context.map((ref) =>

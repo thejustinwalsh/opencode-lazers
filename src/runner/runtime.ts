@@ -67,11 +67,7 @@ import { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { FallowConfigRequiredError } from "../audit/fallow-refusal.ts"
 
 import { ensureNotesConfig } from "./change-identity.ts"
-import {
-  architectCacheWindowMs,
-  architectReuseMaxContextTokens,
-  type ArchitectRoutingOptions,
-} from "./architect-routing.ts"
+import { architectCacheWindowMs, type ArchitectRoutingOptions } from "./architect-routing.ts"
 import { stampChangeIdentity } from "./identity-stamp.ts"
 
 import type { HostSession, RunnerHost } from "./host.ts"
@@ -108,6 +104,7 @@ import {
 import type { VerificationActivity } from "./verification-activities.ts"
 
 import type { RetainedDependencyInstaller } from "./retained-verification/isolation.ts"
+import { RuntimeOperations } from "./runtime-operations.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
@@ -122,7 +119,6 @@ export type TaskRuntimeOptions = {
   workerNoProgressWindowMs?: number
   /** Cancellation waits this long after interrupting a busy worker, then settles without its idleness. Default 30 seconds. */
   cancelIdleWaitMs?: number
-  architectReuseMaxContextTokens?: number
   /**
    * Total tokens of a task past which the recovery detector raises a takeover concern, with
    * stronger wording as the spend doubles. Off when undefined. It never stops the worker.
@@ -214,6 +210,8 @@ export class TaskRuntime {
   private readonly repairRecords: RetainedRepairRecords
   private running = false
   private stopped = false
+  /** Start and plan submission cross awaits; `stop()` waits for them before the store closes. */
+  private readonly operations = new RuntimeOperations(() => this.stopped)
   private tickRequested = false
   private tickPromise: Promise<void> | undefined
   private readonly idleWaiters: (() => void)[] = []
@@ -281,9 +279,6 @@ export class TaskRuntime {
     this.architectRouting = {
       architectCacheWindowMs: architectCacheWindowMs(
         options.architectCacheWindowMs ?? options.architectIdleWindowMs,
-      ),
-      architectReuseMaxContextTokens: architectReuseMaxContextTokens(
-        options.architectReuseMaxContextTokens,
       ),
     }
     this.verificationTimeoutDefaults = verificationTimeoutDefaults(
@@ -961,7 +956,11 @@ export class TaskRuntime {
     return this.store.plan(receipt.planID)!
   }
 
-  async submitPlan(input: unknown, owner: string) {
+  submitPlan(input: unknown, owner: string) {
+    return this.operations.run(() => this.submitPlanNow(input, owner))
+  }
+
+  private async submitPlanNow(input: unknown, owner: string) {
     const refused = await this.fallowGate()
     if (refused) return refused
     const submission = PlanSubmissionInput.parse(input)
@@ -988,7 +987,12 @@ export class TaskRuntime {
     return { ...receipt, status: "submitted", admitted: true }
   }
 
-  async startTask(input: StartTaskInput): Promise<StartTaskResult> {
+  startTask(input: StartTaskInput): Promise<StartTaskResult> {
+    return this.operations.run(() => this.startTaskNow(input))
+  }
+
+  /** Resolve the live caller and the exact task before considering an execution. */
+  private async startableTask(input: StartTaskInput): Promise<TaskSpec> {
     this.assertManualStartActive()
     const actor = await this.host.session(input.sessionID)
     this.assertManualStartActive()
@@ -1006,7 +1010,11 @@ export class TaskRuntime {
     if (task.revision !== input.revision) throw new Error("Stale task revision")
     if (this.store.repository.taskDisposition(task.id))
       throw new Error("Task has been retired; inspect its disposition")
+    return task
+  }
 
+  /** Reuse an execution, or validate a manual Start's native route before creating one. */
+  private async startExecution(task: TaskSpec) {
     let existing = this.store.execution(task.id)
     // Read the native implementor selection, not the Architect's model. A plan
     // already carrying an explicit route keeps that route unchanged.
@@ -1017,6 +1025,14 @@ export class TaskRuntime {
       existing = this.store.execution(task.id)
       if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
     }
+    return existing
+  }
+
+  private async startTaskNow(input: StartTaskInput): Promise<StartTaskResult> {
+    const task = await this.startableTask(input)
+    this.assertManualStartActive()
+    const existing = await this.startExecution(task)
+    this.assertManualStartActive()
     let plan: PlanRow
     let created = false
     if (existing) {
@@ -1412,6 +1428,9 @@ export class TaskRuntime {
       }
     }
     await abortOwnedActivities()
+    // An admitted Start or submission still reads and writes the store after its awaits: it
+    // settles here, before the caller may close the store, never against a closed one.
+    await this.operations.drain()
     if (this.running) await new Promise<void>((resolve) => this.idleWaiters.push(resolve))
     // A tick already inside reconciliation can admit a check after the first
     // sweep. Drain that tick, then abort its exact owned activities before the

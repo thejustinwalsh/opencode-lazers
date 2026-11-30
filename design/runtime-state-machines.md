@@ -293,19 +293,18 @@ routes it with `routeArchitect()` at delivery, when a new notice waits for the
 Architect. An idle Architect that already has the news is never routed or
 renewed; a plan step does not route:
 
-| Owner state                                                | Decision                 | Reason          |
-| ---------------------------------------------------------- | ------------------------ | --------------- |
-| Live, last model activity within `architectCacheWindowMs`  | reuse (queue when busy)  | `warm`          |
-| Live, cold, context below `architectReuseMaxContextTokens` | reuse (queue when busy)  | `small-context` |
-| Live, cold, context at or above the limit (or unknown)     | fresh Architect, adopted | `cold-large`    |
-| Missing, archived, or not an Architect                     | fresh Architect, adopted | `missing`       |
+| Owner state                                               | Decision                 | Reason       |
+| --------------------------------------------------------- | ------------------------ | ------------ |
+| Live, last model activity within `architectCacheWindowMs` | reuse (queue when busy)  | `warm`       |
+| Live, cache expired, regardless of context size           | fresh Architect, adopted | `cache-cold` |
+| Missing, archived, or not an Architect                    | fresh Architect, adopted | `missing`    |
 
-Defaults: `architectCacheWindowMs = 5 minutes`, the common floor of advertised
-prompt-cache lifetimes (Anthropic's default TTL is five minutes and refreshes on
-a hit; OpenAI documents cached prefixes surviving roughly five to ten minutes;
-OpenRouter passes the provider's caching through). `architectReuseMaxContextTokens
-= 32,000`. Context size comes from session usage; unknown counts as large. The
-decision is recorded once per change as `ARCHITECT_ROUTED` with its reason. The
+The configured cache window defaults to five minutes. Prompt size never extends
+it. Existing workers and attempts continue unchanged. The current renewal path
+still transfers plan ownership; it does not rank task-context overlap or reset
+context in place. Native context replacement and task-stream selection must not
+use plan ownership as a relevance score. The decision is recorded once per change
+as `ARCHITECT_ROUTED` with its reason. The
 fresh session is created by the existing renewal machine (`renewalMachine`), so
 the checkpoint from `lz-record-architect-continuity` seeds it; the old session is
 left alone. The waiting notices move to the successor with its handoff. A
