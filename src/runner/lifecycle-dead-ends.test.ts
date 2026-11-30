@@ -143,6 +143,26 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
     architect: ["cancelled"],
     terminal: ["reviewed", "failed", "cancelled"],
   },
+  gambitRun: {
+    observable: [
+      "waiting-capacity",
+      "creating",
+      "running",
+      "deferred-no-parent",
+      "partial",
+      "failed",
+      "cancelling",
+      "cancelled",
+      "completed",
+    ],
+    architect: ["queued", "cancelled"],
+    terminal: ["completed"],
+  },
+  gambitRevision: {
+    observable: ["candidate", "active", "retired"],
+    architect: [],
+    terminal: ["retired"],
+  },
   // Review annotations can be resolved and reopened without changing task workflow.
   discussion: { observable: ["open", "resolved"], architect: [], terminal: [] },
   // The backfill reaches the last row, the integer indexes are built, the text indexes are dropped.

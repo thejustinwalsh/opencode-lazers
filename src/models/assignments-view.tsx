@@ -18,6 +18,7 @@ const agentIcons = {
   "lazers-implementor": "code",
   auditor: "review",
   "lazers-planning": "magnifying-glass",
+  "gambit-builder": "magnifying-glass",
 } as const
 
 /** Writes recorded across the task, project and shared layers of one persona. */

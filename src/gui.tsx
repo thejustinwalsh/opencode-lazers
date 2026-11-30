@@ -51,6 +51,7 @@ import { budgetStores, setupBudget } from "./budget/gui.tsx"
 import { setupNotice } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
 import { setupRetention } from "./retention/gui.tsx"
+import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
 
 /** "Never" only for -1; any other persisted value is shown exactly. */
@@ -118,6 +119,7 @@ export default Plugin.define({
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
     const RetentionSection = setupRetention(ctx)
+    const GambitsSection = setupGambits(ctx)
     setupNotice(ctx)
     ctx.add(Style, nativeBusyStyles)
     ctx.add(Style, panelStatusStyles)
@@ -191,6 +193,7 @@ export default Plugin.define({
             <BudgetSection />
             <ProjectsSection />
             <RetentionSection />
+            <GambitsSection />
           </Ui.SettingsLayout>
         ),
       })
@@ -623,6 +626,7 @@ export default Plugin.define({
           <BudgetSection />
           <ProjectsSection />
           <RetentionSection />
+          <GambitsSection />
           <details class="lazers-local lazers-local-diagnostics">
             <summary>
               Advanced diagnostics <span>GPU, model identity, renderer capture</span>

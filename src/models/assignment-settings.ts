@@ -17,7 +17,7 @@ import type { ModelPolicy } from "../runner/schema.ts"
  * ```
  */
 
-/** The three worker personas, then the four agents: the order the panel lists them. */
+/** The three worker personas, then the five agents: the order the panel lists them. */
 const ASSIGNMENT_SUBJECTS = [
   "ui",
   "systems",

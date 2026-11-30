@@ -28,6 +28,17 @@ export type RepoMap = {
 
 const kindOrder: ExportKind[] = ["fn", "class", "type", "const", "re", "default"]
 const sourceExtension = /\.(?:[cm]?ts|tsx)$/
+const packageSourceExtension = /\.(?:[cm]?[jt]sx?)$/
+const inventoryMetadataFiles = new Set([
+  "package.json",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "pnpm-workspace.yaml",
+])
 
 // ---------------------------------------------------------------------------------------------
 // Lexing
@@ -257,21 +268,24 @@ function patternNames(tokens: Token[], open: number): { names: string[]; next: n
   return { names: [...new Set(names)], next: close + 1 }
 }
 
+function declaratorPattern(tokens: Token[], index: number) {
+  const token = tokens[index]!
+  if (token.kind === "word") return { names: [token.text], next: index + 1 }
+  if (token.kind === "punct" && (token.text === "{" || token.text === "[")) {
+    return patternNames(tokens, index)
+  }
+  return undefined
+}
+
 function declarators(tokens: Token[], start: number): Declaration {
   const names: ExportedName[] = []
   const base = tokens[start]?.depth ?? 0
   let i = start
   while (i < tokens.length) {
-    const token = tokens[i]!
-    let bound: string[] = []
-    if (token.kind === "word") {
-      bound = [token.text]
-      i++
-    } else if (token.kind === "punct" && (token.text === "{" || token.text === "[")) {
-      const pattern = patternNames(tokens, i)
-      bound = pattern.names
-      i = pattern.next
-    } else break
+    const pattern = declaratorPattern(tokens, i)
+    if (!pattern) break
+    const bound = pattern.names
+    i = pattern.next
     // Optional definite assignment and type annotation, up to `=`, `,` or the end of the statement.
     let angle = 0
     let kind: "fn" | "const" = "const"
@@ -545,9 +559,31 @@ async function walkFiles(root: string): Promise<string[]> {
   return found.sort()
 }
 
-/** Every file in the checkout that git would track, or a directory walk outside a repository. */
+/** Every source file in the checkout that git would track, or a TypeScript walk outside a repository. */
 export async function trackedFiles(root: string): Promise<string[]> {
   return await checkoutFiles(root)
+}
+
+async function walkPackageInventoryFiles(root: string): Promise<string[]> {
+  const found: string[] = []
+  const glob = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,json,lock,lockb,yaml}")
+  for await (const path of glob.scan({ cwd: root, onlyFiles: true, dot: false })) {
+    const name = path.split("/").at(-1) ?? ""
+    if (
+      !path.split("/").includes("node_modules") &&
+      (packageSourceExtension.test(path) || inventoryMetadataFiles.has(name))
+    )
+      found.push(path)
+  }
+  return found.sort()
+}
+
+/**
+ * Git-tracked package inventory inputs, or bounded-name source and package metadata discovery in
+ * a tree without Git. Kept separate from the orientation map's TypeScript-only `trackedFiles`.
+ */
+export async function packageInventoryFiles(root: string): Promise<string[]> {
+  return (await gitFiles(root)) ?? (await walkPackageInventoryFiles(root))
 }
 
 async function checkoutFiles(root: string): Promise<string[]> {
@@ -571,7 +607,7 @@ const globMatches = (patterns: string[], path: string) =>
   patterns.some((pattern) => new Bun.Glob(pattern).match(path))
 
 /**
- * The default source definition for a checkout: the folders holding the project's own TypeScript,
+ * The default source definition for a checkout: the folders holding the project's own JS/TS code,
  * minus tests, fixtures, declaration files, vendored or generated folders and the paths the
  * project's Fallow configuration ignores. It is the default while no profile is confirmed (a
  * stored source filter, until a profile replaces it, takes precedence); a confirmed profile's
@@ -579,11 +615,13 @@ const globMatches = (patterns: string[], path: string) =>
  *
  * Source roots, in order of preference: a top-level `src`; else every nested `src` folder
  * (a monorepo's packages); else each top-level folder that is not tooling or documentation.
+ * The returned include patterns remain TypeScript-only for the repository orientation map;
+ * consumers that inventory JS extensions can expand these same roots without changing that map.
  */
 export async function deriveSourceDefinition(root: string): Promise<SourceDefinition> {
   const exclude = [...testAndFixtureExcludes, ...vendoredExcludes, ...fallowIgnorePatterns(root)]
-  const survivors = (await checkoutFiles(root)).filter(
-    (path) => sourceExtension.test(path) && !globMatches(exclude, path),
+  const survivors = (await packageInventoryFiles(root)).filter(
+    (path) => packageSourceExtension.test(path) && !globMatches(exclude, path),
   )
   const roots = new Set<string>()
   if (survivors.some((path) => path.startsWith("src/"))) roots.add("src")
@@ -614,7 +652,9 @@ export async function sourceFiles(
   definition: SourceDefinition,
   options: { anyExtension?: boolean } = {},
 ): Promise<string[]> {
-  const files = (await checkoutFiles(root)).filter(
+  const files = (
+    await (options.anyExtension ? packageInventoryFiles(root) : checkoutFiles(root))
+  ).filter(
     (path) =>
       (options.anyExtension || sourceExtension.test(path)) &&
       globMatches(definition.include, path) &&

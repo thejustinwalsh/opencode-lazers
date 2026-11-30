@@ -47,6 +47,9 @@ import { verificationTimeoutDefaults } from "../runner/verification-timeout.ts"
 import { TaskRepository, taskDatabasePath } from "../storage.ts"
 import { ManagedUsageStore } from "../managed-usage/store.ts"
 import { InferenceBroker } from "../webgpu/broker.ts"
+import { agentRouteReader } from "../models/agent-route-apply.ts"
+import { GambitService } from "../gambits/service.ts"
+import { createGambitHost } from "../gambits/host.ts"
 import type { CapabilityHub } from "./capabilities.ts"
 import { moduleGeneration } from "./generation.ts"
 import { LruMap, SESSION_MEMO_ENTRIES } from "./process-shared.ts"
@@ -70,6 +73,7 @@ export type LazersCore = {
   readonly runtime: TaskRuntime
   readonly host: ReturnType<typeof nativeHost>
   readonly managedUsageStore: ManagedUsageStore
+  readonly gambits: GambitService
   readonly usageCache: UsageCache
   readonly retention: RetentionService
   readonly inferenceBroker: InferenceBroker
@@ -257,6 +261,18 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     wakeScheduler: (delayMs) => scheduler?.request(delayMs),
   })
   built("runtime")
+  const gambitRoutes = agentRouteReader(repository)
+  const gambits = new GambitService({
+    repository,
+    capacity: runtime.delegatedAgentCapacity,
+    host: createGambitHost(host, nativeRunnerHost.messages),
+    projectID,
+    projectKey: delegatedAgentProjectKey,
+    projectDirectory: repository.projectDirectory,
+    indexFor,
+    configuredRoute: async () => gambitRoutes("gambit-builder")?.route ?? null,
+    wake: () => scheduler?.request(),
+  })
   // Lazy, offline-safe backfill of stable change identity; never blocks startup.
   void runtime.stampIdentity(true)
   // Live session facts for the Radar and task activity: a fold of host reads, hinted by native
@@ -342,6 +358,13 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
       intervalMs: PROJECT_RECONCILIATION_INTERVAL_MS,
       run: async () => {
         await runtime.tick()
+        void gambits.tick().catch((error) =>
+          Effect.runPromise(
+            Effect.logWarning("LAZERS Gambit Builder coordinator failed", {
+              error: String(error),
+            }),
+          ),
+        )
         // At a quiet point only; one bounded slice, never awaited by the tick.
         void retention
           .autoTick()
@@ -381,6 +404,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     runtime,
     host: nativeRunnerHost,
     managedUsageStore,
+    gambits,
     usageCache,
     retention,
     inferenceBroker,

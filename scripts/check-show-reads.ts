@@ -95,6 +95,12 @@ export const ALLOWED: Record<string, string> = {
   "CodeReviewDiscussions.linkCorrection":
     "write: associate an existing authoritative same-goal correction with a discussion",
   "Models.configure": "write: a model route mapping",
+  "Gambits.read":
+    "one project's current Gambit inventory and latest-run summary, with capped candidates",
+  "Gambits.initialize": "command: explicitly start one configured Builder initialization",
+  "Gambits.retry": "command: retry one settled Gambit Builder run",
+  "Gambits.reviewNow": "command: explicitly start one configured Builder review",
+  "Gambits.setReviewInterval": "write: set weekly Gambit review or turn it off",
   "Models.refreshSources":
     "command: refresh due price sources; answers their status rows (one per source)",
   "Models.configurePriceSources": "write: update the configured price-source order",

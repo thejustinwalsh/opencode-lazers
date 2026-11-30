@@ -132,6 +132,18 @@ export const schemaModules = {
       "planning_tasked",
     ],
   },
+  gambits: {
+    generation: 1,
+    source: "src/gambits/store.ts",
+    tables: [
+      "gambit_project_settings",
+      "gambit_inventories",
+      "gambit_builder_runs",
+      "gambit_run_transitions",
+      "gambit_run_selections",
+      "gambit_candidates",
+    ],
+  },
   "recovery-handoff": {
     generation: 2,
     source: "src/recovery/handoff/store.ts",

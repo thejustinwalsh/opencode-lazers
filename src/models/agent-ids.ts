@@ -7,9 +7,16 @@ export const LAZERS_AGENTS = [
   { agentID: "lazers-implementor", label: "Implementor" },
   { agentID: "auditor", label: "Auditor" },
   { agentID: "lazers-planning", label: "Planning agents" },
+  { agentID: "gambit-builder", label: "Gambit Builder" },
 ] as const
 
-const AgentRouteID = z.enum(["architect", "lazers-implementor", "auditor", "lazers-planning"])
+const AgentRouteID = z.enum([
+  "architect",
+  "lazers-implementor",
+  "auditor",
+  "lazers-planning",
+  "gambit-builder",
+])
 type AgentRouteID = z.infer<typeof AgentRouteID>
 
 /**
@@ -28,4 +35,5 @@ export const agentLabels: Record<AgentRouteID, string> = {
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
   "lazers-planning": "Planning agents",
+  "gambit-builder": "Gambit Builder",
 }
