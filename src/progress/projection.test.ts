@@ -72,3 +72,31 @@ test("projection drops malformed and external target decoys with explicit omissi
     paths: [],
   })
 })
+
+test("trajectory projection exposes program names for tools and native shells", () => {
+  const command = {
+    text: "python3 check.py | sed -n 1p",
+    programs: ["python3", "sed"],
+    programSource: "command-text",
+    interpreter: "/bin/zsh",
+    exit: 1,
+  }
+  const tool = projectProgressFact(row({ tool: "shell", command }))
+  expect(tool).toMatchObject({
+    tool: "shell",
+    command: command.text,
+    programs: command.programs,
+    programSource: "command-text",
+    interpreter: "/bin/zsh",
+    exit: 1,
+  })
+  const shell = projectProgressFact({
+    ...row({ ...command, command: command.text }),
+    kind: "shell",
+  })
+  expect(shell).toMatchObject({
+    command: command.text,
+    programs: ["python3", "sed"],
+    programSource: "command-text",
+  })
+})

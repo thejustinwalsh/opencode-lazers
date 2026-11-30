@@ -67,11 +67,7 @@ import { fallowConfigGate } from "../audit/fallow-gate.ts"
 import { FallowConfigRequiredError } from "../audit/fallow-refusal.ts"
 
 import { ensureNotesConfig } from "./change-identity.ts"
-import {
-  architectCacheWindowMs,
-  architectReuseMaxContextTokens,
-  type ArchitectRoutingOptions,
-} from "./architect-routing.ts"
+import { architectCacheWindowMs, type ArchitectRoutingOptions } from "./architect-routing.ts"
 import { stampChangeIdentity } from "./identity-stamp.ts"
 
 import type { HostSession, RunnerHost } from "./host.ts"
@@ -123,7 +119,6 @@ export type TaskRuntimeOptions = {
   workerNoProgressWindowMs?: number
   /** Cancellation waits this long after interrupting a busy worker, then settles without its idleness. Default 30 seconds. */
   cancelIdleWaitMs?: number
-  architectReuseMaxContextTokens?: number
   /**
    * Total tokens of a task past which the recovery detector raises a takeover concern, with
    * stronger wording as the spend doubles. Off when undefined. It never stops the worker.
@@ -284,9 +279,6 @@ export class TaskRuntime {
     this.architectRouting = {
       architectCacheWindowMs: architectCacheWindowMs(
         options.architectCacheWindowMs ?? options.architectIdleWindowMs,
-      ),
-      architectReuseMaxContextTokens: architectReuseMaxContextTokens(
-        options.architectReuseMaxContextTokens,
       ),
     }
     this.verificationTimeoutDefaults = verificationTimeoutDefaults(

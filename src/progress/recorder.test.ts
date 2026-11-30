@@ -921,6 +921,8 @@ test("failed tools, failed steps, retries, shell results and interrupted turns r
     expect(JSON.parse(failedAttempt.find((row) => row.kind === "shell")!.payload)).toMatchObject({
       status: "exited",
       exit: 1,
+      programs: ["bun"],
+      programSource: "command-text",
     })
     expect(failedAttempt.every((row) => !row.payload.includes("secret-canary"))).toBe(true)
     expect(failedAttempt.every((row) => !row.payload.includes("hidden-canary"))).toBe(true)

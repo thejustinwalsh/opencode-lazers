@@ -24,7 +24,10 @@ recovery and non-forced cleanup.
 Always auto-fix formatting and lint as part of checks. Use `bun run verify`
 (`bun fmt && bun lint --fix && bun fmt && bun check`) plus relevant behavior
 tests. Commit mechanical fixes with the change; do not ask a model to repair
-formatting or fixable lint failures.
+formatting or fixable lint failures. For runtime-managed workers, the runtime runs
+this acceptance pipeline after completion; do not duplicate it between edits.
+Use focused tests for diagnosis. Direct reviews and local development run their
+own checks once the coherent change is ready.
 
 ## Commits and the remote
 

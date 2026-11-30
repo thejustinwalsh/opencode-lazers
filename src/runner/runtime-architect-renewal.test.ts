@@ -140,7 +140,7 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
   expect(committed.wakeContext.bytes).toBeGreaterThan(0)
 })
 
-test("a cold Architect with a small context is reused on every tick, never renewed", async () => {
+test("a cold small-context Architect renews once when a notice needs judgment", async () => {
   const now = 2_000_000_200_000
   const f = fixture({
     delayed: true,
@@ -148,36 +148,19 @@ test("a cold Architect with a small context is reused on every tick, never renew
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  await prepareIdleArchitect(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
+  const attempt = await prepareIdleArchitect(f, now, DEFAULT_ARCHITECT_CACHE_WINDOW_MS * 4)
   const owner = f.sessions.get("owner")!
   owner.contextTokens = 12_000
-  const count = (event: string) =>
-    f.repository.read(
-      (db) =>
-        db
-          .query<{ n: number }, [string]>(
-            "SELECT count(*) AS n FROM runner_transitions WHERE event=?",
-          )
-          .get(event)!.n,
-    )
-  const watched = [
-    "ARCHITECT_RENEWAL_STARTED",
-    "ARCHITECT_RENEWAL_COMMITTED",
-    "OWNER_CONTINUED",
-    "ARCHITECT_ROUTED",
-  ]
-  const before = watched.map(count)
-  for (let tick = 0; tick < 12; tick++) await f.runtime.tick()
-  expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(0)
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeFalsy()
-  expect(owner.archived).toBe(false)
-  expect(f.store.plan(f.receipt.planID)?.owner).toBe("owner")
-  const after = watched.map(count)
-  expect(after[0]).toBe(before[0]!)
-  expect(after[1]).toBe(before[1]!)
-  expect(after[2]).toBe(before[2]!)
-  // The routing decision is recorded once per change, not once per tick.
-  expect(after[3]! - before[3]!).toBeLessThanOrEqual(1)
+  await f.runtime.recordArchitectContinuity(owner.id, {
+    decisions: ["Continue the same plan and preserve its worker."],
+    unresolvedQuestions: [],
+  })
+  queueArchitectNotice(f)
+  await drive(f.runtime, 12)
+  expect(f.events.filter((event) => event.startsWith("create-architect:"))).toHaveLength(1)
+  expect(f.store.plan(f.receipt.planID)?.owner).not.toBe("owner")
+  expect(owner.archived).toBe(true)
+  expect(f.store.attempts(f.receipt.planID)[0]?.session_id).toBe(attempt.session_id)
 })
 
 test("a cold Architect with a large context is renewed exactly once", async () => {
@@ -1748,7 +1731,7 @@ for (const change of [
       // A deleted successor is created afresh when the notice is delivered.
       expect([state, plan.owner]).toEqual(["committed", successor])
     }
-    if (change.startsWith("predecessor") && change !== "predecessor gone")
-      expect(owner.archived).toBe(false)
+    if (change === "predecessor busy") expect(owner.archived).toBe(false)
+    if (change === "predecessor small") expect(owner.archived).toBe(true)
     expect(f.store.latestTransition(plan.id, null, "PLAN_STEP_FAILED")).toBeFalsy()
   })

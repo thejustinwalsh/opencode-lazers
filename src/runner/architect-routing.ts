@@ -10,17 +10,13 @@ import type { HostSession } from "./host.ts"
  */
 export const DEFAULT_ARCHITECT_CACHE_WINDOW_MS = 5 * 60_000
 
-/** A cold cache over a context this small is cheap to rebuild, so the session is reused. */
-export const DEFAULT_ARCHITECT_REUSE_MAX_CONTEXT_TOKENS = 32_000
-
 export type ArchitectRoutingOptions = {
   architectCacheWindowMs: number
-  architectReuseMaxContextTokens: number
 }
 
 export type ArchitectRoute =
-  | { action: "reuse" | "queue"; sessionID: string; reason: "warm" | "small-context" }
-  | { action: "fresh"; sessionID: null; reason: "cold-large" | "missing" }
+  | { action: "reuse" | "queue"; sessionID: string; reason: "warm" }
+  | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
 
 export function architectCacheWindowMs(value: unknown): number {
   if (value === undefined) return DEFAULT_ARCHITECT_CACHE_WINDOW_MS
@@ -29,17 +25,10 @@ export function architectCacheWindowMs(value: unknown): number {
   return value
 }
 
-export function architectReuseMaxContextTokens(value: unknown): number {
-  if (value === undefined) return DEFAULT_ARCHITECT_REUSE_MAX_CONTEXT_TOKENS
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
-    throw new Error("architectReuseMaxContextTokens must be a positive integer number of tokens")
-  return value
-}
-
 /**
  * Context size is the newest request's prompt size. `usage` and `tokens` are cumulative spend
  * over the whole session, so they say nothing about how full the window is and are never a
- * context size. Unknown is treated as large.
+ * context size. Unknown remains null; this value is diagnostic, not a reuse rule.
  */
 export function architectContextTokens(session: HostSession): number | null {
   return session.contextTokens ?? null
@@ -50,8 +39,8 @@ export function architectContextTokens(session: HostSession): number | null {
  * record the returned reason in a transition before acting on it.
  *
  * 1. A live owner whose cache is likely warm is reused (queued when busy).
- * 2. Otherwise a small context is reused: a cold cache there is cheap.
- * 3. Otherwise a fresh Architect is created with compact plan context.
+ * 2. Otherwise a fresh Architect is created with compact plan context.
+ * Context size never extends a cold session's lifetime.
  * An archived or missing owner always gets a fresh Architect.
  */
 export function routeArchitect(
@@ -67,8 +56,5 @@ export function routeArchitect(
     lastActivity === undefined ? owner.busy : now - lastActivity < options.architectCacheWindowMs
   const action = owner.busy ? "queue" : "reuse"
   if (warm) return { action, sessionID: owner.id, reason: "warm" }
-  const tokens = architectContextTokens(owner)
-  if (tokens !== null && tokens < options.architectReuseMaxContextTokens)
-    return { action, sessionID: owner.id, reason: "small-context" }
-  return { action: "fresh", sessionID: null, reason: "cold-large" }
+  return { action: "fresh", sessionID: null, reason: "cache-cold" }
 }
