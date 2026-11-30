@@ -107,6 +107,8 @@ export const ALLOWED: Record<string, string> = {
   "Gambits.retry": "command: retry one settled Gambit Builder run",
   "Gambits.reviewNow": "command: explicitly start one configured Builder review",
   "Gambits.setReviewInterval": "write: set weekly Gambit review or turn it off",
+  "Gambits.setDeliveryPolicy":
+    "write: enable or disable optional Gambit delivery and candidate trials",
   "Models.refreshSources":
     "command: refresh due price sources; answers their status rows (one per source)",
   "Models.configurePriceSources": "write: update the configured price-source order",

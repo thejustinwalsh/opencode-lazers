@@ -92,7 +92,7 @@ export class ProjectIndex {
     }
     return this.counter
   }
-  private async countTokens(text: string): Promise<number> {
+  async countTokens(text: string): Promise<number> {
     return (await this.tokenizer()).countTokens(text)
   }
 

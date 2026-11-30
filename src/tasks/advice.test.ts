@@ -11,6 +11,8 @@ import {
 } from "./advice.ts"
 import { getTaskDetail } from "./stream-query.ts"
 import { taskInstructions } from "./instructions.ts"
+import { installExtensions } from "../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -23,6 +25,7 @@ function fixture() {
   const repositories: TaskRepository[] = []
   const open = (projectDirectory = "/project") => {
     const repository = new TaskRepository(path, projectDirectory)
+    installExtensions(repository, [integrationReviewInstallationExtension])
     repositories.push(repository)
     return repository
   }

@@ -20,6 +20,8 @@ import {
 import { enrollScheduleConnection } from "./tasks/schedule/hook.ts"
 import { getTaskDetail, queryTaskPage } from "./tasks/stream-query.ts"
 import { taskInstructions } from "./tasks/instructions.ts"
+import { prepareTaskGambits } from "./gambits/delivery/prepare.ts"
+import { addGambitReadTool } from "./gambits/delivery/tool.ts"
 import type { ProjectIndex } from "./context/index.ts"
 import {
   freezePlanMap,
@@ -201,7 +203,8 @@ type TaskToolContext = {
 export function registerTaskTools(
   ctx: TaskToolContext,
   repository: TaskRepository,
-  index?: Pick<ProjectIndex, "taskContext">,
+  index?: Pick<ProjectIndex, "taskContext"> &
+    Partial<Pick<ProjectIndex, "root" | "readPackageFile" | "countTokens">>,
   timeoutDefaults: VerificationTimeoutDefaults = verificationTimeoutDefaults(),
   /** Refuses submission while the Fallow review is on and the project has no Fallow config. */
   fallowGate?: () => Promise<unknown>,
@@ -215,6 +218,7 @@ export function registerTaskTools(
       sessionID,
     )
   return ctx.tool.transform((editor) => {
+    addGambitReadTool(editor, ctx, repository)
     editor.add({
       name: "lz-submit-task",
       description:
@@ -469,6 +473,27 @@ export function registerTaskTools(
                     activeProfile(repository, repository.projectDirectory),
                   )
                   if (detail.status === "found") {
+                    if (
+                      index?.root &&
+                      index.readPackageFile &&
+                      index.countTokens &&
+                      isWorkerAgent(context.agent)
+                    )
+                      instructions += await prepareTaskGambits({
+                        repository,
+                        index: {
+                          root: index.root,
+                          readPackageFile: index.readPackageFile.bind(index),
+                          countTokens: index.countTokens.bind(index),
+                        },
+                        task: detail.task,
+                        sessionID: context.sessionID,
+                        agent: context.agent,
+                        instructions,
+                        signal,
+                        toolCallID: context.id,
+                        toolMessageID: context.messageID,
+                      })
                     // One orientation map per plan, captured when the plan was submitted, so every
                     // worker of the plan carries identical bytes ahead of the task's own source.
                     const planID = planOfSession(repository, context.sessionID)

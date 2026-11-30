@@ -2,6 +2,7 @@ import type { ProgressRecorder } from "../progress/recorder.ts"
 import type { RunnerHost } from "./host.ts"
 import type { RunnerStore } from "./store.ts"
 import type { PlanWorkspaceObservation } from "./plan-workspace/binding.ts"
+import type { AttemptRow } from "./store.ts"
 
 /**
  * What every module split out of `TaskRuntime` reads from the coordinator. `host` is the
@@ -16,6 +17,7 @@ export type RuntimeCore = {
   readonly dataDirectory: string
   readonly now: () => number
   readonly progress: ProgressRecorder
+  readonly gambitRepairGuidance?: (attempt: AttemptRow, correction: string) => Promise<string>
   readonly planWorkspaceDirectory: (body: string) => string
   readonly observePlanWorkspace: (
     body: string,

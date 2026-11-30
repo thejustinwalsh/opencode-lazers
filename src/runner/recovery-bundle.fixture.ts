@@ -103,7 +103,7 @@ export function fixture() {
       },
       store,
       validArchitect,
-      architectRoute: () => ({ action: "reuse" }),
+      architectRouteForPlan: async () => ({ action: "reuse" }),
       recordArchitectRoute: () => {},
     } as never)
     return { bundles, delivery, owner, fence: store.claim(owner, clock.at)! }

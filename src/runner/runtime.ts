@@ -109,6 +109,7 @@ import { RuntimeOperations } from "./runtime-operations.ts"
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
 export type TaskRuntimeOptions = {
+  gambitRepairGuidance?: RuntimeCore["gambitRepairGuidance"]
   delegatedAgentProjectKey?: string | Promise<string>
   /** Deprecated alias of `architectCacheWindowMs`. */
   architectIdleWindowMs?: number
@@ -299,6 +300,9 @@ export class TaskRuntime {
       dataDirectory: this.dataDirectory,
       now: this.now,
       progress: this.progress,
+      ...(options.gambitRepairGuidance
+        ? { gambitRepairGuidance: options.gambitRepairGuidance }
+        : {}),
       ...this.planWorkspaceCoreDependencies(),
     }
     this.journal = new RuntimeJournal(this.core, {
