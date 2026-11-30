@@ -1,5 +1,24 @@
 # Auditor test-quality integration review (2026-11-30)
 
+> **Historical receipt, superseded.** Everything below this note records the
+> first composition (`ba63e11cd` with artifact `4871b3faa`) and is not proof
+> for the current candidate. Managed integration review
+> `02b89ba0-0161-4b22-9609-997bdcf5f5b0` reviews the current candidate
+> (`84107380a..da59eba1a`, artifact `cb2100a30`), and its report holds the
+> current check results. Since this receipt:
+>
+> - `1197348fe` repairs remaining limits 1 and 4 below: `run()` marks a
+>   command unsettled before storing its `process:<id>` facts, and a failed store
+>   still stops trials and retains the worktree; a cancel after the last trial
+>   stores incomplete summaries with no ratio. `cb2100a30` extracts the
+>   redundancy status without changing behavior.
+> - `e39cf8482` and `da59eba1a` compose those repairs with current `main`.
+> - Limits 2, 3 and 5 still stand: launch-failure over-retention, refusal of a
+>   missing file, and manual-only recovery after a crash, with no process
+>   identity beyond the stored receipt facts.
+> - The npm-fixture skip below came from that earlier run; the managed review
+>   reports its own runs.
+
 This review was performed by the registered Auditor role, from OpenCode session
 `ses_dd69ab588ffe89sN7EGwO4IT7T`, inside this integration worktree. It
 qualifies the Parent's composition only. It records no Desktop observation, no
