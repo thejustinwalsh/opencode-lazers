@@ -1,9 +1,9 @@
 /** Task-database ownership inventory. Workspace verification witness tables live in separate databases. */
 export const schemaModules = {
   guidance: {
-    generation: 1,
+    generation: 2,
     source: "src/guidance/index.ts",
-    tables: ["guidance_deliveries"],
+    tables: ["guidance_deliveries", "guidance_contexts"],
   },
   tasks: {
     generation: 10,

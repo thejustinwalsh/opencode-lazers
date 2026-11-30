@@ -111,6 +111,16 @@ test("durable delivery knowledge survives a repository reopen and resets at a co
   const directory = mkdtempSync(join(tmpdir(), "lazers-guidance-ledger-"))
   const path = join(directory, "tasks.sqlite")
   const firstRepository = new TaskRepository(path, directory)
+  firstRepository.atomic((db) =>
+    db.exec(`
+      CREATE TABLE transcript_sessions (
+        session_id TEXT PRIMARY KEY, compactions INTEGER NOT NULL,
+        last_compaction_at INTEGER, read_state TEXT NOT NULL
+      );
+      INSERT INTO transcript_sessions(session_id,compactions,last_compaction_at,read_state)
+        VALUES('architect-1',0,NULL,'available');
+    `),
+  )
   const first = guidanceLedgerFor(firstRepository)
   const delivery = new Delivery("architect-1", first)
   expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
@@ -125,6 +135,23 @@ test("durable delivery knowledge survives a repository reopen and resets at a co
   reopened.clearSession("architect-1")
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(runbook("project-setup"))
   expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
+    runbook("project-setup"),
+  )
+  secondRepository.atomic((db) =>
+    db
+      .query(
+        "UPDATE transcript_sessions SET compactions=1,last_compaction_at=42 WHERE session_id=?",
+      )
+      .run("architect-1"),
+  )
+  expect(
+    new Delivery("architect-1", new GuidanceLedger(secondRepository)).once("project-setup"),
+  ).toBe(runbook("project-setup"))
+  const delayed = new Delivery("late-session", reopened)
+  expect(delayed.once("project-setup")).toBe(runbook("project-setup"))
+  reopened.clearSession("late-session")
+  delayed.commit()
+  expect(new Delivery("late-session", secondView).once("project-setup")).toBe(
     runbook("project-setup"),
   )
   reopenedRepository.close()
