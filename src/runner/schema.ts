@@ -38,7 +38,9 @@ export const ArchitectContinuityInput = z
           .refine((value) => value.trim().length > 0),
       )
       .max(10)
-      .describe("Exact, still-relevant conversation decisions; do not summarize the transcript."),
+      .describe(
+        "Settled product decisions that cannot be retrieved from task/runtime records. Do not copy status, pauses, routes, ownership or temporary coordination holds into user policy; replace superseded decisions.",
+      ),
     unresolvedQuestions: z
       .array(
         z
@@ -48,7 +50,9 @@ export const ArchitectContinuityInput = z
           .refine((value) => value.trim().length > 0),
       )
       .max(10)
-      .describe("Exact, still-open questions that still need a user decision."),
+      .describe(
+        "Still-open product questions requiring user input, not routine integration or scheduling steps.",
+      ),
   })
   .superRefine((input, context) => {
     if (

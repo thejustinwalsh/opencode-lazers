@@ -4,8 +4,9 @@ A `worker-concern` item is an unfinished task whose record matched a rule: one c
 failing again with no pass between, verify or repair cycles, reopened after acceptance,
 spend without observed edits, failing tool calls, out-of-scope writes. Its worker keeps
 running. The item carries the failing runs, earlier corrections with their results and
-the worker's account, which is its own words and not evidence. An edit, a message or an
-unrelated pass is not progress; a changed result of the same check is.
+the worker's account. Assess its explanation with the code changes, tool results and
+relevant checks against the task goal. An unrelated passing check does not resolve
+the reported failure.
 
 Investigate and name the cause: environment, unclear spec, wrong approach, capability.
 Then choose one:

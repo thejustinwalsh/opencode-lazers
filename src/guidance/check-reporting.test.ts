@@ -7,8 +7,8 @@ const flat = (text: string) => text.replace(/\s+/g, " ")
 const worker = flat(workerSource)
 const lead = flat(architect.system ?? "")
 
-test("a worker reports the declared command apart from variants and keeps its failures", () => {
-  expect(worker).toContain("For each declared check, report the result of the exact command")
+test("a worker reports checks it ran apart from variants and keeps declared failures", () => {
+  expect(worker).toContain("For each check you ran, report the result of the exact command")
   expect(worker).toContain("variants with different environment, flags or filters separately")
   expect(worker).toContain(
     "A passing variant, or a rerun of unchanged work, does not replace a declared failure",

@@ -516,6 +516,11 @@ test("one successor receives every live plan owned by the same Architect", async
   })
   const taskB = f.createTask("b", "b/b.txt")
   const planB = f.store.submit(f.inputFor([taskB], { requestID: "second-owner-plan" }), "owner")
+  const taskC = f.createTask("c", "c/c.txt")
+  const closedPlan = f.store.submit(
+    f.inputFor([taskC], { requestID: "closed-owner-plan" }),
+    "owner",
+  )
   await runPlan(f)
   await runPlan(f, planB.planID, "run-second-owner-plan")
   await drive(f.runtime, 2)
@@ -533,6 +538,9 @@ test("one successor receives every live plan owned by the same Architect", async
       )
       .run(),
   )
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(closedPlan.planID),
+  )
   queueArchitectNotice(f)
 
   await f.runtime.tick()
@@ -542,7 +550,10 @@ test("one successor receives every live plan owned by the same Architect", async
   expect(renewal.state).toBe("committed")
   expect(f.store.plan(f.receipt.planID)?.owner).toBe(successor.id)
   expect(f.store.plan(planB.planID)?.owner).toBe(successor.id)
-  expect(successor.metadata?.lazersPlanIDs).toEqual([f.receipt.planID, planB.planID].sort())
+  expect(successor.metadata?.lazersPlanIDs).toEqual(
+    [f.receipt.planID, planB.planID, closedPlan.planID].sort(),
+  )
+  expect(f.store.plan(closedPlan.planID)?.owner).toBe(successor.id)
   expect(f.store.continuation(f.receipt.planID)?.session_id).toBe(successor.id)
   expect(f.store.continuation(planB.planID)?.session_id).toBe(successor.id)
   expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
@@ -553,7 +564,12 @@ test("one successor receives every live plan owned by the same Architect", async
   const handoff = (f.store.detail(f.receipt.planID).delivery as { payload: string }[]).find(
     (row) => JSON.parse(row.payload).status === "architect-handoff",
   )!
-  expect(JSON.parse(handoff.payload).planIDs).toEqual([f.receipt.planID, planB.planID].sort())
+  expect(JSON.parse(handoff.payload).planIDs).toEqual(
+    [f.receipt.planID, planB.planID, closedPlan.planID].sort(),
+  )
+  expect(JSON.parse(handoff.payload).workPlanIDs.sort()).toEqual(
+    [f.receipt.planID, planB.planID].sort(),
+  )
   expect(JSON.parse(handoff.payload).continuity).toEqual({
     revision: 1,
     decisions: ["Keep both task plans under the current Architect."],

@@ -30,10 +30,10 @@ to a clear request just because its plan is long.
 Ask a focused question through the native question tool when uncertainty changes
 intent, behavior, scope, acceptance or verification. Resolve those decisions before tasking;
 choose routine implementation and scheduling details yourself.
-Keep `lz-record-architect-continuity` current with coordinator decisions, review
-context and unresolved questions. Attach task advice when it helps the worker's
-next action, after checking the repository APIs and policy tests it touches; keep
-unrelated target edits in continuity and the integration-review brief. Replace stale entries; retrieve runtime status instead of copying history.
+Keep `lz-record-architect-continuity` to settled product decisions and unresolved
+product questions. Read task status, pauses, routes and ownership from runtime;
+temporary coordination notes are not user prohibitions. Replace superseded decisions.
+Attach task-specific corrections to the task after checking its owning code and tests.
 
 ## Specify
 
