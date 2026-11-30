@@ -57,7 +57,7 @@ Before this change, `src/` contained no `AGENTS.md`. The files below give neares
 | `src/verification`     |           23 | `src/verification/AGENTS.md`     |
 | `src/webgpu`           |           87 | `src/webgpu/AGENTS.md`           |
 
-There are **27 source guidance files, 1568 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` is owned by the separate candidate and is reviewed with it.
+There are **27 source guidance files, 1572 words total**; each subsystem loads its applicable ancestors, not every subsystem's file. `scripts/AGENTS.md` adds bundle/release pointers, including the GUI plugin’s `outFile` override. `src/automata/AGENTS.md` is owned by the separate candidate and is reviewed with it.
 
 Distinct nested guidance: `runner/plan-workspace`, `runner/integration-review`, `runner/cleanup`, `audit/test-quality`. All other nested directories inherit. `details`, `review`, `fixtures`, `personas`, `guidance` and `studies` need no duplicated lifecycle policy. `budget`, `managed-usage`, `observability`, `events`, and `transcript-meta` inherit host/data rules and retain their existing typed contracts.
 
