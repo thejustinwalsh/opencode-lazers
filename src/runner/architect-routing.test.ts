@@ -1,14 +1,9 @@
 import { expect, test } from "bun:test"
-import {
-  DEFAULT_ARCHITECT_CACHE_WINDOW_MS,
-  DEFAULT_ARCHITECT_REUSE_MAX_CONTEXT_TOKENS,
-  routeArchitect,
-} from "./architect-routing.ts"
+import { DEFAULT_ARCHITECT_CACHE_WINDOW_MS, routeArchitect } from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
 
 const options = {
   architectCacheWindowMs: DEFAULT_ARCHITECT_CACHE_WINDOW_MS,
-  architectReuseMaxContextTokens: DEFAULT_ARCHITECT_REUSE_MAX_CONTEXT_TOKENS,
 }
 const now = 10_000_000
 
@@ -41,24 +36,24 @@ test("a cold owner with a large context gets a fresh Architect", () => {
   expect(routeArchitect(architect({ idleAt: now - 10 * 60_000 }), now, options)).toEqual({
     action: "fresh",
     sessionID: null,
-    reason: "cold-large",
+    reason: "cache-cold",
   })
 })
 
-test("unknown context size is treated as large", () => {
+test("unknown context size does not extend cache lifetime", () => {
   expect(
     routeArchitect(architect({ idleAt: 1, tokens: null, contextTokens: undefined }), now, options)
       .reason,
-  ).toBe("cold-large")
+  ).toBe("cache-cold")
 })
 
-test("a cold owner with a small context is reused", () => {
+test("a cold owner renews even with a small context", () => {
   expect(
     routeArchitect(architect({ idleAt: 1, tokens: 9_000_000, contextTokens: 8_000 }), now, options),
   ).toEqual({
-    action: "reuse",
-    sessionID: "ses_owner",
-    reason: "small-context",
+    action: "fresh",
+    sessionID: null,
+    reason: "cache-cold",
   })
 })
 
@@ -71,17 +66,17 @@ test("cumulative session spend is never read as the context size", () => {
     cacheWrite: 0,
     provenance: "t",
   }
-  // A long-lived Architect that now holds a small prompt is reused, not replaced.
+  // A small current prompt does not extend cache lifetime.
   expect(
     routeArchitect(
       architect({ idleAt: 1, tokens: 2_300_000_000, usage, contextTokens: 9_000 }),
       now,
       options,
     ).reason,
-  ).toBe("small-context")
-  // Without a measured prompt size the context is unknown, hence large.
+  ).toBe("cache-cold")
+  // Without a measured prompt size the same cache expiry rule applies.
   expect(routeArchitect(architect({ idleAt: 1, tokens: 1, usage }), now, options).reason).toBe(
-    "cold-large",
+    "cache-cold",
   )
 })
 
@@ -113,11 +108,21 @@ test("a busy warm owner is queued", () => {
 test("a busy cold owner with a large context gets a fresh Architect", () => {
   expect(
     routeArchitect(architect({ busy: true, activityAt: now - 20 * 60_000 }), now, options),
-  ).toEqual({ action: "fresh", sessionID: null, reason: "cold-large" })
+  ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
 })
 
 test("activityAt takes precedence over idleAt", () => {
   expect(
     routeArchitect(architect({ idleAt: 1, activityAt: now - 1_000 }), now, options).reason,
   ).toBe("warm")
+})
+
+test("the cache expiry boundary renews without waiting for a larger prompt", () => {
+  expect(
+    routeArchitect(
+      architect({ activityAt: now - options.architectCacheWindowMs, contextTokens: 1 }),
+      now,
+      options,
+    ),
+  ).toEqual({ action: "fresh", sessionID: null, reason: "cache-cold" })
 })
