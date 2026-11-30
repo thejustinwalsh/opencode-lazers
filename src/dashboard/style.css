@@ -65,7 +65,7 @@
 .lazers-dashboard-divider {
   cursor: col-resize;
   touch-action: none;
-  border-left: 1px solid var(--border-weak-base);
+  border-inline-start: 1px solid var(--border-weak-base);
 }
 .lazers-dashboard-divider:focus-visible {
   outline: 2px solid var(--text-interactive-base);

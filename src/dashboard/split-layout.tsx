@@ -4,6 +4,9 @@ import type { JSX } from "solid-js"
 const MIN = 25
 const MAX = 75
 
+const inlineOffset = (x: number, bounds: DOMRect, rtl: boolean) =>
+  rtl ? bounds.right - x : x - bounds.left
+
 /** Two direct content regions; the caller owns the split preference. */
 export function DashboardSplitLayout(props: {
   primary: JSX.Element
@@ -13,7 +16,8 @@ export function DashboardSplitLayout(props: {
 }) {
   let grid!: HTMLDivElement
   let divider!: HTMLDivElement
-  let drag: { pointer: number; grab: number } | undefined
+  let drag: { pointer: number; grab: number; rtl: boolean } | undefined
+  const isRTL = () => window.getComputedStyle(grid).direction === "rtl"
   const resize = (value: number) => props.onSplit(Math.max(MIN, Math.min(MAX, value)))
   const endDrag = () => {
     const pointer = drag?.pointer
@@ -53,20 +57,26 @@ export function DashboardSplitLayout(props: {
             const step = { ArrowLeft: -5, ArrowRight: 5, Home: -100, End: 100 }[event.key]
             if (typeof step !== "number") return
             event.preventDefault()
-            resize(props.split + step)
+            const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight"
+            resize(props.split + (arrow && isRTL() ? -step : step))
           }}
           on:pointerdown={(event) => {
             if (event.button !== 0 || drag) return
             divider.setPointerCapture(event.pointerId)
+            const rtl = isRTL()
             drag = {
               pointer: event.pointerId,
-              grab: event.clientX - divider.getBoundingClientRect().left,
+              grab: inlineOffset(event.clientX, divider.getBoundingClientRect(), rtl),
+              rtl,
             }
           }}
           on:pointermove={(event) => {
             if (!drag || event.pointerId !== drag.pointer) return
-            const { width, left } = grid.getBoundingClientRect()
-            if (width > 0) resize(((event.clientX - left - drag.grab) / width) * 100)
+            const bounds = grid.getBoundingClientRect()
+            if (bounds.width > 0) {
+              const position = inlineOffset(event.clientX, bounds, drag.rtl) - drag.grab
+              resize((position / bounds.width) * 100)
+            }
           }}
           on:pointerup={finish}
           on:pointercancel={finish}
