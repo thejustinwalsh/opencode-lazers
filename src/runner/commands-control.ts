@@ -9,6 +9,7 @@ import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { existsSync } from "node:fs"
 
 import { ModelPolicy, PlanInput } from "./schema.ts"
+import { workerAgent } from "./worker-agent.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import {
   activeRetainedVerifications,
@@ -23,6 +24,15 @@ import type { TakeoverExecution } from "./takeover.ts"
 import { requestTaskCancel } from "./task-cancel.ts"
 import type { RetickRequest } from "./runtime-core.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+
+type PlanWorkerRoute =
+  | {
+      status: "ready"
+      model: ModelPolicy | null
+      modelSource:
+        "explicit-plan-selection" | "native-agent-selection" | "persona-mapping-selection"
+    }
+  | { status: "unavailable"; agentID: string }
 
 /** What `CommandsControl` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsControlDeps = {
@@ -315,21 +325,13 @@ export class CommandsControl {
     if (!ownerSession || ownerSession.projectID !== this.projectID)
       throw new Error("An Architect session of this project must command the plan")
     const proposal = PlanInput.parse(JSON.parse(plan.body))
-    const selectedModel = proposal.workerModel ?? configuredWorker
-    const configuredRoute = proposal.workerModel ? null : (configuredWorker ?? null)
-    const nodeRouteDecisions = proposal.nodes.map((node) =>
-      node.persona && proposal.workerAgent !== "auditor"
-        ? this.resolveTaskDispatchRoute(proposal, node.taskID, node.persona, configuredRoute)
-        : null,
-    )
-    const everyNodeHasRoute = proposal.nodes.every((node, index) =>
-      node.persona && proposal.workerAgent !== "auditor"
-        ? nodeRouteDecisions[index]?.status === "resolved"
-        : selectedModel !== undefined,
-    )
-    if (!everyNodeHasRoute)
-      return this.hold(plan, "Select an implementor model in native OpenCode agent configuration")
-    const model = selectedModel ? ModelPolicy.parse(selectedModel) : null
+    const workerRoute = this.planWorkerRoute(proposal, configuredWorker)
+    if (workerRoute.status === "unavailable")
+      return this.hold(
+        plan,
+        `Select a native model for worker agent "${workerRoute.agentID}" or set an explicit plan workerModel`,
+      )
+    const { model, modelSource } = workerRoute
     try {
       if (
         obs.git(this.core.planWorkspaceDirectory(plan.body), [
@@ -354,11 +356,7 @@ export class CommandsControl {
     ).run(model ? JSON.stringify(model) : null, plan.id)
     this.store.record(plan.id, null, "ADMITTED", {
       model,
-      modelSource: proposal.workerModel
-        ? "explicit-plan-selection"
-        : configuredWorker
-          ? "native-agent-selection"
-          : "persona-mapping-selection",
+      modelSource,
       auditWatermark: audit.watermark,
       source: proposal.baseCommit,
       enforcement: {
@@ -370,5 +368,38 @@ export class CommandsControl {
       },
     })
     return { status: "running", planID: plan.id, version: this.store.plan(plan.id)!.version }
+  }
+
+  private planWorkerRoute(
+    proposal: PlanInput,
+    configuredWorker: ModelPolicy | undefined,
+  ): PlanWorkerRoute {
+    const selectedAgent = workerAgent(proposal.workerAgent)
+    const selectedModel = proposal.workerModel ?? configuredWorker
+    const configuredRoute = proposal.workerModel ? null : (configuredWorker ?? null)
+    const decisions = proposal.nodes.map((node) =>
+      node.persona
+        ? this.resolveTaskDispatchRoute(
+            proposal,
+            node.taskID,
+            node.persona,
+            selectedAgent,
+            configuredRoute,
+          )
+        : null,
+    )
+    const everyNodeHasRoute = proposal.nodes.every((node, index) =>
+      node.persona ? decisions[index]?.status === "resolved" : selectedModel !== undefined,
+    )
+    if (!everyNodeHasRoute) return { status: "unavailable", agentID: selectedAgent }
+    return {
+      status: "ready",
+      model: selectedModel ? ModelPolicy.parse(selectedModel) : null,
+      modelSource: proposal.workerModel
+        ? "explicit-plan-selection"
+        : configuredWorker
+          ? "native-agent-selection"
+          : "persona-mapping-selection",
+    }
   }
 }

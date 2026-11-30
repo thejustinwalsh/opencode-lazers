@@ -18,6 +18,8 @@ const SessionID = z.string().min(1).max(200)
 
 export const ModelSettingsInputSchema = z.strictObject({
   taskID: z.uuid().optional(),
+  /** Read one exact native agent's mapping beside the historical settings subjects. */
+  agentID: z.string().min(1).max(200).optional(),
 })
 export type ModelSettingsInput = z.infer<typeof ModelSettingsInputSchema>
 
@@ -52,8 +54,8 @@ const ModelPersonaSettingsSchema = z.strictObject({
 export const ModelSettingsOutputSchema = z.strictObject({
   projectDirectory: z.string().min(1),
   taskID: z.uuid().nullable(),
-  // The three personas, then the five agents, including the explicit Gambit Builder route.
-  personas: z.array(ModelPersonaSettingsSchema).min(3).max(8),
+  // The three personas and five built-ins, plus one exact custom agent when requested.
+  personas: z.array(ModelPersonaSettingsSchema).min(3).max(9),
   /**
    * Every agent LAZERS starts, with the model native OpenCode resolves for it: a LAZERS route
    * (project, then all projects) when one is set, else the agent's native configuration, else

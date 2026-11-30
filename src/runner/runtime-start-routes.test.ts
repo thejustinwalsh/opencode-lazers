@@ -1,6 +1,7 @@
 import { allPlans } from "./store-plans.fixture.ts"
 import { expect, test } from "bun:test"
 import { admitAutomataCallers } from "../automata/callers.ts"
+import { Agent } from "@opencode/schema/agent"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
 
@@ -621,11 +622,88 @@ test("an intentional plan route wins mappings and fallback while native fallback
     routeDecision: {
       status: "resolved",
       persona: "small-refactoring",
-      source: "native-implementor-selection",
+      source: "native-agent-selection",
+      agentID: "lazers-implementor",
       route: inheritedFallback,
       provenance: null,
     },
   })
+})
+
+test("a selected native custom agent keeps its exact identity and dispatch-time route", async () => {
+  const f = fixture({
+    shared: true,
+    workerAgent: "project-reviewer",
+    personas: ["systems"],
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  const admittedRoute = {
+    providerID: "admitted-provider",
+    id: "admitted-model",
+    variant: "admitted-effort",
+  }
+  const currentRoute = {
+    providerID: "current-provider",
+    id: "current-model",
+    variant: "current-effort",
+  }
+  const nativeRoutes: NonNullable<PlanInput["workerModel"]>[] = []
+  const create = f.host.create
+  f.host.workerModel = async (agentID) => {
+    expect(agentID).toBe("project-reviewer")
+    return admittedRoute
+  }
+  f.host.create = async (input) => {
+    nativeRoutes.push(input.model)
+    await create(input)
+  }
+
+  await runPlan(f)
+  f.host.workerModel = async (agentID) => {
+    expect(agentID).toBe("project-reviewer")
+    return currentRoute
+  }
+  await f.runtime.tick()
+
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  expect(f.sessions.get(attempt.session_id)?.agent).toBe("project-reviewer")
+  expect(nativeRoutes).toEqual([currentRoute])
+  expect(JSON.parse(attempt.policy)).toMatchObject({
+    agent: "project-reviewer",
+    model: currentRoute,
+    routeDecision: {
+      source: "native-agent-selection",
+      agentID: "project-reviewer",
+      route: currentRoute,
+    },
+  })
+  expect(JSON.parse(f.store.plan(f.receipt.planID)!.model!)).toEqual(admittedRoute)
+})
+
+test("a missing explicit native agent blocks dispatch without starting Implementor", async () => {
+  const f = fixture({
+    shared: true,
+    workerAgent: "missing-reviewer",
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  f.host.workerAgentDefinition = async (agentID) => {
+    if (agentID === "missing-reviewer")
+      throw new Error('Native worker agent "missing-reviewer" is missing or disabled')
+    return {
+      ...Agent.Info.default(Agent.ID.make(agentID)),
+      mode: "subagent",
+    } as Agent.Info
+  }
+
+  await runPlan(f)
+  await f.runtime.tick()
+
+  expect(f.store.plan(f.receipt.planID)).toMatchObject({
+    state: "blocked",
+    reason: expect.stringContaining("missing or disabled"),
+  })
+  expect(f.store.attempts(f.receipt.planID)).toHaveLength(0)
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(0)
 })
 
 test("a route removed after admission blocks dispatch before creating a worker", async () => {

@@ -10,30 +10,35 @@ export const LAZERS_AGENTS = [
   { agentID: "gambit-builder", label: "Gambit Builder" },
 ] as const
 
-const AgentRouteID = z.enum([
-  "architect",
-  "lazers-implementor",
-  "auditor",
-  "lazers-planning",
-  "gambit-builder",
-])
-type AgentRouteID = z.infer<typeof AgentRouteID>
+const NativeAgentID = z.string().min(1).max(200)
 
 /**
  * What a model route is saved for: a worker persona (UI, Systems, Small task) or a whole agent.
  * Both live in the one versioned mapping store, so agent routes get the same layers (all
  * projects, this project), revisions and history as persona routes.
  */
-export const ModelMappingSubject = z.enum([...WorkerPersona.options, ...AgentRouteID.options])
+/** Mapping subjects are one of the historical personas or an exact native agent ID. */
+export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID])
 export type ModelMappingSubject = z.infer<typeof ModelMappingSubject>
 
-export const isAgentSubject = (subject: string): subject is AgentRouteID =>
-  AgentRouteID.safeParse(subject).success
+export const isAgentSubject = (subject: string): boolean =>
+  !WorkerPersona.safeParse(subject).success
 
-export const agentLabels: Record<AgentRouteID, string> = {
+const agentLabels: Record<string, string> = {
   architect: "Architect",
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
   "lazers-planning": "Planning agents",
   "gambit-builder": "Gambit Builder",
+}
+
+export function modelSubjectLabel(subject: ModelMappingSubject): string {
+  if (WorkerPersona.safeParse(subject).success) {
+    return {
+      ui: "UI",
+      systems: "Systems",
+      "small-refactoring": "Small task / refactoring",
+    }[subject as z.infer<typeof WorkerPersona>]
+  }
+  return Object.hasOwn(agentLabels, subject) ? agentLabels[subject]! : subject
 }

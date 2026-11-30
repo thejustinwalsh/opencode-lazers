@@ -1,4 +1,4 @@
-import { LAZERS_AGENTS, agentLabels, isAgentSubject } from "./agent-ids.ts"
+import { LAZERS_AGENTS, isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
 import type { ModelMappingSubject } from "./agent-ids.ts"
 import type { ModelSettingsOutput } from "./contract.ts"
 import type { ModelMappingRecord, ModelMappingResolution } from "./mapping-schema.ts"
@@ -25,14 +25,7 @@ const ASSIGNMENT_SUBJECTS = [
   ...LAZERS_AGENTS.map((agent) => agent.agentID),
 ] as const satisfies readonly ModelMappingSubject[]
 
-const personaLabels = {
-  ui: "UI",
-  systems: "Systems",
-  "small-refactoring": "Small task / refactoring",
-}
-
-const assignmentSubjectLabel = (subject: ModelMappingSubject) =>
-  isAgentSubject(subject) ? agentLabels[subject] : personaLabels[subject]
+const assignmentSubjectLabel = (subject: ModelMappingSubject) => modelSubjectLabel(subject)
 
 /** One layer row: a mapping record (`shared`, `project`, `task`) or an agent's host fact (`host`). */
 export type AssignmentLayerRow = {
@@ -75,7 +68,7 @@ export function agentRouteOf(
   host: HostAgentFact | undefined,
   set: { scope: "project" | "shared"; route: ModelPolicy } | null,
 ): AgentRouteView {
-  const label = agentLabels[agentID]
+  const label = modelSubjectLabel(agentID)
   if (!host?.reachable) return { agentID, label, model: null, source: "none" }
   const model = host.model ?? set?.route ?? null
   if (set) return { agentID, label, model, source: set.scope }

@@ -34,7 +34,7 @@ export function registerModelTools(ctx: ModelToolContext, repository: TaskReposi
     editor.add({
       name: "lz-get-model-settings",
       description:
-        "Read the exact saved shared, project and optional task model routes for each worker persona, including revisions, inheritance resolution and provenance. Saved routes are not filtered or substituted using the live catalog.",
+        "Read exact saved shared, project and optional task model routes for each worker persona, including revisions, inheritance resolution and provenance. Pass agentID to include one exact native agent ID, including a custom worker. Saved routes are not filtered or substituted using the live catalog.",
       input: ModelSettingsInputSchema,
       output: ModelSettingsOutputSchema,
       options: { codemode: true, permission: "lz-get-model-settings" },
@@ -67,7 +67,7 @@ export function registerModelTools(ctx: ModelToolContext, repository: TaskReposi
     editor.add({
       name: "lz-configure-models",
       description:
-        "Architect-only exact route update for a shared, project or existing project-task persona mapping, or a shared or project route for an agent (architect, lazers-implementor, auditor). Writes against the current mapping (last write wins; earlier revisions stay in history). Use route null to remove an override and reveal inheritance.",
+        "Architect-only exact route update for a shared, project or existing project-task persona mapping, or a shared or project route for any exact native agent ID. Agent IDs are never rewritten or substituted; agent routes cannot be task-scoped. Writes against the current mapping (last write wins; earlier revisions stay in history). Use route null to remove an override and reveal inheritance.",
       input: ModelMappingToolInput,
       output: ModelMappingWriteOutputSchema,
       options: { codemode: true, permission: "lz-configure-models" },

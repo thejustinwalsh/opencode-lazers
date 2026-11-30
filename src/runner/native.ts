@@ -1,6 +1,7 @@
 import { sameNativeModel } from "./model-route.ts"
 import { switchOwnedNativeModel } from "./owned-model-switch.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { attemptWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
+import { requireCanonicalWorkerAgent } from "./agents/native.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
@@ -146,6 +147,67 @@ async function placeNativeSession(
   if (located.location.directory !== input.directory || !input.matches(located))
     throw new Error(input.locationError)
   return sessionID
+}
+
+type AttemptPromptInput = {
+  sessionID: string
+  attemptID?: string
+  model?: ModelPolicy
+}
+
+type AttemptInstructionInput = {
+  sessionID: string
+  attemptID: string
+  projectID: string
+  directory: string
+}
+
+function matchesAttemptSession(
+  session: Session.Info,
+  input: Pick<AttemptInstructionInput, "sessionID" | "attemptID">,
+  projectID: string,
+  policy: string | undefined,
+): boolean {
+  return Boolean(
+    policy &&
+    session.id === input.sessionID &&
+    session.projectID === projectID &&
+    matchesAttemptWorkerAgent(session.agent, policy) &&
+    session.metadata?.lazersAttemptID === input.attemptID &&
+    session.time.archived === undefined,
+  )
+}
+
+function promptMatchesAttempt(
+  session: Session.Info,
+  input: AttemptPromptInput,
+  projectID: string,
+  policy: string | undefined,
+): boolean {
+  if (input.attemptID === undefined) return true
+  return (
+    matchesAttemptSession(
+      session,
+      { sessionID: input.sessionID, attemptID: input.attemptID },
+      projectID,
+      policy,
+    ) &&
+    (!input.model || sameNativeModel(session.model, input.model))
+  )
+}
+
+function instructionMatchesAttempt(
+  session: Session.Info,
+  input: AttemptInstructionInput,
+  projectID: string,
+  policy: string | undefined,
+): boolean {
+  return (
+    matchesAttemptSession(session, input, projectID, policy) &&
+    input.projectID === projectID &&
+    session.projectID === input.projectID &&
+    session.location.directory === input.directory
+  )
 }
 
 async function assertNativeProcess(
@@ -787,9 +849,17 @@ export function nativeHost(
   ) => {
     const sessionID = Session.ID.make(input.sessionID)
     const session = await Effect.runPromise(ctx.session.get({ sessionID }))
+    const attempt = repository.read((db) =>
+      db
+        .query<{ policy: string }, [string, string]>(
+          "SELECT policy FROM runner_attempts WHERE id=? AND session_id=?",
+        )
+        .get(input.attemptID, input.sessionID),
+    )
     if (
       session.id !== input.sessionID ||
-      !isWorkerAgent(session.agent) ||
+      !attempt ||
+      !matchesAttemptWorkerAgent(session.agent, attempt.policy) ||
       (input.agent !== undefined && session.agent !== input.agent) ||
       session.projectID !== ctx.location.project.id ||
       session.location.directory !== input.directory ||
@@ -815,6 +885,14 @@ export function nativeHost(
     await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
     return runNative(client, () => projectCanonicalDirectory(client, projectID))
   }
+  const recordedWorkerAgent = (attemptID: string, sessionID: string) =>
+    repository.read((db) =>
+      db
+        .query<{ policy: string }, [string, string]>(
+          "SELECT policy FROM runner_attempts WHERE id=? AND session_id=?",
+        )
+        .get(attemptID, sessionID),
+    )
   /** The host's message list over the shared native connection, for cursor reads. */
   const messages: HostMessageClient = {
     message: {
@@ -840,8 +918,16 @@ export function nativeHost(
     retainedInputID,
     nativeProjectCanonicalDirectory,
     async workerModel(agentID = "lazers-implementor") {
-      const agent = await Effect.runPromise(ctx.agent.get({ agentID: Agent.ID.make(agentID) }))
+      const agent = await Effect.runPromise(
+        ctx.agent.get({
+          agentID: Agent.ID.make(agentID),
+          location: { directory: repository.projectDirectory },
+        }),
+      )
       return agent.data.model
+    },
+    async workerAgentDefinition(agentID) {
+      return requireCanonicalWorkerAgent(ctx, agentID, repository.projectDirectory)
     },
     async worktree(input) {
       const create = {
@@ -1131,6 +1217,9 @@ export function nativeHost(
         !sameCanonicalProjectDirectory(repository.projectDirectory, ctx.location.project.canonical)
       )
         throw new Error("Integrated worker cleanup is not bound to this canonical project")
+      const attempt = recordedWorkerAgent(input.attemptID, input.sessionID)
+      if (!attempt || attemptWorkerAgent(attempt.policy) !== input.agentID)
+        throw new Error("Integrated worker cleanup does not match the attempt's recorded agent")
       const client = await connectedClient()
       await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
       await runNative(client, async () => {
@@ -1379,17 +1468,15 @@ export function nativeHost(
         )
     },
     async prompt(input) {
+      const attemptPolicy =
+        input.attemptID === undefined
+          ? undefined
+          : recordedWorkerAgent(input.attemptID, input.sessionID)?.policy
       const id = await placeNativeSession(ctx, {
         sessionID: input.sessionID,
         directory: input.directory,
         matches: (session) =>
-          input.attemptID === undefined ||
-          (session.id === input.sessionID &&
-            session.projectID === ctx.location.project.id &&
-            isWorkerAgent(session.agent) &&
-            session.metadata?.lazersAttemptID === input.attemptID &&
-            session.time.archived === undefined &&
-            (!input.model || sameNativeModel(session.model, input.model))),
+          promptMatchesAttempt(session, input, ctx.location.project.id, attemptPolicy),
         identityError: "Worker prompt target is not the exact assigned session and route",
         locationError: "Worker session is not in its assigned worktree",
         ...(input.moveIfNeeded === false
@@ -1504,15 +1591,8 @@ export function nativeHost(
     async updateInstruction(input) {
       const sessionID = Session.ID.make(input.sessionID)
       const session = await Effect.runPromise(ctx.session.get({ sessionID }))
-      if (
-        session.id !== input.sessionID ||
-        !isWorkerAgent(session.agent) ||
-        input.projectID !== ctx.location.project.id ||
-        session.projectID !== input.projectID ||
-        session.location.directory !== input.directory ||
-        session.metadata?.lazersAttemptID !== input.attemptID ||
-        session.time.archived !== undefined
-      )
+      const attemptPolicy = recordedWorkerAgent(input.attemptID, input.sessionID)?.policy
+      if (!instructionMatchesAttempt(session, input, ctx.location.project.id, attemptPolicy))
         throw new Error("Scope instruction target is not the owned worker attempt")
       const matches = async () =>
         (await Effect.runPromise(ctx.session.instructions.entry.list({ sessionID }))).some(

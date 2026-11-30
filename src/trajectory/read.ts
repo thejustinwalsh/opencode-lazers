@@ -384,6 +384,11 @@ function modelFromPolicy(policy: string, stats: PrivacyStats) {
   return modelView(data?.model, stats)
 }
 
+function agentIDFromPolicy(policy: string, stats: PrivacyStats): string | null {
+  const agentID = parseObject(policy)?.agent
+  return typeof agentID === "string" ? safeText(agentID, stats, 200) : null
+}
+
 function legacyTokenCountView(attempt: AttemptRow) {
   const value = numberOrNull(attempt.token_count)
   return {
@@ -413,6 +418,7 @@ export function attemptView(
 ) {
   const admitted =
     modelFromPolicy(attempt.policy, stats) ?? modelView(parseObject(snapshot.row.model), stats)
+  const selectedAgent = agentIDFromPolicy(attempt.policy, stats)
   const observed = session ? modelView(session.model, stats) : null
   const uniqueModels = new Map<string, NonNullable<typeof observed>>()
   for (const model of [...messageModels, ...(observed ? [observed] : [])])
@@ -422,6 +428,7 @@ export function attemptView(
     planID: safeText(attempt.plan_id, stats, 128),
     number: attempt.number,
     state: safeText(attempt.state, stats, 80),
+    agentID: selectedAgent,
     // The Architect finishing the task itself, not a worker's attempt.
     ...(isTakeoverAttempt(attempt.policy) ? { takeover: { agent: "architect" as const } } : {}),
     ...(concern

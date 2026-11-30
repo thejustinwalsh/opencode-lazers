@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { makeFixture, firstAttemptID } from "../../test/trajectory/fixture.ts"
+import { makeFixture, firstAttemptID } from "./test-fixture.ts"
 import { ProgressRecorder, messageLightSignature } from "./recorder.ts"
 import { registerProgressReconstruction } from "./reconstruction.ts"
 import { SESSION_OWNER_NEGATIVE_TTL_MS } from "./session-owners.ts"
@@ -79,6 +79,7 @@ test("a burst of native nudges coalesces into at most one reconstruction per ses
     planID: "plan",
     attemptID: "attempt",
     attemptState: "running",
+    agentID: "lazers-implementor",
     sessionID: "ses-owned",
     assignedMessageID: "msg",
     workspace: fixture.directory,

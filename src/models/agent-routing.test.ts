@@ -211,8 +211,9 @@ test("a persona route still beats the Implementor agent route at dispatch", () =
         resolution: resolver.resolve({ persona }),
       },
       // The native Implementor selection is the transformed agent: it carries the agent route.
-      configuredImplementor: {
-        source: "native-implementor-selection",
+      configuredAgent: {
+        source: "native-agent-selection",
+        agentID: "lazers-implementor",
         route: effectiveImplementor,
       },
     })

@@ -3,6 +3,7 @@ import type { ModelPolicy } from "./schema.ts"
 import type { OutcomeOwnership, OutcomeInboxEntry } from "./inbox.ts"
 import type { PrivacyStats } from "../trajectory/privacy.ts"
 import type { HostMessageClient } from "../core/host-messages.ts"
+import type { NativeWorkerAgentDefinition } from "./agents/native.ts"
 
 export type RunnerHostMessage = {
   id: string
@@ -128,8 +129,10 @@ export type WorktreeLocationRetirement =
 export interface RunnerHost {
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
-  /** Current native implementor-agent selection; never inferred from Architect identity. */
+  /** Current native agent selection; IDs and model/effort are preserved exactly. */
   workerModel?(agent?: WorkerAgent): Promise<ModelPolicy | undefined>
+  /** Canonical native registry definition; missing, disabled and primary-only IDs are refused. */
+  workerAgentDefinition?(agent: WorkerAgent): Promise<NativeWorkerAgentDefinition>
   /** Native adapters preserve only pinned typed creation failures; all other throws remain uncertain. */
   worktree(input: { directory: string; base: string }): Promise<string>
   worktrees(): Promise<string[]>
@@ -209,6 +212,7 @@ export interface RunnerHost {
   retireIntegratedWorker?(input: {
     projectID: string
     attemptID: string
+    agentID: WorkerAgent
     sessionID: string
     workspace: string
   }): Promise<void>

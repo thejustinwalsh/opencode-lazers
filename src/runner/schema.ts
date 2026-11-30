@@ -103,10 +103,10 @@ const StrictPlanInput = z
       .optional(),
     workspaceMode: z.enum(["shared", "isolated"]).default("shared"),
     workerAgent: WorkerAgent.optional().describe(
-      "Runtime worker role. Use auditor for audit/refactor requests; Architect reviews its result before integration.",
+      "Exact native worker-agent ID. Omit to use lazers-implementor. A selected native agent must exist, be enabled, and have mode subagent or all; audit/refactor work may use auditor.",
     ),
     workerModel: ModelPolicy.optional().describe(
-      "Exact user-authorized native provider, model and optional variant/effort; otherwise inherit the configured implementor. LAZERS does not catalog-validate or substitute the selected route.",
+      "Exact user-authorized native provider, model and optional variant/effort; otherwise inherit the selected native agent's current route. LAZERS does not catalog-validate or substitute the selected route.",
     ),
     nodes: z
       .array(

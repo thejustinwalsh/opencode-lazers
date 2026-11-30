@@ -1,6 +1,6 @@
 import { workerHasBackgroundWork } from "./host.ts"
 import { sameNativeModel } from "./model-route.ts"
-import { isWorkerAgent } from "./worker-agent.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { AttemptRow, NodeRow, PlanRow } from "./store.ts"
@@ -167,7 +167,7 @@ export function terminalWorkerContinuationProblem(
     worker.id !== attempt.session_id ||
     worker.projectID !== facts.projectID ||
     worker.directory !== attempt.workspace ||
-    !isWorkerAgent(worker.agent) ||
+    !matchesAttemptWorkerAgent(worker.agent, attempt.policy) ||
     worker.archived ||
     worker.metadata?.lazersAttemptID !== attempt.id
   )

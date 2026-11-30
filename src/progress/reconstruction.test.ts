@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { symlinkSync } from "node:fs"
 import { join } from "node:path"
-import { makeFixture } from "../../test/trajectory/fixture.ts"
+import { makeFixture } from "./test-fixture.ts"
 import type { ProgressAssignment } from "./recorder.ts"
 import type { ReconstructionParticipant } from "./reconstruction.ts"
 import {
@@ -29,6 +29,7 @@ function assignment(
     planID: `plan-${number}`,
     attemptID: `attempt-${number}`,
     attemptState,
+    agentID: "lazers-implementor",
     sessionID: `ses-recovery-${number}`,
     assignedMessageID: `msg-assigned-${number}`,
     workspace: `/workspace/${number}`,
