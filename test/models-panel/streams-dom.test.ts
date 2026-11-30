@@ -4,6 +4,9 @@ import solid from "vite-plugin-solid"
 import { build } from "vite"
 import { rm } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { LAZERS_AGENTS, ModelMappingSubject, isAgentSubject } from "../../src/models/agent-ids.ts"
+import { assignmentSettingsOf } from "../../src/models/assignment-settings.ts"
+import { MODEL_ASSIGNMENTS_WINDOW } from "../../src/streams/sources/models-ref.ts"
 import { withBenchmarks as scored } from "../../website/demo/src/panels/models-references.ts"
 import type {
   ModelPriceSource,
@@ -597,10 +600,145 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
   await until(() => persona().includes("claude-opus-5-5 \u00b7 high"), "the saved route")
   expect(persona()).toContain("project")
   expect(
-    host.opens.slice(before).some((o) => o.source === "models.assignments" && o.window === 21),
+    host.opens
+      .slice(before)
+      .some((o) => o.source === "models.assignments" && o.window === MODEL_ASSIGNMENTS_WINDOW),
   ).toBe(true)
   await until(() => text(root).includes("Saved"), "the confirmation")
   await until(() => saveButton()!.disabled, "the unchanged explicit route is not saveable")
+})
+
+test("assignments: a fully populated window includes every persona and agent layer", async () => {
+  const { host, root } = mount({
+    preferences: { tab: "assignments", open: true },
+    settings: (output) => {
+      const rows = ModelMappingSubject.options.flatMap((subject) => {
+        const scopes =
+          output.taskID && !isAgentSubject(subject)
+            ? (["shared", "project", "task"] as const)
+            : (["shared", "project"] as const)
+        return scopes.map((scope) => ({
+          layer: scope,
+          subject,
+          task_id: scope === "task" ? output.taskID! : "",
+          record: {
+            schemaVersion: 1,
+            persona: subject,
+            revision: 1,
+            updatedAt: 1,
+            target:
+              scope === "shared"
+                ? { scope }
+                : {
+                    scope,
+                    projectDirectory: output.projectDirectory,
+                    ...(scope === "task" ? { taskID: output.taskID } : {}),
+                  },
+            route: { providerID: "manual", id: `${subject}-${scope}`, variant: "exact/high" },
+          },
+        }))
+      })
+      const hostRows = LAZERS_AGENTS.map(({ agentID }) => ({
+        layer: "host",
+        subject: agentID,
+        task_id: "",
+        record: {
+          reachable: true,
+          model: { providerID: "manual", id: `${agentID}-project`, variant: "exact/high" },
+          pluginDefault: false,
+        },
+      }))
+      return assignmentSettingsOf([...rows, ...hostRows], output.projectDirectory, output.taskID)
+    },
+  })
+  await until(
+    () =>
+      host.lastOpen("models.assignments", (open) => typeof open.filter.taskID === "string") !==
+      undefined,
+    "the selected-task assignments",
+  )
+  await until(
+    () => root.querySelector("[data-agent=gambit-builder]") !== null,
+    "all current agents",
+  )
+  await settle()
+  for (const subject of ModelMappingSubject.options) {
+    const row = isAgentSubject(subject)
+      ? root.querySelector<HTMLButtonElement>(`[data-agent="${subject}"]`)!
+      : [...root.querySelectorAll<HTMLButtonElement>("[data-persona-row]")][
+          ["ui", "systems", "small-refactoring"].indexOf(subject)
+        ]!
+    expect(row.textContent).toContain(`${subject}-${isAgentSubject(subject) ? "project" : "task"}`)
+    click(row)
+    await until(
+      () => text(root).includes(`manual/${subject}-project`),
+      `the ${subject} project layer`,
+    )
+    click(root.querySelector('[data-segment="shared"]')!)
+    await until(
+      () => text(root).includes(`manual/${subject}-shared`),
+      `the ${subject} shared layer`,
+    )
+    click(root.querySelector('[data-segment="project"]')!)
+  }
+})
+
+test("assignments: a committed stream frame releases a save with a pending acknowledgment", async () => {
+  let failAcknowledgment!: (error: Error) => void
+  const { host, root } = mount({
+    preferences: { tab: "assignments", open: true },
+    mappingAcknowledgment: () =>
+      new Promise((_, reject) => {
+        failAcknowledgment = reject
+      }),
+  })
+  await until(
+    () =>
+      host.lastOpen("models.assignments", (open) => typeof open.filter.taskID === "string") !==
+      undefined,
+    "the selected-task assignments",
+  )
+  await settle()
+  const persona = (name: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>("[data-persona-row]")].find(
+      (row) => row.querySelector("strong")?.textContent === name,
+    )!
+  const choose = root.querySelector<HTMLButtonElement>(".lazers-models-assignment-choice button")!
+  click(choose)
+  await until(() => root.querySelector(".oc-dialog [role=option]") !== null, "the model picker")
+  click(
+    root.querySelector(`.oc-dialog [role=option][data-value='["anthropic","claude-opus-5-5"]']`)!,
+  )
+  const save = () =>
+    [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "Save",
+    )!
+  await until(() => !save().disabled, "the edited route")
+  click(save())
+  // Navigation stays usable even before any acknowledgment or authoritative frame arrives.
+  expect(persona("Systems").disabled).toBe(false)
+  click(persona("Systems"))
+  expect(persona("Systems").getAttribute("aria-pressed")).toBe("true")
+  expect(root.querySelector<HTMLButtonElement>('[data-segment="shared"]')!.disabled).toBe(false)
+  expect(save().disabled).toBe(true)
+  expect(
+    root.querySelector<HTMLButtonElement>(".lazers-models-assignment-choice button")!.disabled,
+  ).toBe(false)
+  expect(text(root)).toContain("UI has an unresolved save at Project override")
+
+  click(persona("UI"))
+  await until(
+    () => persona("UI").textContent?.includes("claude-opus-5-5") === true,
+    "the committed route frame",
+  )
+  await until(() => text(root).includes("Saved"), "stream-confirmed save before acknowledgment")
+  expect(persona("UI").disabled).toBe(false)
+  failAcknowledgment(new Error("connection closed after commit"))
+  await settle()
+  expect(text(root)).toContain("Saved")
+  expect(text(root)).not.toContain("Write unconfirmed")
+  expect(persona("Systems").disabled).toBe(false)
+  expect(host.calls.filter((call) => call.method === "configure")).toHaveLength(1)
 })
 
 test("assignments: an inherited effective route can be explicitly pinned without editing it", async () => {

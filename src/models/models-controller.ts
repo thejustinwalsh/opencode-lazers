@@ -1298,7 +1298,21 @@ export function createModelsController(props: ModelsProps) {
     clearConfirmedAssignmentWrite()
     setAssignmentRoute((previous) => ({ ...previous, ...change }))
   }
-  const assignmentWrite = () => visible()?.assignmentWrite
+  const assignmentWrite = () => {
+    const write = visible()?.assignmentWrite
+    return write?.persona === assignmentPersona() &&
+      (!write.target || write.target.scope === assignmentScope())
+      ? write
+      : undefined
+  }
+  // A pending write owns its editor, not every assignment row. Other routes stay inspectable;
+  // a second write still waits until the one operation has settled.
+  const assignmentWriteBlocked = () => {
+    const write = visible()?.assignmentWrite
+    return Boolean(write && write.status !== "confirmed")
+  }
+  const assignmentPendingElsewhere = () =>
+    assignmentWriteBlocked() && !assignmentWrite() ? visible()?.assignmentWrite : undefined
   const assignmentBusy = () =>
     assignmentWrite()?.status === "saving" || assignmentWrite()?.status === "verifying"
   const assignmentBlocked = () =>
@@ -1317,7 +1331,7 @@ export function createModelsController(props: ModelsProps) {
       route.providerID.trim() &&
       route.id.trim() &&
       assignmentDirty() &&
-      !assignmentBlocked(),
+      !assignmentWriteBlocked(),
     )
   }
   let lastAssignmentDraftKey = ""
@@ -1603,6 +1617,7 @@ export function createModelsController(props: ModelsProps) {
     assignmentLayer,
     assignmentLayerLabel,
     assignmentPersona,
+    assignmentPendingElsewhere,
     assignmentPinIntent,
     assignmentPrefill,
     assignmentRoute,

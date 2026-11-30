@@ -230,6 +230,8 @@ export function harness(
     pricePolicy?: () => ModelPriceSourcePolicy
     /** What `configurePriceSources` returns in a conflict/error regression case. */
     configurePriceSources?: (input: Record<string, unknown>) => unknown
+    /** Delays or fails the acknowledgment after the mapping has committed and notified streams. */
+    mappingAcknowledgment?: (result: unknown) => unknown
     /** What the panel's store held when it opened (a returning user's choices). */
     preferences?: Partial<ModelsPreference>
     /** Models whose reference estimate is partial: a priced subtotal range, total unknown. */
@@ -317,7 +319,7 @@ export function harness(
       const result = modelsMethods.configure!(input as never)
       // The revision feed: every open stream re-reads after a write.
       queueMicrotask(pushChanged)
-      return result
+      return options.mappingAcknowledgment ? options.mappingAcknowledgment(result) : result
     }) as never,
     configurePriceSources: ((input: Record<string, unknown>) => {
       calls.push({ method: "configurePriceSources", input: structuredClone(input) })

@@ -572,7 +572,7 @@ export class ModelComparisonPanelState {
         settings.taskID !== (taskID ?? null)
       )
         throw new Error("Saved model settings belong to another project or task")
-      this.update({ settings, settingsLoading: false, settingsError: "" })
+      this.applySettings(settings)
       return settings
     } catch (error) {
       if (
@@ -600,7 +600,20 @@ export class ModelComparisonPanelState {
       settings.taskID !== this.data.selectedTaskID
     )
       return
-    this.update({ settings, settingsLoading: false, settingsError: "" })
+    const operation = this.assignmentOperation
+    const confirmed = operation && this.confirmedAssignment(settings, operation)
+    // The host may commit before its RPC acknowledgment settles. The assignments stream is
+    // already an authoritative readback; retire the operation so a late response cannot relock it.
+    if (confirmed) {
+      this.assignmentOperation = undefined
+      this.settingsRequest++
+    }
+    this.update({
+      settings,
+      settingsLoading: false,
+      settingsError: "",
+      ...(confirmed ? { assignmentWrite: confirmed } : {}),
+    })
   }
 
   /** The assignments stream failed: the error is shown until its next frame. */
@@ -836,6 +849,32 @@ export class ModelComparisonPanelState {
     )
   }
 
+  private confirmedAssignment(
+    settings: ModelSettingsOutput,
+    operation: PendingAssignmentWrite,
+  ): ModelAssignmentWrite | undefined {
+    if (!this.isCurrentAssignment(operation) || operation.outcome === "conflict") return
+    const current =
+      settings.personas.find((entry) => entry.persona === operation.persona)?.layers[
+        operation.target.scope
+      ] ?? null
+    if (
+      current?.revision !== operation.targetRevision ||
+      !mappingTargetMatches(current, operation.target, operation.projectDirectory) ||
+      !routesMatch(current.route, operation.route)
+    )
+      return
+    return {
+      persona: operation.persona,
+      target: operation.target,
+      route: operation.route,
+      expectedRevision: operation.expectedRevision,
+      status: "confirmed",
+      revision: operation.targetRevision,
+      message: `Saved and confirmed by authoritative settings at revision ${operation.targetRevision}.`,
+    }
+  }
+
   private async reconcileAssignment(operation: PendingAssignmentWrite) {
     if (!this.isCurrentAssignment(operation)) return
     const readback = await this.loadSettings(
@@ -878,23 +917,6 @@ export class ModelComparisonPanelState {
       readback.personas.find((entry) => entry.persona === operation.persona)?.layers[
         operation.target.scope
       ] ?? null
-    if (
-      operation.outcome !== "conflict" &&
-      current?.revision === operation.targetRevision &&
-      mappingTargetMatches(current, operation.target, operation.projectDirectory) &&
-      routesMatch(current.route, operation.route)
-    ) {
-      this.update({
-        assignmentWrite: {
-          ...base,
-          status: "confirmed",
-          revision: operation.targetRevision,
-          message: `Saved and confirmed by authoritative settings at revision ${operation.targetRevision}.`,
-        },
-      })
-      return
-    }
-
     if (operation.outcome === "conflict") {
       const revision = current?.revision ?? 0
       this.update({
