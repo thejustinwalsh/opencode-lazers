@@ -82,7 +82,7 @@ function workspaceRelative(workspace: string, candidate: unknown): string | unde
 type PatchParse = { paths: string[]; malformed: boolean }
 
 function patchPaths(patchText: string): PatchParse {
-  const lines = patchText.split(/\r\n|\n|\r/u)
+  const lines = patchText.trimEnd().split(/\r\n|\n|\r/u)
   if (lines[0] === "*** Begin Patch") {
     if (lines.at(-1) !== "*** End Patch") return { paths: [], malformed: true }
     const paths: string[] = []

@@ -1,4 +1,5 @@
 import { refreshProgressDisplay } from "./display-store.ts"
+import { commandOutcome } from "./command-outcome.ts"
 import { installHostMessageSchema } from "../core/host-messages.ts"
 import { observationRevisionStamp, StampGate } from "../core/stamp-gate.ts"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
@@ -1148,6 +1149,7 @@ function nativeToolFact(ctx: NativeContext): Fact | undefined {
       ? { tool: safeText(text(data.name)!, stats, 160) }
       : {}
   const payload: Record<string, unknown> = { ...toolName, status: toolStatus(type, data) }
+  Object.assign(payload, commandOutcome(text(data.name), data.input, data.metadata, {}, at))
   if (type !== "session.tool.input.started") payload.callStatus = "called"
   if (typeof data.executed === "boolean")
     payload.execution = {
@@ -2021,6 +2023,7 @@ export class ProgressRecorder {
           tool: safeText(call.tool, stats, 160),
           agent: safeText(call.agent, stats, 200),
           ...detail,
+          ...commandOutcome(call.tool, call.input, undefined, this.pathScope(call.sessionID)),
           observations: [
             {
               source: "tool-hook",
@@ -2196,6 +2199,13 @@ export class ProgressRecorder {
       agent: safeText(call.agent, stats, 200),
       status: call.status === "error" ? "failed" : "succeeded",
       ...detailField(call, this.pathScope(call.sessionID)),
+      ...commandOutcome(
+        call.tool,
+        call.input,
+        call.result?.metadata,
+        this.pathScope(call.sessionID),
+        at,
+      ),
       observations: [
         {
           source: "tool-hook",
@@ -2917,6 +2927,13 @@ export class ProgressRecorder {
     const payload: Record<string, unknown> = {
       ...(text(part.name) ? { tool: safeText(text(part.name)!, stats, 160) } : {}),
       status: projectedStatus,
+      ...commandOutcome(
+        text(part.name),
+        state?.input,
+        state?.metadata,
+        this.pathScope(assignment.sessionID),
+        at,
+      ),
       ...(dateMillis(partTime?.ran) !== undefined || executed !== undefined
         ? { callStatus: "called" }
         : {}),
