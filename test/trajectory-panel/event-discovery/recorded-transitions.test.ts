@@ -79,3 +79,43 @@ test("raw SQL inserts into runner_transitions contribute their literal event", a
   expect(discoverRecordedTransitions([source])).toContain("RAW_SQL_EVENT")
   expect(discoverRecordedTransitions([source])).not.toContain("PRIVATE_API_KEY")
 })
+
+test("typed wrapper returns keep event parameter unions in the method body scope", () => {
+  expect(
+    discoverRecordedTransitions([
+      {
+        path: "typed-wrapper.ts",
+        source: `
+          class Recorder {
+            append(event: "TYPED_WRAPPER_EVENT"): Recorded[] {
+              store.record("plan", "task", event)
+              return []
+            }
+          }
+        `,
+      },
+    ]),
+  ).toEqual(["TYPED_WRAPPER_EVENT"])
+})
+
+test("default event parameters resolve their lexical constant without leaking across sources", () => {
+  expect(
+    discoverRecordedTransitions([
+      {
+        path: "default-wrapper.ts",
+        source: `
+          const DEFAULT_EVENT = "DEFAULT_WRAPPER_EVENT"
+          class Recorder {
+            append(event: string = DEFAULT_EVENT) {
+              store.record("plan", "task", event)
+            }
+          }
+        `,
+      },
+      {
+        path: "unrelated-default.ts",
+        source: `const DEFAULT_EVENT = "NOT_RECORDED"`,
+      },
+    ]),
+  ).toEqual(["DEFAULT_WRAPPER_EVENT"])
+})
