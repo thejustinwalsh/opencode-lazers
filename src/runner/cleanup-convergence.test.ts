@@ -769,15 +769,15 @@ test("bounded native fallback detects an external dirty edit without deleting th
     expect(existsSync(workspace)).toBe(true)
     expect(removeCalls).toBe(0)
 
-    // F-S4-3: unchanged cleanup must not create new cleanup decisions.
-    // Five-minute QUEUE_REVIEW_REQUESTED notices are a separate required cadence.
+    // F-S4-3: fallback probes must not turn an unchanged cleanup hold into new decisions.
+    // Queue review legitimately reminds the Architect at five minutes, including after restart.
     const counts = () => ({
       version: store.plan(planID)!.version,
       transitions: repository!.atomic(
         (db) =>
           db
             .query<{ count: number }, [string]>(
-              "SELECT count(*) count FROM runner_transitions WHERE plan_id=? AND event='CLEANUP_BLOCKED'",
+              "SELECT count(*) count FROM runner_transitions WHERE plan_id=? AND event IN ('CLEANUP_BLOCKED','CANCELLATION_CLEANUP_HELD','WORKTREES_RECONCILED','CANCELLED_WORKTREES_RECONCILED')",
             )
             .get(planID)!.count,
       ),
@@ -813,6 +813,10 @@ test("bounded native fallback detects an external dirty edit without deleting th
     clock += 60_000
     await runtime.tick()
     expect(counts()).toEqual(held)
+    expect(
+      store.latestTransition<{ requestedAt: number }>(planID, null, "QUEUE_REVIEW_REQUESTED")
+        ?.requestedAt,
+    ).toBe(clock)
 
     rmSync(join(workspace, "untracked.txt"))
     workerSession.busy = true
