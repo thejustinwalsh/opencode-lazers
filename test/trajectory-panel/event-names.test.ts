@@ -110,6 +110,9 @@ test("row titles are words: raw names never reach the display", () => {
     ["INTEGRATION_TARGET_RECORDED", "Integration target recorded"],
     ["PLAN_HOME_OBSERVED", "Plan home observed"],
     ["SCOPE_INSTRUCTION_RENEWED", "Scope instruction renewed"],
+    ["MODEL_CHANGED", "Model changed"],
+    ["MODEL_CHANGE_INTENDED", "Model change intended"],
+    ["PLAN_MODEL_CHANGED", "Plan model changed"],
   ] as const) {
     expect(runnerTransitions[name]).toBe(label)
     expect(transitionName(name)).toBe(label)
