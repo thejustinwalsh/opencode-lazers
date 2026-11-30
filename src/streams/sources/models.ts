@@ -1,4 +1,5 @@
 import { defineSource, type StreamContext } from "../source.ts"
+import { MODEL_ASSIGNMENT_SUBJECTS } from "../../models/agent-ids.ts"
 import {
   openDecisionViewFor,
   refreshHostAgentsFor,
@@ -251,10 +252,11 @@ export const modelAssignmentsSource = defineSource({
   },
   filter(input: ModelAssignmentsFilter) {
     return {
-      where: `(model_assignment_view.layer = 'shared' OR (model_assignment_view.project_directory = ?
+      where: `model_assignment_view.subject IN (${MODEL_ASSIGNMENT_SUBJECTS.map(() => "?").join(",")})
+        AND (model_assignment_view.layer = 'shared' OR (model_assignment_view.project_directory = ?
         AND (model_assignment_view.layer IN ('project','host')
           OR (model_assignment_view.layer = 'task' AND model_assignment_view.task_id = ?))))`,
-      params: [input.projectDirectory, input.taskID ?? ""],
+      params: [...MODEL_ASSIGNMENT_SUBJECTS, input.projectDirectory, input.taskID ?? ""],
     }
   },
   columns: modelAssignmentColumns,

@@ -10,6 +10,12 @@ export const LAZERS_AGENTS = [
   { agentID: "gambit-builder", label: "Gambit Builder" },
 ] as const
 
+/** The fixed subjects displayed by the Models assignments panel. */
+export const MODEL_ASSIGNMENT_SUBJECTS = [
+  ...WorkerPersona.options,
+  ...LAZERS_AGENTS.map(({ agentID }) => agentID),
+] as const
+
 const NativeAgentID = z.string().min(1).max(200)
 
 /**

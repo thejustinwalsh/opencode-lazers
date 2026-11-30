@@ -1,4 +1,4 @@
-import { LAZERS_AGENTS, ModelMappingSubject, isAgentSubject } from "../../models/agent-ids.ts"
+import { LAZERS_AGENTS, MODEL_ASSIGNMENT_SUBJECTS, isAgentSubject } from "../../models/agent-ids.ts"
 import type { Columns } from "../frame.ts"
 import { sourceRef, type SourceRef } from "../source.ts"
 
@@ -190,8 +190,8 @@ export const modelPricePolicyColumns = {
 
 /** Every shared/project subject, every task persona, and every agent's host row. */
 export const MODEL_ASSIGNMENTS_WINDOW =
-  2 * ModelMappingSubject.options.length +
-  ModelMappingSubject.options.filter((subject) => !isAgentSubject(subject)).length +
+  2 * MODEL_ASSIGNMENT_SUBJECTS.length +
+  MODEL_ASSIGNMENT_SUBJECTS.filter((subject) => !isAgentSubject(subject)).length +
   LAZERS_AGENTS.length
 
 export const modelCandidatesRef: SourceRef<ModelCandidatesFilter, typeof candidateColumns> =

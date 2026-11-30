@@ -4,7 +4,11 @@ import solid from "vite-plugin-solid"
 import { build } from "vite"
 import { rm } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { LAZERS_AGENTS, ModelMappingSubject, isAgentSubject } from "../../src/models/agent-ids.ts"
+import {
+  LAZERS_AGENTS,
+  MODEL_ASSIGNMENT_SUBJECTS,
+  isAgentSubject,
+} from "../../src/models/agent-ids.ts"
 import { assignmentSettingsOf } from "../../src/models/assignment-settings.ts"
 import { MODEL_ASSIGNMENTS_WINDOW } from "../../src/streams/sources/models-ref.ts"
 import { withBenchmarks as scored } from "../../website/demo/src/panels/models-references.ts"
@@ -612,7 +616,7 @@ test("assignments: a fully populated window includes every persona and agent lay
   const { host, root } = mount({
     preferences: { tab: "assignments", open: true },
     settings: (output) => {
-      const rows = ModelMappingSubject.options.flatMap((subject) => {
+      const rows = MODEL_ASSIGNMENT_SUBJECTS.flatMap((subject) => {
         const scopes =
           output.taskID && !isAgentSubject(subject)
             ? (["shared", "project", "task"] as const)
@@ -662,7 +666,7 @@ test("assignments: a fully populated window includes every persona and agent lay
     "all current agents",
   )
   await settle()
-  for (const subject of ModelMappingSubject.options) {
+  for (const subject of MODEL_ASSIGNMENT_SUBJECTS) {
     const row = isAgentSubject(subject)
       ? root.querySelector<HTMLButtonElement>(`[data-agent="${subject}"]`)!
       : [...root.querySelectorAll<HTMLButtonElement>("[data-persona-row]")][

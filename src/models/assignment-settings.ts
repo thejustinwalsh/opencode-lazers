@@ -1,4 +1,9 @@
-import { LAZERS_AGENTS, isAgentSubject, modelSubjectLabel } from "./agent-ids.ts"
+import {
+  LAZERS_AGENTS,
+  MODEL_ASSIGNMENT_SUBJECTS,
+  isAgentSubject,
+  modelSubjectLabel,
+} from "./agent-ids.ts"
 import type { ModelMappingSubject } from "./agent-ids.ts"
 import type { ModelSettingsOutput } from "./contract.ts"
 import type { ModelMappingRecord, ModelMappingResolution } from "./mapping-schema.ts"
@@ -16,14 +21,6 @@ import type { ModelPolicy } from "../runner/schema.ts"
  *        host (one per agent: the model OpenCode resolved for it)
  * ```
  */
-
-/** The three worker personas, then the five agents: the order the panel lists them. */
-const ASSIGNMENT_SUBJECTS = [
-  "ui",
-  "systems",
-  "small-refactoring",
-  ...LAZERS_AGENTS.map((agent) => agent.agentID),
-] as const satisfies readonly ModelMappingSubject[]
 
 const assignmentSubjectLabel = (subject: ModelMappingSubject) => modelSubjectLabel(subject)
 
@@ -119,7 +116,7 @@ export function assignmentSettingsOf(
     )
     return row ? (row.record as ModelMappingRecord) : null
   }
-  const personas = ASSIGNMENT_SUBJECTS.map((persona) => {
+  const personas = MODEL_ASSIGNMENT_SUBJECTS.map((persona) => {
     const layers = {
       task: taskID && !isAgentSubject(persona) ? record("task", persona) : null,
       project: record("project", persona),
