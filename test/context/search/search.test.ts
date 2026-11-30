@@ -1,15 +1,16 @@
 import { afterEach, expect, test } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent, Location } from "@opencode/plugin/effect"
+import { Session } from "@opencode/schema/session"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Schema } from "effect"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { git } from "../../../src/runner/artifacts.ts"
 import { TaskRepository } from "../../../src/storage.ts"
 import { ProjectIndex } from "../../../src/context/index.ts"
-import { registerContextTools } from "../../../src/context/tools.ts"
+import { nativeContextPermission, registerContextTools } from "../../../src/context/tools.ts"
 import { MAX_SOURCE_BYTES } from "../../../src/context/source.ts"
 import { decodeHit, encodeHit, MAX_TOTAL_SOURCE_BYTES } from "../../../src/context/search/model.ts"
 import {
@@ -24,7 +25,7 @@ import { ContextSourceSearchStore } from "../../../src/context/search/store.ts"
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
 type Fixture = Awaited<ReturnType<typeof setup>>
 
-const sessionID = Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("SessionID")))("search")
+const sessionID = Session.ID.make("ses_search")
 const messageID = Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand("Session.Message.ID")))(
   "message",
 )
@@ -59,12 +60,6 @@ async function setup(files: Record<string, string>) {
 
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
   const denied = new Set<string>()
-  const index = new ProjectIndex(
-    root,
-    join(root, "cache"),
-    repository,
-    async (path) => !denied.has(path),
-  )
   const tools = new Map<string, RegisteredTool>()
   const editor: ToolEditor = {
     add: (tool) => tools.set(tool.name, tool),
@@ -79,7 +74,12 @@ async function setup(files: Record<string, string>) {
       directory: root,
       project: { id: "search", directory: root, canonical: root },
     }),
-    permission: { assert: () => Effect.void },
+    permission: {
+      assert: ({ action, resources }: { action: string; resources: readonly string[] }) =>
+        action === "read" && resources.some((resource) => denied.has(relative(root, resource)))
+          ? Effect.fail(new Error("Read permission revoked"))
+          : Effect.void,
+    },
     tool: {
       transform: (callback: (editor: ToolEditor) => void) =>
         Effect.sync(() => {
@@ -88,6 +88,12 @@ async function setup(files: Record<string, string>) {
         }),
     },
   } as unknown as Plugin.Context
+  const index = new ProjectIndex(
+    root,
+    join(root, "cache"),
+    repository,
+    nativeContextPermission(context),
+  )
   await Effect.runPromise(Effect.scoped(registerContextTools(context, index)))
   cleanups.push(() => {
     index.close()
@@ -102,7 +108,7 @@ async function callTool(fixture: Fixture, name: string, input: unknown) {
   return await Effect.runPromise(tool.execute(input, callContext))
 }
 
-const principal = { sessionID: "search", agent: "lazers-implementor" }
+const principal = { sessionID, agent: "lazers-implementor" }
 
 test("registered search ranks exact symbols, returns current declaration context, and expands its ID", async () => {
   const fixture = await setup({
