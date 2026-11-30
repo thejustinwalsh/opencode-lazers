@@ -50,7 +50,7 @@ function scripted(
     projectID: "prj",
     agent: "lazers-automata",
     location: { directory: f.project },
-    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    tokens: { input: 70, output: 8, reasoning: 0, cache: { read: 5, write: 0 } },
     ...(id === "ses_run" ? states[Math.min(reads.run++, states.length - 1)] : idle),
   })
   const scoped = (data: unknown[]) => async (value: { location: { directory: string } }) => ({
@@ -114,7 +114,13 @@ function scripted(
       },
     },
     message: {
-      list: async () => ({ data: [...(input.messages ?? [])].reverse(), cursor: {} }),
+      list: async ({ type, limit }: { type?: string; limit?: number }) => ({
+        data: [...(input.messages ?? [])]
+          .reverse()
+          .filter((message) => !type || (message as { type: string }).type === type)
+          .slice(0, limit ?? 50),
+        cursor: {},
+      }),
     },
   }
   const effect = (method: string) => (value: Record<string, unknown>) => {
@@ -298,6 +304,24 @@ describe("retiring a folder's location", () => {
     failing.state.loaded = [folder(failing)]
     expect(await failing.host.retire(folder(failing))).toBe("unavailable")
   })
+})
+
+test("a turn's model, usage and text are read with or without closing text", async () => {
+  const model = { providerID: "anthropic", id: "opus", variant: "high" }
+  const usage = { inputTokens: 70, outputTokens: 8, cacheReadTokens: 5 }
+  const tool = { type: "assistant", model, content: [{ type: "tool" }] }
+  const said = { type: "assistant", model, content: [{ type: "text", text: "Found two." }] }
+  const reply = (messages: unknown[]) => scripted({ messages }).host.reply("ses_run")
+  const user = { type: "user" }
+  expect(await reply([user, tool, { type: "idle" }])).toEqual({ text: "", model, ...usage })
+  expect(await reply([user, said, tool, { type: "idle" }])).toMatchObject({ text: "Found two." })
+  // A notice after the last step, such as a command's end, hides no facts.
+  expect(await reply([user, said, { type: "idle" }, { type: "synthetic" }])).toEqual({
+    text: "Found two.",
+    model,
+    ...usage,
+  })
+  expect(await reply([user])).toBeUndefined()
 })
 
 test("failure reads the newest turn's own error, not an earlier turn's", async () => {

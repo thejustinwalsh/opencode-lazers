@@ -403,6 +403,7 @@ export class AutomataEngine {
     if (cutOff) this.resumable.add(run.id)
     store.move(run.id, "stopping", "cancelled", {
       ...(await this.facts(run)),
+      attention: null,
       ended_at: now(),
       error: null,
     })

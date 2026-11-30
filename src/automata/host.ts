@@ -7,7 +7,11 @@ import { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
 import { resolve } from "node:path"
 import { hostPage } from "../core/host-page.ts"
-import { latestMessages, type HostMessageClient } from "../core/host-messages.ts"
+import {
+  latestMessages,
+  trailingAssistants,
+  type HostMessageClient,
+} from "../core/host-messages.ts"
 import { planningHost, type PlanningObservation } from "../planning/host.ts"
 import type { RunnerHost, WorktreeLocationRetirement } from "../runner/host.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
@@ -44,6 +48,7 @@ export type AutomataObservation =
       shells: OwnedShell[]
     }
 
+/** What a session's turns recorded: the model and effort used, usage, and the closing text if any. */
 export type AutomataReply = {
   text: string
   model?: AutomataModel
@@ -226,14 +231,35 @@ export function automataHost(
       }
     },
     async reply(sessionID) {
-      const reply = await native.reply(sessionID)
-      if (!reply) return undefined
+      const [newest] = await runner.connected(async (client) => {
+        const page = await client.message.list({
+          sessionID,
+          type: "assistant",
+          order: "desc",
+          limit: 1,
+        })
+        return page.data.filter((message) => message.type === "assistant")
+      })
+      if (!newest) return undefined
+      // The turn's closing text: a step that only called tools has none, so an earlier one's counts.
+      const steps = await trailingAssistants(messages, sessionID)
+      const texts = [...steps, ...(steps.length ? [] : [newest])].map((step) =>
+        step.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+      )
+      const { tokens } = await Effect.runPromise(
+        ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+      )
       return {
-        text: reply.text,
-        ...(reply.model ? { model: reply.model } : {}),
-        inputTokens: reply.inputTokens,
-        outputTokens: reply.outputTokens,
-        cacheReadTokens: reply.cacheReadTokens,
+        text: texts.findLast((text) => text !== "") ?? "",
+        model: {
+          providerID: String(newest.model.providerID),
+          id: String(newest.model.id),
+          ...(newest.model.variant ? { variant: String(newest.model.variant) } : {}),
+        },
+        // The session is the run's own, so its totals are the run's, every turn included.
+        inputTokens: tokens.input,
+        outputTokens: tokens.output,
+        cacheReadTokens: tokens.cache.read,
       }
     },
     async failure(sessionID) {
