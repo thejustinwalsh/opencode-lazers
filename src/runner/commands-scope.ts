@@ -352,7 +352,6 @@ export class CommandsScope {
     db.query(
       "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'failed') WHERE id=?",
     ).run(attempt.id)
-    // REPAIR must stay the task's newest transition: it marks the next attempt as the repair.
     this.store.record(plan.id, attempt.task_id, "SCOPE_SENT_BACK", {
       attemptID: attempt.id,
       reason: command.reason,
