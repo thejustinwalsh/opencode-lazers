@@ -40,7 +40,7 @@ On local Desktop connections, an artifact's **Open in** menu reveals its selecte
 
 Runs need OpenCode to be running. Occurrences missed while it was not become one late run for the newest of them. An occurrence that comes due while the previous run is still working is recorded as **Skipped**. A paused Automata does not catch up when you resume it. A time that daylight saving skips runs once, moved past the gap; one it repeats runs once, the first time. After OpenCode starts, an overdue Automata runs when the first project loads; a headless server with no client does that on its first request.
 
-An artifact run works in its new folder; an Architect works in the project and gets the folder as scratch space. The folder is removed after the run, once its files are saved as artifacts and the plans and tasks the run produced are finished; until then the run says what it waits for, lists unsaved files on request, and offers **Delete folder**. The run's session moves to the project before its folder is removed. Open an artifact to read it, show an image, or **Save file**.
+An artifact run works in its new folder; an Architect works in the project and gets the folder as scratch space. The folder is removed after the run, once its files are saved as artifacts and the plans and tasks the run produced are finished; until then the run says what it waits for, lists unsaved files on request, and offers **Delete folder**. The run's session moves to the project before its folder is removed. Open an artifact to read it, show an image, or use **Open in** or **Download** for its saved revision.
 
 ## Details pane
 
