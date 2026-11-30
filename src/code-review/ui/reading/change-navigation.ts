@@ -92,11 +92,14 @@ function adjacentRegion(
       item.side === side && item.line <= selection.endLine && item.endLine >= selection.startLine,
   )
   if (current >= 0) return all[current + direction]
-  return regions.find(
-    (item) =>
-      item.side === side &&
-      (direction === 1 ? item.line > selection.endLine : item.endLine < selection.startLine),
-  )
+  return regions.find((item) => {
+    // A region of the other side sits just before its peer line on this side.
+    const start =
+      item.side === side ? item.line : item.peer === undefined ? undefined : item.peer - 0.5
+    const end = item.side === side ? item.endLine : start
+    if (start === undefined || end === undefined) return false
+    return direction === 1 ? start > selection.endLine : end < selection.startLine
+  })
 }
 
 async function navigateAcrossFiles(input: NavigationInput): Promise<ChangeNavigationResult> {

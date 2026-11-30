@@ -124,8 +124,8 @@ describe("regions and counts", () => {
 
   test("two separate hunks give two regions on the additions side", () => {
     expect(pierreRegions(built)).toEqual([
-      { side: "additions", line: 5, endLine: 5 },
-      { side: "additions", line: 25, endLine: 25 },
+      { side: "additions", line: 5, endLine: 5, peer: 5 },
+      { side: "additions", line: 25, endLine: 25, peer: 25 },
     ])
   })
 
@@ -137,6 +137,7 @@ describe("regions and counts", () => {
     const regions = pierreRegions(
       toLineDiff("a.ts", undefined, { base: "a\nb\nc\n", head: "a\nc\n" }),
     )
-    expect(regions).toEqual([{ side: "deletions", line: 2, endLine: 2 }])
+    // It sits before head line 2 ("c"), which orders it against head-side reading positions.
+    expect(regions).toEqual([{ side: "deletions", line: 2, endLine: 2, peer: 2 }])
   })
 })

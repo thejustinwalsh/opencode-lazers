@@ -113,6 +113,8 @@ export interface ChangedRegion {
   side: "additions" | "deletions"
   line: number
   endLine: number
+  /** The other side's line this region sits before, when known: orders it against that side. */
+  peer?: number
 }
 
 type Hunk = StructuralDiff["hunks"][number]
@@ -148,12 +150,14 @@ export function pierreRegions(diff: FileDiffMetadata): ChangedRegion[] {
           side: "additions",
           line: additionLine,
           endLine: additionLine + content.additions - 1,
+          peer: deletionLine,
         })
       else if (content.deletions > 0)
         regions.push({
           side: "deletions",
           line: deletionLine,
           endLine: deletionLine + content.deletions - 1,
+          peer: additionLine,
         })
       additionLine += content.additions
       deletionLine += content.deletions

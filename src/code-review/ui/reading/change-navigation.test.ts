@@ -287,3 +287,44 @@ describe("bounded change traversal", () => {
     expect(targets[0]).toMatchObject({ type: "line", id: "src/b-target.ts", lineNumber: 4 })
   })
 })
+
+describe("pure-deletion hunks from a reading position", () => {
+  // Diff order: additions 5-6, a pure deletion (base 10-12) sitting before head line 9,
+  // then additions 20. The reader's top row is head context line 8.
+  const regions = [
+    { side: "additions" as const, line: 5, endLine: 6, peer: 5 },
+    { side: "deletions" as const, line: 10, endLine: 12, peer: 9 },
+    { side: "additions" as const, line: 20, endLine: 20, peer: 23 },
+  ]
+  const run = async (direction: 1 | -1, line: number) => {
+    const scrolled: CodeViewScrollTarget[] = []
+    const result = await navigateReviewChange({
+      session: {
+        files: () => [{ path: "a.ts" }],
+        view: () => ({
+          phase: "ready",
+          engine: "line",
+          added: 3,
+          removed: 3,
+          sectionState: "ready",
+          regions,
+        }),
+      } as unknown as ReviewSession,
+      handle: { scrollTo: (target: CodeViewScrollTarget) => scrolled.push(target) } as never,
+      currentPath: "a.ts",
+      selection: { path: "a.ts", side: "head", startLine: line, endLine: line },
+      direction,
+      isCurrent: () => true,
+    })
+    return result.selection
+  }
+  test("Next from context stops at the deletion hunk below it", async () => {
+    expect(await run(1, 8)).toEqual({ path: "a.ts", side: "base", startLine: 10, endLine: 12 })
+  })
+  test("Previous from context stops at the deletion hunk above it", async () => {
+    expect(await run(-1, 15)).toEqual({ path: "a.ts", side: "base", startLine: 10, endLine: 12 })
+  })
+  test("context past the deletion still reaches the next addition", async () => {
+    expect(await run(1, 15)).toEqual({ path: "a.ts", side: "head", startLine: 20, endLine: 20 })
+  })
+})
