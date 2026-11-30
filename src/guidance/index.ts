@@ -69,10 +69,21 @@ export function installGuidanceSchema(db: Database): void {
       session_id TEXT NOT NULL,
       topic TEXT NOT NULL,
       scope TEXT NOT NULL DEFAULT '',
+      context_generation INTEGER NOT NULL DEFAULT 0,
       delivered_at INTEGER NOT NULL,
       PRIMARY KEY (session_id, topic, scope)
     );
+    CREATE TABLE IF NOT EXISTS guidance_contexts (
+      session_id TEXT PRIMARY KEY,
+      generation INTEGER NOT NULL DEFAULT 0,
+      boundary TEXT
+    );
   `)
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(guidance_deliveries)").all()
+  if (!columns.some((column) => column.name === "context_generation"))
+    db.exec(
+      "ALTER TABLE guidance_deliveries ADD COLUMN context_generation INTEGER NOT NULL DEFAULT 0",
+    )
 }
 
 export type GuidanceStorage = Pick<TaskRepository, "read" | "atomic">
@@ -88,6 +99,7 @@ export type GuidanceStorage = Pick<TaskRepository, "read" | "atomic">
  */
 export class GuidanceLedger {
   private readonly seen = new Map<string, Set<string>>()
+  private readonly generations = new Map<string, number>()
 
   constructor(private readonly repository?: GuidanceStorage) {}
 
@@ -95,35 +107,125 @@ export class GuidanceLedger {
     return `${topic}\u0000${scope}`
   }
 
+  private nativeBoundary(db: Database, sessionID: string): string | undefined {
+    const table = db
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_sessions'")
+      .get()
+    if (!table) return undefined
+    const row = db
+      .query<
+        { compactions: number; last_compaction_at: number | null; read_state: string },
+        [string]
+      >(
+        "SELECT compactions,last_compaction_at,read_state FROM transcript_sessions WHERE session_id=? LIMIT 1",
+      )
+      .get(sessionID)
+    if (!row || row.read_state !== "available") return undefined
+    return `${row.compactions}:${row.last_compaction_at ?? ""}`
+  }
+
+  private reconcile(db: Database, sessionID: string): { generation: number; known: boolean } {
+    const current = this.nativeBoundary(db, sessionID)
+    const row = db
+      .query<{ generation: number; boundary: string | null }, [string]>(
+        "SELECT generation,boundary FROM guidance_contexts WHERE session_id=?",
+      )
+      .get(sessionID)
+    if (current === undefined) return { generation: row?.generation ?? 0, known: false }
+    const deliveries =
+      db
+        .query<{ count: number }, [string]>(
+          "SELECT count(*) AS count FROM guidance_deliveries WHERE session_id=?",
+        )
+        .get(sessionID)?.count ?? 0
+    if (!row) {
+      const generation = deliveries > 0 ? 1 : 0
+      db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(
+        sessionID,
+        generation,
+        current,
+      )
+      if (generation > 0)
+        db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
+      return { generation, known: true }
+    }
+    if (row.boundary !== current) {
+      const generation = row.generation + 1
+      db.query("UPDATE guidance_contexts SET generation=?,boundary=? WHERE session_id=?").run(
+        generation,
+        current,
+        sessionID,
+      )
+      db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
+      return { generation, known: true }
+    }
+    return { generation: row.generation, known: true }
+  }
+
+  contextGeneration(sessionID: string): number {
+    if (!this.repository) return this.generations.get(sessionID) ?? 0
+    let state: { generation: number; known: boolean }
+    try {
+      state = this.repository.atomic((db) => {
+        const table = db
+          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_contexts'")
+          .get()
+        if (!table) installGuidanceSchema(db)
+        return this.reconcile(db, sessionID)
+      })
+    } catch {
+      return this.generations.get(sessionID) ?? 0
+    }
+    this.generations.set(sessionID, state.generation)
+    return state.generation
+  }
+
   has(sessionID: string, topic: RunbookTopic, scope = ""): boolean {
     const key = this.key(topic, scope)
     if (!this.repository) return this.seen.get(sessionID)?.has(key) ?? false
+    let state: { generation: number; known: boolean }
+    try {
+      state = this.repository.atomic((db) => {
+        const table = db
+          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_contexts'")
+          .get()
+        if (!table) installGuidanceSchema(db)
+        return this.reconcile(db, sessionID)
+      })
+    } catch {
+      return false
+    }
+    this.generations.set(sessionID, state.generation)
+    if (!state.known) return false
     const found = this.repository.read((db) =>
       db
-        .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_deliveries'")
-        .get()
-        ? db
-            .query<{ present: number }, [string, string, string]>(
-              "SELECT 1 AS present FROM guidance_deliveries WHERE session_id=? AND topic=? AND scope=?",
-            )
-            .get(sessionID, topic, scope)
-        : undefined,
+        .query<{ present: number }, [string, string, string, number]>(
+          "SELECT 1 AS present FROM guidance_deliveries WHERE session_id=? AND topic=? AND scope=? AND context_generation=?",
+        )
+        .get(sessionID, topic, scope, state.generation),
     )
     return Boolean(found)
   }
 
-  record(sessionID: string, topic: RunbookTopic, scope = ""): void {
+  record(sessionID: string, topic: RunbookTopic, scope = "", expectedGeneration?: number): void {
     const key = this.key(topic, scope)
     if (this.repository) {
-      this.repository.atomic((db) => {
-        const installed = db
-          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_deliveries'")
-          .get()
-        if (!installed) installGuidanceSchema(db)
-        db.query(
-          "INSERT OR IGNORE INTO guidance_deliveries(session_id,topic,scope,delivered_at) VALUES(?,?,?,?)",
-        ).run(sessionID, topic, scope, Date.now())
-      })
+      try {
+        this.repository.atomic((db) => {
+          const installed = db
+            .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_deliveries'")
+            .get()
+          if (!installed) installGuidanceSchema(db)
+          const state = this.reconcile(db, sessionID)
+          if (expectedGeneration !== undefined && expectedGeneration !== state.generation) return
+          db.query(
+            "INSERT OR IGNORE INTO guidance_deliveries(session_id,topic,scope,context_generation,delivered_at) VALUES(?,?,?,?,?)",
+          ).run(sessionID, topic, scope, state.generation, Date.now())
+          this.generations.set(sessionID, state.generation)
+        })
+      } catch {
+        // Persistence is advisory. A later read sends the full runbook if the write did not land.
+      }
       return
     }
     const set = this.seen.get(sessionID)
@@ -135,27 +237,43 @@ export class GuidanceLedger {
 
   clear(): void {
     this.seen.clear()
+    this.generations.clear()
     this.repository?.atomic((db) => {
       if (
         db
           .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_deliveries'")
           .get()
       )
-        db.exec("DELETE FROM guidance_deliveries")
+        db.exec("DELETE FROM guidance_deliveries; DELETE FROM guidance_contexts")
     })
   }
 
   /** Forget this session's delivery knowledge after a native context replacement. */
   clearSession(sessionID: string): void {
     this.seen.delete(sessionID)
-    this.repository?.atomic((db) => {
-      if (
-        db
-          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_deliveries'")
+    this.generations.set(sessionID, (this.generations.get(sessionID) ?? 0) + 1)
+    try {
+      this.repository?.atomic((db) => {
+        const table = db
+          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_contexts'")
           .get()
-      )
+        if (!table) installGuidanceSchema(db)
+        const current =
+          db
+            .query<{ generation: number }, [string]>(
+              "SELECT generation FROM guidance_contexts WHERE session_id=?",
+            )
+            .get(sessionID)?.generation ?? 0
+        const generation = current + 1
+        db.query(
+          "INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,NULL) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,boundary=NULL",
+        ).run(sessionID, generation)
         db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
-    })
+        this.generations.set(sessionID, generation)
+      })
+    } catch {
+      // A failed boundary write cannot block the native event stream.
+    }
   }
 }
 
@@ -181,11 +299,14 @@ export function guidanceLedgerFor(repository: GuidanceStorage): GuidanceLedger {
  */
 export class Delivery {
   private readonly pending = new Set<string>()
+  private readonly generation: number
 
   constructor(
     private readonly sessionID: string,
     private readonly ledger: GuidanceLedger = guidanceLedger,
-  ) {}
+  ) {
+    this.generation = ledger.contextGeneration(sessionID)
+  }
 
   once(topic: RetrievableTopic, scope = ""): string {
     const key = `${topic}\u0000${scope}`
@@ -198,7 +319,7 @@ export class Delivery {
   commit(): void {
     for (const key of this.pending) {
       const [topic, scope] = key.split("\u0000") as [RunbookTopic, string]
-      this.ledger.record(this.sessionID, topic, scope)
+      this.ledger.record(this.sessionID, topic, scope, this.generation)
     }
     this.pending.clear()
   }
