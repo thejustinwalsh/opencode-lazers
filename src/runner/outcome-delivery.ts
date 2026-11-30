@@ -66,6 +66,8 @@ function outcomeStream(plan: PlanRow, rows: readonly OutboxRow[]) {
     }
   }
   if (!taskIDs.size) return undefined
+  const carrier = rows.toSorted((left, right) => right.sequence - left.sequence)[0]
+  if (!carrier) return undefined
   let dependentTaskIDs: string[] = []
   try {
     const body = JSON.parse(plan.body) as {
@@ -82,7 +84,7 @@ function outcomeStream(plan: PlanRow, rows: readonly OutboxRow[]) {
   } catch {
     // Stream selection can still use the directly named task IDs.
   }
-  return { taskIDs: [...taskIDs], dependentTaskIDs }
+  return { taskIDs: [...taskIDs], dependentTaskIDs, deliveryID: carrier.id }
 }
 
 /**
@@ -142,6 +144,30 @@ export class OutcomeDelivery {
       lazersStatus: typeof payload.status === "string" ? payload.status : "update",
       lazersVersion: typeof payload.version === "number" ? payload.version : 0,
     }
+  }
+
+  /** Concise seed for a newly created stream; full contracts remain behind lz-get-task. */
+  private freshArchitectStreamContext(plan: PlanRow, taskIDs: readonly string[]) {
+    const nodes = new Map(this.runtime.store.nodes(plan.id).map((node) => [node.task_id, node]))
+    const attempts = this.runtime.store.attempts(plan.id)
+    const tasks = taskIDs.map((taskID) => {
+      const task = this.runtime.store.repository.get(taskID)
+      const node = nodes.get(taskID)
+      const attempt = attempts.filter((candidate) => candidate.task_id === taskID).at(-1)
+      const objective = task?.proposal.objective.replace(/\s+/g, " ").trim().slice(0, 240)
+      return [
+        `- ${taskID}: ${objective || "read the current task contract"}`,
+        `node=${node?.state ?? "unknown"}${node?.reason ? ` (${node.reason.slice(0, 160)})` : ""}`,
+        attempt
+          ? `attempt=${attempt.number} worker=${attempt.session_id} workspace=${attempt.workspace}`
+          : "attempt=none",
+      ].join(" · ")
+    })
+    return [
+      "LAZERS fresh Architect stream",
+      "Work only on the listed task stream. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
+      ...tasks,
+    ].join("\n")
   }
 
   /** Move a pending notice to its next state; false when another writer already did. */
@@ -374,6 +400,7 @@ export class OutcomeDelivery {
     sessionID: string,
     pendingRows: OutboxRow[],
     fence: number,
+    freshStreamContext?: string,
   ): Promise<boolean> {
     const host = this.runtime.host
     let rows = pendingRows
@@ -477,11 +504,13 @@ export class OutcomeDelivery {
       await host.notify({
         sessionID,
         id: carrier.message_id,
-        text: coalescedOutcomeText(
-          summary.map((row) => ({ planID: row.plan_id, payload: row.payload })),
-          this.runtime.store.repository.projectCode(),
-          guidance,
-        ),
+        text:
+          (freshStreamContext ? `${freshStreamContext}\n\n` : "") +
+          coalescedOutcomeText(
+            summary.map((row) => ({ planID: row.plan_id, payload: row.payload })),
+            this.runtime.store.repository.projectCode(),
+            guidance,
+          ),
         resume: rows.some((row) => Boolean(row.resume)),
         metadata: ownership,
       })
@@ -548,6 +577,7 @@ export class OutcomeDelivery {
     if (this.runtime.store.architectContactPaused()) return false
     let retry = false
     let renewed = false
+    const freshStreamContexts = new Map<string, string>()
     const groups = new Map<string, OutboxRow[]>()
     for (const message of this.runtime.store.pendingOutbox(this.runtime.directory)) {
       const group = groups.get(message.plan_id) ?? []
@@ -622,6 +652,10 @@ export class OutcomeDelivery {
           if (created) {
             target = created
             streamCreated = true
+            freshStreamContexts.set(
+              target.id,
+              this.freshArchitectStreamContext(plan, stream.taskIDs),
+            )
             route = await this.runtime.architectRouteForPlan(plan, target, stream)
           }
         }
@@ -652,7 +686,8 @@ export class OutcomeDelivery {
       })
     }
     for (const [sessionID, rows] of sessions)
-      if (await this.deliverSession(sessionID, rows, fence)) retry = true
+      if (await this.deliverSession(sessionID, rows, fence, freshStreamContexts.get(sessionID)))
+        retry = true
     // A renewal queued its handoff and moved the plan's notices: deliver them to the successor
     // now. A successor has no idle history, so this pass cannot renew it again.
     if (renewed) return (await this.deliver(fence, closeoutOnly)) || retry

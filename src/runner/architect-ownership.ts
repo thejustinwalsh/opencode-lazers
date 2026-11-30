@@ -277,7 +277,7 @@ export class ArchitectOwnership {
           : this.store.architectStreamTaskIDs(session.id)
         // The current owner was created during initial planning before a stream assignment
         // existed; keep it eligible for that plan's first targeted notice only.
-        return sessionID === owner.id && !taskIDs.length
+        return sessionID === owner.id && !taskIDs.length && !recordedTaskIDs.length
           ? {
               session,
               taskIDs: [...stream.taskIDs],
@@ -308,21 +308,28 @@ export class ArchitectOwnership {
   async createArchitectStream(
     plan: PlanRow,
     source: HostSession,
-    stream: { taskIDs: readonly string[]; dependentTaskIDs?: readonly string[] },
+    stream: {
+      taskIDs: readonly string[]
+      dependentTaskIDs?: readonly string[]
+      /** Durable outbox/carrier identity. A new delivery gets a new context generation. */
+      deliveryID: string
+    },
   ): Promise<HostSession | null> {
     const streamKey = {
       planID: plan.id,
+      deliveryID: stream.deliveryID,
       taskIDs: [...new Set(stream.taskIDs)].toSorted(),
       dependentTaskIDs: [...new Set(stream.dependentTaskIDs ?? [])].toSorted(),
     }
     const id = `ses_${fingerprint(streamKey).slice(0, 32)}`
+    const model = this.architectSessionModel(source.model)
     let created = await this.host.session(id)
     if (!created) {
       try {
         await this.host.createArchitect({
           id,
           directory: source.directory,
-          model: source.model,
+          ...(model ? { model } : {}),
           title: this.sessionTitle(`stream ${plan.id.slice(0, 8)}`),
           planID: plan.id,
           streamTaskIDs: streamKey.taskIDs,
