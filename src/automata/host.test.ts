@@ -23,15 +23,19 @@ function scripted(
   input: {
     run?: object[]
     /** Child sessions, by parent. */
-    children?: Record<string, { id: string; directory?: string }[]>
+    children?: Record<string, { id: string; directory?: string; time?: object }[]>
     active?: string[]
     inbox?: string[]
-    shells?: { id: string; sessionID?: string; status?: string; command?: string }[]
+    /** The job ledger: undelivered jobs, by the session each reports to. */
+    jobs?: { id: string; sessionID: string; childSessionID?: string; status?: string }[]
+    delegated?: string[]
     permissions?: string[]
     forms?: string[]
     loaded?: string[]
     messages?: unknown[]
     evict?: () => void
+    /** Sessions other than the run's. */
+    sessions?: Record<string, object>
   } = {},
 ) {
   const f = automataFixture()
@@ -42,7 +46,8 @@ function scripted(
   const state = {
     active: input.active ?? [],
     inbox: input.inbox ?? [],
-    shells: input.shells ?? [],
+    jobs: input.jobs ?? [],
+    order: [] as string[],
     loaded: input.loaded ?? [f.project],
   }
   const info = (id: string) => ({
@@ -51,25 +56,33 @@ function scripted(
     agent: "lazers-automata",
     location: { directory: f.project },
     tokens: { input: 70, output: 8, reasoning: 0, cache: { read: 5, write: 0 } },
-    ...(id === "ses_run" ? states[Math.min(reads.run++, states.length - 1)] : idle),
+    ...(id === "ses_run"
+      ? states[Math.min(reads.run++, states.length - 1)]
+      : (input.sessions?.[id] ?? idle)),
   })
   const scoped = (data: unknown[]) => async (value: { location: { directory: string } }) => ({
     location: value.location,
     data: value.location.directory === f.project ? data : [],
   })
+  const activeNow = () =>
+    Object.fromEntries(state.active.map((id) => [id, { type: "running" }] as const))
   const client = {
     server: { info: async () => ({ pid: 42, version: "2.4.2" }) },
     session: {
-      active: async () =>
-        Object.fromEntries(state.active.map((id) => [id, { type: "running" }] as const)),
+      active: async () => {
+        state.order.push("active")
+        return activeNow()
+      },
       list: async ({ parentID, cursor }: { parentID?: string; cursor?: string }) => {
         // One child per page: every page is read.
         const all = input.children?.[parentID ?? ""] ?? []
         const index = cursor ? Number(cursor) : 0
         return {
-          data: all
-            .slice(index, index + 1)
-            .map(({ id, directory }) => ({ id, location: { directory: directory ?? f.project } })),
+          data: all.slice(index, index + 1).map(({ id, directory, time }) => ({
+            id,
+            location: { directory: directory ?? f.project },
+            time: time ?? { created: 1, updated: 1 },
+          })),
           cursor: index + 1 < all.length ? { next: String(index + 1) } : {},
         }
       },
@@ -77,12 +90,17 @@ function scripted(
       inbox: {
         list: async () =>
           state.inbox.map((id) =>
-            id.startsWith("msg_notice")
+            id.startsWith("msg_notice") || id.startsWith("msg_worker")
               ? {
                   id,
                   type: "synthetic",
                   delivery: "steer",
-                  payload: { text: "", metadata: { source: "shell", shellID: "sh" } },
+                  payload: {
+                    text: "",
+                    metadata: id.startsWith("msg_worker")
+                      ? { source: "subagent", childID: "ses_worker" }
+                      : { source: "shell", shellID: "sh" },
+                  },
                 }
               : id.startsWith("msg_outcome")
                 ? { id, type: "synthetic", delivery: "queue", payload: { text: "", metadata: {} } }
@@ -108,21 +126,24 @@ function scripted(
       request: { list: scoped((input.permissions ?? []).map((sessionID) => ({ sessionID }))) },
     },
     form: { list: scoped((input.forms ?? []).map((sessionID) => ({ sessionID }))) },
-    shell: {
-      list: async (value: { location: { directory: string } }) =>
-        scoped(
-          state.shells.map((shell) => ({
-            id: shell.id,
-            status: shell.status ?? "running",
-            command: shell.command ?? "bun dev",
-            cwd: f.project,
-            metadata: shell.sessionID ? { sessionID: shell.sessionID } : {},
-            time: { started: 1 },
-          })),
-        )(value),
-      remove: async ({ id }: { id: string }) => {
-        calls.push(`shell ${id}`)
-        state.shells = state.shells.filter((shell) => shell.id !== id)
+    experimental: {
+      job: {
+        list: async ({ sessionID }: { sessionID: string }) => {
+          state.order.push("jobs")
+          return state.jobs
+            .filter((job) => job.sessionID === sessionID)
+            .map((job) => ({
+              kind: job.childSessionID ? "subagent" : "shell",
+              status: "running",
+              time: { started: 60 },
+              command: "bun test",
+              description: "Look around",
+              ...job,
+            }))
+        },
+        cancel: async ({ id }: { id: string }) => {
+          calls.push(`job ${id}`)
+        },
       },
     },
     message: {
@@ -162,7 +183,18 @@ function scripted(
     make: () => client as unknown as NativeInboxClient,
     processID: () => 42,
   })
-  return { f, calls, created, state, host: automataHost(ctx as never, runner, runner.messages) }
+  return {
+    f,
+    calls,
+    created,
+    state,
+    host: automataHost(
+      ctx as never,
+      runner,
+      runner.messages,
+      (ids) => new Set(ids.filter((id) => input.delegated?.includes(id))),
+    ),
+  }
 }
 
 test("every call uses the location that is live then, and none is read before one", async () => {
@@ -215,11 +247,7 @@ describe("what holds a run open is its own", () => {
     expect(await decide({})).toEqual({ to: "succeeded" })
     expect(
       await decide({
-        shells: [
-          { id: "sh_dev", sessionID: "ses_someone_else" },
-          { id: "sh_terminal" },
-          { id: "sh_done", sessionID: "ses_run", status: "exited" },
-        ],
+        jobs: [{ id: "sh_dev", sessionID: "ses_someone_else" }],
         active: ["ses_someone_else"],
         permissions: ["ses_someone_else"],
         forms: ["ses_someone_else"],
@@ -228,36 +256,86 @@ describe("what holds a run open is its own", () => {
     ).toEqual({ to: "succeeded" })
   })
 
-  test("a command or subagent of the run, at any depth, keeps it running and says so", async () => {
-    const children = {
-      ses_run: [{ id: "ses_a" }, { id: "ses_b" }],
-      ses_b: [{ id: "ses_deep" }],
+  test("a session another LAZERS authority owns is none of it, nor is anything below it", async () => {
+    const input = {
+      delegated: ["ses_worker"],
+      active: ["ses_worker", "ses_workers_child"],
+      children: {
+        ses_run: [{ id: "ses_worker", time: { created: 1, updated: 60, busy: 60 } }],
+        ses_worker: [{ id: "ses_workers_child" }],
+      },
+      permissions: ["ses_worker"],
+      forms: ["ses_workers_child"],
+      // OpenCode also reports a worker to its native parent, through the ledger and the inbox.
+      jobs: [
+        {
+          id: "ses_worker",
+          sessionID: "ses_run",
+          childSessionID: "ses_worker",
+          status: "completed",
+        },
+        { id: "sh_worker", sessionID: "ses_worker" },
+      ],
+      inbox: ["msg_worker_report"],
     }
+    expect(await decide(input)).toEqual({ to: "succeeded" })
+    expect(await scripted(input).host.observe("ses_run")).toMatchObject({
+      family: ["ses_run"],
+      children: [],
+      jobs: [],
+      permissions: 0,
+      forms: 0,
+      pending: [{ id: "msg_worker_report", kind: "input" }],
+    })
+  })
+
+  test("the family's jobs and subagents, at any depth, keep it running until delivered", async () => {
+    const children = { ses_run: [{ id: "ses_a" }, { id: "ses_b" }], ses_b: [{ id: "ses_deep" }] }
+    expect(await decide({ jobs: [{ id: "sh", sessionID: "ses_run" }] })).toEqual({
+      to: "running",
+      attention: "Work it started is running: bun test",
+    })
     expect(
-      await decide({ shells: [{ id: "sh", sessionID: "ses_run", command: "bun test" }] }),
-    ).toEqual({ to: "running", attention: "A command it started is running: bun test" })
-    expect(
-      await decide({ children, shells: [{ id: "sh", sessionID: "ses_deep", command: "make" }] }),
-    ).toEqual({ to: "running", attention: "A command it started is running: make" })
+      await decide({ children, jobs: [{ id: "sh", sessionID: "ses_deep", status: "completed" }] }),
+    ).toEqual({ to: "running", attention: "A result is being delivered to it" })
     expect(await decide({ children, active: ["ses_deep"] })).toMatchObject({ to: "running" })
     expect(await decide({ children, forms: ["ses_deep"] })).toMatchObject({ to: "waiting" })
     expect(await decide({ children, permissions: ["ses_b"] })).toMatchObject({ to: "waiting" })
     expect(await decide({ children })).toEqual({ to: "succeeded" })
   })
 
+  test("a subagent a restart cut off holds it; one that ended between the reads does not", async () => {
+    const cut = { created: 55, updated: 60, busy: 60 }
+    const seen = (reread?: object) =>
+      scripted({
+        children: { ses_run: [{ id: "ses_child", time: cut }] },
+        sessions: { ses_child: reread ?? { time: { created: at(55), busy: at(60) } } },
+      }).host.observe("ses_run")
+    expect(decideRun(DONE, await seen())).toMatchObject({ to: "running" })
+    expect(await seen()).toMatchObject({ children: [{ id: "ses_child", executing: false }] })
+    expect(decideRun(DONE, await seen(idle))).toEqual({ to: "succeeded" })
+  })
+
+  test("a held result wakes the session; the ledger is read before the facts it precedes", async () => {
+    expect(await decide({ inbox: ["msg_notice"] })).toMatchObject({ to: "running", wake: true })
+    const s = scripted()
+    await s.host.observe("ses_run")
+    expect(s.state.order).toEqual(["jobs", "active"])
+  })
+
   test("a location that is not loaded is not read, so observing never boots one", async () => {
     const { host } = scripted({
       loaded: [],
-      shells: [{ id: "sh", sessionID: "ses_run" }],
+      forms: ["ses_run"],
     })
-    expect(await host.observe("ses_run")).toMatchObject({ shells: [] })
+    expect(await host.observe("ses_run")).toMatchObject({ forms: 0 })
   })
 })
 
 describe("reads that straddle a turn", () => {
   test("a turn that ends between the reads is read again as it ended", async () => {
     // before busy, then idle for the rest: the first round is mixed.
-    const { host } = scripted({ run: [busy, busy, idle] })
+    const { host } = scripted({ run: [busy, idle] })
     expect(decideRun(DONE, await host.observe("ses_run"))).toEqual({ to: "succeeded" })
   })
 
@@ -272,14 +350,14 @@ describe("reads that straddle a turn", () => {
   })
 })
 
-describe("stopping through the native session, inbox and shell controls", () => {
-  test("held input, subagents and commands are each stopped; nothing else is touched", async () => {
+describe("stopping through the native session, inbox and job controls", () => {
+  test("held input and jobs are named by what they are", async () => {
     const s = scripted({
       run: [busy],
       active: ["ses_run", "ses_child", "ses_other"],
       children: { ses_run: [{ id: "ses_child" }] },
       inbox: ["msg_run", "msg_person", "msg_notice", "msg_outcome"],
-      shells: [
+      jobs: [
         { id: "sh_own", sessionID: "ses_child" },
         { id: "sh_other", sessionID: "ses_other" },
       ],
@@ -288,17 +366,20 @@ describe("stopping through the native session, inbox and shell controls", () => 
     if (!seen.found) throw new Error("missing")
     expect(seen).toMatchObject({
       busy: true,
-      pending: ["msg_run", "msg_person", "msg_notice", "msg_outcome"],
-      // A LAZERS outcome for an Architect is not the host's own notice.
-      notices: ["msg_notice"],
-      children: ["ses_child"],
-      shells: [{ id: "sh_own" }],
+      pending: [
+        { id: "msg_run", kind: "input" },
+        { id: "msg_person", kind: "input" },
+        { id: "msg_notice", kind: "notice" },
+        // A LAZERS outcome for an Architect is not a result of the session's own work.
+        { id: "msg_outcome", kind: "input" },
+      ],
+      children: [{ id: "ses_child", executing: true }],
+      jobs: [{ id: "sh_own", running: true }],
     })
     await s.host.cancelInput("ses_run", "msg_run")
-    for (const child of seen.children) await s.host.interrupt(child)
-    for (const shell of seen.shells) await s.host.stopShell(shell)
-    expect(s.calls).toEqual(["cancel msg_run", "interrupt ses_child", "shell sh_own"])
-    expect(s.state.inbox).toEqual(["msg_person", "msg_notice", "msg_outcome"])
+    await s.host.cancelJob("sh_own")
+    await s.host.interrupt("ses_child")
+    expect(s.calls).toEqual(["cancel msg_run", "job sh_own", "interrupt ses_child"])
   })
 })
 
@@ -358,13 +439,32 @@ test("a turn's model, usage and text are read with or without closing text", asy
   expect(await reply([user])).toBeUndefined()
 })
 
-test("who woke a session is read from its newest input", async () => {
-  const newest = (messages: unknown[]) => scripted({ messages }).host.newestInput("ses_run")
-  const user = { id: "msg_run", type: "user" }
-  const restart = { id: "m", type: "synthetic", metadata: { notice: "restart" } }
-  expect(await newest([user, restart, { type: "assistant" }])).toBe("host")
-  expect(await newest([restart, user, { type: "idle" }])).toEqual({ messageID: "msg_run" })
-  expect(await newest([])).toBeUndefined()
+test("what continued a session after a stop is someone else's input, never the host's own", async () => {
+  const run = { messageID: "msg_run", since: 100 }
+  const after = (messages: unknown[]) => scripted({ messages }).host.continuedAt("ses_run", run)
+  const message = (id: string, created: number, change: object) => ({
+    id,
+    time: { created },
+    ...change,
+  })
+  const own = message("msg_run", 90, { type: "user" })
+  const synthetic = (created: number, metadata: object) =>
+    message("msg_s", created, { type: "synthetic", metadata })
+  expect(await after([own])).toBeUndefined()
+  expect(await after([own, synthetic(110, { notice: "restart" })])).toBeUndefined()
+  expect(await after([own, synthetic(110, { source: "shell" })])).toBeUndefined()
+  // Before the stop it was part of the run.
+  expect(await after([own, message("msg_steer", 95, { type: "user" })])).toBeUndefined()
+  expect(
+    await after([
+      own,
+      message("msg_first", 120, { type: "user" }),
+      synthetic(125, { source: "shell" }),
+      message("msg_second", 130, { type: "user" }),
+    ]),
+  ).toBe(120)
+  // An outcome LAZERS delivers to an Architect.
+  expect(await after([own, synthetic(140, { lazersMessageID: "m" })])).toBe(140)
 })
 
 test("failure reads the newest turn's own error, not an earlier turn's", async () => {

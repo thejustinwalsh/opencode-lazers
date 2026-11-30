@@ -12,7 +12,7 @@ import type { TaskRepository } from "../storage.ts"
  * | automata_runs                 | run history, open-run scan           | with the Automata     |
  * | automata_locations            | cleanup scan, run detail             | `removed`             |
  * | automata_location_files       | run detail, when opened              | the folder's removal  |
- * | automata_artifacts, _revisions | panel, `lz-automata`                | with the Automata     |
+ * | automata_artifacts, _revisions, _chunks | panel, `lz-automata`       | with the Automata     |
  * | automata_links                | run detail                           | with the Automata     |
  *
  * `automata_runs` names one occurrence: `UNIQUE(automata_id, occurrence)` is what makes a second
@@ -58,7 +58,8 @@ function installAutomataTables(db: Database) {
       requested_model_json TEXT, model_json TEXT,
       attention TEXT, error TEXT, result TEXT,
       tokens_in INTEGER, tokens_out INTEGER, tokens_cache_read INTEGER,
-      created_at INTEGER NOT NULL, prompted_at INTEGER, started_at INTEGER, ended_at INTEGER,
+      created_at INTEGER NOT NULL, prompted_at INTEGER, started_at INTEGER, stopped_at INTEGER,
+      ended_at INTEGER,
       UNIQUE(automata_id, occurrence)
     );
     CREATE INDEX IF NOT EXISTS automata_runs_history ON automata_runs(automata_id, seq);
@@ -92,7 +93,7 @@ function installAutomataTables(db: Database) {
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       artifact_id TEXT NOT NULL REFERENCES automata_artifacts(id), revision INTEGER NOT NULL,
       run_id TEXT NOT NULL, session_id TEXT NOT NULL,
-      content BLOB NOT NULL, sha256 TEXT NOT NULL, source_path TEXT, note TEXT,
+      bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, source_path TEXT, note TEXT,
       created_at INTEGER NOT NULL,
       UNIQUE(artifact_id, revision)
     );
@@ -100,6 +101,11 @@ function installAutomataTables(db: Database) {
       ON automata_artifact_revisions(sha256);
     CREATE INDEX IF NOT EXISTS automata_artifact_revisions_run
       ON automata_artifact_revisions(run_id);
+    CREATE TABLE IF NOT EXISTS automata_artifact_chunks (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      artifact_id TEXT NOT NULL, revision INTEGER NOT NULL, ord INTEGER NOT NULL,
+      content BLOB NOT NULL, UNIQUE(artifact_id, revision, ord)
+    );
     CREATE TABLE IF NOT EXISTS automata_links (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       run_id TEXT NOT NULL REFERENCES automata_runs(id),
@@ -122,6 +128,7 @@ const LINK = (kind: string, target: string, matchKind: string, match: string) =>
  * renewed Architect session continues the run's lineage, so its plans link too.
  */
 const LINK_TRIGGERS = `
+  CREATE INDEX IF NOT EXISTS planning_runs_session ON planning_runs(session_id);
   CREATE TRIGGER IF NOT EXISTS automata_link_plan AFTER INSERT ON runner_plans BEGIN
     ${LINK("plan", "NEW.id", "session", "NEW.owner")}
   END;

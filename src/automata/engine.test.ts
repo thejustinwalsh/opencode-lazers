@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { setPause } from "../projects/pause.ts"
 import { at, automataFixture, START } from "./automata.fixture.ts"
@@ -462,30 +462,59 @@ test("a turn that began before the prompt, or work still in the background, neve
   const run = (prompted_at: number) => ({ prompted_at, message_id: "msg_run" })
   const seen = {
     found: true as const,
+    directory: "/w",
+    family: ["ses_run"],
     cutOff: false,
     busy: false,
     busyAt: 50,
     idleAt: 60,
-    outcome: "succeeded" as const,
-    pending: [] as string[],
-    notices: [] as string[],
+    outcome: "succeeded" as "succeeded" | "interrupted",
+    pending: [],
     permissions: 0,
     forms: 0,
-    children: [] as string[],
-    shells: [] as { id: string; command: string; directory: string }[],
+    children: [],
+    jobs: [],
   }
+  const job = { id: "sh", kind: "shell", title: "bun dev", startedAt: 55, running: true }
+  const held = (id: string, kind: "input" | "notice") => ({ id, kind, createdAt: 55 })
   expect(decideRun(run(40), seen)).toEqual({ to: "succeeded" })
-  expect(decideRun(run(40), { ...seen, children: ["ses_child"] })).toMatchObject({ to: "running" })
   expect(
-    decideRun(run(40), { ...seen, shells: [{ id: "sh", command: "bun dev", directory: "/w" }] }),
-  ).toEqual({ to: "running", attention: "A command it started is running: bun dev" })
-  expect(decideRun(run(55), { ...seen, pending: ["msg_run"] })).toEqual({
+    decideRun(run(40), {
+      ...seen,
+      children: [{ id: "ses_child", directory: "/w", createdAt: 51, executing: false }],
+    }),
+  ).toMatchObject({ to: "running" })
+  expect(decideRun(run(40), { ...seen, jobs: [job] })).toEqual({
+    to: "running",
+    attention: "Work it started is running: bun dev",
+  })
+  // Ended, and its result not delivered yet.
+  expect(decideRun(run(40), { ...seen, jobs: [{ ...job, running: false }] })).toMatchObject({
+    to: "running",
+  })
+  // Delivered and not taken: a restart admits such a result without waking the session.
+  expect(decideRun(run(40), { ...seen, pending: [held("msg_result", "notice")] })).toEqual({
+    to: "running",
+    attention: null,
+    wake: true,
+  })
+  // Unless a person stopped the turn: theirs to continue.
+  expect(
+    decideRun(run(40), {
+      ...seen,
+      outcome: "interrupted",
+      pending: [held("msg_result", "notice")],
+    }),
+  ).toEqual({ to: "interrupted" })
+  expect(decideRun(run(55), { ...seen, pending: [held("msg_run", "input")] })).toEqual({
     to: "running",
     attention: null,
     wake: true,
   })
   // Input someone else left parked is not this run's work.
-  expect(decideRun(run(40), { ...seen, pending: ["msg_other"] })).toEqual({ to: "succeeded" })
+  expect(decideRun(run(40), { ...seen, pending: [held("msg_other", "input")] })).toEqual({
+    to: "succeeded",
+  })
   expect(decideRun(run(55), seen)).toMatchObject({ to: "failed" })
 })
 
@@ -581,7 +610,9 @@ describe("on-demand folders", () => {
     expect(existsSync(directory)).toBe(false)
     expect(f.host.sessions.get(run.session_id)!.directory).toBe(f.project)
     const artifact = f.store.artifact(id, "chart.svg")!
-    expect(new TextDecoder().decode(f.store.artifactContent(artifact.id, 1))).toBe("<svg/>")
+    expect(
+      [...f.store.artifactContent(artifact.id, 1)].map((piece) => String.fromCharCode(...piece)),
+    ).toEqual(["<svg/>"])
     expect(f.runs(id)[0]).toMatchObject({ state: "succeeded", directory })
   })
 
@@ -787,13 +818,22 @@ describe("stopping a run's own work", () => {
     expect(f.runs(id)[0]!.state).toBe("cancelled")
   })
 
-  test("a busy run stops its subagents and commands with its turn", async () => {
+  const job = (id: string, change = {}) => ({
+    id,
+    kind: "shell",
+    title: "sleep 300",
+    startedAt: START,
+    running: true,
+    ...change,
+  })
+
+  test("a busy run stops its subagents and jobs with its turn", async () => {
     const f = fixture()
     const id = await f.create()
     const run = await dispatch(f, id)
     const session = f.host.sessions.get(run.session_id)!
     session.background = 1
-    session.shells = [{ id: "sh_own", command: "bun dev", directory: f.project }]
+    session.jobs = [job("sh_own")]
     const interrupt = f.host.interrupt.bind(f.host)
     f.host.interrupt = async (target) => {
       if (target.startsWith("ses_child")) session.background = 0
@@ -801,8 +841,52 @@ describe("stopping a run's own work", () => {
     }
     await f.operations.stop(run.id)
     expect(f.runs(id)[0]!.state).toBe("cancelled")
-    expect(session).toMatchObject({ busy: false, background: 0, shells: [] })
-    expect(f.host.calls).toContain("shell sh_own")
+    expect(session).toMatchObject({ busy: false, background: 0, jobs: [] })
+    expect(f.host.calls).toContain("job sh_own")
+  })
+
+  test("an ended job holds the stop until its result arrived and is withdrawn", async () => {
+    const f = fixture()
+    const id = await f.create({ location: { kind: "on-demand" } })
+    const run = await dispatch(f, id)
+    const session = f.host.sessions.get(run.session_id)!
+    session.jobs = [job("sh", { running: false })]
+    await f.operations.stop(run.id)
+    expect(f.runs(id)[0]!.state).toBe("stopping")
+    expect(f.host.calls).not.toContain("job sh")
+    Object.assign(session, { jobs: [], notices: ["msg_result"] })
+    await f.engine.tick()
+    expect(session.notices).toEqual([])
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
+    await f.engine.tick()
+    expect(f.store.location(run.id)!.state).toBe("removed")
+  })
+
+  test("a person's message after the stop, and what it started, are left to run", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    f.host.finish(run.session_id, "succeeded")
+    const session = f.host.sessions.get(run.session_id)!
+    session.background = 1
+    await f.operations.stop(run.id)
+    expect(f.runs(id)[0]).toMatchObject({ state: "stopping", stopped_at: NINE })
+    Object.assign(session, {
+      busy: true,
+      continuedBy: "msg_person",
+      continuedAt: NINE + 10,
+      jobs: [job("sh_theirs", { startedAt: NINE + 20 })],
+    })
+    f.host.calls.length = 0
+    await f.engine.tick()
+    expect(f.host.calls).not.toContain(`interrupt ${run.session_id}`)
+    expect(f.host.calls).not.toContain("job sh_theirs")
+    // The run's own subagent is still asked to end, and ends the stop.
+    expect(f.host.calls).toContain("interrupt ses_child_0")
+    session.background = 0
+    await f.engine.tick()
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
+    expect(session.busy).toBe(true)
   })
 
   test("a message the session had not taken is withdrawn, and the folder is then free", async () => {
@@ -842,46 +926,88 @@ describe("stopping a run's own work", () => {
     expect(f.runs(id)[0]!.state).toBe("cancelled")
   })
 
-  test("a turn cut off by a restart and stopped before it resumes stays stopped", async () => {
+  test("a stopped turn a restart cut off is released before the run is cancelled", async () => {
     const f = fixture()
     const id = await f.create()
     const run = await dispatch(f, id)
     const session = f.host.sessions.get(run.session_id)!
     Object.assign(session, { busy: false, cutOff: true, outcome: "interrupted" })
+    f.host.calls.length = 0
+    f.host.fail = { prompt: "host restarting" }
     await f.operations.stop(run.id)
+    // The claim is OpenCode's to release: until it is, another process finds the stop open.
+    expect(f.runs(id)[0]).toMatchObject({ state: "stopping", error: "host restarting" })
+    f.host.fail = {}
+    const restarted = f.open()
+    await restarted.engine.tick()
+    expect(session.cutOff).toBe(false)
     expect(f.runs(id)[0]!.state).toBe("cancelled")
-    Object.assign(session, { busy: true, cutOff: false, continuedBy: "host" })
-    expect(f.engine.watched()).toContain(run.session_id)
-    await f.engine.tick()
+    // Taken input is repeated, which wakes the session alone: nothing is moved or prompted anew.
+    expect(f.host.calls.filter((call) => /^(move|prompt)/.test(call))).toEqual([
+      `prompt ${run.message_id}`,
+      `prompt ${run.message_id}`,
+    ])
+    expect(session.messages).toHaveLength(1)
+    // The sweep had already chosen it: the same process stops that turn.
+    Object.assign(session, { busy: true, continuedBy: "host" })
+    await restarted.engine.tick()
     expect(session.busy).toBe(false)
     // A person may continue the session.
     Object.assign(session, { busy: true, continuedBy: "msg_person" })
-    await f.engine.tick()
+    await restarted.engine.tick()
     expect(session.busy).toBe(true)
-    expect(f.engine.watched()).not.toContain(run.session_id)
+    expect(restarted.engine.watched()).not.toContain(run.session_id)
   })
 
-  test("the result of a command stopped with the run is withdrawn, whenever it arrives", async () => {
+  test("untaken input of a cut-off turn is withdrawn, then its session moved in place", async () => {
+    const f = fixture()
+    const id = await f.create()
+    const run = await dispatch(f, id)
+    const session = f.host.sessions.get(run.session_id)!
+    Object.assign(session, {
+      busy: false,
+      cutOff: true,
+      outcome: "interrupted",
+      pendingInput: true,
+      messages: [{ id: run.message_id, text: "" }],
+    })
+    f.host.took = async () => false
+    f.host.calls.length = 0
+    await f.operations.stop(run.id)
+    expect(f.host.calls.filter((call) => /^(cancel|move|prompt)/.test(call))).toEqual([
+      `cancel ${run.message_id}`,
+      `move ${run.session_id}`,
+    ])
+    expect(session.directory).toBe(f.project)
+    expect(f.runs(id)[0]!.state).toBe("cancelled")
+  })
+})
+
+describe("folders below a run's own", () => {
+  test("a working session or a loaded location in one keeps the folder", async () => {
     const f = fixture()
     const id = await f.create({ location: { kind: "on-demand" } })
     const run = await dispatch(f, id)
-    const session = f.host.sessions.get(run.session_id)!
-    session.shells = [{ id: "sh", command: "sleep 300", directory: session.directory }]
-    const stopShell = f.host.stopShell.bind(f.host)
-    f.host.stopShell = async (shell) => {
-      await stopShell(shell)
-      session.notices = ["msg_notice"]
-    }
-    await f.operations.stop(run.id)
-    expect(f.runs(id)[0]!.state).toBe("cancelled")
-    expect(session.notices).toEqual([])
-    // A later one wakes the session: it is withdrawn, and the turn it started interrupted.
-    session.notices = ["msg_late"]
-    Object.assign(session, { busy: true, continuedBy: "host" })
+    const directory = f.store.location(run.id)!.directory
+    const nested = join(directory, "clone")
+    mkdirSync(nested)
+    f.host.sessions.set("ses_nested", {
+      ...f.host.sessions.get(run.session_id)!,
+      directory: nested,
+      busy: true,
+      messages: [],
+    })
+    f.host.finish(run.session_id, "succeeded")
     await f.engine.tick()
-    expect(session).toMatchObject({ busy: false, notices: [] })
+    expect(existsSync(directory)).toBe(true)
+    f.host.finish("ses_nested", "succeeded")
+    f.host.loaded.set(nested, "active-session")
     await f.engine.tick()
-    expect(f.store.location(run.id)!.state).toBe("removed")
+    expect(existsSync(directory)).toBe(true)
+    expect(f.host.sessions.get("ses_nested")!.directory).toBe(f.project)
+    f.host.loaded.set(nested, "evicted")
+    await f.engine.tick()
+    expect(existsSync(directory)).toBe(false)
   })
 })
 

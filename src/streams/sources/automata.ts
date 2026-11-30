@@ -7,7 +7,6 @@ import {
   automataDetailCold,
   automataLinkColumns,
   automataListColumns,
-  automataRevisionCold,
   automataRevisionColumns,
   automataRunCold,
   automataRunColumns,
@@ -193,15 +192,12 @@ defineSource({
   columns: automataArtifactColumns,
 })
 
-/** An artifact's revisions, newest first. A text one read alone carries its text. */
+/** An artifact's revisions, newest first. */
 defineSource({
   name: AUTOMATA_SOURCES.revisions,
   table: `(SELECT v.seq AS seq, v.artifact_id AS artifact_id, a.project_directory AS project_directory,
       v.revision AS revision, v.run_id AS run_id, v.note AS note, a.media_type AS media_type,
-      length(v.content) AS bytes, v.created_at AS created_at,
-      CASE WHEN a.media_type LIKE 'text/%'
-        OR a.media_type IN ('application/json','application/yaml','image/svg+xml')
-        THEN CAST(v.content AS TEXT) END AS text
+      v.bytes AS bytes, v.created_at AS created_at
     FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id)
     AS automata_artifact_history`,
   tables: ["automata_artifact_revisions", "automata_artifacts"],
@@ -217,24 +213,22 @@ defineSource({
     ],
   }),
   columns: automataRevisionColumns,
-  detail: automataRevisionCold,
 })
 
-/** The bytes of one revision, whatever its type. */
+/** A revision's bytes, a stored piece per row: a reader holds its window of them. */
 defineSource({
   name: AUTOMATA_SOURCES.content,
-  table: `(SELECT v.seq AS seq, v.artifact_id AS artifact_id, v.revision AS revision,
-      a.project_directory AS project_directory, a.name AS name, a.media_type AS media_type,
-      hex(v.content) AS hex
-    FROM automata_artifact_revisions v JOIN automata_artifacts a ON a.id=v.artifact_id)
+  table: `(SELECT c.ord AS ord, c.artifact_id AS artifact_id, c.revision AS revision,
+      a.project_directory AS project_directory, hex(c.content) AS hex
+    FROM automata_artifact_chunks c JOIN automata_artifacts a ON a.id=c.artifact_id)
     AS automata_artifact_content`,
-  tables: ["automata_artifact_revisions", "automata_artifacts"],
-  key: ["seq"],
-  orders: { key: [{ column: "seq", direction: "asc" }] },
+  tables: ["automata_artifact_chunks", "automata_artifacts"],
+  key: ["ord"],
+  orders: { content: [{ column: "ord", direction: "asc" }] },
   authorize: ownProject<AutomataContentFilter>,
   filter: (input: AutomataContentFilter) => ({
-    where: "project_directory=? AND artifact_id=? AND revision=?",
-    params: [input.projectDirectory ?? "", input.artifactID, input.revision],
+    where: "project_directory=? AND artifact_id=? AND revision=? AND ord>=?",
+    params: [input.projectDirectory ?? "", input.artifactID, input.revision, input.from ?? 0],
   }),
   columns: automataContentColumns,
 })

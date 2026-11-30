@@ -61,9 +61,10 @@ export type NativeInboxClient = {
   }
   experimental: {
     session: Pick<ReturnType<typeof OpenCode.make>["experimental"]["session"], "log">
+    job: Pick<ReturnType<typeof OpenCode.make>["experimental"]["job"], "list" | "cancel">
   }
   message: Pick<ReturnType<typeof OpenCode.make>["message"], "list">
-  shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list" | "remove">
+  shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list">
   debug: Pick<ReturnType<typeof OpenCode.make>["debug"], "location">
   project?: Pick<ReturnType<typeof OpenCode.make>["project"], "list">
 }

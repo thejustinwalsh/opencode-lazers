@@ -2,12 +2,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WorktreeLocationRetirement } from "../runner/host.ts"
+import { installIntegrationReviewSchema } from "../runner/integration-review/schema.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { TaskRepository } from "../storage.ts"
 import type { AutomataConfig } from "./contract.ts"
 import { AutomataEngine } from "./engine.ts"
 import type { AutomataHost, AutomataObservation, AutomataReply } from "./host.ts"
-import { automataRoot } from "./location.ts"
+import { automataRoot, isWithin } from "./location.ts"
 import { automataOperations } from "./operations.ts"
 import { installAutomataSchema } from "./schema.ts"
 import { AutomataStore } from "./store.ts"
@@ -16,12 +17,17 @@ export const at = (text: string) => Date.parse(text)
 export const START = at("2026-11-29T08:00:00Z")
 
 type Seen = Extract<AutomataObservation, { found: true }>
-/** `pendingInput`: the session holds its newest message. `background`: sessions it started, working. */
-export type FakeSession = Omit<Seen, "pending" | "children"> & {
+/**
+ * `pendingInput`: the session holds its newest message. `background`: sessions it started, working.
+ * `notices`: results it holds. `jobs`: its delegated work in the ledger.
+ */
+export type FakeSession = Omit<Seen, "pending" | "children" | "family"> & {
+  notices: string[]
   pendingInput: boolean
   background: number
-  /** A person's message taken after the run's own. */
+  /** Who took the session after the run was stopped: the host itself, or another's message. */
   continuedBy?: string
+  continuedAt?: number
   agent: string
   model?: { providerID: string; id: string; variant?: string }
   directory: string
@@ -55,7 +61,7 @@ export class FakeHost implements AutomataHost {
         forms: 0,
         background: 0,
         cutOff: false,
-        shells: [],
+        jobs: [],
         notices: [],
         agent: input.agent,
         ...(input.model ? { model: input.model } : {}),
@@ -68,6 +74,8 @@ export class FakeHost implements AutomataHost {
     this.calls.push(`prompt ${input.messageID}`)
     if (this.fail.prompt) throw new Error(this.fail.prompt)
     const session = this.sessions.get(input.sessionID)!
+    // A wake: it ends the execution a restart cut off.
+    session.cutOff = false
     if (!session.messages.some((message) => message.id === input.messageID)) {
       session.messages.push({ id: input.messageID, text: input.text })
       session.busy = true
@@ -80,14 +88,28 @@ export class FakeHost implements AutomataHost {
     if (this.fail.observe) throw new Error(this.fail.observe)
     const session = this.sessions.get(id)
     if (!session) return { found: false }
-    const { pendingInput, background, ...seen } = session
+    const { pendingInput, background, notices, ...seen } = session
     return {
       ...seen,
+      family: [id],
       pending: [
-        ...(pendingInput ? [session.messages.at(-1)?.id ?? "msg_other"] : []),
-        ...session.notices,
+        ...(pendingInput
+          ? [
+              {
+                id: session.messages.at(-1)?.id ?? "msg_other",
+                kind: "input" as const,
+                createdAt: 0,
+              },
+            ]
+          : []),
+        ...notices.map((notice) => ({ id: notice, kind: "notice" as const, createdAt: 0 })),
       ],
-      children: Array.from({ length: background }, (_, i) => `ses_child_${i}`),
+      children: Array.from({ length: background }, (_, i) => ({
+        id: `ses_child_${i}`,
+        directory: session.directory,
+        createdAt: 0,
+        executing: true,
+      })),
     }
   }
   async cancelInput(id: string, inputID: string) {
@@ -97,16 +119,24 @@ export class FakeHost implements AutomataHost {
       session.notices = session.notices.filter((notice) => notice !== inputID)
     else session.pendingInput = false
   }
-  async newestInput(id: string) {
+  async continuedAt(id: string) {
     const session = this.sessions.get(id)
-    if (session?.continuedBy === "host") return "host" as const
-    const messageID = session?.continuedBy ?? session?.messages.at(-1)?.id
-    return messageID ? { messageID } : undefined
+    return session?.continuedBy && session.continuedBy !== "host"
+      ? (session.continuedAt ?? this.now())
+      : undefined
   }
-  async stopShell(shell: { id: string }) {
-    this.calls.push(`shell ${shell.id}`)
+  async took(id: string, messageID: string) {
+    const session = this.sessions.get(id)
+    return (
+      session !== undefined &&
+      !session.pendingInput &&
+      session.messages.some((message) => message.id === messageID)
+    )
+  }
+  async cancelJob(jobID: string) {
+    this.calls.push(`job ${jobID}`)
     for (const session of this.sessions.values())
-      session.shells = session.shells.filter((running) => running.id !== shell.id)
+      session.jobs = session.jobs.filter((job) => job.id !== jobID)
   }
   async directoryOf(id: string) {
     return this.sessions.get(id)?.directory
@@ -126,20 +156,27 @@ export class FakeHost implements AutomataHost {
   async retire(directory: string) {
     this.calls.push(`retire ${directory}`)
     if (this.fail.retire) throw new Error(this.fail.retire)
-    return this.retirement
+    return this.loaded.get(directory) ?? this.retirement
   }
   async move(id: string, directory: string) {
     this.calls.push(`move ${id}`)
     if (this.fail.move) throw new Error(this.fail.move)
+    // Running its control input ends the execution a restart cut off.
+    this.sessions.get(id)!.cutOff = false
     if (this.deferMoves) {
       this.moves.push([id, directory])
       this.sessions.get(id)!.pendingInput = true
     } else this.sessions.get(id)!.directory = directory
   }
-  async sessionsIn(directory: string) {
+  async sessionsWithin(folder: string) {
     return [...this.sessions].flatMap(([id, session]) =>
-      session.directory === directory ? [id] : [],
+      isWithin(folder, session.directory) ? [id] : [],
     )
+  }
+  /** Locations loaded in or below a folder, and what retiring each answers. */
+  loaded = new Map<string, WorktreeLocationRetirement>()
+  async loadedWithin(folder: string) {
+    return [...this.loaded.keys()].filter((directory) => isWithin(folder, directory))
   }
   settleMoves() {
     for (const [id, directory] of this.moves.splice(0)) {
@@ -192,6 +229,7 @@ export function automataFixture() {
     repositories.push(repository)
     const runner = new RunnerStore(repository)
     installAutomataSchema(repository)
+    repository.atomic(installIntegrationReviewSchema)
     const store = new AutomataStore(repository)
     const errors: unknown[] = []
     const engine = new AutomataEngine({

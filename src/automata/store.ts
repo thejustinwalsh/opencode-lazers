@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { closeSync, openSync, readSync } from "node:fs"
 import type { Database } from "bun:sqlite"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -62,6 +63,8 @@ export type AutomataRunRow = {
   created_at: number
   prompted_at: number | null
   started_at: number | null
+  /** When a person stopped it; input its session takes later is not the run's. */
+  stopped_at: number | null
   ended_at: number | null
 }
 
@@ -87,7 +90,7 @@ export type ArtifactRow = {
 const AUTOMATA_COLUMNS =
   "id,project_directory,project_id,name,kind,state,revision,schedule_json,timezone,next_due_at,created_at,updated_at"
 const RUN_COLUMNS =
-  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,ended_at"
+  "seq,id,automata_id,project_directory,revision,occurrence,trigger,state,due_at,missed,input,retry_of,blocked_by,session_id,message_id,agent,directory,requested_model_json,model_json,attention,error,result,tokens_in,tokens_out,tokens_cache_read,created_at,prompted_at,started_at,stopped_at,ended_at"
 const ARTIFACT_COLUMNS = "id,automata_id,name,media_type,task_id,revision,bytes,run_id,updated_at"
 
 /** Open states a new occurrence must not overlap. An interrupted run does not hold its Automata. */
@@ -570,6 +573,19 @@ export class AutomataStore {
     )
   }
 
+  /** Whether any of these sessions is a run's of this project's Automata. */
+  ownsSession(sessionIDs: readonly string[]): boolean {
+    return this.repository.read(
+      (db) =>
+        db
+          .query(
+            `SELECT 1 FROM json_each(?) j JOIN automata_links l ON l.kind='session' AND l.target_id=j.value
+             JOIN automata_runs r ON r.id=l.run_id WHERE r.project_directory=? LIMIT 1`,
+          )
+          .get(JSON.stringify(sessionIDs), this.project) !== null,
+    )
+  }
+
   links(runID: string): { kind: string; target_id: string }[] {
     return this.paged((db, after) =>
       db
@@ -717,16 +733,28 @@ export class AutomataStore {
     )
   }
 
-  artifactContent(artifactID: string, revision: number): Uint8Array | undefined {
-    return (
-      this.repository.read((db) =>
+  hasRevision(artifactID: string, revision: number): boolean {
+    return this.repository.read(
+      (db) =>
         db
-          .query<{ content: Uint8Array }, [string, number]>(
-            "SELECT content FROM automata_artifact_revisions WHERE artifact_id=? AND revision=?",
-          )
-          .get(artifactID, revision),
-      )?.content ?? undefined
+          .query("SELECT 1 FROM automata_artifact_revisions WHERE artifact_id=? AND revision=?")
+          .get(artifactID, revision) !== null,
     )
+  }
+
+  /** A revision's bytes, a stored piece at a time. */
+  *artifactContent(artifactID: string, revision: number): Generator<Uint8Array> {
+    for (let ord = 0; ; ord++) {
+      const piece = this.repository.read((db) =>
+        db
+          .query<{ content: Uint8Array }, [string, number, number]>(
+            "SELECT content FROM automata_artifact_chunks WHERE artifact_id=? AND revision=? AND ord=?",
+          )
+          .get(artifactID, revision, ord),
+      )
+      if (!piece) return
+      yield piece.content
+    }
   }
 
   /** Whether these bytes are a kept revision of one of the Automata's artifacts. */
@@ -743,7 +771,7 @@ export class AutomataStore {
   }
 
   /**
-   * Append a revision. `expectedRevision` is the revision the author read (0 creates): when another
+   * Append a revision. The content is read, hashed and stored a piece at a time. `expectedRevision` is the revision the author read (0 creates): when another
    * landed since, nothing is written. Unchanged content is not a new revision.
    */
   saveArtifact(input: {
@@ -751,14 +779,18 @@ export class AutomataStore {
     sessionID: string
     name: string
     mediaType: string
-    content: Uint8Array
+    /** The bytes, or the file that holds them. */
+    content: Uint8Array | { path: string }
     expectedRevision: number
     taskID?: string | null
     sourcePath?: string
     note?: string
     now: number
   }): { id: string; revision: number; changed: boolean } | { conflict: number } {
-    const sha256 = createHash("sha256").update(input.content).digest("hex")
+    const pieces = () => piecesOf(input.content)
+    const hash = createHash("sha256")
+    for (const piece of pieces()) hash.update(piece)
+    const sha256 = hash.digest("hex")
     return this.repository.atomic((db) => {
       const current = db
         .query<{ id: string; revision: number }, [string, string]>(
@@ -778,6 +810,18 @@ export class AutomataStore {
         return { conflict: current?.revision ?? 0 }
       const id = current?.id ?? randomUUID()
       const revision = (current?.revision ?? 0) + 1
+      const insert = db.query(
+        "INSERT INTO automata_artifact_chunks(artifact_id,revision,ord,content) VALUES(?,?,?,?)",
+      )
+      // Hashed again as stored: a file can change between the two reads.
+      const stored = createHash("sha256")
+      let bytes = 0
+      let ord = 0
+      for (const piece of pieces()) {
+        insert.run(id, revision, ord++, piece)
+        stored.update(piece)
+        bytes += piece.byteLength
+      }
       db.query(
         `INSERT INTO automata_artifacts(id,automata_id,project_directory,name,media_type,task_id,revision,bytes,run_id,created_at,updated_at)
          VALUES(?,?,?,?,?,?,?,?,?,?,?)
@@ -792,27 +836,55 @@ export class AutomataStore {
         input.mediaType,
         input.taskID ?? null,
         revision,
-        input.content.byteLength,
+        bytes,
         input.run.id,
         input.now,
         input.now,
       )
       db.query(
-        `INSERT INTO automata_artifact_revisions(artifact_id,revision,run_id,session_id,content,sha256,source_path,note,created_at)
+        `INSERT INTO automata_artifact_revisions(artifact_id,revision,run_id,session_id,bytes,sha256,source_path,note,created_at)
          VALUES(?,?,?,?,?,?,?,?,?)`,
       ).run(
         id,
         revision,
         input.run.id,
         input.sessionID,
-        input.content,
-        sha256,
+        bytes,
+        stored.digest("hex"),
         input.sourcePath ?? null,
         input.note ?? null,
         input.now,
       )
       return { id, revision, changed: true }
     })
+  }
+}
+
+/** Bytes per stored piece: what one read of an artifact holds in memory. */
+export const ARTIFACT_PIECE = 128 * 1024
+
+function* piecesOf(content: Uint8Array | { path: string }): Generator<Uint8Array> {
+  if (content instanceof Uint8Array) {
+    for (let at = 0; at < content.byteLength; at += ARTIFACT_PIECE)
+      yield content.subarray(at, at + ARTIFACT_PIECE)
+    return
+  }
+  const file = openSync(content.path, "r")
+  try {
+    for (;;) {
+      const piece = new Uint8Array(ARTIFACT_PIECE)
+      let length = 0
+      // A short read is not the end of the file: pieces are whole so far as it goes.
+      for (;;) {
+        const read = readSync(file, piece, length, ARTIFACT_PIECE - length, null)
+        length += read
+        if (read === 0 || length === ARTIFACT_PIECE) break
+      }
+      if (length === 0) return
+      yield piece.subarray(0, length)
+    }
+  } finally {
+    closeSync(file)
   }
 }
 

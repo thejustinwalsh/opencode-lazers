@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
-import { lstat, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { lstat, open, realpath, rename, rm } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { z } from "zod"
 import { isTextMedia, mediaTypeOf } from "./media.ts"
@@ -65,10 +65,15 @@ async function inside(roots: readonly string[], path: string, forWrite: boolean)
 }
 
 /** Replace a file by rename, so a link put in its place meanwhile is replaced, never followed. */
-async function replaceFile(path: string, content: Uint8Array) {
+async function replaceFile(path: string, content: Iterable<Uint8Array>) {
   const staged = join(dirname(path), `.${basename(path)}.${crypto.randomUUID()}`)
   try {
-    await writeFile(staged, content, { flag: "wx" })
+    const file = await open(staged, "wx")
+    try {
+      for (const piece of content) await file.writeFile(piece)
+    } finally {
+      await file.close()
+    }
     await rename(staged, path)
   } catch (error) {
     await rm(staged, { force: true })
@@ -133,9 +138,7 @@ export function automataToolOperations(
     if (input.mode === "read-artifact") {
       const artifact = store.artifact(run.automata_id, name)
       const revision = input.revision ?? artifact?.revision
-      const content =
-        artifact && revision ? store.artifactContent(artifact.id, revision) : undefined
-      if (!artifact || !content)
+      if (!artifact || !revision || !store.hasRevision(artifact.id, revision))
         return {
           refused: "NO_SUCH_ARTIFACT",
           message: `No artifact ${name}${input.revision ? ` at revision ${input.revision}` : ""}.`,
@@ -144,7 +147,7 @@ export function automataToolOperations(
       const facts = { name, revision, mediaType: artifact.media_type, taskID: artifact.task_id }
       if (input.path) {
         const target = await inside(await folders(run, sessionID), input.path, true)
-        await replaceFile(target, content)
+        await replaceFile(target, store.artifactContent(artifact.id, revision))
         return { ...facts, written: target }
       }
       if (!isTextMedia(artifact.media_type))
@@ -152,7 +155,11 @@ export function automataToolOperations(
           refused: "BINARY_ARTIFACT",
           message: "Give a `path` in this run's folder; the file is written there.",
         }
-      return { ...facts, content: new TextDecoder().decode(content) }
+      const decoder = new TextDecoder()
+      let text = ""
+      for (const piece of store.artifactContent(artifact.id, revision))
+        text += decoder.decode(piece, { stream: true })
+      return { ...facts, content: text + decoder.decode() }
     }
     if ((input.content === undefined) === (input.path === undefined))
       return {
@@ -162,9 +169,7 @@ export function automataToolOperations(
     const sourcePath = input.path
       ? await inside(await folders(run, sessionID), input.path, false)
       : undefined
-    const content = sourcePath
-      ? new Uint8Array(await readFile(sourcePath))
-      : new TextEncoder().encode(input.content)
+    const content = sourcePath ? { path: sourcePath } : new TextEncoder().encode(input.content)
     const saved = store.saveArtifact({
       run,
       sessionID,

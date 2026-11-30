@@ -1,5 +1,5 @@
 import type { AutomataConfig } from "./contract.ts"
-import type { AutomataHost, AutomataObservation } from "./host.ts"
+import type { AutomataHost, AutomataObservation, OwnedJob, PendingInput } from "./host.ts"
 import {
   createRunDirectory,
   isDirectory,
@@ -19,8 +19,8 @@ export type RunDecision =
 
 /**
  * A turn counts only once it went busy at or after the prompt, so an earlier turn's outcome never
- * settles this run. OpenCode records that a turn began before it takes the input, so a session with
- * neither has lost the message; one that still holds it, idle, is woken again (`wake`).
+ * settles this run. Work the run delegated holds it until OpenCode delivered its result and the turn
+ * that took it ended. A session that holds the run's message or such a result, idle, is woken.
  */
 export function decideRun(
   run: Pick<AutomataRunRow, "prompted_at" | "message_id">,
@@ -30,18 +30,27 @@ export function decideRun(
   if (seen.permissions > 0) return { to: "waiting", attention: "Waiting for a permission" }
   if (seen.forms > 0) return { to: "waiting", attention: "Waiting for an answer" }
   if (seen.busy) return { to: "running", attention: null }
+  const [job] = seen.jobs
+  if (job) return { to: "running", attention: jobText(job) }
   if (seen.children.length) return { to: "running", attention: "Its subagents are working" }
-  const [shell] = seen.shells
-  if (shell)
-    return { to: "running", attention: `A command it started is running: ${shell.command}` }
   const began = seen.busyAt !== undefined && seen.busyAt >= (run.prompted_at ?? 0)
   if (!began)
-    return seen.pending.includes(run.message_id)
+    return seen.pending.some((input) => input.id === run.message_id)
       ? { to: "running", attention: null, wake: true }
       : { to: "failed", error: "Its message was removed before it ran." }
   if (seen.outcome === undefined) return { to: "running", attention: null }
+  // A person stopped the turn, or a restart did and OpenCode may resume it: neither is woken here.
   if (seen.outcome === "interrupted") return { to: "interrupted" }
+  if (seen.pending.some((input) => input.kind === "notice"))
+    return { to: "running", attention: null, wake: true }
   return { to: seen.outcome }
+}
+
+function jobText(job: OwnedJob): string {
+  if (!job.running) return "A result is being delivered to it"
+  return job.kind === "subagent"
+    ? `A subagent is working: ${job.title}`
+    : `Work it started is running: ${job.title}`
 }
 
 const ENDED: readonly AutomataRunRow["state"][] = ["succeeded", "failed", "cancelled", "skipped"]
@@ -66,11 +75,10 @@ type Placement = { directory: string; scratch?: string }
 export class AutomataEngine {
   /** Runs whose launch is between its host calls here; a stop leaves finishing to that launch. */
   private readonly launching = new Set<string>()
-  /**
-   * Stopped runs whose session the host may still wake itself: a turn cut off by a restart, or a
-   * result of a command or subagent that was stopped with the run.
-   */
-  private readonly wakeable = new Set<string>()
+  /** Runs stopped while a restarted server may already have chosen to resume their turn. */
+  private readonly resumable = new Set<string>()
+  /** The sessions of each open run's family, as last observed: their events concern the run. */
+  private readonly families = new Map<string, readonly string[]>()
 
   constructor(private readonly deps: AutomataEngineDeps) {}
 
@@ -84,7 +92,7 @@ export class AutomataEngine {
         store.note(run.id, { error: message(error) })
         this.deps.onError?.(error, run.id)
       })
-    for (const id of this.wakeable)
+    for (const id of this.resumable)
       await this.stayStopped(id).catch((error) => this.deps.onError?.(error, id))
     for (const location of store.locationsToClean()) await this.cleanNoted(location.run_id)
   }
@@ -92,10 +100,13 @@ export class AutomataEngine {
   /** Sessions whose host events can move a run or let a folder go. */
   watched(): string[] {
     const { store } = this.deps
+    const open = store.openRuns()
+    for (const id of this.families.keys())
+      if (!open.some((run) => run.id === id)) this.families.delete(id)
     return [
-      ...store.openRuns().map((run) => run.session_id),
+      ...open.flatMap((run) => [run.session_id, ...(this.families.get(run.id) ?? [])]),
       ...store.locationsToClean().map((location) => location.session_id),
-      ...[...this.wakeable].flatMap((id) => store.run(id)?.session_id ?? []),
+      ...[...this.resumable].flatMap((id) => store.run(id)?.session_id ?? []),
     ]
   }
 
@@ -183,7 +194,11 @@ export class AutomataEngine {
         ...(model ? { model } : {}),
         directory: placed.directory,
         title: this.deps.title(config),
-        metadata: { lazersAutomataRun: run.id, lazersAutomata: run.automata_id },
+        metadata: {
+          lazersAutomataRun: run.id,
+          lazersAutomata: run.automata_id,
+          lazersAutomataProject: projectDirectory,
+        },
       })
     } catch (error) {
       // Absent after a failed create: it never started. Present: the response was lost.
@@ -207,7 +222,7 @@ export class AutomataEngine {
       const admitted =
         seen.found &&
         (seen.busy ||
-          seen.pending.includes(run.message_id) ||
+          seen.pending.some((input) => input.id === run.message_id) ||
           (seen.busyAt !== undefined && seen.busyAt >= promptedAt))
       if (!admitted) return fail(`The session could not be prompted: ${message(error)}`)
     }
@@ -256,9 +271,15 @@ export class AutomataEngine {
     return (await isDirectory(directory)) ? { directory } : undefined
   }
 
+  private async look(run: AutomataRunRow) {
+    const seen = await this.deps.host.observe(run.session_id)
+    if (seen.found) this.families.set(run.id, seen.family)
+    return seen
+  }
+
   private async observe(run: AutomataRunRow) {
     const { store, host, projectDirectory } = this.deps
-    const seen = await host.observe(run.session_id)
+    const seen = await this.look(run)
     const decision = decideRun(run, seen)
     if (seen.found && seen.busyAt !== undefined && seen.busyAt >= (run.prompted_at ?? 0))
       if (run.started_at === null) store.note(run.id, { started_at: seen.busyAt })
@@ -270,7 +291,7 @@ export class AutomataEngine {
           store.move(run.id, from, decision.to, { attention: decision.attention, error: null })
         else store.note(run.id, { attention: decision.attention, error: null })
         if (decision.wake && store.run(run.id)?.state === "running") {
-          // The same message id is the same input: this only wakes the session that holds it.
+          // The same message id is the same input: this only wakes the session that holds input.
           const directory = run.directory ?? projectDirectory
           const scratch = store.location(run.id)?.directory
           await host.prompt({
@@ -350,7 +371,10 @@ export class AutomataEngine {
       const stopping =
         run.state === "stopping"
           ? run
-          : store.move(runID, run.state, "stopping", { attention: null })
+          : store.move(runID, run.state, "stopping", {
+              attention: null,
+              stopped_at: this.deps.now(),
+            })
       // The run moved between the read and the write: decide again on its new state.
       if (!stopping) continue
       if (this.launching.has(runID)) return true
@@ -364,53 +388,89 @@ export class AutomataEngine {
   }
 
   /**
-   * Stop the run's own work: withdraw its message if the session has not taken it, then interrupt
-   * the sessions it started, the commands they left running and its turn. Says whether the host
-   * reports any of it left, and whether the host may still wake the session by itself.
+   * One step of stopping the run's own work, and whether the host reports any of it left. What came
+   * after the stop is not the run's: a person's message, an outcome LAZERS delivers, and whatever
+   * the session does with them. The run's own is its message while untaken, its turn, the native
+   * jobs and sessions it started, and their results.
+   *
+   * OpenCode resumes a turn a restart cut off from the claim it still holds, and an interrupt of an
+   * idle session releases none. Waking the session with nothing to take does: it runs no model step
+   * and commits the end of the execution (`release`). Until then the stop stays open.
    */
-  private async halt(run: AutomataRunRow): Promise<{ clear: boolean; wakeable: boolean }> {
+  private async halt(
+    run: AutomataRunRow,
+    withdrawn: ReadonlySet<string> = new Set(),
+  ): Promise<{ clear: boolean; cutOff: boolean }> {
     const { host } = this.deps
-    const gone = { clear: true, wakeable: false }
-    let stopped = false
-    let seen = await host.observe(run.session_id)
-    for (;;) {
-      if (!seen.found) return gone
-      const own = (pending: readonly string[], notices: readonly string[]) =>
-        pending.filter((id) => id === run.message_id || notices.includes(id))
-      const held = own(seen.pending, seen.notices)
-      let refused: unknown
-      for (const id of held)
-        await host.cancelInput(run.session_id, id).catch((error: unknown) => {
-          // Taken meanwhile, or the host refused: what it reports next says which.
-          refused = error
-        })
-      stopped ||= seen.children.length > 0 || seen.shells.length > 0 || seen.notices.length > 0
-      const working = seen.busy || seen.children.length > 0 || seen.shells.length > 0
-      for (const child of seen.children) await host.interrupt(child)
-      for (const shell of seen.shells) await host.stopShell(shell)
-      if (working) await host.interrupt(run.session_id)
-      if (held.length || working) seen = await host.observe(run.session_id)
-      if (!seen.found) return gone
-      const left = own(seen.pending, seen.notices)
-      if (left.some((id) => held.includes(id))) {
-        if (refused) throw refused
-        return { clear: false, wakeable: stopped }
-      }
-      // An interrupted turn can leave the message it had not taken, or a result, behind.
-      if (left.length) continue
-      return {
-        clear: !seen.busy && seen.children.length === 0 && seen.shells.length === 0,
-        wakeable: stopped || seen.cutOff,
-      }
+    const since = run.stopped_at ?? 0
+    const seen = await this.look(run)
+    if (!seen.found) return { clear: true, cutOff: false }
+    const own = (input: PendingInput) => input.id === run.message_id || input.kind === "notice"
+    for (const input of seen.pending.filter(own)) {
+      // Taken meanwhile, or refused: what the host reports next says which.
+      await host.cancelInput(run.session_id, input.id).catch(async (error: unknown) => {
+        const now = await host.observe(run.session_id)
+        if (now.found && now.pending.some((held) => held.id === input.id)) throw error
+      })
     }
+    const later = await host.continuedAt(run.session_id, { messageID: run.message_id, since })
+    const mine = (startedAt: number) => later === undefined || startedAt < later
+    const jobs = seen.jobs.filter((job) => mine(job.startedAt))
+    const children = seen.children.filter((child) => mine(child.createdAt))
+    const turn = seen.busy && later === undefined
+    for (const job of jobs) if (job.running) await host.cancelJob(job.id)
+    for (const child of children)
+      if (child.executing) await host.interrupt(child.id)
+      else await this.release(child.id, child.directory)
+    if (turn)
+      await host.interrupt(
+        run.session_id,
+        // Input that came after the stop runs once the run's turn is gone.
+        seen.pending.some((input) => !own(input) && input.createdAt > since),
+      )
+    if (seen.cutOff && !seen.pending.some((input) => input.kind === "move"))
+      // Repeating input the session already took only wakes it, and nothing below it.
+      if (await host.took(run.session_id, run.message_id))
+        await host.prompt({
+          sessionID: run.session_id,
+          messageID: run.message_id,
+          text: this.prompt(run, this.deps.store.config(run.automata_id, run.revision)),
+          directory: seen.directory,
+        })
+      else await this.release(run.session_id, seen.directory)
+    const left = await this.look(run)
+    if (!left.found) return { clear: true, cutOff: false }
+    // An interrupted turn can leave the message it had not taken, or a result, behind.
+    const before = new Set([...withdrawn, ...seen.pending.map((input) => input.id)])
+    if (left.pending.some((input) => own(input) && !before.has(input.id)))
+      return this.halt(run, before)
+    return {
+      clear:
+        !left.pending.some(own) &&
+        !(left.busy && later === undefined) &&
+        !left.cutOff &&
+        !left.jobs.some((job) => mine(job.startedAt)) &&
+        !left.children.some((child) => mine(child.createdAt)),
+      cutOff: seen.cutOff,
+    }
+  }
+
+  /**
+   * End a cut-off turn's claim by a move in place, or home when the folder is gone. OpenCode moves
+   * the session's own children in that folder with it, so this is for a session that has none of
+   * another authority's: a subagent, or a run whose message was never taken.
+   */
+  private async release(sessionID: string, directory: string) {
+    const { host, projectDirectory } = this.deps
+    await host.move(sessionID, (await isDirectory(directory)) ? directory : projectDirectory)
   }
 
   /** A stopped run is cancelled once the host reports none of its work left; until then it is asked again. */
   private async finishStop(run: AutomataRunRow) {
     const { store, now } = this.deps
-    const { clear, wakeable } = await this.halt(run)
+    const { clear, cutOff } = await this.halt(run)
+    if (cutOff) this.resumable.add(run.id)
     if (!clear || run.state !== "stopping") return
-    if (wakeable) this.wakeable.add(run.id)
     store.move(run.id, "stopping", "cancelled", {
       ...(await this.facts(run)),
       attention: null,
@@ -419,21 +479,22 @@ export class AutomataEngine {
     })
   }
 
-  /** Keep a stopped run stopped when the host wakes its session; a person's message ends that. */
+  /**
+   * A restart's resume sweep may have chosen the session just before its claim was released. Until
+   * someone else's input takes it, a turn the host starts there is the stopped one.
+   */
   private async stayStopped(id: string) {
     const { store, host } = this.deps
     const run = store.run(id)
     const seen = run ? await host.observe(run.session_id) : undefined
-    if (!run || !seen?.found) {
-      this.wakeable.delete(id)
-      return
-    }
-    for (const notice of seen.notices) await host.cancelInput(run.session_id, notice)
-    const input = await host.newestInput(run.session_id)
-    if (input === "host") {
-      if (seen.busy) await host.interrupt(run.session_id)
-    } else if (input && input.messageID !== run.message_id) this.wakeable.delete(id)
-    else if (seen.busy) await host.interrupt(run.session_id)
+    const later = run
+      ? await host.continuedAt(run.session_id, {
+          messageID: run.message_id,
+          since: run.stopped_at ?? 0,
+        })
+      : undefined
+    if (!run || !seen?.found || later !== undefined) this.resumable.delete(id)
+    else if (seen.busy) await this.halt(run)
   }
 
   /** A person's request to delete a run's folder with whatever it holds, kept until it is done. */
@@ -494,11 +555,11 @@ export class AutomataEngine {
       store.retainLocation(runID, files)
       return "retained" as const
     }
-    const placed = await host.sessionsIn(location.directory)
+    const placed = await host.sessionsWithin(location.directory, run.created_at)
     for (const sessionID of placed) {
       const seen = await host.observe(sessionID)
       if (!seen.found) continue
-      if (seen.busy || seen.children.length || seen.shells.length)
+      if (seen.busy || seen.children.length || seen.jobs.length)
         return wait("A session in the folder is still working.")
       if (seen.pending.length) return wait("A session in the folder has a message waiting.")
     }
@@ -507,18 +568,23 @@ export class AutomataEngine {
     if (placed.length) {
       for (const sessionID of placed) await host.move(sessionID, projectDirectory)
       // OpenCode moves an idle session on its own turn; the move's end wakes the next pass.
-      if ((await host.sessionsIn(location.directory)).length)
+      if ((await host.sessionsWithin(location.directory, run.created_at)).length)
         return wait("Its session is moving to the project.")
       const left = await unsaved()
       if (left.length) return retain(left)
     }
-    const retired = await host.retire(location.directory)
-    if (retired !== "evicted" && retired !== "not-loaded")
-      return wait(
-        retired === "active-session"
-          ? "A session in the folder is still working."
-          : "OpenCode still has the folder loaded.",
-      )
+    for (const directory of [
+      ...(await host.loadedWithin(location.directory)),
+      location.directory,
+    ]) {
+      const retired = await host.retire(directory)
+      if (retired !== "evicted" && retired !== "not-loaded")
+        return wait(
+          retired === "active-session"
+            ? "A session in the folder is still working."
+            : "OpenCode still has the folder loaded.",
+        )
+    }
     await removeRunDirectory(root, location.directory)
     store.moveLocation(runID, location.state, "removed", now())
     return "removed"

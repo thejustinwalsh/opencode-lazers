@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { mkdir, readdir, rm, stat } from "node:fs/promises"
-import { dirname, join, sep } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 
 /**
  * The folder of one on-demand run: `<data directory>/automata/<automata id>/<run id>`. The run owns
@@ -36,6 +36,10 @@ export async function isDirectory(path: string): Promise<boolean> {
     },
   )
 }
+
+/** Whether a path is a folder or below it. */
+export const isWithin = (folder: string, path: string) =>
+  resolve(path) === resolve(folder) || resolve(path).startsWith(resolve(folder) + sep)
 
 async function contentHash(path: string): Promise<string> {
   const hash = createHash("sha256")

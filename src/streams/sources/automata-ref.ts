@@ -20,7 +20,12 @@ export type AutomataListFilter = Scoped & { archived?: boolean; id?: string }
 export type AutomataRunsFilter = Scoped & { automataID: string; runID?: string }
 export type AutomataLinksFilter = Scoped & { runID: string }
 export type AutomataArtifactsFilter = Scoped & { automataID: string }
-export type AutomataContentFilter = Scoped & { artifactID: string; revision: number }
+/** A revision's pieces in order, from one of them on. */
+export type AutomataContentFilter = Scoped & {
+  artifactID: string
+  revision: number
+  from?: number
+}
 export type AutomataFilesFilter = Scoped & { runID: string }
 export type AutomataRevisionsFilter = Scoped & { artifactID: string; revision?: number }
 
@@ -113,15 +118,9 @@ export const automataRevisionColumns = {
   bytes: "int",
   created_at: "int",
 } as const satisfies Columns
-export const automataRevisionCold = { text: "text" } as const satisfies Columns
 
-/** One revision's bytes, as hexadecimal text: read once, for a person who opens or saves it. */
-export const automataContentColumns = {
-  seq: "int",
-  name: "text",
-  media_type: "text",
-  hex: "text",
-} as const satisfies Columns
+/** One stored piece of a revision's bytes, as hexadecimal text. */
+export const automataContentColumns = { ord: "int", hex: "text" } as const satisfies Columns
 
 export const automataFileColumns = { seq: "int", path: "text" } as const satisfies Columns
 
@@ -147,7 +146,6 @@ export const automataRefs = {
   revisions: sourceRef<AutomataRevisionsFilter, typeof automataRevisionColumns>({
     name: AUTOMATA_SOURCES.revisions,
     columns: automataRevisionColumns,
-    detail: automataRevisionCold,
   }),
   content: sourceRef<AutomataContentFilter, typeof automataContentColumns>({
     name: AUTOMATA_SOURCES.content,

@@ -11,7 +11,9 @@ import { sessionTitle } from "../runner/session-title.ts"
 import type { RunnerStore } from "../runner/store.ts"
 import type { TaskRepository } from "../storage.ts"
 import { AutomataEngine } from "./engine.ts"
+import { admitAutomataCallers } from "./callers.ts"
 import { automataHost } from "./host.ts"
+import { delegatedSessions } from "./ownership.ts"
 import { automataRoot } from "./location.ts"
 import { automataOperations, type AutomataOperations } from "./operations.ts"
 import { installAutomataSchema } from "./schema.ts"
@@ -31,7 +33,7 @@ const EVENTS = [
   "form.created",
   "form.replied",
   "form.cancelled",
-  "shell.exited",
+  "experimental.job.updated",
 ] as const
 
 export type AutomataCore = {
@@ -43,8 +45,10 @@ export type AutomataCore = {
 }
 
 const sessionOf = (event: unknown): string | undefined => {
-  const data = (event as { data?: { sessionID?: unknown } } | null)?.data
-  return typeof data?.sessionID === "string" ? data.sessionID : undefined
+  const data = (event as { data?: { sessionID?: unknown; info?: { sessionID?: unknown } } } | null)
+    ?.data
+  const id = data?.sessionID ?? data?.info?.sessionID
+  return typeof id === "string" ? id : undefined
 }
 
 /**
@@ -70,7 +74,7 @@ export function startAutomata(input: {
     void Effect.runPromise(Effect.logWarning(message, { context, error: String(error) }))
   const engine = new AutomataEngine({
     store,
-    host: automataHost(input.ctx, input.host, input.host.messages),
+    host: automataHost(input.ctx, input.host, input.host.messages, delegatedSessions(repository)),
     now: Date.now,
     projectDirectory: repository.projectDirectory,
     root: automataRoot(repository.path),
@@ -95,6 +99,7 @@ export function startAutomata(input: {
     boot: bootLocation,
     onError: warn("LAZERS could not wake a project for its Automata"),
   })
+  const leaveCallers = admitAutomataCallers(projectID, (ids) => store.ownsSession(ids))
   let watched = new Set<string>()
   const registration = sharedScheduler.register(
     JSON.stringify(["automata", repository.path, repository.projectDirectory, projectID]),
@@ -142,6 +147,7 @@ export function startAutomata(input: {
     wake,
     async dispose() {
       leave()
+      leaveCallers()
       await registration.dispose()
       // The process wake stays: it is what loads this project again when an Automata is due.
       processWake.changed()

@@ -16,6 +16,7 @@ import { streamColumns } from "../streams/source.ts"
 import { at, automataFixture, config, START } from "./automata.fixture.ts"
 import { bytesOfHex } from "./content.ts"
 import { installAutomataSchema } from "./schema.ts"
+import { ARTIFACT_PIECE } from "./store.ts"
 import { automataToolOperations } from "./tool.ts"
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -317,11 +318,43 @@ test("a binary artifact's exact bytes and a kept folder's files are read on dema
     now: NINE,
   })
   if ("conflict" in saved) throw new Error("conflict")
-  const [content] = (
-    await rows(f, AUTOMATA_SOURCES.content, { artifactID: saved.id, revision: 1 }, "key", 1)
-  ).rows
-  expect(content).toMatchObject({ name: "chart.png", media_type: "image/png" })
-  expect(bytesOfHex(String(content!.hex))).toEqual(bytes)
+  const content = await rows(
+    f,
+    AUTOMATA_SOURCES.content,
+    { artifactID: saved.id, revision: 1 },
+    "content",
+    4,
+  )
+  expect(content.rows).toHaveLength(1)
+  expect(bytesOfHex(String(content.rows[0]!.hex))).toEqual(bytes)
+  // A large file is stored and read in pieces, from any of them on, and is the file's own bytes.
+  const large = new Uint8Array(ARTIFACT_PIECE * 3 + 17).map((_, i) => i % 251)
+  const path = join(f.root, "large.bin")
+  writeFileSync(path, large)
+  const kept = f.store.saveArtifact({
+    run,
+    sessionID: run.session_id,
+    name: "large.bin",
+    mediaType: "application/octet-stream",
+    content: { path },
+    expectedRevision: 0,
+    now: NINE,
+  })
+  if ("conflict" in kept) throw new Error("conflict")
+  const page = async (from: number, window: number) =>
+    rows(f, AUTOMATA_SOURCES.content, { artifactID: kept.id, revision: 1, from }, "content", window)
+  const first = await page(0, 2)
+  expect(first.after).toBe("more")
+  const rest = await page(2, 4)
+  const read = [...first.rows, ...rest.rows].map((row) => bytesOfHex(String(row.hex)))
+  expect(read.map((piece) => piece.byteLength)).toEqual([
+    ARTIFACT_PIECE,
+    ARTIFACT_PIECE,
+    ARTIFACT_PIECE,
+    17,
+  ])
+  expect(Buffer.concat(read).equals(Buffer.from(large))).toBe(true)
+  expect(f.store.artifact(id, "large.bin")).toMatchObject({ bytes: large.byteLength })
   for (let i = 0; i < 120; i++)
     writeFileSync(join(f.store.location(run.id)!.directory, `f${i}`), String(i))
   f.host.finish(run.session_id, "succeeded")
@@ -333,9 +366,9 @@ test("a binary artifact's exact bytes and a kept folder's files are read on dema
     location_state: "retained",
     location_reason: "120 files are not saved as artifacts.",
   })
-  const page = await rows(f, AUTOMATA_SOURCES.files, { runID: run.id }, "found", 50)
-  expect(page.rows).toHaveLength(50)
-  expect(page.after).toBe("more")
+  const files = await rows(f, AUTOMATA_SOURCES.files, { runID: run.id }, "found", 50)
+  expect(files.rows).toHaveLength(50)
+  expect(files.after).toBe("more")
 })
 
 function context(f: ReturnType<typeof fixture>, allowed = true): StreamContext {
@@ -422,7 +455,7 @@ test("the panel's streams show configuration, history in pages, links and artifa
     "newest",
     1,
   )
-  expect(revision.rows[0]).toMatchObject({ text: "Notes", run_id: run.id })
+  expect(revision.rows[0]).toMatchObject({ bytes: 5, run_id: run.id })
 
   for (let day = 1; day <= 5; day++) {
     f.clock.now = NINE + day * 24 * 60 * 60_000

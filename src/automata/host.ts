@@ -4,50 +4,76 @@ import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
-import { Effect } from "effect"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { DateTime, Effect } from "effect"
 import { resolve } from "node:path"
 import { hostPage } from "../core/host-page.ts"
 import {
+  HOST_MESSAGE_PAGE_SIZE,
   latestMessages,
   trailingAssistants,
   type HostMessageClient,
 } from "../core/host-messages.ts"
-import { planningHost, type PlanningObservation } from "../planning/host.ts"
+import { planningHost } from "../planning/host.ts"
 import type { RunnerHost, WorktreeLocationRetirement } from "../runner/host.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
 import type { AutomataModel } from "./contract.ts"
+import { isWithin } from "./location.ts"
+import type { DelegatedSessions } from "./ownership.ts"
 
 /** Sessions per inventory page; pages repeat until the last. */
 const SESSION_PAGE = 100
 
-export type OwnedShell = { id: string; command: string; directory: string }
+/** Work OpenCode's job ledger holds for a session until its result is delivered to it. */
+export type OwnedJob = {
+  id: string
+  kind: string
+  title: string
+  startedAt: number
+  /** Executing; otherwise ended, with its result not yet delivered. */
+  running: boolean
+}
+
+/** A session the run's session started that is executing, or was cut off and may be resumed. */
+export type OwnedChild = {
+  id: string
+  directory: string
+  createdAt: number
+  executing: boolean
+}
+
+/** Input a session has admitted and not taken. `notice`: a result of its own delegated work. */
+export type PendingInput = {
+  id: string
+  kind: "notice" | "move" | "input"
+  createdAt: number
+}
 
 /**
- * What the host says now about a run's session and the sessions it started (its family). A shell
- * counts only when one of them started it: the folder is often a checkout other work shares.
+ * What the host says now about a run's session and the native work it delegated. Native parentage
+ * alone owns nothing: sessions another LAZERS authority owns are left out, with everything below
+ * them. Delegated work is finished when OpenCode delivered its result, not when it exited.
  */
 export type AutomataObservation =
   | { found: false }
   | {
       found: true
+      directory: string
       /** Its turn is executing. */
       busy: boolean
       busyAt?: number
       idleAt?: number
       outcome?: "succeeded" | "failed" | "interrupted"
-      /** A turn began, is not executing and recorded no end: a restarted server may resume it. */
+      /** A turn began, is not executing and recorded no end: OpenCode still holds its claim. */
       cutOff: boolean
-      /** Input the session has admitted and not taken, by id. */
-      pending: string[]
-      /** Those of them the host wrote itself: results of commands and subagents it started. */
-      notices: string[]
+      pending: PendingInput[]
       /** Open permission requests and forms of the family. */
       permissions: number
       forms: number
-      /** Sessions it started that are executing. */
-      children: string[]
-      /** Running shells the family started. */
-      shells: OwnedShell[]
+      children: OwnedChild[]
+      jobs: OwnedJob[]
+      /** The session and those it started, for the events that concern the run. */
+      family: string[]
     }
 
 /** What a session's turns recorded: the model and effort used, usage, and the closing text if any. */
@@ -84,33 +110,66 @@ export interface AutomataHost {
   reply(sessionID: string): Promise<AutomataReply | undefined>
   /** The host's own error for the session's newest turn. */
   failure(sessionID: string): Promise<string | undefined>
-  interrupt(sessionID: string): Promise<void>
+  /** `resume`: run the input it still holds, such as a person's, after the turn is stopped. */
+  interrupt(sessionID: string, resume?: boolean): Promise<void>
   /** Withdraw admitted input the session has not taken. */
   cancelInput(sessionID: string, inputID: string): Promise<void>
-  stopShell(shell: OwnedShell): Promise<void>
-  /** Who wrote the newest input the session took. */
-  newestInput(sessionID: string): Promise<"host" | { messageID: string } | undefined>
+  cancelJob(jobID: string): Promise<void>
+  /** Whether the session took an input: it is a message of the conversation. */
+  took(sessionID: string, messageID: string): Promise<boolean>
+  /**
+   * When the session first took input after `since` that is neither the run's message nor a result
+   * of its own delegated work: a person's message, or an outcome LAZERS delivers.
+   */
+  continuedAt(
+    sessionID: string,
+    run: { messageID: string; since: number },
+  ): Promise<number | undefined>
   /** Unload a folder's location; anything but `evicted` or `not-loaded` leaves it in use. */
   retire(directory: string): Promise<WorktreeLocationRetirement>
   /** Where a session is placed now; undefined when it is gone. */
   directoryOf(sessionID: string): Promise<string | undefined>
-  /** Every session placed in a folder, archived ones and children included. */
-  sessionsIn(directory: string): Promise<string[]>
+  /** Every session placed in a folder or below it that changed since it was made. */
+  sessionsWithin(folder: string, since: number): Promise<string[]>
+  /** Loaded locations in a folder or below it. */
+  loadedWithin(folder: string): Promise<string[]>
   /** Place a session in another folder, so it stays openable after its own is removed. */
   move(sessionID: string, directory: string): Promise<void>
 }
 
+/** What OpenCode names as the source of a delegated job's result (`metadata.source`). */
+const JOB_SOURCES: ReadonlySet<unknown> = new Set([
+  "shell",
+  "subagent",
+  "codemode",
+  "generate_image",
+  "generate_video",
+])
+type Metadata = Readonly<Record<string, unknown>> | undefined
+
 /**
- * Input the host writes for work it was running: a background command's or subagent's result, or the
- * notice that resumes a turn after a restart. Such input starts a turn nobody asked for.
+ * Whether the host wrote an input for the session's own delegated work, or to resume a turn after a
+ * restart. The host also reports a LAZERS worker to its native parent: that is not the run's work.
  */
-const isHostNotice = (metadata: Readonly<Record<string, unknown>> | undefined) =>
-  metadata?.source === "shell" || metadata?.source === "subagent" || metadata?.notice === "restart"
+const isOwnNotice = (metadata: Metadata, delegated: DelegatedSessions) =>
+  metadata?.notice === "restart" ||
+  (JOB_SOURCES.has(metadata?.source) &&
+    !(
+      metadata?.source === "subagent" &&
+      typeof metadata.childID === "string" &&
+      delegated([metadata.childID]).size > 0
+    ))
 
-type Member = { id: string; directory: string }
+type Member = { id: string; directory: string; createdAt: number; busyAt: number; idleAt: number }
+const millis = (value: unknown): number =>
+  typeof value === "number" ? value : DateTime.isDateTime(value) ? DateTime.toEpochMillis(value) : 0
 
-/** The sessions a session started, at any depth, in the native parent inventory. */
-async function descendants(client: NativeInboxClient, root: string): Promise<Member[]> {
+/** The sessions a session started, at any depth, without those another authority owns or theirs. */
+async function descendants(
+  client: NativeInboxClient,
+  root: string,
+  delegated: DelegatedSessions,
+): Promise<Member[]> {
   const found = new Map<string, Member>()
   const open = [root]
   for (let parentID = open.shift(); parentID !== undefined; parentID = open.shift()) {
@@ -121,10 +180,17 @@ async function descendants(client: NativeInboxClient, root: string): Promise<Mem
         limit: SESSION_PAGE,
         ...hostPage("desc", cursor),
       })
+      const elsewhere = delegated(page.data.map((session) => String(session.id)))
       for (const session of page.data) {
         const id = String(session.id)
-        if (id === root || found.has(id)) continue
-        found.set(id, { id, directory: session.location.directory })
+        if (id === root || found.has(id) || elsewhere.has(id)) continue
+        found.set(id, {
+          id,
+          directory: session.location.directory,
+          createdAt: millis(session.time?.created),
+          busyAt: millis(session.time?.busy),
+          idleAt: millis(session.time?.idle),
+        })
         open.push(id)
       }
       const next = page.cursor.next
@@ -135,35 +201,64 @@ async function descendants(client: NativeInboxClient, root: string): Promise<Mem
   return [...found.values()]
 }
 
-/** Requests, forms and shells the family has open in the locations it is placed in. */
-async function familyInventory(client: NativeInboxClient, family: readonly Member[]) {
+/** The family's undelivered delegated work in OpenCode's job ledger. */
+async function ownedJobs(
+  client: NativeInboxClient,
+  family: readonly string[],
+  delegated: DelegatedSessions,
+): Promise<OwnedJob[]> {
+  const listed = await Promise.all(
+    family.map((sessionID) => client.experimental.job.list({ sessionID })),
+  )
+  const jobs = listed.flat()
+  const elsewhere = delegated(
+    jobs.flatMap((job) => (job.kind === "subagent" ? [String(job.childSessionID)] : [])),
+  )
+  return jobs
+    .filter((job) => job.kind !== "subagent" || !elsewhere.has(String(job.childSessionID)))
+    .map((job) => ({
+      id: job.id,
+      kind: job.kind,
+      title:
+        job.kind === "shell"
+          ? job.command
+          : job.kind === "subagent"
+            ? job.description
+            : job.kind === "codemode"
+              ? (job.title ?? "a script")
+              : job.path,
+      startedAt: job.time.started,
+      running: job.status === "running",
+    }))
+}
+
+/** Requests and forms the family has open in the locations it is placed in. */
+async function openQuestions(
+  client: NativeInboxClient,
+  family: readonly Pick<Member, "id" | "directory">[],
+) {
   const ids = new Set(family.map((member) => member.id))
-  // A location that is not loaded holds none of these, and reading it would boot it.
+  // A location that is not loaded holds none, and reading it would boot it.
   const loaded = new Set(
     (await client.debug.location.list()).map((location) => resolve(location.directory)),
   )
   let permissions = 0
   let forms = 0
-  const shells: OwnedShell[] = []
   for (const directory of new Set(family.map((member) => member.directory))) {
     if (!loaded.has(resolve(directory))) continue
     const location = { location: { directory } }
-    const [requests, questions, running] = await Promise.all([
+    const [requests, questions] = await Promise.all([
       client.permission.request.list(location),
       client.form.list(location),
-      client.shell.list(location),
     ])
     permissions += requests.data.filter((entry) => ids.has(entry.sessionID)).length
     forms += questions.data.filter((entry) => ids.has(entry.sessionID)).length
-    for (const shell of running.data)
-      if (shell.status === "running" && ids.has(String(shell.metadata.sessionID)))
-        shells.push({ id: shell.id, command: shell.command, directory })
   }
-  return { permissions, forms, shells }
+  return { permissions, forms }
 }
 
-const executionOf = (seen: Extract<PlanningObservation, { found: true }>) =>
-  JSON.stringify([seen.busyAt, seen.idleAt, seen.outcome])
+const executing = (member: Pick<Member, "busyAt" | "idleAt">) =>
+  member.busyAt > 0 && member.idleAt < member.busyAt
 
 export function automataHost(
   ctx: Pick<Plugin.Context, "session">,
@@ -171,9 +266,29 @@ export function automataHost(
     connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
   },
   messages: HostMessageClient,
+  delegated: DelegatedSessions = () => new Set(),
 ): AutomataHost {
   // Built per call: the context delegates to a live location, and one captured here could be disposed.
   const native = () => planningHost(ctx, messages)
+  /** A session's own record; undefined when it is gone. */
+  const read = (sessionID: string) =>
+    Effect.runPromise(
+      ctx.session.get({ sessionID: Session.ID.make(sessionID) }).pipe(
+        Effect.map((session) => ({
+          directory: String(session.location.directory),
+          busyAt: millis(session.time.busy),
+          idleAt: millis(session.time.idle),
+          outcome: session.outcome,
+        })),
+        Effect.catch((error) =>
+          ["Session.NotFoundError", "SessionNotFoundError"].includes(
+            String((error as { _tag?: unknown })._tag),
+          )
+            ? Effect.succeed(undefined)
+            : Effect.fail(error),
+        ),
+      ),
+    )
   return {
     async create(input) {
       const model = input.model
@@ -197,47 +312,70 @@ export function automataHost(
     prompt: (input) => native().prompt(input),
     async observe(sessionID) {
       for (;;) {
-        const before = await native().observe(sessionID)
-        if (!before.found) return { found: false }
-        const directory = await this.directoryOf(sessionID)
-        if (directory === undefined) return { found: false }
+        const before = await read(sessionID)
+        if (!before) return { found: false }
         const live = await runner.connected(async (client) => {
-          const children = await descendants(client, sessionID)
-          const [active, inbox, inventory] = await Promise.all([
+          const started = await descendants(client, sessionID, delegated)
+          const family = [sessionID, ...started.map(({ id }) => id)]
+          // Before the execution and inbox facts: OpenCode takes a job off its ledger only once the
+          // result is in the session's inbox, so an empty ledger leaves it visible below.
+          const jobs = await ownedJobs(client, family, delegated)
+          const [active, inbox, questions] = await Promise.all([
             client.session.active(),
             client.session.inbox.list({ sessionID }),
-            familyInventory(client, [{ id: sessionID, directory }, ...children]),
+            openQuestions(client, [{ id: sessionID, directory: before.directory }, ...started]),
           ])
+          const children: OwnedChild[] = []
+          for (const child of started) {
+            const running = Object.hasOwn(active, child.id)
+            // Listed as executing and not active: it ended in between, or was cut off.
+            const now = !running && executing(child) ? await read(child.id) : undefined
+            if (running || (now && executing(now)))
+              children.push({
+                id: child.id,
+                directory: child.directory,
+                createdAt: child.createdAt,
+                executing: running,
+              })
+          }
           return {
-            ...inventory,
+            ...questions,
+            family,
+            jobs,
+            children,
             active: Object.hasOwn(active, sessionID),
-            pending: inbox.map((entry) => String(entry.id)),
-            notices: inbox.flatMap((entry) =>
-              entry.type === "synthetic" && isHostNotice(entry.payload.metadata)
-                ? [String(entry.id)]
-                : [],
-            ),
-            children: children
-              .filter((child) => Object.hasOwn(active, child.id))
-              .map(({ id }) => id),
+            pending: inbox.map((entry): PendingInput => ({
+              id: String(entry.id),
+              createdAt: millis(entry.time?.created),
+              kind:
+                entry.type === "move"
+                  ? "move"
+                  : entry.type === "synthetic" && isOwnNotice(entry.payload.metadata, delegated)
+                    ? "notice"
+                    : "input",
+            })),
           }
         })
-        const after = await native().observe(sessionID)
-        if (!after.found) return { found: false }
+        const after = await read(sessionID)
+        if (!after) return { found: false }
         // A turn that began or ended between the reads makes them one mixed answer: read again.
-        if (executionOf(before) !== executionOf(after)) continue
+        if (
+          before.busyAt !== after.busyAt ||
+          before.idleAt !== after.idleAt ||
+          before.outcome !== after.outcome
+        )
+          continue
         const { active, ...facts } = live
-        const ended =
-          after.busyAt !== undefined && after.idleAt !== undefined && after.idleAt >= after.busyAt
-        // A turn that began, is not executing and recorded no end was cut off by its process.
-        const cutOff = !active && after.busyAt !== undefined && !ended
+        const ended = after.busyAt > 0 && !executing(after)
+        const cutOff = !active && executing(after)
         return {
           found: true,
+          directory: after.directory,
           ...facts,
           // The active inventory can keep a session whose turn the host already recorded as ended.
           busy: active && !(ended && after.outcome !== undefined && facts.pending.length === 0),
-          ...(after.busyAt === undefined ? {} : { busyAt: after.busyAt }),
-          ...(after.idleAt === undefined ? {} : { idleAt: after.idleAt }),
+          ...(after.busyAt ? { busyAt: after.busyAt } : {}),
+          ...(after.idleAt ? { idleAt: after.idleAt } : {}),
           cutOff,
           ...(cutOff
             ? { outcome: "interrupted" as const }
@@ -287,57 +425,85 @@ export function automataHost(
       }
       return undefined
     },
-    interrupt: (sessionID) => native().interrupt(sessionID),
+    async interrupt(sessionID, resume) {
+      await Effect.runPromise(
+        ctx.session.interrupt({
+          sessionID: Session.ID.make(sessionID),
+          ...(resume ? { resume: true } : {}),
+        }),
+      )
+    },
     async cancelInput(sessionID, inputID) {
       await runner.connected((client) =>
         client.session.inbox.cancel({ sessionID, inboxID: inputID }),
       )
     },
-    async stopShell(shell) {
-      await runner.connected((client) =>
-        client.shell.remove({ id: shell.id, location: { directory: shell.directory } }),
-      )
+    async cancelJob(jobID) {
+      await runner.connected((client) => client.experimental.job.cancel({ id: jobID }))
     },
-    async newestInput(sessionID) {
-      for (const message of [...(await latestMessages(messages, sessionID))].reverse()) {
-        if (message.type === "user") return { messageID: String(message.id) }
-        if (message.type === "synthetic" && isHostNotice(message.metadata)) return "host"
+    took: (sessionID, messageID) =>
+      runner.connected((client) =>
+        client.session.message
+          .get({ sessionID, messageID: SessionMessage.ID.make(messageID) })
+          .then(
+            () => true,
+            (error: unknown) => {
+              if ((error as { _tag?: unknown } | null)?._tag === "MessageNotFoundError")
+                return false
+              throw error
+            },
+          ),
+      ),
+    async continuedAt(sessionID, run) {
+      let earliest: number | undefined
+      let cursor: string | undefined
+      for (;;) {
+        const page = await messages.message.list({
+          sessionID: sessionID as never,
+          limit: HOST_MESSAGE_PAGE_SIZE,
+          ...hostPage("desc", cursor),
+        })
+        for (const message of page.data) {
+          const created = millis(message.time.created)
+          if (created <= run.since) return earliest
+          if (
+            (message.type === "user" && String(message.id) !== run.messageID) ||
+            (message.type === "synthetic" && !isOwnNotice(message.metadata, delegated))
+          )
+            earliest = created
+        }
+        const next = page.cursor.next
+        if (!next || next === cursor) return earliest
+        cursor = next
       }
-      return undefined
     },
     // A host without the method cannot say the folder is free.
     retire: async (directory) =>
       (await runner.retireWorktreeLocation?.(directory)) ?? "unavailable",
-    directoryOf: (sessionID) =>
-      Effect.runPromise(
-        ctx.session.get({ sessionID: Session.ID.make(sessionID) }).pipe(
-          Effect.map((session): string | undefined => session.location.directory),
-          Effect.catch((error) =>
-            ["Session.NotFoundError", "SessionNotFoundError"].includes(
-              String((error as { _tag?: unknown })._tag),
-            )
-              ? Effect.succeed(undefined)
-              : Effect.fail(error),
-          ),
-        ),
-      ),
-    async sessionsIn(directory) {
+    directoryOf: async (sessionID) => (await read(sessionID))?.directory,
+    async sessionsWithin(folder, since) {
       const found: string[] = []
-      let cursor: Session.ListCursor | undefined
+      let cursor: string | undefined
       for (;;) {
-        const page = await Effect.runPromise(
-          ctx.session.list({
-            directory: AbsolutePath.make(directory),
-            limit: SESSION_PAGE,
-            ...hostPage("desc", cursor),
-          }),
+        const page = await runner.connected((client) =>
+          client.session.list({ limit: SESSION_PAGE, ...hostPage("desc", cursor) }),
         )
-        found.push(...page.data.map((session) => String(session.id)))
+        // Newest change first: one placed here since the folder was made changed since then.
+        for (const session of page.data) {
+          if (millis(session.time.updated) < since) return found
+          if (isWithin(folder, session.location.directory)) found.push(String(session.id))
+        }
         const next = page.cursor.next
         if (!next || next === cursor) return found
         cursor = next
       }
     },
+    loadedWithin: (folder) =>
+      runner.connected(async (client) =>
+        (await client.debug.location.list())
+          .map((location) => String(location.directory))
+          .filter((directory) => isWithin(folder, directory)),
+      ),
     async move(sessionID, directory) {
       await Effect.runPromise(
         ctx.session.move({

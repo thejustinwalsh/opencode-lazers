@@ -97,6 +97,7 @@ test("the plugin in a run's folder registers the agent and its tool, and stores 
     ...before,
     automata_artifacts: 1,
     automata_artifact_revisions: 1,
+    automata_artifact_chunks: 1,
   })
 })
 

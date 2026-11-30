@@ -3,7 +3,8 @@ import { Callout, Disclosure, Identifiers, Row, Rows, Section } from "../details
 import { durationText } from "../details/index.ts"
 import { createStream, readWindow } from "../streams/gui.ts"
 import { automataRefs } from "../streams/sources/automata-ref.ts"
-import { bytesOfHex, downloadBytes } from "./content.ts"
+import { bytesOfHex, downloadBlob } from "./content.ts"
+import { isTextMedia } from "./media.ts"
 import type { AutomataConfig, AutomataModel } from "./contract.ts"
 import { opensLink, type LinkTarget } from "./navigation.ts"
 import {
@@ -18,6 +19,10 @@ import { modelText, relativeTime, runStateView, zonedTime } from "./view-model.t
 
 /** Runs a person reads at once; the next page loads when they ask for it. */
 const RUN_PAGE = 20
+/** Stored pieces of a text shown at first and added by "Show more". */
+const TEXT_PIECES = 2
+/** Stored pieces read at once for a saved file. */
+const SAVE_PIECES = 4
 /** Files listed at once for a kept folder. */
 const FILE_PAGE = 50
 
@@ -329,24 +334,50 @@ function ArtifactView(props: {
 }) {
   const Ui = props.ctx.ui
   const [revision, setRevision] = createSignal<number>()
-  const shown = () => revision() ?? Number(props.artifact.revision)
-  const content = createStream(props.connection.transport, automataRefs.revisions, () => ({
+  // Primitives: a live update brings a new row object, not another artifact, and reopens nothing.
+  const artifactID = createMemo(() => text(props.artifact.id))
+  const shown = createMemo(() => revision() ?? Number(props.artifact.revision))
+  const revisionRow = createStream(props.connection.transport, automataRefs.revisions, () => ({
     filter: {
       sessionID: props.connection.session,
-      artifactID: text(props.artifact.id),
+      artifactID: artifactID(),
       revision: shown(),
     },
     order: "newest",
     window: 1,
   }))
+  const [pieces, setPieces] = createSignal(TEXT_PIECES)
+  createEffect(on([shown, artifactID], () => setPieces(TEXT_PIECES)))
+  const isText = createMemo(() => isTextMedia(text(props.artifact.media_type)))
+  const contentFilter = (from = 0) => ({
+    sessionID: props.connection.session,
+    artifactID: artifactID(),
+    revision: shown(),
+    from,
+  })
+  const content = createStream(props.connection.transport, automataRefs.content, () => ({
+    filter: contentFilter(),
+    order: "content",
+    // A window of one piece: another type's bytes are read when a person asks for them.
+    window: isText() ? pieces() : 1,
+  }))
+  /** The text of the pieces held; a character split between two is decoded whole. */
+  const body = createMemo(() => {
+    if (!isText() || !content.loaded()) return undefined
+    const decoder = new TextDecoder()
+    let decoded = ""
+    for (const piece of content.items())
+      decoded += decoder.decode(bytesOfHex(text(piece.hex)), { stream: true })
+    return decoded
+  })
   const historyWindow = createGrowingWindow()
   const history = createStream(props.connection.transport, automataRefs.revisions, () => ({
-    filter: { sessionID: props.connection.session, artifactID: text(props.artifact.id) },
+    filter: { sessionID: props.connection.session, artifactID: artifactID() },
     order: "newest",
     window: historyWindow.window(),
   }))
   historyWindow.follow(history)
-  const row = () => content.items()[0] as Cell | undefined
+  const row = () => revisionRow.items()[0] as Cell | undefined
   const media = () => text(props.artifact.media_type)
   const [image, setImage] = createSignal<string>()
   const dropImage = () => {
@@ -356,22 +387,21 @@ function ArtifactView(props: {
   }
   onCleanup(dropImage)
   // Another revision or artifact: the picture is of the one before.
-  createEffect(on([shown, () => text(props.artifact.id)], dropImage, { defer: true }))
-  /** The shown revision's exact bytes. */
+  createEffect(on([shown, artifactID], dropImage, { defer: true }))
+  /** The shown revision's exact bytes, read a few pieces at a time. */
   const read = async () => {
-    const [found] = await readWindow(props.connection.transport, automataRefs.content, {
-      filter: {
-        sessionID: props.connection.session,
-        artifactID: text(props.artifact.id),
-        revision: shown(),
-      },
-      order: "key",
-      window: 1,
-    })
-    if (!found) throw new Error("This revision is gone.")
-    return bytesOfHex(text(found.hex))
+    const parts: Uint8Array<ArrayBuffer>[] = []
+    for (;;) {
+      const rows = await readWindow(props.connection.transport, automataRefs.content, {
+        filter: contentFilter(parts.length),
+        order: "content",
+        window: SAVE_PIECES,
+      })
+      for (const piece of rows) parts.push(bytesOfHex(text(piece.hex)))
+      if (rows.length < SAVE_PIECES) return new Blob(parts, { type: media() })
+    }
   }
-  const withBytes = (use: (bytes: Uint8Array<ArrayBuffer>) => void) =>
+  const withBytes = (use: (content: Blob) => void) =>
     void read().then(use, (error: unknown) =>
       props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
     )
@@ -401,12 +431,12 @@ function ArtifactView(props: {
             </Ui.Button>
           )}
         </Show>
-        <Show when={text(row()?.text)}>
+        <Show when={body() && content.after() === 0}>
           <Ui.Button
             size="small"
             variant="ghost-muted"
             icon="copy"
-            onClick={() => void props.ctx.system.copy(text(row()?.text))}
+            onClick={() => void props.ctx.system.copy(body()!)}
           >
             Copy
           </Ui.Button>
@@ -416,11 +446,7 @@ function ArtifactView(props: {
         <Show when={media().startsWith("image/") && !image()}>
           <Ui.Button
             size="small"
-            onClick={() =>
-              withBytes((bytes) =>
-                setImage(URL.createObjectURL(new Blob([bytes], { type: media() }))),
-              )
-            }
+            onClick={() => withBytes((found) => setImage(URL.createObjectURL(found)))}
           >
             Show image
           </Ui.Button>
@@ -429,9 +455,7 @@ function ArtifactView(props: {
           size="small"
           variant="ghost-muted"
           icon="download"
-          onClick={() =>
-            withBytes((bytes) => downloadBytes(text(props.artifact.name), media(), bytes))
-          }
+          onClick={() => withBytes((found) => downloadBlob(text(props.artifact.name), found))}
         >
           Save file
         </Ui.Button>
@@ -445,9 +469,9 @@ function ArtifactView(props: {
         <p class="lz-automata-note">{text(row()?.note)}</p>
       </Show>
       <Show
-        when={row()?.text != null}
+        when={body() !== undefined}
         fallback={
-          <Show when={content.loaded()}>
+          <Show when={revisionRow.loaded()}>
             <p class="lz-automata-note">
               {media()}, {number(row()?.bytes)} bytes.
             </p>
@@ -458,13 +482,22 @@ function ArtifactView(props: {
           when={media() === "text/markdown"}
           fallback={
             <Ui.Code
-              content={text(row()?.text)}
+              content={body() ?? ""}
               language={text(props.artifact.name).split(".").at(-1) ?? ""}
             />
           }
         >
-          <Ui.Markdown text={text(row()?.text)} class="lz-automata-report" />
+          <Ui.Markdown text={body() ?? ""} class="lz-automata-report" />
         </Show>
+      </Show>
+      <Show when={isText() && content.after() !== 0}>
+        <Ui.Button
+          size="small"
+          variant="ghost-muted"
+          onClick={() => setPieces(pieces() + TEXT_PIECES)}
+        >
+          Show more
+        </Ui.Button>
       </Show>
     </div>
   )
