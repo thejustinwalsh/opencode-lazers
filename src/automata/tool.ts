@@ -1,8 +1,9 @@
 import type { Plugin } from "@opencode/plugin/effect"
+import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
-import { readFile, realpath, writeFile } from "node:fs/promises"
-import { basename, dirname, join, relative, resolve, sep } from "node:path"
+import { lstat, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { z } from "zod"
 import { isTextMedia, mediaTypeOf } from "./media.ts"
 import { modelOf, type AutomataRunRow, type AutomataStore } from "./store.ts"
@@ -34,18 +35,45 @@ const Input = z.strictObject({
 })
 type Input = z.infer<typeof Input>
 
-/** A path inside the run's folder, following links: an artifact is the run's own file. */
-async function inside(run: AutomataRunRow, path: string, forWrite: boolean): Promise<string> {
-  if (!run.directory) throw new Error("This run has no folder")
-  const root = await realpath(run.directory)
-  const target = resolve(root, path)
-  const real = forWrite
-    ? join(await realpath(dirname(target)), basename(target))
-    : await realpath(target)
-  const offset = relative(root, real)
-  if (!offset || offset === ".." || offset.startsWith(`..${sep}`))
-    throw new Error(`${path} is outside this run's folder`)
-  return real
+const within = (root: string, path: string) => {
+  const offset = relative(root, path)
+  return offset !== "" && offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset)
+}
+
+/**
+ * A path in one of the run's folders, following links: what is read or replaced is the run's own
+ * file, wherever a link in it points. A relative path is in the session's current folder.
+ */
+async function inside(roots: readonly string[], path: string, forWrite: boolean): Promise<string> {
+  const [current] = roots
+  if (!current) throw new Error("This session has no folder")
+  const target = resolve(await realpath(current), path)
+  const exists = await lstat(target).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return false
+      throw error
+    },
+  )
+  // A link that points at nothing has no file of the run to read or replace.
+  const real =
+    exists || !forWrite
+      ? await realpath(target)
+      : join(await realpath(dirname(target)), basename(target))
+  for (const root of roots) if (within(await realpath(root), real)) return real
+  throw new Error(`${path} is outside this run's folder`)
+}
+
+/** Replace a file by rename, so a link put in its place meanwhile is replaced, never followed. */
+async function replaceFile(path: string, content: Uint8Array) {
+  const staged = join(dirname(path), `.${basename(path)}.${crypto.randomUUID()}`)
+  try {
+    await writeFile(staged, content, { flag: "wx" })
+    await rename(staged, path)
+  } catch (error) {
+    await rm(staged, { force: true })
+    throw error
+  }
 }
 
 const runView = (run: AutomataRunRow) => ({
@@ -62,7 +90,22 @@ const runView = (run: AutomataRunRow) => ({
 })
 
 /** The operations behind `lz-automata`, for a session that belongs to a run. */
-export function automataToolOperations(store: AutomataStore, now: () => number = Date.now) {
+export function automataToolOperations(
+  store: AutomataStore,
+  now: () => number = Date.now,
+  /** Where the session is placed now: cleanup or a person may have moved it. */
+  directoryOf?: (sessionID: string) => Promise<string | undefined>,
+) {
+  const folders = async (run: AutomataRunRow, sessionID: string) => {
+    const location = store.location(run.id)
+    const held = location && location.state !== "removed" ? location.directory : undefined
+    const current =
+      (await directoryOf?.(sessionID)) ??
+      (location?.state === "removed" && run.directory === location.directory
+        ? run.project_directory
+        : run.directory)
+    return [...new Set([current, held].flatMap((folder) => folder ?? []))]
+  }
   return async (input: Input, sessionID: string): Promise<Record<string, unknown>> => {
     const run = store.runOfSession(sessionID)
     if (!run)
@@ -100,8 +143,8 @@ export function automataToolOperations(store: AutomataStore, now: () => number =
         }
       const facts = { name, revision, mediaType: artifact.media_type, taskID: artifact.task_id }
       if (input.path) {
-        const target = await inside(run, input.path, true)
-        await writeFile(target, content)
+        const target = await inside(await folders(run, sessionID), input.path, true)
+        await replaceFile(target, content)
         return { ...facts, written: target }
       }
       if (!isTextMedia(artifact.media_type))
@@ -116,7 +159,9 @@ export function automataToolOperations(store: AutomataStore, now: () => number =
         refused: "CONTENT_OR_PATH",
         message: "Give either `content` (text) or `path` (a file in this run's folder).",
       }
-    const sourcePath = input.path ? await inside(run, input.path, false) : undefined
+    const sourcePath = input.path
+      ? await inside(await folders(run, sessionID), input.path, false)
+      : undefined
     const content = sourcePath
       ? new Uint8Array(await readFile(sourcePath))
       : new TextEncoder().encode(input.content)
@@ -145,10 +190,15 @@ export function automataToolOperations(store: AutomataStore, now: () => number =
 }
 
 export function registerAutomataTool(
-  ctx: Pick<Plugin.Context, "tool" | "permission">,
+  ctx: Pick<Plugin.Context, "tool" | "permission" | "session">,
   store: AutomataStore,
 ) {
-  const perform = automataToolOperations(store)
+  const perform = automataToolOperations(store, Date.now, async (sessionID) => {
+    const session = await Effect.runPromise(
+      ctx.session.get({ sessionID: Session.ID.make(sessionID) }),
+    )
+    return session.location.directory
+  })
   return ctx.tool.transform((editor) => {
     editor.add({
       name: "lz-automata",

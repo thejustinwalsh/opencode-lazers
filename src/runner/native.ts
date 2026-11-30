@@ -63,7 +63,7 @@ export type NativeInboxClient = {
     session: Pick<ReturnType<typeof OpenCode.make>["experimental"]["session"], "log">
   }
   message: Pick<ReturnType<typeof OpenCode.make>["message"], "list">
-  shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list">
+  shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list" | "remove">
   debug: Pick<ReturnType<typeof OpenCode.make>["debug"], "location">
   project?: Pick<ReturnType<typeof OpenCode.make>["project"], "list">
 }
@@ -712,6 +712,7 @@ export function nativeHost(
   nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
   messages: HostMessageClient
   message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
+  connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
 } {
   let connected: NativeInboxClient | undefined
   let connecting: Promise<NativeInboxClient> | undefined
@@ -793,8 +794,13 @@ export function nativeHost(
     nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
     messages: HostMessageClient
     message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
+    connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
   } = {
     messages,
+    async connected(operation) {
+      const client = await connectedClient()
+      return runNative(client, () => operation(client))
+    },
     retainedInputID,
     nativeProjectCanonicalDirectory,
     async workerModel(agentID = "lazers-implementor") {

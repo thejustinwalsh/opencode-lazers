@@ -187,7 +187,7 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
   },
   automataLocation: {
     observable: ["creating", "active", "retained", "removed"],
-    architect: [],
+    architect: ["discarding"],
     terminal: ["removed"],
   },
 }

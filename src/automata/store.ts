@@ -102,6 +102,11 @@ export class AutomataConflictError extends Error {
     super("This Automata was changed elsewhere")
   }
 }
+export class AutomataArchivedError extends Error {
+  constructor() {
+    super("This Automata is archived. Restore it, then run it.")
+  }
+}
 export class AutomataMissingError extends Error {
   constructor(id: string) {
     super(`No Automata ${id} in this project`)
@@ -321,6 +326,7 @@ export class AutomataStore {
         )
         .get(row.id, occurrence)
       if (same) return { run: same }
+      if (row.state === "archived") throw new AutomataArchivedError()
       const live = this.liveRun(db, row.id)
       if (live) return { busy: live }
       const retried = input.retryOf ? runIn(db, input.retryOf) : undefined
@@ -377,7 +383,7 @@ export class AutomataStore {
              WHERE id=? RETURNING ${RUN_COLUMNS}`,
           )
           .get(input.occurrence, input.dueAt, input.missed, input.now, last.id)!
-    } else this.endInterrupted(db, row.id, input.now)
+    }
     const config = configIn(db, row.id, row.revision)
     const inserted = db
       .query<AutomataRunRow, (string | number | null)[]>(
@@ -415,19 +421,6 @@ export class AutomataStore {
       "INSERT INTO automata_links(run_id,kind,target_id,created_at) VALUES(?,'session',?,?)",
     ).run(inserted.id, inserted.session_id, input.now)
     return inserted
-  }
-
-  private endInterrupted(db: Database, automataID: string, now: number) {
-    const rows = db
-      .query<{ id: string }, [string, string]>(
-        `SELECT id FROM automata_runs WHERE project_directory=? AND automata_id=? AND state='interrupted' LIMIT ${PAGE}`,
-      )
-      .all(this.project, automataID)
-    for (const { id } of rows)
-      this.moveIn(db, id, "interrupted", "failed", {
-        ended_at: now,
-        error: "Interrupted; a later run took over.",
-      })
   }
 
   private moveIn(
@@ -481,6 +474,33 @@ export class AutomataStore {
           id,
           ...entries.map(([, value]) => value as string | number | null),
         ),
+    )
+  }
+
+  /** Earlier runs of this Automata whose turn was interrupted and may have been continued since. */
+  interruptedBefore(run: Pick<AutomataRunRow, "automata_id" | "seq">): AutomataRunRow[] {
+    return this.paged((db, after) =>
+      db
+        .query<AutomataRunRow, [string, string, number, number]>(
+          `SELECT ${RUN_COLUMNS} FROM automata_runs
+           WHERE project_directory=? AND automata_id=? AND state='interrupted' AND seq<? AND seq>?
+           ORDER BY seq LIMIT ${PAGE}`,
+        )
+        .all(this.project, run.automata_id, run.seq, after),
+    )
+  }
+
+  /** An earlier run of this Automata that is live: one continued after this run was claimed. */
+  liveBefore(run: Pick<AutomataRunRow, "automata_id" | "seq">): AutomataRunRow | undefined {
+    return (
+      this.repository.read((db) =>
+        db
+          .query<AutomataRunRow, [string, string, number]>(
+            `SELECT ${RUN_COLUMNS} FROM automata_runs
+             WHERE project_directory=? AND automata_id=? AND state IN ${LIVE} AND seq<? LIMIT 1`,
+          )
+          .get(this.project, run.automata_id, run.seq),
+      ) ?? undefined
     )
   }
 
@@ -589,32 +609,86 @@ export class AutomataStore {
     runID: string,
     from: AutomataLocationState,
     to: AutomataLocationState,
-    set: { reason?: string | null; removed_at?: number } = {},
+    now?: number,
   ): boolean {
-    const entries = Object.entries(set)
-    return this.write(
-      (db) =>
+    return this.write((db) => {
+      const moved =
         db
           .query(
-            `UPDATE automata_locations SET state=lz_runner_transition('automataLocation',state,?)
-               ${entries.map(([key]) => `,${key}=?`).join("")} WHERE run_id=? AND state=?`,
+            `UPDATE automata_locations SET state=lz_runner_transition('automataLocation',state,?),
+               reason=NULL,removed_at=? WHERE run_id=? AND state=?`,
           )
-          .run(to, ...entries.map(([, value]) => value as string | number | null), runID, from)
-          .changes === 1,
+          .run(to, to === "removed" ? (now ?? null) : null, runID, from).changes === 1
+      if (moved && to === "removed")
+        db.query("DELETE FROM automata_location_files WHERE run_id=?").run(runID)
+      return moved
+    })
+  }
+
+  /** Keep a folder for the files in it that no artifact holds; they are listed a page at a time. */
+  retainLocation(runID: string, files: readonly string[]) {
+    this.moveLocation(runID, "creating", "active")
+    this.write((db) => {
+      db.query(
+        `UPDATE automata_locations SET state=lz_runner_transition('automataLocation',state,'retained'),reason=?
+         WHERE run_id=? AND state='active'`,
+      ).run(
+        files.length === 1
+          ? `${files[0]} is not saved as an artifact.`
+          : `${files.length} files are not saved as artifacts.`,
+        runID,
+      )
+      db.query("DELETE FROM automata_location_files WHERE run_id=?").run(runID)
+      const insert = db.query("INSERT INTO automata_location_files(run_id,path) VALUES(?,?)")
+      for (const file of files) insert.run(runID, file)
+    })
+  }
+
+  /** Why a folder is still there, when it is not what its state says; written when it differs. */
+  noteLocation(runID: string, reason: string) {
+    this.repository.atomic((db) =>
+      db
+        .query(
+          "UPDATE automata_locations SET reason=? WHERE run_id=? AND state<>'removed' AND reason IS NOT ?",
+        )
+        .run(reason, runID, reason),
     )
   }
 
-  /** Folders of ended runs that cleanup has not decided yet, with the session that used each. */
+  /** Folders of ended runs that cleanup still has to decide or finish. */
   locationsToClean(): (AutomataLocationRow & { session_id: string })[] {
     return this.paged((db, after) =>
       db
         .query<AutomataLocationRow & { session_id: string; seq: number }, [string, number]>(
           `SELECT l.seq,l.run_id,l.directory,l.state,l.reason,r.session_id
            FROM automata_locations l JOIN automata_runs r ON r.id=l.run_id
-           WHERE l.project_directory=? AND l.state IN ('creating','active') AND l.state<>'removed'
-             AND r.state NOT IN ${OPEN} AND l.seq>? ORDER BY l.seq LIMIT ${PAGE}`,
+           WHERE l.project_directory=? AND l.state IN ('creating','active','discarding')
+             AND l.state<>'removed' AND r.state NOT IN ${OPEN} AND l.seq>? ORDER BY l.seq LIMIT ${PAGE}`,
         )
         .all(this.project, after),
+    )
+  }
+
+  /**
+   * Plans and tasks of this run that are not finished: their work may refer to its folder. A task of
+   * a plan is the plan's; one without is open until it is integrated, cancelled, failed or retired.
+   */
+  openObligations(runID: string): number {
+    return this.repository.read(
+      (db) =>
+        db
+          .query<{ n: number }, [string, string]>(
+            `SELECT
+               (SELECT COUNT(*) FROM automata_links k JOIN runner_plans p ON p.id=k.target_id
+                 WHERE k.run_id=? AND k.kind='plan' AND p.state NOT IN ('integrated','cancelled'))
+             + (SELECT COUNT(*) FROM automata_links k JOIN tasks t ON t.id=k.target_id
+                 LEFT JOIN task_schedule s ON s.task_id=t.id
+                 WHERE k.run_id=? AND k.kind='task'
+                   AND NOT EXISTS(SELECT 1 FROM runner_nodes n WHERE n.task_id=t.id)
+                   AND (s.task_id IS NULL
+                     OR (s.retired=0 AND s.bucket NOT IN ('integrated','cancelled','failed')))) AS n`,
+          )
+          .get(runID, runID)!.n,
     )
   }
 

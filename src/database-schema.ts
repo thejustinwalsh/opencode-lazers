@@ -366,6 +366,7 @@ export const schemaModules = {
       "automata_revisions",
       "automata_runs",
       "automata_locations",
+      "automata_location_files",
       "automata_artifacts",
       "automata_artifact_revisions",
       "automata_links",

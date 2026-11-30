@@ -14,6 +14,7 @@ import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents } from "./planning/register.ts"
 import { registerAutomataAgent } from "./automata/agent.ts"
+import { registerRunLocation, runOfLocation } from "./automata/run-location.ts"
 import { registerAutomataRpc } from "./automata/rpc.ts"
 import { registerAutomataTool } from "./automata/tool.ts"
 import {
@@ -94,6 +95,10 @@ export default Plugin.define({
       const dataDirectory = ctx.options.dataDirectory
       if (dataDirectory !== undefined && typeof dataDirectory !== "string") {
         return yield* Effect.die(new Error("LAZERS dataDirectory must be an absolute path string"))
+      }
+      if (runOfLocation(taskDatabasePath(dataDirectory), ctx.location.directory)) {
+        yield* registerRunLocation(ctx, taskDatabasePath(dataDirectory))
+        return
       }
       const probe = stallProbe()
       probe.locations++

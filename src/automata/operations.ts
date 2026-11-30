@@ -1,7 +1,12 @@
 import { isDirectory } from "./location.ts"
 import { AutomataConfig, type AutomataRefusal } from "./contract.ts"
 import type { AutomataEngine } from "./engine.ts"
-import { AutomataConflictError, AutomataMissingError, type AutomataStore } from "./store.ts"
+import {
+  AutomataArchivedError,
+  AutomataConflictError,
+  AutomataMissingError,
+  type AutomataStore,
+} from "./store.ts"
 
 const refuse = (refusal: AutomataRefusal["refusal"], message: string): AutomataRefusal => ({
   ok: false,
@@ -15,6 +20,7 @@ const refused = (error: unknown): AutomataRefusal => {
       "CONFLICT",
       "This Automata was changed elsewhere. Reload it, then apply your edit again.",
     )
+  if (error instanceof AutomataArchivedError) return refuse("INVALID", error.message)
   if (error instanceof AutomataMissingError) return refuse("NOT_FOUND", error.message)
   return refuse("HOST", error instanceof Error ? error.message : String(error))
 }
@@ -22,7 +28,7 @@ const refused = (error: unknown): AutomataRefusal => {
 /** The commands behind `lz.automata`; separate from registration so tests call them directly. */
 export function automataOperations(deps: {
   store: AutomataStore
-  engine: Pick<AutomataEngine, "stop" | "clean">
+  engine: Pick<AutomataEngine, "stop" | "discard">
   projectID: string
   wake: () => void
   now?: () => number
@@ -90,10 +96,9 @@ export function automataOperations(deps: {
       const run = store.run(runID)
       if (!run || !store.get(run.automata_id)) return refuse("NOT_FOUND", "That run is gone.")
       try {
-        const cleaned = await engine.clean(runID, true)
-        return cleaned === "busy"
-          ? refuse("BUSY", "The run's session is still working in that folder.")
-          : { ok: true as const }
+        return (await engine.discard(runID))
+          ? { ok: true as const }
+          : refuse("BUSY", "The run is still working in that folder. Stop it first.")
       } catch (error) {
         return refused(error)
       }

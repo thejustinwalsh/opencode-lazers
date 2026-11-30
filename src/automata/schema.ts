@@ -11,6 +11,7 @@ import type { TaskRepository } from "../storage.ts"
  * | automata_revisions            | panel detail, the run that used it   | with the Automata     |
  * | automata_runs                 | run history, open-run scan           | with the Automata     |
  * | automata_locations            | cleanup scan, run detail             | `removed`             |
+ * | automata_location_files       | run detail, when opened              | the folder's removal  |
  * | automata_artifacts, _revisions | panel, `lz-automata`                | with the Automata     |
  * | automata_links                | run detail                           | with the Automata     |
  *
@@ -72,6 +73,11 @@ function installAutomataTables(db: Database) {
     );
     CREATE INDEX IF NOT EXISTS automata_locations_open ON automata_locations(project_directory)
       WHERE state <> 'removed';
+    CREATE TABLE IF NOT EXISTS automata_location_files (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      run_id TEXT NOT NULL REFERENCES automata_runs(id), path TEXT NOT NULL,
+      UNIQUE(run_id, path)
+    );
     CREATE TABLE IF NOT EXISTS automata_artifacts (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       id TEXT NOT NULL UNIQUE,

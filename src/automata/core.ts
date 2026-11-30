@@ -3,7 +3,6 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { joinNativeEvents } from "../core/event-hub.ts"
 import type { HostMessageClient } from "../core/host-messages.ts"
 import { projectForDirectory } from "../projects/registry.ts"
-import type { RunnerHost } from "../runner/host.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
   sharedScheduler,
@@ -58,7 +57,7 @@ export function startAutomata(input: {
   /** The runtime's lease owner: the core holds one lease for all its work. */
   owner: string
   ctx: Pick<Plugin.Context, "session" | "event" | "app">
-  host: Pick<RunnerHost, "session" | "retireWorktreeLocation"> & { messages: HostMessageClient }
+  host: Parameters<typeof automataHost>[1] & { messages: HostMessageClient }
   projectID: string
   directory: string
   generation: string
@@ -106,9 +105,7 @@ export function startAutomata(input: {
           return
         }
         await engine.tick()
-        watched = new Set(
-          [...store.openRuns(), ...store.locationsToClean()].map((row) => row.session_id),
-        )
+        watched = new Set(engine.watched())
         const due = store.nextDueAt()
         const wait = due === undefined ? Infinity : due - Date.now()
         // Still due after a pass means a dispatch pause holds it; unpausing wakes this participant.

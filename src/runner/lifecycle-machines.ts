@@ -247,11 +247,16 @@ const automataRunMachine = defineLifecycle("lazers-automata-run", "queued", {
   cancelled: [],
   skipped: [],
 })
-/** The folder a run owns. It is removed once the run ended and nothing unsaved is left in it. */
+/**
+ * The folder a run owns. It is removed once the run ended, nothing unsaved is left in it and no plan
+ * or task the run produced is open. `discarding` is a person's request to delete it with whatever it
+ * holds, kept until it is done.
+ */
 const automataLocationMachine = defineLifecycle("lazers-automata-location", "creating", {
-  creating: ["active", "removed"],
-  active: ["retained", "removed"],
-  retained: ["removed"],
+  creating: ["active", "discarding", "removed"],
+  active: ["retained", "discarding", "removed"],
+  retained: ["discarding", "removed"],
+  discarding: ["removed"],
   removed: [],
 })
 export const lifecycleMachines = {
@@ -325,6 +330,6 @@ export type AutomataRunState =
   | "failed"
   | "cancelled"
   | "skipped"
-export type AutomataLocationState = "creating" | "active" | "retained" | "removed"
+export type AutomataLocationState = "creating" | "active" | "retained" | "discarding" | "removed"
 export type AttemptLifecycleState = keyof typeof attemptStates
 export type EffectLifecycleState = keyof typeof effectStates

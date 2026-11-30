@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
-import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises"
+import { createReadStream } from "node:fs"
+import { mkdir, readdir, rm, stat } from "node:fs/promises"
 import { dirname, join, sep } from "node:path"
 
 /**
@@ -11,6 +12,16 @@ export const automataRoot = (databasePath: string) => join(dirname(databasePath)
 
 export const runDirectory = (root: string, automataID: string, runID: string) =>
   join(root, automataID, runID)
+
+/** The Automata and run whose folder holds a path, when the path is inside one. */
+export function ownedRunFolder(
+  root: string,
+  path: string,
+): { automataID: string; runID: string } | undefined {
+  if (!path.startsWith(root + sep)) return undefined
+  const [automataID, runID] = path.slice(root.length + 1).split(sep)
+  return automataID && runID ? { automataID, runID } : undefined
+}
 
 export async function createRunDirectory(directory: string) {
   await mkdir(directory, { recursive: true })
@@ -24,6 +35,12 @@ export async function isDirectory(path: string): Promise<boolean> {
       throw error
     },
   )
+}
+
+async function contentHash(path: string): Promise<string> {
+  const hash = createHash("sha256")
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest("hex")
 }
 
 /** The files in the folder whose bytes are not kept as an artifact, relative to it. */
@@ -45,14 +62,7 @@ export async function unsavedFiles(
       if (entry.isDirectory()) await walk(child, name)
       // A link or device is not content an artifact can hold.
       else if (!entry.isFile()) unsaved.push(name)
-      else if (
-        !isSaved(
-          createHash("sha256")
-            .update(await readFile(child))
-            .digest("hex"),
-        )
-      )
-        unsaved.push(name)
+      else if (!isSaved(await contentHash(child))) unsaved.push(name)
     }
   }
   await walk(directory, "")

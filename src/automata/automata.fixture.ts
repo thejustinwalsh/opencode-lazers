@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { WorktreeLocationRetirement } from "../runner/host.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { TaskRepository } from "../storage.ts"
 import type { AutomataConfig } from "./contract.ts"
@@ -15,7 +16,10 @@ export const at = (text: string) => Date.parse(text)
 export const START = at("2026-11-29T08:00:00Z")
 
 type Seen = Extract<AutomataObservation, { found: true }>
-export type FakeSession = Seen & {
+/** `pendingInput`: the session holds its newest message. `background`: sessions it started, working. */
+export type FakeSession = Omit<Seen, "pending" | "children"> & {
+  pendingInput: boolean
+  background: number
   agent: string
   model?: { providerID: string; id: string; variant?: string }
   directory: string
@@ -48,6 +52,8 @@ export class FakeHost implements AutomataHost {
         permissions: 0,
         forms: 0,
         background: 0,
+        cutOff: false,
+        shells: [],
         agent: input.agent,
         ...(input.model ? { model: input.model } : {}),
         directory: input.directory,
@@ -70,7 +76,25 @@ export class FakeHost implements AutomataHost {
   async observe(id: string): Promise<AutomataObservation> {
     if (this.fail.observe) throw new Error(this.fail.observe)
     const session = this.sessions.get(id)
-    return session ? { ...session } : { found: false }
+    if (!session) return { found: false }
+    const { pendingInput, background, ...seen } = session
+    return {
+      ...seen,
+      pending: pendingInput ? [session.messages.at(-1)?.id ?? "msg_other"] : [],
+      children: Array.from({ length: background }, (_, i) => `ses_child_${i}`),
+    }
+  }
+  async cancelInput(id: string, inputID: string) {
+    this.calls.push(`cancel ${inputID}`)
+    this.sessions.get(id)!.pendingInput = false
+  }
+  async stopShell(shell: { id: string }) {
+    this.calls.push(`shell ${shell.id}`)
+    for (const session of this.sessions.values())
+      session.shells = session.shells.filter((running) => running.id !== shell.id)
+  }
+  async directoryOf(id: string) {
+    return this.sessions.get(id)?.directory
   }
   async reply(id: string) {
     return this.sessions.get(id)?.reply
@@ -81,11 +105,13 @@ export class FakeHost implements AutomataHost {
   async interrupt(id: string) {
     this.calls.push(`interrupt ${id}`)
     if (this.fail.interrupt) throw new Error(this.fail.interrupt)
-    this.finish(id, "interrupted")
+    if (this.sessions.get(id)?.busy) this.finish(id, "interrupted")
   }
+  retirement: WorktreeLocationRetirement = "evicted"
   async retire(directory: string) {
     this.calls.push(`retire ${directory}`)
     if (this.fail.retire) throw new Error(this.fail.retire)
+    return this.retirement
   }
   async move(id: string, directory: string) {
     this.calls.push(`move ${id}`)

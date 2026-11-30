@@ -27,6 +27,8 @@ export function runPrompt(input: {
   priorLinks: { kind: string; target_id: string }[]
   artifacts: ArtifactRow[]
   task?: { id: string; reference: string }
+  /** The run's own folder, when its session works elsewhere. */
+  scratch?: string
 }): string {
   const { config, run, prior } = input
   const at = (instant: number) => localTime(instant, config.timezone)
@@ -43,6 +45,10 @@ export function runPrompt(input: {
       `- ${run.missed} earlier ${run.missed === 1 ? "occurrence" : "occurrences"} did not run; this one covers them.`,
     )
   if (input.task) lines.push(`- Task: ${input.task.reference} (${input.task.id})`)
+  if (input.scratch)
+    lines.push(
+      `- Scratch folder: ${input.scratch}. Use it for files that do not belong in the repository; it is removed once the work this run starts is finished.`,
+    )
   const { latest, succeeded } = prior
   if (latest) {
     lines.push(

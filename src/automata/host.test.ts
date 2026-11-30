@@ -1,41 +1,154 @@
-import { expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { DateTime, Effect } from "effect"
+import { nativeHost, type NativeInboxClient } from "../runner/native.ts"
+import { automataFixture } from "./automata.fixture.ts"
+import { decideRun } from "./engine.ts"
 import { automataHost } from "./host.ts"
 
-const at = (ms: number) => DateTime.makeUnsafe(ms)
+const open: ReturnType<typeof automataFixture>[] = []
+afterEach(() => {
+  while (open.length) open.pop()!.close()
+})
 
-function stub(input: { get?: () => unknown; runner?: () => unknown; messages?: unknown[] }) {
-  const calls: { method: string; input: Record<string, unknown> }[] = []
-  const call = (method: string, result: () => unknown) => (value: Record<string, unknown>) => {
-    calls.push({ method, input: value })
-    return Effect.sync(result)
+const at = (ms: number) => DateTime.makeUnsafe(ms)
+const idle = { time: { updated: at(90), busy: at(50), idle: at(90) }, outcome: "succeeded" }
+const busy = { time: { updated: at(50), busy: at(50) } }
+const DONE = { prompted_at: 40, message_id: "msg_run" }
+
+/**
+ * The Automata host over the real native adapter and a scripted OpenCode client: sessions by id,
+ * the active map, inboxes, and what each loaded location holds.
+ */
+function scripted(
+  input: {
+    run?: object[]
+    /** Child sessions, by parent. */
+    children?: Record<string, { id: string; directory?: string }[]>
+    active?: string[]
+    inbox?: string[]
+    shells?: { id: string; sessionID?: string; status?: string; command?: string }[]
+    permissions?: string[]
+    forms?: string[]
+    loaded?: string[]
+    messages?: unknown[]
+    evict?: () => void
+  } = {},
+) {
+  const f = automataFixture()
+  open.push(f)
+  const calls: string[] = []
+  const reads = { run: 0 }
+  const states = input.run ?? [idle]
+  const state = {
+    active: input.active ?? [],
+    inbox: input.inbox ?? [],
+    shells: input.shells ?? [],
+    loaded: input.loaded ?? [f.project],
   }
-  const ctx = {
+  const info = (id: string) => ({
+    id,
+    projectID: "prj",
+    agent: "lazers-automata",
+    location: { directory: f.project },
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    ...(id === "ses_run" ? states[Math.min(reads.run++, states.length - 1)] : idle),
+  })
+  const scoped = (data: unknown[]) => async (value: { location: { directory: string } }) => ({
+    location: value.location,
+    data: value.location.directory === f.project ? data : [],
+  })
+  const client = {
+    server: { info: async () => ({ pid: 42, version: "2.4.2" }) },
     session: {
-      create: call("create", () => undefined),
-      get: call("get", input.get ?? (() => ({ time: { updated: at(1) } }))),
-      prompt: call("prompt", () => undefined),
-      move: call("move", () => undefined),
-      interrupt: call("interrupt", () => undefined),
+      active: async () =>
+        Object.fromEntries(state.active.map((id) => [id, { type: "running" }] as const)),
+      list: async ({ parentID, cursor }: { parentID?: string; cursor?: string }) => {
+        // One child per page: every page is read.
+        const all = input.children?.[parentID ?? ""] ?? []
+        const index = cursor ? Number(cursor) : 0
+        return {
+          data: all
+            .slice(index, index + 1)
+            .map(({ id, directory }) => ({ id, location: { directory: directory ?? f.project } })),
+          cursor: index + 1 < all.length ? { next: String(index + 1) } : {},
+        }
+      },
+      get: async ({ sessionID }: { sessionID: string }) => info(sessionID),
+      inbox: {
+        list: async () => state.inbox.map((id) => ({ id, type: "user", delivery: "steer" })),
+        cancel: async ({ inboxID }: { inboxID: string }) => {
+          calls.push(`cancel ${inboxID}`)
+          state.inbox = state.inbox.filter((id) => id !== inboxID)
+        },
+      },
     },
-  }
-  const messages = {
+    debug: {
+      location: {
+        list: async () => state.loaded.map((directory) => ({ directory })),
+        evict: async ({ location }: { location: { directory: string } }) => {
+          calls.push(`evict ${location.directory}`)
+          input.evict?.()
+          state.loaded = state.loaded.filter((directory) => directory !== location.directory)
+        },
+      },
+    },
+    permission: {
+      request: { list: scoped((input.permissions ?? []).map((sessionID) => ({ sessionID }))) },
+    },
+    form: { list: scoped((input.forms ?? []).map((sessionID) => ({ sessionID }))) },
+    shell: {
+      list: async (value: { location: { directory: string } }) =>
+        scoped(
+          state.shells.map((shell) => ({
+            id: shell.id,
+            status: shell.status ?? "running",
+            command: shell.command ?? "bun dev",
+            cwd: f.project,
+            metadata: shell.sessionID ? { sessionID: shell.sessionID } : {},
+            time: { started: 1 },
+          })),
+        )(value),
+      remove: async ({ id }: { id: string }) => {
+        calls.push(`shell ${id}`)
+        state.shells = state.shells.filter((shell) => shell.id !== id)
+      },
+    },
     message: {
       list: async () => ({ data: [...(input.messages ?? [])].reverse(), cursor: {} }),
     },
   }
-  return {
-    calls,
-    host: automataHost(
-      ctx as never,
-      { session: async () => (input.runner?.() ?? null) as never },
-      messages as never,
-    ),
+  const effect = (method: string) => (value: Record<string, unknown>) => {
+    calls.push(`${method} ${String(value.sessionID ?? value.id)}`)
+    return Effect.succeed(undefined)
   }
+  const created: Record<string, unknown>[] = []
+  const ctx = {
+    app: { version: "2.4.2" },
+    location: {
+      directory: f.project,
+      project: { id: "prj", canonical: f.project, directory: f.project },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) => Effect.sync(() => info(String(sessionID))),
+      create: (value: Record<string, unknown>) => {
+        created.push(value)
+        return Effect.succeed(undefined)
+      },
+      prompt: effect("prompt"),
+      interrupt: effect("interrupt"),
+      move: effect("move"),
+    },
+  }
+  const runner = nativeHost(ctx as never, f.repository, {
+    discover: async () => ({ url: "https://opencode.localhost" }) as never,
+    make: () => client as unknown as NativeInboxClient,
+    processID: () => 42,
+  })
+  return { f, calls, created, state, host: automataHost(ctx as never, runner, runner.messages) }
 }
 
 test("create sends the exact model and effort, the folder and a parentless session", async () => {
-  const { host, calls } = stub({})
+  const { host, created } = scripted()
   await host.create({
     id: "ses_run",
     agent: "lazers-automata",
@@ -44,56 +157,158 @@ test("create sends the exact model and effort, the folder and a parentless sessi
     title: "LZ · Watch",
     metadata: { lazersAutomataRun: "run" },
   })
-  expect(calls[0]!.input).toMatchObject({
+  expect(created[0]).toMatchObject({
     id: "ses_run",
     agent: "lazers-automata",
     model: { providerID: "anthropic", id: "opus", variant: "high" },
     location: { directory: "/work" },
     metadata: { lazersAutomataRun: "run" },
   })
-  expect("parentID" in calls[0]!.input).toBe(false)
+  expect("parentID" in created[0]!).toBe(false)
   await host.create({ id: "ses_b", agent: "architect", directory: "/w", title: "t", metadata: {} })
-  expect("model" in calls[1]!.input).toBe(false)
+  expect("model" in created[1]!).toBe(false)
 })
 
-test("observe joins the live state with the execution times read after it", async () => {
-  const { host } = stub({
-    get: () => ({ time: { updated: at(9), busy: at(5), idle: at(8) }, outcome: "succeeded" }),
-    runner: () => ({
-      busy: false,
-      outcome: "succeeded",
-      pendingInput: false,
-      pendingPermissions: 1,
-      runningShells: 1,
-      activeChildren: 2,
-    }),
+describe("what holds a run open is its own", () => {
+  const decide = async (input: Parameters<typeof scripted>[0]) =>
+    decideRun(DONE, await scripted(input).host.observe("ses_run"))
+
+  test("a finished run settles whatever else runs in the checkout", async () => {
+    expect(await decide({})).toEqual({ to: "succeeded" })
+    expect(
+      await decide({
+        shells: [
+          { id: "sh_dev", sessionID: "ses_someone_else" },
+          { id: "sh_terminal" },
+          { id: "sh_done", sessionID: "ses_run", status: "exited" },
+        ],
+        active: ["ses_someone_else"],
+        permissions: ["ses_someone_else"],
+        forms: ["ses_someone_else"],
+        children: { ses_someone_else: [{ id: "ses_their_child" }] },
+      }),
+    ).toEqual({ to: "succeeded" })
   })
-  expect(await host.observe("ses_run")).toEqual({
-    found: true,
-    busy: false,
-    busyAt: 5,
-    idleAt: 8,
-    outcome: "succeeded",
-    pendingInput: false,
-    permissions: 1,
-    forms: 0,
-    background: 3,
+
+  test("a command or subagent of the run, at any depth, keeps it running and says so", async () => {
+    const children = {
+      ses_run: [{ id: "ses_a" }, { id: "ses_b" }],
+      ses_b: [{ id: "ses_deep" }],
+    }
+    expect(
+      await decide({ shells: [{ id: "sh", sessionID: "ses_run", command: "bun test" }] }),
+    ).toEqual({ to: "running", attention: "A command it started is running: bun test" })
+    expect(
+      await decide({ children, shells: [{ id: "sh", sessionID: "ses_deep", command: "make" }] }),
+    ).toEqual({ to: "running", attention: "A command it started is running: make" })
+    expect(await decide({ children, active: ["ses_deep"] })).toMatchObject({ to: "running" })
+    expect(await decide({ children, forms: ["ses_deep"] })).toMatchObject({ to: "waiting" })
+    expect(await decide({ children, permissions: ["ses_b"] })).toMatchObject({ to: "waiting" })
+    expect(await decide({ children })).toEqual({ to: "succeeded" })
   })
-  expect(await stub({ runner: () => null }).host.observe("ses_run")).toEqual({ found: false })
-  await expect(
-    stub({ runner: () => ({ busy: false, observationUnstable: true }) }).host.observe("ses_run"),
-  ).rejects.toThrow("changed")
+
+  test("a location that is not loaded is not read, so observing never boots one", async () => {
+    const { host } = scripted({
+      loaded: [],
+      shells: [{ id: "sh", sessionID: "ses_run" }],
+    })
+    expect(await host.observe("ses_run")).toMatchObject({ shells: [] })
+  })
+})
+
+describe("reads that straddle a turn", () => {
+  test("a turn that ends between the reads is read again as it ended", async () => {
+    // before busy, then idle for the rest: the first round is mixed.
+    const { host } = scripted({ run: [busy, busy, idle] })
+    expect(decideRun(DONE, await host.observe("ses_run"))).toEqual({ to: "succeeded" })
+  })
+
+  test("an active entry left behind by an ended turn is not a working one", async () => {
+    const { host } = scripted({ active: ["ses_run"] })
+    expect(decideRun(DONE, await host.observe("ses_run"))).toEqual({ to: "succeeded" })
+  })
+
+  test("a turn that began and is gone was interrupted, and may be resumed", async () => {
+    const seen = await scripted({ run: [busy] }).host.observe("ses_run")
+    expect(seen).toMatchObject({ busy: false, cutOff: true, outcome: "interrupted" })
+  })
+})
+
+describe("stopping through the native session, inbox and shell controls", () => {
+  test("held input, subagents and commands are each stopped; nothing else is touched", async () => {
+    const s = scripted({
+      run: [busy],
+      active: ["ses_run", "ses_child", "ses_other"],
+      children: { ses_run: [{ id: "ses_child" }] },
+      inbox: ["msg_run", "msg_person"],
+      shells: [
+        { id: "sh_own", sessionID: "ses_child" },
+        { id: "sh_other", sessionID: "ses_other" },
+      ],
+    })
+    const seen = await s.host.observe("ses_run")
+    if (!seen.found) throw new Error("missing")
+    expect(seen).toMatchObject({
+      busy: true,
+      pending: ["msg_run", "msg_person"],
+      children: ["ses_child"],
+      shells: [{ id: "sh_own" }],
+    })
+    await s.host.cancelInput("ses_run", "msg_run")
+    for (const child of seen.children) await s.host.interrupt(child)
+    for (const shell of seen.shells) await s.host.stopShell(shell)
+    expect(s.calls).toEqual(["cancel msg_run", "interrupt ses_child", "shell sh_own"])
+    expect(s.state.inbox).toEqual(["msg_person"])
+  })
+})
+
+describe("retiring a folder's location", () => {
+  const folder = (s: ReturnType<typeof scripted>) => `${s.f.root}/data/automata/a/r`
+  test("returns what the host says, through the native adapter", async () => {
+    const gone = scripted()
+    expect(await gone.host.retire(folder(gone))).toBe("not-loaded")
+
+    const loaded = scripted()
+    loaded.state.loaded = [folder(loaded)]
+    expect(await loaded.host.retire(folder(loaded))).toBe("evicted")
+
+    const own = scripted()
+    expect(await own.host.retire(own.f.project)).toBe("current-location")
+
+    const working = scripted({ active: ["ses_there"] })
+    working.state.loaded = [working.f.project]
+    // The adapter's own location check aside, an active session in the folder refuses it.
+    const refusing = automataHost(
+      {} as never,
+      {
+        retireWorktreeLocation: async () => "active-session",
+        connected: async () => null as never,
+      },
+      {} as never,
+    )
+    expect(await refusing.retire("/folder")).toBe("active-session")
+    const absent = automataHost({} as never, { connected: async () => null as never }, {} as never)
+    expect(await absent.retire("/folder")).toBe("unavailable")
+
+    const failing = scripted({
+      evict: () => {
+        throw new Error("no route")
+      },
+    })
+    failing.state.loaded = [folder(failing)]
+    expect(await failing.host.retire(folder(failing))).toBe("unavailable")
+  })
 })
 
 test("failure reads the newest turn's own error, not an earlier turn's", async () => {
   const error = { type: "provider", message: "No credentials" }
   expect(
-    await stub({
+    await scripted({
       messages: [{ type: "user" }, { type: "idle", outcome: "failed", error }],
     }).host.failure("ses_run"),
   ).toBe("No credentials")
   expect(
-    await stub({
+    await scripted({
       messages: [{ type: "idle", error }, { type: "user" }, { type: "assistant" }],
     }).host.failure("ses_run"),
   ).toBeUndefined()
