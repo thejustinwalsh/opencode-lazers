@@ -174,16 +174,23 @@ export function harness(
       if (!project) return encode(projectSetupColumns, [])
       const active = options.profiles?.[project.key]?.active
       const proofs = active?.proofs ?? []
-      return encode(projectSetupColumns, [{
-        key: project.key, code: project.code, name: project.name, checkouts: project.checkouts,
-        state: active ? "active" : "no-profile", revision: active?.revision ?? null,
-        proofDate: proofs.length ? Math.max(...proofs.map((proof) => proof.ranAt)) : null,
-        proofCounts: {
-          total: proofs.length, proven: proofs.filter((proof) => proof.outcome === "proven").length,
-          failed: proofs.filter((proof) => proof.outcome === "failed").length,
-          notRun: proofs.filter((proof) => proof.outcome === "not-run").length,
+      return encode(projectSetupColumns, [
+        {
+          key: project.key,
+          code: project.code,
+          name: project.name,
+          checkouts: project.checkouts,
+          state: active ? "active" : "no-profile",
+          revision: active?.revision ?? null,
+          proofDate: proofs.length ? Math.max(...proofs.map((proof) => proof.ranAt)) : null,
+          proofCounts: {
+            total: proofs.length,
+            proven: proofs.filter((proof) => proof.outcome === "proven").length,
+            failed: proofs.filter((proof) => proof.outcome === "failed").length,
+            notRun: proofs.filter((proof) => proof.outcome === "not-run").length,
+          },
         },
-      }])
+      ])
     }
     if (source === PROJECTS_SOURCES.revisions) {
       const rows = revisionRows(String(open.filter.key))
