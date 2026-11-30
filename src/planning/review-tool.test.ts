@@ -55,8 +55,13 @@ function fixture(options: { auto?: boolean; hang?: boolean } = {}) {
     async interrupt(id) {
       interrupts.push(id)
     },
+    async stop(id) {
+      await this.interrupt(id)
+      return true
+    },
   }
   const reviews = new PlanningReviews({
+    scope: { databasePath: repository.path, projectDirectory: repository.projectDirectory },
     store,
     host,
     now: () => t++,
@@ -183,7 +188,7 @@ test("abandoning a plan cancels its running review runs", async () => {
   const f = fixture({ hang: true })
   f.plan("src/a.ts")
   const drafts = new PlanDrafts(f.repository, "proj", Date.now, (id, reason) => {
-    void f.reviews.cancelForPlanning(id, reason)
+    return f.reviews.cancelForPlanning(id, reason)
   })
   const review = await f.reviews.start({
     planningID: "p1",
@@ -195,7 +200,10 @@ test("abandoning a plan cancels its running review runs", async () => {
   await f.reviews.advance(review.id)
   expect(f.store.runs(review.id)[0]!.state).toBe("running")
   expect(
-    drafts.call({ action: "abandon", planningID: "p1", reason: "dropped" }, { sessionID: "arch" }),
+    await drafts.call(
+      { action: "abandon", planningID: "p1", reason: "dropped" },
+      { sessionID: "arch" },
+    ),
   ).toMatchObject({ status: "abandoned" })
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(f.store.runs(review.id)[0]).toMatchObject({ state: "cancelled", reason: "plan abandoned" })

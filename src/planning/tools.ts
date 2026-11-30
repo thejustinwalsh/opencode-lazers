@@ -116,7 +116,7 @@ export class PlanDrafts {
     private readonly projectID: string,
     private readonly now: () => number = Date.now,
     /** Called when a plan is abandoned, so its running review runs are cancelled. */
-    private readonly cancelReviews?: (planningID: string, reason: string) => void,
+    private readonly cancelReviews?: (planningID: string, reason: string) => Promise<void> | void,
   ) {
     this.store = new PlanningStore(repository)
     this.directory = repository.projectDirectory
@@ -155,11 +155,11 @@ export class PlanDrafts {
     }
   }
 
-  call(
+  async call(
     input: PlanDraftInput,
     caller: Caller,
     delivery = new Delivery(caller.sessionID),
-  ): PlanDraftResult {
+  ): Promise<PlanDraftResult> {
     switch (input.action) {
       case "store":
         return this.storeBody(input, caller, delivery)
@@ -278,13 +278,12 @@ export class PlanDrafts {
     )
   }
 
-  private abandon(planningID: string): PlanDraftResult {
+  private async abandon(planningID: string): Promise<PlanDraftResult> {
     const row = this.owned(planningID)
     if (!row) return invalid("planningID", "no such plan in this project")
-    if (row.state === "tasked" || row.state === "abandoned")
-      return invalid("planningID", `plan is already ${row.state}`)
-    this.store.move(planningID, "abandoned", this.now())
-    this.cancelReviews?.(planningID, "plan abandoned")
+    if (row.state === "tasked") return invalid("planningID", `plan is already ${row.state}`)
+    if (row.state !== "abandoned") this.store.move(planningID, "abandoned", this.now())
+    await this.cancelReviews?.(planningID, "plan abandoned")
     return { status: "abandoned", planningID }
   }
 
@@ -335,10 +334,10 @@ export function registerPlanningTools(
           })
           .pipe(
             Effect.flatMap(() =>
-              Effect.try({
-                try: () => {
+              Effect.tryPromise({
+                try: async () => {
                   const delivery = new Delivery(call.sessionID)
-                  const output = drafts.call(input, { sessionID: call.sessionID }, delivery)
+                  const output = await drafts.call(input, { sessionID: call.sessionID }, delivery)
                   delivery.commit()
                   return { content: JSON.stringify(output), output: output as never }
                 },

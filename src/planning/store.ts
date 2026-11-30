@@ -633,9 +633,19 @@ export class PlanningStore {
   }
 
   /** Progress facts that do not change state (activity time, session id, token counts). */
-  patchRun(id: string, patch: Partial<Omit<RunRow, "id" | "state">>): number {
+  patchRun(
+    id: string,
+    patch: Partial<Omit<RunRow, "id" | "state">>,
+    state?: PlanningRunState,
+  ): number {
     return this.repository.atomic((db) =>
-      update(db, "planning_runs", patch as Fields, "id=?", [id]),
+      update(
+        db,
+        "planning_runs",
+        patch as Fields,
+        state ? "id=? AND state=?" : "id=?",
+        state ? [id, state] : [id],
+      ),
     )
   }
 

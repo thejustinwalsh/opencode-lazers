@@ -2,11 +2,11 @@ import { expect, test } from "bun:test"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { DateTime, Effect } from "effect"
-import { planningHost, planningModel } from "./host.ts"
+import { planningHost, planningModel, type PlanningNative } from "./host.ts"
 
 type Call = { method: string; input: Record<string, unknown> }
 
-function stub(overrides: Record<string, (input: never) => unknown> = {}) {
+function stub(overrides: Record<string, (input: never) => unknown> = {}, native?: PlanningNative) {
   const calls: Call[] = []
   const wrap =
     (method: string, fallback: (input: never) => unknown) => (input: Record<string, unknown>) => {
@@ -24,6 +24,7 @@ function stub(overrides: Record<string, (input: never) => unknown> = {}) {
     get: wrap("get", overrides.get ?? (() => ({ time: { updated: DateTime.makeUnsafe(5) } }))),
     prompt: wrap("prompt", overrides.prompt ?? (() => undefined)),
     interrupt: wrap("interrupt", overrides.interrupt ?? (() => undefined)),
+    move: wrap("move", overrides.move ?? (() => undefined)),
   }
   // The host's message list over the same array `context` serves, newest page first on request.
   const listCalls: Array<{ order?: string; limit?: number; cursor?: string }> = []
@@ -43,7 +44,7 @@ function stub(overrides: Record<string, (input: never) => unknown> = {}) {
       },
     },
   }
-  return { calls, listCalls, host: planningHost({ session } as never, messages as never) }
+  return { calls, listCalls, host: planningHost({ session } as never, messages as never, native) }
 }
 
 const SID = Session.ID.create()
@@ -207,6 +208,183 @@ test("interrupt targets the session", async () => {
   const { host, calls } = stub()
   await host.interrupt(SID)
   expect(calls[0]).toEqual({ method: "interrupt", input: { sessionID: SID } })
+})
+
+function stoppingHost() {
+  const state = {
+    pending: [MID as string, "other-input"],
+    active: false,
+    taken: MID as string,
+    cancelError: false,
+    takenDuringCancel: false,
+    draining: false,
+    stopError: false,
+    cutOff: false,
+    children: 0,
+    childActive: false,
+  }
+  const cancelled: string[] = []
+  const client = {
+    session: {
+      active: async () => ({
+        ...(state.active ? { [SID]: {} } : {}),
+        ...(state.childActive ? { [CHILD]: {} } : {}),
+      }),
+      list: async ({ parentID }: { parentID: string }) => ({
+        data:
+          parentID === SID
+            ? Array.from({ length: state.children }, () => ({
+                id: CHILD,
+                time: {},
+                location: { directory: "/repo" },
+              }))
+            : [],
+        cursor: {},
+      }),
+      inbox: {
+        list: async ({ sessionID }: { sessionID: string }) =>
+          sessionID === SID ? state.pending.map((id) => ({ id })) : [],
+        cancel: async ({ inboxID }: { inboxID: string }) => {
+          cancelled.push(inboxID)
+          if (state.takenDuringCancel) {
+            state.pending = []
+            state.active = true
+          }
+          if (state.cancelError) throw new Error("Inbox cancellation failed")
+          state.pending = state.pending.filter((id) => id !== inboxID)
+        },
+      },
+    },
+    message: {
+      list: async ({ type }: { type: string }) => ({
+        data: type === "user" && state.taken ? [{ id: state.taken, type: "user" }] : [],
+        cursor: {},
+      }),
+    },
+  }
+  const f = stub(
+    {
+      get: (input) => ({
+        id: (input as { sessionID: string }).sessionID,
+        time: {
+          updated: at(20),
+          ...(state.cutOff && (input as { sessionID: string }).sessionID === SID
+            ? { busy: at(10) }
+            : {}),
+        },
+        location: { directory: "/repo" },
+      }),
+      move: () => {
+        state.cutOff = false
+      },
+      prompt: () => {
+        state.cutOff = false
+      },
+      interrupt: () => {
+        if (state.stopError) throw new Error("Native interrupt failed")
+        if (!state.draining) state.active = false
+      },
+    },
+    { connected: async (operation) => operation(client as never) },
+  )
+  return { ...f, state, cancelled }
+}
+
+test("stop withdraws the recorded queued input without cancelling another input", async () => {
+  const f = stoppingHost()
+  expect(await f.host.stop(SID, MID)).toBe(true)
+  expect(f.cancelled).toEqual([MID])
+  expect(f.state.pending).toEqual(["other-input"])
+  expect(f.calls.some((call) => call.method === "interrupt")).toBe(false)
+})
+
+test("stop handles a queued input taken during cancellation and waits for native draining", async () => {
+  const f = stoppingHost()
+  f.state.cancelError = true
+  f.state.takenDuringCancel = true
+  f.state.draining = true
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.some((call) => call.method === "interrupt")).toBe(true)
+  f.state.draining = false
+  expect(await f.host.stop(SID, MID)).toBe(true)
+})
+
+test("stop exposes failed withdrawal and interrupt rather than claiming settlement", async () => {
+  const f = stoppingHost()
+  f.state.cancelError = true
+  await expect(f.host.stop(SID, MID)).rejects.toThrow("Inbox cancellation failed")
+  f.state.cancelError = false
+  f.state.active = true
+  f.state.stopError = true
+  await expect(f.host.stop(SID, MID)).rejects.toThrow("Native interrupt failed")
+})
+
+test("stop preserves a later human turn", async () => {
+  const f = stoppingHost()
+  f.state.active = true
+  f.state.taken = "later-human-input"
+  expect(await f.host.stop(SID, MID)).toBe(true)
+  expect(f.calls.some((call) => call.method === "interrupt")).toBe(false)
+})
+
+test("stop drains a cut-off claim through native control without replaying the input", async () => {
+  const f = stoppingHost()
+  f.state.cutOff = true
+  f.state.pending = [MID]
+  f.state.taken = ""
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.find((call) => call.method === "move")?.input).toEqual({
+    sessionID: SID,
+    directory: "/repo",
+  })
+  expect(f.calls.some((call) => call.method === "prompt")).toBe(false)
+  expect(await f.host.stop(SID, MID)).toBe(true)
+})
+
+test("stop reconciles a taken input despite old or active foreign children without moving them", async () => {
+  const f = stoppingHost()
+  f.state.cutOff = true
+  f.state.children = 1
+  f.state.childActive = true
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.find((call) => call.method === "prompt")?.input).toMatchObject({
+    sessionID: SID,
+    id: MID,
+  })
+  expect(f.calls.some((call) => call.method === "move")).toBe(false)
+  expect(f.state.childActive).toBe(true)
+  expect(await f.host.stop(SID, MID)).toBe(true)
+})
+
+test("an untaken cut-off input waits only for current child activity, not child history", async () => {
+  const f = stoppingHost()
+  f.state.cutOff = true
+  f.state.taken = ""
+  f.state.children = 1
+  f.state.childActive = true
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.some((call) => call.method === "move")).toBe(false)
+  f.state.childActive = false
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.some((call) => call.method === "move")).toBe(true)
+  expect(await f.host.stop(SID, MID)).toBe(true)
+})
+
+test("unknown active input cannot establish cancelled-turn settlement", async () => {
+  const f = stoppingHost()
+  f.state.taken = ""
+  f.state.active = true
+  expect(await f.host.stop(SID, MID)).toBe(false)
+  expect(f.calls.some((call) => call.method === "interrupt")).toBe(false)
+})
+
+test("an authoritatively absent planning child needs no native stop", async () => {
+  const f = stub({
+    get: () => {
+      throw notFound
+    },
+  })
+  expect(await f.host.stop(SID, MID)).toBe(true)
 })
 
 test("the planning model is the shared route, else the Implementor's, else none", () => {

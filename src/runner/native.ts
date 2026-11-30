@@ -708,6 +708,7 @@ export function nativeHost(
   repository: TaskRepository,
   dependencies: NativeInboxDependencies = nativeInboxDependencies,
 ): RunnerHost & {
+  connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
   retainedInputID(sessionID: string): Promise<string | undefined>
   nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
   messages: HostMessageClient
@@ -789,11 +790,16 @@ export function nativeHost(
     },
   }
   const host: RunnerHost & {
+    connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
     retainedInputID(sessionID: string): Promise<string | undefined>
     nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
     messages: HostMessageClient
     message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
   } = {
+    async connected(operation) {
+      const client = await connectedClient()
+      return runNative(client, () => operation(client))
+    },
     messages,
     retainedInputID,
     nativeProjectCanonicalDirectory,

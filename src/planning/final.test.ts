@@ -74,9 +74,13 @@ function fixture() {
       }
     },
     async interrupt() {},
+    async stop() {
+      return true
+    },
   }
   let t = 1
   const reviews = new PlanningReviews({
+    scope: { databasePath: repository.path, projectDirectory: repository.projectDirectory },
     store,
     host,
     now: () => t++,
@@ -140,7 +144,7 @@ test("a final-pass question reaches the owner batch, and finalize makes the plan
     f.call,
   )
   expect(resolved.ownerBatch).toBe("1. What counts as done? — readiness, a.acceptance")
-  const done = f.drafts.call(
+  const done = await f.drafts.call(
     PlanDraftInput.parse({ action: "finalize", planningID: PID, body: f.body("Do it well.") }),
     f.call,
   )
@@ -149,7 +153,7 @@ test("a final-pass question reaches the owner batch, and finalize makes the plan
   expect(done.breakdown.endsWith('Final r2 — tasking next. Reply "stop" to keep it open.')).toBe(
     true,
   )
-  const edited = f.drafts.call(
+  const edited = await f.drafts.call(
     PlanDraftInput.parse({
       action: "store",
       planningID: PID,

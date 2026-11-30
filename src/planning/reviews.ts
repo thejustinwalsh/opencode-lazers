@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto"
+import { realpathSync } from "node:fs"
+import { sharedInFlight } from "../core/process-shared.ts"
 import {
   parsePlanningResult,
   type FindingSeverity,
@@ -6,6 +8,7 @@ import {
 } from "./contract.ts"
 import { PlanningBody, type Validation } from "./draft.ts"
 import { pathCheck } from "./checks.ts"
+import { privacyStats, safeText } from "../trajectory/privacy.ts"
 import type { ModelRef, PlanningHost } from "./host.ts"
 import { planningReviewMessage } from "./prompt.ts"
 import { planningHostID } from "./register.ts"
@@ -56,6 +59,7 @@ export type ReviewResult = {
 type RepoMapFacts = { text: string; hash: string; tokens: number; paths: ReadonlySet<string> }
 
 export type PlanningReviewsDeps = {
+  scope: { databasePath: string; projectDirectory: string }
   store: PlanningStore
   host: PlanningHost
   now: () => number
@@ -115,8 +119,21 @@ export class PlanningReviews {
   private readonly prompted = new Set<string>()
   private readonly seenUpdate = new Map<string, number>()
   private readonly maps = new Map<string, RepoMapFacts>()
+  private readonly advancing = sharedInFlight<ReviewRow>("planning-reviews.advancing")
+  private readonly scope: string
+  /** Delivery deduplication only; recovery continues against current stored runs. */
+  private readonly hostErrorNotices = new Map<string, { text: string; id: string; sent: boolean }>()
 
-  constructor(private readonly deps: PlanningReviewsDeps) {}
+  constructor(private readonly deps: PlanningReviewsDeps) {
+    this.scope = JSON.stringify([
+      realpathSync(deps.scope.databasePath),
+      realpathSync(deps.scope.projectDirectory),
+    ])
+  }
+
+  private advancementKey(reviewID: string) {
+    return `${this.scope}:${reviewID}`
+  }
 
   private selection(review: ReviewRow): ReviewSelection {
     return JSON.parse(review.selectionJson) as ReviewSelection
@@ -233,13 +250,32 @@ export class PlanningReviews {
   }
 
   /** One step for every agent of the review; safe to call from `run` and `tick` at once. */
-  async advance(reviewID: string): Promise<ReviewRow> {
+  advance(reviewID: string): Promise<ReviewRow> {
+    const key = this.advancementKey(reviewID)
+    const current = this.advancing.get(key)
+    if (current) return current
+    // Publish ownership before a host hook can re-enter cancellation or advancement.
+    const next = Promise.resolve().then(() => this.advanceOnce(reviewID))
+    this.advancing.set(key, next)
+    const release = () => {
+      if (this.advancing.get(key) === next) this.advancing.delete(key)
+    }
+    void next.then(release, release)
+    return next
+  }
+
+  private async advanceOnce(reviewID: string): Promise<ReviewRow> {
     const { store } = this.deps
     const review = store.review(reviewID)
     if (!review || review.settledAt) return review!
     const agents = [...new Set(store.runs(reviewID).map((run) => run.agent))]
-    await Promise.all(agents.map((agent) => this.advanceAgent(review, agent)))
-    if (this.allSettled(reviewID)) this.settle(review)
+    const advanced = await Promise.allSettled(
+      agents.map((agent) => this.advanceAgent(review, agent)),
+    )
+    const stopped = await this.stopCancelled(review)
+    const failure = advanced.find((result) => result.status === "rejected")
+    if (failure?.status === "rejected") throw failure.reason
+    if (stopped && this.allSettled(reviewID)) this.settle(review)
     return store.review(reviewID)!
   }
 
@@ -268,10 +304,43 @@ export class PlanningReviews {
       }
       if (run.state === "starting") await this.startRun(review, run)
       run = this.latest(review.id, agent)
-      if (run.state === "starting" || run.state === "running") await this.observeRun(review, run)
-    } catch {
-      // A host failure is retried on the next step; the run ends on the host's own outcome or a
-      // lost session, never on elapsed time.
+      if (run.state === "starting" || run.state === "running") {
+        this.deps.store.patchRun(run.id, { reason: null }, run.state)
+        await this.observeRun(review, run)
+      }
+    } catch (error) {
+      const current = this.deps.store.run(run.id)
+      // A concurrent cancellation or completed child remains authoritative.
+      if (
+        !current ||
+        current.state === "cancelled" ||
+        current.state === "reviewed" ||
+        this.latest(review.id, agent).id !== run.id
+      )
+        return
+      const raw =
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : typeof error === "object" &&
+                error !== null &&
+                "message" in error &&
+                typeof error.message === "string"
+              ? error.message
+              : "Planning host request failed"
+      const reason = safeText(raw, privacyStats(), Number.MAX_SAFE_INTEGER)
+      if (
+        (current.state === "starting" || current.state === "running") &&
+        !this.deps.store.patchRun(current.id, { reason }, current.state)
+      )
+        return
+      // Keep the same child/input for uncertain admission. Return control instead of silently
+      // holding the caller; the existing background participant can also recover the same run.
+      throw new Error(
+        `Planning review ${review.id}, ${agent}: ${reason}. Inspect session ${current.sessionId}, correct the reported cause, then call lz-plan-review with planningID ${review.planningId} and stage ${review.stage} to continue this review.`,
+        { cause: error },
+      )
     }
   }
 
@@ -307,12 +376,18 @@ export class PlanningReviews {
         title: this.deps.title(run.agent as AgentID, review.revision),
       })
     if (!this.prompted.has(run.id)) {
+      if (store.run(run.id)?.state !== "starting") return
+      const text = await this.message(review, run)
+      if (store.run(run.id)?.state !== "starting") return
+      // advanceOnce reconciles cancelled children after either admission outcome. Its review
+      // stays open until that native stop settles, including after a lost acknowledgement.
       await host.prompt({
         sessionID: run.sessionId!,
         messageID: run.promptMessageId!,
-        text: await this.message(review, run),
+        text,
         directory: selection.directory,
       })
+      if (store.run(run.id)?.state === "cancelled") return
       this.prompted.add(run.id)
       store.patchRun(run.id, { lastActivityAt: now() })
     }
@@ -400,7 +475,7 @@ export class PlanningReviews {
       if (result.agent !== run.agent) throw new Error(`reply is from ${result.agent}`)
       store.moveRun(run.id, "running", "reviewed", {
         ...facts,
-        ...(result.status === "not-run" ? { reason: result.reason } : {}),
+        reason: result.status === "not-run" ? result.reason : null,
       })
     } catch (error) {
       store.moveRun(run.id, "running", "failed", {
@@ -463,17 +538,21 @@ export class PlanningReviews {
         : {}),
     })
     this.maps.delete(review.id)
+    this.hostErrorNotices.delete(review.id)
   }
 
-  /** Interrupts the children, ends their runs `cancelled`, and settles the review. */
+  /**
+   * `cancelled` records the child's final result and forbids further launch. The review's
+   * existing unsettled row retains its native stop obligation until current input/activity
+   * settles. Neither a late admission nor a failed stop can turn that intent into success.
+   */
   async cancel(reviewID: string, reason: string): Promise<void> {
-    const { store, host, now } = this.deps
+    const { store, now } = this.deps
     const review = store.review(reviewID)
-    if (!review || review.settledAt) return
+    if (!review) return
     for (const agent of new Set(store.runs(reviewID).map((run) => run.agent))) {
       const latest = this.latest(reviewID, agent)
       if (latest.state === "starting" || latest.state === "running") {
-        if (latest.sessionId) await host.interrupt(latest.sessionId).catch(() => undefined)
         store.moveRun(latest.id, latest.state, "cancelled", { reason, endedAt: now() })
       } else if (latest.state === "failed" && latest.attempt === 1) {
         // The retry that would have followed never starts.
@@ -489,13 +568,88 @@ export class PlanningReviews {
         })
       }
     }
-    await this.advance(reviewID)
+    const stopped = await this.stopCancelled(review)
+    // An in-flight create/prompt may itself be awaiting this cancellation. Do not join it or
+    // settle ahead of its admission; advanceOnce will reconcile its current cancelled children.
+    if (!this.advancing.has(this.advancementKey(reviewID)) && stopped && this.allSettled(reviewID))
+      this.settle(review)
+  }
+
+  private async stopCancelled(review: ReviewRow): Promise<boolean> {
+    const { store, host } = this.deps
+    const cancelled = [...new Set(store.runs(review.id).map((run) => run.agent))]
+      .map((agent) => this.latest(review.id, agent))
+      .filter((run) => run.state === "cancelled")
+    const results = await Promise.allSettled(
+      cancelled.map(async (run) => {
+        const reason = run.reason?.split("\nNative stop:")[0] ?? "cancelled"
+        try {
+          const stopped =
+            !run.sessionId ||
+            !run.promptMessageId ||
+            (await host.stop(run.sessionId, run.promptMessageId))
+          store.patchRun(
+            run.id,
+            {
+              reason: stopped
+                ? reason
+                : `${reason}\nNative stop: waiting for its execution to settle`,
+            },
+            "cancelled",
+          )
+          return stopped
+        } catch (error) {
+          const detail = safeText(
+            error instanceof Error ? error.message : String(error),
+            privacyStats(),
+            Number.MAX_SAFE_INTEGER,
+          )
+          store.patchRun(run.id, { reason: `${reason}\nNative stop: ${detail}` }, "cancelled")
+          throw new Error(
+            `Planning review ${review.id}: could not stop cancelled child ${run.sessionId} (input ${run.promptMessageId}): ${detail}. Its open review retries this native stop in the background. An abandoned plan can retry now with lz-plan-draft abandon for planningID ${review.planningId}.`,
+            { cause: error },
+          )
+        }
+      }),
+    )
+    const failure = results.find((result) => result.status === "rejected")
+    if (failure?.status === "rejected") {
+      await this.notifyHostError(review, failure.reason)
+      throw failure.reason
+    }
+    return results.every((result) => result.status === "fulfilled" && result.value)
   }
 
   /** Cancels every open review of a plan: it was abandoned or tasked. */
   async cancelForPlanning(planningID: string, reason: string): Promise<void> {
+    const failures: unknown[] = []
     for (const review of this.deps.store.reviews(planningID))
-      if (!review.settledAt) await this.cancel(review.id, reason)
+      if (!review.settledAt)
+        await this.cancel(review.id, reason).catch((error: unknown) => failures.push(error))
+    if (failures.length) throw failures[0]
+  }
+
+  private async notifyHostError(review: ReviewRow, error: unknown) {
+    const text =
+      error instanceof Error
+        ? error.message
+        : "Planning review could not advance; inspect its recorded error and continue with lz-plan-review."
+    let notice = this.hostErrorNotices.get(review.id)
+    if (notice?.text !== text) {
+      notice = { text, id: messageID(), sent: false }
+      this.hostErrorNotices.set(review.id, notice)
+    }
+    if (notice.sent) return
+    await this.deps
+      .notify(
+        this.selection(review).parentSessionID,
+        notice.id,
+        `[lz-notice kind=planning-review plan=${review.planningId} v=${review.revision}]\n${text}`,
+      )
+      .then(() => {
+        notice.sent = true
+      })
+      .catch(() => undefined)
   }
 
   /** Advances open reviews no live caller holds, and reports each settled one once. */
@@ -503,8 +657,15 @@ export class PlanningReviews {
     const { store, now, notify } = this.deps
     // Nothing open and nothing to report: one probe and stop.
     if (!store.hasOpenReviewWork()) return
-    for (const review of store.unsettledReviews())
-      if (!this.live.has(review.id)) await this.advance(review.id).catch(() => undefined)
+    for (const review of store.unsettledReviews()) {
+      if (this.live.has(review.id)) continue
+      try {
+        await this.advance(review.id)
+        this.hostErrorNotices.delete(review.id)
+      } catch (error) {
+        await this.notifyHostError(review, error)
+      }
+    }
     for (const review of store.reviewsToNotify()) {
       if (this.live.has(review.id)) continue
       if (!store.claimNotice(review.id, now())) continue

@@ -312,6 +312,7 @@ export default Plugin.define({
         repository,
         agentRoutes,
         core.host.messages,
+        core.host,
       )
       yield* registerPlanningReviewTicks(planningReviews, repository.projectDirectory)
       yield* sectionEffect("setup:PlanningTools", () =>
@@ -319,11 +320,8 @@ export default Plugin.define({
           const store = new PlanningStore(repository)
           yield* registerPlanningTools(
             ctx,
-            new PlanDrafts(
-              repository,
-              projectID,
-              Date.now,
-              (planningID, reason) => void planningReviews.cancelForPlanning(planningID, reason),
+            new PlanDrafts(repository, projectID, Date.now, (planningID, reason) =>
+              planningReviews.cancelForPlanning(planningID, reason),
             ),
           )
           yield* registerPlanResolveTool(

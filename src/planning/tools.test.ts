@@ -73,9 +73,9 @@ const stored = (r: PlanDraftResult) => {
   return r
 }
 
-test("a first store creates the plan in drafted at revision 1 with the exact breakdown", () => {
+test("a first store creates the plan in drafted at revision 1 with the exact breakdown", async () => {
   const { run } = fixture()
-  const result = stored(run({ action: "store", body: body() }))
+  const result = stored(await run({ action: "store", body: body() }))
   expect(result).toMatchObject({ revision: 1, state: "drafted" })
   expect(result.breakdown).toBe(
     [
@@ -94,75 +94,77 @@ test("a first store creates the plan in drafted at revision 1 with the exact bre
   expect(result.validation.drafts["plan-link"]?.length).toBeGreaterThan(0)
 })
 
-test("a stale revision conflicts and a revise without one is refused", () => {
+test("a stale revision conflicts and a revise without one is refused", async () => {
   const { run } = fixture()
-  const first = stored(run({ action: "store", body: body() }))
+  const first = stored(await run({ action: "store", body: body() }))
   const second = stored(
-    run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
+    await run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
   )
   expect(second.revision).toBe(2)
   expect(
-    run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
+    await run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
   ).toEqual({ status: "conflict", currentRevision: 2 })
-  expect(run({ action: "store", planningID: first.planningID, body: body() })).toMatchObject({
+  expect(await run({ action: "store", planningID: first.planningID, body: body() })).toMatchObject({
     status: "invalid",
   })
 })
 
-test("storing in ready returns the plan to drafted", () => {
+test("storing in ready returns the plan to drafted", async () => {
   const { run, drafts } = fixture()
-  const first = stored(run({ action: "store", body: body() }))
+  const first = stored(await run({ action: "store", body: body() }))
   drafts.store.move(first.planningID, "in-review")
   drafts.store.move(first.planningID, "questions-open")
   drafts.store.move(first.planningID, "final-review")
-  expect(run({ action: "finalize", planningID: first.planningID })).toMatchObject({
+  expect(await run({ action: "finalize", planningID: first.planningID })).toMatchObject({
     status: "stored",
     state: "ready",
   })
   const edited = stored(
-    run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
+    await run({ action: "store", planningID: first.planningID, expectedRevision: 1, body: body() }),
   )
   expect(edited.state).toBe("drafted")
 })
 
-test("an abandoned plan refuses a store; two plans in a session stay independent", () => {
+test("an abandoned plan refuses a store; two plans in a session stay independent", async () => {
   const { run } = fixture()
-  const a = stored(run({ action: "store", body: body() }))
-  const b = stored(run({ action: "store", body: body() }))
+  const a = stored(await run({ action: "store", body: body() }))
+  const b = stored(await run({ action: "store", body: body() }))
   expect(a.planningID).not.toBe(b.planningID)
   expect(a.link).not.toBe(b.link)
-  expect(run({ action: "abandon", planningID: a.planningID, reason: "owner dropped it" })).toEqual({
+  expect(
+    await run({ action: "abandon", planningID: a.planningID, reason: "owner dropped it" }),
+  ).toEqual({
     status: "abandoned",
     planningID: a.planningID,
   })
   expect(
-    run({ action: "store", planningID: a.planningID, expectedRevision: 1, body: body() }),
+    await run({ action: "store", planningID: a.planningID, expectedRevision: 1, body: body() }),
   ).toEqual({
     status: "invalid",
     errors: [{ path: "planningID", message: "plan is abandoned; start a new plan" }],
   })
 })
 
-test("the first store of a session carries the runbook and the next only a pointer", () => {
+test("the first store of a session carries the runbook and the next only a pointer", async () => {
   const { drafts } = fixture()
   const input = PlanDraftInput.parse({ action: "store", body: body() })
   const first = new Delivery("s1")
-  const one = stored(drafts.call(input, { sessionID: "s1" }, first))
+  const one = stored(await drafts.call(input, { sessionID: "s1" }, first))
   first.commit()
-  const two = stored(drafts.call(input, { sessionID: "s1" }, new Delivery("s1")))
+  const two = stored(await drafts.call(input, { sessionID: "s1" }, new Delivery("s1")))
   expect(one.runbook).toBe(runbook("planning-show"))
   expect(two.runbook).toBe(pointer("planning-show"))
 })
 
-test("guide show returns the runbook; a plan of another project is invisible", () => {
+test("guide show returns the runbook; a plan of another project is invisible", async () => {
   const { run, repository } = fixture()
-  expect(run({ action: "guide", topic: "show" })).toMatchObject({
+  expect(await run({ action: "guide", topic: "show" })).toMatchObject({
     guidance: runbook("planning-show"),
   })
-  const first = stored(run({ action: "store", body: body() }))
+  const first = stored(await run({ action: "store", body: body() }))
   const other = new PlanDrafts(repository, "other")
   expect(
-    other.call(
+    await other.call(
       PlanDraftInput.parse({ action: "abandon", planningID: first.planningID, reason: "x" }),
       {
         sessionID: "s1",
@@ -171,9 +173,9 @@ test("guide show returns the runbook; a plan of another project is invisible", (
   ).toMatchObject({ status: "invalid" })
 })
 
-test("evidence returns the owner's answer about a draft", () => {
+test("evidence returns the owner's answer about a draft", async () => {
   const { run, drafts } = fixture()
-  const plan = stored(run({ action: "store", body: body() }))
+  const plan = stored(await run({ action: "store", body: body() }))
   drafts.store.addFinding({
     id: "f1",
     planningId: plan.planningID,
@@ -196,14 +198,18 @@ test("evidence returns the owner's answer about a draft", () => {
     route: "owner-answered",
     answer: "Yes, include src/planning/render.ts",
   })
-  const result = run({ action: "evidence", planningID: plan.planningID, draftID: "breakdown" })
+  const result = await run({
+    action: "evidence",
+    planningID: plan.planningID,
+    draftID: "breakdown",
+  })
   if (result.status !== "evidence") throw new Error("not evidence")
   expect(result.evidence).toHaveLength(1)
   expect(result.evidence[0]).toContain("Yes, include src/planning/render.ts")
   expect(result.evidence[0]).toStartWith("Planning critic on write-scope:")
 })
 
-test("an architect pick is recorded on the decision the plan answers", () => {
+test("an architect pick is recorded on the decision the plan answers", async () => {
   const { run, drafts, repository } = fixture()
   drafts.store.recordDecision({
     id: "d1",
@@ -216,7 +222,7 @@ test("an architect pick is recorded on the decision the plan answers", () => {
     status: "unavailable",
   })
   const plan = stored(
-    run({
+    await run({
       action: "store",
       decisionMessageID: "m1",
       architectPick: { size: "a few tasks", agents: ["grounding"] },
@@ -233,10 +239,44 @@ test("an architect pick is recorded on the decision the plan answers", () => {
   expect(PlanningBody.safeParse(body()).success).toBe(true)
 })
 
-test("every guide topic returns its runbook", () => {
+test("abandon awaits cancellation errors and a repeated abandon retries the same plan", async () => {
+  const { repository, run } = fixture()
+  const plan = stored(await run({ action: "store", body: body() }))
+  const pending = Promise.withResolvers<void>()
+  let attempts = 0
+  const drafts = new PlanDrafts(repository, "proj", Date.now, () => {
+    attempts++
+    return attempts === 1 ? pending.promise : Promise.resolve()
+  })
+  let finished = false
+  const first = drafts.call(
+    { action: "abandon", planningID: plan.planningID, reason: "Dropped" },
+    { sessionID: "s1" },
+  )
+  const observed = first.then(
+    () => {
+      finished = true
+    },
+    (error: unknown) => error,
+  )
+  await Promise.resolve()
+  expect(finished).toBe(false)
+  expect(drafts.store.planning(plan.planningID)!.state).toBe("abandoned")
+  pending.reject(new Error("Native stop refused"))
+  expect(await observed).toBeInstanceOf(Error)
+  expect(
+    await drafts.call(
+      { action: "abandon", planningID: plan.planningID, reason: "Dropped" },
+      { sessionID: "s1" },
+    ),
+  ).toEqual({ status: "abandoned", planningID: plan.planningID })
+  expect(attempts).toBe(2)
+})
+
+test("every guide topic returns its runbook", async () => {
   const { run } = fixture()
   for (const topic of ["draft", "show", "resolve", "brainstorm"] as const)
-    expect(run({ action: "guide", topic })).toMatchObject({
+    expect(await run({ action: "guide", topic })).toMatchObject({
       guidance: runbook(`planning-${topic}` as never),
     })
 })

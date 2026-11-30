@@ -26,7 +26,7 @@ export type ViewQuestion = {
 }
 export type ViewAgent = {
   agent: string
-  status: "running" | "reviewed" | "not-run"
+  status: "starting" | "running" | "reviewed" | "not-run"
   attempts: number
   tokens: number
   durationMs: number
@@ -133,7 +133,7 @@ export function planningViewModel(view: PlanningView): Section[] {
       } ${agent.attempts === 1 ? "attempt" : "attempts"} · ${agent.tokens.toLocaleString(
         "en-US",
       )} tokens · ${duration(agent.durationMs)}${agent.reason ? ` · ${agent.reason}` : ""}`,
-      ...(agent.status === "not-run" ? { tone: "warn" as const } : {}),
+      ...(agent.status === "not-run" || agent.reason ? { tone: "warn" as const } : {}),
     }))
     if (review.costUSD !== undefined) rows.push({ text: `Cost: $${review.costUSD.toFixed(2)}` })
     sections.push({

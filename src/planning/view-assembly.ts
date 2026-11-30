@@ -116,8 +116,10 @@ function agentOf(agent: string, runs: StoredRun[]): ViewAgent {
       ? "reviewed"
       : latest.state === "failed" || latest.state === "cancelled"
         ? "not-run"
-        : "running"
-  const reason = status === "reviewed" || status === "running" ? undefined : latest.reason
+        : latest.state === "starting"
+          ? "starting"
+          : "running"
+  const reason = status === "reviewed" ? undefined : latest.reason
   return {
     agent,
     status,

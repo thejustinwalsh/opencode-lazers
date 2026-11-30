@@ -15,9 +15,12 @@ import { deciderFor, localDecider, type ExternalGenerate } from "./decision/deci
 import { PlanningDecisions } from "./decision/step.ts"
 import { currentRepoMap } from "../context/repo-map-store.ts"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
-import { sharedScheduler } from "../runner/scheduler-coordinator.ts"
+import {
+  PROJECT_RECONCILIATION_INTERVAL_MS,
+  sharedScheduler,
+} from "../runner/scheduler-coordinator.ts"
 import { mapPathsOf } from "./checks.ts"
-import { planningHost, planningModel } from "./host.ts"
+import { planningHost, planningModel, type PlanningNative } from "./host.ts"
 import { PlanningReviews } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
 import { PlanningStore } from "./store.ts"
@@ -148,10 +151,12 @@ export function createPlanningReviews(
   repository: TaskRepository,
   routes: AgentRouteReader | undefined,
   messages: HostMessageClient,
+  native: PlanningNative,
 ): PlanningReviews {
   return new PlanningReviews({
+    scope: { databasePath: repository.path, projectDirectory: repository.projectDirectory },
     store: new PlanningStore(repository),
-    host: planningHost(ctx, messages),
+    host: planningHost(ctx, messages, native),
     now: Date.now,
     mapFor: async (directory) => {
       const map = await currentRepoMap(repository, directory, repository.projectDirectory)
@@ -182,7 +187,7 @@ export function registerPlanningReviewTicks(reviews: PlanningReviews, projectDir
   return Effect.acquireRelease(
     Effect.sync(() =>
       sharedScheduler.register(JSON.stringify(["planning", projectDirectory]), {
-        intervalMs: 1_000,
+        intervalMs: PROJECT_RECONCILIATION_INTERVAL_MS,
         run: () => reviews.tick(),
         onError: () => undefined,
       }),
