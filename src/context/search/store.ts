@@ -204,31 +204,76 @@ export class ContextSourceSearchStore {
   }
 
   private prune(db: Database, protectedFactID: string): void {
-    const indexes = db
-      .query<{ fact_id: string; symbol_count: number; fact_bytes: number }, [string]>(
-        `SELECT fact_id,symbol_count,fact_bytes FROM context_source_search_indexes
-         WHERE project_directory=? ORDER BY last_used_at DESC,fact_id DESC`,
+    const protectedRow = db
+      .query<{ symbol_count: number; fact_bytes: number }, [string, string]>(
+        `SELECT symbol_count,fact_bytes FROM context_source_search_indexes
+         WHERE project_directory=? AND fact_id=?`,
       )
-      .all(this.repository.projectDirectory)
-    const protectedRow = indexes.find((row) => row.fact_id === protectedFactID)
+      .get(this.repository.projectDirectory, protectedFactID)
     let retainedIndexes = protectedRow ? 1 : 0
     let retainedSymbols = protectedRow?.symbol_count ?? 0
     let retainedBytes = protectedRow?.fact_bytes ?? 0
-    for (const row of indexes) {
-      if (row.fact_id === protectedFactID) continue
-      if (
-        retainedIndexes < MAX_INDEXES &&
-        retainedSymbols + row.symbol_count <= MAX_STORED_SYMBOLS &&
-        retainedBytes + row.fact_bytes <= MAX_STORED_FACT_BYTES
-      ) {
-        retainedIndexes++
-        retainedSymbols += row.symbol_count
-        retainedBytes += row.fact_bytes
-        continue
+    let cursor: { lastUsedAt: number; factID: string } | undefined
+    while (true) {
+      const rows = cursor
+        ? db
+            .query<
+              {
+                fact_id: string
+                symbol_count: number
+                fact_bytes: number
+                last_used_at: number
+              },
+              [string, number, number, string, number]
+            >(
+              `SELECT fact_id,symbol_count,fact_bytes,last_used_at
+               FROM context_source_search_indexes
+               WHERE project_directory=? AND
+                 (last_used_at < ? OR (last_used_at = ? AND fact_id < ?))
+               ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
+            )
+            .all(
+              this.repository.projectDirectory,
+              cursor.lastUsedAt,
+              cursor.lastUsedAt,
+              cursor.factID,
+              MAX_PAGE,
+            )
+        : db
+            .query<
+              {
+                fact_id: string
+                symbol_count: number
+                fact_bytes: number
+                last_used_at: number
+              },
+              [string, number]
+            >(
+              `SELECT fact_id,symbol_count,fact_bytes,last_used_at
+               FROM context_source_search_indexes
+               WHERE project_directory=?
+               ORDER BY last_used_at DESC,fact_id DESC LIMIT ?`,
+            )
+            .all(this.repository.projectDirectory, MAX_PAGE)
+      if (rows.length === 0) break
+      for (const row of rows) {
+        cursor = { lastUsedAt: row.last_used_at, factID: row.fact_id }
+        if (row.fact_id === protectedFactID) continue
+        if (
+          retainedIndexes < MAX_INDEXES &&
+          retainedSymbols + row.symbol_count <= MAX_STORED_SYMBOLS &&
+          retainedBytes + row.fact_bytes <= MAX_STORED_FACT_BYTES
+        ) {
+          retainedIndexes++
+          retainedSymbols += row.symbol_count
+          retainedBytes += row.fact_bytes
+        } else {
+          db.query(
+            `DELETE FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?`,
+          ).run(this.repository.projectDirectory, row.fact_id)
+        }
       }
-      db.query(
-        `DELETE FROM context_source_search_indexes WHERE project_directory=? AND fact_id=?`,
-      ).run(this.repository.projectDirectory, row.fact_id)
+      if (rows.length < MAX_PAGE) break
     }
   }
 }
