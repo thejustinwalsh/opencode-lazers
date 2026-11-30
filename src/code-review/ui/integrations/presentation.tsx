@@ -1,4 +1,4 @@
-import { Show } from "solid-js"
+import { For, Show } from "solid-js"
 import type { CodeReviewIntegratedComparison } from "../../integrations/contract.ts"
 import type { IntegrationTarget } from "../transport.ts"
 import { planScopeSummary } from "./plan-scope.ts"
@@ -81,6 +81,41 @@ export function IntegratedTargetLine(props: { result: CodeReviewIntegratedCompar
       <Show when={integration().lineage === "uncertain"}>
         <span> · lineage uncertain</span>
       </Show>
+      <details>
+        <summary>Integration provenance</summary>
+        <div class="lz-review-mono">Integration {integration().id}</div>
+        <Show when={target()}>
+          {(value) => (
+            <div>
+              Target {value().branch} · {value().id}
+            </div>
+          )}
+        </Show>
+        <Show when={integration().targetBeforeRevision}>
+          {(value) => <div>Target before {value()}</div>}
+        </Show>
+        <Show when={integration().targetAfterRevision}>
+          {(value) => <div>Target after {value()}</div>}
+        </Show>
+        <Show when={integration().attemptID}>{(value) => <div>Source attempt {value()}</div>}</Show>
+        <Show when={integration().sourceArtifactRevision}>
+          {(value) => <div>Source artifact {value()}</div>}
+        </Show>
+        <Show when={integration().sourceBaseRevision}>
+          {(value) => <div>Source base {value()}</div>}
+        </Show>
+        <Show when={integration().sourceWorkspaceID}>
+          {(value) => <div>Source workspace {value()}</div>}
+        </Show>
+        <Show when={integration().batch}>
+          {(batch) => (
+            <div>
+              Shared batch {batch().batchID}; landed changes are not exclusive authorship.
+              <For each={batch().taskIDs}>{(id) => <div>Task {id}</div>}</For>
+            </div>
+          )}
+        </Show>
+      </details>
     </div>
   )
 }
@@ -96,7 +131,7 @@ export function PlanTargetLine(props: {
     <div
       class="lz-review-target lz-review-plan-target"
       aria-label="Plan and pull request scope"
-      title="The comparison follows the selected local target branch. A pull request link is metadata, not a remote-head observation."
+      title="A pull request link is metadata, not a remote-head observation."
     >
       <span class="lz-review-plan-target-summary" role="status">
         {planScopeSummary(association(), props.loading, props.error)}

@@ -3,6 +3,7 @@ import type { CodeReviewReviewedBaseline } from "../../contract.ts"
 import type { CodeReviewIntegration } from "../../integrations/contract.ts"
 import type { ReviewIntegrationsTransport } from "./transport.ts"
 import { sinceLandedHeadChoices } from "./since-heads.ts"
+import { integrationLabel } from "./label.ts"
 
 const taskID = "11111111-1111-4111-8111-111111111111"
 const planID = "22222222-2222-4222-8222-222222222222"
@@ -114,7 +115,7 @@ test("Since head choices use only later proven integrations on the reviewed targ
   expect(choices).toEqual([
     {
       value: `integration:${later.id}`,
-      label: `Landed · feature/since · PR #42 · ${baseHead.slice(0, 7)} → ${nextHead.slice(0, 7)}`,
+      label: integrationLabel(later),
     },
   ])
 })
