@@ -3,7 +3,16 @@ import { readdirSync, readFileSync } from "node:fs"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { Delivery, GuidanceLedger, guidanceLedgerFor, pointer, runbook, runbooks } from "./index.ts"
+import {
+  Delivery,
+  GuidanceLedger,
+  guidanceLedgerFor,
+  installGuidanceSchema,
+  pointer,
+  runbook,
+  runbooks,
+} from "./index.ts"
+import type { HostMessageClient } from "../core/host-messages.ts"
 import { FallowAcceptance } from "../audit/contract.ts"
 import { coalescedOutcomeText, outcomeText } from "../runner/outcome.ts"
 import { divergenceReason } from "../runner/scope.ts"
@@ -107,21 +116,41 @@ test("the suppression runbook rides the first suppression notice of a plan and a
   ).toContain(runbook("fallow-suppressions"))
 })
 
-test("durable delivery knowledge survives a repository reopen and resets at a context boundary", () => {
+test("durable delivery knowledge survives restart and follows the native context boundary", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lazers-guidance-ledger-"))
   const path = join(directory, "tasks.sqlite")
   const firstRepository = new TaskRepository(path, directory)
-  firstRepository.atomic((db) =>
-    db.exec(`
-      CREATE TABLE transcript_sessions (
-        session_id TEXT PRIMARY KEY, compactions INTEGER NOT NULL,
-        last_compaction_at INTEGER, read_state TEXT NOT NULL
-      );
-      INSERT INTO transcript_sessions(session_id,compactions,last_compaction_at,read_state)
-        VALUES('architect-1',0,NULL,'available');
-    `),
-  )
+  firstRepository.atomic((db) => {
+    installGuidanceSchema(db)
+    db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(
+      "architect-1",
+      0,
+      "none",
+    )
+    db.query("INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?)").run(
+      "late-session",
+      0,
+      "none",
+    )
+  })
+  let boundary = "none"
+  const nativeRequests: unknown[] = []
+  const native = {
+    message: {
+      list: async (input: unknown) => {
+        nativeRequests.push(input)
+        return {
+          data:
+            boundary === "none"
+              ? []
+              : [{ id: boundary, type: "compaction", time: { created: 42 } }],
+          cursor: {},
+        }
+      },
+    },
+  } as unknown as HostMessageClient
   const first = guidanceLedgerFor(firstRepository)
+  await first.refreshNativeBoundaries(native)
   const delivery = new Delivery("architect-1", first)
   expect(delivery.once("project-setup")).toBe(runbook("project-setup"))
   delivery.commit()
@@ -131,25 +160,38 @@ test("durable delivery knowledge survives a repository reopen and resets at a co
   const reopened = new GuidanceLedger(reopenedRepository)
   const secondRepository = new TaskRepository(path, directory)
   const secondView = new GuidanceLedger(secondRepository)
+  await reopened.refreshNativeBoundaries(native)
+  await secondView.refreshNativeBoundaries(native)
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
-  reopened.clearSession("architect-1")
+  // A second ledger observes the DB boundary after the first facade handles native compaction.
+  reopened.clearSession("architect-1", "compaction-1")
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(runbook("project-setup"))
   expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
     runbook("project-setup"),
   )
-  secondRepository.atomic((db) =>
-    db
-      .query(
-        "UPDATE transcript_sessions SET compactions=1,last_compaction_at=42 WHERE session_id=?",
-      )
-      .run("architect-1"),
+  // A service restart reads the native compaction message, not our stale projection.
+  boundary = "compaction-2"
+  const afterOfflineCompaction = new GuidanceLedger(secondRepository)
+  await afterOfflineCompaction.refreshNativeBoundaries(native)
+  expect(new Delivery("architect-1", afterOfflineCompaction).once("project-setup")).toBe(
+    runbook("project-setup"),
   )
   expect(
-    new Delivery("architect-1", new GuidanceLedger(secondRepository)).once("project-setup"),
-  ).toBe(runbook("project-setup"))
+    nativeRequests.every((input) => {
+      const request = input as { type?: unknown; order?: unknown; limit?: unknown }
+      return request.type === "compaction" && request.order === "desc" && request.limit === 1
+    }),
+  ).toBe(true)
+  const unavailable = new GuidanceLedger(secondRepository)
+  await unavailable.refreshNativeBoundaries({
+    message: { list: async () => Promise.reject(new Error("host unavailable")) },
+  } as unknown as HostMessageClient)
+  expect(new Delivery("architect-1", unavailable).once("project-setup")).toBe(
+    runbook("project-setup"),
+  )
   const delayed = new Delivery("late-session", reopened)
   expect(delayed.once("project-setup")).toBe(runbook("project-setup"))
-  reopened.clearSession("late-session")
+  reopened.clearSession("late-session", "compaction-late")
   delayed.commit()
   expect(new Delivery("late-session", secondView).once("project-setup")).toBe(
     runbook("project-setup"),

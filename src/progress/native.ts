@@ -369,7 +369,7 @@ async function dispatchNativeEvent(
   hub: EventHub,
   leader: HubMember,
   event: unknown,
-  contextReplaced?: (sessionID: string) => void,
+  contextReplaced?: (sessionID: string, boundary?: string) => void,
 ) {
   const rawType = object(event)?.type
   const type = typeof rawType === "string" ? rawType : undefined
@@ -385,7 +385,10 @@ async function dispatchNativeEvent(
     endObservedSession(sessionID)
     endStalenessSession(sessionID)
   }
-  if (sessionID && type === "session.compaction.ended") contextReplaced?.(sessionID)
+  if (sessionID && type === "session.compaction.ended") {
+    const id = object(event)?.id
+    contextReplaced?.(sessionID, typeof id === "string" ? id : undefined)
+  }
   if (sessionID) leader.reconstruction.changed(sessionID)
   try {
     let toolSession = false
@@ -410,9 +413,11 @@ export function registerProgress(
   sourceChanged: ((sessionID?: string, eventType?: string) => void) | undefined,
   workerIdle: (() => void) | undefined,
   messages: HostMessageClient,
-  contextReplaced?: (sessionID: string) => void,
+  contextReplaced?: (sessionID: string, boundary?: string) => void,
+  refreshBoundaries?: () => Promise<void>,
 ) {
   return Effect.gen(function* () {
+    if (refreshBoundaries) yield* Effect.promise(refreshBoundaries)
     const listenerID = crypto.randomUUID()
     let observing = true
     let sourceStreamGap = false

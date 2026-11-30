@@ -14,6 +14,7 @@ import workerConcerns from "./worker-concerns.md" with { type: "text" }
 import workerTakeoverNotice from "./worker-takeover-notice.md" with { type: "text" }
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../storage.ts"
+import type { HostMessageClient } from "../core/host-messages.ts"
 
 /**
  * Situational guidance. Each runbook is one markdown file in this folder, rendered into the notice
@@ -87,6 +88,7 @@ export function installGuidanceSchema(db: Database): void {
 }
 
 export type GuidanceStorage = Pick<TaskRepository, "read" | "atomic">
+const NO_COMPACTION = "none"
 
 /**
  * Which runbooks a session already holds, by topic and scope (a plan ID, or empty for the whole
@@ -100,6 +102,7 @@ export type GuidanceStorage = Pick<TaskRepository, "read" | "atomic">
 export class GuidanceLedger {
   private readonly seen = new Map<string, Set<string>>()
   private readonly generations = new Map<string, number>()
+  private readonly nativeBoundaries = new Map<string, string | undefined>()
 
   constructor(private readonly repository?: GuidanceStorage) {}
 
@@ -108,20 +111,51 @@ export class GuidanceLedger {
   }
 
   private nativeBoundary(db: Database, sessionID: string): string | undefined {
-    const table = db
-      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_sessions'")
-      .get()
-    if (!table) return undefined
-    const row = db
-      .query<
-        { compactions: number; last_compaction_at: number | null; read_state: string },
-        [string]
-      >(
-        "SELECT compactions,last_compaction_at,read_state FROM transcript_sessions WHERE session_id=? LIMIT 1",
+    if (this.nativeBoundaries.has(sessionID)) return this.nativeBoundaries.get(sessionID)
+    return undefined
+  }
+
+  /** Refresh persisted sessions from the host's latest compaction message, without transcript scans. */
+  async refreshNativeBoundaries(client: HostMessageClient): Promise<void> {
+    if (!this.repository) return
+    let sessions: string[]
+    try {
+      sessions = this.repository.read((db) =>
+        db
+          .query<{ session_id: string }, []>(
+            `SELECT session_id FROM guidance_contexts
+             UNION SELECT session_id FROM guidance_deliveries`,
+          )
+          .all()
+          .map((row) => row.session_id),
       )
-      .get(sessionID)
-    if (!row || row.read_state !== "available") return undefined
-    return `${row.compactions}:${row.last_compaction_at ?? ""}`
+    } catch {
+      // A schema that is not installed yet must not delay plugin startup or native work.
+      return
+    }
+    for (const sessionID of sessions) {
+      try {
+        const page = await client.message.list({
+          sessionID: sessionID as never,
+          type: "compaction",
+          order: "desc",
+          limit: 1,
+        })
+        const compaction = page.data[0] as
+          { id?: unknown; time?: { created?: unknown } } | undefined
+        const boundary =
+          typeof compaction?.id === "string"
+            ? compaction.id
+            : compaction?.time?.created !== undefined
+              ? String(compaction.time.created)
+              : NO_COMPACTION
+        this.nativeBoundaries.set(sessionID, boundary)
+        this.contextGeneration(sessionID)
+      } catch {
+        // An unavailable native read leaves the session unknown; has() sends full guidance.
+        this.nativeBoundaries.set(sessionID, undefined)
+      }
+    }
   }
 
   private reconcile(db: Database, sessionID: string): { generation: number; known: boolean } {
@@ -162,8 +196,28 @@ export class GuidanceLedger {
     return { generation: row.generation, known: true }
   }
 
+  private cachedState(sessionID: string): { generation: number; known: boolean } | undefined {
+    if (!this.repository || !this.nativeBoundaries.has(sessionID)) return undefined
+    const current = this.nativeBoundaries.get(sessionID)
+    const row = this.repository.read((db) =>
+      db
+        .query<{ generation: number; boundary: string | null }, [string]>(
+          "SELECT generation,boundary FROM guidance_contexts WHERE session_id=?",
+        )
+        .get(sessionID),
+    )
+    if (current === undefined) return { generation: row?.generation ?? 0, known: false }
+    if (!row || row.boundary !== current) return undefined
+    return { generation: row.generation, known: true }
+  }
+
   contextGeneration(sessionID: string): number {
     if (!this.repository) return this.generations.get(sessionID) ?? 0
+    const cached = this.cachedState(sessionID)
+    if (cached) {
+      this.generations.set(sessionID, cached.generation)
+      return cached.generation
+    }
     let state: { generation: number; known: boolean }
     try {
       state = this.repository.atomic((db) => {
@@ -183,17 +237,19 @@ export class GuidanceLedger {
   has(sessionID: string, topic: RunbookTopic, scope = ""): boolean {
     const key = this.key(topic, scope)
     if (!this.repository) return this.seen.get(sessionID)?.has(key) ?? false
-    let state: { generation: number; known: boolean }
-    try {
-      state = this.repository.atomic((db) => {
-        const table = db
-          .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_contexts'")
-          .get()
-        if (!table) installGuidanceSchema(db)
-        return this.reconcile(db, sessionID)
-      })
-    } catch {
-      return false
+    let state: { generation: number; known: boolean } | undefined = this.cachedState(sessionID)
+    if (!state) {
+      try {
+        state = this.repository.atomic((db) => {
+          const table = db
+            .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='guidance_contexts'")
+            .get()
+          if (!table) installGuidanceSchema(db)
+          return this.reconcile(db, sessionID)
+        })
+      } catch {
+        return false
+      }
     }
     this.generations.set(sessionID, state.generation)
     if (!state.known) return false
@@ -238,6 +294,7 @@ export class GuidanceLedger {
   clear(): void {
     this.seen.clear()
     this.generations.clear()
+    this.nativeBoundaries.clear()
     this.repository?.atomic((db) => {
       if (
         db
@@ -249,9 +306,10 @@ export class GuidanceLedger {
   }
 
   /** Forget this session's delivery knowledge after a native context replacement. */
-  clearSession(sessionID: string): void {
+  clearSession(sessionID: string, boundary?: string): void {
     this.seen.delete(sessionID)
     this.generations.set(sessionID, (this.generations.get(sessionID) ?? 0) + 1)
+    this.nativeBoundaries.set(sessionID, boundary)
     try {
       this.repository?.atomic((db) => {
         const table = db
@@ -266,8 +324,8 @@ export class GuidanceLedger {
             .get(sessionID)?.generation ?? 0
         const generation = current + 1
         db.query(
-          "INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,NULL) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,boundary=NULL",
-        ).run(sessionID, generation)
+          "INSERT INTO guidance_contexts(session_id,generation,boundary) VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation,boundary=excluded.boundary",
+        ).run(sessionID, generation, boundary ?? null)
         db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
         this.generations.set(sessionID, generation)
       })

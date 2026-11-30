@@ -468,14 +468,19 @@ export default Plugin.define({
         }),
       )
       yield* sectionEffect("setup:Progress", () =>
-        registerProgress(
-          ctx,
-          progress,
-          projectID,
-          (sessionID, type) => runtime.observeArchitectSourceEvent(sessionID, type),
-          () => core.wake(),
-          core.host.messages,
-          (sessionID) => guidanceLedgerFor(repository).clearSession(sessionID),
+        Effect.sync(() => guidanceLedgerFor(repository)).pipe(
+          Effect.flatMap((guidanceLedger) =>
+            registerProgress(
+              ctx,
+              progress,
+              projectID,
+              (sessionID, type) => runtime.observeArchitectSourceEvent(sessionID, type),
+              () => core.wake(),
+              core.host.messages,
+              (sessionID, boundary) => guidanceLedger.clearSession(sessionID, boundary),
+              () => guidanceLedger.refreshNativeBoundaries(core.host.messages),
+            ),
+          ),
         ),
       )
       yield* sectionEffect("setup:TrajectoryTools", () =>
