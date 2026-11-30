@@ -1,0 +1,94 @@
+import type { Database } from "bun:sqlite"
+import { terminalPlanStates as terminal } from "./plan-control.ts"
+import type { CommandInput } from "./schema.ts"
+import type { PlanRow, RunnerStore } from "./store.ts"
+
+/** The durable intent of a task-scoped cancel, recorded before any worker is stopped. */
+const TASK_CANCEL_REQUESTED = "TASK_CANCEL_REQUESTED"
+/** The intent's settlement: the target attempt and its node are cancelled. */
+export const TASK_CANCEL_SETTLED = "TASK_CANCEL_SETTLED"
+
+const ACTIVE_ATTEMPT_STATES = new Set(["preparing", "running", "verifying", "unknown"])
+
+export type TaskCancelIntent = { attemptID: string; reason: string | null; caller: string }
+
+/**
+ * The unsettled task-scoped cancel of a task's latest attempt. While it is pending the scheduler
+ * stops and settles that attempt instead of advancing it, and nothing resumes it automatically.
+ * A later attempt (an explicit retry) is not covered by an earlier intent.
+ */
+export function pendingTaskCancel(
+  store: RunnerStore,
+  planID: string,
+  taskID: string,
+): TaskCancelIntent | undefined {
+  const entry = store.activityEvents(planID, taskID, {
+    events: [TASK_CANCEL_REQUESTED, TASK_CANCEL_SETTLED],
+    newest: true,
+    limit: 1,
+  })[0]
+  if (entry?.event !== TASK_CANCEL_REQUESTED) return undefined
+  const intent = JSON.parse(entry.payload) as Partial<TaskCancelIntent>
+  const latest = store
+    .attempts(planID)
+    .filter((attempt) => attempt.task_id === taskID)
+    .at(-1)
+  if (!intent.attemptID || latest?.id !== intent.attemptID) return undefined
+  return {
+    attemptID: intent.attemptID,
+    reason: intent.reason ?? null,
+    caller: intent.caller ?? "",
+  }
+}
+
+/**
+ * `cancel` with a taskID, in the command's transaction: it cancels that one task and leaves the
+ * plan, its other tasks and their workers running. The intent is recorded first; a task without
+ * an active attempt is cancelled now, and an active attempt (worker or takeover) is stopped and
+ * settled by the scheduler through `Cancellation.cancelTaskAttempt`. Its worktree is preserved.
+ */
+export function requestTaskCancel(
+  db: Database,
+  store: RunnerStore,
+  plan: PlanRow,
+  command: Pick<CommandInput, "taskID" | "attemptID" | "reason">,
+  caller: string,
+  cancelTakeovers: (taskID: string, reason: string) => void,
+) {
+  const taskID = command.taskID!
+  if (plan.state !== "running" && plan.state !== "blocked")
+    throw new Error(
+      `Plan is ${plan.state}; a task-scoped cancel needs a running or blocked plan. Omit taskID to cancel the whole plan.`,
+    )
+  const node = store.nodes(plan.id).find((candidate) => candidate.task_id === taskID)
+  if (!node) throw new Error(`Task ${taskID} is not part of this plan`)
+  if (terminal.has(node.state))
+    throw new Error(`Task ${taskID} is already ${node.state}; there is nothing to cancel`)
+  const latest = store
+    .attempts(plan.id)
+    .filter((attempt) => attempt.task_id === taskID)
+    .at(-1)
+  if (command.attemptID && command.attemptID !== latest?.id)
+    throw new Error("Command attemptID does not match the exact latest task attempt")
+  const active = latest && ACTIVE_ATTEMPT_STATES.has(latest.state) ? latest : undefined
+  const reason = command.reason ?? "Task cancellation requested"
+  store.record(plan.id, taskID, TASK_CANCEL_REQUESTED, {
+    caller,
+    reason,
+    attemptID: active?.id ?? null,
+  })
+  cancelTakeovers(taskID, reason)
+  if (!active) {
+    store.move(plan.id, taskID, "CANCEL")
+    store.record(plan.id, taskID, TASK_CANCEL_SETTLED, { attemptID: null })
+  }
+  // In-flight scheduler steps and commands read the plan version: they re-read this intent.
+  db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(plan.id)
+  return {
+    status: "cancelling",
+    scope: "task",
+    taskID,
+    attemptID: active?.id ?? null,
+    version: store.plan(plan.id)!.version,
+  }
+}

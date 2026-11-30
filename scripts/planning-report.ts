@@ -4,6 +4,7 @@
  *   bun scripts/planning-report.ts [--db <tasks.sqlite>] [--project <key>] [--since <iso>] [--json]
  *                                  [--replay --strategy windows|whole|pre-slice|uncertainty
  *                                   --form observations|yesno|choice]
+ *   bun scripts/planning-report.ts --system-one-study [--repetitions <count>] [--json]
  *
  * The database opens read-only (`mode=ro`); nothing is written. `--replay` re-runs the decision
  * procedure on the recorded ask texts through the live local model and prints how its answers
@@ -27,6 +28,7 @@ import type { SlicerStrategy } from "../src/planning/decision/slicers.ts"
 import { runsCost, type RunPrice } from "../src/planning/reviews.ts"
 import { LocalInference } from "../src/webgpu/rpc.ts"
 import { SystemOneRequest } from "../src/webgpu/system-one.ts"
+import { runSystemOneStudyCommand } from "../src/studies/system-one/command.ts"
 
 type Row = {
   id: string
@@ -569,8 +571,7 @@ function sectionsText(db: Database, filter: Filter): string {
   ].join("\n")
 }
 
-async function main() {
-  const args = process.argv.slice(2)
+async function main(args: readonly string[]) {
   const value = (name: string) => {
     const at = args.indexOf(name)
     return at >= 0 ? args[at + 1] : undefined
@@ -623,4 +624,8 @@ async function main() {
   )
 }
 
-if (import.meta.main) await main()
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  if (args.includes("--system-one-study")) await runSystemOneStudyCommand(args)
+  else await main(args)
+}

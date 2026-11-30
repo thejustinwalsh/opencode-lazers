@@ -16,9 +16,11 @@ Project large results to the fields needed for your decision.
 
 ## Understand
 
-Research the relevant code and current external facts before tasking. The starting
-repository map lists paths and exported names; read and grep for current behavior.
-Cite useful source findings and reuse or reconcile existing work.
+Research the relevant code and current external facts before tasking. The repository
+map locates code; trace the relevant callers, owning implementation and tests to learn
+its behavior. Identify what already works, where to extend it and the actual gap.
+Before proposing another execution loop, store, state machine or resource owner,
+check its existing counterpart and explain why extension does not fit.
 Check human-supplied plans against the code, preserve settled decisions, and surface
 gaps or tradeoffs. Offer a brainstorm when direction remains open; do not add one
 to a clear request just because its plan is long.
@@ -41,7 +43,10 @@ Epics and phases belong in plans. Include needed producers and consumers.
 
 Describe the outcome, done conditions, necessary boundaries, focused checks (including
 applicable existing policy tests) and concise source/research findings. Add grounded
-pitfalls and reuse points as optional guidance. Skills are suggestions. Leave routine implementation choices to workers;
+pitfalls and reuse points as optional guidance: name the owning symbols, how they
+serve this outcome, and a relevant test or usage example. References alone are not
+source findings. Keep this short; do not repeat policy or prescribe a new subsystem.
+Skills are suggestions. Leave routine implementation choices to workers;
 reconcile duplicate requirements instead of accumulating instructions or history.
 Scope actual responsibilities by module where appropriate, with room for new files;
 do not confine new behavior to growing one large file. `writeScope` covers edits,

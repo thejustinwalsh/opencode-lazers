@@ -5,6 +5,8 @@ import type { RuntimeCore } from "./runtime-core.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { Dispatch } from "./dispatch.ts"
+import { isTakeoverAttempt } from "../recovery/detector.ts"
+import { TASK_CANCEL_SETTLED } from "./task-cancel.ts"
 
 /** What cancellation reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CancellationDeps = {
@@ -85,6 +87,45 @@ export class Cancellation {
       if (await this.cancelAttemptWorker(plan, attempt, fence)) waiting = true
     if (!allowPlanSettlement || waiting) return
     this.settleCancelledPlan(plan, fence)
+  }
+
+  /**
+   * Advances a pending task-scoped cancel of one attempt; the plan and its other attempts are left
+   * alone. A worker is stopped exactly as plan cancellation stops it; a takeover attempt has no
+   * worker of its own, so it settles without touching the Architect's session. True once settled.
+   */
+  async cancelTaskAttempt(plan: PlanRow, attempt: AttemptRow, fence: number): Promise<boolean> {
+    const waiting = isTakeoverAttempt(attempt.policy)
+      ? !this.settleCancelledAttempt(plan, attempt, fence, false)
+      : await this.cancelAttemptWorker(plan, attempt, fence)
+    if (waiting) return false
+    this.store.fenced(this.owner, fence, (db) => {
+      this.store.record(plan.id, attempt.task_id, TASK_CANCEL_SETTLED, {
+        attemptID: attempt.id,
+        workspace: attempt.workspace,
+        retainedWorkPreserved: true,
+      })
+      // A hold that only this attempt's worker observation caused ends with the attempt.
+      const current = this.store.plan(plan.id)
+      const hold = this.store.latestTransition<{
+        reason?: string
+        workerObservation?: { attemptID?: string }
+      }>(plan.id, null, "BLOCKED")
+      if (
+        current?.state === "blocked" &&
+        hold?.workerObservation?.attemptID === attempt.id &&
+        hold.reason === current.reason
+      ) {
+        db.query(
+          "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=? AND state='blocked' AND reason=?",
+        ).run(plan.id, current.reason)
+        this.store.record(plan.id, attempt.task_id, "TASK_CANCEL_HOLD_RELEASED", {
+          attemptID: attempt.id,
+          reason: current.reason,
+        })
+      }
+    })
+    return true
   }
 
   /** Stops one attempt's worker for a cancel. True while the attempt still has to be waited on. */

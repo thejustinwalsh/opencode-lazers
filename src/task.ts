@@ -53,7 +53,7 @@ export const TaskProposalSchema = z
     guidance: text
       .optional()
       .describe(
-        "Optional implementation advice grounded in code: reuse points, pitfalls and best practices with source references. Advisory; required outcomes belong in acceptance or constraints.",
+        "Optional concise code findings: the existing owning symbols and extension point, a relevant test or usage example, and task-specific pitfalls. Explain how the cited code helps; references alone are not findings. Advisory; required outcomes belong in acceptance or constraints.",
       ),
     assumptions: texts,
     writeScope: z
@@ -74,7 +74,7 @@ export const TaskProposalSchema = z
       .max(50)
       .optional()
       .describe(
-        "The expected structure: new files or folders the worker should create, each with its purpose. Additive only; new files beside edit-scoped files are allowed without listing them.",
+        "Suggested locations and purposes for new code if needed, not a requirement to create files or a separate subsystem. Extend the existing owner first. New files beside edit-scoped files are allowed without listing them.",
       ),
     protectedScope: z
       .array(writePath)

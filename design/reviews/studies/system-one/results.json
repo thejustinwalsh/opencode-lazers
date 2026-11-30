@@ -1,0 +1,4743 @@
+{
+  "study": {
+    "startedAt": "2026-11-29T22:47:38.378Z",
+    "corpus": {
+      "id": "public-synthetic-system-one",
+      "revision": 1,
+      "sha256": "b3395a4e6c327ad035b5030cd8571d4ef2c0131fa0e713e72c236224bef180a4",
+      "cases": 15,
+      "protocol": "native-system-one-typed-question"
+    },
+    "repetitions": 2,
+    "routeSelection": {
+      "source": "OpenCode model.list({ types: ['decision'] })",
+      "goProviderID": "opencode-go",
+      "selectedRoutes": [
+        {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        }
+      ],
+      "unsupported": []
+    },
+    "attempts": [
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 193.91658399999997,
+        "usage": {
+          "inputTokens": 66,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "uncertain",
+          "probabilities": {
+            "yes": 0.4018318778276557,
+            "no": 0.5981681221723443
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 244.41333299999997,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9897082630927895,
+            "no": 0.010291736907210525
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 437.80429200000003,
+        "usage": {
+          "inputTokens": 207,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 1,
+            "no": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 230.029583,
+        "usage": {
+          "inputTokens": 333,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.98,
+            "no": 0.020000000000000018
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 222.77649999999994,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9897082630927895,
+            "no": 0.010291736907210525
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 214.14941599999997,
+        "usage": {
+          "inputTokens": 207,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 1,
+            "no": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 210.8447920000001,
+        "usage": {
+          "inputTokens": 333,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.98,
+            "no": 0.020000000000000018
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-sqlite-preference",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 449.1757090000001,
+        "usage": {
+          "inputTokens": 66,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "uncertain",
+          "probabilities": {
+            "yes": 0.4018318778276557,
+            "no": 0.5981681221723443
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 213.88475000000017,
+        "usage": {
+          "inputTokens": 155,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.01,
+            "no": 0.99
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 231.26508299999978,
+        "usage": {
+          "inputTokens": 208,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 149.60329200000024,
+        "usage": {
+          "inputTokens": 334,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.08,
+            "no": 0.92
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 399.4593749999999,
+        "usage": {
+          "inputTokens": 66,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.009306864066994177,
+            "no": 0.9906931359330058
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 227.79925000000003,
+        "usage": {
+          "inputTokens": 208,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 291.06283299999996,
+        "usage": {
+          "inputTokens": 334,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.08,
+            "no": 0.92
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 486.02329199999986,
+        "usage": {
+          "inputTokens": 66,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.009306864066994177,
+            "no": 0.9906931359330058
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-volatile-preview",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 213.07204199999978,
+        "usage": {
+          "inputTokens": 155,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.01,
+            "no": 0.99
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 177.61379099999976,
+        "usage": {
+          "inputTokens": 206,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 147.18629099999998,
+        "usage": {
+          "inputTokens": 332,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.04,
+            "no": 0.96
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 458.56733299999996,
+        "usage": {
+          "inputTokens": 65,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.005178996314853059,
+            "no": 0.9948210036851469
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 244.72183300000052,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.027872902561579482,
+            "no": 0.9721270974384205
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 198.02658299999985,
+        "usage": {
+          "inputTokens": 332,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.04,
+            "no": 0.96
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 549.5218749999995,
+        "usage": {
+          "inputTokens": 65,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.005178996314853059,
+            "no": 0.9948210036851469
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 320.91512499999953,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.027872902561579482,
+            "no": 0.9721270974384205
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-readme-typo",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 258.6559590000006,
+        "usage": {
+          "inputTokens": 206,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 159.60674999999992,
+        "usage": {
+          "inputTokens": 329,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.98,
+            "no": 0.020000000000000018
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 248.28033400000004,
+        "usage": {
+          "inputTokens": 62,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "uncertain",
+          "probabilities": {
+            "yes": 0.5611290115089039,
+            "no": 0.43887098849109607
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 245.48366700000042,
+        "usage": {
+          "inputTokens": 151,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9741928146633742,
+            "no": 0.02580718533662585
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 201.34387500000048,
+        "usage": {
+          "inputTokens": 203,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 1,
+            "no": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 559.9337499999992,
+        "usage": {
+          "inputTokens": 62,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "uncertain",
+          "probabilities": {
+            "yes": 0.5611290115089039,
+            "no": 0.43887098849109607
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 242.3929160000007,
+        "usage": {
+          "inputTokens": 151,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9741928146633742,
+            "no": 0.02580718533662585
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 212.06404199999997,
+        "usage": {
+          "inputTokens": 203,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 1,
+            "no": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-schema-column",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 131.16912500000035,
+        "usage": {
+          "inputTokens": 329,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.98,
+            "no": 0.020000000000000018
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 431.1682920000003,
+        "usage": {
+          "inputTokens": 68,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.06179500451473377,
+            "no": 0.9382049954852663
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 229.19141599999966,
+        "usage": {
+          "inputTokens": 156,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.01,
+            "no": 0.99
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 192.13204199999927,
+        "usage": {
+          "inputTokens": 209,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 152.7837500000005,
+        "usage": {
+          "inputTokens": 335,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.07,
+            "no": 0.9299999999999999
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 275.9204580000005,
+        "usage": {
+          "inputTokens": 156,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.01,
+            "no": 0.99
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 197.13829199999964,
+        "usage": {
+          "inputTokens": 209,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0,
+            "no": 1
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 120.68716700000004,
+        "usage": {
+          "inputTokens": 335,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.07,
+            "no": 0.9299999999999999
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-memory-only-test",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 332.5303750000003,
+        "usage": {
+          "inputTokens": 68,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.06179500451473377,
+            "no": 0.9382049954852663
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 474.6987079999999,
+        "usage": {
+          "inputTokens": 151,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9528092732887933,
+            "no": 0.04719072671120672
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 214.45733299999847,
+        "usage": {
+          "inputTokens": 203,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.73,
+            "no": 0.27
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 137.85891699999956,
+        "usage": {
+          "inputTokens": 330,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9,
+            "no": 0.09999999999999998
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 148.9734589999989,
+        "usage": {
+          "inputTokens": 62,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.11177501928111658,
+            "no": 0.8882249807188835
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 215.16308299999946,
+        "usage": {
+          "inputTokens": 203,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.73,
+            "no": 0.27
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 141.980458,
+        "usage": {
+          "inputTokens": 330,
+          "outputTokens": 20
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.91,
+            "no": 0.08999999999999997
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 156.72070800000074,
+        "usage": {
+          "inputTokens": 62,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "no",
+          "probabilities": {
+            "yes": 0.11177501928111658,
+            "no": 0.8882249807188835
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "binary-export-archive",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 214.35575000000063,
+        "usage": {
+          "inputTokens": 151,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "yes",
+          "probabilities": {
+            "yes": 0.9528092732887933,
+            "no": 0.04719072671120672
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 193.54858400000012,
+        "usage": {
+          "inputTokens": 175,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 1,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 187.14416700000038,
+        "usage": {
+          "inputTokens": 383,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 1,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 406.08137499999975,
+        "usage": {
+          "inputTokens": 88,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9637195478972559,
+            "routing": 0.0035052821940300704,
+            "user-interface": 0.011084563080326225,
+            "tests": 0.021690606828387755
+          },
+          "confidence": 0.9637195478972559
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 238.66983299999993,
+        "usage": {
+          "inputTokens": 154,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9966199564718916,
+            "routing": 0.00048116173695265723,
+            "user-interface": 0.002677324071622264,
+            "tests": 0.00022155771953338485
+          },
+          "confidence": 0.9966199564718916
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 142.21066600000086,
+        "usage": {
+          "inputTokens": 383,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 1,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 113.71712499999921,
+        "usage": {
+          "inputTokens": 88,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9637195478972559,
+            "routing": 0.0035052821940300704,
+            "user-interface": 0.011084563080326225,
+            "tests": 0.021690606828387755
+          },
+          "confidence": 0.9637195478972559
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 221.92883299999994,
+        "usage": {
+          "inputTokens": 154,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9966199564718916,
+            "routing": 0.00048116173695265723,
+            "user-interface": 0.002677324071622264,
+            "tests": 0.00022155771953338485
+          },
+          "confidence": 0.9966199564718916
+        }
+      },
+      {
+        "caseID": "choice-persisted-setting",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 213.902333,
+        "usage": {
+          "inputTokens": 175,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 1,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 206.91345899999942,
+        "usage": {
+          "inputTokens": 381,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0,
+            "routing": 1,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 352.41599999999926,
+        "usage": {
+          "inputTokens": 85,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0.4454332713570599,
+            "routing": 0.4482492889843814,
+            "user-interface": 0.04529585732055771,
+            "tests": 0.061021582338001146
+          },
+          "confidence": 0.4482492889843814
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 274.19733300000007,
+        "usage": {
+          "inputTokens": 152,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0.00038120291261119205,
+            "routing": 0.9955678840558968,
+            "user-interface": 0.0030770538770630985,
+            "tests": 0.0009738591544289598
+          },
+          "confidence": 0.9955678840558968
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 210.60979100000077,
+        "usage": {
+          "inputTokens": 173,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0.99,
+            "user-interface": 0.01,
+            "tests": 0
+          },
+          "confidence": 0.99
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 517.7137089999997,
+        "usage": {
+          "inputTokens": 85,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0.4454332713570599,
+            "routing": 0.4482492889843814,
+            "user-interface": 0.04529585732055771,
+            "tests": 0.061021582338001146
+          },
+          "confidence": 0.4482492889843814
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 255.45983400000114,
+        "usage": {
+          "inputTokens": 152,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0.00038120291261119205,
+            "routing": 0.9955678840558968,
+            "user-interface": 0.0030770538770630985,
+            "tests": 0.0009738591544289598
+          },
+          "confidence": 0.9955678840558968
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 166.4741669999985,
+        "usage": {
+          "inputTokens": 173,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0.99,
+            "user-interface": 0.01,
+            "tests": 0
+          },
+          "confidence": 0.99
+        }
+      },
+      {
+        "caseID": "choice-request-routing",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 120.95458300000064,
+        "usage": {
+          "inputTokens": 381,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "routing",
+          "probabilities": {
+            "storage": 0,
+            "routing": 1,
+            "user-interface": 0,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 465.36020800000006,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0.00911439040206536,
+            "routing": 0.0006126996217070321,
+            "user-interface": 0.9897613689144826,
+            "tests": 0.0005115410617450313
+          },
+          "confidence": 0.9897613689144826
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 209.7223750000012,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0.00045538464591458823,
+            "routing": 0.00022336907485129667,
+            "user-interface": 0.9989250711352761,
+            "tests": 0.0003961751439581537
+          },
+          "confidence": 0.9989250711352761
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 219.882791,
+        "usage": {
+          "inputTokens": 174,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 1,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 144.76987499999814,
+        "usage": {
+          "inputTokens": 383,
+          "outputTokens": 47
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 1,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 220.93033300000025,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0.00045538464591458823,
+            "routing": 0.00022336907485129667,
+            "user-interface": 0.9989250711352761,
+            "tests": 0.0003961751439581537
+          },
+          "confidence": 0.9989250711352761
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 302.99575000000186,
+        "usage": {
+          "inputTokens": 174,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 1,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 113.40287499999977,
+        "usage": {
+          "inputTokens": 383,
+          "outputTokens": 47
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 1,
+            "tests": 0
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-settings-control",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 292.84441700000025,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "user-interface",
+          "probabilities": {
+            "storage": 0.00911439040206536,
+            "routing": 0.0006126996217070321,
+            "user-interface": 0.9897613689144826,
+            "tests": 0.0005115410617450313
+          },
+          "confidence": 0.9897613689144826
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 224.24554100000023,
+        "usage": {
+          "inputTokens": 154,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0.0002357320561038709,
+            "routing": 0.001402652242027119,
+            "user-interface": 0.00014609658112609935,
+            "tests": 0.9982155191207429
+          },
+          "confidence": 0.9982155191207429
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 194.992291999999,
+        "usage": {
+          "inputTokens": 174,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 1
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 138.50529099999767,
+        "usage": {
+          "inputTokens": 382,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 1
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 440.29741600000125,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0.0008421967579566076,
+            "routing": 0.009850876130066527,
+            "user-interface": 0.004591421044516684,
+            "tests": 0.9847155060674601
+          },
+          "confidence": 0.9847155060674601
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 258.16991699999926,
+        "usage": {
+          "inputTokens": 174,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 1
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 143.9709589999984,
+        "usage": {
+          "inputTokens": 382,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0,
+            "routing": 0,
+            "user-interface": 0,
+            "tests": 1
+          },
+          "confidence": 1
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 589.9287089999998,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0.0008421967579566076,
+            "routing": 0.009850876130066527,
+            "user-interface": 0.004591421044516684,
+            "tests": 0.9847155060674601
+          },
+          "confidence": 0.9847155060674601
+        }
+      },
+      {
+        "caseID": "choice-regression-only",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 235.92491599999994,
+        "usage": {
+          "inputTokens": 154,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "tests",
+          "probabilities": {
+            "storage": 0.0002357320561038709,
+            "routing": 0.001402652242027119,
+            "user-interface": 0.00014609658112609935,
+            "tests": 0.9982155191207429
+          },
+          "confidence": 0.9982155191207429
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 260.5239160000019,
+        "usage": {
+          "inputTokens": 173,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.82,
+            "routing": 0.01,
+            "user-interface": 0.17,
+            "tests": 0
+          },
+          "confidence": 0.76
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 182.86804200000188,
+        "usage": {
+          "inputTokens": 381,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.76,
+            "routing": 0,
+            "user-interface": 0.24,
+            "tests": 0
+          },
+          "confidence": 0.68
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 326.94574999999895,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9120158191747745,
+            "routing": 0.0028183231991802805,
+            "user-interface": 0.08436933424864869,
+            "tests": 0.0007965233773965877
+          },
+          "confidence": 0.9120158191747745
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 215.07316600000195,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.5452530949717805,
+            "routing": 0.011328872498322573,
+            "user-interface": 0.4389914378779119,
+            "tests": 0.004426594651985068
+          },
+          "confidence": 0.5452530949717805
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 144.1068750000013,
+        "usage": {
+          "inputTokens": 381,
+          "outputTokens": 46
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.77,
+            "routing": 0,
+            "user-interface": 0.23,
+            "tests": 0
+          },
+          "confidence": 0.69
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 133.15891700000066,
+        "usage": {
+          "inputTokens": 87,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.9120158191747745,
+            "routing": 0.0028183231991802805,
+            "user-interface": 0.08436933424864869,
+            "tests": 0.0007965233773965877
+          },
+          "confidence": 0.9120158191747745
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 328.7791249999973,
+        "usage": {
+          "inputTokens": 153,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.5452530949717805,
+            "routing": 0.011328872498322573,
+            "user-interface": 0.4389914378779119,
+            "tests": 0.004426594651985068
+          },
+          "confidence": 0.5452530949717805
+        }
+      },
+      {
+        "caseID": "choice-storage-and-settings",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 217.4707500000004,
+        "usage": {
+          "inputTokens": 173,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "storage",
+          "probabilities": {
+            "storage": 0.82,
+            "routing": 0.01,
+            "user-interface": 0.17,
+            "tests": 0
+          },
+          "confidence": 0.76
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 123.51500000000306,
+        "usage": {
+          "inputTokens": 347,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 1,
+            "1": 0,
+            "2": 0,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 324.25237500000003,
+        "usage": {
+          "inputTokens": 91,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.6587044471828605,
+            "1": 0.24675131690875227,
+            "2": 0.05173411322909822,
+            "3": 0.04281012267928916
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 206.06504100000166,
+        "usage": {
+          "inputTokens": 149,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.9839985245306739,
+            "1": 0.01404160543998343,
+            "2": 0.001250713982478483,
+            "3": 0.0007091560468642193
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 229.53441699999894,
+        "usage": {
+          "inputTokens": 163,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.97,
+            "1": 0.02,
+            "2": 0.01,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 578.671542,
+        "usage": {
+          "inputTokens": 91,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.6587044471828605,
+            "1": 0.24675131690875227,
+            "2": 0.05173411322909822,
+            "3": 0.04281012267928916
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 235.46583400000236,
+        "usage": {
+          "inputTokens": 149,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.9839985245306739,
+            "1": 0.01404160543998343,
+            "2": 0.001250713982478483,
+            "3": 0.0007091560468642193
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 286.47545900000114,
+        "usage": {
+          "inputTokens": 163,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.97,
+            "1": 0.02,
+            "2": 0.01,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-no-code",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 123.734292000001,
+        "usage": {
+          "inputTokens": 347,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 1,
+            "1": 0,
+            "2": 0,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 350.0633330000019,
+        "usage": {
+          "inputTokens": 88,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.8515921072647312,
+            "1": 0.13264203764007143,
+            "2": 0.015113196653636377,
+            "3": 0.0006526584415609087
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 228.18174999999974,
+        "usage": {
+          "inputTokens": 146,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "1",
+          "probabilities": {
+            "0": 0.32274275302572114,
+            "1": 0.6338890164460945,
+            "2": 0.024813213087523156,
+            "3": 0.01855501744066121
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 225.33433299999888,
+        "usage": {
+          "inputTokens": 160,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.92,
+            "1": 0.06,
+            "2": 0.01,
+            "3": 0.01
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 165.5502919999999,
+        "usage": {
+          "inputTokens": 343,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.86,
+            "1": 0.14,
+            "2": 0,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 208.63754100000006,
+        "usage": {
+          "inputTokens": 146,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "1",
+          "probabilities": {
+            "0": 0.32274275302572114,
+            "1": 0.6338890164460945,
+            "2": 0.024813213087523156,
+            "3": 0.01855501744066121
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 245.3922500000008,
+        "usage": {
+          "inputTokens": 160,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.92,
+            "1": 0.06,
+            "2": 0.01,
+            "3": 0.01
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 159.9371659999997,
+        "usage": {
+          "inputTokens": 343,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.85,
+            "1": 0.15,
+            "2": 0,
+            "3": 0
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-one-document-area",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 273.7323749999996,
+        "usage": {
+          "inputTokens": 88,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.8515921072647312,
+            "1": 0.13264203764007143,
+            "2": 0.015113196653636377,
+            "3": 0.0006526584415609087
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 212.14770800000042,
+        "usage": {
+          "inputTokens": 147,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0.00682182913778039,
+            "1": 0.12006053349433142,
+            "2": 0.7125278039674804,
+            "3": 0.16058983340040778
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 184.27950000000055,
+        "usage": {
+          "inputTokens": 161,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0.01,
+            "1": 0.07,
+            "2": 0.88,
+            "3": 0.04
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 124.72175000000061,
+        "usage": {
+          "inputTokens": 344,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0,
+            "1": 0,
+            "2": 0.93,
+            "3": 0.07
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 480.0417500000003,
+        "usage": {
+          "inputTokens": 89,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.7324077451965838,
+            "1": 0.12223233548984092,
+            "2": 0.12523649777016857,
+            "3": 0.020123421543406707
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 262.49991599999703,
+        "usage": {
+          "inputTokens": 161,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0.01,
+            "1": 0.07,
+            "2": 0.88,
+            "3": 0.04
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 185.773541999999,
+        "usage": {
+          "inputTokens": 344,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0,
+            "1": 0,
+            "2": 0.96,
+            "3": 0.04
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 542.195334,
+        "usage": {
+          "inputTokens": 89,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.7324077451965838,
+            "1": 0.12223233548984092,
+            "2": 0.12523649777016857,
+            "3": 0.020123421543406707
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-storage-and-ui",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 224.52533400000175,
+        "usage": {
+          "inputTokens": 147,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "2",
+          "probabilities": {
+            "0": 0.00682182913778039,
+            "1": 0.12006053349433142,
+            "2": 0.7125278039674804,
+            "3": 0.16058983340040778
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 233.24474999999802,
+        "usage": {
+          "inputTokens": 166,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0.02,
+            "1": 0.04,
+            "2": 0.17,
+            "3": 0.77
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 161.47183399999994,
+        "usage": {
+          "inputTokens": 349,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0,
+            "1": 0,
+            "2": 0.08,
+            "3": 0.92
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 1,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 384.286458999999,
+        "usage": {
+          "inputTokens": 93,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.7246012335363982,
+            "1": 0.12196539084608767,
+            "2": 0.09543131253531931,
+            "3": 0.05800206308219476
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 1,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 298.43737500000134,
+        "usage": {
+          "inputTokens": 152,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0.0030407480506141897,
+            "1": 0.018838469305620664,
+            "2": 0.1758808349947779,
+            "3": 0.8022399476489872
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 118.67933400000038,
+        "usage": {
+          "inputTokens": 349,
+          "outputTokens": 17
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0,
+            "1": 0,
+            "2": 0.05,
+            "3": 0.95
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 2,
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "outcome": "answered",
+        "elapsedMs": 577.8041249999987,
+        "usage": {
+          "inputTokens": 93,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "0",
+          "probabilities": {
+            "0": 0.7246012335363982,
+            "1": 0.12196539084608767,
+            "2": 0.09543131253531931,
+            "3": 0.05800206308219476
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 300.3603750000002,
+        "usage": {
+          "inputTokens": 152,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0.0030407480506141897,
+            "1": 0.018838469305620664,
+            "2": 0.1758808349947779,
+            "3": 0.8022399476489872
+          },
+          "confidence": null
+        }
+      },
+      {
+        "caseID": "score-three-areas",
+        "repetition": 2,
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "outcome": "answered",
+        "elapsedMs": 199.12716600000203,
+        "usage": {
+          "inputTokens": 166,
+          "outputTokens": 0
+        },
+        "answer": {
+          "label": "3",
+          "probabilities": {
+            "0": 0.02,
+            "1": 0.04,
+            "2": 0.17,
+            "3": 0.77
+          },
+          "confidence": null
+        }
+      }
+    ]
+  },
+  "summary": {
+    "corpus": {
+      "id": "public-synthetic-system-one",
+      "revision": 1,
+      "sha256": "b3395a4e6c327ad035b5030cd8571d4ef2c0131fa0e713e72c236224bef180a4",
+      "cases": 15,
+      "protocol": "native-system-one-typed-question"
+    },
+    "repetitions": 2,
+    "routes": [
+      {
+        "route": {
+          "kind": "local-d1",
+          "providerID": "local",
+          "modelID": "d1-omni-2b"
+        },
+        "requests": {
+          "scheduled": 30,
+          "attempted": 30,
+          "issued": 30,
+          "answered": 30,
+          "unsupported": 0,
+          "malformed": 0,
+          "errors": 0
+        },
+        "quality": {
+          "oracleCases": 30,
+          "correct": {
+            "count": 18,
+            "amongAnswered": 0.6,
+            "ofScheduled": 0.6
+          },
+          "useful": {
+            "count": 18,
+            "amongAnswered": 0.6,
+            "ofScheduled": 0.6
+          },
+          "answerLabelDistribution": {
+            "0": 8,
+            "uncertain": 4,
+            "no": 8,
+            "storage": 4,
+            "routing": 2,
+            "user-interface": 2,
+            "tests": 2
+          },
+          "meanProbabilitiesByQuestionType": {
+            "binary": {
+              "yes": 0.1918361289190429,
+              "no": 0.8081638710809571
+            },
+            "choice": {
+              "storage": 0.46622504511782237,
+              "routing": 0.09300729402587307,
+              "user-interface": 0.22702050892170642,
+              "tests": 0.21374715193459815
+            },
+            "score": {
+              "0": 0.7418263832951434,
+              "1": 0.15589777022118806,
+              "2": 0.07187878004705563,
+              "3": 0.030397066436612885
+            }
+          },
+          "probabilitySamplesByQuestionType": {
+            "binary": 12,
+            "choice": 10,
+            "score": 8
+          }
+        },
+        "agreementWithLocalD1": {
+          "compared": 0,
+          "sameLabel": 0,
+          "labelAgreement": null,
+          "probabilityComparisons": 0,
+          "meanAbsoluteProbabilityDelta": null
+        },
+        "repeatLabelStability": {
+          "compared": 15,
+          "same": 15,
+          "rate": 1
+        },
+        "latencyMs": {
+          "issuedRequests": {
+            "samples": 30,
+            "p50": 399.4593749999999,
+            "p95": 578.671542
+          },
+          "answered": {
+            "samples": 30,
+            "p50": 399.4593749999999,
+            "p95": 578.671542
+          }
+        },
+        "usage": {
+          "input": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 2368
+          },
+          "output": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 0
+          },
+          "cacheTokens": null
+        },
+        "pricing": {
+          "quoteSource": null,
+          "pricedUncachedEstimates": 0,
+          "unpricedAttempts": 30,
+          "knownUncachedSubtotalUSD": null,
+          "completeUncachedEstimate": false,
+          "exactMarketCostUSD": null,
+          "exactCostLimit": "generate.decisions usage does not expose cached-input token counts",
+          "unpricedReasons": {
+            "no current native-catalog quote for this route": 30
+          }
+        }
+      },
+      {
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gemini-decision-1",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "requests": {
+          "scheduled": 30,
+          "attempted": 30,
+          "issued": 30,
+          "answered": 30,
+          "unsupported": 0,
+          "malformed": 0,
+          "errors": 0
+        },
+        "quality": {
+          "oracleCases": 30,
+          "correct": {
+            "count": 30,
+            "amongAnswered": 1,
+            "ofScheduled": 1
+          },
+          "useful": {
+            "count": 30,
+            "amongAnswered": 1,
+            "ofScheduled": 1
+          },
+          "answerLabelDistribution": {
+            "0": 2,
+            "1": 2,
+            "2": 2,
+            "3": 2,
+            "yes": 6,
+            "no": 6,
+            "storage": 4,
+            "routing": 2,
+            "user-interface": 2,
+            "tests": 2
+          },
+          "meanProbabilitiesByQuestionType": {
+            "binary": {
+              "yes": 0.4940972089344227,
+              "no": 0.5059027910655772
+            },
+            "choice": {
+              "storage": 0.3085890742116603,
+              "routing": 0.2018007879216101,
+              "user-interface": 0.2887633967085999,
+              "tests": 0.2008467411581297
+            },
+            "score": {
+              "0": 0.3291509636861974,
+              "1": 0.19670740617150753,
+              "2": 0.22861814150806503,
+              "3": 0.2455234886342301
+            }
+          },
+          "probabilitySamplesByQuestionType": {
+            "binary": 12,
+            "choice": 10,
+            "score": 8
+          }
+        },
+        "agreementWithLocalD1": {
+          "compared": 30,
+          "sameLabel": 18,
+          "labelAgreement": 0.6,
+          "probabilityComparisons": 30,
+          "meanAbsoluteProbabilityDelta": 0.24035156593447013
+        },
+        "repeatLabelStability": {
+          "compared": 15,
+          "same": 15,
+          "rate": 1
+        },
+        "latencyMs": {
+          "issuedRequests": {
+            "samples": 30,
+            "p50": 229.19141599999966,
+            "p95": 328.7791249999973
+          },
+          "answered": {
+            "samples": 30,
+            "p50": 229.19141599999966,
+            "p95": 328.7791249999973
+          }
+        },
+        "usage": {
+          "input": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 4558
+          },
+          "output": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 0
+          },
+          "cacheTokens": null
+        },
+        "pricing": {
+          "quoteSource": "OpenCode native model.list catalog",
+          "pricedUncachedEstimates": 30,
+          "unpricedAttempts": 0,
+          "knownUncachedSubtotalUSD": 0.00045579999999999975,
+          "completeUncachedEstimate": true,
+          "exactMarketCostUSD": null,
+          "exactCostLimit": "generate.decisions usage does not expose cached-input token counts",
+          "unpricedReasons": {}
+        }
+      },
+      {
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "gpt-6-luna-decision",
+          "catalogCost": [
+            {
+              "input": 0.1,
+              "output": 0,
+              "cache": {
+                "read": 0.01,
+                "write": 0.125
+              }
+            },
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 0.2,
+              "output": 0,
+              "cache": {
+                "read": 0.02,
+                "write": 0.25
+              }
+            }
+          ]
+        },
+        "requests": {
+          "scheduled": 30,
+          "attempted": 30,
+          "issued": 30,
+          "answered": 30,
+          "unsupported": 0,
+          "malformed": 0,
+          "errors": 0
+        },
+        "quality": {
+          "oracleCases": 30,
+          "correct": {
+            "count": 28,
+            "amongAnswered": 0.9333333333333333,
+            "ofScheduled": 0.9333333333333333
+          },
+          "useful": {
+            "count": 28,
+            "amongAnswered": 0.9333333333333333,
+            "ofScheduled": 0.9333333333333333
+          },
+          "answerLabelDistribution": {
+            "0": 4,
+            "2": 2,
+            "3": 2,
+            "yes": 6,
+            "no": 6,
+            "storage": 4,
+            "routing": 2,
+            "user-interface": 2,
+            "tests": 2
+          },
+          "meanProbabilitiesByQuestionType": {
+            "binary": {
+              "yes": 0.45500000000000007,
+              "no": 0.5449999999999999
+            },
+            "choice": {
+              "storage": 0.364,
+              "routing": 0.2,
+              "user-interface": 0.236,
+              "tests": 0.2
+            },
+            "score": {
+              "0": 0.4799999999999999,
+              "1": 0.0475,
+              "2": 0.2675,
+              "3": 0.20500000000000002
+            }
+          },
+          "probabilitySamplesByQuestionType": {
+            "binary": 12,
+            "choice": 10,
+            "score": 8
+          }
+        },
+        "agreementWithLocalD1": {
+          "compared": 30,
+          "sameLabel": 20,
+          "labelAgreement": 0.6666666666666666,
+          "probabilityComparisons": 30,
+          "meanAbsoluteProbabilityDelta": 0.20365713451420533
+        },
+        "repeatLabelStability": {
+          "compared": 15,
+          "same": 15,
+          "rate": 1
+        },
+        "latencyMs": {
+          "issuedRequests": {
+            "samples": 30,
+            "p50": 215.16308299999946,
+            "p95": 302.99575000000186
+          },
+          "answered": {
+            "samples": 30,
+            "p50": 215.16308299999946,
+            "p95": 302.99575000000186
+          }
+        },
+        "usage": {
+          "input": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 5510
+          },
+          "output": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 0
+          },
+          "cacheTokens": null
+        },
+        "pricing": {
+          "quoteSource": "OpenCode native model.list catalog",
+          "pricedUncachedEstimates": 30,
+          "unpricedAttempts": 0,
+          "knownUncachedSubtotalUSD": 0.0005509999999999998,
+          "completeUncachedEstimate": true,
+          "exactMarketCostUSD": null,
+          "exactCostLimit": "generate.decisions usage does not expose cached-input token counts",
+          "unpricedReasons": {}
+        }
+      },
+      {
+        "route": {
+          "kind": "opencode-go",
+          "providerID": "opencode-go",
+          "modelID": "jev-1.14",
+          "catalogCost": [
+            {
+              "input": 0.042,
+              "output": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          ]
+        },
+        "requests": {
+          "scheduled": 30,
+          "attempted": 30,
+          "issued": 30,
+          "answered": 30,
+          "unsupported": 0,
+          "malformed": 0,
+          "errors": 0
+        },
+        "quality": {
+          "oracleCases": 30,
+          "correct": {
+            "count": 28,
+            "amongAnswered": 0.9333333333333333,
+            "ofScheduled": 0.9333333333333333
+          },
+          "useful": {
+            "count": 28,
+            "amongAnswered": 0.9333333333333333,
+            "ofScheduled": 0.9333333333333333
+          },
+          "answerLabelDistribution": {
+            "0": 4,
+            "2": 2,
+            "3": 2,
+            "yes": 6,
+            "no": 6,
+            "storage": 4,
+            "routing": 2,
+            "user-interface": 2,
+            "tests": 2
+          },
+          "meanProbabilitiesByQuestionType": {
+            "binary": {
+              "yes": 0.5091666666666668,
+              "no": 0.49083333333333323
+            },
+            "choice": {
+              "storage": 0.353,
+              "routing": 0.2,
+              "user-interface": 0.24700000000000003,
+              "tests": 0.2
+            },
+            "score": {
+              "0": 0.46375,
+              "1": 0.036250000000000004,
+              "2": 0.2525,
+              "3": 0.2475
+            }
+          },
+          "probabilitySamplesByQuestionType": {
+            "binary": 12,
+            "choice": 10,
+            "score": 8
+          }
+        },
+        "agreementWithLocalD1": {
+          "compared": 30,
+          "sameLabel": 20,
+          "labelAgreement": 0.6666666666666666,
+          "probabilityComparisons": 30,
+          "meanAbsoluteProbabilityDelta": 0.222054896200273
+        },
+        "repeatLabelStability": {
+          "compared": 15,
+          "same": 15,
+          "rate": 1
+        },
+        "latencyMs": {
+          "issuedRequests": {
+            "samples": 30,
+            "p50": 144.76987499999814,
+            "p95": 230.029583
+          },
+          "answered": {
+            "samples": 30,
+            "p50": 144.76987499999814,
+            "p95": 230.029583
+          }
+        },
+        "usage": {
+          "input": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 10572
+          },
+          "output": {
+            "measuredCalls": 30,
+            "missingCalls": 0,
+            "tokens": 838
+          },
+          "cacheTokens": null
+        },
+        "pricing": {
+          "quoteSource": "OpenCode native model.list catalog",
+          "pricedUncachedEstimates": 30,
+          "unpricedAttempts": 0,
+          "knownUncachedSubtotalUSD": 0.00044402400000000017,
+          "completeUncachedEstimate": true,
+          "exactMarketCostUSD": null,
+          "exactCostLimit": "generate.decisions usage does not expose cached-input token counts",
+          "unpricedReasons": {}
+        }
+      }
+    ]
+  }
+}
