@@ -104,6 +104,7 @@ import {
 import type { VerificationActivity } from "./verification-activities.ts"
 
 import type { RetainedDependencyInstaller } from "./retained-verification/isolation.ts"
+import { RuntimeOperations } from "./runtime-operations.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
@@ -208,6 +209,8 @@ export class TaskRuntime {
   private readonly repairRecords: RetainedRepairRecords
   private running = false
   private stopped = false
+  /** Start and plan submission cross awaits; `stop()` waits for them before the store closes. */
+  private readonly operations = new RuntimeOperations()
   private tickRequested = false
   private tickPromise: Promise<void> | undefined
   private readonly idleWaiters: (() => void)[] = []
@@ -880,7 +883,11 @@ export class TaskRuntime {
     return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
   }
 
-  async submitPlan(input: unknown, owner: string) {
+  submitPlan(input: unknown, owner: string) {
+    return this.operations.run(() => this.submitPlanNow(input, owner))
+  }
+
+  private async submitPlanNow(input: unknown, owner: string) {
     const refused = await this.fallowGate()
     if (refused) return refused
     const submission = PlanSubmissionInput.parse(input)
@@ -907,7 +914,11 @@ export class TaskRuntime {
     return { ...receipt, status: "submitted", admitted: true }
   }
 
-  async startTask(input: StartTaskInput): Promise<StartTaskResult> {
+  startTask(input: StartTaskInput): Promise<StartTaskResult> {
+    return this.operations.run(() => this.startTaskNow(input))
+  }
+
+  private async startTaskNow(input: StartTaskInput): Promise<StartTaskResult> {
     const actor = await this.host.session(input.sessionID)
     if (!actor || actor.projectID !== this.projectID)
       throw new Error("Start requires a live session in this project")
@@ -1324,6 +1335,9 @@ export class TaskRuntime {
       }
     }
     await abortOwnedActivities()
+    // An admitted Start or submission still reads and writes the store after its awaits: it
+    // settles here, before the caller may close the store, never against a closed one.
+    await this.operations.close()
     if (this.running) await new Promise<void>((resolve) => this.idleWaiters.push(resolve))
     // A tick already inside reconciliation can admit a check after the first
     // sweep. Drain that tick, then abort its exact owned activities before the

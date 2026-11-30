@@ -119,7 +119,7 @@ test("a disposed follower Start cannot read or reopen its store after the electe
     release()
     await leaderRegistration.dispose()
     expect(postCloseReads).toBe(0)
-    expect((followerRepository as unknown as { connection?: unknown }).connection).toBeUndefined()
+    expect(followerRepository.isClosed).toBe(true)
     expect(f.store.attempts(f.store.execution(f.tasks[0]!.id)!.planID)).toHaveLength(1)
     expect(f.events.filter((event) => event.startsWith("start:"))).toHaveLength(1)
   } finally {
