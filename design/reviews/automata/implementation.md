@@ -43,9 +43,10 @@ fixture, which now means owned work (`N-SHELL`, the native form, passes); `N-ARC
 a starting revision in the scratch folder, where an Architect is no longer placed
 (`store.test.ts` submits through the registered submitter instead).
 
-## Closure review
+## Closure reviews
 
-Dispositions of `/private/tmp/lz-automata-adversarial/claude-closure.md`.
+Dispositions of `claude-closure.md` and `claude-final-recheck.md`
+(`/private/tmp/lz-automata-adversarial`), and of the parent's `queued-human.test.ts`.
 
 **Cause.** Ownership and completion were read from facts that only correlate with them.
 
@@ -54,52 +55,51 @@ Dispositions of `/private/tmp/lz-automata-adversarial/claude-closure.md`.
 | Whose session is it?        | native `parentID`              | the LAZERS table that delegated it (`ownership.ts`), else the native parent      |
 | Is delegated work finished? | shell or session process state | OpenCode's job ledger: a job leaves it after its result is admitted to the inbox |
 | Is the turn over for good?  | the session is idle            | its terminal execution event, which alone releases the claim a restart resumes   |
-| Whose turn is it now?       | the session is busy            | who wrote the newest input: the run, its own work, or someone after `stopped_at` |
+| Whose turn is it now?       | busy, then any newer synthetic | the producer of the input: a person or a LAZERS authority that names itself      |
+| Did it come after the Stop? | a message's time               | the ids the session had at the Stop; a message's time is when it was taken       |
 | Whose panels are they?      | the session's OpenCode project | the Automata's project; metadata routes, its stored links admit                  |
 
-| Finding | Result                                                                                                                                                                  |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P0-A    | Fixed. `descendants` and `ownedJobs` leave out delegated sessions and everything below them; OpenCode's report of a LAZERS worker to its parent is not a run notice     |
-| P1-B    | Fixed. Jobs are read before the active and inbox facts; a held result wakes the session; `experimental.job.updated` and `session.inbox.enqueued` replace `shell.exited` |
-| P1-C    | Fixed. A cut-off claim is released before `cancelled`; `stopping` is stored and finished by the next process                                                            |
-| P1-D    | Fixed. `stopped_at` splits own work from later input. The native run below found one more case: input landing between the read and the interrupt stayed held            |
-| Panels  | Fixed. `resolvePanelProject` routes a run folder; `actsForProject` admits by the run's links, for panels, tools and models                                              |
-| Cleanup | Fixed. Nested sessions and loaded locations in a run's folder keep it                                                                                                   |
-| Content | Fixed. No whole-value read or write                                                                                                                                     |
+| Finding                          | Result                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| P0-A worker ownership            | Fixed in `55b4061b5`; native test added                                                                                          |
+| P1-B, P1-C, P1-D                 | Fixed in `55b4061b5` and `843e8230a`; native tests added                                                                         |
+| P1 in-turn synthetics end a Stop | Fixed. `producerOf`; instruction and output-limit synthetics are the turn's own. The planning review notice now names itself     |
+| P1 input in the Stop's own time  | Fixed. `stopped_inputs` holds the ids the session had; both parent tests pass                                                    |
+| Late-load resume                 | Fixed by a `session.hook("context")` (`stopped-turns.ts`). `resumable`, kept in memory, and `halt`'s `cutOff` result are deleted |
+| Clones share a caller entry      | Fixed. A set of lookups per project id                                                                                           |
+| Large save blocks the process    | Fixed. 300 MB: 1.7 s, longest event-loop gap 48 ms, RSS +22 MB (was 1.5 s blocked throughout)                                    |
+| Renderer copies                  | Fixed. Each piece becomes a Blob part as it arrives                                                                              |
+| Owner lookups scan               | Fixed. Three indexes; the test reads the query plan                                                                              |
+| Scratch Start, project actions   | Fixed. `actsForProject`; a Start from a run's folder takes the project's checkout                                                |
+| Windows folder routing           | Fixed. Either separator                                                                                                          |
+| Nested cleanup, panel admission  | Fixed in `55b4061b5`                                                                                                             |
 
-Superseded probes, with the reason they cannot pass unchanged:
+Why a hook is enough: `SessionRunner.drain` runs `plugins.awaitActivation` before it promotes
+input, and again before each step, then triggers `context` before the request. The hook asks
+whether the session is a stopped run or its native descendant and whether anyone else took it
+over; otherwise it interrupts the turn, which releases the claim. It denies no other turn: in a
+cancelled run's session it ends only what the host itself starts (a restart notice or a late
+result). A read it cannot make leaves the turn alone.
 
-| Probe       | Reason                                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------- |
-| `P-SHELL`   | Scripts `background` on the fixture, which now means owned work                                    |
-| `N-ARCH`    | Asks for a starting revision in scratch, where an Architect is no longer placed                    |
-| `C-CHILD`   | Its `session.get` answers an ended record for an executing child; `engine.test.ts` covers the case |
-| `C-RESTART` | Expects `cancelled` with the claim still held; the claim is now released first                     |
+Superseded probes: `P-SHELL`, `N-ARCH`, `N-CONTROL`, `N-SHELL`, `N-FINISH-RACE`, `C-CHILD`,
+`C-NOTICE` and `C-RESTART` script a client without the job ledger, or expect `cancelled` with the
+claim held.
 
-The other probes pass with `experimental.job` and delegated ids supplied to their fixtures.
+### Native tests
 
-### Reproductions
+`bun test --timeout 120000 src/automata/native.test.ts`: embedded OpenCode 2.4.2 from the pinned
+`@opencode/sdk` dev dependency (the same change as main `21a86efb5`), one process per step, its
+own home, no listener, no network, a scripted model, the real restart sweep. Not in the package.
 
-Embedded OpenCode 2.4.2, no listener or Desktop, scripted model, real sweep except where
-named. `bash /private/tmp/claude-501/embed2/seq.sh <mode>...` runs modes as consecutive
-processes on one database (`native.mjs` beside it).
-
-| Modes                              | Observed                                                                              |
-| ---------------------------------- | ------------------------------------------------------------------------------------- |
-| `e2e.mjs 6` (review), both folders | 0 of 6 and 0 of 6 settled without the final report; the review had 3 and 2            |
-| `sub-run`                          | 0 of 4 settled before the subagent's result was taken                                 |
-| `sub-crash sub-restart`            | Child resumed; settled with its result                                                |
-| `shell-crash shell-restart`        | Restart notice admitted without a wake; woken and settled                             |
-| `A-crash B-stop C-sweep D-person`  | Claim released before `cancelled`; 0 model calls after restart; a person's prompt, 1  |
-| `A-crash B-stopdie C-now D-person` | Killed inside the release, 3 of 3: `stopping`, then `cancelled`, 0 calls; a person, 1 |
-| `A-crash B-stopdie C-sweep`        | Project loaded 1.5 s late: OpenCode's resumed turn ran first, 1 call (Gaps)           |
-| `A-crash C-sweep`                  | Not stopped: resumed and succeeded                                                    |
-| `human-stop`                       | Before this fix 0 of 1 held messages ran; now 2 of 2 queued and 2 of 2 steered        |
-| `own-stop`                         | A child named as delegated neither held its native parent's run nor ended with it     |
-
-`B-*` replaces the sweep with nothing, so the stop meets the claim. `own-stop` injects the
-delegated ids; `ownership.test.ts` uses the runner's own tables: Stop leaves a plan's
-worker, which then completes.
+| Tests                                                         | Removing this makes them fail          |
+| ------------------------------------------------------------- | -------------------------------------- |
+| Natural completion: shell and subagent, four runs each        | reading the job ledger                 |
+| Killed with a turn, subagent or shell working, then restarted | recognizing a held job result          |
+| Stopped before the sweep, restarted: no step; a person's turn | -                                      |
+| Killed inside the Stop, swept before LAZERS acts: no step     | the `context` hook (turn and subagent) |
+| Instruction and output-limit synthetics do not take over      | `producerOf`'s unnamed case            |
+| A person's message during the interrupt, steered and queued   | waking held input after the interrupt  |
+| A session in `planning_runs` survives Stop and finishes       | `delegatedSessions`                    |
 
 ## Native evidence
 
@@ -120,18 +120,18 @@ this worktree's `dist/server.js`, and a scripted in-process language model: no i
 
 ## Tests
 
-| Suite                                                                                                                | Result                      |
-| -------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `bun run verify`                                                                                                     | Exit 0                      |
-| `bun run build:gui`                                                                                                  | Exit 0, bundle check passed |
-| `src/automata`, `src/streams`                                                                                        | 280 pass, 0 fail            |
-| Runner lifecycle and native, core, projects, planning, models, storage, code review, host sessions, trajectory tools | 817 pass, 1 skip, 3 fail    |
-| Full suite                                                                                                           | Not run                     |
+| Suite                                                                                                                                               | Result                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `bun run verify`                                                                                                                                    | Exit 0                      |
+| `bun run build:gui`                                                                                                                                 | Exit 0, bundle check passed |
+| `src/automata` (native tests included), `src/streams`, panel routing, parent probes                                                                 | 310 pass, 0 fail            |
+| Runner lifecycle, native and Start, core, projects, planning, tasks, models, storage, code review, observability, plan workspaces, trajectory tools | 1097 pass, 1 skip, 15 fail  |
+| Full suite                                                                                                                                          | Not run                     |
 
-The three fail the same way on an export of `473303e11`: `shared review consumer RPC contracts
-publish the agreed operation names`, `Settings choose the external model and the slicer`,
-`one window and a continue marker` (`Invalid trajectory cursor`). Earlier handbacks also
-found missing `runner_integration_reviews` in fixtures and the cancelled-plan refusal wording there.
+All 15 fail the same way on an export of `473303e11`: 11 for the missing
+`runner_integration_reviews` fixture table, and `shared review consumer RPC contracts`, `Settings
+choose the external model and the slicer`, `one window and a continue marker`, `runtime selection
+and Tasks blockers isolate unrelated plan homes`.
 
 ## Desktop walkthrough (parent)
 
@@ -150,7 +150,11 @@ Integrate, build server and GUI, reload the service; the window needs the new GU
 ## Gaps
 
 - Desktop, layout in the real theme and the binary save dialog are unqualified.
-- A Stop killed before it released the claim can lose to OpenCode's own resume: if the project loads after that turn ended, the turn ran.
-- The sweep choosing a session just before its claim is released is handled in memory; a second kill inside that window is untested.
+- The hook needs LAZERS in the session's location: a run in another folder without LAZERS configured there has none.
+- Without `stopped_inputs` (the host could not list input at the Stop) a tie in time is kept for the person.
+- `context` does not run for a manual compaction or a title; neither continues the run.
+- `experimental.job.*` is marked experimental: the pin matters.
+- The module's schema generation stays 1: no earlier candidate may have run against the live database.
+- An abandoned upload whose process id was reused stays until that process ends.
 - Panels of a run in its own folder, and another repository's task link, are unqualified in Desktop.
 - Cross-process stop and lease handoff are tested on the store and engine, not with two live services.

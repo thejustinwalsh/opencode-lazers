@@ -38,18 +38,23 @@ run is one native OpenCode session. User-facing behavior is in
 - **Ownership.** A run owns its session and the native subagents and jobs of that session,
   at any depth. LAZERS workers, planning reviewers, Auditors and continuations can have the
   run's session as native parent; their own tables own them (`ownership.ts`), so a run
-  never awaits, stops or moves one. A LAZERS outcome delivered to the session is not its work.
+  never awaits, stops or moves one. A person's message, a skill a person runs and what a
+  LAZERS authority delivers take a session over; what OpenCode writes inside a turn does not.
 - **What holds a run open.** Its turn, its native subagents, the jobs OpenCode has not
   delivered, results not yet taken, and the permissions and questions of all of them. A job
   is finished when OpenCode delivers its result, not when its process exits. Nothing else
   in the checkout counts. A command it left running holds it and is named on the run.
-- **Stop.** The decision is stored (`stopping`, `stopped_at`) before the session is touched.
+- **Stop.** The decision is stored (`stopping`, with the input the session had then) before
+  the session is touched, so later input is known by its id. The time decides only when the
+  host could not list the input, and a tie is the person's.
   Its untaken message and results are withdrawn, its jobs cancelled, its subagents and turn
   interrupted. It is cancelled once the host reports none left and no execution claim. A
   claim left by a restart is released by waking the session with the message it already
   took, which runs no model step. Input from after the stop is kept, and run when the
   interrupt left it held. A launch in flight checks the decision after every host call. A
-  host that cannot answer is asked again on the next pass, in this process or the next.
+  host that cannot answer is asked again on the next pass, in this process or the next. A
+  `context` hook ends a stopped run's turn before its model request, however late LAZERS
+  loads: OpenCode awaits plugins before a resumed turn's first step.
 - **Failure.** The host's own error is stored on the run. The schedule goes on.
 - **DST.** A skipped local time runs once, moved forward by the gap; a repeated one runs
   once, at its first instant. Intervals count elapsed time.
@@ -77,11 +82,10 @@ use it.
 
 ## Limits
 
-- Artifact content is stored and streamed in pieces. The panel shows text and images and
-  saves any revision's exact bytes; saving and an image hold the content once in the window.
+- Artifact content is written, streamed and read in pieces; a revision appears once it is
+  whole. Pieces a dead process left are dropped. The panel assembles a saved file or an image
+  as one Blob.
 - A run in a folder of its own belongs to that folder's OpenCode project until cleanup
   moves its session. Panels opened there read the Automata's project: the session's
   metadata names it, and that project's stored links admit the session and its children.
-- OpenCode resumes a cut-off turn when it starts. A Stop interrupted by the crash of its
-  process finishes when the project loads; a resumed turn that ends before that has run.
 - A run in another folder needs LAZERS configured there, as any session of it does.
