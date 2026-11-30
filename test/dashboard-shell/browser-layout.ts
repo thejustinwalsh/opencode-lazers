@@ -35,12 +35,14 @@ export function measureModal() {
 export function checkLayout() {
   const { modal, header, body, split } = measureModal()
   near(modal.left, 16, "left margin")
-  near(modal.top, 16, "top margin")
+  near(modal.top, 80, "top margin")
   near(innerWidth - modal.right, 16, "right margin")
   near(innerHeight - modal.bottom, 16, "bottom margin")
   near(split.top, body.top, "panes begin at body top")
   near(split.bottom, body.bottom - 16, "panes fill body to bottom padding")
-  if (split.height < innerHeight - 120) throw new Error("Collapsed modal body")
+  const chrome = find("#standard-header").getBoundingClientRect()
+  if (modal.top < chrome.bottom) throw new Error("Dashboard overlaps the standard header")
+  if (split.height < innerHeight - 184) throw new Error("Collapsed modal body")
 
   const primary = find(".lazers-dashboard-flow")
   const companion = find(".lazers-dashboard-companion")

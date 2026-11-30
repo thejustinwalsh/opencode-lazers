@@ -2,8 +2,9 @@
    container/content/header/body/scrollable structure. Match only direct slots
    and keep enough specificity to override the native nested rules. */
 [data-component="dialog-v2"]:has(.lazers-dashboard) > [data-slot="dialog-container"] {
-  --dialog-height: calc(100vh - 32px);
+  --dialog-height: calc(100vh - 96px);
   width: calc(100vw - 32px);
+  margin-top: 80px;
 
   > [data-slot="dialog-content"] {
     > [data-slot="dialog-header"] {

@@ -30,7 +30,7 @@ const code = outputs
 const host = await readFile(new URL("./native-dialog.css", import.meta.url), "utf8")
 const theme = await readFile("website/demo/src/theme.css", "utf8")
 const screenshotMode = Boolean(process.env.DASHBOARD_SCREENSHOTS)
-const baseline = screenshotMode
+const baseline = screenshotMode && Boolean(process.env.DASHBOARD_BEFORE_SCREENSHOTS)
   ? await Bun.$`git show 11c3e4eddb4188f270d901941ad823f2b4354541:src/dashboard/style.css`.text()
   : ""
 const viewports = [
@@ -51,7 +51,9 @@ function fixture(width: number, height: number, css: string) {
     button{padding:0;border:0;background:transparent;font:inherit;color:inherit}
     .min-h-0{min-height:0}.flex-1{flex:1}.overflow-y-auto{overflow-y:auto}
     .px-4{padding-inline:16px}.pb-4{padding-bottom:16px}
-    </style></head><body><div id="other-root"></div><div id="dashboard-root"></div>
+    #standard-header{height:64px;display:flex;align-items:center;padding:0 16px;
+      background:#252530;color:#eee;border-bottom:1px solid #444;font:13px sans-serif}
+    </style></head><body><header id="standard-header">OpenCode　 /　 Project</header><div id="other-root"></div><div id="dashboard-root"></div>
     ${css ? `<script type="text/plain" id="dashboard-baseline-css">${css}</script>` : ""}
     <script>${code.replaceAll("</script", "<\\/script")}</script></body></html>`
   const srcdoc = inner.replaceAll("&", "&amp;").replaceAll('"', "&quot;")
