@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../integration-review/fixture.ts"
 import { expect, test } from "bun:test"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -168,6 +169,12 @@ test("a dependent task in a feature home starts once its prerequisite lands ther
   const first = f.store.nodes(planID)[0]!
   expect(first.state).toBe("accepted")
   git(home, ["merge", "--ff-only", first.artifact!])
+  await recordCompletedReview(f.store, {
+    planID,
+    taskID: first.task_id,
+    artifact: first.artifact!,
+    targetBranch: "feature/dependent",
+  })
   await f.runtime.command(
     {
       requestID: "land",
@@ -228,7 +235,13 @@ test("an unrelated commit on the selected target does not hold dispatch, extensi
   const plan = f.store.plan(planID)!
   expect(plan.state).toBe("accepted")
   git(f.root, ["merge", "--ff-only", plan.artifact!])
-  for (const node of f.store.nodes(planID))
+  for (const node of f.store.nodes(planID)) {
+    await recordCompletedReview(f.store, {
+      planID,
+      taskID: node.task_id,
+      artifact: node.artifact!,
+      targetBranch: "main",
+    })
     await f.runtime.command(
       {
         requestID: `land-${node.task_id}`,
@@ -242,6 +255,12 @@ test("an unrelated commit on the selected target does not hold dispatch, extensi
       },
       "owner",
     )
+  }
+  await recordCompletedReview(f.store, {
+    planID,
+    artifact: plan.artifact!,
+    targetBranch: "main",
+  })
   // Another unrelated commit lands between the tasks' receipts and the plan's.
   const later = commit(f.root, "more-docs.md")
   await f.runtime.command(

@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { withFallowConfig } from "../../test/runner/fallow-config.ts"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
@@ -401,6 +402,7 @@ test("recovery-only unavailable-session telemetry survives settlement and reopen
     ).run(artifact, f.planID)
   })
   git(f.root, ["merge", "--ff-only", artifact])
+  await recordCompletedReview(f.store, { planID: f.planID, artifact, targetBranch: "main" })
   const integrate = (requestID: string) => ({
     requestID,
     planID: f.planID,

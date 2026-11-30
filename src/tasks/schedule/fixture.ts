@@ -1,3 +1,5 @@
+import { installExtensions } from "../../storage/installation/contract.ts"
+import { integrationReviewInstallationExtension } from "../../storage/installation/integration-review.ts"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +11,7 @@ export function openFixture(project = "/project") {
   const directory = mkdtempSync(join(tmpdir(), "lazers-schedule-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), project)
   const reads = { repository, runner: new RunnerStore(repository) }
+  installExtensions(repository, [integrationReviewInstallationExtension])
   return {
     repository,
     reads,

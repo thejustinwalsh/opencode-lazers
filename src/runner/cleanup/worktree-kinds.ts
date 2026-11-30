@@ -4,4 +4,5 @@ export const WORKTREE_CREATION_KINDS: readonly string[] = [
   "graph-worktree",
   "adoption-task-worktree",
   "adoption-combined-worktree",
+  "integration-review-worktree",
 ]

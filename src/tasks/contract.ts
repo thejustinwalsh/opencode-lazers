@@ -14,6 +14,7 @@ import { TaskAdviceSnapshot } from "./advice.ts"
 import { TaskStateFilter, TaskStateSelection } from "./state-filter.ts"
 import { AttemptModel, AttemptSummary } from "./attempt-summary.ts"
 import { ProjectRef } from "../projects/scope.ts"
+import { IntegrationReviewInspectionSchema } from "../runner/integration-review/inspection.ts"
 
 const QueryFields = {
   sort: z.enum(["recent", "schedule"]).default("recent"),
@@ -183,6 +184,7 @@ export const GetOutput = z.discriminatedUnion("status", [
     architectSessionID: z.string().min(1).optional(),
     attempts: z.array(TaskAttempt).optional(),
     activity: z.array(TaskActivity).optional(),
+    integrationReviews: z.array(IntegrationReviewInspectionSchema).max(100).optional(),
   }),
   z.strictObject({ status: z.literal("not_found") }),
   z.strictObject({ status: z.literal("revision_unavailable"), revision: z.literal(1) }),

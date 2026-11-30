@@ -1,0 +1,542 @@
+import { existsSync } from "node:fs"
+import { ModelMappingStore } from "../../models/mapping-store.ts"
+import { runbook } from "../../guidance/index.ts"
+import type { DelegatedAgentCapacity } from "../delegated-agent-capacity.ts"
+import type { EffectReconciliation } from "../effect-reconciliation.ts"
+import { hostMessageByID } from "../host-reads.ts"
+import type { HostSession } from "../host.ts"
+import type { RuntimeCore } from "../runtime-core.ts"
+import { errorText, messageID, sessionID } from "../runtime-helpers.ts"
+import type { RuntimeJournal } from "../runtime-journal.ts"
+import { ModelPolicy } from "../schema.ts"
+import type { EffectRow } from "../store.ts"
+import { canonicalProjectWorktreePath } from "../workspace-location.ts"
+import {
+  IntegrationReviewInput,
+  IntegrationReviewReportSchema,
+  integrationReviewActions,
+  type IntegrationReviewRecord,
+} from "./contract.ts"
+import { mergeReviewReport, reviewReportProblems } from "./report.ts"
+import { prepareIntegrationReview } from "./stage.ts"
+import { IntegrationReviewStore, reviseReview, stageReview } from "./store.ts"
+
+const WORKTREE_KIND = "integration-review-worktree"
+const RUNTIME_ACTOR = "lazers-runtime"
+
+type WorktreePayload = { reviewID: string; round: number; workspace: string; base: string }
+
+type Deps = {
+  capacity: DelegatedAgentCapacity
+  effect: RuntimeJournal["effect"]
+  supersedeEffect: RuntimeJournal["supersedeEffect"]
+  outcome: RuntimeJournal["outcome"]
+  reconcileWorktreeEffect: EffectReconciliation["reconcileWorktreeEffect"]
+  validArchitect: (session: HostSession | null | undefined) => session is HostSession
+}
+
+const title = (review: IntegrationReviewRecord) => `LAZERS Auditor integration review ${review.id}`
+
+const slotCall = (review: IntegrationReviewRecord) =>
+  `integration-review:${review.id}:${review.round}`
+
+/** Native activity a review session still owns; its worktree and round wait for it. */
+export function reviewSessionUnsettled(session: HostSession) {
+  return Boolean(
+    session.busy ||
+    session.pendingInput ||
+    session.pendingPermissions ||
+    session.pendingForms ||
+    session.observationUnstable ||
+    session.runningShells ||
+    session.activeChildren,
+  )
+}
+
+function sameModel(left: ModelPolicy | null | undefined, right: ModelPolicy | null) {
+  return (
+    left?.providerID === right?.providerID &&
+    left?.id === right?.id &&
+    left?.variant === right?.variant
+  )
+}
+
+function reviewPrompt(review: IntegrationReviewRecord) {
+  return [
+    "Conduct a fresh adversarial review of this staged integration candidate.",
+    `Review ${review.id}, round ${review.round}. Plan ${review.planID}; ${review.scope} scope.`,
+    `Target branch ${review.targetBranch}. Reviewed range ${review.baselineHead}..${review.candidateHead}.`,
+    `Review worktree: ${review.workspace}`,
+    `Participants:\n${JSON.stringify(review.participants, null, 2)}`,
+    `Architect's staging reason: ${review.reason}`,
+    ...(review.instructions
+      ? [`Architect's instructions for this round: ${review.instructions}`]
+      : []),
+    `Declared task and combined checks:\n${JSON.stringify(review.checks, null, 2)}`,
+    review.report
+      ? `Prior report. Its findings and fixes stay recorded; report what changes, and rerun affected checks:\n${JSON.stringify(review.report, null, 2)}${review.problems.length ? `\nIncomplete because:\n- ${review.problems.join("\n- ")}` : ""}`
+      : "This is the initial review. Do not assume earlier review or verification.",
+    "Inspect the code and its behavior, not just the prior report. Keep work in this review worktree. Append fix commits; never rewrite, amend or rebase history.",
+    "Select at least one declared check per participant that has any, and one combined check when any are declared. Mark every other declared check omitted with a reason, or uncertain. Claim a result only for a command you ran.",
+    "Finish by calling `lz-report-integration-review` once the worktree is committed, then end your turn. Its reply lists anything that keeps the report incomplete; fix that and report again in the same turn.",
+  ].join("\n\n")
+}
+
+/**
+ * A managed Auditor review round. Commands only record what the Architect asked for; every
+ * scheduler tick advances a running round from what the journal and the host show, so a reload
+ * resumes it: worktree, slot, session, prompt, then the typed report or the end of the turn.
+ */
+export class IntegrationReviewExecution {
+  private readonly reviews: IntegrationReviewStore
+
+  constructor(
+    private readonly core: RuntimeCore,
+    private readonly deps: Deps,
+  ) {
+    this.reviews = new IntegrationReviewStore(core.store.repository)
+  }
+
+  private get store() {
+    return this.core.store
+  }
+
+  private response(reviewID: string) {
+    const review = this.reviews.get(reviewID)
+    if (!review) throw new Error("Integration review not found")
+    return {
+      status: `review-${review.state}`,
+      review,
+      actions: integrationReviewActions(review.state),
+    }
+  }
+
+  async execute(raw: unknown, caller: string) {
+    const input = IntegrationReviewInput.parse(raw)
+    if (!this.deps.validArchitect(await this.core.host.session(caller)))
+      throw new Error("A live Architect session of this project must control integration review")
+    if (input.action === "inspect") {
+      const response = this.response(input.reviewID)
+      return { ...response, history: this.reviews.history(response.review) }
+    }
+    const request = { integrationReview: input, caller }
+    const prior = this.store.priorCommand<{ reviewID: string }>(input.requestID, request)
+    if (prior) return this.response(prior.reviewID)
+    if (input.action === "stage") return this.stage(input, caller, request)
+    if (input.action === "reject") return this.reject(input, caller, request)
+    return this.begin(input, caller, request)
+  }
+
+  private async stage(
+    input: Extract<IntegrationReviewInput, { action: "stage" }>,
+    caller: string,
+    request: unknown,
+  ) {
+    const prepared = await prepareIntegrationReview(this.store, this.core.projectID, input)
+    let superseded: IntegrationReviewRecord[] = []
+    const { reviewID } = this.store.command(input.requestID, request, () => {
+      const staged = stageReview(
+        this.store,
+        { ...prepared, architectSessionID: caller },
+        this.core.now(),
+      )
+      superseded = staged.superseded
+      return { reviewID: staged.review.id }
+    })
+    for (const review of superseded) await this.settleSession(review)
+    return { ...this.response(reviewID), guidance: runbook("integration-review") }
+  }
+
+  private async reject(
+    input: Extract<IntegrationReviewInput, { action: "reject" }>,
+    caller: string,
+    request: unknown,
+  ) {
+    const { reviewID } = this.store.command(input.requestID, request, () => {
+      this.revise(input.reviewID, caller, "rejected", (current) => {
+        this.assertAction(current, "reject")
+        return { state: "rejected", detail: input.reason }
+      })
+      return { reviewID: input.reviewID }
+    })
+    await this.settleSession(this.reviews.get(reviewID)!)
+    return this.response(reviewID)
+  }
+
+  /** Start or resume: allocates the round's session, route and prompt; the tick does the rest. */
+  private async begin(
+    input: Extract<IntegrationReviewInput, { action: "start" | "resume" }>,
+    caller: string,
+    request: unknown,
+  ) {
+    const review = this.response(input.reviewID).review
+    const session = review.sessionID ? await this.core.host.session(review.sessionID) : null
+    const workspace = review.workspace && existsSync(review.workspace) ? review.workspace : null
+    const usable = Boolean(
+      session &&
+      !session.archived &&
+      session.agent === "auditor" &&
+      workspace === session.directory &&
+      sameModel(session.model, review.model),
+    )
+    // A session keeps its route; a replacement uses the current Auditor assignment.
+    const model = usable ? review.model : await this.auditorRoute()
+    this.store.command(input.requestID, request, () => {
+      this.revise(
+        input.reviewID,
+        caller,
+        input.action === "start" ? "started" : "resumed",
+        (current) => {
+          this.assertAction(current, input.action)
+          if (current.version !== review.version)
+            throw new Error("The review changed while this round was prepared; inspect it")
+          return {
+            state: "running",
+            architectSessionID: caller,
+            round: current.round + 1,
+            workspace,
+            sessionID: usable ? current.sessionID : sessionID(),
+            promptID: messageID(),
+            promptSent: false,
+            model,
+            instructions: input.action === "resume" ? input.reason : null,
+            detail: null,
+          }
+        },
+      )
+      return { reviewID: input.reviewID }
+    })
+    return this.response(input.reviewID)
+  }
+
+  /** `lz-report-integration-review`: the review session's own typed report. */
+  async report(raw: unknown, caller: string) {
+    const submitted = IntegrationReviewReportSchema.parse(raw)
+    const review = this.reviews.forSession(caller)
+    const open = (record: IntegrationReviewRecord) =>
+      record.sessionID === caller && ["running", "reported", "stopped"].includes(record.state)
+    if (!review || !open(review))
+      throw new Error("No open integration review belongs to this session; end your turn")
+    if (review.state === "running" && !review.promptSent && !(await this.promptSeen(review)))
+      throw new Error("The Architect requested a new round; end this turn and wait for its prompt")
+    const report = mergeReviewReport(review.report, submitted)
+    const problems = await reviewReportProblems(review, report)
+    this.store.atomic(() => {
+      const updated = this.revise(review.id, caller, "reported", (current) =>
+        open(current) && current.round === review.round
+          ? {
+              state: "reported",
+              report,
+              problems,
+              finalCommit: report.finalCommit,
+              promptSent: true,
+              detail: null,
+            }
+          : undefined,
+      )
+      if (!updated) throw new Error("The integration review moved on; end your turn")
+      this.notify(updated)
+    })
+    return {
+      status: problems.length ? "report-incomplete" : "report-complete",
+      problems,
+      next: problems.length
+        ? "Resolve what you can, report again in this turn, then end it. The Architect decides the rest."
+        : "Recorded. End your turn; the Architect makes the final judgment.",
+    }
+  }
+
+  /** One pass over every review that can move. Called first in a tick, before plans are stepped. */
+  async advanceAll(fence: number) {
+    for (const review of this.reviews.needingAdvance())
+      try {
+        await this.advance(review, fence)
+      } catch (error) {
+        if (errorText(error).includes("Stale scheduler fence")) throw error
+        // An unreadable host changes nothing; the next tick observes it again.
+        this.store.recordOnce(
+          review.planID,
+          review.taskID,
+          "INTEGRATION_REVIEW_OBSERVATION_FAILED",
+          {
+            reviewID: review.id,
+            error: errorText(error).slice(0, 300),
+          },
+        )
+      }
+  }
+
+  private async advance(review: IntegrationReviewRecord, fence: number) {
+    if (review.state !== "running") return this.settle(review, fence)
+    if (this.store.plan(review.planID)?.state === "cancelled") return this.settle(review, fence)
+    const prepared = await this.ensureWorktree(review, fence)
+    if (!prepared?.sessionID || !prepared.promptID) return
+    const session = await this.core.host.session(prepared.sessionID, { messages: true })
+    if (session?.archived) return this.stop(prepared, "The Auditor session was archived", fence)
+    if (!session && prepared.promptSent)
+      return this.stop(prepared, "The Auditor session no longer exists", fence)
+    const seen = session ? await this.promptSeen(prepared, session) : false
+    if (seen && !prepared.promptSent) this.markSent(prepared, fence)
+    if (session && this.unsettled(prepared, session)) return
+    if (seen)
+      return this.stop(prepared, "The Auditor's turn ended without a report for this round", fence)
+    // Nothing shows this round's prompt: send it. The host admits one prompt ID once.
+    const slot = await this.admitSlot(prepared, Boolean(session))
+    if (slot) await this.send(prepared, session, slot, fence)
+  }
+
+  private unsettled(review: IntegrationReviewRecord, session: HostSession) {
+    return (
+      reviewSessionUnsettled(session) ||
+      (session.turn?.inputID === review.promptID && session.turn?.state === "pending")
+    )
+  }
+
+  private async promptSeen(review: IntegrationReviewRecord, session?: HostSession) {
+    const observed =
+      session ?? (await this.core.host.session(review.sessionID!, { messages: true }))
+    return (
+      observed?.turn?.inputID === review.promptID ||
+      Boolean(await hostMessageByID(this.core.host, review.sessionID!, review.promptID!))
+    )
+  }
+
+  private async ensureWorktree(review: IntegrationReviewRecord, fence: number) {
+    if (review.workspace && existsSync(review.workspace)) return review
+    let effect = this.worktreeEffect(review)
+    let workspace = completedWorkspace(effect)
+    if (!workspace) {
+      if (!effect || !["intended", "uncertain"].includes(effect.state))
+        effect = this.deps.effect(
+          review.planID,
+          review.taskID,
+          null,
+          WORKTREE_KIND,
+          {
+            reviewID: review.id,
+            round: review.round,
+            workspace: canonicalProjectWorktreePath(
+              this.core.directory,
+              `lazers-integration-review-${review.id}-${review.round}`,
+            ),
+            base: review.finalCommit ?? review.candidateHead,
+          } satisfies WorktreePayload,
+          fence,
+        )
+      const problem = await this.createWorktree(effect, fence)
+      if (problem) return this.stop(review, `Review worktree: ${problem}`, fence)
+      workspace = completedWorkspace(this.worktreeEffect(review))
+      if (!workspace) return undefined
+    }
+    const created = workspace
+    return this.fenced(fence, () =>
+      this.revise(review.id, RUNTIME_ACTOR, "worktree-ready", (current) =>
+        current.state === "running" && current.round === review.round
+          ? { workspace: created }
+          : undefined,
+      ),
+    )
+  }
+
+  /**
+   * Creation and recovery are the same observed step. A lost response throws after the native
+   * worktree exists, so the second observation adopts it; nothing is left uncertain on the plan.
+   */
+  private async createWorktree(effect: EffectRow, fence: number): Promise<string | undefined> {
+    const payload = JSON.parse(effect.payload) as WorktreePayload
+    const reconcile = () => this.deps.reconcileWorktreeEffect(effect, payload, fence)
+    let problem = `${payload.workspace} exists at another commit; it was preserved`
+    try {
+      if (await reconcile()) return undefined
+    } catch (error) {
+      problem = errorText(error)
+      if (existsSync(payload.workspace) && (await reconcile().catch(() => false))) return undefined
+    }
+    this.deps.supersedeEffect(effect, problem, fence)
+    return problem
+  }
+
+  private worktreeEffect(review: IntegrationReviewRecord) {
+    return this.store
+      .effects(review.planID)
+      .findLast(
+        (effect) =>
+          effect.kind === WORKTREE_KIND &&
+          (JSON.parse(effect.payload) as WorktreePayload).reviewID === review.id,
+      )
+  }
+
+  private async admitSlot(review: IntegrationReviewRecord, sessionExists: boolean) {
+    const { capacity } = this.deps
+    const request = await capacity.nativeRequest(review.architectSessionID, slotCall(review))
+    const id =
+      request && ["queued", "admitted"].includes(request.state)
+        ? request.id
+        : await capacity.ensureNativeQueued({
+            parentSessionID: review.architectSessionID,
+            toolCallID: slotCall(review),
+            agent: "auditor",
+            description: title(review),
+            ...(sessionExists ? { existingSessionID: review.sessionID! } : {}),
+          })
+    return (await capacity.admitNative(id)) ? id : undefined
+  }
+
+  private async send(
+    review: IntegrationReviewRecord,
+    session: HostSession | null,
+    slot: string,
+    fence: number,
+  ) {
+    const { host } = this.core
+    const id = review.sessionID!
+    const directory = review.workspace!
+    const model = review.model!
+    try {
+      if (!host.createIntegrationReview || !host.promptIntegrationReview)
+        throw new Error("The native host cannot run a registered Auditor review session")
+      if (!session)
+        await host.createIntegrationReview({
+          id,
+          parentID: review.architectSessionID,
+          model,
+          directory,
+          title: title(review),
+          reviewID: review.id,
+        })
+      // A slot lost to a restart is requested again on the next tick.
+      if (!(await this.deps.capacity.bindNativeChild(slot, id))) return
+      await host.promptIntegrationReview({
+        sessionID: id,
+        id: review.promptID!,
+        reviewID: review.id,
+        directory,
+        model,
+        text: reviewPrompt(review),
+      })
+    } catch (error) {
+      // A lost response may still have created the session or admitted the prompt: the next tick
+      // observes both by their IDs.
+      const observed = await host.session(id, { messages: true })
+      if (observed && !session) return
+      if (
+        observed &&
+        (this.unsettled(review, observed) || (await this.promptSeen(review, observed)))
+      )
+        return
+      await this.stop(review, `Auditor start failed: ${errorText(error)}`, fence)
+      return
+    }
+    this.markSent(review, fence)
+  }
+
+  private markSent(review: IntegrationReviewRecord, fence: number) {
+    this.fenced(fence, () =>
+      this.revise(review.id, RUNTIME_ACTOR, "prompt-sent", (current) =>
+        current.promptID === review.promptID && !current.promptSent
+          ? { promptSent: true }
+          : undefined,
+      ),
+    )
+  }
+
+  private async stop(review: IntegrationReviewRecord, reason: string, fence: number) {
+    this.fenced(fence, () =>
+      this.store.atomic(() => {
+        const stopped = this.revise(review.id, RUNTIME_ACTOR, "stopped", (current) =>
+          current.state === "running" && current.round === review.round
+            ? { state: "stopped", detail: reason }
+            : undefined,
+        )
+        if (stopped) this.notify(stopped)
+      }),
+    )
+    await this.releaseSlot(review)
+    return undefined
+  }
+
+  /** A review that will not run: its plan ended, or a crash left an effect or slot request behind. */
+  private async settle(review: IntegrationReviewRecord, fence: number) {
+    const effect = this.worktreeEffect(review)
+    if (effect && ["intended", "uncertain"].includes(effect.state))
+      this.deps.supersedeEffect(effect, `Its review is ${review.state}`, fence)
+    const cancelled = this.store.plan(review.planID)?.state === "cancelled"
+    if (cancelled && !["superseded", "landed"].includes(review.state))
+      this.fenced(fence, () =>
+        this.revise(review.id, RUNTIME_ACTOR, "superseded", (current) =>
+          ["superseded", "landed"].includes(current.state)
+            ? undefined
+            : { state: "superseded", detail: "Its plan was cancelled" },
+        ),
+      )
+    await this.settleSession(review)
+  }
+
+  /** Best effort: a superseded or rejected session's later report is refused whatever happens here. */
+  private async settleSession(review: IntegrationReviewRecord) {
+    if (!review.sessionID) return
+    const session = await this.core.host.session(review.sessionID).catch(() => undefined)
+    if (session?.busy) await this.core.host.interrupt(review.sessionID).catch(() => undefined)
+    else await this.releaseSlot(review)
+  }
+
+  private async releaseSlot(review: IntegrationReviewRecord) {
+    const request = await this.deps.capacity.nativeRequest(
+      review.architectSessionID,
+      slotCall(review),
+    )
+    if (request) await this.deps.capacity.releaseNativeRequest(request.id, request.request_key)
+  }
+
+  private async auditorRoute() {
+    const configured = new ModelMappingStore(this.store.repository).agentRoute("auditor")
+    const native = configured?.route ?? (await this.core.host.workerModel?.("auditor"))
+    if (!native)
+      throw new Error("No configured Auditor route is available; configure one, then retry")
+    return ModelPolicy.parse(native)
+  }
+
+  private assertAction(review: IntegrationReviewRecord, action: "start" | "resume" | "reject") {
+    const actions = integrationReviewActions(review.state)
+    if (!actions.includes(action))
+      throw new Error(`Review is ${review.state}; available actions: ${actions.join(", ")}`)
+  }
+
+  private revise(
+    reviewID: string,
+    actor: string,
+    event: string,
+    change: Parameters<typeof reviseReview>[3],
+  ) {
+    return reviseReview(this.store, reviewID, { actor, event, now: this.core.now() }, change)
+  }
+
+  private fenced<T>(fence: number, run: () => T) {
+    return this.store.fencedAtomic(this.core.owner, fence, run)
+  }
+
+  private notify(review: IntegrationReviewRecord) {
+    this.deps.outcome(
+      review.planID,
+      {
+        status: "integration-review",
+        reviewID: review.id,
+        state: review.state,
+        round: review.round,
+        ...(review.taskID ? { taskID: review.taskID } : {}),
+        finalCommit: review.finalCommit,
+        reason: review.detail,
+        problems: review.problems,
+        allowedActions: integrationReviewActions(review.state),
+      },
+      true,
+    )
+  }
+}
+
+/** The created worktree, while it still exists. */
+function completedWorkspace(effect: EffectRow | undefined) {
+  if (effect?.state !== "completed" || !effect.receipt) return undefined
+  const { workspace } = JSON.parse(effect.receipt) as { workspace: string }
+  return existsSync(workspace) ? workspace : undefined
+}

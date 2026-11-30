@@ -48,6 +48,7 @@ import type { CommandsScope } from "./commands-scope.ts"
 import type { CommandsRetained } from "./commands-retained.ts"
 import type { CommandsRecovery } from "./commands-recovery.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+import { prepareReviewLanding, type ReviewLanding } from "./integration-review/gate.ts"
 
 /** What `CommandPipeline` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandPipelineDeps = {
@@ -198,6 +199,7 @@ export class CommandPipeline {
       ...(preflight?.managedTargetIntegration
         ? { managedTargetIntegration: preflight.managedTargetIntegration }
         : {}),
+      ...(preflight?.review ? { review: preflight.review } : {}),
     }
   }
 
@@ -214,6 +216,7 @@ export class CommandPipeline {
   ): Promise<{
     integration?: IntegrationProof
     managedTargetIntegration?: ManagedTargetIntegration
+    review?: ReviewLanding
   }> {
     const directory = this.core.planWorkspaceDirectory(plan.body)
     const artifact = this.integrationArtifact(command, plan)
@@ -248,7 +251,15 @@ export class CommandPipeline {
           proof,
         })
       : undefined
-    return { integration: proof, managedTargetIntegration }
+    const review = await prepareReviewLanding({
+      store: this.store,
+      plan,
+      command,
+      directory,
+      head: proof.head,
+      before: managedTargetIntegration?.targetBeforeRevision,
+    })
+    return { integration: proof, managedTargetIntegration, review }
   }
   async runCommand(input: unknown, caller: string, admission: boolean): Promise<unknown> {
     const command = CommandInput.parse(withoutLegacyVersion(input))
@@ -573,6 +584,7 @@ export class CommandPipeline {
       preflight.integration,
       preflight.managedTargetIntegration,
       this.core.projectID,
+      preflight.review,
     )
   }
 

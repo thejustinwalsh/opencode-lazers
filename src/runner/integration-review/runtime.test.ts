@@ -1,0 +1,485 @@
+import { existsSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { expect, test } from "bun:test"
+import { getTaskDetail } from "../../tasks/stream-query.ts"
+import { inspectTrajectory } from "../../trajectory/read.ts"
+import { git } from "../artifacts.ts"
+import { inspectPlan } from "../inspection.ts"
+import {
+  acceptIntegrationReview,
+  advanceIntegrationReviews,
+  drive,
+  fixture,
+  includeArtifact,
+  registeredIntegrationReview,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "../runtime.fixture.ts"
+import { IntegrationReviewStore } from "./store.ts"
+
+useRuntimeFixtureCleanup()
+
+type F = ReturnType<typeof fixture>
+
+async function acceptedCandidate(options: Parameters<typeof fixture>[0] = {}) {
+  const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }], ...options })
+  await runPlan(f)
+  await drive(f.runtime)
+  const plan = f.store.plan(f.receipt.planID)!
+  expect(plan.state).toBe("accepted")
+  return { f, plan }
+}
+
+async function mergedCandidate(options: Parameters<typeof fixture>[0] = {}) {
+  const accepted = await acceptedCandidate(options)
+  git(accepted.f.root, ["merge", "--ff-only", accepted.plan.artifact!])
+  return accepted
+}
+
+const commit = (directory: string, path: string, message: string) => {
+  writeFileSync(join(directory, path), `${message}\n`)
+  git(directory, ["add", path])
+  git(directory, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-m",
+    message,
+  ])
+  return git(directory, ["rev-parse", "HEAD"])
+}
+
+const land = (f: F, planID: string, artifact: string, taskID?: string) =>
+  f.runtime.command(
+    {
+      requestID: `land-${crypto.randomUUID()}`,
+      planID,
+      action: "integrated",
+      ...(taskID ? { taskID } : {}),
+      artifact,
+      targetBranch: "main",
+      reason: "Architect lands the reviewed candidate.",
+    },
+    "owner",
+  )
+
+async function stage(f: F, planID: string, options: { taskID?: string; candidate?: string } = {}) {
+  const artifact = options.taskID
+    ? f.store.nodes(planID).find((node) => node.task_id === options.taskID)!.artifact!
+    : f.store.plan(planID)!.artifact!
+  const control = await registeredIntegrationReview(f.runtime)
+  const { review } = (await control.execute({
+    requestID: `stage-${crypto.randomUUID()}`,
+    action: "stage",
+    planID,
+    ...options,
+    artifact,
+    targetBranch: "main",
+    reason: "Stage the accepted candidate.",
+  })) as { review: { id: string } }
+  const request = (action: string, reason?: string) =>
+    control.execute({
+      requestID: `${action}-${crypto.randomUUID()}`,
+      action,
+      reviewID: review.id,
+      ...(reason ? { reason } : {}),
+    })
+  return {
+    control,
+    artifact,
+    reviewID: review.id,
+    request,
+    current: () => new IntegrationReviewStore(f.repository).get(review.id)!,
+    round: async (action: "start" | "resume", reason?: string) => {
+      await request(action, reason)
+      await advanceIntegrationReviews(f)
+      return new IntegrationReviewStore(f.repository).get(review.id)!
+    },
+  }
+}
+
+const prompts = (f: F) => f.events.filter((event) => event.startsWith("prompt-auditor:"))
+
+test("a landing needs the review of its own candidate and scope", async () => {
+  const { f, plan } = await mergedCandidate()
+  const node = f.store.nodes(plan.id)[0]!
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
+  await expect(land(f, plan.id, node.artifact!, node.task_id)).rejects.toThrow(
+    "No complete Auditor review",
+  )
+  const review = await acceptIntegrationReview(f, { planID: plan.id, taskID: node.task_id })
+  expect(await land(f, plan.id, node.artifact!, node.task_id)).toMatchObject({
+    status: "task-integration-recorded",
+  })
+  expect(new IntegrationReviewStore(f.repository).get(review.id)?.state).toBe("landed")
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
+})
+
+test("a candidate is reviewed before it is on the target and lands after unrelated movement", async () => {
+  const { f, plan } = await acceptedCandidate()
+  const review = await stage(f, plan.id)
+  expect(await review.round("start")).toMatchObject({ state: "reported", problems: [] })
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow()
+
+  commit(f.root, "sibling.txt", "Unrelated landing before")
+  includeArtifact(f, plan.artifact!)
+  commit(f.root, "later.txt", "Unrelated landing after")
+  expect(await land(f, plan.id, plan.artifact!)).toMatchObject({ status: "cleanup-requested" })
+  expect(review.current()).toMatchObject({
+    state: "landed",
+    detail: "Architect lands the reviewed candidate.",
+  })
+})
+
+test("a review runs on ticks to its report, is readable everywhere, and holds cleanup until quiet", async () => {
+  let now = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => now })
+  const review = await stage(f, plan.id)
+  await review.request("start")
+  expect(review.current()).toMatchObject({ state: "running", round: 1 })
+  await f.runtime.tick()
+  const reported = review.current()
+  expect(reported).toMatchObject({ state: "reported", problems: [] })
+  expect(f.notifications.some(({ text }) => text.includes(review.reviewID))).toBe(true)
+  // The worktree is a journaled, fenced runner effect the plan's other work never waits on.
+  const effect = f.store
+    .effects(plan.id)
+    .find(({ kind }) => kind === "integration-review-worktree")!
+  expect(effect.state).toBe("completed")
+  expect(effect.fence).toBeGreaterThan(0)
+
+  const expected = expect.objectContaining({
+    phase: "reported",
+    session: expect.objectContaining({ id: reported.sessionID, round: 1 }),
+    actions: ["inspect", "resume", "reject"],
+  })
+  expect(inspectPlan(f.store, { planID: plan.id, full: true })).toMatchObject({
+    integrationReviews: [expected],
+  })
+  expect(await getTaskDetail(f.repository, { taskID: f.tasks[0]!.id })).toMatchObject({
+    integrationReviews: [expected],
+  })
+  const trajectory = await inspectTrajectory(
+    f.store,
+    { session: async () => null },
+    f.runtime.projectID,
+    { taskID: f.tasks[0]!.id, limit: 20 },
+    new Uint8Array([1]),
+  )
+  expect(trajectory.plans[0]?.integrationReviews).toMatchObject([
+    { phase: "reported", finalCommit: reported.finalCommit },
+  ])
+
+  const workspace = reported.workspace!
+  const auditor = f.sessions.get(reported.sessionID!)!
+  auditor.busy = true
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(existsSync(workspace)).toBe(true)
+  // Recording the same landing again needs no second review.
+  await land(f, plan.id, plan.artifact!)
+  auditor.busy = false
+  auditor.observationUnstable = true
+  now += 5_001
+  await f.runtime.tick()
+  expect(existsSync(workspace)).toBe(true)
+  auditor.observationUnstable = false
+  now += 60_001
+  await f.runtime.tick()
+  now += 60_001
+  await f.runtime.tick()
+  expect(existsSync(workspace)).toBe(false)
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).toEqual([f.root])
+})
+
+test("an incomplete report is kept with its reasons and cannot land", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = (report) => ({
+    ...report,
+    coverage: { selected: [], omitted: [], uncertain: [] },
+    checks: [],
+  })
+  const incomplete = await review.round("start")
+  expect(incomplete.state).toBe("reported")
+  expect(incomplete.problems.join()).toContain("not accounted for")
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("not accounted for")
+  // The Auditor corrects it in the same session; nothing is asked of the Architect.
+  const checks = incomplete.checks.map(({ id }) => ({ id, exitCode: 0, evidence: "Passed" }))
+  const report = {
+    coverage: { selected: checks.map(({ id }) => id) },
+    checks,
+    finalCommit: incomplete.finalCommit,
+  }
+  await expect(f.runtime.integrationReviewReport(report, "owner")).rejects.toThrow(
+    "No open integration review",
+  )
+  expect(await f.runtime.integrationReviewReport(report, incomplete.sessionID!)).toMatchObject({
+    status: "report-complete",
+  })
+  expect(await land(f, plan.id, plan.artifact!)).toMatchObject({ status: "cleanup-requested" })
+})
+
+test("a lost prompt response is observed by its ID, never sent twice", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = () => undefined
+  const prompt = f.host.promptIntegrationReview!
+  f.host.promptIntegrationReview = async (input) => {
+    await prompt(input)
+    f.sessions.get(input.sessionID)!.busy = true
+    throw new Error("simulated lost prompt response")
+  }
+  await review.round("start")
+  expect(review.current().state).toBe("running")
+  f.sessions.get(review.current().sessionID!)!.busy = false
+  await advanceIntegrationReviews(f)
+  expect(review.current()).toMatchObject({
+    state: "stopped",
+    detail: "The Auditor's turn ended without a report for this round",
+  })
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test("a round cut short after its worktree or its session continues from what exists", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  const { worktree, createIntegrationReview, session } = f.host
+  await review.request("start")
+  // The process ends while native creation is in flight: its effect stays intended.
+  const created = Promise.withResolvers<void>()
+  f.host.worktree = async (input) => {
+    await worktree.call(f.host, input)
+    created.resolve()
+    return new Promise<never>(() => {})
+  }
+  void advanceIntegrationReviews(f)
+  await created.promise
+  f.host.worktree = async () => {
+    throw new Error("the existing worktree must be adopted")
+  }
+  // Then again after the session exists and before its prompt.
+  f.host.createIntegrationReview = async (input) => {
+    await createIntegrationReview!(input)
+    f.host.session = async () => {
+      throw new Error("host went away")
+    }
+    throw new Error("host went away")
+  }
+  await advanceIntegrationReviews(f)
+  f.host.session = session
+  f.host.createIntegrationReview = async () => {
+    throw new Error("the existing session must be used")
+  }
+  expect(review.current()).toMatchObject({ state: "running", round: 1, promptSent: false })
+  await advanceIntegrationReviews(f)
+  expect(review.current()).toMatchObject({ state: "reported", problems: [], round: 1 })
+  expect(prompts(f)).toHaveLength(1)
+  expect((await f.host.worktrees()).filter((path) => path.includes(review.reviewID))).toHaveLength(
+    1,
+  )
+})
+
+test("a failed review worktree stops the review, never the plan", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  const { worktree } = f.host
+  f.host.worktree = async () => {
+    throw new Error("disk is full")
+  }
+  await review.request("start")
+  await f.runtime.tick()
+  expect(review.current()).toMatchObject({
+    state: "stopped",
+    detail: "Review worktree: disk is full",
+  })
+  expect(f.store.plan(plan.id)?.state).toBe("accepted")
+  expect(
+    f.store.effects(plan.id).some(({ state }) => ["intended", "uncertain"].includes(state)),
+  ).toBe(false)
+  f.host.worktree = worktree
+  expect(await review.round("resume", "Space was freed")).toMatchObject({ state: "reported" })
+})
+
+test("a task review on a running plan neither holds the plan nor stops its other worker", async () => {
+  const f = fixture({ delayed: true, commit: true, independent: true })
+  await runPlan(f)
+  await f.runtime.tick()
+  const [first, second] = f.store.attempts(f.receipt.planID)
+  f.completeWorker(first!.session_id)
+  await drive(f.runtime, 6)
+  expect(f.store.node(f.receipt.planID, first!.task_id)?.state).toBe("accepted")
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
+  const review = await stage(f, f.receipt.planID, { taskID: first!.task_id })
+  await review.request("start")
+  await f.runtime.tick()
+  expect(review.current().state).toBe("reported")
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
+  expect(
+    f.store.attempts(f.receipt.planID).find(({ id }) => id === second?.id)?.state ?? "running",
+  ).toBe("running")
+})
+
+test("a missing session stops the round; resume keeps findings and delivers its instructions", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = (report) => ({
+    ...report,
+    findings: [
+      { id: "retained", severity: "medium", summary: "Keep this finding", disposition: "open" },
+    ],
+  })
+  const first = await review.round("start")
+  expect(first.problems).toContain("Findings are open: retained")
+  f.sessions.delete(first.sessionID!)
+
+  let text = ""
+  f.auditor.report = (report, input) => {
+    text = input.text
+    return report
+  }
+  const second = await review.round("resume", "Look again at the empty-file branch")
+  expect(text).toContain("Look again at the empty-file branch")
+  expect(text).toContain("Keep this finding")
+  expect(second.sessionID).not.toBe(first.sessionID)
+  // Silence about a finding never closes it.
+  expect(second.problems).toContain("Findings are open: retained")
+
+  await review.request("reject", "The finding needs a decision")
+  f.auditor.report = (report) => ({
+    ...report,
+    findings: [
+      { id: "retained", severity: "medium", summary: "Not a defect", disposition: "withdrawn" },
+    ],
+  })
+  expect(await review.round("resume", "Settle the finding")).toMatchObject({
+    state: "reported",
+    round: 3,
+    problems: [],
+    sessionID: second.sessionID,
+  })
+  const history = new IntegrationReviewStore(f.repository).history(review.current())
+  expect(history.items.map(({ event }) => event)).toEqual([
+    "staged",
+    "started",
+    "worktree-ready",
+    "reported",
+    "resumed",
+    "reported",
+    "rejected",
+    "resumed",
+    "reported",
+  ])
+})
+
+test("fixes stay proven across a rerun-only round, and the fixed commit releases prerequisites", async () => {
+  const f = fixture({ delayed: true, commit: true })
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  f.completeWorker(f.store.attempts(planID)[0]!.session_id)
+  await drive(f.runtime, 6)
+  const source = f.store.nodes(planID)[0]!
+  expect(source.state).toBe("accepted")
+  includeArtifact(f, source.artifact!)
+  const review = await stage(f, planID, { taskID: source.task_id })
+  f.auditor.report = (report, input) => ({
+    ...report,
+    findings: [{ id: "fix", severity: "low", summary: "Corrected", disposition: "fixed" }],
+    fixes: [
+      {
+        commit: commit(input.directory, "auditor-fix.txt", "Auditor repair"),
+        summary: "Append the correction",
+        findingIDs: ["fix"],
+        paths: [],
+      },
+    ],
+  })
+  const fixed = await review.round("start")
+  expect(fixed.problems).toEqual([])
+  f.auditor.report = (report) => report
+  const rerun = await review.round("resume", "Rerun the checks only")
+  expect(rerun.problems).toEqual([])
+  expect(rerun.report?.fixes.map(({ commit: id }) => id)).toEqual([fixed.finalCommit!])
+
+  await expect(land(f, planID, source.artifact!, source.task_id)).rejects.toThrow(
+    "is not on the target",
+  )
+  const finalCommit = rerun.finalCommit!
+  git(f.root, ["merge", "--ff-only", finalCommit])
+  await land(f, planID, source.artifact!, source.task_id)
+  expect(f.store.nodes(planID)[0]?.artifact).toBe(source.artifact)
+  expect(
+    f.store.latestTransition<Record<string, unknown>>(
+      planID,
+      source.task_id,
+      "TASK_INTEGRATION_RECORDED",
+    )?.auditorFinalCommit,
+  ).toBe(finalCommit)
+  await f.runtime.tick()
+  const dependent = f.store.attempts(planID).find(({ task_id }) => task_id === f.tasks[1]!.id)
+  expect(git(dependent!.workspace, ["merge-base", "--is-ancestor", finalCommit, "HEAD"])).toBe("")
+})
+
+test("a rejected and a superseded review release their worktrees when another candidate lands", async () => {
+  const { f, plan } = await mergedCandidate()
+  const rejected = await stage(f, plan.id)
+  await rejected.round("start")
+  await rejected.request("reject", "Review the next candidate instead")
+  const replaced = await stage(f, plan.id, { candidate: commit(f.root, "b.txt", "Next") })
+  await replaced.round("start")
+  const candidate = commit(f.root, "c.txt", "Last")
+  const landed = await stage(f, plan.id, { candidate })
+  expect(replaced.current().state).toBe("superseded")
+  await expect(replaced.request("resume", "Too late")).rejects.toThrow("available actions: inspect")
+  await landed.round("start")
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).toEqual([f.root])
+})
+
+test("a cancelled plan supersedes its review and removes the worktree", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET state='cancelled' WHERE id=?").run(plan.id),
+  )
+  await f.runtime.tick()
+  expect(review.current()).toMatchObject({ state: "superseded", detail: "Its plan was cancelled" })
+  expect((await f.host.worktrees()).some((path) => path.includes(review.reviewID))).toBe(false)
+})
+
+test("a replayed request returns the review; another request under its ID is refused", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  const start = { requestID: "once", action: "start", reviewID: review.reviewID }
+  await review.control.execute(start)
+  expect(await review.control.execute(start)).toMatchObject({ status: "review-running" })
+  await expect(
+    review.control.execute({ ...start, action: "reject", reason: "Different request" }),
+  ).rejects.toThrow("Request identity conflict")
+  await advanceIntegrationReviews(f)
+  expect(await review.control.execute(start)).toMatchObject({ status: "review-reported" })
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test("a landing of other attempts than the reviewed ones is refused", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  const [participant] = review.current().participants
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_integration_reviews SET participants_json=? WHERE id=?")
+      .run(JSON.stringify([{ ...participant, attemptID: crypto.randomUUID() }]), review.reviewID),
+  )
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow(
+    "does not hold its accepted artifact",
+  )
+})

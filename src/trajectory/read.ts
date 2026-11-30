@@ -28,6 +28,9 @@ import {
   type MessageContext,
 } from "./message-events.ts"
 import type { TranscriptRouteRow } from "../transcript-meta/schema.ts"
+import type { IntegrationReviewRecord } from "../runner/integration-review/contract.ts"
+import { integrationReviewInspection } from "../runner/integration-review/inspection.ts"
+import { integrationReviewsForTaskIn } from "../runner/integration-review/store.ts"
 
 export type PlanSnapshot = {
   row: PlanRow
@@ -36,6 +39,7 @@ export type PlanSnapshot = {
   attempts: AttemptRow[]
   effects: EffectRow[]
   transitions: TransitionRow[]
+  integrationReviews: IntegrationReviewRecord[]
 }
 
 export const ACTIVE_ATTEMPTS = new Set(["preparing", "running", "verifying"])
@@ -244,6 +248,7 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
   // Filtered in SQL by task: only the plans that hold the task, and within them only its
   // node, attempts, effects and transitions. No pass over every plan's rows.
   return store.atomic((db) => {
+    const reviews = integrationReviewsForTaskIn(db, directory, task.id, 100)
     const rows = db
       .query<PlanRow, [string, string]>(
         `SELECT p.* FROM runner_plans p
@@ -266,7 +271,15 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
         )
         .all(row.id, task.id)
       if (!history) {
-        output.push({ row, node, input: rawPlanInput(row), attempts, effects: [], transitions: [] })
+        output.push({
+          row,
+          node,
+          input: rawPlanInput(row),
+          attempts,
+          effects: [],
+          transitions: [],
+          integrationReviews: reviews.filter(({ planID }) => planID === row.id),
+        })
         continue
       }
       const effects = db
@@ -280,7 +293,15 @@ export function snapshots(store: RunnerStore, task: TaskSpec, history = true): P
           `SELECT id,plan_id,task_id,version,event,payload,created_at FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? ORDER BY id`,
         )
         .all(row.id, task.id)
-      output.push({ row, node, input: rawPlanInput(row), attempts, effects, transitions })
+      output.push({
+        row,
+        node,
+        input: rawPlanInput(row),
+        attempts,
+        effects,
+        transitions,
+        integrationReviews: reviews.filter(({ planID }) => planID === row.id),
+      })
     }
     return output
   })
@@ -647,6 +668,16 @@ function isAcceptedNode(snapshot: PlanSnapshot) {
   return snapshot.node.state === "accepted" || snapshot.node.state === "incorporated"
 }
 
+/** Every string of a stored record through the sanitizer; its shape is kept. */
+function safeStrings<T>(value: T, stats: PrivacyStats): T {
+  if (typeof value === "string") return safeText(value, stats) as T
+  if (Array.isArray(value)) return value.map((item) => safeStrings(item, stats)) as T
+  if (typeof value !== "object" || value === null) return value
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, safeStrings(item, stats)]),
+  ) as T
+}
+
 export function focusedPlanViews(
   waitingOn: readonly string[],
   rawPlans: PlanSnapshot[],
@@ -672,6 +703,9 @@ export function focusedPlanViews(
     waitingOn: waitingOn.map((id) => safeText(id, stats, 128)),
     acceptance: safeAcceptance(snapshot.input?.acceptance ?? [], stats),
     checks: checksByPlan.get(snapshot.row.id) ?? [],
+    integrationReviews: snapshot.integrationReviews.map((record) =>
+      safeStrings(integrationReviewInspection(record), stats),
+    ),
   }))
 }
 

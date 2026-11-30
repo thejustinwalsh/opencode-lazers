@@ -86,6 +86,7 @@ import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
 import type { StartTaskInput, StartTaskResult } from "../tasks/contract.ts"
+import type { TaskSpec } from "../task.ts"
 
 import { ModelMappingResolver } from "../models/mapping-resolver.ts"
 import { ModelMappingStore } from "../models/mapping-store.ts"
@@ -94,6 +95,7 @@ import { ProgressRecorder } from "../progress/recorder.ts"
 import { sharedScheduler } from "./scheduler-coordinator.ts"
 
 import { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
+import { IntegrationReviewExecution } from "./integration-review/execution.ts"
 
 import { activeRetainedVerifications } from "./retained-verification/store.ts"
 import {
@@ -174,6 +176,7 @@ export class TaskRuntime {
   private readonly recoveryDetector: RecoveryDetector
   private readonly workerAccounts: WorkerAccounts
   private readonly takeovers: TakeoverExecution
+  readonly integrationReviews: IntegrationReviewExecution
   private readonly worktreeCleanup: WorktreeCleanup
   private readonly adoptionExecution: AdoptionExecution
   private readonly retainedVerificationExecution: RetainedVerificationExecution
@@ -522,6 +525,15 @@ export class TaskRuntime {
         : { stopWaitMs: options.takeoverStopWaitMs }),
       ...(options.takeoverPollMs === undefined ? {} : { pollMs: options.takeoverPollMs }),
     })
+    this.integrationReviews = new IntegrationReviewExecution(this.core, {
+      capacity: this.delegatedAgentCapacity,
+      effect: (...args) => this.journal.effect(...args),
+      supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
+      outcome: (...args) => this.journal.outcome(...args),
+      reconcileWorktreeEffect: (...args) =>
+        this.effectReconciliation.reconcileWorktreeEffect(...args),
+      validArchitect: this.validArchitect.bind(this),
+    })
     this.commandsControl = new CommandsControl(this.core, {
       hold: (...args) => this.journal.hold(...args),
       outcome: (...args) => this.journal.outcome(...args),
@@ -838,6 +850,20 @@ export class TaskRuntime {
     return this.commandPipeline.runCommand(input, caller, false)
   }
 
+  /** `lz-integration-review`: the Architect's control of managed Auditor reviews. */
+  async integrationReview(input: unknown, caller: string): Promise<unknown> {
+    const result = await this.integrationReviews.execute(input, caller)
+    this.wakeScheduler?.()
+    return result
+  }
+
+  /** `lz-report-integration-review`: the typed report of a managed review session. */
+  async integrationReviewReport(input: unknown, sessionID: string): Promise<unknown> {
+    const result = await this.integrationReviews.report(input, sessionID)
+    this.wakeScheduler?.()
+    return result
+  }
+
   /**
    * Admission is the scheduler's act, not an Architect command: a plan is
    * admitted when it is submitted or started, whoever submitted it.
@@ -891,9 +917,31 @@ export class TaskRuntime {
     })
   }
 
+  private assertManualStartActive() {
+    if (this.stopped) throw new Error("Scheduler registration was disposed")
+  }
+
   /** The creator's native session, not task provenance or the participant shell's cwd. */
   async creatorPlanWorkspace(sessionID: string) {
     return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
+  }
+
+  private async createManualStartPlan(input: StartTaskInput, task: TaskSpec) {
+    const refused = await this.fallowGate()
+    this.assertManualStartActive()
+    if (refused) throw new FallowConfigRequiredError(refused)
+    if (task.status !== "submitted") throw new Error("Task cannot be started")
+    if (task.provenance.startingRevision.kind !== "git")
+      throw new Error("Task has no committed starting revision")
+    const creator = await this.creatorPlanWorkspace(input.sessionID)
+    this.assertManualStartActive()
+    const receipt = this.store.submit(
+      taskStartPlanInput(task, creator.observation.head),
+      task.provenance.sessionID,
+      this.verificationTimeoutDefaults,
+      { ...creator.binding, sourceMode: "home-head" },
+    )
+    return this.store.plan(receipt.planID)!
   }
 
   async submitPlan(input: unknown, owner: string) {
@@ -924,7 +972,9 @@ export class TaskRuntime {
   }
 
   async startTask(input: StartTaskInput): Promise<StartTaskResult> {
+    this.assertManualStartActive()
     const actor = await this.host.session(input.sessionID)
+    this.assertManualStartActive()
     if (!actor || actor.projectID !== this.projectID)
       throw new Error("Start requires a live session in this project")
     if (actor.archived) throw new ArchivedSessionError()
@@ -946,6 +996,7 @@ export class TaskRuntime {
     let workerModel: ModelPolicy | undefined
     if (!existing) {
       workerModel = await this.host.workerModel?.()
+      this.assertManualStartActive()
       existing = this.store.execution(task.id)
       if (!existing && !workerModel) assertTaskPersonaForManualStart(task)
     }
@@ -959,24 +1010,14 @@ export class TaskRuntime {
         return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
       }
     } else {
-      const refused = await this.fallowGate()
-      if (refused) throw new FallowConfigRequiredError(refused)
-      if (task.status !== "submitted") throw new Error("Task cannot be started")
-      if (task.provenance.startingRevision.kind !== "git")
-        throw new Error("Task has no committed starting revision")
-      const creator = await this.creatorPlanWorkspace(input.sessionID)
-      const receipt = this.store.submit(
-        taskStartPlanInput(task, creator.observation.head),
-        task.provenance.sessionID,
-        this.verificationTimeoutDefaults,
-        { ...creator.binding, sourceMode: "home-head" },
-      )
-      plan = this.store.plan(receipt.planID)!
+      plan = await this.createManualStartPlan(input, task)
       created = true
     }
 
     if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${task.id}:1`)
+    this.assertManualStartActive()
     await this.requestTick()
+    this.assertManualStartActive()
     const execution = this.store.execution(task.id)
     if (!execution) throw new Error("Runtime did not record task execution")
     return {
@@ -1213,6 +1254,8 @@ export class TaskRuntime {
         }
         void running.then(finished, finished)
       }
+      // Before plans are stepped, so a step never meets a review's unsettled worktree effect.
+      await sectionAsync("tick:integrationReviews", () => this.integrationReviews.advanceAll(fence))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )

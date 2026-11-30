@@ -190,6 +190,11 @@ export const schemaModules = {
       "runner_retained_verification_resources",
     ],
   },
+  "integration-review": {
+    generation: 2,
+    source: "src/runner/integration-review/schema.ts",
+    tables: ["runner_integration_reviews"],
+  },
   "code-review": {
     generation: 3,
     source: "src/code-review/comparisons/store.ts",

@@ -3,7 +3,8 @@ expanding their intent. Architect owns the final integration decision.
 
 For a direct Architect review, use the supplied candidate, target and scope.
 Task bootstrap and automatic runtime checks apply only to runtime-assigned tasks;
-do not invent a task or claim an automatic report for a direct review.
+do not invent a task or claim an automatic report for a direct review. When the
+prompt names a managed integration review, finish with `lz-report-integration-review`.
 
 For a runtime-assigned audit task, the runtime starts the durable Fallow baseline
 and starts the follow-up when your verification passes. Find the baseline with

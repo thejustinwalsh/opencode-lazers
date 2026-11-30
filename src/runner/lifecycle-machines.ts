@@ -225,6 +225,20 @@ const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussi
   open: ["resolved"],
   resolved: ["open"],
 })
+/**
+ * A staged integration candidate and its native Auditor rounds. A round ends with its typed report
+ * or by stopping; the Architect's recorded integration lands a complete report. Capacity waits,
+ * prompt delivery and worktree creation are facts of their own rows, not states.
+ */
+const integrationReviewMachine = defineLifecycle("lazers-integration-review", "staged", {
+  staged: ["running", "rejected", "superseded"],
+  running: ["reported", "stopped", "rejected", "superseded"],
+  reported: ["running", "rejected", "superseded", "landed"],
+  stopped: ["running", "reported", "rejected", "superseded"],
+  rejected: ["running", "superseded"],
+  superseded: [],
+  landed: [],
+})
 
 const workspaceMachine = defineLifecycle("runner-verification-workspace", "unallocated", {
   unallocated: ["reserved", "owned", "uncertain", "removed"],
@@ -284,6 +298,7 @@ export const lifecycleMachines = {
   planning: planningMachine,
   planningRun: planningRunMachine,
   discussion: codeReviewDiscussionMachine,
+  integrationReview: integrationReviewMachine,
   capacity: capacityMachine,
   identityKeys: identityKeysMachine,
   projection: projectionMachine,

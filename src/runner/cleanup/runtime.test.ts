@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../../../test/integration-review/fixture.ts"
 import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -295,6 +296,11 @@ test("public integrated cleanup retries native project-ID drift only after fresh
     const attempt = f.store.attempts(plan.id)[0]!
     const worker = f.sessions.get(attempt.session_id)!
     git(f.root, ["merge", "--ff-only", plan.artifact!])
+    await recordCompletedReview(f.store, {
+      planID: plan.id,
+      artifact: plan.artifact!,
+      targetBranch: "main",
+    })
     worker.projectID = "drifted-project"
 
     await f.integrate(runtime, "integrate-without-canonical-evidence")
