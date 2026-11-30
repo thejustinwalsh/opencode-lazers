@@ -9,6 +9,25 @@ import { TaskRuntime } from "../../src/runner/runtime.ts"
 
 useRuntimeFixtureCleanup()
 
+test("runtime places the exact packaged worker before its first scope delivery", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const placed = new Set<string>()
+  f.host.prepareWorkerAgent = async (input) => {
+    expect(input.directory).toBe(f.store.attempts(f.receipt.planID)[0]!.workspace)
+    expect(input.moveIfNeeded).toBe(true)
+    placed.add(input.sessionID)
+  }
+  const update = f.host.updateInstruction
+  f.host.updateInstruction = async (input) => {
+    expect(placed.has(input.sessionID)).toBe(true)
+    await update(input)
+  }
+  await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  expect(f.events).toContain(`prompt:${attempt.message_id}`)
+})
+
 test("lost initial-entry acknowledgement survives restart without admitting an unscoped prompt", async () => {
   const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
   const update = f.host.updateInstruction
@@ -196,7 +215,7 @@ test("upgrade removes only exact legacy effect writes, and retries incomplete cl
         Effect.succeed({
           id: attempt.session_id,
           projectID: "project",
-          agent: "auditor",
+          agent: "lazers-implementor",
           location: { directory: attempt.workspace },
           metadata: { lazersAttemptID: attempt.id },
           time: {},

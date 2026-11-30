@@ -1,5 +1,8 @@
-import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
-import { prepareScopeInstruction } from "./scope-narrowing/preparation.ts"
+import { workerAgent } from "./worker-agent.ts"
+import {
+  prepareScopeInstruction,
+  scopeInstructionConfirmed,
+} from "./scope-narrowing/preparation.ts"
 import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded, errorText } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
@@ -173,6 +176,39 @@ export class WorkerPreparation {
     }
   }
 
+  private async retainedPromptAllowed(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    repair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+  ) {
+    if (!repair) return true
+    const current = await this.retainedRepairPromptCurrent(plan, attempt, repair)
+    if (current === "changed")
+      this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
+    // Another writer's reservation can defer admission until the next tick.
+    return current === "current"
+  }
+
+  private async preparePromptScope(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    repair: ReturnType<RetainedRepairRecords["retainedRepairForAttempt"]>,
+    fence: number,
+  ) {
+    if (!(await this.retainedPromptAllowed(plan, attempt, repair))) return false
+    // Native children inherit their parent's location. Place the owned session before writing
+    // the first scope entry; delivery refuses to mutate a session in a different checkout.
+    if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(repair)))) return false
+    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return false
+    await prepareScopeInstruction(this.core, attempt, fence, {
+      effect: this.effect,
+      receipt: this.receipt,
+      uncertain: this.uncertain,
+    })
+    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return false
+    return this.retainedPromptAllowed(plan, attempt, repair)
+  }
+
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
     if (!admissionPlan || admissionPlan.state !== "running") return
@@ -233,15 +269,6 @@ export class WorkerPreparation {
         return
       }
     }
-    if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-    if (
-      !(await prepareScopeInstruction(this.core, attempt, fence, {
-        effect: this.effect,
-        receipt: this.receipt,
-        uncertain: this.uncertain,
-      }))
-    )
-      return
     this.startAuditorReport(attempt, "baseline")
     const repairPrompt = retainedRepair
       ? existing.find(
@@ -314,22 +341,9 @@ export class WorkerPreparation {
         evidence,
       )
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-      const repairState = retainedRepair
-        ? await this.retainedRepairPromptCurrent(plan, attempt, retainedRepair)
-        : "current"
-      // Another writer's overlapping reservation delays the prompt; a later tick re-admits it.
-      if (repairState === "reserved") return
-      if (repairState === "changed") {
-        this.hold(plan, "Retained worker ownership or input changed before repair prompt admission")
-        return
-      }
-      if (
-        this.host.prepareWorkerAgent &&
-        !isWorkerAgent(workerAgent(JSON.parse(attempt.policy).agent))
-      ) {
-        if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(retainedRepair)))) return
-        if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
-      }
+      if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
+      // An amendment may have superseded the delivered entry during any of the awaits above.
+      if (!scopeInstructionConfirmed(this.core, attempt)) return
       const effect = this.effect(
         plan.id,
         attempt.task_id,

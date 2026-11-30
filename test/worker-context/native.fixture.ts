@@ -15,10 +15,8 @@ import { RunnerStore } from "../../src/runner/store.ts"
 import { validProposal } from "../proposal.ts"
 
 const root = process.argv[2]!
-const directory = join(root, "project")
-mkdirSync(directory)
-assert.equal(Bun.spawnSync(["git", "init", "--initial-branch=main", directory]).exitCode, 0)
-writeFileSync(join(directory, "probe.txt"), "native source")
+const project = join(root, "project")
+let directory: string
 let calls = 0
 let late!: () => Promise<void>
 const requests: string[] = []
@@ -81,9 +79,9 @@ globalThis.fetch = Object.assign(
 )
 const { OpenCode } = await import("@opencode/sdk/effect")
 const scope = Effect.runSync(Scope.make())
-const repository = new TaskRepository(join(root, "tasks.sqlite"), directory)
+const repository = new TaskRepository(join(root, "tasks.sqlite"), project)
 installRequiredDatabase(repository, {
-  projectDirectory: directory,
+  projectDirectory: project,
   projectID: "project",
   options: {},
 })
@@ -130,15 +128,11 @@ try {
       ],
     }).pipe(Effect.provideService(Scope.Scope, scope)),
   )
-  await Effect.runPromise(
-    sdk.location.get({ location: { directory: AbsolutePath.make(directory) } }),
-  )
+  await Effect.runPromise(sdk.location.get({ location: { directory: AbsolutePath.make(project) } }))
   const attemptID = crypto.randomUUID()
-  const session = await Effect.runPromise(
+  const parent = await Effect.runPromise(
     sdk.session.create({
-      location: { directory: AbsolutePath.make(directory) },
-      agent: Agent.ID.make("lazers-implementor"),
-      metadata: { lazersAttemptID: attemptID },
+      location: { directory: AbsolutePath.make(project) },
     }),
   )
   await Promise.race([
@@ -147,7 +141,28 @@ try {
       throw new Error("Native plugin did not activate on session creation")
     }),
   ])
-  const sessionID = session.id
+  const model = { id: "m", providerID: "custom" }
+  const initialHost = nativeHost(ctx, repository)
+  const worktreeRoot = `${project}.worktrees`
+  mkdirSync(worktreeRoot)
+  directory = await initialHost.worktree({
+    base: "main",
+    directory: join(worktreeRoot, "scope-probe"),
+  })
+  writeFileSync(join(directory, "probe.txt"), "native source")
+  const workerID = Session.ID.create()
+  const sessionID = workerID
+  await initialHost.create({
+    id: workerID,
+    parentID: parent.id,
+    agent: "lazers-implementor",
+    model,
+    directory,
+    title: "Native isolated scope probe",
+    attemptID,
+  })
+  const session = await Effect.runPromise(ctx.session.get({ sessionID }))
+  assert.equal(session.location.directory, project, "native child initially inherits parent")
   const base = { sessionID, attemptID, projectID: session.projectID, directory }
   const key = workerScopeKey(attemptID)
   const legacy = { ...base, key: `${key}-legacy`, text: "PROVEN-LEGACY" }
@@ -159,8 +174,8 @@ try {
     createdAt: new Date().toISOString(),
     provenance: {
       projectID: session.projectID,
-      projectDirectory: directory,
-      workspaceDirectory: directory,
+      projectDirectory: project,
+      workspaceDirectory: project,
       sessionID: "owner",
       startingRevision: { kind: "git", commit: "a".repeat(40) },
     },
@@ -185,7 +200,7 @@ try {
       .query(
         `INSERT INTO runner_attempts
     (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
-    VALUES(?,?,?,1,?,'original-input',?,'base','{}','running',1)`,
+    VALUES(?,?,?,1,?,'original-input',?,'base','{"agent":"lazers-implementor"}','preparing',1)`,
       )
       .run(attemptID, planID, task.id, sessionID, directory),
   )
@@ -246,8 +261,15 @@ try {
   }
   // Initial delivery also uses the same entry, before native prompt admission.
   // Leave the proven legacy entry for the late-update lost-removal exercise.
+  const initial = { ...base, key, text: "INITIAL-SCOPE" }
+  await assert.rejects(host.updateInstruction(initial), /not the owned worker attempt/)
+  await host.prepareWorkerAgent!({ sessionID, directory, attemptID, model, moveIfNeeded: true })
+  assert.equal(
+    (await Effect.runPromise(ctx.session.get({ sessionID }))).location.directory,
+    directory,
+  )
   await put(legacy.key, "USER-CHANGED-LEGACY")
-  await host.updateInstruction({ ...base, key, text: "INITIAL-SCOPE" })
+  await host.updateInstruction(initial)
   await host.prompt({
     sessionID,
     id: `msg_${crypto.randomUUID().replaceAll("-", "")}`,

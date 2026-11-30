@@ -1523,7 +1523,6 @@ export function nativeHost(
       const agent = policy && attemptWorkerAgent(policy)
       if (!agent)
         throw new Error("Native worker definition check requires the exact assigned agent")
-      if (isWorkerAgent(agent)) return
       await placeNativeSession(ctx, {
         sessionID: input.sessionID,
         directory: input.directory,
@@ -1537,6 +1536,7 @@ export function nativeHost(
                 "Retained worker is not in its assigned worktree; refusing to move it",
             }),
       })
+      if (isWorkerAgent(agent)) return
       await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
     },
     async prompt(input) {
