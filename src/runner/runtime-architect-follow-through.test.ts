@@ -37,22 +37,23 @@ test("a delivered combined-check failure wakes Architect again until the setup i
   expect(f.store.plan(f.receipt.planID)?.reason).toBe("Combined artifact verification failed")
   expect(f.store.nodes(f.receipt.planID).every((n) => n.state === "accepted")).toBe(true)
   const attempts = f.store.attempts(f.receipt.planID).map((a) => a.id)
-  consume(f)
+  const currentArchitect = () => f.store.plan(f.receipt.planID)!.owner
+  consume(f, currentArchitect())
   const before = reviews().length
   now += 5 * 60_000
   await f.runtime.tick()
   expect(reviews()).toHaveLength(before + 1)
-  expect(reviews().at(-1)).toMatchObject({ sessionID: "owner", resume: true })
+  expect(reviews().at(-1)).toMatchObject({ sessionID: currentArchitect(), resume: true })
   expect(reviews().at(-1)?.text).toContain(f.receipt.planID)
   expect(reviews().at(-1)?.text).toContain('"state":"blocked"')
   await f.runtime.tick()
   expect(reviews()).toHaveLength(before + 1)
-  consume(f)
+  consume(f, currentArchitect())
   now += 5 * 60_000
-  f.sessions.get("owner")!.pendingForms = 1
+  f.sessions.get(currentArchitect())!.pendingForms = 1
   await f.runtime.tick()
   expect(reviews()).toHaveLength(before + 1)
-  f.sessions.get("owner")!.pendingForms = 0
+  f.sessions.get(currentArchitect())!.pendingForms = 0
   writeFileSync(ready, "built")
   await f.runtime.command(
     {
@@ -61,7 +62,7 @@ test("a delivered combined-check failure wakes Architect again until the setup i
       action: "resume",
       reason: "Required build input now exists",
     },
-    "owner",
+    currentArchitect(),
   )
   await drive(f.runtime, 12)
   expect(f.store.plan(f.receipt.planID)?.state).toBe("accepted")
