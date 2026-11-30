@@ -1,3 +1,4 @@
+import { recordCompletedReview } from "../integration-review/fixture.ts"
 import { expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -93,6 +94,12 @@ test("a restarted feature-home plan integrates from an out-of-home Architect and
   // and integration must still resolve through the plan's saved feature home.
   starter.directory = f.root
   const targetHead = git(home, ["rev-parse", "refs/heads/feature/pr-42"])
+  await recordCompletedReview(reopened.store, {
+    planID,
+    taskID,
+    artifact: node.artifact!,
+    targetBranch: "feature/pr-42",
+  })
   await reopened.runtime.command(
     {
       requestID: "record-task-landing",
@@ -119,6 +126,11 @@ test("a restarted feature-home plan integrates from an out-of-home Architect and
   })
 
   const artifact = reopened.store.plan(planID)!.artifact!
+  await recordCompletedReview(reopened.store, {
+    planID,
+    artifact,
+    targetBranch: "feature/pr-42",
+  })
   await reopened.runtime.command(
     {
       requestID: "record-plan-landing",

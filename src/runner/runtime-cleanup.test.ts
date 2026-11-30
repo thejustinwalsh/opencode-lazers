@@ -990,10 +990,9 @@ test("cleanup audit is neutral, receipt-safe, and later requests sample fresh ob
       .cleanupDiagnostics.workers[0]?.firstBlocker,
   ).toBeNull()
   expect(sessionCalls).toHaveLength(2)
-  f.sessions.set(attempt.session_id, worker)
   await f.runtime.tick()
   expect(f.store.plan(planID)?.state).toBe("cleanup-blocked")
-  expect(worktreeReads).toBe(1)
+  expect(worktreeReads).toBe(0)
   expect(removals).toBe(0)
   expect(f.notifications).toHaveLength(notificationsBefore)
 })
