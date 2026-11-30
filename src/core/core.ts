@@ -159,7 +159,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
             directory,
             join(dirname(repository.path), "context"),
             repository,
-            nativeContextPermission(host),
+            nativeContextPermission(hub.contextAt(root)),
           ),
       )
       index = created

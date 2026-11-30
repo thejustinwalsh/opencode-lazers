@@ -26,7 +26,7 @@ function namedReferences(proposal: TaskProposal, findings: readonly string[]) {
     ...findings,
   ])
     for (const match of text.matchAll(
-      /((?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]+\.[a-zA-Z][a-zA-Z0-9]*)(?::(\d+)(?:-(\d+))?)?/g,
+      /(?<![a-zA-Z0-9_.@/\\-])((?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]+\.[a-zA-Z][a-zA-Z0-9]*)(?::(\d+)(?:-(\d+))?)?(?![a-zA-Z0-9_@/\\-]|\.[a-zA-Z0-9_.@/\\-])/g,
     )) {
       const path = match[1]!
       if (!validSourcePath(path)) continue
@@ -44,12 +44,13 @@ const matchesPath = (pattern: string, path: string) =>
 export async function taskSources(input: {
   root: string
   canonical: string
+  base: string
   principal: TaskSourcePrincipal
   proposal: TaskProposal
   findings: readonly string[]
   allow: TaskSourcePermission
 }) {
-  const { root, canonical, principal, proposal, findings, allow } = input
+  const { root, canonical, base, principal, proposal, findings, allow } = input
   const references = namedReferences(proposal, findings)
   const inventory = new Set(await trackedFiles(root))
   const candidates = references.size
@@ -60,8 +61,8 @@ export async function taskSources(input: {
       )
   const deleted =
     canonical !== root
-      ? await deletedTaskReferences(root, [...references.keys()], principal.signal)
-      : new Set<string>()
+      ? await deletedTaskReferences(root, [...references.keys()], base, principal.signal)
+      : undefined
   const sources: { path: string; workspace: string; content: string }[] = []
   const unavailable: { path: string; workspace: string; reason: string }[] = []
   for (const path of candidates) {

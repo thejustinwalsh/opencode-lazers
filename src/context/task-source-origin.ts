@@ -1,8 +1,15 @@
 import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { readSource } from "./source.ts"
+import type { TaskRepository } from "../storage.ts"
 
-export type TaskSourcePrincipal = { sessionID: string; agent: string; signal?: AbortSignal }
+export type TaskSourcePrincipal = {
+  sessionID: string
+  agent: string
+  signal?: AbortSignal
+  /** Request checkout for native relative read rules; origin stays a separate argument. */
+  readFrom?: string
+}
 export type TaskSourcePermission = (
   path: string,
   principal: TaskSourcePrincipal,
@@ -23,16 +30,54 @@ async function absent(root: string, path: string): Promise<boolean> {
   return false
 }
 
+/** A worker can have committed its deletion already; compare with the bound checkout's base. */
+export function boundSourceBase(repository: TaskRepository, sessionID: string, workspace: string) {
+  return repository.read((db) => {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE name='runner_attempts'").get()) return
+    return db
+      .query<{ base_commit: string }, [string, string]>(
+        "SELECT base_commit FROM runner_attempts WHERE session_id=? AND workspace=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(sessionID, workspace)?.base_commit
+  })
+}
+
 /** Do not resurrect a worker's tracked deletion from the canonical checkout. */
 export async function deletedTaskReferences(
   root: string,
   paths: readonly string[],
+  base: string,
   signal?: AbortSignal,
-): Promise<Set<string>> {
+): Promise<Set<string> | undefined> {
+  const head = deletedSince(root, paths, "HEAD", signal)
+  if (base === "HEAD") return head
+  const [fromHead, fromBase] = await Promise.all([head, deletedSince(root, paths, base, signal)])
+  if (fromHead && fromBase) return new Set([...fromHead, ...fromBase])
+}
+
+async function deletedSince(
+  root: string,
+  paths: readonly string[],
+  base: string,
+  signal?: AbortSignal,
+): Promise<Set<string> | undefined> {
   signal?.throwIfAborted()
   if (!paths.length) return new Set()
+  if (base !== "HEAD" && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) return
   const child = Bun.spawn(
-    ["git", "diff", "--name-only", "--diff-filter=D", "-z", "HEAD", "--", ...paths],
+    [
+      "git",
+      "--literal-pathspecs",
+      "diff",
+      "--no-ext-diff",
+      "--no-renames",
+      "--name-only",
+      "--diff-filter=D",
+      "-z",
+      base,
+      "--",
+      ...paths,
+    ],
     { cwd: root, stdout: "pipe", stderr: "ignore" },
   )
   const abort = () => {
@@ -43,7 +88,7 @@ export async function deletedTaskReferences(
   try {
     const [status, output] = await Promise.all([child.exited, new Response(child.stdout).text()])
     signal?.throwIfAborted()
-    return new Set(status === 0 ? output.split("\0").filter(Boolean) : [])
+    if (status === 0) return new Set(output.split("\0").filter(Boolean))
   } finally {
     signal?.removeEventListener("abort", abort)
   }
@@ -54,7 +99,7 @@ export async function readTaskSource(input: {
   root: string
   canonical: string
   named: boolean
-  deleted: ReadonlySet<string>
+  deleted: ReadonlySet<string> | undefined
   inventory: ReadonlySet<string>
   principal: TaskSourcePrincipal
   allow: TaskSourcePermission
@@ -68,6 +113,7 @@ export async function readTaskSource(input: {
     named &&
     canonical !== root &&
     !inventory.has(path) &&
+    deleted !== undefined &&
     !deleted.has(path) &&
     (await absent(root, path))
   ) {

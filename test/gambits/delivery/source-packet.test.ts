@@ -13,6 +13,7 @@ test("source packet preserves nested fences, deferred paths, measurement and loo
     agent: "lazers-implementor",
     signal: new AbortController().signal,
   }
+  const canonical = `${f.root}/canonical`
   const result = await taskSourcePacket(
     {
       taskContext: async (principal, proposal) => {
@@ -21,8 +22,13 @@ test("source packet preserves nested fences, deferred paths, measurement and loo
         return {
           workspace: f.root,
           tokens: 17,
-          deferred: ["later.ts"],
-          entries: [{ path: "notes.md", level: "full", text: "```ts\ncode\n```\n````" }],
+          deferred: [{ path: "later.ts", workspace: canonical }],
+          unavailable: [
+            { path: "denied.ts", workspace: canonical, reason: "permission not granted" },
+          ],
+          entries: [
+            { path: "notes.md", workspace: f.root, level: "full", text: "```ts\ncode\n```\n````" },
+          ],
         }
       },
     },
@@ -31,7 +37,13 @@ test("source packet preserves nested fences, deferred paths, measurement and loo
   )
   expect(result.tokens).toBe(17)
   expect(result.text).toContain("`````\n```ts\ncode\n```\n````\n`````")
-  expect(result.text).toContain("Additional source paths: later.ts.")
+  expect(result.text).toContain(`Origin workspace: ${f.root}`)
+  expect(result.text).toContain(
+    `Additional source path (context budget): later.ts (origin workspace: ${canonical})`,
+  )
+  expect(result.text).toContain(
+    `Unavailable source: denied.ts (origin workspace: ${canonical}; permission not granted)`,
+  )
   expect(await taskSourcePacket(undefined, detail, context)).toEqual({ text: "" })
 })
 

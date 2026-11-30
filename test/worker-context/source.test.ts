@@ -124,6 +124,14 @@ test("denial and deletion are truthful; a worker deletion never resurrects canon
     expect(localDenied).not.toContain("DENIED-WORKER")
     expect(localDenied).not.toContain("MUST-NOT-FALL-BACK")
     expect(f.reads).not.toContain(join(f.canonical, "draft.md"))
+    f.denied.clear()
+    rmSync(join(f.worker, "draft.md"))
+    f.denied.add("../canonical/draft.md")
+    const relativeDenied = await f.fetch()
+    expect(relativeDenied).not.toContain("MUST-NOT-FALL-BACK")
+    expect(relativeDenied).toContain(
+      `Unavailable source: draft.md (origin workspace: ${f.canonical}; permission not granted)`,
+    )
   } finally {
     f.close()
   }
@@ -136,6 +144,7 @@ test("explicit fallback keeps symlink, confidential, binary, size and total-cont
     "secrets.md",
     "binary.md",
     "large.md",
+    "pipe.md",
     "budget.md",
   ])
   try {
@@ -147,6 +156,7 @@ test("explicit fallback keeps symlink, confidential, binary, size and total-cont
     writeFileSync(join(f.canonical, "secrets.md"), "CONFIDENTIAL-BY-NAME")
     writeFileSync(join(f.canonical, "binary.md"), Buffer.from([0, 65]))
     writeFileSync(join(f.canonical, "large.md"), "TOO-LARGE".repeat(70_000))
+    expect(Bun.spawnSync(["mkfifo", join(f.canonical, "pipe.md")]).exitCode).toBe(0)
     writeFileSync(join(f.canonical, "budget.md"), "context budget canary ".repeat(15_000))
     const text = await f.fetch()
     for (const forbidden of [
@@ -161,8 +171,43 @@ test("explicit fallback keeps symlink, confidential, binary, size and total-cont
       `Additional source path (context budget): budget.md (origin workspace: ${f.canonical})`,
     )
     expect(text).toContain("Unavailable source: linked.md")
+    expect(text).toContain("Unavailable source: pipe.md")
     expect(f.reads).not.toContain(join(f.canonical, "ancestor/draft.md"))
     expect(f.reads.some((path) => path.endsWith("secrets.md"))).toBe(false)
+  } finally {
+    f.close()
+  }
+})
+
+test("fallback excludes committed worker deletions and path fragments from absolute or remote references", async () => {
+  const f = await sourceFixture([
+    "retired.md",
+    "/absolute/fragment.md",
+    "https://elsewhere.example/remote.md",
+    "../traversal.md",
+    "live.md",
+  ])
+  try {
+    writeFileSync(join(f.worker, "retired.md"), "WORKER-BASE")
+    git(f.worker, ["add", "retired.md"])
+    git(f.worker, ["commit", "-m", "test: record worker baseline"])
+    const base = git(f.worker, ["rev-parse", "HEAD"])
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET base_commit=? WHERE plan_id=?").run(base, f.planID),
+    )
+    git(f.worker, ["rm", "retired.md"])
+    git(f.worker, ["commit", "-m", "test: commit intentional worker deletion"])
+    mkdirSync(join(f.canonical, "absolute"))
+    for (const path of ["retired.md", "absolute/fragment.md", "remote.md", "traversal.md"])
+      writeFileSync(join(f.canonical, path), "NOT-A-CANONICAL-REFERENCE")
+    writeFileSync(join(f.canonical, "live.md"), "NAMED-CANONICAL-REFERENCE")
+    const text = await f.fetch()
+    expect(text).toContain("NAMED-CANONICAL-REFERENCE")
+    expect(text).not.toContain("NOT-A-CANONICAL-REFERENCE")
+    expect(text).toContain(`Unavailable source: retired.md (origin workspace: ${f.worker}`)
+    expect(f.reads.filter((path) => path.startsWith(`${f.canonical}/`))).toEqual([
+      join(f.canonical, "live.md"),
+    ])
   } finally {
     f.close()
   }

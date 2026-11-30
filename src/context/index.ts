@@ -11,6 +11,7 @@ import {
 } from "./repository-snapshots.ts"
 import { readSource, validSourcePath } from "./source.ts"
 import {
+  boundSourceBase,
   type TaskSourcePrincipal as Principal,
   type TaskSourcePermission as Permission,
 } from "./task-source-origin.ts"
@@ -73,7 +74,7 @@ export class ProjectIndex {
   constructor(
     readonly root: string,
     readonly cacheDirectory: string,
-    repository: TaskRepository,
+    private readonly repository: TaskRepository,
     readonly allow: Permission,
     repositoryWorker?: RepositorySnapshotWorker,
   ) {
@@ -106,7 +107,11 @@ export class ProjectIndex {
     const { references, sources, unavailable } = await taskSources({
       root: this.root,
       canonical: this.canonical,
-      principal,
+      base:
+        this.root === this.canonical
+          ? "HEAD"
+          : (boundSourceBase(this.repository, principal.sessionID, this.root) ?? "HEAD"),
+      principal: { ...principal, readFrom: this.root },
       proposal,
       findings,
       allow: this.allow,

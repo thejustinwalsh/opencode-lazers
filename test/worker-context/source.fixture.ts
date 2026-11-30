@@ -40,6 +40,7 @@ export async function sourceFixture(references: string[]) {
   for (const path of [canonical, worker]) {
     mkdirSync(path)
     git(path, ["init", "--initial-branch=main"])
+    git(path, ["commit", "--allow-empty", "-m", "test: establish source base"])
   }
   const repository = new TaskRepository(join(home, "tasks.sqlite"), canonical)
   installRequiredDatabase(repository, {
@@ -125,9 +126,9 @@ export async function sourceFixture(references: string[]) {
       .query(
         `INSERT INTO runner_attempts
     (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
-    VALUES(?,?,?,1,'ses_source_worker','source-input',?,'base','{}','running',1)`,
+    VALUES(?,?,?,1,'ses_source_worker','source-input',?,?,'{"agent":"lazers-implementor"}','running',1)`,
       )
-      .run(crypto.randomUUID(), planID, taskID, worker),
+      .run(crypto.randomUUID(), planID, taskID, worker, git(worker, ["rev-parse", "HEAD"])),
   )
   return {
     home,
