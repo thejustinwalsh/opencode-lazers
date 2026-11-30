@@ -238,3 +238,30 @@ missing telemetry and did not result in another log or schema.
 Remaining release work and the existing Changes UI loading defect remain under the
 native roadmap. This increment does not declare the whole repository suite green,
 all native interleavings covered, or the 0.3.0 release complete.
+
+## Follow-up task coverage
+
+The user requested explicit task coverage for report shortcomings. The driver
+checked stored task objectives and current code after `a3c634b82`:
+
+| Finding or remaining work                                | Disposition                                                                                                                                                                                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1 shared cancelled commits                              | Implemented under the user's keep/disclose/review decision: `cancelledSharedSources`, the acceptance notice and managed Auditor baseline; `plan-shared-sources.test.ts`.                                                      |
+| D2–D6 stale decisions, ownership and all-cancelled waits | Implemented in `PlanStep`, `planWorkDecision` and `PlanFinish`; `plan-work-races.test.ts`.                                                                                                                                    |
+| D7, D13 and N2/N4/N7 cancellation/retry                  | Implemented in existing commands and lifecycle transitions; command, task-cancel and race tests.                                                                                                                              |
+| D8 and N1/N6/N8/N9 cleanup                               | Implemented in cleanup executor/facts and outcome notice; convergence and cleanup race tests. `readCleanupFacts` ignores failed removal effects.                                                                              |
+| D9 adoption                                              | Implemented using settled siblings and `remainingIntegrationOrder`; cancelled-sibling adoption regression.                                                                                                                    |
+| D10/D11 and N3 dependencies                              | Implemented by reconciling after task advancement and `withoutCancelledDependencies`; preserves incoming retry edges and surviving prerequisites.                                                                             |
+| D12 competing settled predicates                         | Queue rank and outcome coalescing use the corrected settled-work contract.                                                                                                                                                    |
+| N5 late holds/results                                    | `RuntimeJournal.hold` respects cancellation; `PlanFinish.acceptedInputsCurrent` is checked after asynchronous reads before failure or acceptance.                                                                             |
+| Native Auditor placement/default effort                  | Integrated `6d4046628` through `5a1f674b4`; existing LZ-315 retains its review and attempt.                                                                                                                                   |
+| Real provider/session/tool-loop test boundary            | Architect submitted LZ-323 (`295bc281-1e5d-48c3-b763-4083a53f7c08`), plan `e10f09c8-caf7-4bde-a99e-1b9ea7131aa2`, priority 5. Stored node is queued and plan running; no implementation completion is claimed.                |
+| Remaining lifecycle/resource repair                      | Existing LZ-310–LZ-314, plan `e0837a68-c752-46bd-94d7-a134a9dd8c65`; reuse, do not duplicate.                                                                                                                                 |
+| Changes loading and comparison scope                     | Accepted repair tasks `d5e8d05e-d8f9-405d-b172-b7a680d5f991` and `455cfc30-98f1-4d9a-a8b0-34cf21f8a901`, plan `f7223f4b-88c2-4a3d-a9e8-83f57fd830b5`; acceptance does not establish final integration or Desktop walkthrough. |
+| Assembled release qualification                          | Existing LZ-322 (`e3e74daf-e554-4b98-81bd-f70c24654f06`), plan `745d246b-65bd-4225-9368-b5946ffd180e`.                                                                                                                        |
+
+Before the request, regular Desktop showed LZ-294 and LZ-316 running. The native
+form inventory contained no pending forms or permissions. The request preserves
+those workers and pending integration and does not authorize a window reload.
+
+Architect also completed LZ-315 integration through receipt `bc0e97e4-e821-482e-8703-617133346c08`, Auditor final commit `2d48ba802f6628cc6c10b8bacc2707dc54174154`, and fast-forwarded the current checkout to that commit. The Changes managed review `5ed4a634-a26b-4ee4-bd61-b22dab82ba93` resumed for its existing F1 correction; it was not treated as a new scheduler task.
