@@ -421,7 +421,14 @@ export const CommandInput = z
       .max(128)
       .optional()
       .describe(
-        "Exact full committed candidate identity. verify-retained also accepts the clean HEAD strictly descending from the previous artifact of the current authorized same-worker repair; original idle/resources remain separate.",
+        "Exact full committed candidate identity. verify-retained also accepts the clean HEAD strictly descending from the previous artifact of the current authorized same-worker repair, or an external descendant explicitly bound by externalPredecessor; original idle/resources remain separate.",
+      ),
+    externalPredecessor: z
+      .string()
+      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+      .optional()
+      .describe(
+        "verify-retained only: the latest failed attempt's exact recorded artifact. Explicitly qualify artifact as its reviewed strict external descendant while the plan is running with an effective dispatch pause and the task is ready. Checks run in a fresh native checkout; neither source HEAD nor a clean home is required. The failed attempt and pause remain unchanged.",
       ),
     descendantCommit: z
       .string()
@@ -563,6 +570,12 @@ export const CommandInput = z
       })
   })
   .superRefine((command, context) => {
+    if (command.externalPredecessor && command.action !== "verify-retained")
+      context.addIssue({
+        code: "custom",
+        path: ["externalPredecessor"],
+        message: "externalPredecessor is only supported by verify-retained",
+      })
     if (command.action === "resume" && !command.taskID) {
       if (!command.reason?.trim())
         context.addIssue({

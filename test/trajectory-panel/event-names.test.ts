@@ -94,6 +94,7 @@ test("every runner transition has a display name", async () => {
       "ARCHITECT_RENEWAL_NATIVE_INPUT_OBSERVED",
       "WORKER_STARTED",
       "TAKEOVER_HANDOFF_RECEIVED",
+      "CANDIDATE_CAPTURED",
     ]),
   )
   const missing = found.filter((name) => !(name in runnerTransitions))
@@ -105,6 +106,19 @@ test("every runner transition has a display name", async () => {
 })
 
 test("row titles are words: raw names never reach the display", () => {
+  for (const [name, label] of [
+    ["INTEGRATION_TARGET_RECONCILED", "Integration target reconciled"],
+    ["INTEGRATION_TARGET_RECORDED", "Integration target recorded"],
+    ["PLAN_HOME_OBSERVED", "Plan home observed"],
+    ["SCOPE_INSTRUCTION_RENEWED", "Scope instruction renewed"],
+    ["MODEL_CHANGED", "Model changed"],
+    ["MODEL_CHANGE_INTENDED", "Model change intended"],
+    ["PLAN_MODEL_CHANGED", "Plan model changed"],
+  ] as const) {
+    expect(runnerTransitions[name]).toBe(label)
+    expect(transitionName(name)).toBe(label)
+    expect(eventLabel(event({ kind: "runner-transition", event: name }))).toBe(label)
+  }
   expect(eventLabel(event({ kind: "runner-transition", event: "EFFECT_INTENDED" }))).toBe(
     "Action started",
   )
@@ -112,6 +126,9 @@ test("row titles are words: raw names never reach the display", () => {
     "Context resolved",
   )
   expect(eventLabel(event({ kind: "runner-transition", event: "DISPATCH" }))).toBe("Dispatched")
+  expect(eventLabel(event({ kind: "runner-transition", event: "CANDIDATE_CAPTURED" }))).toBe(
+    "Verification candidate captured",
+  )
   expect(eventLabel(event({ kind: "worker-execution-outcome" }))).toBe("Worker outcome")
   expect(eventLabel(event({ kind: "worker-provider-retry" }))).toBe("Provider retry")
   expect(eventLabel(event({ kind: "worker-gap" }))).toBe("Recording gap")

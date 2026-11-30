@@ -48,7 +48,7 @@ const PLAN_COMMANDS: Readonly<
   "adopt-descendant": { from: ["blocked"] },
   "settle-startup": { from: ["blocked"] },
   "retained-repair": { event: "running", from: ["running", "accepted", "blocked"] },
-  "verify-retained": { from: ["blocked", "accepted", "cleanup-blocked"] },
+  "verify-retained": { from: ["running", "blocked", "accepted", "cleanup-blocked"] },
   "takeover-submit": { from: ["running", "blocked"] },
   "change-model": { from: ["draft", "running", "blocked"] },
 }

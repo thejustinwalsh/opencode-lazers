@@ -8,6 +8,7 @@ import { appendRunnerEffectReceipt } from "./store.ts"
 import { samePhysicalWorkspace } from "./workspace-location.ts"
 import { createRetainedVerification } from "./retained-verification/store.ts"
 import { retainedVerificationProbeBasis } from "./retained-verification/probe.ts"
+import { externalRetainedCandidateCurrent } from "./retained-verification/external-candidate.ts"
 import { sameProject } from "../project-key.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
@@ -262,7 +263,8 @@ export class CommandsRetained {
       command.taskID !== seed.taskID ||
       command.taskRevision !== seed.taskRevision ||
       command.attemptID !== seed.attemptID ||
-      command.artifact !== seed.artifact
+      command.artifact !== seed.artifact ||
+      command.externalPredecessor !== seed.external?.previousArtifact
     )
       throw new Error("Retained verification authorization or candidate changed before reservation")
     const taskRow = db
@@ -291,7 +293,7 @@ export class CommandsRetained {
       )
       .get(plan.id, seed.taskID)
     if (
-      !["blocked", "accepted", "cleanup-blocked"].includes(plan.state) ||
+      (!seed.external && !["blocked", "accepted", "cleanup-blocked"].includes(plan.state)) ||
       !taskRow ||
       taskRow.project_directory !== this.directory ||
       reservedTask?.revision !== seed.taskRevision ||
@@ -303,17 +305,24 @@ export class CommandsRetained {
       attemptRow.session_id !== seed.originalSessionID ||
       attemptRow.message_id !== seed.originalMessageID ||
       realpathSync(attemptRow.workspace) !== seed.originalWorkspace ||
-      (seed.repair
-        ? attemptRow.artifact !== seed.repair.previousArtifact ||
-          nodeRow?.artifact !== null ||
-          !this.retainedRepairCandidateCurrent(
+      (seed.external
+        ? !externalRetainedCandidateCurrent(
+            this.store,
             plan,
             this.store.attempts(plan.id).find((a) => a.id === seed.attemptID)!,
-            seed.repair,
-          ) ||
-          obs.git(seed.originalWorkspace, ["rev-parse", "HEAD"]) !== seed.artifact
-        : (attemptRow.artifact !== null && attemptRow.artifact !== seed.artifact) ||
-          (nodeRow?.artifact !== null && nodeRow?.artifact !== seed.artifact))
+            seed.external,
+          )
+        : seed.repair
+          ? attemptRow.artifact !== seed.repair.previousArtifact ||
+            nodeRow?.artifact !== null ||
+            !this.retainedRepairCandidateCurrent(
+              plan,
+              this.store.attempts(plan.id).find((a) => a.id === seed.attemptID)!,
+              seed.repair,
+            ) ||
+            obs.git(seed.originalWorkspace, ["rev-parse", "HEAD"]) !== seed.artifact
+          : (attemptRow.artifact !== null && attemptRow.artifact !== seed.artifact) ||
+            (nodeRow?.artifact !== null && nodeRow?.artifact !== seed.artifact))
     )
       throw new Error(
         "Original task, latest attempt or exact committed candidate changed before reservation",
