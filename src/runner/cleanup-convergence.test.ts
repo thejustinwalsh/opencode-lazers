@@ -311,7 +311,7 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
 
     repository.atomic((db) => {
       const insert = db.query(
-        "INSERT INTO runner_plans VALUES(?,?,?,1,1,'accepted',?,NULL,NULL,NULL)",
+        "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'accepted',?,NULL,NULL,NULL)",
       )
       for (let index = 0; index < 1_001; index++)
         insert.run(crypto.randomUUID(), root, "owner", JSON.stringify({ priority: 1 }))

@@ -8,6 +8,7 @@ import type { RunnerHost } from "./host.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
 import {
   TaskRuntime,
+  acceptIntegrationReview,
   attemptCheck,
   cleanup,
   drive,
@@ -1090,6 +1091,7 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
       f.store.effects(f.receipt.planID).some((effect) => effect.kind === "graph-worktree"),
     ).toBe(true)
     git(f.root, ["merge", "--ff-only", artifact])
+    const review = await acceptIntegrationReview(f, { planID: f.receipt.planID })
     await f.runtime.command(
       {
         requestID: "integrate-parallel",
@@ -1125,11 +1127,15 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
     const removals = f.store
       .effects(f.receipt.planID)
       .filter((effect) => effect.kind === "worktree-remove")
-    expect(removals).toHaveLength(3)
+    expect(removals).toHaveLength(4)
     const ownedWorkspaces = f.store
       .effects(f.receipt.planID)
-      .filter((effect) => ["worktree", "graph-worktree"].includes(effect.kind))
+      .filter((effect) =>
+        ["worktree", "graph-worktree", "integration-review-worktree"].includes(effect.kind),
+      )
       .map((effect) => JSON.parse(effect.receipt!).workspace as string)
+    expect(review.workspace).not.toBeNull()
+    expect(ownedWorkspaces).toContain(review.workspace!)
     expect(removals.map((effect) => JSON.parse(effect.payload).workspace).sort()).toEqual(
       ownedWorkspaces.sort(),
     )
