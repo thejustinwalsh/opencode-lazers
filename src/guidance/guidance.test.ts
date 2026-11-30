@@ -179,6 +179,11 @@ test("durable delivery knowledge survives restart and follows the native context
   boundary = "compaction-1"
   await reopened.refreshNativeBoundary(native, "architect-1")
   expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
+  // A stale facade must not replace the freshly observed native boundary in the shared DB.
+  expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
+    runbook("project-setup"),
+  )
+  expect(new Delivery("architect-1", reopened).once("project-setup")).toBe(pointer("project-setup"))
   await secondView.refreshNativeBoundary(native, "architect-1")
   expect(new Delivery("architect-1", secondView).once("project-setup")).toBe(
     pointer("project-setup"),

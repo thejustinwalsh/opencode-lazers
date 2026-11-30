@@ -184,6 +184,7 @@ export class GuidanceLedger {
       )
       if (generation > 0)
         db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
+      this.freshBoundaries.delete(sessionID)
       return { generation, known: true }
     }
     if (this.nativeResets.has(sessionID)) {
@@ -199,6 +200,9 @@ export class GuidanceLedger {
       return { generation: row.generation, known: true }
     }
     if (row.boundary !== current) {
+      // A cached boundary that differs from the database may be stale because another ledger
+      // handled a native reset. Only a fresh host read may advance the row here.
+      if (!this.freshBoundaries.has(sessionID)) return { generation: row.generation, known: false }
       const generation = row.generation + 1
       db.query("UPDATE guidance_contexts SET generation=?,boundary=? WHERE session_id=?").run(
         generation,
@@ -206,8 +210,10 @@ export class GuidanceLedger {
         sessionID,
       )
       db.query("DELETE FROM guidance_deliveries WHERE session_id=?").run(sessionID)
+      this.freshBoundaries.delete(sessionID)
       return { generation, known: true }
     }
+    this.freshBoundaries.delete(sessionID)
     return { generation: row.generation, known: true }
   }
 
@@ -229,7 +235,7 @@ export class GuidanceLedger {
   contextGeneration(sessionID: string): number {
     if (!this.repository) return this.generations.get(sessionID) ?? 0
     const cached = this.cachedState(sessionID)
-    if (cached) {
+    if (cached && !this.freshBoundaries.has(sessionID)) {
       this.generations.set(sessionID, cached.generation)
       return cached.generation
     }
