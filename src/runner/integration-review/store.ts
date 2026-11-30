@@ -132,7 +132,12 @@ function decode(row: ReviewRow): IntegrationReviewRecord {
 function selectReview(db: Database, projectDirectory: string, reviewID: string) {
   return db
     .query<ReviewRow, [string, string]>(
-      "SELECT * FROM runner_integration_reviews WHERE project_directory=? AND id=?",
+      `SELECT id,project_directory,plan_id,scope,task_id,task_ids_json,artifact,target_id,
+              target_branch,target_baseline_head,candidate_head,reviewed_head,final_commit,
+              accepted_target_head,workspace,checks_json,participants_json,state,report_json,
+              session_id,prompt_id,prompt_state,model_json,round,reason,reconciliation_reason,
+              created_at,updated_at,version
+       FROM runner_integration_reviews WHERE project_directory=? AND id=? LIMIT 1`,
     )
     .get(projectDirectory, reviewID)
 }
@@ -196,7 +201,14 @@ export function integrationReviewsForTaskIn(
   const pageSize = Math.max(1, Math.min(100, limit))
   const rows = db
     .query<ReviewRow, [string, string | null, string | null, string, number]>(
-      `SELECT review.* FROM runner_integration_reviews review
+      `SELECT review.id,review.project_directory,review.plan_id,review.scope,review.task_id,
+              review.task_ids_json,review.artifact,review.target_id,review.target_branch,
+              review.target_baseline_head,review.candidate_head,review.reviewed_head,
+              review.final_commit,review.accepted_target_head,review.workspace,review.checks_json,
+              review.participants_json,review.state,review.report_json,review.session_id,
+              review.prompt_id,review.prompt_state,review.model_json,review.round,review.reason,
+              review.reconciliation_reason,review.created_at,review.updated_at,review.version
+       FROM runner_integration_reviews review
        WHERE review.project_directory=?
          AND (? IS NULL OR review.plan_id=?)
          AND EXISTS (
@@ -277,7 +289,12 @@ export class IntegrationReviewStore {
       const pageSize = Math.max(1, Math.min(100, limit))
       const rows = db
         .query<ReviewRow, [string, string, number | null, number, number, string, number]>(
-          `SELECT * FROM runner_integration_reviews
+          `SELECT id,project_directory,plan_id,scope,task_id,task_ids_json,artifact,target_id,
+                  target_branch,target_baseline_head,candidate_head,reviewed_head,final_commit,
+                  accepted_target_head,workspace,checks_json,participants_json,state,report_json,
+                  session_id,prompt_id,prompt_state,model_json,round,reason,reconciliation_reason,
+                  created_at,updated_at,version
+           FROM runner_integration_reviews
            WHERE project_directory=? AND plan_id=?
              AND (? IS NULL OR created_at>? OR (created_at=? AND id>?))
            ORDER BY created_at,id LIMIT ?`,
@@ -346,7 +363,12 @@ export class IntegrationReviewStore {
     return this.repository.atomic((db) => {
       const existing = db
         .query<ReviewRow, [string, string]>(
-          "SELECT * FROM runner_integration_reviews WHERE project_directory=? AND identity_key=?",
+          `SELECT id,project_directory,plan_id,scope,task_id,task_ids_json,artifact,target_id,
+                  target_branch,target_baseline_head,candidate_head,reviewed_head,final_commit,
+                  accepted_target_head,workspace,checks_json,participants_json,state,report_json,
+                  session_id,prompt_id,prompt_state,model_json,round,reason,reconciliation_reason,
+                  created_at,updated_at,version
+           FROM runner_integration_reviews WHERE project_directory=? AND identity_key=? LIMIT 1`,
         )
         .get(this.repository.projectDirectory, identityKey)
       if (existing) {
@@ -616,7 +638,12 @@ export function integrationReviewIdentityIn(
       ReviewRow,
       [string, string, string, string, string, string, string | null, string, string]
     >(
-      `SELECT * FROM runner_integration_reviews
+      `SELECT id,project_directory,plan_id,scope,task_id,task_ids_json,artifact,target_id,
+              target_branch,target_baseline_head,candidate_head,reviewed_head,final_commit,
+              accepted_target_head,workspace,checks_json,participants_json,state,report_json,
+              session_id,prompt_id,prompt_state,model_json,round,reason,reconciliation_reason,
+              created_at,updated_at,version
+       FROM runner_integration_reviews
        WHERE project_directory=? AND plan_id=? AND artifact=? AND target_branch=?
          AND scope=? AND COALESCE(target_id,'')=COALESCE(?,'') AND task_id IS ?
           AND task_ids_json=? AND accepted_target_head=? AND state IN ('accepted','landed')
