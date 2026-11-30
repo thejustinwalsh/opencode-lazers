@@ -188,6 +188,7 @@ type AssignmentRow = {
   attempt_id: string
   attempt_state: string
   policy: string
+  plan_body: string
   session_id: string
   message_id: string
   workspace: string
@@ -1564,7 +1565,7 @@ export class ProgressRecorder {
 
   private assignmentFromRow(db: Database, row: AssignmentRow): ProgressAssignment | undefined {
     if (row.project_directory !== this.store.repository.projectDirectory) return undefined
-    const agentID = attemptWorkerAgent(row.policy)
+    const agentID = attemptWorkerAgent(row.policy, row.plan_body)
     if (!agentID) return undefined
     const projectID = this.taskProject(db, row)
     if (projectID === false) return undefined
@@ -1584,22 +1585,9 @@ export class ProgressRecorder {
   private assignmentQuery(db: Database, where: "session" | "attempt", value: string) {
     const condition = where === "session" ? "a.session_id=?" : "a.id=?"
     const row = db
-      .query<
-        {
-          plan_id: string
-          task_id: string
-          attempt_id: string
-          attempt_state: string
-          policy: string
-          session_id: string
-          message_id: string
-          workspace: string
-          project_directory: string
-        },
-        [string, string, string]
-      >(
+      .query<AssignmentRow, [string, string, string]>(
         `SELECT a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
-                a.policy,
+                a.policy,p.body AS plan_body,
                 a.session_id,a.message_id,a.workspace,p.project_directory
          FROM runner_attempts a
          JOIN runner_plans p ON p.id=a.plan_id
@@ -1696,7 +1684,7 @@ export class ProgressRecorder {
       const rows = db
         .query<AssignmentRow & { rowid: number }, [number, string, string, number]>(
           `SELECT a.rowid,a.plan_id,a.task_id,a.id AS attempt_id,a.state AS attempt_state,
-                  a.policy,
+                  a.policy,p.body AS plan_body,
                   a.session_id,a.message_id,a.workspace,p.project_directory
            FROM runner_attempts a
            JOIN runner_plans p ON p.id=a.plan_id

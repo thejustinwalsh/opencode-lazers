@@ -6,14 +6,6 @@ export type WorkerAgent = z.infer<typeof WorkerAgent>
 
 const DEFAULT_WORKER_AGENT = "lazers-implementor" as const
 const PACKAGED_WORKERS = new Set(["lazers-implementor", "auditor"])
-const HistoricalImplementorPolicy = z.object({
-  model: z.strictObject({
-    providerID: z.string().min(1),
-    id: z.string().min(1),
-    variant: z.string().optional(),
-  }),
-  repairAttempt: z.boolean(),
-})
 
 /** The two historical LAZERS roles. This is not a managed-attempt ownership check. */
 export function isWorkerAgent(value: unknown): value is WorkerAgent {
@@ -24,29 +16,37 @@ export function workerAgent(value?: unknown): WorkerAgent {
   return value === undefined ? DEFAULT_WORKER_AGENT : WorkerAgent.parse(value)
 }
 
-/**
- * Read the selected native ID frozen in an attempt policy. Before agent selection was stored,
- * only the original Implementor role is recoverable, and only from a valid legacy policy shape.
- */
-export function attemptWorkerAgent(policy: string): WorkerAgent | undefined {
-  let value: unknown
+function readObject(json: string): Record<string, unknown> | undefined {
   try {
-    value = JSON.parse(policy)
+    const value: unknown = JSON.parse(json)
+    if (typeof value === "object" && value !== null && !Array.isArray(value))
+      return value as Record<string, unknown>
   } catch {
-    return undefined
+    // Invalid persisted content cannot establish an identity.
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
-  const parsedPolicy = value as Record<string, unknown>
+}
+
+/**
+ * The frozen selection wins. Consumers that support historical default selection must supply
+ * the owning plan body; a missing attempt field alone is not evidence of the Implementor role.
+ */
+export function attemptWorkerAgent(policy: string, planBody?: string): WorkerAgent | undefined {
+  const parsedPolicy = readObject(policy)
+  if (!parsedPolicy) return undefined
   if (Object.hasOwn(parsedPolicy, "agent")) {
     const parsedAgent = WorkerAgent.safeParse(parsedPolicy.agent)
     return parsedAgent.success ? parsedAgent.data : undefined
   }
-  return HistoricalImplementorPolicy.safeParse(parsedPolicy).success
-    ? DEFAULT_WORKER_AGENT
-    : undefined
+  const plan = planBody === undefined ? undefined : readObject(planBody)
+  if (plan && (!Object.hasOwn(plan, "workerAgent") || plan.workerAgent === DEFAULT_WORKER_AGENT))
+    return DEFAULT_WORKER_AGENT
 }
 
 /** Ownership requires the exact policy ID; a registered custom agent name alone is not proof. */
-export function matchesAttemptWorkerAgent(agent: unknown, policy: string): boolean {
-  return typeof agent === "string" && attemptWorkerAgent(policy) === agent
+export function matchesAttemptWorkerAgent(
+  agent: unknown,
+  policy: string,
+  planBody?: string,
+): boolean {
+  return typeof agent === "string" && attemptWorkerAgent(policy, planBody) === agent
 }

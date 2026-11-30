@@ -78,7 +78,7 @@ test("assignment scans page through attempts without dropping later rows", () =>
   }
 })
 
-test("session lookups and scans infer only a valid legacy Implementor policy", () => {
+test("session lookups and scans use the owning plan to recover omitted Implementor selection", () => {
   const fixture = makeFixture()
   try {
     fixture.store.atomic((db) => {
@@ -115,6 +115,16 @@ test("session lookups and scans infer only a valid legacy Implementor policy", (
     expect(
       recorder.assignments().find((assignment) => assignment.attemptID === secondAttemptID),
     ).toMatchObject({ agentID: "project-reviewer" })
+
+    for (const workerAgent of ["auditor", "project-reviewer"]) {
+      fixture.store.atomic((db) =>
+        db
+          .query("UPDATE runner_plans SET body=json_set(body,'$.workerAgent',?) WHERE id=?")
+          .run(workerAgent, fixture.receipt.planID),
+      )
+      expect(recorder.assignmentForSession("ses-failed")).toBeUndefined()
+      expect(recorder.assignments().map(({ agentID }) => agentID)).toEqual(["project-reviewer"])
+    }
   } finally {
     fixture.close()
   }
@@ -130,7 +140,7 @@ test("explicit invalid worker identities and malformed attempt policies are not 
       JSON.stringify({ ...originalPolicy, agent: "" }),
       JSON.stringify({ ...originalPolicy, agent: 7 }),
       JSON.stringify({ ...originalPolicy, agent: "x".repeat(201) }),
-      "{}",
+      "{",
     ]
     const recorder = new ProgressRecorder(fixture.store, "project")
 

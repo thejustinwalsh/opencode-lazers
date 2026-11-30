@@ -263,6 +263,7 @@ export class WorktreeCleanup {
       const blockers = await cleanupWorkerActivityBlockers({
         runtime: this.runtime,
         attempt,
+        plan,
         session,
         workspace,
         ownershipBlockers,

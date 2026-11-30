@@ -527,42 +527,57 @@ test("historical graph cleanup retries after nested process settlement without r
   })
 })
 
-test("scheduler retires an integrated worker without any idle report", async () => {
-  const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
-  await runPlan(f)
-  await drive(f.runtime)
-  const plan = f.store.plan(f.receipt.planID)!
-  const attempt = f.store.attempts(plan.id)[0]!
-  const worker = f.sessions.get(attempt.session_id)!
+test.each([false, true])(
+  "scheduler retires an integrated worker without an idle report (omitted agent: %s)",
+  async (omittedAgent) => {
+    const f = fixture({ commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+    await runPlan(f)
+    await drive(f.runtime)
+    const plan = f.store.plan(f.receipt.planID)!
+    const attempt = f.store.attempts(plan.id)[0]!
+    const worker = f.sessions.get(attempt.session_id)!
+    if (omittedAgent)
+      f.store.atomic((db) =>
+        db.query("UPDATE runner_attempts SET policy='{}' WHERE id=?").run(attempt.id),
+      )
 
-  git(f.root, ["merge", "--ff-only", plan.artifact!])
-  const retired: string[] = []
-  f.host.retireIntegratedWorker = async (input) => {
-    expect(input).toMatchObject({
-      attemptID: attempt.id,
-      workspace: attempt.workspace,
-      sessionID: attempt.session_id,
-    })
-    retired.push(input.sessionID)
-    worker.archived = true
-  }
-  await acceptIntegrationReview(f, { planID: plan.id })
-  await f.runtime.command(
-    {
-      requestID: "record-integration-without-historical-idle",
-      planID: plan.id,
-      action: "integrated",
-      artifact: plan.artifact!,
-      targetBranch: "main",
-      reason: "Merged reviewed artifact",
-    },
-    "owner",
-  )
-  await f.runtime.tick()
-  expect(retired).toEqual([attempt.session_id, attempt.session_id])
-  expect(f.store.plan(plan.id)).toMatchObject({ state: "integrated", reason: null })
-  expect(await f.host.worktrees()).not.toContain(attempt.workspace)
-})
+    git(f.root, ["merge", "--ff-only", plan.artifact!])
+    const retired: string[] = []
+    const removals: string[] = []
+    const removeWorktree = f.host.removeWorktree
+    f.host.removeWorktree = async (workspace) => {
+      if (workspace === attempt.workspace) removals.push(workspace)
+      return removeWorktree(workspace)
+    }
+    f.host.retireIntegratedWorker = async (input) => {
+      expect(input).toMatchObject({
+        agentID: "lazers-implementor",
+        attemptID: attempt.id,
+        workspace: attempt.workspace,
+        sessionID: attempt.session_id,
+      })
+      retired.push(input.sessionID)
+      worker.archived = true
+    }
+    await acceptIntegrationReview(f, { planID: plan.id })
+    await f.runtime.command(
+      {
+        requestID: "record-integration-without-historical-idle",
+        planID: plan.id,
+        action: "integrated",
+        artifact: plan.artifact!,
+        targetBranch: "main",
+        reason: "Merged reviewed artifact",
+      },
+      "owner",
+    )
+    await f.runtime.tick()
+    expect(retired).toEqual([attempt.session_id, attempt.session_id])
+    expect(removals).toEqual([attempt.workspace])
+    expect(f.store.plan(plan.id)).toMatchObject({ state: "integrated", reason: null })
+    expect(await f.host.worktrees()).not.toContain(attempt.workspace)
+  },
+)
 
 // Eight command-and-tick rounds over a real git repository: about 5 s on a busy machine.
 test("cleanup preserves live worker activity but accepts authoritative worker absence", async () => {
