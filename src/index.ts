@@ -440,7 +440,10 @@ export default Plugin.define({
         registerLocalInference(ctx, undefined, core.inferenceBroker).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:RecoveryTools", () =>
-        registerRecoveryTools(ctx, repository, core.host.messages),
+        registerRecoveryTools(ctx, repository, core.host.messages, {
+          steer: (input) => core.host.steerWorker!(input),
+          wake: () => core.wake(),
+        }),
       )
       yield* sectionEffect("setup:ToolSignatures", () => registerToolSignatures(ctx))
       yield* sectionEffect("setup:ToolResults", () => registerToolResults(ctx, projectID))

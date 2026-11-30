@@ -1,20 +1,24 @@
-import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import type { AttemptRow, RunnerStore } from "../runner/store.ts"
 import { attemptIs, planIs } from "../runner/identity-read.ts"
 import { RecoveryConcernInput, type RecoveryConcernRecord } from "./handoff/schema.ts"
 import type { HandoffStore } from "./handoff/store.ts"
+import { checkConcernID, concernIDFor, healthConcernID } from "./concern-id.ts"
+import { readCheckLedger, type CheckEpisode } from "./check-ledger.ts"
+import { correctionOutcome, isCorrection, readCheckpoints } from "./corrections.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "../runner/scheduler-coordinator.ts"
 import {
   canStruggle,
   durationLabel,
   readTrajectoryFacts,
   readTrajectoryTail,
+  readWorkerTime,
   tokenLabel,
   type TrajectoryFacts,
   type TrajectoryTail,
 } from "./trajectory-facts.ts"
 
+export { concernIDFor }
 export type { TrajectoryTail }
 
 /**
@@ -39,8 +43,6 @@ export const DETECTOR_THRESHOLDS = {
    * tokens after 1.9h, where the old rules fired at 87M.
    */
   verifyFailureTokens: 50_000_000,
-  /** The same failure after this much spend recommends taking over instead of steering. */
-  verifyTakeoverTokens: 75_000_000,
   /** Repairs and resumes at or past this count, with `repairCycleTokens` spent: 5 of 173, all of them also caught above. */
   repairCycles: 3,
   repairCycleTokens: 60_000_000,
@@ -58,6 +60,12 @@ export const DETECTOR_THRESHOLDS = {
   sameHoldFamily: 3,
   /** Consecutive failed tool calls at the end of an attempt. 1 of 173 reaches 6. */
   trailingToolFailures: 6,
+  /**
+   * The same command failed this many times with no pass between. The longest such run in the 34
+   * accepted sessions that still hold host results: 31 stay at 5 or fewer, 3 reach 7 or 8 (9%).
+   * It asks for an account and an assessment; red runs while a test is written are ordinary.
+   */
+  checkFailures: 6,
   /** Tool calls since the last edit or patch. The longest healthy stretch is 150; 0 of 173. */
   callsWithoutFileChange: 200,
   /** Distinct files edited outside the write scope; 1 or 2 are routine scope amendments (16 of 173), 3 flags 1. */
@@ -65,6 +73,11 @@ export const DETECTOR_THRESHOLDS = {
 } as const
 
 export type DetectorThresholds = { readonly [K in keyof typeof DETECTOR_THRESHOLDS]: number }
+
+/** The user's first look at a task: worker time, once per task, whether or not a rule matched. */
+export const HEALTH_CHECK_MS = 60 * 60_000
+export const HEALTH_CHECK_RULE = "health-check"
+const HEALTH_CHECK_EVENT = "WORKER_HEALTH_CHECK"
 
 /** A condition is prose only an Architect can judge: it returns on the scheduler's cadence. */
 const CONDITION_REASSESS_MS = PROJECT_RECONCILIATION_INTERVAL_MS
@@ -89,14 +102,16 @@ export type RuleID =
   | "tool-failures-repeated"
   | "no-file-changes"
   | "spend-ceiling"
+  | "check-recurring"
+  | typeof HEALTH_CHECK_RULE
 
 /**
  * What the Architect is advised to do, from the `lz-plan-command` and recovery tool vocabulary:
- * `acknowledge` lets the worker continue (`lz-disposition-recovery-concern`), `steer` checks in
+ * `assess` is to read the brief, name the cause and choose; `acknowledge` lets the worker continue (`lz-disposition-recovery-concern`), `steer` checks in
  * with it (`lz-checkpoint-recovery-worker`), `takeover` stops it and finishes in its workspace
  * (`lz-request-handoff`, then `lz-plan-command takeover-submit`), `cancel` ends the task.
  */
-export type ConcernAction = "acknowledge" | "steer" | "takeover" | "cancel"
+export type ConcernAction = "assess" | "acknowledge" | "steer" | "takeover" | "cancel"
 
 export type RecoveryFinding = {
   ruleID: RuleID
@@ -106,7 +121,11 @@ export type RecoveryFinding = {
   action: ConcernAction
   /** One sentence naming the exact tool call that follows from the evidence. */
   because: string
-  evidence: { kind: "trajectory" | "other"; reference: string; note: string }[]
+  evidence: {
+    kind: RecoveryConcernRecord["evidence"][number]["kind"]
+    reference: string
+    note: string
+  }[]
 }
 
 export type RuleOptions = {
@@ -114,6 +133,10 @@ export type RuleOptions = {
   /** Owner-set ceiling on a task's total tokens; off when undefined. */
   spendCeilingTokens?: number
 }
+
+/** The shared close of an assessment: the Architect names the cause before choosing. */
+const ASSESS =
+  "read lz-inspect-recovery, name the cause (environment, unclear spec, wrong approach, capability), then continue, send a different correction, lz-request-handoff and finish it, or split it."
 
 const million = (tokens: number) => Math.floor(tokens / 1_000_000)
 
@@ -142,26 +165,22 @@ export function evaluateRules(
       because,
       evidence: [{ kind: "trajectory", reference: where, note }],
     })
-  if (facts.verifyFailures >= 1 && facts.tokens >= t.verifyFailureTokens) {
-    const takeover = facts.tokens >= t.verifyTakeoverTokens
+  if (facts.verifyFailures >= 1 && facts.tokens >= t.verifyFailureTokens)
     add(
       "verify-rounds-repeated",
       `verification failed ${facts.verifyFailures} time(s) in ${facts.verifyRounds} round(s) after ${tokenLabel(facts.tokens)} tokens`,
       million(facts.tokens),
-      takeover ? "takeover" : "steer",
-      takeover
-        ? "Each further repair costs about what was already spent; lz-request-handoff, then finish the task in its workspace with lz-plan-command takeover-submit."
-        : "Send the failing check output to the worker with lz-checkpoint-recovery-worker before it spends another repair on it.",
+      "steer",
+      "Read the failing check, name the cause, and send a correction that names that check with lz-checkpoint-recovery-worker before another repair is spent on it.",
       "VERIFY and REPAIR transitions of this task; attempt token counts, summed",
     )
-  }
   if (facts.repairsAndResumes >= t.repairCycles && facts.tokens >= t.repairCycleTokens)
     add(
       "repair-cycles-repeated",
       `${facts.repairsAndResumes} repairs and resumes after ${tokenLabel(facts.tokens)} tokens`,
       facts.repairsAndResumes,
-      "takeover",
-      "The worker is not converging across repair cycles; lz-request-handoff, then finish the task with lz-plan-command takeover-submit.",
+      "assess",
+      `Repair cycles repeat; ${ASSESS}`,
       "REPAIR, RESUME, RETAINED_REPAIR and RETRY_REQUESTED transitions",
     )
   if (facts.reopenedAfterAccept >= t.reopenedAfterAccept)
@@ -169,8 +188,8 @@ export function evaluateRules(
       "reopened-after-accept",
       `reopened ${facts.reopenedAfterAccept} times after acceptance`,
       facts.reopenedAfterAccept,
-      "takeover",
-      "The accepted result keeps coming back; lz-request-handoff, then finish the task with lz-plan-command takeover-submit.",
+      "assess",
+      `The accepted result keeps coming back; ${ASSESS}`,
       "RETAINED_REPAIR transitions from accepted",
     )
   if (tail.tokensWithoutFileChange >= t.tokensWithoutFileChange)
@@ -178,8 +197,8 @@ export function evaluateRules(
       "spend-without-file-change",
       `${tokenLabel(tail.tokensWithoutFileChange)} tokens since the last file change`,
       million(tail.tokensWithoutFileChange),
-      "takeover",
-      "Heavy spend with no file progress; lz-request-handoff to read what the worker learned, then finish the task with lz-plan-command takeover-submit.",
+      "assess",
+      `Spend without an observed edit; research and shell edits look the same. ${ASSESS}`,
       "step token counts since the last edit or patch call in the progress journal",
     )
   if (facts.tokens >= t.tokens)
@@ -187,8 +206,8 @@ export function evaluateRules(
       "token-spend-high",
       `${tokenLabel(facts.tokens)} tokens across ${facts.attempts} attempt(s)`,
       million(facts.tokens),
-      "takeover",
-      "Spend is far past any landed task; lz-request-handoff, then finish the task, or split it and lz-plan-command cancel.",
+      "assess",
+      `Spend is far past any landed task; size alone is not failure. ${ASSESS}`,
       "attempt token counts, summed",
     )
   if (facts.attemptMs >= t.attemptMs)
@@ -266,11 +285,39 @@ export function evaluateRules(
   return found
 }
 
-/** A stable UUID for one rule on one attempt, so replays and reopens address one concern. */
-export function concernIDFor(attemptID: string, ruleID: string): string {
-  const h = createHash("sha256").update(`lazers-concern:${attemptID}:${ruleID}`).digest("hex")
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
+/**
+ * One failing check: the same command and directory, failing again with no pass between, across
+ * every attempt of the task. A shrinking set of failing tests is progress and raises nothing.
+ */
+export function evaluateChecks(
+  episodes: readonly CheckEpisode[],
+  taskID: string,
+  where: string,
+  t: DetectorThresholds = DETECTOR_THRESHOLDS,
+): (RecoveryFinding & { concernID: string })[] {
+  return episodes
+    .filter((e) => e.failedRuns >= t.checkFailures && e.trend !== "improving")
+    .map((e) => ({
+      concernID: checkConcernID(taskID, e.key),
+      ruleID: "check-recurring" as const,
+      reason: `${e.failedRuns} failing runs with no pass between of ${checkLabel(e)}`,
+      magnitude: e.failedRuns,
+      action: "steer" as const,
+      because:
+        "Read the failing output and the worker's account, then send a correction that names this check with lz-checkpoint-recovery-worker, or acknowledge ordinary test-first work.",
+      evidence: [
+        {
+          kind: "trajectory" as const,
+          reference: where,
+          note: `progress ${e.firstFailure?.sequence ?? e.latest.sequence}–${e.latest.sequence} of the same command`,
+        },
+      ],
+    }))
 }
+
+/** The command on one line, for a sentence; the exact text stays in the ledger. */
+const checkLabel = (episode: Pick<CheckEpisode, "command" | "workdir">) =>
+  `\`${episode.command.replace(/\s+/g, " ")}\`${episode.workdir === "." ? "" : ` in ${episode.workdir}`}`
 
 /**
  * Rules over the whole task. Their concern follows the task across attempts, so a repair that
@@ -291,6 +338,7 @@ const TASK_WIDE_RULES: ReadonlySet<string> = new Set<RuleID>([
 type VersionRow = { version: number; payload: string }
 type DispositionRow = { payload: string }
 type StoredConcern = {
+  source: { attemptID: string }
   ruleID: string
   evidenceBoundary: { throughSequence: number }
   evidence: {
@@ -315,6 +363,8 @@ type EvaluatedTask = {
 }
 /** A finding addressed to one concern as its next version. */
 type ConcernVersion = Omit<RecoveryFinding, "ruleID" | "evidence"> & {
+  /** The store's idempotency key; by default the concern's next version. */
+  requestID?: string
   concernID: string
   sourceAttemptID: string
   version: number
@@ -342,9 +392,11 @@ export type OpenConcern = {
   boundary: { fromSequence: number; throughSequence: number }
   evidence: { reference: string; note?: string }[]
   recordedAt: string
+  recordedBy: "worker" | "architect" | "runtime"
 }
 
-const ADVICE_NOTE = /; magnitude=\d+; action=(acknowledge|steer|takeover|cancel); because=(.*)$/s
+const ADVICE_NOTE =
+  /; magnitude=\d+; action=(assess|acknowledge|steer|takeover|cancel); because=(.*)$/s
 
 /** The evidence note a finding is recorded with; `magnitude=` and the advice are read back from it. */
 function evidenceNote(
@@ -354,11 +406,15 @@ function evidenceNote(
   return `${note}; magnitude=${finding.magnitude}; action=${finding.action}; because=${finding.because}`
 }
 
-/** Concerns whose newest version no Architect decision covers yet, for unsettled tasks. */
+/**
+ * Concerns whose newest version no Architect decision covers yet, for unsettled tasks. A task's
+ * first health check is a look, not a concern about it, and is listed only with `healthChecks`;
+ * a failing check that has passed since is no longer one.
+ */
 export function openConcerns(
   db: Database,
   projectDirectory: string,
-  filter?: { taskID?: string },
+  filter?: { taskID?: string; healthChecks?: boolean; decided?: boolean },
 ): OpenConcern[] {
   // The tables belong to the handoff store; a project that never opened it has no concerns.
   const exists = db
@@ -372,12 +428,27 @@ export function openConcerns(
         WHERE v.project_directory=? ${filter?.taskID ? "AND v.task_id=?" : ""}
           AND v.version=(SELECT max(version) FROM recovery_concern_versions
                           WHERE project_directory=v.project_directory AND concern_id=v.concern_id)
-          AND NOT EXISTS (SELECT 1 FROM recovery_concern_dispositions d
+          ${filter?.decided ? "AND" : "AND NOT"} EXISTS (SELECT 1 FROM recovery_concern_dispositions d
                            WHERE d.project_directory=v.project_directory
                              AND d.concern_id=v.concern_id AND d.version=v.version)`,
     )
     .all(projectDirectory, ...(filter?.taskID ? [filter.taskID] : []))
   const open: OpenConcern[] = []
+  const passing = new Map<string, Set<string>>()
+  /** The concerns of a task's checks that pass now; one ledger read per task that has one. */
+  const passed = (taskID: string, concernID: string) => {
+    let ids = passing.get(taskID)
+    if (!ids)
+      passing.set(
+        taskID,
+        (ids = new Set(
+          readCheckLedger(db, projectDirectory, taskID)
+            .filter((episode) => episode.lastPass && episode.failedRuns === 0)
+            .map((episode) => checkConcernID(taskID, episode.key)),
+        )),
+      )
+    return ids.has(concernID)
+  }
   for (const row of rows) {
     if (row.node_state !== null && !canStruggle(row.node_state)) continue
     const record = JSON.parse(row.payload) as {
@@ -388,8 +459,13 @@ export function openConcerns(
       reason: string
       evidenceBoundary: { fromSequence: number; throughSequence: number }
       evidence: { reference: string; note?: string }[]
+      recordedBy: { role: OpenConcern["recordedBy"] }
       createdAt: string
     }
+    if (record.ruleID === HEALTH_CHECK_RULE && record.version === 1 && !filter?.healthChecks)
+      continue
+    if (record.ruleID === "check-recurring" && passed(record.source.taskID, record.concernID))
+      continue
     const advised = ADVICE_NOTE.exec(record.evidence[0]?.note ?? "")
     open.push({
       concernID: record.concernID,
@@ -403,6 +479,7 @@ export function openConcerns(
       boundary: record.evidenceBoundary,
       evidence: record.evidence,
       recordedAt: record.createdAt,
+      recordedBy: record.recordedBy.role,
     })
   }
   return open
@@ -424,7 +501,11 @@ export type DetectorDeps = {
   now: () => number
   /** `workerSpendCeilingTokens`: record a takeover concern past this many tokens; off when undefined. */
   spendCeilingTokens?: number | (() => number | undefined)
+  /** One task's failure; the others are still evaluated. */
+  onError?: (planID: string, taskID: string, error: unknown) => void
 }
+
+type Recorded = { concernID: string; ruleID: string; version: number }
 
 export class RecoveryDetector {
   constructor(private readonly deps: DetectorDeps) {}
@@ -434,40 +515,169 @@ export class RecoveryDetector {
    * fixed number of indexed reads per task, and at most `FAILURE_WINDOW` progress rows each.
    * Returns the concerns recorded.
    */
-  evaluate(owner: string, fence: number): { concernID: string; ruleID: string; version: number }[] {
+  evaluate(owner: string, fence: number): Recorded[] {
     const { store } = this.deps
-    const recorded: { concernID: string; ruleID: string; version: number }[] = []
+    const recorded: Recorded[] = []
     // Ids of the running plans only: a plan body is not read on a timer.
     for (const plan of store.planHeads(["running"])) {
       const attempts = store.attempts(plan.id)
       for (const node of store.nodes(plan.id)) {
         if (!canStruggle(node.state) || store.repository.taskDisposition(node.task_id)) continue
-        const attempt = attempts.filter((a) => a.task_id === node.task_id).at(-1)
+        const own = attempts.filter((a) => a.task_id === node.task_id)
+        const attempt = own.at(-1)
         if (!attempt || !["preparing", "running", "verifying"].includes(attempt.state)) continue
         if (isTakeoverAttempt(attempt.policy)) continue
-        const scope = store.effectiveScope(node.task_id)
-        const { facts, tail } = store.read((db) => ({
-          // Transitions are stamped with the wall clock, so open intervals end on it too.
-          facts: readTrajectoryFacts(db, plan.id, node.task_id, Date.now()),
-          tail: readTrajectoryTail(db, store.repository.projectDirectory, attempt.id, scope),
-        }))
-        const where = `attempt ${attempt.id} of task ${node.task_id} in plan ${plan.id}`
-        const options: RuleOptions = {}
-        const ceiling =
-          typeof this.deps.spendCeilingTokens === "function"
-            ? this.deps.spendCeilingTokens()
-            : this.deps.spendCeilingTokens
-        if (ceiling !== undefined) options.spendCeilingTokens = ceiling
-        const task = { owner, fence, planID: plan.id, taskID: node.task_id, attempt, tail }
-        for (const finding of evaluateRules(facts, tail, where, options))
-          recorded.push(...this.record(task, finding))
-        // After the rules: a concern a rule just raised again has its news, and is not due twice.
-        const own = attempts.filter((candidate) => candidate.task_id === node.task_id)
-        for (const followUp of this.dueFollowUps(task, own, where))
-          recorded.push(...this.append(task, followUp))
+        try {
+          recorded.push(...this.evaluateTask(owner, fence, plan.id, attempt, own))
+        } catch (error) {
+          if (!this.deps.onError) throw error
+          this.deps.onError(plan.id, node.task_id, error)
+        }
       }
     }
     return recorded
+  }
+
+  private evaluateTask(
+    owner: string,
+    fence: number,
+    planID: string,
+    attempt: AttemptRow,
+    own: AttemptRow[],
+  ): Recorded[] {
+    const { store } = this.deps
+    const taskID = attempt.task_id
+    const project = store.repository.projectDirectory
+    const recorded: Recorded[] = []
+    const scope = store.effectiveScope(taskID)
+    const { facts, tail, episodes } = store.read((db) => ({
+      // Transitions are stamped with the wall clock, so open intervals end on it too.
+      facts: readTrajectoryFacts(db, planID, taskID, Date.now()),
+      tail: readTrajectoryTail(db, project, attempt.id, scope),
+      episodes: readCheckLedger(db, project, taskID),
+    }))
+    const where = `attempt ${attempt.id} of task ${taskID} in plan ${planID}`
+    const options: RuleOptions = {}
+    const ceiling =
+      typeof this.deps.spendCeilingTokens === "function"
+        ? this.deps.spendCeilingTokens()
+        : this.deps.spendCeilingTokens
+    if (ceiling !== undefined) options.spendCeilingTokens = ceiling
+    const task: EvaluatedTask = { owner, fence, planID, taskID, attempt, tail }
+    for (const finding of evaluateRules(facts, tail, where, options))
+      recorded.push(...this.record(task, finding))
+    // The recurrence says more than the count behind it, so it is recorded first.
+    recorded.push(...this.recordRecurrences(task, episodes, where))
+    for (const finding of evaluateChecks(episodes, taskID, where))
+      recorded.push(...this.record(task, finding))
+    recorded.push(...this.recordHealthCheck(task, where))
+    // After the rules: a concern a rule just raised again has its news, and is not due twice.
+    for (const followUp of this.dueFollowUps(task, own, where))
+      recorded.push(...this.append(task, followUp))
+    return recorded
+  }
+
+  /**
+   * One new version per correction that was seen and did not hold: the check it named failed the
+   * same way in a run that began afterwards, with a change or a finished turn before it. It does
+   * not wait for the measure to double, and the Architect's decision on it stands.
+   */
+  private recordRecurrences(
+    task: EvaluatedTask,
+    episodes: readonly CheckEpisode[],
+    where: string,
+  ): Recorded[] {
+    const { store } = this.deps
+    const project = store.repository.projectDirectory
+    const corrections = store
+      .read((db) => readCheckpoints(db, project, task.taskID))
+      .filter(isCorrection)
+    const recorded: Recorded[] = []
+    for (const correction of corrections) {
+      const requestID = `detector:recurrence:${correction.command.requestID}`
+      const outcome = store.read((db) =>
+        db
+          .query(
+            "SELECT 1 FROM recovery_concern_versions WHERE project_directory=? AND request_id=?",
+          )
+          .get(project, requestID)
+          ? null
+          : correctionOutcome(db, project, correction, episodes),
+      )
+      if (outcome?.state !== "recurred") continue
+      const { episode, run, before } = outcome
+      const concernID = checkConcernID(task.taskID, episode.key)
+      const { latest } = store.read((db) => this.versionsOf(db, concernID))
+      const previous = latest ? (JSON.parse(latest.payload) as StoredConcern) : undefined
+      recorded.push(
+        ...this.append(task, {
+          requestID,
+          concernID,
+          sourceAttemptID: previous?.source.attemptID ?? task.attempt.id,
+          version: (latest?.version ?? 0) + 1,
+          ruleID: "check-recurring",
+          reason: `Failed again after correction ${correction.command.requestID} was seen: ${checkLabel(episode)}`,
+          magnitude: episode.failedRuns,
+          action: "assess",
+          because: `The correction did not hold; ${ASSESS}`,
+          evidence: [
+            {
+              kind: "trajectory",
+              reference: where,
+              note: `failing run at progress ${run.sequence}${before ? `, the same failure as ${before.sequence} before the correction` : ""}`,
+            },
+            {
+              kind: "message",
+              reference: correction.command.messageID,
+              note: `correction ${correction.command.requestID}, seen ${new Date(correction.seenAt!).toISOString()}`,
+            },
+          ],
+          through: Math.max(
+            run.sequence,
+            task.tail.throughSequence,
+            previous?.evidenceBoundary.throughSequence ?? 0,
+          ),
+        }),
+      )
+    }
+    return recorded
+  }
+
+  /** The user's look at a task's first hour of worker time. Once per task, whatever its plans. */
+  private recordHealthCheck(task: EvaluatedTask, where: string): Recorded[] {
+    const { store } = this.deps
+    const concernID = healthConcernID(task.taskID)
+    const time = store.read((db) =>
+      this.versionsOf(db, concernID).latest
+        ? null
+        : readWorkerTime(db, store.repository.projectDirectory, task.taskID, Date.now()),
+    )
+    if (!time || time.ms < HEALTH_CHECK_MS) return []
+    return this.append(
+      task,
+      {
+        concernID,
+        sourceAttemptID: task.attempt.id,
+        version: 1,
+        ruleID: HEALTH_CHECK_RULE,
+        reason: `First health check at ${durationLabel(time.ms)} of worker time`,
+        magnitude: Math.floor(time.ms / 60_000),
+        action: "acknowledge",
+        because:
+          "A look, not an alarm: healthy work often runs longer. Let it continue, or choose a follow-up with lz-disposition-recovery-concern.",
+        evidence: [
+          {
+            kind: "trajectory",
+            reference: where,
+            note: ["worker start or resume to stop, summed over the task", ...time.limits].join(
+              "; ",
+            ),
+          },
+        ],
+        through: task.tail.throughSequence,
+      },
+      HEALTH_CHECK_EVENT,
+    )
   }
 
   /**
@@ -563,40 +773,39 @@ export class RecoveryDetector {
         .get(store.repository.projectDirectory, task.attempt.id)
       if (progress && progress.at > since) return true
       const transition = db
-        .query<{ created_at: number }, [string, string, string]>(
+        .query<{ created_at: number }, [string, string, string, string]>(
           `SELECT created_at FROM runner_transitions
-            WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event<>?
+            WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event NOT IN (?,?)
             ORDER BY id DESC LIMIT 1`,
         )
-        .get(task.planID, task.taskID, WORKER_CONCERN_EVENT)
+        .get(task.planID, task.taskID, WORKER_CONCERN_EVENT, HEALTH_CHECK_EVENT)
       return Boolean(transition && transition.created_at > since)
     })
   }
 
-  private record(task: EvaluatedTask, finding: RecoveryFinding) {
+  private record(task: EvaluatedTask, finding: RecoveryFinding & { concernID?: string }) {
     const { store } = this.deps
-    const { latest, disposition, taskWide } = store.read((db) => {
+    const { concernID, latest, disposition } = store.read((db) => {
       const wide = TASK_WIDE_RULES.has(finding.ruleID)
         ? db
-            .query<
-              VersionRow & { concern_id: string; attempt_id: string },
-              [string, string, string]
-            >(
-              `SELECT concern_id,attempt_id,version,payload FROM recovery_concern_versions
+            .query<{ concern_id: string }, [string, string, string]>(
+              `SELECT concern_id FROM recovery_concern_versions
                 WHERE project_directory=? AND task_id=? AND json_extract(payload,'$.ruleID')=?
                 ORDER BY created_at DESC, version DESC LIMIT 1`,
             )
             .get(store.repository.projectDirectory, task.taskID, finding.ruleID)
         : null
-      return {
-        ...this.versionsOf(db, wide?.concern_id ?? concernIDFor(task.attempt.id, finding.ruleID)),
-        taskWide: wide,
-      }
+      const concernID =
+        finding.concernID ?? wide?.concern_id ?? concernIDFor(task.attempt.id, finding.ruleID)
+      return { concernID, ...this.versionsOf(db, concernID) }
     })
     let through = task.tail.throughSequence
     let reason = finding.reason
+    let sourceAttemptID = task.attempt.id
     if (latest) {
       const previous = JSON.parse(latest.payload) as StoredConcern
+      // A version is always recorded against the attempt that first raised the concern.
+      sourceAttemptID = previous.source.attemptID
       through = Math.max(through, previous.evidenceBoundary.throughSequence)
       const grown = finding.magnitude >= Math.max(2, magnitudeOf(previous) * 2)
       if (!disposition) {
@@ -614,22 +823,25 @@ export class RecoveryDetector {
       ...finding,
       reason,
       through,
-      concernID: taskWide?.concern_id ?? concernIDFor(task.attempt.id, finding.ruleID),
-      // A version is always recorded against the attempt that first raised the concern.
-      sourceAttemptID: taskWide?.attempt_id ?? task.attempt.id,
+      concernID,
+      sourceAttemptID,
       version: (latest?.version ?? 0) + 1,
     })
   }
 
   /** One new version of a concern, and its task transition; nothing when it was recorded before. */
-  private append(task: EvaluatedTask, next: ConcernVersion) {
+  private append(
+    task: EvaluatedTask,
+    next: ConcernVersion,
+    event: string = WORKER_CONCERN_EVENT,
+  ): Recorded[] {
     const { store, handoff } = this.deps
     const { concernID, ruleID, version } = next
     // The condition is the Architect's own text, stored in full on its disposition.
     const reason = next.reason.slice(0, REASON_LENGTH)
     const receipt = handoff.recordConcern(
       {
-        requestID: `detector:${concernID}:${version}`,
+        requestID: next.requestID ?? `detector:${concernID}:${version}`,
         concernID,
         sourceAttemptID: next.sourceAttemptID,
         ruleID,
@@ -645,7 +857,7 @@ export class RecoveryDetector {
     )
     if (receipt.status !== "recorded") return []
     store.fenced(task.owner, task.fence, () =>
-      store.record(task.planID, task.taskID, WORKER_CONCERN_EVENT, {
+      store.record(task.planID, task.taskID, event, {
         concernID,
         ruleID,
         version,

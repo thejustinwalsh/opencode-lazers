@@ -1,7 +1,12 @@
 import { FallowAcceptance } from "../audit/contract.ts"
 import { findingLine, renderNotice } from "../audit/fallow-render.ts"
 import { ScopeReport, scopeNotice } from "./scope.ts"
-import { RECOVERY_BUNDLE_STATUS, recoveryBundleText } from "./recovery-bundle.ts"
+import {
+  HEALTH_CHECK_STATUS,
+  RECOVERY_BUNDLE_STATUS,
+  healthCheckText,
+  recoveryBundleText,
+} from "./recovery-bundle.ts"
 import { runbook, type Delivery } from "../guidance/index.ts"
 import { DIVERGENCE_REASON_PREFIX } from "./scope.ts"
 import { noticeMarker } from "./notice-marker.ts"
@@ -34,6 +39,8 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
   switch (payload.status) {
     case RECOVERY_BUNDLE_STATUS:
       return recoveryBundleText(serialized)
+    case HEALTH_CHECK_STATUS:
+      return healthCheckText(serialized)
     case "architect-handoff": {
       const planIDs = Array.isArray(payload.planIDs)
         ? payload.planIDs.filter((id: unknown): id is string => typeof id === "string")

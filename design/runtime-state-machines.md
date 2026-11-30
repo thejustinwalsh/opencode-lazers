@@ -519,13 +519,33 @@ bundle) and `RecoveryBundles.status()` (items waiting, open bundle state and cou
 ## Worker concerns and Architect takeover
 
 The recovery detector (`src/recovery/detector.ts`) reads each running task's recorded
-trajectory every tick and records a concern through the handoff store when a rule matches
-(repeated verify/repair cycles, reopened after acceptance, spend without file changes,
-failing tool loops, out-of-scope writes, an optional spend ceiling). It never holds,
-interrupts or stops a worker. Concerns travel in the recovery bundle as `worker-concern`
-items with a recommended action, only while Architect contact is enabled; an unanswered
-concern whose measure doubles is re-raised with escalated wording. Rules and thresholds come
-from `scripts/replay-concerns.ts`, which runs the same rule code over recorded history.
+trajectory every tick and records a concern through the handoff store when a rule matches:
+one command failing again with no pass between (`src/recovery/check-ledger.ts`), repeated
+verify/repair cycles, reopened after acceptance, spend without file changes, failing tool
+loops, out-of-scope writes, an optional spend ceiling. It never holds, interrupts or stops a
+worker. Size asks for an assessment; only the user's spend ceiling advises a takeover. A task
+whose rules throw is recorded and the others still run. Thresholds come from
+`scripts/replay-concerns.ts`.
+
+```
+tick: observe seen checkpoints -> rules -> health notices -> bundle -> ask for accounts
+                                    |                          ^              |
+                                    v                          |              v
+                    concern versions (handoff store)   response in item key <- worker account
+```
+
+- Concerns travel in the recovery bundle as `worker-concern` items with a brief read when the
+  notice is raised (`src/recovery/brief.ts`), only while Architect contact is enabled. An item's
+  key is its concern, version and newest answer, so an answer is delivered through a reload and
+  after a decision. A replacement bundle names what an earlier, read one gave in full.
+- A new concern asks its working worker once for an account, as the runtime actor
+  (`src/recovery/worker-accounts.ts`). Nothing waits for it. Idle workers are not started.
+- A correction that was seen and whose check failed the same way in a later run, after a change
+  or a finished turn, is one new concern version (`detector:recurrence:<requestID>`), whatever
+  the measure. It follows the task across attempts. Results are derived; there is no new state.
+- The first health check (60 minutes of worker time, once per task, recorded approval waits left
+  out) is a `health-check` concern whose version 1 is not listed as a struggle and one outbox row
+  (`worker-health-check`) whose id is the check's, so it survives coalescing and is not repeated.
 
 A takeover is the Architect finishing a task itself. `lz-request-handoff {attemptID, reason,
 requestID?}` is one blocking call; its steps are transitions of `takeoverMachine`

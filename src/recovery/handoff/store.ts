@@ -19,6 +19,8 @@ import {
   HandoffEventRecord,
   HandoffFinalizeInput,
   HandoffHistoryCursor,
+  RecoveryControlCursor,
+  RecoveryControlEvent,
   RecoveryConcernCursor,
   RecoveryConcernPage,
   HandoffNotificationIntent,
@@ -63,6 +65,8 @@ import type {
   HandoffSource as HandoffSourceType,
   RecoveryCheckpointState as RecoveryCheckpointStateType,
   RecoveryCheckpointResponseInput as RecoveryCheckpointResponseInputType,
+  RecoveryCheckpointConsumptionRecord as RecoveryCheckpointConsumptionRecordType,
+  RecoveryControlPage,
   RecoveryConcernPage as RecoveryConcernPageType,
   RecoveryCheckpointRecord as RecoveryCheckpointRecordType,
   RecoveryCheckpointResponseRecord as RecoveryCheckpointResponseRecordType,
@@ -123,6 +127,14 @@ type PayloadRow = { payload: string }
 type RoundRow = { payload: string; outcome_json: string | null }
 type ReviewRoundPayloadRow = { payload: string }
 type RecoveryPayloadRow = { payload: string }
+type ControlEventRow = {
+  sequence: number
+  attempt_id: string
+  kind: string
+  record_id: string
+  data: string
+  created_at: string
+}
 type EventRow = {
   sequence: number
   request_id: string
@@ -1540,8 +1552,7 @@ export class HandoffStore {
   prepareCheckpoint(input: unknown, callerInput: unknown): Receipt<RecoveryCheckpointRecordType> {
     const parsed = ignoreLegacyVersion(RecoveryCheckpointInput).parse(input)
     const caller = HandoffActor.parse(callerInput)
-    if (caller.role !== "architect")
-      throw new Error("Only the current Architect may request a checkpoint")
+    this.assertCheckpointRequester(caller, parsed.intent)
     return this.repository.atomic((db) => {
       const existing = db
         .query<RecoveryPayloadRow, [string, string]>(
@@ -1551,12 +1562,13 @@ export class HandoffStore {
       const concernRow = this.latestConcernRow(db, parsed.concernID)
       if (!concernRow) throw new Error("Checkpoint concern is not attached to this project")
       const concern = RecoveryConcernRecord.parse(JSON.parse(concernRow.payload))
-      if (concern.source.attemptID !== parsed.attemptID)
-        throw new Error("Checkpoint concern does not belong to the requested source attempt")
       const row = this.resolveSourceRow(db, { attemptID: parsed.attemptID })
       if (!row) throw new Error("Checkpoint source attempt is no longer project-owned")
       const handoffSource = this.sourceFromRow(row, 1)
-      this.assertArchitectOwnsPlan(db, handoffSource, caller)
+      // A concern follows its task: the attempt asked may be a later one of the same task.
+      if (concern.source.taskID !== handoffSource.attachment.taskID)
+        throw new Error("Checkpoint concern does not belong to the requested source task")
+      if (caller.role === "architect") this.assertArchitectOwnsPlan(db, handoffSource, caller)
       this.assertLatestRunningAttempt(db, row)
       const source = this.recoverySourceFromRow(row)
       if (existing) {
@@ -1566,6 +1578,8 @@ export class HandoffStore {
           record.attemptID === parsed.attemptID &&
           canonical(record.evidenceBoundary) === canonical(parsed.evidenceBoundary) &&
           record.guidance === parsed.guidance &&
+          record.intent === parsed.intent &&
+          canonical(record.check ?? null) === canonical(parsed.check ?? null) &&
           sameRecoverySource(record.source, source) &&
           canonical(record.requestedBy) === canonical(caller)
         return same
@@ -1644,8 +1658,7 @@ export class HandoffStore {
       const record = this.requireCheckpoint(db, requestID)
       const sourceRow = this.resolveSourceRow(db, { attemptID: record.source.attemptID })
       if (!sourceRow) throw new Error("Checkpoint source attempt no longer exists")
-      const handoffSource = this.sourceFromRow(sourceRow, 1)
-      this.assertArchitectOwnsPlan(db, handoffSource, caller)
+      this.assertCheckpointSender(db, record, sourceRow, caller)
       this.assertLatestRunningAttempt(db, sourceRow)
       const deliveryRow = db
         .query<RecoveryPayloadRow, [string, string]>(
@@ -1693,7 +1706,7 @@ export class HandoffStore {
       const current = this.recoverySourceFromRow(row)
       if (!sameRecoverySource(current, command.source))
         throw new Error("Checkpoint source identity changed before native steering")
-      this.assertArchitectOwnsPlan(db, this.sourceFromRow(row, 1), caller)
+      this.assertCheckpointSender(db, command, row, caller)
       this.assertLatestRunningAttempt(db, row)
     })
   }
@@ -1818,6 +1831,7 @@ export class HandoffStore {
         observedBy: caller,
         createdAt,
       })
+      this.insertConsumption(db, command, consumption)
       const response = RecoveryCheckpointResponseRecord.parse({
         ...parsed,
         source: command.source,
@@ -1825,15 +1839,6 @@ export class HandoffStore {
         reportedBy: caller,
         createdAt,
       })
-      db.query(
-        `INSERT INTO recovery_checkpoint_consumptions
-         (project_directory,request_id,payload,created_at) VALUES(?,?,?,?)`,
-      ).run(
-        this.repository.projectDirectory,
-        parsed.requestID,
-        JSON.stringify(consumption),
-        createdAt,
-      )
       db.query(
         `INSERT INTO recovery_checkpoint_responses
          (project_directory,request_id,response_id,payload,created_at) VALUES(?,?,?,?,?)`,
@@ -1847,14 +1852,6 @@ export class HandoffStore {
       this.appendControlEvent(
         db,
         command.source.attemptID,
-        "checkpoint-consumed",
-        `${parsed.requestID}:consumed`,
-        consumption,
-        createdAt,
-      )
-      this.appendControlEvent(
-        db,
-        command.source.attemptID,
         "checkpoint-responded",
         `${parsed.requestID}:responded`,
         response,
@@ -1862,6 +1859,64 @@ export class HandoffStore {
       )
       return { status: "recorded" as const, record: response }
     })
+  }
+
+  /**
+   * The request was seen in the worker's transcript, with a completed step after it. The runtime
+   * observes this; a reply is not needed. Being seen is not proof that the worker acted on it.
+   */
+  recordCheckpointSeen(
+    requestID: string,
+    observed: { messageID: string; at: number },
+    callerInput: unknown,
+  ): boolean {
+    const caller = HandoffActor.parse(callerInput)
+    if (caller.role !== "runtime")
+      throw new Error("Only the runtime observes a checkpoint in the worker's transcript")
+    return this.repository.atomic((db) => {
+      const command = this.requireCheckpoint(db, requestID)
+      return this.insertConsumption(
+        db,
+        command,
+        RecoveryCheckpointConsumptionRecord.parse({
+          requestID,
+          messageID: command.messageID,
+          observedMessageID: observed.messageID,
+          observedAt: new Date(observed.at).toISOString(),
+          observedBy: caller,
+          createdAt: this.timestamp(),
+        }),
+      )
+    })
+  }
+
+  /** The first observation of a request stands: seen, then answered, is one consumption. */
+  private insertConsumption(
+    db: Database,
+    command: RecoveryCheckpointRecordType,
+    consumption: RecoveryCheckpointConsumptionRecordType,
+  ): boolean {
+    const inserted = db
+      .query(
+        `INSERT OR IGNORE INTO recovery_checkpoint_consumptions
+         (project_directory,request_id,payload,created_at) VALUES(?,?,?,?)`,
+      )
+      .run(
+        this.repository.projectDirectory,
+        command.requestID,
+        JSON.stringify(consumption),
+        consumption.createdAt,
+      ).changes
+    if (inserted)
+      this.appendControlEvent(
+        db,
+        command.source.attemptID,
+        "checkpoint-consumed",
+        `${command.requestID}:consumed`,
+        consumption,
+        consumption.createdAt,
+      )
+    return inserted === 1
   }
 
   checkpointStateForArchitect(
@@ -1877,6 +1932,70 @@ export class HandoffStore {
       if (!sourceRow) throw new Error("Checkpoint source attempt is no longer project-owned")
       this.assertArchitectOwnsPlan(db, this.sourceFromRow(sourceRow, 1), caller)
       return this.checkpointState(db, command)
+    })
+  }
+
+  /** The recorded recovery events of a task, every attempt of it, newest first and paged. */
+  readControlHistory(
+    input: { attemptID: string; limit?: number; cursor?: string },
+    callerInput: unknown,
+  ): RecoveryControlPage | undefined {
+    const attemptID = HandoffRequestInput.shape.sourceAttemptID.parse(input.attemptID)
+    const limit = input.limit ?? 20
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      throw new Error("Use a recovery history page limit from 1 to 50")
+    const caller = HandoffActor.parse(callerInput)
+    return this.repository.atomic((db) => {
+      const row = this.resolveSourceRow(db, { attemptID })
+      if (!row) return undefined
+      const source = this.sourceFromRow(row, 1)
+      this.assertRecoveryReader(db, source, caller)
+      const taskID = source.attachment.taskID
+      let before: number | undefined
+      if (input.cursor !== undefined) {
+        try {
+          const cursor = RecoveryControlCursor.parse(
+            JSON.parse(Buffer.from(input.cursor, "base64url").toString("utf8")),
+          )
+          if (cursor.taskID !== taskID) throw new Error("cursor task mismatch")
+          before = cursor.before
+        } catch {
+          throw new Error("Invalid recovery history cursor")
+        }
+      }
+      const rows = db
+        .query<ControlEventRow, (string | number)[]>(
+          `SELECT sequence,attempt_id,kind,record_id,data,created_at FROM recovery_control_events
+           WHERE project_directory=?
+             AND attempt_id IN (SELECT id FROM runner_attempts WHERE task_id=?)
+             ${before === undefined ? "" : "AND sequence<?"}
+           ORDER BY sequence DESC LIMIT ?`,
+        )
+        .all(
+          this.repository.projectDirectory,
+          taskID,
+          ...(before === undefined ? [] : [before]),
+          limit + 1,
+        )
+      const visible = rows.slice(0, limit)
+      return {
+        events: visible.map((event) =>
+          RecoveryControlEvent.parse({
+            sequence: event.sequence,
+            attemptID: event.attempt_id,
+            kind: event.kind,
+            recordID: event.record_id,
+            data: JSON.parse(event.data),
+            createdAt: event.created_at,
+          }),
+        ),
+        nextCursor:
+          rows.length > limit && visible.length
+            ? Buffer.from(JSON.stringify({ taskID, before: visible.at(-1)!.sequence })).toString(
+                "base64url",
+              )
+            : null,
+      }
     })
   }
 
@@ -2123,6 +2242,29 @@ export class HandoffStore {
     this.assertHandoffSource(db, request)
     if (caller.role === "architect") this.assertArchitectOwnsPlan(db, request.source, caller)
     else this.assertWorkerOwnsSource(request.source, caller)
+  }
+
+  /** The runtime may ask for an account; only an Architect corrects a worker. */
+  private assertCheckpointRequester(
+    caller: HandoffActorType,
+    intent: RecoveryCheckpointRecordType["intent"],
+  ): void {
+    if (caller.role === "runtime" ? intent !== "status" : caller.role !== "architect")
+      throw new Error("Only the current Architect may request a checkpoint")
+  }
+
+  /** The runtime sends only its own status requests; every other one needs the plan's owner. */
+  private assertCheckpointSender(
+    db: Database,
+    command: RecoveryCheckpointRecordType,
+    row: SourceRow,
+    caller: HandoffActorType,
+  ): void {
+    this.assertCheckpointRequester(caller, command.intent)
+    if (caller.role === "architect")
+      this.assertArchitectOwnsPlan(db, this.sourceFromRow(row, 1), caller)
+    else if (canonical(command.requestedBy) !== canonical(caller))
+      throw new Error("The runtime sends only the checkpoints it requested")
   }
 
   private assertLatestRunningAttempt(db: Database, row: SourceRow): void {

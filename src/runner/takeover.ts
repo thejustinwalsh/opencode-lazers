@@ -3,7 +3,13 @@ import { join } from "node:path"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { z } from "zod"
-import { openConcerns } from "../recovery/detector.ts"
+import {
+  readRecoveryBrief,
+  type CorrectionRecord,
+  type FailingCheck,
+  type FailingCommand,
+  type WorkerAccount,
+} from "../recovery/brief.ts"
 import type { HandoffStore } from "../recovery/handoff/store.ts"
 import { git } from "./artifacts.ts"
 import { messageID } from "./runtime-helpers.ts"
@@ -75,8 +81,14 @@ type TakeoverRow = {
 
 /** Recorded facts about the task; they accompany every handoff, the worker's included. */
 export type TakeoverFacts = {
-  failingChecks: { id: string; command: string; exitCode: number | null; output: string }[]
+  failingChecks: FailingCheck[]
+  /** Commands the worker ran that still fail. */
+  failingCommands: FailingCommand[]
   concerns: string[]
+  /** Earlier corrections and what their checks did since. */
+  corrections: CorrectionRecord[]
+  /** What the worker last reported; its own account, not evidence. */
+  workerAccount?: WorkerAccount
   attempts: number
   /** Omitted when no attempt measured its tokens. */
   tokens?: number
@@ -502,6 +514,8 @@ export class TakeoverExecution {
         directory: attempt.workspace,
         id: payload.noticeID,
         text: takeoverNotice(payload, attempt, Math.round(this.windowMs / 60_000)),
+        description: "LAZERS takeover notice",
+        metadata: { lazersTakeoverNotice: payload.noticeID },
       })
     } catch (error) {
       // Delivery is unknown; the notice is never resent. The window still bounds the wait.
@@ -707,46 +721,24 @@ export class TakeoverExecution {
     }
   }
 
-  /** Recorded facts about the task, given with every handoff. */
+  /** Recorded facts about the task, given with every handoff; the recovery brief's own reads. */
   private taskFacts(row: TakeoverRow): TakeoverFacts {
-    const { store } = this.deps
-    const attempts = store.attempts(row.plan_id).filter((a) => a.task_id === row.task_id)
-    const ids = attempts.map((a) => a.id)
-    const failingChecks = store.read((db) => {
-      const latest = new Map<string, TakeoverFacts["failingChecks"][number]>()
-      for (const id of ids)
-        for (const { body } of db
-          .query<{ body: string }, [string]>(
-            "SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification' ORDER BY rowid",
-          )
-          .all(id)) {
-          const receipt = JSON.parse(body) as {
-            id: string
-            command: string
-            exitCode: number | null
-            stdout?: string
-            stderr?: string
-          }
-          if (receipt.exitCode === 0) latest.delete(receipt.id)
-          else
-            latest.set(receipt.id, {
-              id: receipt.id,
-              command: receipt.command,
-              exitCode: receipt.exitCode,
-              output: `${receipt.stderr ?? ""}\n${receipt.stdout ?? ""}`.trim().slice(-600),
-            })
-        }
-      return [...latest.values()]
-    })
-    const concerns = store
-      .read((db) => openConcerns(db, this.directory, { taskID: row.task_id }))
-      .map((concern) => concern.reason)
-    const counted = attempts.filter((a) => a.token_count !== null)
+    const brief = this.deps.store.read((db) =>
+      readRecoveryBrief(
+        db,
+        this.directory,
+        { planID: row.plan_id, taskID: row.task_id },
+        this.deps.now(),
+      ),
+    )
     return {
-      failingChecks,
-      concerns,
-      attempts: attempts.length,
-      ...(counted.length ? { tokens: counted.reduce((sum, a) => sum + a.token_count!, 0) } : {}),
+      failingChecks: brief.failingChecks,
+      failingCommands: brief.failingCommands,
+      concerns: brief.concerns,
+      corrections: brief.corrections,
+      ...(brief.account ? { workerAccount: brief.account } : {}),
+      attempts: brief.usage.attempts,
+      ...(brief.usage.tokens === null ? {} : { tokens: brief.usage.tokens }),
     }
   }
 

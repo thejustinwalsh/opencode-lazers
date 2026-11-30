@@ -50,7 +50,7 @@ export function coalesced(
 export function bundle(plan: number, generation: number, concern = false) {
   const item = {
     key: `k${generation}`,
-    kind: concern ? "worker-concern" : "held-plan",
+    kind: "held-plan",
     planID: planID(plan),
     taskID: null,
     reference: "ONS-1",
@@ -70,17 +70,18 @@ export function bundle(plan: number, generation: number, concern = false) {
       worker: "none",
     },
     recommendation: { action: "retry", because: "the cause was transient" },
-    ...(concern
-      ? {
-          concern: {
-            concernID: "c1",
-            version: 1,
-            ruleID: "r1",
-            line: "stuck",
-            boundary: { fromSequence: 0, throughSequence: 1 },
-          },
-        }
-      : {}),
+  }
+  const struggling = {
+    ...item,
+    key: `c${generation}`,
+    kind: "worker-concern",
+    concern: {
+      concernID: "c1",
+      version: 1,
+      ruleID: "r1",
+      line: "stuck",
+      boundary: { fromSequence: 0, throughSequence: 1 },
+    },
   }
   return recoveryBundleText(
     JSON.stringify(
@@ -90,11 +91,11 @@ export function bundle(plan: number, generation: number, concern = false) {
         version: 3,
         raisedAt: 1_700_000_000_000,
         generation,
-        count: 1,
+        count: concern ? 2 : 1,
         planIDs: [planID(plan)],
         staleAfterMs: 3_600_000,
         replaces: generation > 1 ? "earlier" : null,
-        items: [item],
+        items: concern ? [item, struggling] : [item],
       }),
     ),
   )

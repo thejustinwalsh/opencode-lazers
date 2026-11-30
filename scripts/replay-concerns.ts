@@ -209,6 +209,8 @@ const RULES = Object.keys({
   "tool-failures-repeated": 0,
   "no-file-changes": 0,
   "spend-ceiling": 0,
+  "check-recurring": 0,
+  "health-check": 0,
 } satisfies Record<RuleID, 0>) as RuleID[]
 
 const percent = (n: number, of: number) => (of ? `${((100 * n) / of).toFixed(1)}%` : "n/a")

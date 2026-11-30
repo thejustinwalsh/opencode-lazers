@@ -518,6 +518,7 @@ export function classifyPlans(db: Database, now: number, days: number) {
         `SELECT DISTINCT v.plan_id FROM recovery_concern_versions v
           WHERE v.version=(SELECT MAX(w.version) FROM recovery_concern_versions w
                             WHERE w.project_directory=v.project_directory AND w.concern_id=v.concern_id)
+            AND NOT (v.version=1 AND json_extract(v.payload,'$.ruleID')='health-check')
             AND NOT EXISTS (SELECT 1 FROM recovery_concern_dispositions d
                              WHERE d.project_directory=v.project_directory
                                AND d.concern_id=v.concern_id AND d.version=v.version)`,

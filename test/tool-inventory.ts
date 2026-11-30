@@ -84,7 +84,7 @@ export async function collectTools(
       registerAuditTools(ctx, repository),
       registerRunnerTools(ctx, inert()),
       registerTrajectoryTools(ctx as never, inert()),
-      registerRecoveryTools(ctx as never, repository, {} as never),
+      registerRecoveryTools(ctx as never, repository, {} as never, inert()),
       registerInferenceTools(ctx as never),
       registerTaskReviewTool(ctx as never, inert()),
       registerProfileTools(ctx, repository, inert()),

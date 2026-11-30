@@ -266,12 +266,20 @@ export const RecoveryConcernPage = z.strictObject({
 })
 export type RecoveryConcernPage = z.infer<typeof RecoveryConcernPage>
 
+/** One command, as the check ledger records it: the exact text and the directory it runs in. */
+export const RecoveryCheck = z.strictObject({ command: text, workdir: reference.optional() })
+export type RecoveryCheck = z.infer<typeof RecoveryCheck>
+
 export const RecoveryCheckpointInput = z.strictObject({
   requestID: identifier,
   attemptID: z.uuid(),
   concernID: z.uuid(),
   evidenceBoundary: RecoveryEvidenceBoundary,
   guidance: text.optional(),
+  /** `status` asks for an account; `correction` asks for a different approach. Absent: unclassified. */
+  intent: z.enum(["status", "correction"]).optional(),
+  /** The check whose result will show whether a correction worked. */
+  check: RecoveryCheck.optional(),
 })
 type RecoveryCheckpointInput = z.infer<typeof RecoveryCheckpointInput>
 
@@ -298,11 +306,17 @@ type RecoveryCheckpointDelivery = z.infer<typeof RecoveryCheckpointDelivery>
 export const RecoveryCheckpointConsumptionRecord = z.strictObject({
   requestID: identifier,
   messageID: identifier,
-  observedCallID: identifier,
+  /** The response call that showed the request was read. */
+  observedCallID: identifier.optional(),
+  /** The completed assistant step that followed the request in the transcript, and its start. */
+  observedMessageID: identifier.optional(),
+  observedAt: z.iso.datetime().optional(),
   observedBy: HandoffActor,
   createdAt: z.iso.datetime(),
 })
-type RecoveryCheckpointConsumptionRecord = z.infer<typeof RecoveryCheckpointConsumptionRecord>
+export type RecoveryCheckpointConsumptionRecord = z.infer<
+  typeof RecoveryCheckpointConsumptionRecord
+>
 
 export const RecoveryCheckpointResponseInput = z.strictObject({
   requestID: identifier,
@@ -597,6 +611,23 @@ export type HandoffEventRecord = z.infer<typeof HandoffEventRecord>
 
 export const HandoffHistoryCursor = z.strictObject({
   requestID: identifier,
+  before: z.int().positive(),
+})
+
+/** One recorded recovery event of a task: a concern, a decision, or a step of a checkpoint. */
+export const RecoveryControlEvent = z.strictObject({
+  sequence: z.int().positive(),
+  attemptID: z.uuid(),
+  kind: identifier,
+  recordID: identifier,
+  data: JsonValueSchema,
+  createdAt: z.iso.datetime(),
+})
+export type RecoveryControlEvent = z.infer<typeof RecoveryControlEvent>
+export type RecoveryControlPage = { events: RecoveryControlEvent[]; nextCursor: string | null }
+
+export const RecoveryControlCursor = z.strictObject({
+  taskID: z.uuid(),
   before: z.int().positive(),
 })
 

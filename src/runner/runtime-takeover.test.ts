@@ -278,6 +278,45 @@ test("a worker concern reaches the live Architect while the worker runs, waits o
   ).toHaveLength(1)
 })
 
+test("a task past an hour of worker time is looked at once: one notice, one status request, the worker untouched", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const steered: { attemptID: string; text: string }[] = []
+  f.host.steerWorker = async (input) => {
+    input.confirm?.()
+    steered.push(input)
+  }
+  f.host.steeredMessage = async () => undefined
+  await runPlan(f)
+  await f.runtime.tick()
+  const worker = f.store.attempts(f.receipt.planID)[0]!
+  const age = (ms: number) =>
+    f.store.atomic((db) =>
+      db
+        .query("UPDATE runner_transitions SET created_at=? WHERE event='WORKER_STARTED'")
+        .run(Date.now() - ms),
+    )
+  const notices = () => f.notifications.filter((n) => n.text.includes("LAZERS health check"))
+  age(59 * 60_000)
+  await drive(f.runtime, 2)
+  expect(steered).toEqual([])
+  age(61 * 60_000)
+  await drive(f.runtime, 4)
+  expect(notices()).toHaveLength(1)
+  expect(notices()[0]!.sessionID).toBe("owner")
+  expect(steered.map((sent) => sent.attemptID)).toEqual([worker.id])
+  await f.runtime.stop()
+  f.store.atomic((db) => db.query("DELETE FROM runner_leases").run())
+  const reloaded = new TaskRuntime(f.store, f.host, "project", undefined, {
+    autoResumeInterrupted: false,
+  })
+  cleanup.push(() => reloaded.stop())
+  await drive(reloaded, 4)
+  expect(notices()).toHaveLength(1)
+  expect(steered).toHaveLength(1)
+  expect(f.store.attempts(f.receipt.planID)[0]!.state).toBe("running")
+  expect(f.events).not.toContain(`stop:${worker.session_id}`)
+})
+
 test("takeover: a worker handoff that does not fit the fields is kept verbatim as the worker's", async () => {
   const { f, worker } = await takeoverFixture()
   f.host.steerWorker = async () => {

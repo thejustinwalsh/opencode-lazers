@@ -1,227 +1,32 @@
 import { allPlans } from "./store-plans.fixture.ts"
-import { afterEach, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
+import {
+  ARCHITECT,
+  HOUR,
+  architect,
+  collect,
+  detector,
+  fixture,
+  runningTask,
+  useRecoveryFixtureCleanup,
+} from "./recovery-bundle.fixture.ts"
 import { runbook } from "../guidance/index.ts"
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { tmpdir } from "node:os"
-import { TaskRepository } from "../storage.ts"
-import { validProposal } from "../../test/proposal.ts"
-import { git } from "./artifacts.ts"
-import type { HostSession } from "./host.ts"
-import { OutcomeDelivery } from "./outcome-delivery.ts"
 import { coalescedOutcomeText, outcomeText } from "./outcome.ts"
 import {
   RECOVERY_BUNDLE_EVENT,
   RECOVERY_REPRAISE_MS,
   RECOVERY_STALE_MS,
-  RecoveryBundles,
   recoveryBundleText,
   recommend,
   type RecoveryFacts,
   type RecoveryReuse,
 } from "./recovery-bundle.ts"
 import { meterReads } from "./read-meter.fixture.ts"
-import { RunnerStore } from "./store.ts"
 import { RecoveryDetector } from "../recovery/detector.ts"
 import { HandoffStore } from "../recovery/handoff/store.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
 
-const cleanups: (() => void)[] = []
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup()
-})
-
-const HOUR = 3_600_000
-
-function architect(id: string, archived = false): HostSession {
-  return {
-    id,
-    projectID: "project",
-    directory: "/",
-    agent: "architect",
-    archived,
-    busy: false,
-    model: { providerID: "openai", id: "subscription", variant: "high" },
-    tokens: 0,
-    tools: 0,
-    cost: null,
-    messages: [],
-  }
-}
-
-function fixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "lazers-recovery-bundle-")))
-  git(root, ["init", "--initial-branch=main"])
-  writeFileSync(join(root, "seed.txt"), "baseline\n")
-  git(root, ["add", "seed.txt"])
-  git(root, [
-    "-c",
-    "user.name=fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "-m",
-    "baseline",
-  ])
-  const base = git(root, ["rev-parse", "HEAD"])
-  const repository = new TaskRepository(join(root, "data", "tasks.sqlite"), root)
-  const store = new RunnerStore(repository)
-  cleanups.push(() => {
-    repository.close()
-    rmSync(root, { recursive: true, force: true })
-  })
-  const sessions = new Map<string, HostSession>([["architect-1", architect("architect-1")]])
-  const sent: { sessionID: string; id: string; text: string }[] = []
-  const host = {
-    session: async (id: string) => structuredClone(sessions.get(id) ?? null),
-    notify: async (input: { sessionID: string; id: string; text: string }) => {
-      sent.push(input)
-    },
-  }
-  const clock = { at: Date.now() + 3 * HOUR }
-  const validArchitect = (session: HostSession | null | undefined): session is HostSession =>
-    Boolean(session && !session.archived && session.agent === "architect")
-  let created = 0
-  const ensureArchitectOwner = async () => {
-    const id = `created-${++created}`
-    sessions.set(id, architect(id))
-    return sessions.get(id)!
-  }
-  const reconciler = (owner: string) => {
-    const bundles = new RecoveryBundles({
-      store,
-      host,
-      directory: root,
-      projectID: "project",
-      owner,
-      now: () => clock.at,
-      validArchitect,
-      ensureArchitectOwner,
-    })
-    const delivery = new OutcomeDelivery({
-      directory: root,
-      ensureArchitectOwner,
-      host: host as never,
-      owner,
-      projectID: "project",
-      reconcilePlan: async (
-        _id: string,
-        _fence: number,
-        _label: string,
-        run: () => Promise<void>,
-      ) => {
-        await run()
-      },
-      store,
-      validArchitect,
-    } as never)
-    return { bundles, delivery, owner, fence: store.claim(owner, clock.at)! }
-  }
-  let count = 0
-  /** A plan with one task, put into the given recorded states. */
-  const plan = (input: {
-    state: string
-    reason?: string | null
-    node?: string
-    nodeReason?: string | null
-    owner?: string
-    artifact?: string | null
-  }) => {
-    const n = ++count
-    const proposal = validProposal()
-    proposal.objective = `Task number ${n}.`
-    proposal.writeScope = [`out${n}.txt`]
-    proposal.verification = [{ id: "tests", command: "true", timeoutMs: 1000 }]
-    const task = repository.insert({
-      schemaVersion: 1,
-      id: crypto.randomUUID(),
-      revision: 1,
-      status: "submitted",
-      createdAt: new Date().toISOString(),
-      provenance: {
-        projectID: "project",
-        projectDirectory: root,
-        workspaceDirectory: root,
-        sessionID: "architect-1",
-        startingRevision: { kind: "git", commit: base },
-      },
-      proposal,
-    })
-    const submitted = store.submit(
-      {
-        requestID: `plan-${n}`,
-        objective: `Plan number ${n}`,
-        baseCommit: base,
-        workspaceMode: "isolated",
-        workerModel: { providerID: "openai", id: "test" },
-        nodes: [{ taskID: task.id, revision: 1 }],
-        dependencies: [],
-        integrationOrder: [task.id],
-        verification: [{ id: "combined", command: "true", timeoutMs: 1000 }],
-        acceptance: [
-          {
-            id: "combined",
-            assertion: "combined",
-            evidence: [{ kind: "verification", verificationID: "combined" }],
-          },
-        ],
-      },
-      input.owner ?? "architect-1",
-    )
-    store.atomic((db) => {
-      db.query("UPDATE runner_plans SET state=?,reason=?,artifact=? WHERE id=?").run(
-        input.state,
-        input.reason ?? null,
-        input.artifact ?? null,
-        submitted.planID,
-      )
-      if (input.node)
-        db.query("UPDATE runner_nodes SET state=?,reason=? WHERE plan_id=?").run(
-          input.node,
-          input.nodeReason ?? null,
-          submitted.planID,
-        )
-    })
-    return { planID: submitted.planID, taskID: task.id }
-  }
-  /** A real recorded action `ago` ms before the fixture clock. */
-  const touch = (planID: string, ago = 0, event = "RECONCILE_REQUESTED") =>
-    store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,NULL,1,?,'{}',?)",
-        )
-        .run(planID, event, clock.at - ago),
-    )
-  const setState = (planID: string, state: string) =>
-    store.atomic((db) => db.query("UPDATE runner_plans SET state=? WHERE id=?").run(state, planID))
-  const outbox = () =>
-    store.atomic((db) =>
-      db
-        .query<{ id: string; state: string; session_id: string; payload: string }, []>(
-          "SELECT id,state,session_id,payload FROM runner_outbox WHERE json_extract(payload,'$.status')='recovery-bundle' ORDER BY rowid",
-        )
-        .all(),
-    )
-  return {
-    root,
-    base,
-    store,
-    sessions,
-    sent,
-    clock,
-    reconciler,
-    plan,
-    touch,
-    setState,
-    outbox,
-    repository,
-  }
-}
-
-async function collect(f: ReturnType<typeof fixture>) {
-  return f.reconciler("scheduler").bundles.collect()
-}
+useRecoveryFixtureCleanup()
 
 test("stale held, failed, accepted, cleanup-blocked and cancelling work is collected; the rest is not", async () => {
   const f = fixture()
@@ -565,49 +370,6 @@ test("the bundle text states what to do and lists each item with its advice", as
   )
 })
 
-/** A running task with `rounds` verification rounds; from three on, one failed after 60M tokens. */
-function runningTask(f: ReturnType<typeof fixture>, rounds: number) {
-  const { planID, taskID } = f.plan({ state: "running", node: "running" })
-  const attemptID = crypto.randomUUID()
-  f.store.atomic((db) => {
-    db.query(
-      `INSERT INTO runner_attempts(id,plan_id,project_directory,task_id,number,session_id,message_id,workspace,base_commit,artifact,policy,state,started_at,token_count)
-       VALUES(?,?,?,?,1,?,?,?,?,NULL,'{}','running',?,?)`,
-    ).run(
-      attemptID,
-      planID,
-      f.root,
-      taskID,
-      `worker-${attemptID}`,
-      `m-${attemptID}`,
-      f.root,
-      f.base,
-      Date.now(),
-      rounds >= 3 ? 60_000_000 : 11_000_000,
-    )
-    for (let round = 0; round < rounds; round++)
-      db.query(
-        "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'VERIFY','{}',?)",
-      ).run(planID, taskID, f.clock.at - round)
-    if (rounds >= 3)
-      db.query(
-        "INSERT INTO runner_transitions(plan_id,task_id,version,event,payload,created_at) VALUES(?,?,1,'REPAIR',?,?)",
-      ).run(planID, taskID, JSON.stringify({ from: "verifying", to: "ready" }), f.clock.at)
-  })
-  f.sessions.set(`worker-${attemptID}`, {
-    ...architect(`worker-${attemptID}`),
-    agent: "worker",
-    busy: true,
-  })
-  return { planID, taskID, attemptID }
-}
-const detector = (f: ReturnType<typeof fixture>) =>
-  new RecoveryDetector({
-    store: f.store,
-    handoff: new HandoffStore(f.repository),
-    now: () => f.clock.at,
-  })
-
 test("the detector records one concern per rule, the bundle carries it once, and replay adds nothing", async () => {
   const f = fixture()
   const calm = runningTask(f, 1)
@@ -630,8 +392,8 @@ test("the detector records one concern per rule, the bundle carries it once, and
   expect(bundle?.items).toHaveLength(1)
   const text = recoveryBundleText(JSON.stringify(bundle))
   expect(text).toContain("Concern verify-rounds-repeated")
-  // A worker-concern item opens the concern and controls runbooks beside the bundle's own.
-  expect(text).toContain(runbook("recovery-bundle"))
+  // A worker-concern item opens the concern and controls runbooks; stale work opens its own.
+  expect(text).not.toContain(runbook("recovery-bundle"))
   expect(text).toContain(runbook("worker-concerns"))
   expect(text).toContain(runbook("recovery-controls"))
   expect(await f.reconciler("scheduler").bundles.reconcile(fence)).toBeUndefined()
@@ -692,8 +454,6 @@ test("an acknowledgement suppresses reviewed evidence; only materially new evide
   expect(detector(f).evaluate("scheduler", fence)).toHaveLength(1)
   expect((await collect(f))[0]!.concern!.version).toBe(3)
 })
-
-const ARCHITECT = { sessionID: "architect-1", agent: "architect", role: "architect" } as const
 
 /** The Architect's follow-up on a concern's latest version, decided on the fixture clock. */
 function followUp(
@@ -1042,7 +802,7 @@ test("the detector is idempotent across ticks and a reload, and an unanswered co
   expect(second.concern?.line).toStartWith("Escalated, still unanswered: now ")
   expect(second.concern?.line).toContain("after 120M tokens")
   expect(second.key).not.toBe(first.key)
-  expect(second.recommendation.action).toBe("takeover")
+  expect(second.recommendation.action).toBe("steer")
   // The escalation itself is recorded once, by this instance or a reloaded one.
   expect(detector(f).evaluate("scheduler", fence)).toEqual([])
   expect(detector(f).evaluate("scheduler", fence)).toEqual([])

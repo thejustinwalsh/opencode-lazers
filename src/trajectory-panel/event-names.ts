@@ -191,6 +191,7 @@ export const runnerTransitions: Record<string, string> = {
   VERIFICATION_DEADLINE_EXTENDED: "Check deadline extended",
   VERIFICATION_RESUMED: "Checks resumed",
   VERIFY: "Checking",
+  WORKER_HEALTH_CHECK: "First health check",
   WORKER_APPROVAL_WAIT: "Worker waiting for approval",
   WORKER_AUTO_RESUME_ATTEMPTED: "Automatic worker resume attempted",
   WORKER_AUTO_RESUME_REFUSED: "Automatic worker resume refused",

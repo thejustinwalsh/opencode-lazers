@@ -210,6 +210,111 @@ export function readTrajectoryFacts(
   }
 }
 
+/** Adds one plan's worker time; returns its approval waits with no recorded end. */
+function planWorkerTime(
+  db: Database,
+  planID: string,
+  taskID: string,
+  held: readonly string[],
+  liveUntil: number | null,
+  time: WorkerTime,
+): number {
+  let unended = 0
+  let since: number | null = null
+  let waiting: number | null = null
+  let waits = 0
+  const stop = (at: number) => {
+    if (since !== null) {
+      const ran = Math.max(0, at - since)
+      const excluded = Math.min(ran, waits)
+      time.ms += ran - excluded
+      time.excludedWaitMs += excluded
+      if (waiting !== null) unended += 1
+    }
+    since = null
+    waiting = null
+    waits = 0
+  }
+  let cursor = 0
+  for (;;) {
+    const rows = db
+      .query<
+        { id: number; event: string; reason: string | null; at: number },
+        [string, string, number]
+      >(
+        `SELECT id,event,created_at AS at,
+                CASE WHEN event='BLOCKED' THEN json_extract(payload,'$.reason') END AS reason
+           FROM runner_transitions
+          WHERE ${planIs(db, "runner_transitions")} AND (
+            (task_id=? AND event IN ('WORKER_STARTED','ATTEMPT_RESUMED','WORKER_STOPPED'))
+            OR (task_id IS NULL AND event='BLOCKED'
+                AND json_extract(payload,'$.reason') LIKE 'Worker at % pending permission request(s)%')
+            OR (task_id IS NULL AND event='WORKER_OBSERVATION_SETTLED'
+                AND json_extract(payload,'$.observation')='worker-approvals'))
+            AND id>? ORDER BY id LIMIT 128`,
+      )
+      .all(planID, taskID, cursor)
+    for (const row of rows) {
+      if (row.event === "WORKER_STOPPED") stop(row.at)
+      else if (row.event === "BLOCKED") {
+        if (since !== null && held.some((prefix) => row.reason?.startsWith(prefix)))
+          waiting ??= row.at
+      } else if (row.event === "WORKER_OBSERVATION_SETTLED") {
+        if (waiting !== null) waits += Math.max(0, row.at - waiting)
+        waiting = null
+      } else since ??= row.at
+    }
+    if (rows.length < 128) break
+    cursor = rows.at(-1)!.id
+  }
+  if (liveUntil !== null) stop(liveUntil)
+  return unended
+}
+
+export type WorkerTime = {
+  /** Time a worker ran, over every plan of the task, without the recorded approval waits. */
+  ms: number
+  excludedWaitMs: number
+  /** What the recorded boundaries cannot tell. */
+  limits: string[]
+}
+
+/**
+ * Worker time of a task: each start or resume to the next stop, over all its plans. Time in a
+ * recorded approval hold is left out when both its ends were recorded; queue time never counts.
+ */
+export function readWorkerTime(
+  db: Database,
+  projectDirectory: string,
+  taskID: string,
+  now: number,
+): WorkerTime {
+  const time: WorkerTime = { ms: 0, excludedWaitMs: 0, limits: [] }
+  let unended = 0
+  let afterPlan = ""
+  for (;;) {
+    const plans = db
+      .query<{ plan_id: string; workspaces: string; live: number }, [string, string, string]>(
+        `SELECT a.plan_id,json_group_array(DISTINCT a.workspace) AS workspaces,
+                max(a.state IN ('preparing','running')) AS live
+           FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
+          WHERE a.task_id=? AND p.project_directory=? AND a.plan_id>?
+          GROUP BY a.plan_id ORDER BY a.plan_id LIMIT 64`,
+      )
+      .all(taskID, projectDirectory, afterPlan)
+    for (const plan of plans) {
+      const held = (JSON.parse(plan.workspaces) as string[]).map((path) => `Worker at ${path} has `)
+      unended += planWorkerTime(db, plan.plan_id, taskID, held, plan.live ? now : null, time)
+    }
+    if (plans.length < 64) break
+    afterPlan = plans.at(-1)!.plan_id
+  }
+  if (unended)
+    time.limits.push(`${unended} approval wait(s) have no recorded end and count as worker time`)
+  time.limits.push("includes app downtime and background waits")
+  return time
+}
+
 /** One step's measured tokens: the journal records each step's usage additively. */
 const STEP_TOKENS = `coalesce(json_extract(payload,'$.usage.input'),0)
   +coalesce(json_extract(payload,'$.usage.output'),0)

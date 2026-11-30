@@ -12,18 +12,25 @@ import { sameProject } from "../project-key.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
-import { isRecoveryBundleRow } from "./recovery-bundle.ts"
+import {
+  HEALTH_CHECK_STATUS,
+  RECOVERY_BUNDLE_STATUS,
+  isHealthCheckRow,
+  isRecoveryBundleRow,
+} from "./recovery-bundle.ts"
 
-/** Handoffs, queue reviews and holds are decisions a later outcome does not answer. */
+/** Notices a later outcome does not answer: they stay until they are delivered. */
+const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
+  "architect-handoff",
+  "queue-review",
+  "retained-verification-failed",
+  RECOVERY_BUNDLE_STATUS,
+  HEALTH_CHECK_STATUS,
+])
+
 function replaceable(row: OutboxRow) {
   try {
-    const status = (JSON.parse(row.payload) as { status?: unknown }).status
-    return (
-      status !== "architect-handoff" &&
-      status !== "queue-review" &&
-      status !== "retained-verification-failed" &&
-      status !== "recovery-bundle"
-    )
+    return !STANDING_STATUSES.has((JSON.parse(row.payload) as { status?: unknown }).status)
   } catch {
     return false
   }
@@ -163,38 +170,28 @@ export class OutcomeDelivery {
         this.runtime.store.nodes(plan.id).every((node) => node.state === "accepted")
       )
         continue
-      const replacement =
-        older.status === "architect-handoff" ||
-        older.status === "queue-review" ||
-        older.status === "retained-verification-failed" ||
-        older.status === "recovery-bundle"
-          ? undefined
-          : ordered.slice(index + 1).findLast((candidate) => {
-              const next = JSON.parse(candidate.payload)
-              if (
-                next.status === "architect-handoff" ||
-                next.status === "queue-review" ||
-                next.status === "retained-verification-failed" ||
-                next.status === "recovery-bundle"
+      const replacement = STANDING_STATUSES.has(older.status)
+        ? undefined
+        : ordered.slice(index + 1).findLast((candidate) => {
+            const next = JSON.parse(candidate.payload)
+            if (STANDING_STATUSES.has(next.status)) return false
+            // Current outcomes include the whole accepted-artifact review set.
+            // Legacy partial notices cannot suppress a different actionable result.
+            if (older.status === "task-accepted")
+              return (
+                (Array.isArray(next.reviewableTasks) &&
+                  next.reviewableTasks.some(
+                    (task: { taskID?: string; artifact?: string }) =>
+                      task.taskID === older.taskID && task.artifact === older.artifact,
+                  )) ||
+                (next.status === "task-accepted" &&
+                  next.taskID === older.taskID &&
+                  next.artifact === older.artifact) ||
+                (["accepted", "integrated"].includes(next.status) &&
+                  typeof next.artifact === "string")
               )
-                return false
-              // Current outcomes include the whole accepted-artifact review set.
-              // Legacy partial notices cannot suppress a different actionable result.
-              if (older.status === "task-accepted")
-                return (
-                  (Array.isArray(next.reviewableTasks) &&
-                    next.reviewableTasks.some(
-                      (task: { taskID?: string; artifact?: string }) =>
-                        task.taskID === older.taskID && task.artifact === older.artifact,
-                    )) ||
-                  (next.status === "task-accepted" &&
-                    next.taskID === older.taskID &&
-                    next.artifact === older.artifact) ||
-                  (["accepted", "integrated"].includes(next.status) &&
-                    typeof next.artifact === "string")
-                )
-              return next.status !== "task-accepted" || Boolean(next.currentPlan)
-            })
+            return next.status !== "task-accepted" || Boolean(next.currentPlan)
+          })
       if (replacement)
         this.outcomeState(
           message,
@@ -371,9 +368,20 @@ export class OutcomeDelivery {
 
     // What a notice about to be replaced last told each plan.
     const earlier = new Map<string, OutboxRow>()
+    // Unread notices that no outcome answers are restated beside the new ones. A recovery bundle
+    // lists everything, so only the newest is, and none when a new one replaces it.
+    const standing = new Map<string, OutboxRow>()
     for (const row of stale.flatMap((entry) => this.summarized(entry.row))) {
-      // A replaced recovery bundle must not be restated: the new one lists everything.
-      if (isRecoveryBundleRow(row)) continue
+      if (isRecoveryBundleRow(row)) {
+        const known = standing.get(RECOVERY_BUNDLE_STATUS)
+        if (!rows.some(isRecoveryBundleRow) && (known?.sequence ?? 0) < row.sequence)
+          standing.set(RECOVERY_BUNDLE_STATUS, row)
+        continue
+      }
+      if (isHealthCheckRow(row)) {
+        standing.set(row.id, row)
+        continue
+      }
       const best = earlier.get(row.plan_id)
       if (
         !best ||
@@ -403,6 +411,7 @@ export class OutcomeDelivery {
     const pendingPlans = new Set(rows.map((row) => row.plan_id))
     // A plan with a pending notice supersedes what the replaced notices said about it.
     const summary = [
+      ...[...standing.values()].filter((row) => !rows.some((own) => own.id === row.id)),
       ...[...earlier.values()].filter((row) => !pendingPlans.has(row.plan_id)),
       ...rows,
     ].toSorted((a, b) => a.sequence - b.sequence)

@@ -1,7 +1,7 @@
 # Recovery controls
 
-These native tools provide a manual, source-attached recovery workflow before
-Tasks UI/RPC and automatic delivery are available. All records live in the
+These native tools provide a source-attached recovery workflow beside the runtime's own
+detection (see "Worker concerns" in `design/runtime-state-machines.md`). All records live in the
 project SQLite database and remain separate from task acceptance, scheduler
 state, and writer authority.
 
@@ -15,12 +15,11 @@ state, and writer authority.
 3. Record an Architect decision with `lz-disposition-recovery-concern`. An
    acknowledgement names the reviewed boundary; a follow-up names either an ISO
    time or a concrete condition. Both preserve the source version and decision
-   history. Neither creates a scheduled wake.
+   history. A due follow-up returns as the concern's next version.
 
 The source attempt, task/spec revision, workspace, worker session, and current
 plan owner are validated by the store. Read-only inspection does not prompt or
-change runtime state. Automatic concern detection/notification and due-follow-up
-wakes are deferred to linked delivery work.
+change runtime state.
 
 ## Evidence-based recovery decisions
 
@@ -52,25 +51,33 @@ valuation or retrospective subsystem.
 
 ## Same-worker checkpoint
 
-`lz-checkpoint-recovery-worker` requires an Architect-owned concern on the exact
-latest running attempt. It persists the command and native message ID before
-steering, validates the target session's project, agent, and workspace, and uses
-native synthetic delivery with `delivery: "steer"`. The instruction explicitly
-asks the worker to continue the same task and workspace.
+`lz-checkpoint-recovery-worker` requires a concern on the task of the exact latest
+running attempt and the plan's owner. `intent: "status"` asks for an account;
+`intent: "correction"` changes the approach and names in `check` the command that will
+show it. A checkpoint without an intent is never counted as a correction. The runtime may
+send status requests of its own, as itself, to a working session only.
 
-The stored state distinguishes prepared, admitted, unknown admission, observed
-consumption, and a structured response. An ambiguous admission is never resent
-under the same request ID. A response is associated only when the assigned
-worker's native context contains that exact synthetic message before the response
-tool call. This is evidence of context ordering, not proof that the model
-understood the message or that the workspace is quiescent. Replacement attempts
-cannot receive a checkpoint prepared for an older attempt.
+The command and native message ID are stored before steering. `RunnerHost.steerWorker`
+checks the session's project, agent, workspace and attempt, rechecks ownership immediately
+before the send, and uses `delivery: "steer"` with `resume: false`: an idle worker is not
+started. An ambiguous send is never repeated; the transcript settles it.
 
-After a response, inspect new evidence and reassess the agreed outcome. If the
-same failure persists at the agreed condition, investigate and decide whether to
-request a durable handoff. Continue only when there is concrete progress or a
-materially new approach; time, token/tool counts, and repeated advice are not
-progress criteria.
+Prepared, admitted, unknown, seen and answered are recorded apart. Seen means a completed
+assistant step followed the message in the transcript; it needs no reply and proves only
+that the model was given it. An answer raises a notice derived from the stored response,
+so a reload or an earlier decision does not lose it.
+
+A correction's result is derived from the check ledger (`src/recovery/corrections.ts`):
+
+| Runs of its check that began after it was seen  | Result                                     |
+| ----------------------------------------------- | ------------------------------------------ |
+| none, or only one already in flight             | not rerun                                  |
+| passed                                          | passed                                     |
+| failed, with no edit or finished turn before it | unattempted                                |
+| failed with fewer, or other, failing tests      | improved, changed                          |
+| failed the same way after a change              | recurred: one assessment for the Architect |
+
+Nothing is stopped on any result. The Architect decides.
 
 ## Durable handoff
 
@@ -109,6 +116,6 @@ The registered-tool behavior tests exercise persistence, append order,
 idempotent replay, source ownership, native admission, context association, and
 handoff review/read paths using fixtures and a fake native host. In production,
 matching synthetic response IDs and native context ordering are observed facts;
-they are not a general guarantee of model consumption or worker quiescence.
-Automatic concern notification, automatic due-follow-up wakes, Tasks UI/RPC, and
-execution-authority transitions are intentionally not implemented here.
+they are not a general guarantee of model consumption or worker quiescence. A masked
+exit (`test | tail`), a background command and a shell call inside `execute` have no
+known outcome and open no episode.

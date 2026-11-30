@@ -226,13 +226,28 @@ export interface RunnerHost {
   }): Promise<string[]>
   /**
    * Steer one message into a running worker's current turn (consumed at its next step). Only the
-   * attempt's own worker session; never resumes an idle worker.
+   * attempt's own worker session; never resumes an idle worker. `confirm` runs after the session
+   * is read and immediately before the send, so a replaced attempt refuses the message.
    */
-  steerWorker?(input: {
-    sessionID: string
-    attemptID: string
-    directory: string
-    id: string
-    text: string
-  }): Promise<void>
+  steerWorker?(input: SteerWorkerInput): Promise<void>
+  /**
+   * Where a steered message stands in the worker's transcript: absent, or in it with the first
+   * completed assistant step after it. Read-only.
+   */
+  steeredMessage?(sessionID: string, messageID: string): Promise<SteeredMessage | undefined>
 }
+
+export type SteerWorkerInput = {
+  sessionID: string
+  attemptID: string
+  directory: string
+  /** The recorded agent of the attempt; another agent in the session refuses the message. */
+  agent?: string
+  id: string
+  text: string
+  description: string
+  metadata: Record<string, string>
+  confirm?: () => void
+}
+/** `seen` is the first completed step after the message and when that step began. */
+export type SteeredMessage = { seen?: { messageID: string; at: number } }
