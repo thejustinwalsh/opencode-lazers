@@ -61,9 +61,26 @@ test("constant lookup respects source and lexical bindings", async () => {
   expect(found).not.toContain("PRIVATE_API_KEY")
 })
 
+test("JSX text with a standalone hash does not hide later persistence producers", () => {
+  const source = {
+    path: "jsx-hash.tsx",
+    source: `
+      const target = <span> · PR #{pull().number}</span>
+      store.record("plan", "task", "AFTER_JSX_HASH_EVENT")
+    `,
+  }
+
+  expect(discoverRecordedTransitions([source])).toContain("AFTER_JSX_HASH_EVENT")
+})
+
 test("raw SQL inserts into runner_transitions contribute their literal event", async () => {
   const source = await fixture("test/trajectory-panel/event-discovery/fixtures/sql-transition.ts")
 
   expect(discoverRecordedTransitions([source])).toContain("RAW_SQL_EVENT")
   expect(discoverRecordedTransitions([source])).not.toContain("PRIVATE_API_KEY")
+})
+
+test("discovers the production candidate publication event", async () => {
+  const source = await fixture("src/runner/candidate-publication.ts")
+  expect(discoverRecordedTransitions([source])).toContain("CANDIDATE_CAPTURED")
 })
