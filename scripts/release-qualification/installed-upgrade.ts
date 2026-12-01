@@ -7,6 +7,7 @@ const contracts = [
   "integration-review.test.ts",
   "installation-rollback.test.ts",
   "populated-rollback.test.ts",
+  "runner-generation-23.test.ts",
 ] as const
 
 /** Reuse the schema owners' contracts, resolving implementation only from the clean install. */
