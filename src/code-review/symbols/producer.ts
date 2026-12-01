@@ -6,6 +6,7 @@ import {
   CodeReviewSymbolPageSchema,
   type CodeReviewSectionPage,
   type CodeReviewSectionsInput,
+  type CodeReviewSide,
   type CodeReviewSourceIdentity,
   type CodeReviewSymbolsInput,
   type CodeReviewSymbolPage,
@@ -14,6 +15,8 @@ import { CodeReviewSourceIdentitySchema } from "../source-contract.ts"
 import type { CodeReviewResolver } from "../comparisons/resolver.ts"
 import { readStructuralComparison } from "../analysis/structural.ts"
 import { StructuralDiffSchema } from "../structural/contract.ts"
+import { readCrossFileInputs, type CrossFileBuild } from "./cross-file-inputs.ts"
+import { MAX_SYMBOL_SOURCE_BYTES } from "./limits.ts"
 import { deriveChangedSections } from "./sections.ts"
 import { SYMBOL_CLASSIFIER_VERSION, SYMBOL_PRODUCER_VERSION } from "./manifest.ts"
 import { grammarForPath } from "./manifest.ts"
@@ -23,7 +26,6 @@ import { runSymbolWorker } from "./worker-client.ts"
 import type { CodeReviewSection } from "./contract.ts"
 
 const DEFAULT_PAGE_SIZE = 50
-const MAX_SOURCE_BYTES = 2_000_000
 const CursorSchema = z.object({
   version: z.literal(1),
   identity: z.string().min(1),
@@ -41,12 +43,13 @@ type SectionBuild = {
   state: CodeReviewSectionPage["state"]
   baseIndexID: string | null
   headIndexID: string | null
+  relatedIndexIDs: string[]
   sections: CodeReviewSection[]
 }
 type SectionTexts = { baseText: string | null; headText: string | null }
 
 function emptySectionBuild(state: SectionBuild["state"]): SectionBuild {
-  return { state, baseIndexID: null, headIndexID: null, sections: [] }
+  return { state, baseIndexID: null, headIndexID: null, relatedIndexIDs: [], sections: [] }
 }
 
 function emptyParsedSource(): ParsedSource {
@@ -71,7 +74,7 @@ export async function parseSymbolSource(
   signal.throwIfAborted()
   const grammar = grammarForPath(path)
   if (!grammar) return { state: "no-grammar", facts: [] }
-  if (Buffer.byteLength(source, "utf8") > MAX_SOURCE_BYTES)
+  if (Buffer.byteLength(source, "utf8") > MAX_SYMBOL_SOURCE_BYTES)
     return { state: "unavailable", facts: [] }
   try {
     const result = await runSymbolWorker({ source, grammar, indexID }, signal)
@@ -176,13 +179,21 @@ export class CodeReviewSymbolProducer {
     const structural = await readStructuralComparison(this.resolver, structuralInput, signal)
     const comparisonID = structural.comparison.comparisonID
     const limit = input.limit ?? DEFAULT_PAGE_SIZE
-    const built = await this.buildSections(structural, signal)
+    const built = await this.buildSections(
+      structural,
+      input.previousPath ?? input.path,
+      input.path,
+      input.baseSide ?? "base",
+      input.headSide ?? "head",
+      signal,
+    )
     signal.throwIfAborted()
     const sectionsID = this.sectionsID(
       structural,
       built.baseIndexID,
       built.headIndexID,
       built.state,
+      built.relatedIndexIDs,
     )
     this.writeSectionIndex(structural, comparisonID, sectionsID, built)
     const offset = decodeCursor(input.cursor, sectionsID, "section")
@@ -191,6 +202,10 @@ export class CodeReviewSymbolProducer {
 
   private async buildSections(
     structural: StructuralResult,
+    selectedBasePath: string,
+    selectedHeadPath: string,
+    selectedBaseSide: CodeReviewSide,
+    selectedHeadSide: CodeReviewSide,
     signal: AbortSignal,
   ): Promise<SectionBuild> {
     if (structural.status === "unavailable") return emptySectionBuild("unavailable")
@@ -198,20 +213,56 @@ export class CodeReviewSymbolProducer {
       return emptySectionBuild("fallback")
     const texts = await this.readSectionTexts(structural, signal)
     if (!texts) return emptySectionBuild("unavailable")
-    return this.buildIndexedSections(structural, texts, signal)
+    return this.buildIndexedSections(
+      structural,
+      texts,
+      selectedBasePath,
+      selectedHeadPath,
+      selectedBaseSide,
+      selectedHeadSide,
+      signal,
+    )
   }
 
   private async buildIndexedSections(
     structural: StructuralResult,
     texts: SectionTexts,
+    selectedBasePath: string,
+    selectedHeadPath: string,
+    selectedBaseSide: CodeReviewSide,
+    selectedHeadSide: CodeReviewSide,
     signal: AbortSignal,
   ): Promise<SectionBuild> {
     const [base, head] = await this.indexSectionSides(structural, texts, signal)
     const state = sectionState(base, head)
     if (state !== "ready")
-      return { state, baseIndexID: base.indexID, headIndexID: head.indexID, sections: [] }
+      return {
+        state,
+        baseIndexID: base.indexID,
+        headIndexID: head.indexID,
+        relatedIndexIDs: [],
+        sections: [],
+      }
 
-    return this.classifiedSections(structural, texts, base, head)
+    const related = await readCrossFileInputs({
+      resolver: this.resolver,
+      comparisonID: structural.comparison.comparisonID,
+      selectedBasePath,
+      selectedHeadPath,
+      selectedBaseSide,
+      selectedHeadSide,
+      signal,
+      indexSource: (source, sourceSignal) =>
+        this.indexSource(source, sourceSignal, undefined, true),
+    })
+    return this.classifiedSections(
+      structural,
+      texts,
+      base,
+      head,
+      related,
+      related.state === "ready",
+    )
   }
 
   private classifiedSections(
@@ -219,9 +270,17 @@ export class CodeReviewSymbolProducer {
     texts: SectionTexts,
     base: ParsedSource,
     head: ParsedSource,
+    related: CrossFileBuild,
+    crossFileCoverageComplete: boolean,
   ): SectionBuild {
-    const state = "ready" as const
-    const sectionsID = this.sectionsID(structural, base.indexID, head.indexID, state)
+    const state = crossFileCoverageComplete ? "ready" : "fallback"
+    const sectionsID = this.sectionsID(
+      structural,
+      base.indexID,
+      head.indexID,
+      state,
+      related.indexIDs,
+    )
     const sections = deriveChangedSections({
       sectionsID,
       producerVersion: SYMBOL_PRODUCER_VERSION,
@@ -236,8 +295,16 @@ export class CodeReviewSymbolProducer {
         text: texts.headText,
         facts: head.facts,
       },
+      crossFileCandidates: crossFileCoverageComplete ? related.candidates : [],
+      crossFileCoverageComplete,
     })
-    return { state, baseIndexID: base.indexID, headIndexID: head.indexID, sections }
+    return {
+      state,
+      baseIndexID: base.indexID,
+      headIndexID: head.indexID,
+      relatedIndexIDs: related.indexIDs,
+      sections,
+    }
   }
 
   private async readSectionTexts(
@@ -430,6 +497,7 @@ export class CodeReviewSymbolProducer {
     baseIndexID: string | null,
     headIndexID: string | null,
     state?: CodeReviewSectionPage["state"],
+    relatedIndexIDs: readonly string[] = [],
   ): string {
     return fingerprint({
       comparison: structural.comparison,
@@ -443,6 +511,7 @@ export class CodeReviewSymbolProducer {
         : structural.reason,
       baseIndexID,
       headIndexID,
+      relatedIndexIDs,
       producerVersion: SYMBOL_PRODUCER_VERSION,
       classifierVersion: SYMBOL_CLASSIFIER_VERSION,
       state,
