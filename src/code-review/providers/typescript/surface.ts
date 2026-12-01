@@ -170,8 +170,8 @@ function shapeFact(
     name: after.name,
     declarationKind: after.kind,
     syntaxShape: {
-      base: before.shapeHash ?? "",
-      head: after.shapeHash ?? "",
+      base: before.shapeHash ?? before.fact.ownHash,
+      head: after.shapeHash ?? after.fact.ownHash,
     },
     pin: declarationPin(input, "head", afterEntry, after),
     related: [
@@ -359,8 +359,7 @@ function compareExistingDeclaration(
     return
   }
   if (declaration.kind !== next.kind) {
-    facts.push(exportFact(input, before, "base", "export-removed", declaration))
-    facts.push(exportFact(input, after, "head", "export-added", next))
+    facts.push(shapeFact(input, before, after, declaration, next))
     return
   }
   if (declaration.shapeHash && next.shapeHash) {

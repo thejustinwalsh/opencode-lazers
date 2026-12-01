@@ -410,6 +410,26 @@ test("reader receives explicit comparison side and revision pins", async () => {
 
 const simpleManifest = JSON.stringify({ name: "fixture", exports: "./index.ts" })
 
+test("changing declaration kind does not remove and re-add the same export name", async () => {
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(
+      { "package.json": simpleManifest, "index.ts": "export const item = 1;" },
+      { "package.json": simpleManifest, "index.ts": "export function item() {}" },
+    ),
+  )
+  expect(result.exports).toEqual([
+    expect.objectContaining({
+      change: "declaration-shape-changed",
+      name: "item",
+      declarationKind: "function",
+      syntaxShape: {
+        base: expect.stringMatching(/^[a-f0-9]{64}$/),
+        head: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    }),
+  ])
+})
+
 test("export names follow syntax ownership, not the first token on a line", async () => {
   const result = await analyzeTypeScriptSurfaceComparison(
     reader(
