@@ -1,21 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Window } from "happy-dom"
 import { rmSync } from "node:fs"
+import { readFile, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { build } from "vite"
+import solid from "vite-plugin-solid"
 import type { CodeReviewFixtureResources } from "../../../src/code-review/analysis/test-fixture.ts"
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
 import type { ReviewAnnotation } from "../../../src/code-review/ui/findings/annotations.ts"
-import { findingAnnotationButton } from "../../../src/code-review/ui/findings/annotation-button.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
-import { complexityFile, createShippedFindingFixture, existingCopy } from "../findings/fixture.ts"
+import { createShippedFindingFixture } from "../findings/fixture.ts"
 import {
   setupNativeConsumers,
   type NativeConsumerResources,
 } from "../consumer-integration/native-consumers.ts"
 import { bindHostRuntime } from "../../../src/streams/host-source.ts"
 import { reviewFindingsReader } from "../../../src/code-review/findings/read.ts"
-import { applyReviewTarget } from "../../../src/code-review/ui/loading/navigation.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
 const consumers: NativeConsumerResources = { pools: [], streamServices: [] }
@@ -133,74 +136,6 @@ async function waitForRenderedItems(
 describe("registered reading experience in Pierre shadow roots", () => {
   test("renders structural marks, context and fallbacks under inherited host tokens", async () => {
     const { session, fallbackPath, items } = await buildRenderedItems(resources)
-    const shipped = await createShippedFindingFixture(resources)
-    const { fixture, comparison } = shipped
-    unbind.push(
-      bindHostRuntime(fixture.projectDirectory, {
-        reviewFindings: reviewFindingsReader(fixture.resolver),
-      }),
-    )
-    const { transport } = setupNativeConsumers(fixture, consumers)
-    const signal = new AbortController().signal
-    const { findings } = await transport.findings!(
-      { comparisonID: comparison.identity.comparisonID },
-      signal,
-    )
-    const fact = findings.find(
-      (row) =>
-        row.provider === "tree-sitter-typescript" && row.rule === "typescript.export-removed",
-    )!
-    expect(fact).toBeDefined()
-    const clone = findings.find((row) => row.provider === "jscpd")!
-    const related = clone.related.find(({ source }) => source.path === existingCopy)!
-    const findingSession = new ReviewSession(transport, comparison, signal)
-    await findingSession.load()
-    await findingSession.ensureSource(fact.location.source.path)
-    findingSession.setFindings(findings)
-    expect(findingSession.file(existingCopy)).toBeUndefined()
-    expect(
-      await findingSession.revealFindingSource(
-        { ...related.source, revision: "0".repeat(40) },
-        signal,
-      ),
-    ).toBe(false)
-    expect(await findingSession.revealFindingSource(related.source, signal)).toBe(true)
-    let navigation: unknown
-    await applyReviewTarget({
-      session: findingSession,
-      handle: {
-        select: () => {},
-        scrollTo: (target) => {
-          navigation = target
-        },
-      },
-      target: {
-        requestID: "related-source",
-        comparisonID: comparison.identity.comparisonID,
-        path: related.source.path,
-        side: related.source.side,
-        ...related.range,
-      },
-      signal,
-      isCurrent: () => true,
-      clearTarget: () => {},
-      notify: (reason) => {
-        throw new Error(reason)
-      },
-      select: () => {},
-    })
-    expect(navigation).toMatchObject({
-      id: existingCopy,
-      type: "range",
-      range: { side: "additions", start: related.range!.startLine },
-    })
-    items.push(
-      ...findingSession
-        .currentItems()
-        .filter((item) => [fact.location.source.path, existingCopy].includes(item.id)),
-    )
-    let selectedFinding: string | undefined
-
     const dom = new Window({ url: "https://review.localhost" })
     const restoreDOM = installDOM(dom)
     setHostPalette(dom, "default")
@@ -223,12 +158,6 @@ describe("registered reading experience in Pierre shadow roots", () => {
       overscrollSize: 5000,
       enableLineSelection: true,
       unsafeCSS: theme.reviewShadowCSS(mode),
-      renderAnnotation: ({ metadata }) =>
-        "finding" in metadata
-          ? findingAnnotationButton(metadata.finding, () => {
-              selectedFinding = metadata.finding.id
-            })
-          : undefined,
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       itemMetrics: { lineHeight: 18, diffHeaderHeight: 32, hunkSeparatorHeight: 22, spacing: 0 },
     })
@@ -247,24 +176,6 @@ describe("registered reading experience in Pierre shadow roots", () => {
 
       const rendered = view.getRenderedItems()
       expect(rendered.map((item) => item.id)).toEqual(items.map((item) => item.id))
-      const findingButton = rendered
-        .find((item) => item.id === fact.location.source.path)
-        ?.element?.querySelector<HTMLButtonElement>("button.lz-review-section-button")
-      expect(findingButton?.textContent).toContain(
-        "tree-sitter-typescript · typescript.export-removed",
-      )
-      findingButton?.click()
-      expect(selectedFinding).toBe(fact.id)
-      expect(fact.location.source).toMatchObject({
-        comparisonID: comparison.identity.comparisonID,
-        side: "base",
-        path: "src/index.ts",
-      })
-      expect(fact.location.range?.startLine).toBeGreaterThan(0)
-      const context = rendered.find((item) => item.id === existingCopy)?.element?.shadowRoot
-      expect(
-        context?.querySelector('[data-line][data-line-type="context"]')?.textContent,
-      ).toContain("export function measure")
       for (const item of rendered)
         item.element.toggleAttribute(theme.FALLBACK_ATTRIBUTE, item.id === fallbackPath)
 
@@ -329,4 +240,104 @@ describe("registered reading experience in Pierre shadow roots", () => {
       restoreDOM()
     }
   })
+})
+
+async function waitFor<T>(description: string, value: () => T | undefined) {
+  for (let attempt = 0; attempt < 1_500; attempt++) {
+    const current = value()
+    if (current) return current
+    await Bun.sleep(10)
+  }
+  throw new Error(`Did not observe ${description}`)
+}
+
+test("a rendered Changes finding opens the exact deleted line from the pinned base", async () => {
+  const { fixture } = await createShippedFindingFixture(resources)
+  const { client } = setupNativeConsumers(fixture, consumers)
+  unbind.push(
+    bindHostRuntime(fixture.projectDirectory, {
+      reviewFindings: reviewFindingsReader(fixture.resolver),
+    }),
+  )
+  const root = fileURLToPath(new URL("../../..", import.meta.url))
+  const outDir = join(root, "node_modules/.cache/registered-findings-panel")
+  const dom = new Window({ url: "https://review.localhost" })
+  Object.assign(dom, { structuredClone })
+  let dispose: (() => void) | undefined
+  try {
+    await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: [solid()],
+      resolve: { conditions: ["browser", "development", "module"] },
+      build: {
+        outDir,
+        minify: false,
+        lib: {
+          entry: fileURLToPath(new URL("./findings-panel-entry.tsx", import.meta.url)),
+          name: "FindingsFixture",
+          formats: ["iife"],
+          fileName: "findings",
+        },
+      },
+    })
+    dom.eval(await readFile(join(outDir, "findings.iife.js"), "utf8"))
+    const host = dom as unknown as {
+      mountFindings(input: {
+        client: typeof client
+        projectDirectory: string
+        taskID: string
+        attemptID: string
+      }): () => void
+    }
+    dispose = host.mountFindings({
+      client,
+      projectDirectory: fixture.projectDirectory,
+      taskID: fixture.taskID,
+      attemptID: fixture.secondAttemptID,
+    })
+    const disclosure = await waitFor(
+      "Findings disclosure",
+      () =>
+        dom.document.querySelector<InstanceType<typeof dom.HTMLButtonElement>>(
+          ".lz-review-findings > button",
+        ) ?? undefined,
+    )
+    disclosure.click()
+    const removal = await waitFor("export removal finding", () =>
+      [...dom.document.querySelectorAll('[aria-label="Advisory review findings"] details')].find(
+        (entry) => entry.querySelector("summary")?.textContent?.includes("declaration was removed"),
+      ),
+    )
+    expect(dom.document.querySelector(".lz-review-selection-title")).toBeNull()
+    removal.querySelector("summary")!.click()
+    const action = removal.querySelector("button")!
+    expect(action.textContent).toBe("base · src/index.ts:1")
+    action.click()
+    const selected = await waitFor("base selection in Changes", () => {
+      const notice = [...dom.document.querySelectorAll(".lz-review-notice")].find((entry) =>
+        entry.textContent.includes("No location was applied"),
+      )
+      if (notice) throw new Error(notice.textContent)
+      return dom.document.querySelector(".lz-review-selection-title")
+    })
+    expect(selected.textContent).toBe("index.ts · line 1 · before")
+    const line = await waitFor("selected Pierre deletion", () => {
+      for (const element of dom.document.querySelectorAll(
+        '[data-lz-review-source-path="src/index.ts"]',
+      )) {
+        const line = element.shadowRoot?.querySelector(
+          '[data-line="1"][data-selected-line][data-line-type="change-deletion"]',
+        )
+        if (line) return line
+      }
+    })
+    expect(line.textContent).toContain("export const legacy = 1")
+    expect(removal.isConnected).toBe(true)
+  } finally {
+    dispose?.()
+    dom.happyDOM.abort()
+    await rm(outDir, { recursive: true, force: true })
+  }
 })
