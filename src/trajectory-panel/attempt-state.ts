@@ -7,7 +7,7 @@ import type { TrajectoryAttempt, TrajectoryEvent, TrajectoryReport } from "./pro
 
 const terminalNodes = new Set(["accepted", "incorporated", "failed", "exhausted", "cancelled"])
 
-type TaskReport = Pick<TrajectoryReport, "task" | "plans" | "attempts">
+type TaskReport = Pick<TrajectoryReport, "task" | "plans" | "attempts" | "activity">
 
 const latestPlan = (report: TaskReport) =>
   report.plans.find((item) => item.id === report.attempts.at(-1)?.planID) ?? report.plans.at(-1)
@@ -57,7 +57,8 @@ function reportTaskRow(report: TaskReport): ExecutionListRow {
 
 /** The state word, tone and glyph every panel shows for this task, and whether it is working. */
 export function reportTaskView(report: TaskReport): TaskStateView & { working: boolean } {
-  const view = taskStateView(reportTaskRow(report))
+  const row = reportTaskRow(report)
+  const view = taskStateView(row, row.waiting ? undefined : report.activity)
   return { ...view, working: view.tone === "running" }
 }
 
@@ -70,6 +71,7 @@ export function taskReason(
   return taskExplanation(view, {
     hold: holdReasons(report),
     failure: latestPlan(report)?.reason ?? failure ?? null,
+    activity: report.activity,
   })
 }
 

@@ -14,7 +14,9 @@ import { safeText, privacyStats } from "../trajectory/privacy.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
 import type { Columns } from "../streams/frame.ts"
 import type { TrajectoryScope } from "../streams/sources/trajectory-ref.ts"
-import { taskScheduleRef } from "../streams/sources/tasks-ref.ts"
+import { taskCurrentActivityRef, taskScheduleRef } from "../streams/sources/tasks-ref.ts"
+import { readCurrentActivity } from "../tasks/detail-read.ts"
+import type { CurrentTaskActivity } from "../tasks/contract.ts"
 import {
   trajectoryAttemptsRef,
   trajectoryEffortRef,
@@ -278,6 +280,25 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       order: "schedule",
       window: 1,
     }))
+    const activityStream = createStream(transport, taskCurrentActivityRef, () => ({
+      filter: { project: input.project, scope, tasks: [id] },
+      order: "task",
+      window: 2,
+    }))
+    const [activity, setActivity] = createSignal<CurrentTaskActivity>()
+    createEffect(() => {
+      const rows = activityStream.items().map(rowOf)
+      const ready = activityStream.loaded() && activityStream.fresh()
+      setActivity(undefined)
+      if (!ready) return
+      let current = true
+      onCleanup(() => {
+        current = false
+      })
+      void readCurrentActivity(async () => rows, { taskIDs: [id] }).then((result) => {
+        if (current) setActivity(result.activities[0])
+      })
+    })
     const attempts = wholeStream(
       transport,
       trajectoryAttemptsRef,
@@ -359,7 +380,18 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       })),
     )
     follow(timeline)
-    return { schedule, attempts, checks, timeline, effort, transcript, detail, sessionOf }
+    return {
+      schedule,
+      attempts,
+      checks,
+      timeline,
+      effort,
+      transcript,
+      detail,
+      sessionOf,
+      activity,
+      activityStream,
+    }
   })
   type Bundle = NonNullable<ReturnType<typeof bundle>>
 
@@ -369,6 +401,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     schedule: GuiStream<(typeof taskScheduleRef)["columns"]>,
     effort: GuiStream<(typeof trajectoryEffortRef)["columns"]> | undefined,
     detail: GuiStream<(typeof trajectoryEventsRef)["columns"]> | undefined,
+    activity: CurrentTaskActivity | undefined,
   ) {
     const row = schedule.items()[0] ? rowOf(schedule.items()[0]) : undefined
     if (!row) return {}
@@ -422,6 +455,13 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       },
       plans,
       attempts: attemptList,
+      ...(attempts.loaded() &&
+      attempts.after() === 0 &&
+      activity?.taskID === String(row.task_id) &&
+      activity.attemptID === attemptList.at(-1)?.id &&
+      activity.workerSessionID === attemptList.at(-1)?.sessionID
+        ? { activity }
+        : {}),
       effort:
         parsedEffort ??
         emptyEffort(attemptList.reduce((total, attempt) => total + attempt.toolCount.value, 0)),
@@ -463,7 +503,14 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const value: Bundle | undefined = bundle()
     const row = value?.schedule.items()[0]
     const built = value
-      ? buildReport(value.attempts, value.checks, value.schedule, value.effort, value.detail())
+      ? buildReport(
+          value.attempts,
+          value.checks,
+          value.schedule,
+          value.effort,
+          value.detail(),
+          value.activity(),
+        )
       : {}
     const report = built.report
     const attemptList = built.attemptList ?? []
@@ -479,6 +526,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       value?.checks.error(),
       value?.timeline.error(),
       value?.effort.error(),
+      value?.activityStream.error(),
       transcript?.error(),
       value?.detail()?.error(),
     ].filter((error): error is Error => error !== undefined)

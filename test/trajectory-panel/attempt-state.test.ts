@@ -9,13 +9,18 @@ import {
   reportTaskView,
   taskReason,
 } from "../../src/trajectory-panel/attempt-state.ts"
-import type { TrajectoryAttempt, TrajectoryEvent } from "../../src/trajectory-panel/projection.ts"
+import type {
+  TrajectoryAttempt,
+  TrajectoryEvent,
+  TrajectoryReport,
+} from "../../src/trajectory-panel/projection.ts"
 
 const report = (planState: string, status = "running", planReason: string | null = null) =>
   ({
     task: { id: "t1", status, recordedState: status, specification: { objective: "x" } },
     plans: [{ id: "p1", state: planState, reason: planReason, checks: [] }],
     attempts: [{ id: "a1", planID: "p1" }],
+    activity: { foreground: "active" },
   }) as never
 
 test("a running task under a blocked plan is Waiting, the word Tasks and Radar show", () => {
@@ -28,6 +33,25 @@ test("a running task under a blocked plan is Waiting, the word Tasks and Radar s
   expect(running.working).toBe(true)
   // A finished task under a blocked plan is not held.
   expect(reportTaskView(report("blocked", "accepted")).label).not.toBe("Waiting")
+})
+
+test("the header uses current activity and keeps stored holds", () => {
+  const base = report("running") as TrajectoryReport
+  const activity = (base as TrajectoryReport).activity!
+  const label = (foreground: "active" | "inactive" | "unknown", outcome: string | null = null) =>
+    reportTaskView({
+      ...base,
+      activity: { ...activity, foreground, outcome } as typeof activity,
+    }).label
+  expect(label("active")).toBe("Running")
+  expect(label("inactive")).toBe("Idle")
+  expect(label("inactive", "succeeded")).toBe("Checks pending")
+  expect(label("unknown")).toBe("Assigned")
+  expect(reportTaskView({ ...base, activity: undefined }).label).toBe("Assigned")
+  expect(
+    reportTaskView({ ...base, task: { ...base.task, hold: { waiting: true, reason: null } } })
+      .label,
+  ).toBe("Waiting")
 })
 
 test("a held attempt gets the same callout sentence Tasks gives", () => {
@@ -56,6 +80,7 @@ test("the header's hold reason is the stored schedule row's, whatever the timeli
       { id: "p1", state: "blocked", reason: raw, checks: [] },
     ],
     attempts: [{ id: "a1", planID: "p0" }],
+    activity: { foreground: "active" },
   } as never
   const view = reportTaskView(stored)
   expect(view.label).toBe("Waiting")
