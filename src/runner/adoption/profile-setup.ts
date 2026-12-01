@@ -92,15 +92,14 @@ function matchingSetupEffect(
   })
 }
 
-function completedSetupMatches(effect: EffectRow, input: SetupInput): boolean {
+function completedSetupMatches(
+  effect: EffectRow,
+  adoption: AdoptionRow,
+  workspace: string,
+): boolean {
   try {
     const payload = JSON.parse(effect.payload) as Record<string, unknown>
-    return (
-      payload.adoptionID === input.adoption.id &&
-      payload.phase === input.phase &&
-      payload.workspace === input.workspace &&
-      payload.artifact === input.runtime.store.treeRef(input.artifact)
-    )
+    return payload.adoptionID === adoption.id && payload.workspace === workspace
   } catch {
     return false
   }
@@ -241,7 +240,8 @@ export async function prepareAdoptionProfile(
     ? setupDescriptor(input, profile, revisionID)
     : undefined
   if (prior?.state === "completed") {
-    if (completedSetupMatches(prior, input)) return { profile, revisionID }
+    if (completedSetupMatches(prior, input.adoption, input.workspace))
+      return { profile, revisionID }
     input.hold(
       `Adoption ${input.phase} profile setup identity changed; preserve ${input.workspace}`,
       "held",

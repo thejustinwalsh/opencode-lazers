@@ -345,13 +345,14 @@ test("adoption continues after a task check changes ignored installed dependenci
 
 test("reopen keeps the pinned profile and completed task receipt when combined setup is interrupted", async () => {
   let combinedSetupStarted = false
-  const commands: string[][] = []
+  const commands: { workspace: string; command: string[] }[] = []
   const f = adoptionFixture("failed-task", undefined, {
     committedFiles: nestedFiles,
-    taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+    taskCommand:
+      'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
     combinedCommand: "bun run website/check.cjs",
     retainedDependencyInstaller: async (input) => {
-      commands.push(input.command ?? [])
+      commands.push({ workspace: input.candidateWorkspace, command: input.command ?? [] })
       if (input.candidateWorkspace.includes("-combined") && !combinedSetupStarted) {
         combinedSetupStarted = true
         await new Promise<void>((_, reject) => {
@@ -391,7 +392,12 @@ test("reopen keeps the pinned profile and completed task receipt when combined s
     await f.reopen()
     await waitForAdoptionState(f, adoption.adoptionID, "accepted")
     expect(commands.length).toBeGreaterThanOrEqual(3)
-    expect(commands.every((command) => command[2] === installCommand)).toBe(true)
+    expect(commands.every((entry) => entry.command[2] === installCommand)).toBe(true)
+    expect(
+      commands.filter(
+        (entry) => entry.workspace === f.store.adoption(adoption.adoptionID)?.task_workspace,
+      ),
+    ).toHaveLength(1)
     expect(f.store.adoption(adoption.adoptionID)?.input_fingerprint).toBeTruthy()
     expect(f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt).toBe(taskReceipt)
     expect(f.store.attempt(attempt.id)).toEqual(originalAttempt)
