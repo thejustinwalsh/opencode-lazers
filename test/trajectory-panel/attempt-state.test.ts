@@ -54,6 +54,22 @@ test("the header uses current activity and keeps stored holds", () => {
   ).toBe("Waiting")
 })
 
+test("stored holds retain attention and override stale activity holds", () => {
+  const base = report("running") as TrajectoryReport
+  const activity = base.activity!
+  const held = { ...base, task: { ...base.task, hold: { waiting: true, reason: "held" } } }
+  expect(reportTaskView({ ...held, activity: { ...activity, pendingForms: 1 } }).label).toBe(
+    "Input",
+  )
+  expect(reportTaskView({ ...held, activity: { ...activity, pendingPermissions: 1 } }).label).toBe(
+    "Approval",
+  )
+  const released = { ...base, task: { ...base.task, hold: { waiting: false, reason: null } } }
+  expect(reportTaskView({ ...released, activity: { ...activity, waiting: true } }).label).toBe(
+    "Running",
+  )
+})
+
 test("a held attempt gets the same callout sentence Tasks gives", () => {
   const held = report("blocked", "running", "Waiting for a dependency")
   const view = reportTaskView(held)

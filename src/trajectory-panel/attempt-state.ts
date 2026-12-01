@@ -58,7 +58,10 @@ function reportTaskRow(report: TaskReport): ExecutionListRow {
 /** The state word, tone and glyph every panel shows for this task, and whether it is working. */
 export function reportTaskView(report: TaskReport): TaskStateView & { working: boolean } {
   const row = reportTaskRow(report)
-  const view = taskStateView(row, row.waiting ? undefined : report.activity)
+  const activity = report.activity
+    ? { ...report.activity, waiting: row.waiting, holdReason: row.holdReason ?? null }
+    : undefined
+  const view = taskStateView(row, activity)
   return { ...view, working: view.tone === "running" }
 }
 

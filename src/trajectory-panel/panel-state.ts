@@ -395,6 +395,65 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
   })
   type Bundle = NonNullable<ReturnType<typeof bundle>>
 
+  function reportChecks(
+    checks: GuiStream<(typeof trajectoryEventsRef)["columns"]>,
+    detail: GuiStream<(typeof trajectoryEventsRef)["columns"]> | undefined,
+  ) {
+    const detailed = detail?.items()[0] ? rowOf(detail.items()[0]) : undefined
+    return checks.items().map((item) => {
+      const check = checkFromRow(rowOf(item))
+      return detailed && detailed.ref === check.ref
+        ? { ...check, ...checkFromDetail(detailed.detail) }
+        : check
+    })
+  }
+
+  function reportPlans(
+    row: Record<string, unknown>,
+    attemptList: TrajectoryAttempt[],
+    checkList: ReturnType<typeof reportChecks>,
+  ) {
+    const planID = String(row.plan_id ?? "")
+    const planIDs = new Set<string>([
+      ...(planID ? [planID] : []),
+      ...attemptList.map((attempt) => attempt.planID),
+      ...checkList.map((check) => check.planID).filter(Boolean),
+    ])
+    return [...planIDs].map((id) => ({
+      id,
+      ...(id === planID
+        ? {
+            ...(row.plan_state ? { state: String(row.plan_state) } : {}),
+            reason: (row.plan_reason as string | null) ?? null,
+            taskReason: (row.node_reason as string | null) ?? null,
+          }
+        : {}),
+      checks: checkList.filter((check) => check.scope === "plan" && check.planID === id),
+    }))
+  }
+
+  function reportEffort(effort: GuiStream<(typeof trajectoryEffortRef)["columns"]> | undefined) {
+    const stored = effort?.items()[0]
+    if (!stored) return undefined
+    const result = reportEffortSchema.safeParse(rowOf(stored).effort)
+    return result.success ? result.data : undefined
+  }
+
+  function reportActivity(
+    attempts: GuiStream<(typeof trajectoryAttemptsRef)["columns"]>,
+    attemptList: TrajectoryAttempt[],
+    row: Record<string, unknown>,
+    activity: CurrentTaskActivity | undefined,
+  ) {
+    if (!attempts.loaded() || attempts.after() !== 0 || !activity) return undefined
+    const latest = attemptList.at(-1)
+    return activity.taskID === String(row.task_id) &&
+      activity.attemptID === latest?.id &&
+      activity.workerSessionID === latest?.sessionID
+      ? activity
+      : undefined
+  }
+
   function buildReport(
     attempts: GuiStream<(typeof trajectoryAttemptsRef)["columns"]>,
     checks: GuiStream<(typeof trajectoryEventsRef)["columns"]>,
@@ -410,38 +469,12 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const attemptList: TrajectoryAttempt[] = attemptRows.map((item, index) =>
       attemptFromRow(item, index === attemptRows.length - 1 ? concern : undefined),
     )
-    const detailed = detail?.items()[0] ? rowOf(detail.items()[0]) : undefined
-    const checkList = checks.items().map((item) => {
-      const check = checkFromRow(rowOf(item))
-      return detailed && detailed.ref === check.ref
-        ? { ...check, ...checkFromDetail(detailed.detail) }
-        : check
-    })
-    const planID = String(row.plan_id ?? "")
-    const planIDs = new Set<string>([
-      ...(planID ? [planID] : []),
-      ...attemptList.map((attempt) => attempt.planID),
-      ...checkList.map((check) => check.planID).filter(Boolean),
-    ])
-    const plans = [...planIDs].map((id) => ({
-      id,
-      ...(id === planID
-        ? {
-            ...(row.plan_state ? { state: String(row.plan_state) } : {}),
-            reason: (row.plan_reason as string | null) ?? null,
-            taskReason: (row.node_reason as string | null) ?? null,
-          }
-        : {}),
-      checks: checkList.filter((check) => check.scope === "plan" && check.planID === id),
-    }))
+    const checkList = reportChecks(checks, detail)
+    const plans = reportPlans(row, attemptList, checkList)
     for (const attempt of attemptList)
       attempt.checks = checkList.filter((check) => check.attemptID === attempt.id)
-    const parsedEffort = (() => {
-      const stored = effort?.items()[0]
-      if (!stored) return undefined
-      const result = reportEffortSchema.safeParse(rowOf(stored).effort)
-      return result.success ? result.data : undefined
-    })()
+    const parsedEffort = reportEffort(effort)
+    const currentActivity = reportActivity(attempts, attemptList, row, activity)
     const report: TrajectoryReport = {
       task: {
         id: String(row.task_id),
@@ -455,18 +488,26 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       },
       plans,
       attempts: attemptList,
-      ...(attempts.loaded() &&
-      attempts.after() === 0 &&
-      activity?.taskID === String(row.task_id) &&
-      activity.attemptID === attemptList.at(-1)?.id &&
-      activity.workerSessionID === attemptList.at(-1)?.sessionID
-        ? { activity }
-        : {}),
+      ...(currentActivity ? { activity: currentActivity } : {}),
       effort:
         parsedEffort ??
         emptyEffort(attemptList.reduce((total, attempt) => total + attempt.toolCount.value, 0)),
     }
     return { report, checkList, attemptList }
+  }
+
+  function streamErrors(value: Bundle | undefined) {
+    return [
+      choices.error(),
+      value?.schedule.error(),
+      value?.attempts.error(),
+      value?.checks.error(),
+      value?.timeline.error(),
+      value?.effort.error(),
+      value?.activityStream.error(),
+      value?.transcript()?.error(),
+      value?.detail()?.error(),
+    ].filter((error): error is Error => error !== undefined)
   }
 
   /** Merge the current windows and selected detail once, preserving arrival order on time ties. */
@@ -519,17 +560,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const selected = selection()
     const ordered = windowEvents(value, id ?? "", attemptList, selected)
     const count = (side: number | "more") => (typeof side === "number" ? side : 0)
-    const errors = [
-      choices.error(),
-      value?.schedule.error(),
-      value?.attempts.error(),
-      value?.checks.error(),
-      value?.timeline.error(),
-      value?.effort.error(),
-      value?.activityStream.error(),
-      transcript?.error(),
-      value?.detail()?.error(),
-    ].filter((error): error is Error => error !== undefined)
+    const errors = streamErrors(value)
     const error = failure() || missingTargetAttempt() || messageOf(errors[0])
     const revision = [
       value?.schedule.revision(),
