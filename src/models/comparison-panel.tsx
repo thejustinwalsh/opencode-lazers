@@ -194,7 +194,7 @@ function PanelHeader(props: { ctl: ModelsController }) {
   )
 }
 
-function ModelPanel(
+function SessionModelPanel(
   props: PanelProps & {
     ctx: ModelsContext
     openTrajectory: TaskTrajectoryOpener
@@ -202,8 +202,22 @@ function ModelPanel(
   },
 ) {
   const ctl = createModelsController(props)
-  const { refs, prefs } = ctl
-  const header = <PanelHeader ctl={ctl} />
+  return (
+    <ModelsSurface
+      ctl={ctl}
+      openAgentSettings={(id) => props.openAgentSettings?.(props.session, id)}
+    />
+  )
+}
+
+/** The full Models composition; its host supplies a controller and navigation binding. */
+// fallow-ignore-next-line unused-export -- consumed by LZ333
+export function ModelsSurface(props: {
+  ctl: ModelsController
+  openAgentSettings?: (agentID: string) => void
+}) {
+  const { refs, prefs } = props.ctl
+  const header = <PanelHeader ctl={props.ctl} />
   return (
     <div
       class="lazers-models"
@@ -214,12 +228,12 @@ function ModelPanel(
     >
       <Show
         when={prefs().tab === "assignments"}
-        fallback={<CompareView ctl={ctl} header={header} />}
+        fallback={<CompareView ctl={props.ctl} header={header} />}
       >
         <AssignmentsView
-          ctl={ctl}
+          ctl={props.ctl}
           header={header}
-          openAgentSettings={(id) => props.openAgentSettings?.(props.session, id)}
+          openAgentSettings={(id) => props.openAgentSettings?.(id)}
         />
       </Show>
     </div>
@@ -236,7 +250,7 @@ export function setupModelsPanel(
     ctx,
     css,
     bindPlugin((props: PanelProps) => (
-      <ModelPanel
+      <SessionModelPanel
         {...props}
         ctx={ctx}
         openTrajectory={openTrajectory}
