@@ -71,10 +71,12 @@ describe("task proposals", () => {
       "legacy-name",
       "sqlite — Reuse the atomic write helper.",
     ])
-    expect(TaskProposalSchema.parse({
-      ...validProposal(),
-      requirements: { ...validProposal().requirements, skills: [] },
-    }).requirements.skills).toEqual([])
+    expect(
+      TaskProposalSchema.parse({
+        ...validProposal(),
+        requirements: { ...validProposal().requirements, skills: [] },
+      }).requirements.skills,
+    ).toEqual([])
     expect(
       TaskProposalSchema.parse({
         ...validProposal(),
