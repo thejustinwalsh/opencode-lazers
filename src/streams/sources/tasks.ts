@@ -434,7 +434,7 @@ export const taskSessionBucketCountsSource = defineSource({
   filter: (input: TaskCountsFilter) => ({
     // `session_id` of the view is the lineage key.
     where: `project_directory = ? AND session_id = ${LINEAGE_KEY_SQL}`,
-    params: [input.project, input.session!, input.session!],
+    params: [input.project ?? null, input.session!, input.session!],
   }),
   columns: taskSessionBucketCountColumns,
 })

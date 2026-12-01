@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { gitAsync, worktreeListPorcelain } from "./artifacts.ts"
 import { isStartupWorktreeCandidate, startupWorktreeCandidates } from "./startup-recovery.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
@@ -383,13 +384,39 @@ export class EffectReconciliation {
       workspace = candidates.length === 1 ? candidates[0] : undefined
     }
     if (!workspace) return false
+    if (typeof payload.branchName === "string") {
+      const mayFinalize = () =>
+        this.store.fenced(this.owner, fence, () => {
+          const current = this.store.plan(effect.plan_id)
+          const attempt = this.store
+            .attempts(effect.plan_id)
+            .find((item) => item.id === effect.attempt_id)
+          return (
+            attempt?.state === "preparing" &&
+            !this.attemptStopped(effect) &&
+            (current?.state === "running" ||
+              (current?.state === "blocked" && current.reason === startupRecoveryReason))
+          )
+        })
+      if (!mayFinalize()) return false
+      await finishWorktreeBranch(workspace, payload.base, payload.branchName, mayFinalize)
+    }
     if (effect.attempt_id)
       this.store.fenced(this.owner, fence, (db) =>
         db
           .query("UPDATE runner_attempts SET workspace=? WHERE id=?")
           .run(workspace, effect.attempt_id!),
       )
-    this.receipt(effect, { workspace, base: payload.base, reconciled: true }, fence)
+    this.receipt(
+      effect,
+      {
+        workspace,
+        base: payload.base,
+        reconciled: true,
+        ...(payload.branchName ? { branchName: payload.branchName } : {}),
+      },
+      fence,
+    )
     if (effect.kind.startsWith("adoption-") && typeof payload.adoptionID === "string")
       this.store.setAdoptionWorkspace(
         payload.adoptionID,
@@ -596,7 +623,7 @@ function worktreeEffectMatches(
 /** Native worktrees at the effect's base commit (clean ones only, for adoption worktrees). */
 async function worktreeReconcileCandidates(
   effect: EffectRow,
-  payload: { workspace: string; base: string },
+  payload: { workspace: string; base: string; branchName?: string },
   present: readonly string[],
 ) {
   const possibleCandidates: string[] = []
@@ -608,6 +635,14 @@ async function worktreeReconcileCandidates(
       possibleCandidates.push(directory)
   const candidates: string[] = []
   for (const directory of possibleCandidates) {
+    if (payload.branchName) {
+      const branch = await gitAsync(directory, ["branch", "--show-current"])
+      if (
+        (branch && branch !== payload.branchName) ||
+        (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"]))
+      )
+        continue
+    }
     if (
       effect.kind.startsWith("adoption-") &&
       (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"]))

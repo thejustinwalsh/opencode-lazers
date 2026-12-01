@@ -6,6 +6,7 @@ import { fingerprint } from "../identity.ts"
 import { gitAsync, worktreeListPorcelain } from "./artifacts.ts"
 import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
+import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import type { PlanRow, AttemptRow, EffectRow } from "./store.ts"
 import {
@@ -710,6 +711,8 @@ export class StartupSettlement {
       return false
     }
 
+    const startBranch = PlanInput.parse(JSON.parse(plan.body)).startBranch
+    const branchName = startBranch ? `${startBranch}-${attempt.id}` : undefined
     const operation = this.effect(
       plan.id,
       attempt.task_id,
@@ -727,6 +730,7 @@ export class StartupSettlement {
         messageID: attempt.message_id,
         workspace: attempt.workspace,
         base: attempt.base_commit,
+        ...(branchName ? { branchName } : {}),
         policy: attempt.policy,
       },
       fence,
@@ -742,6 +746,11 @@ export class StartupSettlement {
         (await gitAsync(actual, ["rev-parse", "HEAD"])) !== attempt.base_commit
       )
         throw new Error("Recovered native worktree did not match the reserved workspace and source")
+      await finishWorktreeBranch(actual, attempt.base_commit, branchName, () =>
+        this.store.fenced(this.owner, fence, () =>
+          this.startupRecoveryAuthorityCurrent(plan, attempt, authorization),
+        ),
+      )
       return this.completeStartupRecovery(plan, attempt, operation, authorization, actual, fence)
     } catch (error) {
       this.uncertain(operation, error, fence)

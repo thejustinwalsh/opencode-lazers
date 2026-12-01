@@ -188,6 +188,18 @@ export const PlanSubmissionInput = StrictPlanInput
 const SavedPlanInput = StrictPlanInput.safeExtend({
   baseCommit: z.string().regex(/^[a-f0-9]{40,64}$/),
   home: PlanWorkspaceBindingSchema.optional(),
+  /** Operator Start's isolated execution branch prefix; never the integration target. */
+  startBranch: z
+    .string()
+    .regex(/^lazers\/task-[a-f0-9-]+$/)
+    .optional(),
+}).superRefine((plan, ctx) => {
+  if (plan.startBranch && (plan.workspaceMode !== "isolated" || plan.nodes.length !== 1))
+    ctx.addIssue({
+      code: "custom",
+      path: ["startBranch"],
+      message: "A Start branch requires one isolated task",
+    })
 })
 export const PlanInput = z.preprocess(dropLegacyHumanEvidence, SavedPlanInput)
 export type PlanInput = z.infer<typeof SavedPlanInput>

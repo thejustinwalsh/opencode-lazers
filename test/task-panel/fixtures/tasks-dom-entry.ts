@@ -1,4 +1,5 @@
 import { createComponent, createRoot, createSignal } from "solid-js"
+import { createStore } from "solid-js/store"
 import { createTaskList } from "../../../src/tasks/panel-streams.ts"
 import type { StreamsTransport } from "../../../src/streams/gui.ts"
 import { render } from "solid-js/web"
@@ -57,6 +58,7 @@ export function mountTaskPanel(
   screen: unknown = {},
 ) {
   const [visible, setVisible] = createSignal(true)
+  const [currentSession, setSession] = createStore(session as { server: { client: unknown } })
   const frame = {
     visible,
     present: visible,
@@ -82,7 +84,7 @@ export function mountTaskPanel(
             get children() {
               return panel.render({
                 tab: { id: "tasks", title: "Tasks", closable: "hover", label: () => null },
-                session,
+                session: currentSession,
                 screen,
               } as never)
             },
@@ -91,5 +93,12 @@ export function mountTaskPanel(
       }),
     container,
   )
-  return { dispose, visible, setVisible }
+  return {
+    dispose,
+    visible,
+    setVisible,
+    setClient: (client: unknown) =>
+      setSession("server", () => ({ ...currentSession.server, client })),
+    updateServer: () => setSession("server", (server) => ({ ...server })),
+  }
 }

@@ -47,16 +47,19 @@ function sessionID(type: string, data: unknown): string | undefined {
 /** The native shared stream announces every connection, including reconnects. */
 export async function* taskChanges(
   source: TaskEventSource,
-  projectDirectory: string,
+  project: string | readonly string[],
   signal: AbortSignal,
 ): AsyncIterable<TaskPanelChange> {
+  const projectDirectory = typeof project === "string" ? project : ""
+  const includes = (directory: string) =>
+    typeof project === "string" ? project === directory : project.includes(directory)
   for await (const event of source.subscribe({ types: eventTypes, signal })) {
     if (signal.aborted) return
     if (event.type === "server.connected") {
       yield { projectDirectory, version: 0, resnapshotRequired: true }
     } else if (event.type === eventType) {
       const change = Changed.safeParse(event.data)
-      if (change.success && change.data.projectDirectory === projectDirectory) yield change.data
+      if (change.success && includes(change.data.projectDirectory)) yield change.data
     } else if ((nativeActivityEventTypes as readonly string[]).includes(event.type)) {
       const id = sessionID(event.type, event.data)
       if (id) yield { projectDirectory, version: 0, activitySessionID: id }

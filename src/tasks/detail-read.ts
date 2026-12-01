@@ -54,7 +54,7 @@ async function readWhole<F, C extends Columns>(
 }
 
 export type TaskDetailQuery = {
-  project: string
+  project?: string
   /** Over RPC: the caller's view, checked by the service. */
   scope?: TaskScope
   /** A task id or a `<CODE>-<n>` reference. */
@@ -236,7 +236,7 @@ export async function readTaskDetail(
 /** One History row's payload, read when the row opens: `tasks.activity` at window 1. */
 export async function readActivityPayload(
   read: WindowRead,
-  query: { project: string; scope?: TaskScope; taskID: string; planID: string; id: number },
+  query: { project?: string; scope?: TaskScope; taskID: string; planID: string; id: number },
 ): Promise<string | undefined> {
   const [row] = await read(taskActivityRef, {
     filter: {
@@ -276,7 +276,7 @@ const normalized = (path: string) => {
  */
 export async function readCurrentActivity(
   read: WindowRead,
-  query: { project: string; scope?: TaskScope; session?: string; taskIDs: readonly string[] },
+  query: { project?: string; scope?: TaskScope; session?: string; taskIDs: readonly string[] },
 ): Promise<CurrentActivityOutput> {
   if (query.taskIDs.length === 0) return { activities: [] }
   const rows = await read(taskCurrentActivityRef, {
