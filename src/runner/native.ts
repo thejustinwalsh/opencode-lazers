@@ -157,10 +157,33 @@ async function placeNativeSession(
   return sessionID
 }
 
+async function workerPlacementInventory(client: NativeInboxClient, sessionID: string) {
+  const inbox = await client.session.inbox.list({ sessionID })
+  const active = await client.session.active()
+  if (!Array.isArray(inbox) || !active || typeof active !== "object" || Array.isArray(active))
+    throw new Error("Native worker placement inventory is unavailable")
+  return { inbox, active }
+}
+
+function queuedWorkerMove(
+  inbox: Awaited<ReturnType<typeof workerPlacementInventory>>["inbox"],
+  session: NativeSessionInfo,
+  directory: string,
+) {
+  const [move, conflicting] = inbox.filter((entry) => entry.type === "move")
+  if (
+    !conflicting &&
+    move?.sessionID === session.id &&
+    move.payload.projectID === session.projectID &&
+    move.payload.location.directory === directory
+  )
+    return move.id
+}
+
 /** Observe or admit one native placement without waiting for the foreground runner to stop. */
 async function prepareWorkerPlacement(
   ctx: Plugin.Context,
-  client: NativeInboxClient,
+  inventory: () => ReturnType<typeof workerPlacementInventory>,
   input: Parameters<NonNullable<RunnerHost["prepareWorkerAgent"]>>[0],
   matches: (session: NativeSessionInfo) => boolean,
 ): Promise<"ready" | "pending"> {
@@ -176,24 +199,17 @@ async function prepareWorkerPlacement(
     record({ ...(previous?.moveID ? { moveID: previous.moveID } : {}), problem })
     return "pending" as const
   }
+  const rememberQueuedMove = (moveID: string | undefined) => {
+    if (!moveID || (previous?.moveID && previous.moveID !== moveID)) return
+    if (previous?.moveID === moveID && previous.problem === undefined) return
+    record({ moveID })
+  }
   const read = async () => {
-    const inbox = await client.session.inbox.list({ sessionID })
-    const active = await client.session.active()
+    const { inbox, active } = await inventory()
     const current = await Effect.runPromise(ctx.session.get({ sessionID }))
     if (!matches(current))
       throw new Error("Worker definition check target is not the exact assigned session and route")
-    if (!Array.isArray(inbox) || !active || typeof active !== "object" || Array.isArray(active))
-      throw new Error("Native worker placement inventory is unavailable")
-    const moves = inbox.filter((entry) => entry.type === "move")
-    const move = moves.length === 1 ? moves[0] : undefined
-    if (
-      move?.sessionID === sessionID &&
-      move.payload.projectID === current.projectID &&
-      move.payload.location.directory === input.directory &&
-      (!previous?.moveID || previous.moveID === move.id) &&
-      (previous?.moveID !== move.id || previous.problem !== undefined)
-    )
-      record({ moveID: move.id })
+    rememberQueuedMove(queuedWorkerMove(inbox, current, input.directory))
     if (inbox.length || Object.hasOwn(active, sessionID)) return "pending"
     return current.location.directory === input.directory ? "ready" : "unplaced"
   }
@@ -1603,11 +1619,11 @@ export function nativeHost(
       const matches = (session: NativeSessionInfo) =>
         promptMatchesAttempt(session, input, ctx.location.project.id, policy)
       if (input.moveIfNeeded) {
-        const client = await connectedClient()
-        if (
-          (await runNative(client, () => prepareWorkerPlacement(ctx, client, input, matches))) ===
-          "pending"
-        )
+        const inventory = async () => {
+          const client = await connectedClient()
+          return runNative(client, () => workerPlacementInventory(client, input.sessionID))
+        }
+        if ((await prepareWorkerPlacement(ctx, inventory, input, matches)) === "pending")
           return "pending"
       } else {
         await placeNativeSession(ctx, {

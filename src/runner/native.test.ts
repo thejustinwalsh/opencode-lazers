@@ -626,6 +626,7 @@ function workerPlacementFixture() {
     admissions: 0,
     inbox: [] as unknown[],
     moveError: undefined as Error | undefined,
+    discoveryUnavailable: false,
   }
   const ctx = {
     app: { version: "2.4.2" },
@@ -648,7 +649,7 @@ function workerPlacementFixture() {
     },
   } as unknown as Plugin.Context
   const dependencies = {
-    discover: async () => ({}),
+    discover: async () => (state.discoveryUnavailable ? undefined : {}),
     make: () => ({
       server: { info: async () => ({ pid: 42, version: "2.4.2" }) },
       session: {
@@ -671,6 +672,13 @@ test("a native worker move defers without waiting and survives adapter reconstru
     expect(f.state.inbox).toEqual([f.move])
     expect(f.input.placement.previous).toEqual({ moveID: f.move.id })
     const restarted = f.host()
+    f.state.discoveryUnavailable = true
+    expect(await restarted.prepareWorkerAgent!(f.input)).toBe("pending")
+    expect(f.input.placement.previous).toMatchObject({
+      moveID: f.move.id,
+      problem: expect.stringContaining("unavailable"),
+    })
+    f.state.discoveryUnavailable = false
     f.state.active = false // A restarted host can retain a durable move without a runner.
     expect(await restarted.prepareWorkerAgent!(f.input)).toBe("pending")
     expect(f.state.admissions).toBe(1)
