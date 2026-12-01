@@ -1323,28 +1323,15 @@ export function ReviewPanel(
                             onSelection={(range) => select(fromLineSelection(range))}
                             onFindingSelect={findings.select}
                             onSectionSelect={(section) => {
-                              beginNavigation()
-                              if (untrack(() => view().target)) save({ target: null })
-                              const currentHandle = handle()
-                              const sectionSide =
-                                section.side === "base" ? "deletions" : "additions"
-                              const range = {
-                                start: section.range.startLine,
-                                end: section.range.endLine,
-                                side: sectionSide,
-                              } as const
-                              currentHandle?.select({ id: section.itemID, range })
-                              currentHandle?.scrollTo({
-                                type: "range",
-                                id: section.itemID,
-                                range,
-                                align: "center",
-                              })
-                              select({
-                                path: section.itemID,
-                                side: section.side,
-                                startLine: section.range.startLine,
-                                endLine: section.range.endLine,
+                              save({
+                                target: {
+                                  requestID: crypto.randomUUID(),
+                                  comparisonID: s().comparison.identity.comparisonID,
+                                  path: section.sourcePath,
+                                  side: section.side,
+                                  startLine: section.range.startLine,
+                                  endLine: section.range.endLine,
+                                },
                               })
                             }}
                             onRendered={onRendered}

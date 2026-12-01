@@ -62,6 +62,10 @@ export const codeReviewCommentsSource = defineSource({
       { column: "created_at", direction: "asc" },
       { column: "comment_id", direction: "asc" },
     ],
+    newest: [
+      { column: "created_at", direction: "desc" },
+      { column: "comment_id", direction: "asc" },
+    ],
   },
   async authorize(input: CodeReviewCommentsFilter, context) {
     await context.assertRead(input.scope.sessionID)

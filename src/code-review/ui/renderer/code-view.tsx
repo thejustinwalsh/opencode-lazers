@@ -234,6 +234,25 @@ export function ReviewCodeView(props: {
       }`
       button.addEventListener("click", () => props.onSectionSelect?.(metadata))
       element.append(button)
+      const otherSide = metadata.side === "base" ? "head" : "base"
+      const otherPath = otherSide === "base" ? metadata.basePath : metadata.headPath
+      const otherRange = otherSide === "base" ? metadata.baseRange : metadata.headRange
+      if (otherPath && otherRange) {
+        const other: ReviewSectionAnnotation = {
+          ...metadata,
+          side: otherSide,
+          sourcePath: otherPath,
+          range: otherRange,
+        }
+        const link = document.createElement("button")
+        link.type = "button"
+        link.className = "lz-review-section-button"
+        link.textContent = otherSide === "base" ? "Before" : "After"
+        link.setAttribute("aria-label", `Go to ${sectionAnnotationLabel(other)}`)
+        link.title = `${otherPath}:${otherRange.startLine}`
+        link.addEventListener("click", () => props.onSectionSelect?.(other))
+        element.append(link)
+      }
       return element
     },
     onSelectedLinesChange: (selection) => props.onSelection(selection),

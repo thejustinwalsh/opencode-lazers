@@ -31,7 +31,6 @@ export function DiscussionList(props: {
   const [commentDrafts, setCommentDrafts] = createSignal(new Map<string, string>())
   const [draftRevision, setDraftRevision] = createSignal(0)
   const [correctionID, setCorrectionID] = createSignal("")
-  const [commentRevision, setCommentRevision] = createSignal(0)
   const pendingCommentRequests = new Map<string, string>()
   const [location, setLocation] = createSignal<CodeReviewAnchorLocation>()
   const [locationLoading, setLocationLoading] = createSignal(false)
@@ -75,7 +74,6 @@ export function DiscussionList(props: {
   createEffect(() => {
     const transport = props.transport
     const threadID = selectedThreadID()
-    const revision = commentRevision()
     const controller = new AbortController()
     commentSignal = controller.signal
     const reader =
@@ -84,13 +82,12 @@ export function DiscussionList(props: {
     setCommentsHasMore(false)
     setCommentsLoading(false)
     setCommentReader(reader)
-    if (reader) void readComments(reader, controller.signal, true)
+    if (reader) void readComments(reader, controller.signal)
     onCleanup(() => {
       controller.abort()
       if (commentSignal === controller.signal) commentSignal = undefined
       if (reader) void reader.close()
     })
-    void revision
   })
 
   createEffect(() => {
@@ -178,7 +175,6 @@ export function DiscussionList(props: {
   const readComments = async (
     reader: NonNullable<ReturnType<ReviewDiscussionsTransport["comments"]>>,
     signal: AbortSignal,
-    replace = false,
   ) => {
     if (commentsLoading()) return
     setCommentsLoading(true)
@@ -187,9 +183,14 @@ export function DiscussionList(props: {
       if (signal.aborted) return
       const parsed = page.rows.map(commentFromStreamRow)
       setComments((current) => {
-        const merged = replace ? [] : [...current]
+        const merged = [...current]
         const known = new Set(merged.map((comment) => comment.id))
-        for (const comment of parsed) if (!known.has(comment.id)) merged.push(comment)
+        for (const comment of parsed)
+          if (!known.has(comment.id)) {
+            merged.push(comment)
+            known.add(comment.id)
+          }
+        merged.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
         return merged
       })
       setCommentsHasMore(page.hasMore)
@@ -248,10 +249,17 @@ export function DiscussionList(props: {
     const requestID = pendingCommentRequests.get(key) ?? crypto.randomUUID()
     pendingCommentRequests.set(key, requestID)
     try {
-      await transport.appendComment(thread.id, body, requestID, lifetime.signal)
+      const comment = await transport.appendComment(thread.id, body, requestID, lifetime.signal)
       pendingCommentRequests.delete(key)
       if (commentDrafts().get(thread.id)?.trim() === body) updateCommentDraft(thread.id, "")
-      setCommentRevision((revision) => revision + 1)
+      if (selectedThreadID() === thread.id)
+        setComments((current) =>
+          current.some((entry) => entry.id === comment.id)
+            ? current
+            : [comment, ...current].sort(
+                (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+              ),
+        )
     } catch (error) {
       props.notify(`Comment was not posted; your draft remains: ${messageOf(error)}`)
     }
