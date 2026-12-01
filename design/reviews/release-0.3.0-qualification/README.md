@@ -20,17 +20,17 @@ was 83,228,191 bytes, 1,623 files including bundled dependencies, approximately
 0.26 GB unpacked. The checked declared payload contained 1,496 files.
 These are observed archive facts, not a reproducibility or live-activation proof.
 
-| Installed check | Actual result |
-| --- | --- |
-| Declared exports, workers, WASM/config, source, licenses, assets | Present; each declared staged payload file has its installed size |
-| Staged package and entire installed `node_modules` native scan | No native executable/addon found |
-| Difftastic | WASM engine 0.71.0, changed result, no degraded fallback |
-| Symbols/changed sections | TS, TSX, JS, Rust and Python declarations/body changes |
-| CCCC | 1.7.0, complete, increased function complexity |
-| jscpd | 5.4.0, complete, introduced duplication |
-| Gitleaks | 8.30.1, introduced secret found; source/secret absent from report |
-| Fallow | Actual installed `dist/fallow-worker.js`; single/threaded complexity and threaded mutation/instrumentation, no fallback |
-| Installed upgrade suite | `bun test --timeout 120000 ./qualification/`: 9 passed, 0 failed, 118 assertions, 5 files |
+| Installed check                                                  | Actual result                                                                                                           |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Declared exports, workers, WASM/config, source, licenses, assets | Present; each declared staged payload file has its installed size                                                       |
+| Staged package and entire installed `node_modules` native scan   | No native executable/addon found                                                                                        |
+| Difftastic                                                       | WASM engine 0.71.0, changed result, no degraded fallback                                                                |
+| Symbols/changed sections                                         | TS, TSX, JS, Rust and Python declarations/body changes                                                                  |
+| CCCC                                                             | 1.7.0, complete, increased function complexity                                                                          |
+| jscpd                                                            | 5.4.0, complete, introduced duplication                                                                                 |
+| Gitleaks                                                         | 8.30.1, introduced secret found; source/secret absent from report                                                       |
+| Fallow                                                           | Actual installed `dist/fallow-worker.js`; single/threaded complexity and threaded mutation/instrumentation, no fallback |
+| Installed upgrade suite                                          | `bun test --timeout 120000 ./qualification/`: 9 passed, 0 failed, 118 assertions, 5 files                               |
 
 The suite reuses the existing schema owners' tests, changing only their imports
 to the clean installation's `src/`. It verifies fresh startup, a genuine
@@ -56,13 +56,13 @@ declared packaging check must rebuild the committed candidate.
 
 ## Failures and repairs
 
-| Command | Runs observed | Repair/recheck |
-| --- | --- | --- |
-| `bun test --timeout 120000 ./scripts/release-package.test.ts` | First failed, next passed (1 test) | Fallow smoke used a below-threshold function, intentionally absent from complexity output. Replaced with an above-threshold fixture; actual installed analysis/mutation passed. This inherited resource probe deliberately stamps its archive 0.2.1, not the final release version. |
-| `bun test --timeout 120000 ./test/upgrade/populated-rollback.test.ts ./test/upgrade/pre-release-review.test.ts` | Two failures, then 2 passed | Read-only opening of the disposable WAL-mode copy failed; use the owned writable copy. Deleting a referenced task hit its FK before the injected error; change the injection to update attempt history, then throw. Full row/schema rollback and retry passed. |
-| Packer command above | Two failures, then passed | Inventory incorrectly required packing controls (`src/.npmignore`) and staging-only `vendor/runntime/README.md`. Inventory now excludes the consumed control and follows the manifest's declared payload; it still rejects missing/truncated assets. No producer failure was waived. |
-| `bun test --timeout 120000 ./test/release-qualification/contracts.test.ts ./test/upgrade/` | Initially 10 passed; final run 11 passed, 132 assertions | Includes populated rollback and repeat-workspace reads. |
-| `bun test --timeout 120000 ./test/release-qualification/contracts.test.ts` | 2 passed | Inventory negative controls and installed-import staging checks. |
+| Command                                                                                                         | Runs observed                                            | Repair/recheck                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bun test --timeout 120000 ./scripts/release-package.test.ts`                                                   | First failed, next passed (1 test)                       | Fallow smoke used a below-threshold function, intentionally absent from complexity output. Replaced with an above-threshold fixture; actual installed analysis/mutation passed. This inherited resource probe deliberately stamps its archive 0.2.1, not the final release version.  |
+| `bun test --timeout 120000 ./test/upgrade/populated-rollback.test.ts ./test/upgrade/pre-release-review.test.ts` | Two failures, then 2 passed                              | Read-only opening of the disposable WAL-mode copy failed; use the owned writable copy. Deleting a referenced task hit its FK before the injected error; change the injection to update attempt history, then throw. Full row/schema rollback and retry passed.                       |
+| Packer command above                                                                                            | Two failures, then passed                                | Inventory incorrectly required packing controls (`src/.npmignore`) and staging-only `vendor/runntime/README.md`. Inventory now excludes the consumed control and follows the manifest's declared payload; it still rejects missing/truncated assets. No producer failure was waived. |
+| `bun test --timeout 120000 ./test/release-qualification/contracts.test.ts ./test/upgrade/`                      | Initially 10 passed; final run 11 passed, 132 assertions | Includes populated rollback and repeat-workspace reads.                                                                                                                                                                                                                              |
+| `bun test --timeout 120000 ./test/release-qualification/contracts.test.ts`                                      | 2 passed                                                 | Inventory negative controls and installed-import staging checks.                                                                                                                                                                                                                     |
 
 Builds emitted Vite's inherited `inlineDynamicImports` deprecation warning.
 No live host behavior is inferred from those builds.
@@ -73,17 +73,17 @@ Architect owns integration/activation and the driver owns the regular Desktop
 walkthrough. No final loaded service/GUI identity or observations were supplied
 to this worker. These cases are **not qualified**:
 
-| Case | Remaining observation |
-| --- | --- |
-| Private-copy upgrade preservation | New owned copy of the unchanged consistent backup; installed startup/restart, full original-column SQL comparison, integrity/read checks and cleanup receipt. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) are historical, not this assembled candidate. |
-| Required native integration review | Actual registered Auditor report, participating/combined checks, Architect judgment, source/target lineage and retained reads after eligible native cleanup. Schema tests are not native review. |
-| Independent PR/trunk roots | Two feature homes and trunk; correct target/scope, unrelated progress, review and cleanup/recovery. |
-| Settings, Agents, Models, capacity | Saved/current state, draft-safe navigation, exact native routes and live hierarchical capacity. |
-| Changes | Real retained/landed content, Attempt/Newest scopes, source selection and native scrolling. |
-| Tasks, Radar, Trajectory | Current tasks, dependency/progress layout, retained history/transcript reads. |
-| Budget/audio layout | Actual loaded wide/narrow layout, controls and status. |
-| Dictation, TTS, final-prose playback | Run each to completion; record recognized text and what was heard, not only UI transitions. |
-| Website | Responsive observation, install-link destinations and external native-scroll/source delivery reconciliation. Published install commands intentionally remain 0.2.1. |
+| Case                                 | Remaining observation                                                                                                                                                                                                                                                  |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Private-copy upgrade preservation    | New owned copy of the unchanged consistent backup; installed startup/restart, full original-column SQL comparison, integrity/read checks and cleanup receipt. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) are historical, not this assembled candidate. |
+| Required native integration review   | Actual registered Auditor report, participating/combined checks, Architect judgment, source/target lineage and retained reads after eligible native cleanup. Schema tests are not native review.                                                                       |
+| Independent PR/trunk roots           | Two feature homes and trunk; correct target/scope, unrelated progress, review and cleanup/recovery.                                                                                                                                                                    |
+| Settings, Agents, Models, capacity   | Saved/current state, draft-safe navigation, exact native routes and live hierarchical capacity.                                                                                                                                                                        |
+| Changes                              | Real retained/landed content, Attempt/Newest scopes, source selection and native scrolling.                                                                                                                                                                            |
+| Tasks, Radar, Trajectory             | Current tasks, dependency/progress layout, retained history/transcript reads.                                                                                                                                                                                          |
+| Budget/audio layout                  | Actual loaded wide/narrow layout, controls and status.                                                                                                                                                                                                                 |
+| Dictation, TTS, final-prose playback | Run each to completion; record recognized text and what was heard, not only UI transitions.                                                                                                                                                                            |
+| Website                              | Responsive observation, install-link destinations and external native-scroll/source delivery reconciliation. Published install commands intentionally remain 0.2.1.                                                                                                    |
 
 Unsupported/unobserved hosts, platforms and GPU/audio environments remain outside
 this evidence. No original private backup or live data was accessed or replaced.
