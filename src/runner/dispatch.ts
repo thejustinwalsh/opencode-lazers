@@ -474,6 +474,7 @@ export class Dispatch {
     }
     let attempt!: AttemptRow
     await turn?.ready
+    await this.validateFirstSharedStart(plan, input, first, base)
     const admitted = this.store.fencedAtomic(this.owner, fence, (db) => {
       const current = this.store.plan(plan.id)
       const currentNode = this.store
@@ -530,43 +531,71 @@ export class Dispatch {
       packet: policy.packet,
       ...(persona ? { persona } : {}),
     })
-    if (input.workspaceMode === "shared") {
-      const current = this.store.plan(plan.id)
-      if (current?.state !== "running" || current.owner !== admissionOwner) return "admitted"
-      await this.prepareWorker(plan, attempt, fence)
+    if (
+      input.workspaceMode === "isolated" &&
+      !(await this.createAttemptWorktree(attempt, input.startBranch, admissionOwner, fence))
+    )
       return "admitted"
-    }
-    const branchName = input.startBranch ? `${input.startBranch}-${id}` : undefined
+    if (this.isAdmissionOwner(plan.id, admissionOwner))
+      await this.prepareWorker(plan, attempt, fence)
+    return "admitted"
+  }
+
+  private async validateFirstSharedStart(
+    plan: PlanRow,
+    input: PlanInput,
+    first: AttemptRow | undefined,
+    base: string,
+  ) {
+    if (first || input.workspaceMode !== "shared" || input.home?.sourceMode !== "confirmed-root")
+      return
+    // A pinned base alone doesn't pin the live checkout in which a shared worker runs.
+    const home = await this.core.observePlanWorkspace(plan.body)
+    if (home.head !== input.home.sourceHead || base !== home.head)
+      throw new Error(
+        "The shared checkout or dispatch source no longer matches the confirmed Start baseline. Restore the selected source before resuming, or cancel and replan.",
+      )
+  }
+
+  private isAdmissionOwner(planID: string, admissionOwner: string) {
+    const current = this.store.plan(planID)
+    return current?.state === "running" && current.owner === admissionOwner
+  }
+
+  private async createAttemptWorktree(
+    attempt: AttemptRow,
+    startBranch: string | undefined,
+    admissionOwner: string,
+    fence: number,
+  ) {
+    const { id, plan_id: planID, task_id: taskID, workspace, base_commit: base } = attempt
+    const branchName = startBranch ? `${startBranch}-${id}` : undefined
     const worktreeIntent = { workspace, base, ...(branchName ? { branchName } : {}) }
-    const effect = this.effect(plan.id, task.id, id, "worktree", worktreeIntent, fence)
+    const effect = this.effect(planID, taskID, id, "worktree", worktreeIntent, fence)
     try {
       const actual = await this.host.worktree({ directory: workspace, base })
       if ((await gitAsync(actual, ["rev-parse", "HEAD"])) !== base)
         throw new Error("Host worktree did not use the admitted starting revision")
       await finishWorktreeBranch(actual, base, branchName, () =>
-        this.store.fenced(this.owner, fence, () => {
-          const current = this.store.plan(plan.id)
-          return (
-            current?.state === "running" &&
-            current.owner === admissionOwner &&
-            this.store.attempts(plan.id).find((candidate) => candidate.id === id)?.state ===
-              "preparing"
-          )
-        }),
+        this.store.fenced(
+          this.owner,
+          fence,
+          () =>
+            this.isAdmissionOwner(planID, admissionOwner) &&
+            this.store.attempts(planID).find((candidate) => candidate.id === id)?.state ===
+              "preparing",
+        ),
       )
       this.store.fenced(this.owner, fence, (db) =>
         db.query("UPDATE runner_attempts SET workspace=? WHERE id=?").run(actual, id),
       )
       attempt.workspace = actual
       this.receipt(effect, { ...worktreeIntent, workspace: actual }, fence)
+      return true
     } catch (error) {
       this.uncertain(effect, error, fence)
-      return "admitted"
+      return false
     }
-    const current = this.store.plan(plan.id)
-    if (current?.state !== "running" || current.owner !== admissionOwner) return "admitted"
-    await this.prepareWorker(plan, attempt, fence)
-    return "admitted"
   }
   /** Resumes must obey the same checkout/scope admission as fresh dispatch. */
   preparationAllowed(attempt: AttemptRow) {

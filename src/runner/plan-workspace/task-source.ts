@@ -3,8 +3,8 @@ import type { TaskSpec } from "../../task.ts"
 import type { TaskStartSource, TaskStartSourceRequired } from "../../tasks/contract.ts"
 import { captureCheckoutWorkspace } from "./binding.ts"
 
-/** Old task provenance has no branch identity. Only an unchanged source HEAD is unambiguous. */
-export async function recordedTaskSource(task: TaskSpec, canonicalDirectory: string) {
+/** Legacy provenance binds a checkout and commit, not its historical branch. */
+async function recordedTaskSource(task: TaskSpec, canonicalDirectory: string) {
   if (task.provenance.startingRevision.kind !== "git") return undefined
   try {
     const captured = await captureCheckoutWorkspace(
@@ -23,10 +23,11 @@ export async function recordedTaskSource(task: TaskSpec, canonicalDirectory: str
   }
 }
 
-export async function taskSourceChoices(
+export async function chooseTaskStartSource(
   canonicalDirectory: string,
-  reason: string,
 ): Promise<TaskStartSourceRequired> {
+  const reason =
+    "The task's recorded checkout is unavailable or no longer at its recorded commit. Choose where to start."
   try {
     const { observation } = await captureCheckoutWorkspace(canonicalDirectory, canonicalDirectory, {
       origin: "operator",
@@ -46,7 +47,7 @@ export async function taskSourceChoices(
 }
 
 /** The exact displayed checkout/branch/revision must still match at the write boundary. */
-export async function selectedTaskSource(source: TaskStartSource, canonicalDirectory: string) {
+async function selectedTaskSource(source: TaskStartSource, canonicalDirectory: string) {
   const captured = await captureCheckoutWorkspace(canonicalDirectory, canonicalDirectory, {
     origin: "operator",
   })
@@ -58,4 +59,14 @@ export async function selectedTaskSource(source: TaskStartSource, canonicalDirec
   )
     throw new Error("The selected source changed. Refresh and choose again.")
   return captured
+}
+
+export async function operatorStartSource(
+  canonicalDirectory: string,
+  task: TaskSpec,
+  source?: TaskStartSource,
+) {
+  return source
+    ? selectedTaskSource(source, canonicalDirectory)
+    : recordedTaskSource(task, canonicalDirectory)
 }

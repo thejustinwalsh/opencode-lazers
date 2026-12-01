@@ -179,66 +179,58 @@ function validLegacyStartupFailure(value: unknown): value is LegacyStartupFailur
   return true
 }
 
-/**
- * Classify typed failures as native evidence and the exact historical
- * error-only shape as an inference bound to its current runtime records.
- */
-export function startupWorktreeFailureEvidence(input: {
-  planID: string
-  taskID: string
-  attemptID: string
-  effectID: string
+type StartupFailureInput = LegacyStartupFailureEvidence["binding"] & {
   kind: string
   state: string
   receipt: string | null
   payload: string
-  sessionID: string
-  messageID: string
-  workspace: string
-  base: string
-}): StartupWorktreeFailureEvidence | undefined {
+}
+
+function startupIntentKind(input: StartupFailureInput): "legacy" | "current" | undefined {
+  if (
+    input.kind === "worktree" &&
+    input.payload === JSON.stringify({ workspace: input.workspace, base: input.base })
+  )
+    return "legacy"
   let payload: Record<string, unknown> | undefined
   try {
     payload = record(JSON.parse(input.payload))
   } catch {
     return undefined
   }
-  const legacyPayloadMatches =
-    input.payload === JSON.stringify({ workspace: input.workspace, base: input.base })
-  const namedPayloadMatches =
-    payload?.workspace === input.workspace &&
-    payload?.base === input.base &&
-    typeof payload?.branchName === "string" &&
-    Object.keys(payload).length === 3 &&
-    /^lazers\/task-[a-f0-9-]+-[a-f0-9-]+$/.test(payload.branchName)
-  const payloadMatches =
-    input.kind === "worktree"
-      ? legacyPayloadMatches || namedPayloadMatches
-      : input.kind === "worktree-recovery" &&
-        payload?.schema === "lazers-worktree-recovery-operation/v1" &&
-        payload.workspace === input.workspace &&
-        payload.base === input.base
-  if (!payloadMatches || input.state !== "uncertain") return undefined
+  if (!payload || payload.workspace !== input.workspace || payload.base !== input.base)
+    return undefined
+  if (input.kind === "worktree-recovery")
+    return payload.schema === "lazers-worktree-recovery-operation/v1" ? "current" : undefined
+  if (
+    input.kind === "worktree" &&
+    payload.branchName === `lazers/task-${input.taskID}-${input.attemptID}` &&
+    Object.keys(payload).length === 3
+  )
+    return "current"
+}
+
+/**
+ * Classify typed failures as native evidence and the exact historical
+ * error-only shape as an inference bound to its current runtime records.
+ */
+export function startupWorktreeFailureEvidence(
+  input: StartupFailureInput,
+): StartupWorktreeFailureEvidence | undefined {
+  if (input.state !== "uncertain") return undefined
+  const intent = startupIntentKind(input)
+  if (!intent) return undefined
   const nativeFailure = nativeWorktreeFailureFromReceipt(input.receipt)
   if (nativeFailure) return { kind: "native-typed-failure", nativeFailure }
+  if (intent === "legacy") return legacyStartupFailureEvidence(input)
+}
 
-  let rawReceipt: string | undefined
-  try {
-    const parsed = input.receipt ? record(JSON.parse(input.receipt)) : undefined
-    if (
-      parsed &&
-      Object.keys(parsed).length === 1 &&
-      parsed.error === "Worktree.DirectoryUnavailableError" &&
-      JSON.stringify(parsed) === input.receipt
-    )
-      rawReceipt = input.receipt
-  } catch {
-    return undefined
-  }
+function legacyStartupFailureEvidence(
+  input: StartupFailureInput,
+): StartupWorktreeFailureEvidence | undefined {
+  const rawReceipt = input.receipt
   if (
-    input.kind !== "worktree" ||
-    !legacyPayloadMatches ||
-    !rawReceipt ||
+    rawReceipt !== legacyDirectoryUnavailableReceipt ||
     !isAbsolute(input.workspace) ||
     basename(resolve(input.workspace)) !== input.attemptID ||
     !input.planID ||

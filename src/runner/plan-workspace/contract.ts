@@ -15,7 +15,8 @@ export const PlanWorkspaceBindingSchema = z
       ),
     branch: z.string().min(1).max(512).nullable(),
     sourceHead: z.string().regex(PLAN_WORKSPACE_COMMIT_ID),
-    sourceMode: z.enum(["home-head", "explicit-baseline"]),
+    /** A confirmed root pins the shared checkout only through first worker admission. */
+    sourceMode: z.enum(["home-head", "explicit-baseline", "confirmed-root"]),
     creatorSessionID: z.string().min(1).max(256).optional(),
     /** Sessionless selection is attributed to the authenticated server operator, never a fake session. */
     origin: z.literal("operator").optional(),

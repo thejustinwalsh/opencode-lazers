@@ -369,38 +369,16 @@ export class EffectReconciliation {
       this.supersedeEffect(effect, "Its adoption has ended", fence)
       return true
     }
-    const { present, leftovers } = await this.observeWorktrees(effect, payload)
-    let workspace: string | undefined
-    if (!this.mayRunAgain(effect)) {
-      const candidates = await worktreeReconcileCandidates(effect, payload, present)
-      workspace = candidates.length === 1 ? candidates[0] : undefined
-    } else if (leftovers.length)
-      throw new Error(`${leftovers.join(", ")} exists but is not a worktree; it was preserved`)
-    else if (nativeFailure && present.length)
-      workspace = await this.repairFailedWorktree(effect, payload, present)
-    else if (!present.length) workspace = await this.createWorktreeAgain(payload)
-    else {
-      const candidates = await worktreeReconcileCandidates(effect, payload, present)
-      workspace = candidates.length === 1 ? candidates[0] : undefined
-    }
+    const workspace = await this.resolveWorktreeEffect(effect, payload, nativeFailure)
     if (!workspace) return false
-    if (typeof payload.branchName === "string") {
-      const mayFinalize = () =>
-        this.store.fenced(this.owner, fence, () => {
-          const current = this.store.plan(effect.plan_id)
-          const attempt = this.store
-            .attempts(effect.plan_id)
-            .find((item) => item.id === effect.attempt_id)
-          return (
-            attempt?.state === "preparing" &&
-            !this.attemptStopped(effect) &&
-            (current?.state === "running" ||
-              (current?.state === "blocked" && current.reason === startupRecoveryReason))
-          )
-        })
-      if (!mayFinalize()) return false
-      await finishWorktreeBranch(workspace, payload.base, payload.branchName, mayFinalize)
-    }
+    const finalized = await this.finalizeWorktreeEffectBranch(
+      effect,
+      payload,
+      workspace,
+      startupRecoveryReason,
+      fence,
+    )
+    if (!finalized) return false
     if (effect.attempt_id)
       this.store.fenced(this.owner, fence, (db) =>
         db
@@ -426,6 +404,49 @@ export class EffectReconciliation {
       )
     if (startupRecoveryReason && effect.attempt_id)
       this.resumeStartupRecovery(effect, fence, workspace, startupRecoveryReason)
+    return true
+  }
+
+  private async resolveWorktreeEffect(
+    effect: EffectRow,
+    payload: { workspace: string; base: string; branchName?: string },
+    nativeFailure: ReturnType<typeof nativeWorktreeFailureFromReceipt>,
+  ) {
+    const { present, leftovers } = await this.observeWorktrees(effect, payload)
+    if (this.mayRunAgain(effect)) {
+      if (leftovers.length)
+        throw new Error(`${leftovers.join(", ")} exists but is not a worktree; it was preserved`)
+      if (nativeFailure && present.length)
+        return this.repairFailedWorktree(effect, payload, present)
+      if (!present.length) return this.createWorktreeAgain(payload)
+    }
+    const candidates = await worktreeReconcileCandidates(effect, payload, present)
+    return candidates.length === 1 ? candidates[0] : undefined
+  }
+
+  private async finalizeWorktreeEffectBranch(
+    effect: EffectRow,
+    payload: { base: string; branchName?: string },
+    workspace: string,
+    startupRecoveryReason: string | undefined,
+    fence: number,
+  ) {
+    if (typeof payload.branchName !== "string") return true
+    const mayFinalize = () =>
+      this.store.fenced(this.owner, fence, () => {
+        const current = this.store.plan(effect.plan_id)
+        const attempt = this.store
+          .attempts(effect.plan_id)
+          .find((item) => item.id === effect.attempt_id)
+        return (
+          attempt?.state === "preparing" &&
+          !this.attemptStopped(effect) &&
+          (current?.state === "running" ||
+            (current?.state === "blocked" && current.reason === startupRecoveryReason))
+        )
+      })
+    if (!mayFinalize()) return false
+    await finishWorktreeBranch(workspace, payload.base, payload.branchName, mayFinalize)
     return true
   }
   /** What exists at the reserved path: worktrees OpenCode or Git lists, and any other entry. */

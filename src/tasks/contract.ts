@@ -203,7 +203,7 @@ const StartedOutput = z.strictObject({
 })
 /** A start either runs, or is refused with the typed Fallow-config result (nothing queued). */
 const StartOutput = z.union([StartedOutput, FallowConfigRequired])
-export const TaskStartSource = z.strictObject({
+const TaskStartSource = z.strictObject({
   kind: z.enum(["root", "branch"]),
   directory: z.string().min(1),
   branch: z.string().nullable(),
@@ -217,14 +217,13 @@ export const OperatorStartInput = z.strictObject({
   source: TaskStartSource.optional(),
 })
 export type OperatorStartInput = z.infer<typeof OperatorStartInput>
-export const TaskStartSourceRequired = z.strictObject({
+const TaskStartSourceRequired = z.strictObject({
   status: z.literal("source_required"),
   reason: z.string(),
   choices: z.array(TaskStartSource),
 })
 export type TaskStartSourceRequired = z.infer<typeof TaskStartSourceRequired>
 const OperatorStartOutput = z.union([StartOutput, TaskStartSourceRequired])
-export type OperatorStartReply = z.infer<typeof OperatorStartOutput>
 export type StartTaskInput = z.infer<typeof StartInput>
 export type StartTaskResult = z.infer<typeof StartedOutput>
 export type StartTaskReply = z.infer<typeof StartOutput>

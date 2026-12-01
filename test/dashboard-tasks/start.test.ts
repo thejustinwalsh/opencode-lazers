@@ -104,6 +104,66 @@ test("cancellation before serialized operator admission creates nothing", async 
   expect(f.store.execution(input.taskID)).toBeUndefined()
 })
 
+test("explicit root Start refuses a checkout that advances during Fallow, without saving a plan", async () => {
+  const { f, input } = await setup()
+  const fallowGate = f.runtime.fallowGate.bind(f.runtime)
+  f.runtime.fallowGate = async () => {
+    const result = await fallowGate()
+    await gitAsync(f.root, ["commit", "--allow-empty", "-m", "Advance during Fallow"])
+    return result
+  }
+  await expect(
+    f.runtime.startTaskOperator({
+      ...input,
+      source: { kind: "root", directory: f.root, branch: "main", head: f.base },
+    }),
+  ).rejects.toThrow("selected source changed")
+  expect(f.store.execution(input.taskID)).toBeUndefined()
+})
+
+test("a persisted explicit root Start holds before admitting a worker on an advanced checkout", async () => {
+  const { f, input } = await setup()
+  const runtime = new TaskRuntime(f.store, f.host, "project", undefined, {
+    fallowReview: "off",
+    requestTick: async () => {},
+  })
+  try {
+    const result = await runtime.startTaskOperator({
+      ...input,
+      source: { kind: "root", directory: f.root, branch: "main", head: f.base },
+    })
+    if (result.status === "source_required") throw new Error(result.reason)
+    expect(result.status).toBe("started")
+    expect(f.store.attempts(result.planID)).toHaveLength(0)
+
+    await gitAsync(f.root, ["commit", "--allow-empty", "-m", "Advance after plan persistence"])
+    const advanced = await gitAsync(f.root, ["rev-parse", "HEAD"])
+    await drive(runtime, 2)
+
+    expect(f.store.plan(result.planID)).toMatchObject({
+      state: "blocked",
+      reason: expect.stringContaining("confirmed Start baseline"),
+    })
+    expect(f.store.attempts(result.planID)).toHaveLength(0)
+    expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(0)
+    expect(await gitAsync(f.root, ["rev-parse", "HEAD"])).toBe(advanced)
+  } finally {
+    await runtime.stop()
+  }
+})
+
+test("an unchanged explicit root starts at the confirmed commit in the shared checkout", async () => {
+  const { f, input } = await setup()
+  const result = await f.runtime.startTaskOperator({
+    ...input,
+    source: { kind: "root", directory: f.root, branch: "main", head: f.base },
+  })
+  if (result.status === "source_required") throw new Error(result.reason)
+  expect(f.store.attempts(result.planID)).toMatchObject([
+    { workspace: f.root, base_commit: f.base },
+  ])
+})
+
 test("explicit new branch keeps its target home and recovers lost native creation ACK once", async () => {
   const { f, input } = await setup({ loseWorktreeResponse: true })
   let creates = 0
@@ -136,7 +196,7 @@ test("explicit new branch keeps its target home and recovers lost native creatio
   expect(f.store.attempts(plan.id)).toHaveLength(1)
 })
 
-test("recorded feature worktree is validated independently of the dispatch endpoint", async () => {
+test("recorded feature worktree is validated by root, repository and commit, not historical branch", async () => {
   const { f, input } = await setup()
   const feature = `${f.root}-feature`
   await gitAsync(f.root, [
@@ -153,6 +213,7 @@ test("recorded feature worktree is validated independently of the dispatch endpo
       id: crypto.randomUUID(),
       provenance: { ...f.tasks[1]!.provenance, workspaceDirectory: feature, sessionID: "gone" },
     })
+    await gitAsync(feature, ["switch", "-c", "renamed-feature"])
     // Suppress dispatch only; admission and native Architect-owner recovery remain the real runtime.
     const runtime = new TaskRuntime(f.store, f.host, "project", undefined, {
       fallowReview: "off",
@@ -163,6 +224,7 @@ test("recorded feature worktree is validated independently of the dispatch endpo
       if (result.status === "source_required") throw new Error(result.reason)
       const saved = PlanInput.parse(JSON.parse(f.store.plan(result.planID)!.body))
       expect(saved.home?.directory).toBe(feature)
+      expect(saved.home?.branch).toBe("renamed-feature")
       expect(saved.baseCommit).toBe(f.base)
     } finally {
       await runtime.stop()

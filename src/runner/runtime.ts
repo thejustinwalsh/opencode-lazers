@@ -89,11 +89,7 @@ import {
   type StartTaskResult,
   type TaskStartSourceRequired,
 } from "../tasks/contract.ts"
-import {
-  recordedTaskSource,
-  selectedTaskSource,
-  taskSourceChoices,
-} from "./plan-workspace/task-source.ts"
+import { chooseTaskStartSource, operatorStartSource } from "./plan-workspace/task-source.ts"
 import { projectForDirectory } from "../projects/registry.ts"
 import type { TaskSpec } from "../task.ts"
 
@@ -978,21 +974,20 @@ export class TaskRuntime {
     task: TaskSpec,
     signal?: AbortSignal,
   ): Promise<{ plan: PlanRow } | TaskStartSourceRequired> {
-    const source = input.source
-      ? await selectedTaskSource(input.source, this.directory)
-      : await recordedTaskSource(task, this.directory)
+    const initialSource = await operatorStartSource(this.directory, task, input.source)
     this.assertManualStartActive()
     signal?.throwIfAborted()
-    if (!source)
-      return taskSourceChoices(
-        this.directory,
-        "The task's recorded checkout is unavailable or its original branch cannot be established. Choose where to start.",
-      )
+    if (!initialSource) return chooseTaskStartSource(this.directory)
 
     const refused = await this.fallowGate()
     this.assertManualStartActive()
     signal?.throwIfAborted()
     if (refused) throw new FallowConfigRequiredError(refused)
+    // Fallow does async I/O. Capture the same choice again immediately before saving it.
+    const source = await operatorStartSource(this.directory, task, input.source)
+    this.assertManualStartActive()
+    signal?.throwIfAborted()
+    if (!source) return chooseTaskStartSource(this.directory)
     if (task.status !== "submitted") throw new Error("Task cannot be started")
     const isolated = input.source?.kind === "branch"
     const receipt = this.store.submit(
@@ -1002,7 +997,9 @@ export class TaskRuntime {
       },
       task.provenance.sessionID,
       this.verificationTimeoutDefaults,
-      source.binding,
+      input.source?.kind === "root"
+        ? { ...source.binding, sourceMode: "confirmed-root" }
+        : source.binding,
       isolated ? { startBranch: `lazers/task-${task.id}` } : {},
     )
     return { plan: this.store.plan(receipt.planID)! }
@@ -1114,34 +1111,36 @@ export class TaskRuntime {
     const existing = await this.startExecution(task)
     this.assertManualStartActive()
     signal?.throwIfAborted()
-    let plan: PlanRow
-    let created = false
-    if (existing) {
-      plan = this.store.plan(existing.planID)!
-      if (plan.state !== "draft" || !["queued", "ready"].includes(existing.state)) {
-        if (plan.state === "running" && ["queued", "ready"].includes(existing.state))
-          await this.requestTick()
-        return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
-      }
-    } else {
-      if ("sessionID" in input) {
-        plan = await this.createManualStartPlan(input, task)
-      } else {
-        const result = await this.createOperatorStartPlan(input, task, signal)
-        if ("status" in result) return result
-        plan = result.plan
-      }
-      created = true
-    }
+    if (existing) return this.startExistingTaskPlan(task.id, existing)
+    const result =
+      "sessionID" in input
+        ? { plan: await this.createManualStartPlan(input, task) }
+        : await this.createOperatorStartPlan(input, task, signal)
+    if ("status" in result) return result
+    return this.admitTaskStart(task.id, result.plan, "started")
+  }
 
-    if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${task.id}:1`)
+  private async startExistingTaskPlan(
+    taskID: string,
+    execution: NonNullable<ReturnType<RunnerStore["execution"]>>,
+  ): Promise<StartTaskResult> {
+    const plan = this.store.plan(execution.planID)!
+    if (["queued", "ready"].includes(execution.state)) {
+      if (plan.state === "draft") return this.admitTaskStart(taskID, plan, "existing")
+      if (plan.state === "running") await this.requestTick()
+    }
+    return { status: "existing", planID: plan.id, state: this.store.execution(taskID)!.state }
+  }
+
+  private async admitTaskStart(taskID: string, plan: PlanRow, status: StartTaskResult["status"]) {
+    if (plan.state === "draft") await this.admitPlan(plan, `task-start-run:${taskID}:1`)
     this.assertManualStartActive()
     await this.requestTick()
     this.assertManualStartActive()
-    const execution = this.store.execution(task.id)
+    const execution = this.store.execution(taskID)
     if (!execution) throw new Error("Runtime did not record task execution")
     return {
-      status: created ? "started" : "existing",
+      status,
       planID: execution.planID,
       state: execution.state,
     }
