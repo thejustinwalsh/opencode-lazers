@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { delimiter, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { toolchainFacts } from "../../../src/projects/toolchains.ts"
 
 /**
@@ -31,41 +31,65 @@ function locate(name: "cargo" | "npm", env: Record<string, string | undefined> =
   return Bun.which(name, { PATH: [env.PATH ?? "", ...homes].join(delimiter) }) ?? undefined
 }
 
-let cache: Availability | undefined
+function locateNpmOnPath(env: Record<string, string | undefined> = process.env) {
+  return Bun.which("npm", { PATH: env.PATH ?? "" }) ?? undefined
+}
+
+function toolPath(executable: string): string {
+  return [dirname(executable), process.env.PATH].filter((path): path is string => Boolean(path)).join(delimiter)
+}
+
 function npmCacheAvailability(): Availability {
-  if (cache) return cache
-  const npm = locate("npm")
-  if (!npm) return (cache = { available: false, reason: "npm not found on PATH" })
+  // The consuming fixtures execute bare `npm` commands, so a known-home-only hit is not enough.
+  const npm = locateNpmOnPath()
+  if (!npm) return { available: false, reason: "npm not found on PATH" }
   const copy = mkdtempSync(join(tmpdir(), "lazers-npm-probe-"))
   try {
     cpSync(join(here, "npm-eslint-vitest"), copy, {
       recursive: true,
       filter: (source) => !EXCLUDED.has(source.split("/").pop() ?? ""),
     })
-    const result = Bun.spawnSync(
-      [npm, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
-      { cwd: copy, stdout: "ignore", stderr: "ignore", timeout: 120_000 },
+    let result: ReturnType<typeof Bun.spawnSync>
+    try {
+      result = Bun.spawnSync([npm, "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], {
+        cwd: copy,
+        env: { ...process.env, PATH: toolPath(npm) },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 120_000,
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      return { available: false, reason: `npm cannot run here (${detail})` }
+    }
+    if (result.exitCode === 0) return { available: true, reason: "" }
+    const stderr = result.stderr?.toString() ?? ""
+    const detail = stderr.split("\n").find((line) => line.trim()) ?? `exit ${result.exitCode}`
+    if (
+      result.exitCode === 126 ||
+      result.exitCode === 127 ||
+      /\b(?:ENOENT|EACCES)\b|no such file or directory|bad interpreter|exec format error|permission denied|command not found/i.test(
+        stderr,
+      )
     )
-    return (cache =
-      result.exitCode === 0
-        ? { available: true, reason: "" }
-        : {
-            available: false,
-            reason:
-              `npm cache lacks the fixture's packages; run "npm ci" once in ` +
-              "test/fixtures/profile/npm-eslint-vitest with network",
-          })
+      return { available: false, reason: `npm cannot run here (${detail.trim()})` }
+    if (/\bENOTCACHED\b|no cached response|cache entry .* (?:not found|missing)/i.test(stderr))
+      return {
+        available: false,
+        reason:
+          `npm cache lacks the fixture's packages; run "npm ci" once in ` +
+          "test/fixtures/profile/npm-eslint-vitest with network",
+      }
+    return { available: false, reason: `npm ci --offline failed (${detail.trim()})` }
   } finally {
     rmSync(copy, { recursive: true, force: true })
   }
 }
 
 /** `cargo` can run only if its toolchain resolves here: rustup proxies fail under another HOME. */
-let cargoUsable: Availability | undefined
 function cargoAvailability(): Availability {
-  if (cargoUsable) return cargoUsable
   const cargo = locate("cargo")
-  if (!cargo) return (cargoUsable = { available: false, reason: "cargo not found on PATH or in its known homes" })
+  if (!cargo) return { available: false, reason: "cargo not found on PATH or in its known homes" }
   const copy = mkdtempSync(join(tmpdir(), "lazers-cargo-probe-"))
   try {
     cpSync(join(here, "cargo-min"), copy, {
@@ -75,14 +99,14 @@ function cargoAvailability(): Availability {
     // Resolves the toolchain and reads the lockfile without touching the network.
     const result = Bun.spawnSync([cargo, "metadata", "--offline", "--locked", "--format-version", "1"], {
       cwd: copy,
-      env: { ...process.env, PATH: `${join(cargo, "..")}:${process.env.PATH ?? ""}` },
+      env: { ...process.env, PATH: toolPath(cargo) },
       stdout: "ignore",
       stderr: "pipe",
       timeout: 120_000,
     })
-    if (result.exitCode === 0) return (cargoUsable = { available: true, reason: "" })
+    if (result.exitCode === 0) return { available: true, reason: "" }
     const detail = result.stderr.toString().split("\n").find((line) => line.trim()) ?? `exit ${result.exitCode}`
-    return (cargoUsable = { available: false, reason: `cargo cannot run here (${detail.trim()})` })
+    return { available: false, reason: `cargo cannot run here (${detail.trim()})` }
   } finally {
     rmSync(copy, { recursive: true, force: true })
   }
