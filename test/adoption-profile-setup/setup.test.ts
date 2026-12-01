@@ -9,11 +9,7 @@ import {
   RetainedSetupProcessTreeUncertainError,
   type RetainedCheckProfile,
 } from "../../src/runner/retained-verification/isolation.ts"
-import {
-  profileDependencyOutputIdentity,
-  runProvenProfileInstalls,
-} from "../../src/runner/retained-verification/profile-dependency-install.ts"
-import { setupReceiptMatches } from "../../src/runner/adoption/profile-setup.ts"
+import { runProvenProfileInstalls } from "../../src/runner/retained-verification/profile-dependency-install.ts"
 import { parseProfile } from "../../src/projects/profile.ts"
 import { adoptionProfileInput } from "../../src/projects/profile-runtime.ts"
 import { activateRevision } from "../../src/projects/profile-store.ts"
@@ -195,59 +191,6 @@ test("adoption setup keeps its pinned profile revision after a newer revision ac
   }
 })
 
-test("setup receipt matching binds success to exact output, workspace and artifact", () => {
-  const f = fixture()
-  try {
-    const outputIdentity = profileDependencyOutputIdentity(f.root)
-    const check = {
-      id: "setup",
-      command: "install",
-      cwd: f.root,
-      artifact: "artifact",
-      inputIdentity: "profile",
-      environmentIdentity: "environment",
-      startedAt: 1,
-      endedAt: 2,
-      exitCode: 0,
-      timedOut: false,
-      stdout: outputIdentity,
-      stderr: "",
-    }
-    const binding = {
-      check,
-      outputIdentity,
-      identity: "profile",
-      environmentIdentity: "environment",
-      checkID: "setup",
-      command: "install",
-      workspace: f.root,
-      artifact: "artifact",
-    }
-    expect(setupReceiptMatches(binding)).toBe(true)
-    expect(setupReceiptMatches({ ...binding, artifact: "other" })).toBe(false)
-    expect(setupReceiptMatches({ ...binding, environmentIdentity: "other" })).toBe(false)
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
-
-test("dependency witness excludes unrelated cache trees but detects relevant nested output changes", () => {
-  const f = fixture()
-  try {
-    const baseline = profileDependencyOutputIdentity(f.root)
-    mkdirSync(join(f.root, ".cache", "bundler", "node_modules"), { recursive: true })
-    writeFileSync(join(f.root, ".cache", "bundler", "node_modules", "noise.js"), "ignored")
-    expect(profileDependencyOutputIdentity(f.root)).toBe(baseline)
-    mkdirSync(join(f.root, "website", "node_modules", "nested-fixture"), { recursive: true })
-    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "resolved")
-    const installed = profileDependencyOutputIdentity(f.root)
-    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "tampered")
-    expect(profileDependencyOutputIdentity(f.root)).not.toBe(installed)
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
-
 const nestedFiles = {
   ".gitignore": "node_modules/\n",
   "website/package.json": JSON.stringify({
@@ -349,13 +292,27 @@ test("TaskRuntime prepares both native adoption workspaces before their authored
   }
 })
 
-test("adoption notices when a passing task check changes installed dependencies in the live runtime", async () => {
+test("adoption continues after a task check changes ignored installed dependencies", async () => {
+  const installs: string[] = []
   const f = adoptionFixture("failed-task", undefined, {
     manualTicks: true,
     committedFiles: nestedFiles,
-    taskCommand:
-      'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
-    combinedCommand: "bun run website/check.cjs",
+    taskChecks: [
+      {
+        id: "populate-output",
+        command:
+          'mkdir -p website/node_modules/ignored-output && printf "module.exports = \\"ready\\"\\n" > website/node_modules/ignored-output/index.js',
+      },
+      {
+        id: "consume-output",
+        command: `cd website && bun -e 'if (require("ignored-output") !== "ready") process.exit(1)'`,
+      },
+    ],
+    combinedCommand: `cd website && bun -e 'if (require("nested-fixture") !== "resolved") process.exit(1)'`,
+    retainedDependencyInstaller: async (input) => {
+      installs.push(input.candidateWorkspace)
+      await runProfileInstall(input)
+    },
   })
   try {
     const { node, attempt } = await strand(f)
@@ -368,13 +325,88 @@ test("adoption notices when a passing task check changes installed dependencies 
       },
       "owner",
     )) as { adoptionID: string }
-    await waitForAdoptionCondition(f, adoption.adoptionID, "adoption settles", () =>
-      ["accepted", "held"].includes(f.store.adoption(adoption.adoptionID)?.state ?? ""),
-    )
+    await waitForAdoptionState(f, adoption.adoptionID, "accepted")
     const row = f.store.adoption(adoption.adoptionID)!
-    expect(row.state).toBe("held")
-    expect(row.hold_reason).toContain("task profile setup output changed")
-    expect(row.combined_workspace).toBeNull()
+    const taskWorkspace = row.task_workspace
+    if (taskWorkspace === null) throw new Error("Adoption task workspace was not persisted")
+    const combinedWorkspace = row.combined_workspace
+    if (combinedWorkspace === null) throw new Error("Adoption combined workspace was not persisted")
+    const checks = ["task", "combined"].flatMap((phase) =>
+      f.store.adoptionChecks(adoption.adoptionID, phase as "task" | "combined"),
+    )
+    expect(checks.map((check) => [check.check_id, JSON.parse(check.receipt!).exitCode])).toEqual([
+      ["populate-output", 0],
+      ["consume-output", 0],
+      ["combined-check", 0],
+    ])
+    expect(checks.map((check) => check.workspace)).toEqual([
+      taskWorkspace,
+      taskWorkspace,
+      combinedWorkspace,
+    ])
+    const setups = f.store
+      .effects(f.planID)
+      .filter((effect) => effect.kind === "adoption-profile-setup")
+    expect(setups.map((effect) => effect.state)).toEqual(["completed", "completed"])
+    expect(setups.map((effect) => JSON.parse(effect.payload).workspace)).toEqual([
+      taskWorkspace,
+      combinedWorkspace,
+    ])
+    expect(installs).toEqual([taskWorkspace, combinedWorkspace])
+  } finally {
+    await f.runtime.stop()
+  }
+})
+
+test("a missing dependency is reported by the authored check without reinstall or setup hold", async () => {
+  const installs: string[] = []
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    committedFiles: nestedFiles,
+    taskChecks: [
+      {
+        id: "remove-dependency",
+        command: "rm -rf website/node_modules/nested-fixture",
+      },
+      {
+        id: "dependency-required",
+        command: `cd website && bun -e 'require("nested-fixture")'`,
+      },
+    ],
+    retainedDependencyInstaller: async (input) => {
+      installs.push(input.candidateWorkspace)
+      await runProfileInstall(input)
+    },
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const adoption = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionState(f, adoption.adoptionID, "held")
+    const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
+    expect(checks.map((check) => [check.check_id, check.state])).toEqual([
+      ["remove-dependency", "completed"],
+      ["dependency-required", "completed"],
+    ])
+    expect(JSON.parse(checks[0]!.receipt!).exitCode).toBe(0)
+    expect(JSON.parse(checks[1]!.receipt!)).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringMatching(/Cannot find (?:module|package) 'nested-fixture'/),
+    })
+    expect(f.store.plan(f.planID)?.reason).toContain("Task verification command failed")
+    const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace
+    if (taskWorkspace === null) throw new Error("Adoption task workspace was not persisted")
+    expect(installs).toEqual([taskWorkspace])
+    expect(
+      f.store.effects(f.planID).filter((effect) => effect.kind === "adoption-profile-setup"),
+    ).toHaveLength(1)
   } finally {
     await f.runtime.stop()
   }
@@ -382,13 +414,14 @@ test("adoption notices when a passing task check changes installed dependencies 
 
 test("reopen keeps the pinned profile and completed task receipt when combined setup is interrupted", async () => {
   let combinedSetupStarted = false
-  const commands: string[][] = []
+  const commands: { workspace: string; command: string[] }[] = []
   const f = adoptionFixture("failed-task", undefined, {
     committedFiles: nestedFiles,
-    taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+    taskCommand:
+      'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
     combinedCommand: "bun run website/check.cjs",
     retainedDependencyInstaller: async (input) => {
-      commands.push(input.command ?? [])
+      commands.push({ workspace: input.candidateWorkspace, command: input.command ?? [] })
       if (input.candidateWorkspace.includes("-combined") && !combinedSetupStarted) {
         combinedSetupStarted = true
         await new Promise<void>((_, reject) => {
@@ -424,11 +457,34 @@ test("reopen keeps the pinned profile and completed task receipt when combined s
     )
     const taskReceipt = f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt
     expect(taskReceipt).toBeTruthy()
+    const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace!
+    const taskSetup = f.store
+      .effects(f.planID)
+      .findLast(
+        (effect) =>
+          effect.kind === "adoption-profile-setup" &&
+          JSON.parse(effect.payload).workspace === taskWorkspace,
+      )!
+    // Older builds persisted an output witness in the successful setup receipt.
+    // The task check has already removed that output, so the witness is stale.
+    const previousBuildReceipt = JSON.parse(taskSetup.receipt!)
+    previousBuildReceipt.setupOutputIdentity = "previous-build-output"
+    previousBuildReceipt.check.stdout = previousBuildReceipt.setupOutputIdentity
+    f.store.atomic((db) =>
+      db
+        .query("UPDATE runner_effects SET receipt=? WHERE id=?")
+        .run(JSON.stringify(previousBuildReceipt), taskSetup.id),
+    )
     await enableAdoptionInstall(f, "false")
     await f.reopen()
     await waitForAdoptionState(f, adoption.adoptionID, "accepted")
     expect(commands.length).toBeGreaterThanOrEqual(3)
-    expect(commands.every((command) => command[2] === installCommand)).toBe(true)
+    expect(commands.every((entry) => entry.command[2] === installCommand)).toBe(true)
+    expect(
+      commands.filter(
+        (entry) => entry.workspace === f.store.adoption(adoption.adoptionID)?.task_workspace,
+      ),
+    ).toHaveLength(1)
     expect(f.store.adoption(adoption.adoptionID)?.input_fingerprint).toBeTruthy()
     expect(f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt).toBe(taskReceipt)
     expect(f.store.attempt(attempt.id)).toEqual(originalAttempt)
@@ -621,6 +677,66 @@ for (const cancelled of [false, true]) {
     }
   })
 }
+
+test("cancelled cleanup preserves unsettled combined setup even without authored checks", async () => {
+  let combinedSetupStarted = false
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    skipCombinedCheck: true,
+    allowUnsettledActivityShutdown: true,
+    retainedDependencyInstaller: async ({ candidateWorkspace, signal }) => {
+      if (!candidateWorkspace.endsWith("-combined")) return
+      combinedSetupStarted = true
+      await new Promise<void>((_, reject) => {
+        const abort = () => reject(new RetainedSetupProcessTreeUncertainError("unobserved setup"))
+        if (signal.aborted) abort()
+        else signal.addEventListener("abort", abort, { once: true })
+      })
+    },
+  })
+  const { node, attempt } = await strand(f)
+  const candidate = await isolatedCandidate(f, node.artifact!)
+  await enableAdoptionInstall(f, "true")
+  const { adoptionID } = (await f.runtime.command(
+    {
+      ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+      candidateWorkspace: candidate.directory,
+    },
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionCondition(
+    f,
+    adoptionID,
+    "combined setup started",
+    () => combinedSetupStarted,
+  )
+  const row = f.store.adoption(adoptionID)!
+  const workspace = row.combined_workspace!
+  // Make the clean phase checkout eligible for removal except for its installer.
+  git(f.root, ["merge", "--ff-only", row.combined_artifact!])
+  await f.runtime.command(
+    {
+      action: "cancel",
+      requestID: "cancel-combined-setup",
+      planID: f.planID,
+      reason: "stop setup",
+    },
+    "owner",
+  )
+  await waitForAdoptionState(f, adoptionID, "cancelled")
+  expect(f.store.adoptionChecks(adoptionID, "combined")).toHaveLength(0)
+  expect(
+    f.store
+      .effects(f.planID)
+      .find(
+        (effect) =>
+          effect.kind === "adoption-profile-setup" &&
+          JSON.parse(effect.payload).workspace === workspace,
+      ),
+  ).toMatchObject({ state: "uncertain" })
+  expect(f.events).not.toContain(`remove:${workspace}`)
+  expect(existsSync(workspace)).toBe(true)
+})
 
 test("TaskRuntime retries a settled partial install without replacing its failed setup receipt", async () => {
   let installAttempts = 0

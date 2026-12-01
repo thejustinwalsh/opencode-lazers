@@ -338,8 +338,8 @@ export class AdoptionExecution {
       if (await gitAsync(workspace, ["ls-files", "-u", "-z"]))
         throw new Error(`Owned adoption worktree has unmerged paths; preserve ${workspace}`)
       const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
-      // A check can temporarily write ignored dependencies. Sample the setup output only
-      // after the check settles, not while it is still writing to its owned workspace.
+      // Inspect Git status only after the authored check settles, not while it is
+      // still writing to its owned workspace.
       if (
         rows.some(
           (row) =>

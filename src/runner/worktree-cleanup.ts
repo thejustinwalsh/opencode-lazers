@@ -21,6 +21,7 @@ import {
 import type { TaskRuntime } from "./runtime.ts"
 import {
   checkSettlementProblem,
+  effectSuperseded,
   errorText,
   isRecord,
   isCommitID,
@@ -175,6 +176,17 @@ export class WorktreeCleanup {
       expectedWorkspace !== workspace
     )
       throw new Error("Adoption worktree is not owned by an accepted adoption; preserve it")
+    // Setup can own the checkout even when this phase declares no checks.
+    const unsettledSetup = this.runtime.store
+      .effects(plan.id)
+      .some(
+        (entry) =>
+          entry.kind === "adoption-profile-setup" &&
+          (["intended", "uncertain", "held"].includes(entry.state) || effectSuperseded(entry)) &&
+          JSON.parse(entry.payload).workspace === workspace,
+      )
+    if (unsettledSetup)
+      throw new Error("Adoption profile setup has not conclusively settled; preserve the worktree")
     const task = this.runtime.store.repository.get(adoption.task_id)
     const checks =
       phase === "task"

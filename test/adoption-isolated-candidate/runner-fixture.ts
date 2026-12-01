@@ -31,7 +31,9 @@ export function fixture(
     taskTiming?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     taskCommand?: string
+    taskChecks?: { id: string; command: string }[]
     combinedCommand?: string
+    skipCombinedCheck?: boolean
     combinedCheckID?: string
     committedFiles?: Record<string, string>
     retainedDependencyInstaller?: RetainedDependencyInstaller
@@ -90,19 +92,21 @@ export function fixture(
     proposal.objective = "Verify an adopted committed descendant"
     proposal.writeScope = ["result.txt"]
     proposal.protectedScope = ["unauthorized-worker.txt"]
-    proposal.verification = [
-      {
-        id: "task-check",
-        command: authoredTaskCommand,
-        timeoutMs: 60_000,
-        ...options.taskTiming,
-      },
-    ]
+    proposal.verification = (
+      options.taskChecks ?? [{ id: "task-check", command: authoredTaskCommand }]
+    ).map((check) => ({
+      ...check,
+      ...(options.taskChecks && mode === "failed-task"
+        ? { command: `test "$(cat result.txt)" = good && ${check.command}` }
+        : {}),
+      timeoutMs: 60_000,
+      ...options.taskTiming,
+    }))
     proposal.acceptance = [
       {
         id: "task-result",
         assertion: "The task result satisfies its fresh check",
-        evidence: [{ kind: "verification", verificationID: "task-check" }],
+        evidence: [{ kind: "verification", verificationID: proposal.verification[0]!.id }],
       },
     ]
     if (sharedAssertionID) proposal.acceptance[0]!.id = sharedAssertionID
@@ -127,7 +131,9 @@ export function fixture(
     {
       id: sharedAssertionID ?? "combined-result",
       assertion: "The reviewed combined artifact contains the repaired result",
-      evidence: [{ kind: "verification" as const, verificationID: combinedCheckID }],
+      evidence: options.skipCombinedCheck
+        ? []
+        : [{ kind: "verification" as const, verificationID: combinedCheckID }],
     },
   ]
   const events: string[] = []
@@ -362,7 +368,9 @@ export function fixture(
     ],
     dependencies: [],
     integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
-    verification: [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
+    verification: options.skipCombinedCheck
+      ? []
+      : [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
