@@ -136,6 +136,8 @@ export type WorkerInstruction = {
 export type WorktreeLocationRetirement =
   "evicted" | "not-loaded" | "active-session" | "current-location" | "unavailable"
 /** All host uncertainty is an error. null means authoritative not-found only. */
+export type WorkerPlacementObservation = { moveID?: string; problem?: string }
+
 export interface RunnerHost {
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
@@ -226,14 +228,19 @@ export interface RunnerHost {
     sessionID: string
     workspace: string
   }): Promise<void>
-  /** Place the assigned worker before prompt intent. False means the native move is pending. */
+  /** Place the exact worker and check its definition before prompt intent. Pending keeps the reservation. */
   prepareWorkerAgent?(input: {
     sessionID: string
     directory: string
     attemptID: string
     model: ModelPolicy
     moveIfNeeded: boolean
-  }): Promise<boolean | void>
+    placement: {
+      previous?: WorkerPlacementObservation
+      /** Persist before sending; false means the attempt no longer owns the reservation. */
+      record(observation: WorkerPlacementObservation): boolean
+    }
+  }): Promise<"pending" | void>
   prompt(input: {
     sessionID: string
     id: string

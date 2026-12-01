@@ -742,6 +742,91 @@ test("an effective native definition refusal holds before any worker prompt inte
   ])
 })
 
+test("pending worker placement does not block another plan's dispatch or idle settlement", async () => {
+  const f = fixture({
+    startOnly: true,
+    commit: true,
+    delayed: true,
+    independent: true,
+    fallowReview: "off",
+  })
+  const [placing, finishing] = f.tasks
+  const dispatching = f.createTask("c", "c.txt")
+  const draft = (task: typeof dispatching, priority: number) =>
+    f.store.submit({ ...f.inputFor([task], { requestID: task.id }), priority }, "owner").planID
+  const pendingPlan = draft(placing!, 1)
+  const finishPlan = draft(finishing!, 2)
+  const dispatchPlan = draft(dispatching, 3)
+  let landed = false
+  let moves = 0
+  f.host.prepareWorkerAgent = async (input) => {
+    const worker = f.sessions.get(input.sessionID)!
+    if (!f.store.attempts(pendingPlan).some(({ id }) => id === input.attemptID)) return
+    if (!input.placement.previous) {
+      worker.directory = f.root
+      expect(input.placement.record({})).toBe(true)
+      moves++
+      expect(input.placement.record({ moveID: "msg_exact_placement" })).toBe(true)
+    }
+    if (!landed) return "pending"
+    expect(input.placement.previous?.moveID).toBe("msg_exact_placement")
+    worker.directory = input.directory
+  }
+  await runPlan(f, finishPlan, "admit-finishing")
+  await f.runtime.tick()
+  const finishingAttempt = f.store.attempts(finishPlan)[0]!
+  f.completeWorker(finishingAttempt.session_id)
+  await runPlan(f, pendingPlan, "admit-placing")
+  await runPlan(f, dispatchPlan, "admit-dispatching")
+  await f.runtime.tick()
+
+  const attempt = f.store.attempts(pendingPlan)[0]!
+  const placementEffects = () =>
+    f.store
+      .effects(pendingPlan)
+      .filter(({ kind }) => ["scope-instruction", "prompt"].includes(kind))
+  expect(attempt.state).toBe("preparing")
+  expect(placementEffects()).toEqual([])
+  expect(f.store.latestTransition(finishPlan, finishing!.id, "VERIFY")).toBeDefined()
+  expect(f.store.attempts(dispatchPlan)[0]?.state).toBe("running")
+  await f.runtime.stop()
+  f.store.releaseLease(f.runtime.owner)
+
+  const restarted = new TaskRuntime(f.store, f.host, "project", undefined, { fallowReview: "off" })
+  const registration = sharedScheduler.register(
+    schedulerProjectKey(f.repository.path, f.root, "project"),
+    { intervalMs: 60_000, run: () => restarted.tick() },
+  )
+  try {
+    await registration.runNow()
+    expect(moves).toBe(1)
+    expect(placementEffects()).toEqual([])
+    landed = true
+    await registration.runNow()
+    await registration.runNow()
+    expect(f.store.attempts(pendingPlan)).toMatchObject([
+      {
+        id: attempt.id,
+        session_id: attempt.session_id,
+        message_id: attempt.message_id,
+        state: "running",
+      },
+    ])
+    expect(placementEffects().map(({ kind, state }) => [kind, state])).toEqual([
+      ["scope-instruction", "completed"],
+      ["prompt", "completed"],
+    ])
+    expect(f.events.filter((event) => event === `prompt:${attempt.message_id}`)).toHaveLength(1)
+    expect(
+      f.events.filter((event) => event === `instruction:lazers-scope-${attempt.id}`),
+    ).toHaveLength(1)
+    expect(moves).toBe(1)
+  } finally {
+    await registration.dispose()
+    await restarted.stop()
+  }
+})
+
 test("a route removed after admission blocks dispatch before creating a worker", async () => {
   const f = fixture({
     shared: true,

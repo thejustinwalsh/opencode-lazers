@@ -49,10 +49,11 @@ test("a worker awaiting native placement leaves another worker's checks runnable
   ).planID
   let placementPending = true
   f.host.prepareWorkerAgent = async ({ attemptID }) => {
-    return (
-      !placementPending ||
-      !f.store.attempts(placingPlan).some((attempt) => attempt.id === attemptID)
+    if (
+      placementPending &&
+      f.store.attempts(placingPlan).some((attempt) => attempt.id === attemptID)
     )
+      return "pending"
   }
   await runPlan(f)
   await runPlan(f, placingPlan, "run-pending-placement")

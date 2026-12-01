@@ -23,6 +23,7 @@ import type {
   NativeProviderFailure,
   RunnerHostMessage,
   RunnerHost,
+  WorkerPlacementObservation,
   WorktreeLocationRetirement,
 } from "./host.ts"
 import type { ModelPolicy } from "./schema.ts"
@@ -154,6 +155,98 @@ async function placeNativeSession(
   if (located.location.directory !== input.directory || !input.matches(located))
     throw new Error(input.locationError)
   return sessionID
+}
+
+async function workerPlacementInventory(client: NativeInboxClient, sessionID: string) {
+  const inbox = await client.session.inbox.list({ sessionID })
+  const active = await client.session.active()
+  if (!Array.isArray(inbox) || !active || typeof active !== "object" || Array.isArray(active))
+    throw new Error("Native worker placement inventory is unavailable")
+  return { inbox, active }
+}
+
+function queuedWorkerMove(
+  inbox: Awaited<ReturnType<typeof workerPlacementInventory>>["inbox"],
+  session: NativeSessionInfo,
+  directory: string,
+) {
+  const [move, conflicting] = inbox.filter((entry) => entry.type === "move")
+  if (
+    !conflicting &&
+    move?.sessionID === session.id &&
+    move.payload.projectID === session.projectID &&
+    move.payload.location.directory === directory
+  )
+    return move.id
+}
+
+/** Observe or admit one native placement without waiting for the foreground runner to stop. */
+async function prepareWorkerPlacement(
+  ctx: Plugin.Context,
+  inventory: () => ReturnType<typeof workerPlacementInventory>,
+  input: Parameters<NonNullable<RunnerHost["prepareWorkerAgent"]>>[0],
+  matches: (session: NativeSessionInfo) => boolean,
+): Promise<"ready" | "pending"> {
+  const sessionID = Session.ID.make(input.sessionID)
+  const { placement } = input
+  let previous = placement.previous
+  const record = (observation: WorkerPlacementObservation) => {
+    if (!placement.record(observation)) return false
+    previous = observation
+    return true
+  }
+  const unresolved = (problem: string) => {
+    record({ ...(previous?.moveID ? { moveID: previous.moveID } : {}), problem })
+    return "pending" as const
+  }
+  const rememberQueuedMove = (moveID: string | undefined) => {
+    if (!moveID || (previous?.moveID && previous.moveID !== moveID)) return
+    if (previous?.moveID === moveID && previous.problem === undefined) return
+    record({ moveID })
+  }
+  const read = async () => {
+    const { inbox, active } = await inventory()
+    const current = await Effect.runPromise(ctx.session.get({ sessionID }))
+    if (!matches(current))
+      throw new Error("Worker definition check target is not the exact assigned session and route")
+    rememberQueuedMove(queuedWorkerMove(inbox, current, input.directory))
+    if (inbox.length || Object.hasOwn(active, sessionID)) return "pending"
+    return current.location.directory === input.directory ? "ready" : "unplaced"
+  }
+  try {
+    const before = await read()
+    if (before !== "unplaced") return before
+    if (previous)
+      return unresolved(
+        "Native placement is not confirmed and the worker is outside its assigned worktree",
+      )
+    // The pinned move endpoint does not accept an input ID or return one. Record the intent
+    // first, then retain the host-created ID if queued. Missing evidence never authorizes replay.
+    if (!record({})) return "pending"
+    await Effect.runPromise(
+      ctx.session.move({ sessionID, directory: AbsolutePath.make(input.directory) }),
+    )
+    return (await read()) === "ready" ? "ready" : "pending"
+  } catch (error) {
+    if (!previous || isNativePlacementRefusal(error)) throw error
+    return unresolved(
+      safeText(`Native placement read or admission failed: ${String(error)}`, privacyStats()),
+    )
+  }
+}
+
+/** These pinned move errors are raised before an inbox entry is admitted. */
+function isNativePlacementRefusal(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    [
+      "Session.DestinationNotFoundError",
+      "Session.DestinationNotDirectoryError",
+      "Session.DestinationUnavailableError",
+    ].includes(String(error._tag))
+  )
 }
 
 type AttemptPromptInput = {
@@ -1523,38 +1616,28 @@ export function nativeHost(
       const agent = policy && attemptWorkerAgent(policy)
       if (!agent)
         throw new Error("Native worker definition check requires the exact assigned agent")
-      const sessionID = Session.ID.make(input.sessionID)
-      const readAssignedSession = async () => {
-        const session = await Effect.runPromise(ctx.session.get({ sessionID }))
-        if (!promptMatchesAttempt(session, input, ctx.location.project.id, policy))
-          throw new Error(
-            "Worker definition check target is not the exact assigned session and route",
-          )
-        return session
-      }
-      if ((await readAssignedSession()).location.directory !== input.directory) {
-        if (!input.moveIfNeeded)
-          throw new Error("Retained worker is not in its assigned worktree; refusing to move it")
-        const client = await connectedClient()
-        const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
-        if ((await readAssignedSession()).location.directory !== input.directory) {
-          // OpenCode applies admitted moves at its own boundary. The move/idle event wakes the
-          // scheduler; waiting for the session here would stop reconciliation of every plan.
-          if (
-            !inbox.some(
-              (entry) =>
-                entry.type === "move" && entry.payload.location.directory === input.directory,
-            )
-          )
-            await Effect.runPromise(
-              ctx.session.move({ sessionID, directory: AbsolutePath.make(input.directory) }),
-            )
-          return false
+      const matches = (session: NativeSessionInfo) =>
+        promptMatchesAttempt(session, input, ctx.location.project.id, policy)
+      if (input.moveIfNeeded) {
+        const inventory = async () => {
+          const client = await connectedClient()
+          return runNative(client, () => workerPlacementInventory(client, input.sessionID))
         }
+        if ((await prepareWorkerPlacement(ctx, inventory, input, matches)) === "pending")
+          return "pending"
+      } else {
+        await placeNativeSession(ctx, {
+          sessionID: input.sessionID,
+          directory: input.directory,
+          matches,
+          identityError:
+            "Worker definition check target is not the exact assigned session and route",
+          locationError: "Worker definition check target is not in its assigned worktree",
+          unmovableError: "Retained worker is not in its assigned worktree; refusing to move it",
+        })
       }
-      if (!isWorkerAgent(agent))
-        await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
-      return true
+      if (isWorkerAgent(agent)) return
+      await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
     },
     async prompt(input) {
       const attemptPolicy =

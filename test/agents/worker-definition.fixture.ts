@@ -13,6 +13,10 @@ import { WorkerAgentWorktreeSetup } from "../../src/runner/agents/worktree-setup
 import { RunnerStore } from "../../src/runner/store.ts"
 import { TaskRepository } from "../../src/storage.ts"
 import { validProposal } from "../proposal.ts"
+import {
+  embeddedPlacementDependencies,
+  prepareEmbeddedWorker,
+} from "../runner/native-placement.fixture.ts"
 
 const root = realpathSync(process.argv[2]!)
 const project = join(root, "project")
@@ -220,7 +224,12 @@ try {
     assert.equal((await read(directory)).system, system)
   }
   await waitFor(project, "canonical-1")
-  const host = nativeHost(ctx, repository, undefined, setup)
+  const host = nativeHost(
+    ctx,
+    repository,
+    embeddedPlacementDependencies(sdk, ctx.app.version),
+    setup,
+  )
   const staleSource = join(root, "stale")
   mkdirSync(staleSource)
   config(staleSource, "stale-worktree-system", "deny")
@@ -258,7 +267,7 @@ try {
     attemptID,
   })
   const binding = { sessionID, directory: workspace, attemptID, model, moveIfNeeded: true }
-  const prepare = host.prepareWorkerAgent!
+  const prepare = prepareEmbeddedWorker(sdk, host.prepareWorkerAgent!)
   const assertEffectiveDefinition = async (system: string) => {
     const actual = await read(workspace)
     const canonical = await read(project)

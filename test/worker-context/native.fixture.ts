@@ -13,6 +13,10 @@ import { installRequiredDatabase } from "../../src/storage/installation/required
 import { workerScopeKey } from "../../src/runner/scope-narrowing/native-entry.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { validProposal } from "../proposal.ts"
+import {
+  embeddedPlacementDependencies,
+  prepareEmbeddedWorker,
+} from "../runner/native-placement.fixture.ts"
 
 const root = process.argv[2]!
 const project = join(root, "project")
@@ -214,7 +218,7 @@ try {
   await put(legacy.key, legacy.text)
   await put(`${key}-user`, "USER-ENTRY")
   await put("other-plugin", "OTHER-ENTRY")
-  let host = nativeHost(ctx, repository)
+  let host = nativeHost(ctx, repository, embeddedPlacementDependencies(sdk, ctx.app.version))
   let lose = true
   const uncertain = nativeHost(
     {
@@ -263,11 +267,25 @@ try {
   // Leave the proven legacy entry for the late-update lost-removal exercise.
   const initial = { ...base, key, text: "INITIAL-SCOPE" }
   await assert.rejects(host.updateInstruction(initial), /not the owned worker attempt/)
-  await host.prepareWorkerAgent!({ sessionID, directory, attemptID, model, moveIfNeeded: true })
+  await prepareEmbeddedWorker(
+    sdk,
+    host.prepareWorkerAgent!,
+  )({
+    sessionID,
+    directory,
+    attemptID,
+    model,
+    moveIfNeeded: true,
+  })
   assert.equal(
     (await Effect.runPromise(ctx.session.get({ sessionID }))).location.directory,
     directory,
   )
+  const placement = await Effect.runPromise(
+    sdk.message.list({ sessionID, type: "location-switched", limit: 2 }),
+  )
+  assert.equal(placement.data.length, 1, "one native move was delivered")
+  assert.equal(calls, 0, "native placement does not invoke a model")
   await put(legacy.key, "USER-CHANGED-LEGACY")
   await host.updateInstruction(initial)
   await host.prompt({

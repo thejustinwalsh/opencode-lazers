@@ -16,6 +16,9 @@ import type { StartupSettlement } from "./startup-settlement.ts"
 import type { VerificationReview } from "./verification-review.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+import type { WorkerPlacementObservation } from "./host.ts"
+
+const placementEvent = "WORKER_PLACEMENT_OBSERVED"
 
 /** What `WorkerPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type WorkerPreparationDeps = {
@@ -142,16 +145,60 @@ export class WorkerPreparation {
     })
     return adopted
   }
-  private async prepareNativeWorkerAgent(plan: PlanRow, attempt: AttemptRow, retained: boolean) {
+  private placementJournal(plan: PlanRow, attempt: AttemptRow, fence: number) {
+    const identity = {
+      attemptID: attempt.id,
+      sessionID: attempt.session_id,
+      directory: attempt.workspace,
+    }
+    const previous = this.store.latestTransition<WorkerPlacementObservation & typeof identity>(
+      plan.id,
+      attempt.task_id,
+      placementEvent,
+    )
+    return {
+      previous:
+        previous?.attemptID === identity.attemptID &&
+        previous.sessionID === identity.sessionID &&
+        previous.directory === identity.directory
+          ? previous
+          : undefined,
+      record: (observation: WorkerPlacementObservation) =>
+        this.store.fenced(this.owner, fence, () => {
+          const current = this.store.attempts(plan.id).find(({ id }) => id === attempt.id)
+          if (
+            this.store.plan(plan.id)?.state !== "running" ||
+            current?.state !== "preparing" ||
+            current.session_id !== identity.sessionID ||
+            current.workspace !== identity.directory ||
+            current.message_id !== attempt.message_id
+          )
+            return false
+          this.store.recordOnce(plan.id, attempt.task_id, placementEvent, {
+            ...identity,
+            ...observation,
+          })
+          return true
+        }),
+    }
+  }
+
+  private async prepareNativeWorkerAgent(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    retained: boolean,
+    fence: number,
+  ) {
     try {
-      const placed = await this.host.prepareWorkerAgent?.({
+      const placement = await this.host.prepareWorkerAgent?.({
         sessionID: attempt.session_id,
         directory: attempt.workspace,
         attemptID: attempt.id,
         model: attemptModel(this.store, attempt),
         moveIfNeeded: !retained,
+        placement: this.placementJournal(plan, attempt, fence),
       })
-      return placed !== false
+      return placement !== "pending"
     } catch (error) {
       this.hold(plan, errorText(error))
       return false
@@ -198,7 +245,7 @@ export class WorkerPreparation {
     if (!(await this.retainedPromptAllowed(plan, attempt, repair))) return false
     // Native children inherit their parent's location. Place the owned session before writing
     // the first scope entry; delivery refuses to mutate a session in a different checkout.
-    if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(repair)))) return false
+    if (!(await this.prepareNativeWorkerAgent(plan, attempt, Boolean(repair), fence))) return false
     if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return false
     await prepareScopeInstruction(this.core, attempt, fence, {
       effect: this.effect,
