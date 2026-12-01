@@ -57,6 +57,7 @@ describe("task proposals", () => {
     }
     expect(requirements.required).not.toContain("policyReference")
     expect(requirements.properties.skills.description).toContain("Optional skill suggestions")
+    expect(requirements.properties.skills.description).toContain("suggestions are optional")
     const { policyReference: _legacyPolicy, ...withoutPolicy } = validProposal().requirements
     const proposalWithoutPolicy = TaskProposalSchema.parse({
       ...validProposal(),
@@ -70,6 +71,10 @@ describe("task proposals", () => {
       "legacy-name",
       "sqlite — Reuse the atomic write helper.",
     ])
+    expect(TaskProposalSchema.parse({
+      ...validProposal(),
+      requirements: { ...validProposal().requirements, skills: [] },
+    }).requirements.skills).toEqual([])
     expect(
       TaskProposalSchema.parse({
         ...validProposal(),

@@ -375,6 +375,19 @@ export async function run(mode: "pinned" | "target" | "windowed") {
           "Show recorded verification timing precisely" &&
         container.querySelectorAll(".lazers-trajectory-check-marker").length > 0,
     )
+    // Only the Trajectory and Tasks sources are read: no snapshot, no captured history.
+    const sources = new Set(calls.map((call) => call.source))
+    expect([...sources].sort()).toEqual(
+      [
+        TASK_SOURCES.schedule,
+        TASK_SOURCES.currentActivity,
+        TRAJECTORY_SOURCES.attempts,
+        TRAJECTORY_SOURCES.effort,
+        TRAJECTORY_SOURCES.events,
+        TRAJECTORY_SOURCES.transcript,
+      ].sort(),
+    )
+    expect(calls.find((call) => call.source === TASK_SOURCES.currentActivity)?.window).toBe(2)
     if (mode === "windowed") {
       // 300 calls: the timeline window holds the latest rows, not all of them.
       const marks = () =>
@@ -395,17 +408,6 @@ export async function run(mode: "pinned" | "target" | "windowed") {
       await until(() => marks().has(earliest))
       return
     }
-    // Only the Trajectory and Tasks sources are read: no snapshot, no captured history.
-    const sources = new Set(calls.map((call) => call.source))
-    expect([...sources].sort()).toEqual(
-      [
-        TASK_SOURCES.schedule,
-        TRAJECTORY_SOURCES.attempts,
-        TRAJECTORY_SOURCES.effort,
-        TRAJECTORY_SOURCES.events,
-        TRAJECTORY_SOURCES.transcript,
-      ].sort(),
-    )
     // The timeline window is the rows in view plus slop; the effort and the header are one row.
     expect(calls.find((call) => call.source === TRAJECTORY_SOURCES.effort)?.window).toBe(1)
     expect(
