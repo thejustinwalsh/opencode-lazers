@@ -10,9 +10,24 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 test("Radar inventory controls navigate each source independently", async () => {
   const dom = new Window({ url: "http://localhost" })
   for (const name of [
-    "window", "document", "Node", "Element", "HTMLElement", "SVGElement", "Document",
-    "DocumentFragment", "Text", "Event", "MouseEvent", "MutationObserver", "customElements",
-    "navigator", "location", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame",
+    "window",
+    "document",
+    "Node",
+    "Element",
+    "HTMLElement",
+    "SVGElement",
+    "Document",
+    "DocumentFragment",
+    "Text",
+    "Event",
+    "MouseEvent",
+    "MutationObserver",
+    "customElements",
+    "navigator",
+    "location",
+    "getComputedStyle",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
   ]) {
     Object.defineProperty(globalThis, name, {
       configurable: true,
@@ -46,10 +61,15 @@ test("Radar inventory controls navigate each source independently", async () => 
     expect(container.querySelector('[aria-label="Radar inventory pages"]')?.textContent).toContain(
       "assignments: 40 shown",
     )
-    expect((container.querySelector('[aria-label="Previous sessions"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(
+      (container.querySelector('[aria-label="Previous sessions"]') as HTMLButtonElement).disabled,
+    ).toBe(true)
     ;(container.querySelector('[aria-label="Next assignments"]') as HTMLButtonElement).click()
     ;(container.querySelector('[aria-label="Next sessions"]') as HTMLButtonElement).click()
-    expect(slides).toEqual([["assignments", 40], ["sessions", 40]])
+    expect(slides).toEqual([
+      ["assignments", 40],
+      ["sessions", 40],
+    ])
     dispose()
   } finally {
     await rm(directory, { recursive: true, force: true })
