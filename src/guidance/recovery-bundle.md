@@ -21,3 +21,8 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   verification. Resume retained work or replace it and update its dependencies.
   Ask through the native question tool when a product decision or unavailable access
   blocks both paths.
+- For an explicitly reviewed descendant, `adopt-descendant` may bind
+  `candidateWorkspace` to its exact registered native checkout. Fresh task and
+  combined checks run in owned temporary worktrees; the caller's candidate and a
+  dirty plan home remain untouched. Omitting `candidateWorkspace` keeps the
+  legacy clean-plan-home requirement.

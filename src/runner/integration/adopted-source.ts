@@ -17,6 +17,10 @@ export type AdoptionIntegrationQualification = {
   originalArtifact: string
   descendantCommit: string
   combinedArtifact: string
+  candidateWorkspace?: string
+  candidateBranch?: string
+  candidateTree?: string
+  candidateIndex?: string
   taskCheckFingerprint: string
   combinedCheckFingerprint: string
 }
@@ -28,6 +32,11 @@ type AdoptionEvent = {
   descendantCommit?: unknown
   targetBranch?: unknown
   landingHead?: unknown
+  candidateWorkspace?: unknown
+  candidateBranch?: unknown
+  candidateCommit?: unknown
+  candidateTree?: unknown
+  candidateIndex?: unknown
   reason?: unknown
   taskChecks?: unknown
   combinedChecks?: unknown
@@ -187,6 +196,12 @@ function acceptedAdoptionEvent(
     event.descendantCommit !== adoption.descendant_commit ||
     event.targetBranch !== adoption.target_branch ||
     event.landingHead !== adoption.landing_head ||
+    event.candidateWorkspace !== (adoption.candidate_workspace || undefined) ||
+    (adoption.candidate_workspace &&
+      (event.candidateBranch !== adoption.target_branch ||
+        event.candidateCommit !== adoption.descendant_commit ||
+        event.candidateTree !== adoption.candidate_tree ||
+        event.candidateIndex !== (adoption.candidate_index || adoption.candidate_tree))) ||
     event.reason !== adoption.reason
   )
     return undefined
@@ -281,6 +296,14 @@ export function adoptedIntegrationSource(
       originalArtifact: context.attempt.artifact!,
       descendantCommit: adoption.descendant_commit,
       combinedArtifact: adoption.combined_artifact,
+      ...(adoption.candidate_workspace
+        ? {
+            candidateWorkspace: adoption.candidate_workspace,
+            candidateBranch: adoption.target_branch,
+            candidateTree: adoption.candidate_tree,
+            candidateIndex: adoption.candidate_index || adoption.candidate_tree,
+          }
+        : {}),
       taskCheckFingerprint: fingerprint(checks.taskChecks),
       combinedCheckFingerprint: fingerprint(checks.combinedChecks),
     },
