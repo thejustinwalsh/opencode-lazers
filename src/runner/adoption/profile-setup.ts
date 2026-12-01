@@ -43,21 +43,6 @@ type SetupRuntime = {
 }
 
 type TaskRuntimeStore = import("../runtime.ts").TaskRuntime["store"]
-const setupOutputWitnesses = new WeakMap<object, Map<string, string>>()
-
-function setupOutputWitness(runtime: SetupRuntime, effectID: string, workspace: string): string {
-  let witnesses = setupOutputWitnesses.get(runtime)
-  if (!witnesses) {
-    witnesses = new Map()
-    setupOutputWitnesses.set(runtime, witnesses)
-  }
-  let identity = witnesses.get(effectID)
-  if (!identity) {
-    identity = profileDependencyOutputIdentity(workspace)
-    witnesses.set(effectID, identity)
-  }
-  return identity
-}
 
 type SetupInput = {
   runtime: SetupRuntime
@@ -84,39 +69,30 @@ function setupDescriptor(input: SetupInput, profile: RetainedCheckProfile, revis
     installs: profile.installs,
   })
   const check = { id: "adoption-profile-setup", command: fingerprint(profile.installs) }
-  const receiptPath = join(
-    input.runtime.dataDirectory,
-    "receipts",
-    "adoptions",
-    input.adoption.id,
-    `${input.phase}-profile-setup.json`,
-  )
   return {
     environmentIdentity,
     identity,
     payload: {
+      adoptionID: input.adoption.id,
       workspace: input.workspace,
       artifact: input.artifact,
       identity,
-      setupKey: identity,
-      retry: 0,
-      receiptPath,
+      environmentIdentity,
       check,
     },
     check,
-    receiptPath,
   }
 }
 
 function matchingSetupEffect(
   runtime: SetupRuntime,
   planID: string,
-  setupKey: string,
+  workspace: string,
 ): EffectRow | undefined {
   return runtime.store.effects(planID).findLast((effect) => {
     if (effect.kind !== "adoption-profile-setup") return false
     try {
-      return (JSON.parse(effect.payload) as { setupKey?: string }).setupKey === setupKey
+      return (JSON.parse(effect.payload) as { workspace?: string }).workspace === workspace
     } catch {
       return false
     }
@@ -126,8 +102,8 @@ function matchingSetupEffect(
 export function setupReceiptMatches(input: {
   check: RunnerCheckReceipt
   outputIdentity: string
-  currentOutputIdentity?: string
   identity: string
+  environmentIdentity: string
   checkID: string
   command: string
   workspace: string
@@ -135,20 +111,19 @@ export function setupReceiptMatches(input: {
 }): boolean {
   const { check } = input
   return (
-    input.outputIdentity ===
-      (input.currentOutputIdentity ?? profileDependencyOutputIdentity(input.workspace)) &&
     check.id === input.checkID &&
     check.command === input.command &&
     check.cwd === input.workspace &&
     check.artifact === input.artifact &&
     check.inputIdentity === input.identity &&
+    check.environmentIdentity === input.environmentIdentity &&
     checkSucceeded(check) &&
-    checkResourcesSettled(check)
+    checkResourcesSettled(check) &&
+    input.outputIdentity === profileDependencyOutputIdentity(input.workspace)
   )
 }
 
 function completedSetupMatches(
-  runtime: SetupRuntime,
   effect: EffectRow,
   descriptor: ReturnType<typeof setupDescriptor>,
   workspace: string,
@@ -160,14 +135,13 @@ function completedSetupMatches(
       setupOutputIdentity?: string
     }
     const check = envelope.check
-    const currentOutputIdentity = setupOutputWitness(runtime, effect.id, workspace)
     return Boolean(
       check &&
       setupReceiptMatches({
         check,
         outputIdentity: envelope.setupOutputIdentity ?? check.stdout,
-        currentOutputIdentity,
         identity: descriptor.identity,
+        environmentIdentity: descriptor.environmentIdentity,
         checkID: descriptor.check.id,
         command: descriptor.check.command,
         workspace,
@@ -184,6 +158,7 @@ function startSetupActivity(
   effect: EffectRow,
   profile: RetainedCheckProfile,
   descriptor: ReturnType<typeof setupDescriptor>,
+  receiptPath: string,
 ) {
   const { runtime, plan, adoption, phase, workspace, artifact, fence } = input
   const activityIdentity = { effectID: effect.id, payload: effect.payload }
@@ -237,7 +212,7 @@ function startSetupActivity(
         })
         if (signal.aborted || !input.isLive())
           throw new Error("Adoption profile setup was cancelled")
-        const setupOutputIdentity = setupOutputWitness(runtime, effect.id, workspace)
+        const setupOutputIdentity = profileDependencyOutputIdentity(workspace)
         const receipt: RunnerCheckReceipt = {
           ...receiptBase,
           endedAt: Date.now(),
@@ -246,7 +221,7 @@ function startSetupActivity(
           stdout: setupOutputIdentity,
           stderr: "",
         }
-        await writeCheckReceipt(descriptor.receiptPath, receipt)
+        await writeCheckReceipt(receiptPath, receipt)
         runtime.receipt(effect, { check: receipt, setupOutputIdentity }, fence)
         return receipt
       } catch (error) {
@@ -299,12 +274,22 @@ function failSetup(input: SetupInput, effect: EffectRow, error: unknown, fence: 
 export async function prepareAdoptionProfile(
   input: SetupInput,
 ): Promise<{ profile?: RetainedCheckProfile; revisionID: number } | undefined> {
+  // An installer can change ignored inputs used to resolve its own command (e.g. bun.lock).
+  // Reconcile ownership by checkout before resolving any new command.
+  const prior = matchingSetupEffect(input.runtime, input.plan.id, input.workspace)
+  if (prior && ["intended", "uncertain", "held"].includes(prior.state)) {
+    const activityIdentity = { effectID: prior.id, payload: prior.payload }
+    if (input.runtime.checkActivity(prior.id, activityIdentity)?.state === "running")
+      return undefined
+    await input.runtime.reconcileEffect(prior, input.fence)
+    return undefined
+  }
   const { profile, revisionID } = input.runtime.adoptionProfile(input.adoption.id, input.workspace)
-  if (!profile?.installs.length) return { profile, revisionID }
-  const descriptor = setupDescriptor(input, profile, revisionID)
-  const prior = matchingSetupEffect(input.runtime, input.plan.id, descriptor.identity)
+  const descriptor = profile?.installs.length
+    ? setupDescriptor(input, profile, revisionID)
+    : undefined
   if (prior?.state === "completed") {
-    if (completedSetupMatches(input.runtime, prior, descriptor, input.workspace, input.artifact))
+    if (descriptor && completedSetupMatches(prior, descriptor, input.workspace, input.artifact))
       return { profile, revisionID }
     input.hold(
       `Adoption ${input.phase} profile setup output changed; preserve ${input.workspace}`,
@@ -313,25 +298,27 @@ export async function prepareAdoptionProfile(
     )
     return undefined
   }
-  if (prior && ["intended", "uncertain", "held"].includes(prior.state)) {
-    const activityIdentity = { effectID: prior.id, payload: prior.payload }
-    if (input.runtime.checkActivity(prior.id, activityIdentity)?.state === "running")
-      return undefined
-    await input.runtime.reconcileEffect(prior, input.fence)
-    return undefined
-  }
+  if (!profile || !descriptor) return { profile, revisionID }
   const retry =
     prior?.state === "failed"
       ? ((JSON.parse(prior.payload) as { retry?: number }).retry ?? 0) + 1
       : 0
+  const receiptPath = join(
+    input.runtime.dataDirectory,
+    "receipts",
+    "adoptions",
+    input.adoption.id,
+    "profile-setup",
+    `${input.phase}-${retry}.json`,
+  )
   const effect = input.runtime.effect(
     input.plan.id,
     input.adoption.task_id,
     null,
     "adoption-profile-setup",
-    { ...descriptor.payload, retry },
+    { ...descriptor.payload, retry, receiptPath },
     input.fence,
   )
-  startSetupActivity(input, effect, profile, descriptor)
+  startSetupActivity(input, effect, profile, descriptor, receiptPath)
   return undefined
 }

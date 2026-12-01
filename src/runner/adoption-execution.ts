@@ -337,12 +337,29 @@ export class AdoptionExecution {
         throw new Error(`Owned adoption worktree changed; preserve ${workspace}`)
       if (await gitAsync(workspace, ["ls-files", "-u", "-z"]))
         throw new Error(`Owned adoption worktree has unmerged paths; preserve ${workspace}`)
+      const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
+      // A check can temporarily write ignored dependencies. Sample the setup output only
+      // after the check settles, not while it is still writing to its owned workspace.
+      if (
+        rows.some(
+          (row) =>
+            this.runtime.checkActivity(`adoption:${adoption.id}:${phase}:${row.check_id}`, {
+              adoptionID: adoption.id,
+              phase,
+              checkID: row.check_id,
+              inputFingerprint: row.input_fingerprint,
+              workspace: row.workspace,
+              artifact: row.artifact,
+              receiptPath: row.receipt_path,
+            })?.state === "running",
+        )
+      )
+        return undefined
       if (await gitAsync(workspace, ["status", "--porcelain", "--untracked-files=all"])) {
         const declaredChecks =
           phase === "task"
             ? this.runtime.store.repository.get(adoption.task_id)?.proposal.verification
             : PlanInput.parse(JSON.parse(plan.body)).verification
-        const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
         const exactReceiptExists = (check: TaskProposal["verification"][number]) => {
           const row = rows.find((candidate) => candidate.check_id === check.id)
           if (!row) return false
@@ -376,26 +393,6 @@ export class AdoptionExecution {
           declaredChecks.length === rows.length &&
           declaredChecks.every(exactReceiptExists),
         )
-        const checkIsRunning = rows.some((row) => {
-          const check = declaredChecks?.find((candidate) => candidate.id === row.check_id)
-          if (!check) return false
-          const activityIdentity = {
-            adoptionID: adoption.id,
-            phase,
-            checkID: check.id,
-            inputFingerprint: row.input_fingerprint,
-            workspace: row.workspace,
-            artifact: row.artifact,
-            receiptPath: row.receipt_path,
-          }
-          return (
-            this.runtime.checkActivity(
-              `adoption:${adoption.id}:${phase}:${check.id}`,
-              activityIdentity,
-            )?.state === "running"
-          )
-        })
-        if (checkIsRunning && !allChecksHaveReceipts) return undefined
         if (!allChecksHaveReceipts)
           throw new Error(`Owned adoption worktree changed; preserve ${workspace}`)
       }

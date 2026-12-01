@@ -8,6 +8,7 @@ import { fingerprint } from "../identity.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
+import { checkSucceeded } from "./checks.ts"
 import { protectedPaths } from "./scope.ts"
 import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
@@ -24,8 +25,7 @@ type AdoptionSetupEffectPayload = {
   workspace: string
   artifact: string
   identity: string
-  setupKey: string
-  retry: number
+  environmentIdentity?: string
   receiptPath: string
   check: { id: string; command: string }
 }
@@ -177,16 +177,26 @@ export class EffectReconciliation {
     payload: AdoptionSetupEffectPayload,
     fence: number,
   ): Promise<boolean> {
-    if (await this.reconcileCheckEffect(effect, payload, fence)) return true
     const activityIdentity = { effectID: effect.id, payload: effect.payload }
     const activity = this.checkActivity(effect.id, activityIdentity)
+    if (activity?.state === "running") return true
 
     const summary = activity?.summary as { settlementProblem?: string } | undefined
     if (activity?.state === "completed" && summary?.settlementProblem !== undefined) {
       // Keep the durable effect uncertain. A typed installer-tree failure is not a retryable
       // setup failure and cannot authorize workspace cleanup.
-      return false
+      throw new Error(summary.settlementProblem)
     }
+    const check = readCheckReceipt(payload)
+    if (
+      check &&
+      checkSucceeded(check) &&
+      (payload.environmentIdentity === undefined ||
+        check.environmentIdentity === payload.environmentIdentity) &&
+      (await this.checkReceiptMatchesEffect(effect, payload, check))
+    )
+      return this.settleMatchedCheck(effect, check, fence, activityIdentity)
+
     // A settled, cancelled installer may have left partial dependencies. Record that run as
     // failed, then let adoption create a fresh effect; never replay over a live/unknown writer.
     if (activity?.state === "completed" && summary && summary.settlementProblem === undefined) {

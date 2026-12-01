@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checkEnvironment } from "../../src/runner/checks.ts"
@@ -217,6 +217,7 @@ test("setup receipt matching binds success to exact output, workspace and artifa
       check,
       outputIdentity,
       identity: "profile",
+      environmentIdentity: "environment",
       checkID: "setup",
       command: "install",
       workspace: f.root,
@@ -224,6 +225,7 @@ test("setup receipt matching binds success to exact output, workspace and artifa
     }
     expect(setupReceiptMatches(binding)).toBe(true)
     expect(setupReceiptMatches({ ...binding, artifact: "other" })).toBe(false)
+    expect(setupReceiptMatches({ ...binding, environmentIdentity: "other" })).toBe(false)
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }
@@ -262,7 +264,7 @@ const nestedFiles = {
   "website/check.cjs": 'if (require("nested-fixture") !== "resolved") process.exit(7)\n',
 }
 
-async function enableAdoptionInstall(f: ReturnType<typeof adoptionFixture>, install: string) {
+async function enableAdoptionInstall(f: ReturnType<typeof adoptionFixture>, install?: string) {
   const { key } = await registerProject(f.repository, {
     directory: f.root,
     opencodeProjectID: "project",
@@ -282,7 +284,7 @@ async function enableAdoptionInstall(f: ReturnType<typeof adoptionFixture>, inst
     proofs: [
       {
         key: "install:0",
-        command: install,
+        command: install ?? "bun install --ignore-scripts --no-save --no-progress",
         outcome: "proven",
         exitCode: 0,
         timedOut: false,
@@ -302,6 +304,7 @@ test("TaskRuntime prepares both native adoption workspaces before their authored
     committedFiles: nestedFiles,
     taskCommand: command,
     combinedCommand,
+    combinedCheckID: "profile-setup",
   })
   try {
     const { node, attempt } = await strand(f)
@@ -326,11 +329,52 @@ test("TaskRuntime prepares both native adoption workspaces before their authored
     ).toBe(true)
     expect(f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.state).toBe("completed")
     expect(f.store.adoptionChecks(adoption.adoptionID, "combined")[0]?.state).toBe("completed")
+    const combinedSetup = f.store.effects(f.planID).find((effect) => {
+      return (
+        effect.kind === "adoption-profile-setup" &&
+        JSON.parse(effect.payload).workspace === adopted.combined_workspace
+      )
+    })!
+    const setupReceipt = JSON.parse(
+      readFileSync(JSON.parse(combinedSetup.payload).receiptPath, "utf8"),
+    )
+    expect(setupReceipt).toEqual(JSON.parse(combinedSetup.receipt!).check)
     expect({
       candidate: git(directory, ["rev-parse", "HEAD"]),
       home: git(f.root, ["rev-parse", "HEAD"]),
       attempt: git(attempt.workspace, ["rev-parse", "HEAD"]),
     }).toEqual(before)
+  } finally {
+    await f.runtime.stop()
+  }
+})
+
+test("adoption notices when a passing task check changes installed dependencies in the live runtime", async () => {
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    committedFiles: nestedFiles,
+    taskCommand:
+      'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
+    combinedCommand: "bun run website/check.cjs",
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const adoption = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionCondition(f, adoption.adoptionID, "adoption settles", () =>
+      ["accepted", "held"].includes(f.store.adoption(adoption.adoptionID)?.state ?? ""),
+    )
+    const row = f.store.adoption(adoption.adoptionID)!
+    expect(row.state).toBe("held")
+    expect(row.hold_reason).toContain("task profile setup output changed")
+    expect(row.combined_workspace).toBeNull()
   } finally {
     await f.runtime.stop()
   }
@@ -471,7 +515,7 @@ for (const cancelled of [false, true]) {
     const f = adoptionFixture("failed-task", undefined, {
       manualTicks: true,
       allowUnsettledActivityShutdown: true,
-      committedFiles: nestedFiles,
+      committedFiles: { ...nestedFiles, ".gitignore": "node_modules/\n/bun.lock\n" },
       taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
       combinedCommand: "bun run website/check.cjs",
       retainedDependencyInstaller: async (input) => {
@@ -497,7 +541,7 @@ for (const cancelled of [false, true]) {
     try {
       const { node, attempt } = await strand(f)
       const candidate = await isolatedCandidate(f, node.artifact!)
-      await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+      await enableAdoptionInstall(f)
       const adoption = (await f.runtime.command(
         {
           ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
@@ -555,6 +599,11 @@ for (const cancelled of [false, true]) {
       })
       expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
       expect(installAttempts).toBe(1)
+      // A possibly live installer can still write ignored files. This lockfile
+      // changes the resolved default install argv without changing Git status.
+      writeFileSync(join(workspace, "bun.lock"), "partial installer output")
+      await f.runtime.tick()
+      expect(installAttempts).toBe(1)
       await f.reopen()
       await waitForAdoptionCondition(f, adoption.adoptionID, "reopened uncertainty retained", () =>
         f.store
@@ -565,6 +614,7 @@ for (const cancelled of [false, true]) {
       )
       expect(existsSync(workspace)).toBe(true)
       expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+      await f.runtime.tick()
       expect(installAttempts).toBe(1)
     } finally {
       releaseFailure()

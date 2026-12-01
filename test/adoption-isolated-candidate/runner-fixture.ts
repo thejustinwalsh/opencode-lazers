@@ -32,6 +32,7 @@ export function fixture(
     verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     taskCommand?: string
     combinedCommand?: string
+    combinedCheckID?: string
     committedFiles?: Record<string, string>
     retainedDependencyInstaller?: RetainedDependencyInstaller
     allowUnsettledActivityShutdown?: boolean
@@ -83,6 +84,7 @@ export function fixture(
   const graphCommand =
     options.combinedCommand ??
     `if [ -f '${graphGate}' ]; then printf started > '${graphStarted}'; while [ ! -f '${graphRelease}' ]; do sleep 0.01; done; fi; printf x >> '${graphLog}'; test "$(cat result.txt)" = good`
+  const combinedCheckID = options.combinedCheckID ?? "combined-check"
   const task = (() => {
     const proposal = validProposal()
     proposal.objective = "Verify an adopted committed descendant"
@@ -125,7 +127,7 @@ export function fixture(
     {
       id: sharedAssertionID ?? "combined-result",
       assertion: "The reviewed combined artifact contains the repaired result",
-      evidence: [{ kind: "verification" as const, verificationID: "combined-check" }],
+      evidence: [{ kind: "verification" as const, verificationID: combinedCheckID }],
     },
   ]
   const events: string[] = []
@@ -360,7 +362,7 @@ export function fixture(
     ],
     dependencies: [],
     integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
-    verification: [{ id: "combined-check", command: graphCommand, timeoutMs: 5000 }],
+    verification: [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
