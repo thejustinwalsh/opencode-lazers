@@ -12,6 +12,10 @@ The [retained fixture repair](fixture-repair-20261201.md) records subsequent
 Architect-authorized bootstrap, recovery, lifetime and native-fixture corrections.
 The subsequent [exact assembled diagnostic](assembled-e59a21d0.md) retains all
 70 remaining failure identities and both standalone errors without truncation.
+The [scoped fixture follow-up](scoped-fixtures-20261201.md) records 111 passing
+fixture checks, the repaired SSR harness, the causal Automata repair and its
+deterministic regressions, and preservation of colliding archive output. Broad qualification is
+still failed; no live observation is inferred from those checks.
 
 ## Installed archive, 2026-11-30
 
