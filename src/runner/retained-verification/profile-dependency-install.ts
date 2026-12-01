@@ -1,4 +1,7 @@
+import { lstatSync, readdirSync } from "node:fs"
 import type { Stats } from "node:fs"
+import { join, relative } from "node:path"
+import { fingerprint } from "../../identity.ts"
 import { stageCandidateDependencies } from "./dependency-staging.ts"
 import type { RetainedCheckProfile, RetainedDependencyInstaller } from "./isolation.ts"
 
@@ -74,4 +77,30 @@ export async function runProvenProfileInstalls(input: {
       command: entry.source === "profile" ? ["/bin/sh", "-c", entry.command] : entry.argv,
     })
   }
+}
+
+/** A small witness that profile-created dependency outputs still exist in this exact checkout. */
+export function profileDependencyOutputIdentity(workspace: string): string {
+  const directories = [workspace]
+  const outputs: Array<{ path: string; device: number; inode: number; entries: string[] }> = []
+  while (directories.length) {
+    const directory = directories.pop()!
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === ".git" || entry.name === "node_modules") continue
+      directories.push(join(directory, entry.name))
+    }
+    const dependencies = join(directory, "node_modules")
+    try {
+      const stat = lstatSync(dependencies)
+      outputs.push({
+        path: relative(workspace, dependencies),
+        device: stat.dev,
+        inode: stat.ino,
+        entries: stat.isDirectory() ? readdirSync(dependencies).sort() : [],
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
+  }
+  return fingerprint(outputs.sort((left, right) => left.path.localeCompare(right.path)))
 }

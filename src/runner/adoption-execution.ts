@@ -15,7 +15,10 @@ import type { CheckRunProfile } from "../projects/profile-runtime.ts"
 import { checkEnvironment } from "./checks.ts"
 import { runProfileInstall } from "./retained-verification/isolation.ts"
 import type { RetainedCheckProfile } from "./retained-verification/isolation.ts"
-import { runProvenProfileInstalls } from "./retained-verification/profile-dependency-install.ts"
+import {
+  profileDependencyOutputIdentity,
+  runProvenProfileInstalls,
+} from "./retained-verification/profile-dependency-install.ts"
 import {
   artifactUnchanged,
   checkResourcesSettled,
@@ -24,6 +27,7 @@ import {
   gitAsync,
   runDeclaredCheck,
   verificationEnvironmentIdentity,
+  writeCheckReceipt,
 } from "./artifacts.ts"
 import { schedulingConflict } from "./scheduling-selection.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
@@ -688,26 +692,73 @@ export class AdoptionExecution {
     adoption: AdoptionRow,
     phase: "task" | "combined",
     workspace: string,
+    artifact: string,
     fence: number,
   ) {
     const { profile, revisionID } = this.runtime.adoptionProfile(adoption.id, workspace)
     if (!profile?.installs.length) return { profile, revisionID }
-    const payload = {
+    const profileCheck = this.runtime.checkProfile(revisionID)
+    const environmentIdentity = verificationEnvironmentIdentity(profileCheck?.identity)
+    const identity = fingerprint({
       adoptionID: adoption.id,
       phase,
       workspace,
+      artifact: this.runtime.store.treeRef(artifact),
       profileRevisionID: profile.revisionID,
-    }
-    const prior = this.runtime.store.effects(plan.id).find((effect) => {
-      if (effect.kind !== "verify:adoption-profile-setup") return false
+      environmentIdentity,
+      installs: profile.installs,
+    })
+    const receiptPath = join(
+      this.runtime.dataDirectory,
+      "receipts",
+      "adoptions",
+      adoption.id,
+      `${phase}-profile-setup.json`,
+    )
+    const check = { id: "adoption-profile-setup", command: fingerprint(profile.installs) }
+    const payload = { workspace, artifact, identity, receiptPath, check }
+    const prior = this.runtime.store.effects(plan.id).findLast((effect) => {
+      if (effect.kind !== "adoption-profile-setup") return false
       try {
         return JSON.stringify(JSON.parse(effect.payload)) === JSON.stringify(payload)
       } catch {
         return false
       }
     })
-    if (prior?.state === "completed") return { profile, revisionID }
+    if (prior?.state === "completed") {
+      try {
+        const envelope = JSON.parse(prior.receipt ?? "{}") as {
+          check?: RunnerCheckReceipt
+          setupOutputIdentity?: string
+        }
+        const outputIdentity = profileDependencyOutputIdentity(workspace)
+        if (
+          (envelope.setupOutputIdentity ?? envelope.check?.stdout) === outputIdentity &&
+          envelope.check?.id === check.id &&
+          envelope.check.command === check.command &&
+          envelope.check.cwd === workspace &&
+          envelope.check.artifact === artifact &&
+          envelope.check.inputIdentity === identity &&
+          checkSucceeded(envelope.check) &&
+          checkResourcesSettled(envelope.check)
+        )
+          return { profile, revisionID }
+      } catch {
+        // A completed setup with unreadable or changed outputs must not authorize checks.
+      }
+      this.holdAdoption(
+        plan,
+        adoption.id,
+        `Adoption ${phase} profile setup output changed; preserve ${workspace}`,
+        "held",
+        fence,
+      )
+      return undefined
+    }
     if (prior && ["intended", "uncertain", "held"].includes(prior.state)) {
+      const activityIdentity = { effectID: prior.id, payload: prior.payload }
+      if (this.runtime.checkActivity(prior.id, activityIdentity)?.state === "running")
+        return undefined
       await this.runtime.reconcileEffect(prior, fence)
       return undefined
     }
@@ -715,58 +766,113 @@ export class AdoptionExecution {
       plan.id,
       adoption.task_id,
       null,
-      "verify:adoption-profile-setup",
+      "adoption-profile-setup",
       payload,
       fence,
     )
-    try {
-      const environment = checkEnvironment(
-        {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          BUN_INSTALL: process.env.BUN_INSTALL,
-          LANG: process.env.LANG,
-          LC_ALL: process.env.LC_ALL,
-          TZ: process.env.TZ,
-          CI: process.env.CI,
-          ...Object.fromEntries(
-            profile.profile.env.flatMap((name) =>
-              process.env[name] === undefined ? [] : [[name, process.env[name]!]],
-            ),
+    const activityIdentity = { effectID: effect.id, payload: effect.payload }
+    const environment = checkEnvironment(
+      {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        BUN_INSTALL: process.env.BUN_INSTALL,
+        LANG: process.env.LANG,
+        LC_ALL: process.env.LC_ALL,
+        TZ: process.env.TZ,
+        CI: process.env.CI,
+        ...Object.fromEntries(
+          profile.profile.env.flatMap((name) =>
+            process.env[name] === undefined ? [] : [[name, process.env[name]!]],
           ),
-        },
-        profile.profile.toolchains,
-      )
-      await runProvenProfileInstalls({
-        profile,
-        candidateWorkspace: workspace,
-        environment,
-        signal: new AbortController().signal,
-        install: this.runtime.retainedDependencyInstaller ?? runProfileInstall,
-      })
-      if (!this.adoptionIsLive(adoption.id)) return undefined
-      this.runtime.receipt(effect, { ...payload, installed: true }, fence)
-      return { profile, revisionID }
-    } catch (error) {
-      this.runtime.store.fenced(this.runtime.owner, fence, (db) =>
-        db
-          .query(
-            "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=? AND state IN ('intended','uncertain','held')",
-          )
-          .run(
-            JSON.stringify({ ...payload, error: errorText(error), installed: false }),
-            effect.id,
-          ),
-      )
-      this.holdAdoption(
-        plan,
-        adoption.id,
-        `Adoption profile setup failed (${phase}): ${errorText(error)}`,
-        "held",
-        fence,
-      )
-      return undefined
-    }
+        ),
+      },
+      profile.profile.toolchains,
+    )
+    this.runtime.startCheckActivity({
+      id: effect.id,
+      identity: activityIdentity,
+      metadata: {
+        kind: "effect",
+        projectDirectory: this.runtime.directory,
+        planID: plan.id,
+        effectID: effect.id,
+        adoptionID: adoption.id,
+        phase,
+        activityID: effect.id,
+      },
+      run: async (signal) => {
+        const startedAt = Date.now()
+        const receiptBase = {
+          id: check.id,
+          command: check.command,
+          cwd: workspace,
+          artifact,
+          inputIdentity: identity,
+          environmentIdentity,
+          startedAt,
+        }
+        try {
+          await runProvenProfileInstalls({
+            profile,
+            candidateWorkspace: workspace,
+            environment,
+            signal,
+            install: this.runtime.retainedDependencyInstaller ?? runProfileInstall,
+          })
+          if (signal.aborted || !this.adoptionIsLive(adoption.id))
+            throw new Error("Adoption profile setup was cancelled")
+          const setupOutputIdentity = profileDependencyOutputIdentity(workspace)
+          const receipt: RunnerCheckReceipt = {
+            ...receiptBase,
+            endedAt: Date.now(),
+            exitCode: 0,
+            timedOut: false,
+            stdout: setupOutputIdentity,
+            stderr: "",
+          }
+          await writeCheckReceipt(receiptPath, receipt)
+          this.runtime.receipt(effect, { check: receipt, setupOutputIdentity }, fence)
+          return receipt
+        } catch (error) {
+          if (!signal.aborted) {
+            this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
+              const changed = db
+                .query(
+                  "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=? AND state IN ('intended','uncertain','held')",
+                )
+                .run(
+                  JSON.stringify({ error: errorText(error), setup: payload, installed: false }),
+                  effect.id,
+                ).changes
+              if (changed)
+                this.runtime.store.record(plan.id, adoption.task_id, "EFFECT_FAILED", {
+                  effectID: effect.id,
+                  kind: effect.kind,
+                  error: errorText(error),
+                })
+            })
+            this.holdAdoption(
+              plan,
+              adoption.id,
+              `Adoption profile setup failed (${phase}): ${errorText(error)}`,
+              "pending",
+              fence,
+            )
+          }
+          return {
+            ...receiptBase,
+            endedAt: Date.now(),
+            exitCode: null,
+            timedOut: false,
+            aborted: true,
+            stopCause: "cancelled",
+            stdout: "",
+            stderr: errorText(error),
+          }
+        }
+      },
+    })
+    return undefined
   }
 
   async advanceAdoption(plan: PlanRow, initial: AdoptionRow, fence: number) {
@@ -793,6 +899,7 @@ export class AdoptionExecution {
       adoption,
       "task",
       taskWorkspace,
+      adoption.descendant_commit,
       fence,
     )
     if (!taskSetup || !this.adoptionIsLive(adoption.id)) return
@@ -851,6 +958,7 @@ export class AdoptionExecution {
       adoption,
       "combined",
       combinedWorkspace,
+      adoption.combined_artifact,
       fence,
     )
     if (!combinedSetup || !this.adoptionIsLive(adoption.id)) return
