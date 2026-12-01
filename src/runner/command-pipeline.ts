@@ -256,6 +256,7 @@ export class CommandPipeline {
       store: this.store,
       plan,
       command,
+      projectID: this.core.projectID,
       directory,
       head: proof.head,
       before: managedTargetIntegration?.targetBeforeRevision,

@@ -33,7 +33,10 @@ import { forgetVerificationActivity, verificationActivityKey } from "./verificat
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText } from "./runtime-helpers.ts"
-import { sameVerificationCheckIdentity } from "./runtime-helpers.ts"
+import {
+  adoptionCheckInputMatches as matchesAdoptionCheckInput,
+  adoptionCheckReceiptMatches as matchesAdoptionCheckReceipt,
+} from "./integration/adoption-check-evidence.ts"
 
 export class AdoptionExecution {
   constructor(
@@ -448,14 +451,7 @@ export class AdoptionExecution {
     row: AdoptionCheckRow,
     check: TaskProposal["verification"][number],
   ): boolean {
-    return (
-      receipt.id === check.id &&
-      receipt.command === check.command &&
-      receipt.cwd === row.workspace &&
-      this.runtime.store.sameArtifact(receipt.artifact, row.artifact) &&
-      this.runtime.store.sameArtifact(receipt.inputIdentity, row.artifact) &&
-      receipt.environmentIdentity === row.environment_identity
-    )
+    return matchesAdoptionCheckReceipt(this.runtime.store, receipt, row, check)
   }
 
   adoptionCheckInputMatches(
@@ -466,41 +462,15 @@ export class AdoptionExecution {
     workspace: string,
     artifact: string,
   ): boolean {
-    try {
-      const recordedCheck = JSON.parse(row.check_json) as unknown
-      // 309cfc6 fingerprints predate the separate authoredCheck field.
-      const identity = {
-        adoptionID: adoption.id,
-        adoptionInputFingerprint: adoption.input_fingerprint,
-        phase,
-        check: recordedCheck,
-        workspace,
-        artifact,
-        environmentIdentity: row.environment_identity,
-      }
-      const legacyInputFingerprint = fingerprint(identity)
-      const currentInputFingerprint = fingerprint({
-        ...identity,
-        authoredCheck: check,
-      })
-      // v2 hashes the candidate's tree, so a rewritten commit keeps its receipt.
-      const treeInputFingerprint = `${FINGERPRINT_V2_PREFIX}${fingerprint({
-        ...identity,
-        artifact: this.runtime.store.treeRef(artifact),
-        authoredCheck: check,
-      })}`
-      return (
-        row.check_id === check.id &&
-        row.workspace === workspace &&
-        this.runtime.store.sameArtifact(row.artifact, artifact) &&
-        sameVerificationCheckIdentity(recordedCheck, check) &&
-        (row.input_fingerprint === legacyInputFingerprint ||
-          row.input_fingerprint === currentInputFingerprint ||
-          row.input_fingerprint === treeInputFingerprint)
-      )
-    } catch {
-      return false
-    }
+    return matchesAdoptionCheckInput(
+      this.runtime.store,
+      adoption,
+      row,
+      phase,
+      check,
+      workspace,
+      artifact,
+    )
   }
 
   private async runAdoptionChecks(

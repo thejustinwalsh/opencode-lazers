@@ -56,6 +56,7 @@ function integrationParticipants(
   store: RunnerStore,
   taskIDs: readonly string[],
   selectedAttempts: ReadonlyMap<string, string>,
+  projectID: string,
 ): IntegrationReviewParticipant[] {
   const sources = integrationTaskSources(store, taskIDs, selectedAttempts)
   return taskIDs.map((taskID) => {
@@ -64,6 +65,7 @@ function integrationParticipants(
       sources.get(taskID),
       taskID,
       selectedAttempts.get(taskID),
+      projectID,
     )
     return {
       taskID,
@@ -71,6 +73,9 @@ function integrationParticipants(
       artifact: source.artifact,
       // Preserve the established null-participant identity of adopted candidates.
       baseCommit: source.attemptID ? source.baseCommit : null,
+      ...(source.adoptionQualification
+        ? { adoptionQualification: source.adoptionQualification }
+        : {}),
     }
   })
 }
@@ -144,6 +149,7 @@ export async function prepareIntegrationReview(
     store,
     taskIDs,
     selectedReviewAttempts(input, taskIDs),
+    projectID,
   )
   const accepted = taskID
     ? participants.find((participant) => participant.taskID === taskID)!.artifact

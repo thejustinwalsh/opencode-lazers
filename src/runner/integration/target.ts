@@ -122,6 +122,7 @@ function acceptedManagedSource(
     taskID,
     preparation.input.command.integrationAttempts?.find((choice) => choice.taskID === taskID)
       ?.attemptID,
+    preparation.input.projectID,
   )
 }
 
