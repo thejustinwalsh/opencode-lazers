@@ -236,9 +236,6 @@ export async function prepareAdoptionProfile(
     return undefined
   }
   const { profile, revisionID } = input.runtime.adoptionProfile(input.adoption.id, input.workspace)
-  const descriptor = profile?.installs.length
-    ? setupDescriptor(input, profile, revisionID)
-    : undefined
   if (prior?.state === "completed") {
     if (completedSetupMatches(prior, input.adoption, input.workspace))
       return { profile, revisionID }
@@ -249,7 +246,8 @@ export async function prepareAdoptionProfile(
     )
     return undefined
   }
-  if (!profile || !descriptor) return { profile, revisionID }
+  if (!profile?.installs.length) return { profile, revisionID }
+  const descriptor = setupDescriptor(input, profile, revisionID)
   const retry =
     prior?.state === "failed"
       ? ((JSON.parse(prior.payload) as { retry?: number }).retry ?? 0) + 1

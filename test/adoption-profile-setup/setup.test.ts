@@ -389,20 +389,17 @@ test("a missing dependency is reported by the authored check without reinstall o
       },
       "owner",
     )) as { adoptionID: string }
-    await waitForAdoptionCondition(f, adoption.adoptionID, "both authored checks recorded", () => {
-      const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
-      return (
-        checks.length === 2 &&
-        checks[1]?.state === "completed" &&
-        JSON.parse(checks[1]?.receipt ?? "{}").exitCode !== 0
-      )
-    })
+    await waitForAdoptionState(f, adoption.adoptionID, "held")
     const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
     expect(checks.map((check) => [check.check_id, check.state])).toEqual([
       ["remove-dependency", "completed"],
       ["dependency-required", "completed"],
     ])
-    expect(JSON.parse(checks[1]!.receipt!).exitCode).not.toBe(0)
+    expect(JSON.parse(checks[0]!.receipt!).exitCode).toBe(0)
+    expect(JSON.parse(checks[1]!.receipt!)).toMatchObject({
+      exitCode: 1,
+      stderr: expect.stringContaining("Cannot find module 'nested-fixture'"),
+    })
     expect(f.store.plan(f.planID)?.reason).toContain("Task verification command failed")
     const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace
     if (taskWorkspace === null) throw new Error("Adoption task workspace was not persisted")
@@ -468,13 +465,15 @@ test("reopen keeps the pinned profile and completed task receipt when combined s
           effect.kind === "adoption-profile-setup" &&
           JSON.parse(effect.payload).workspace === taskWorkspace,
       )!
-    const previousBuildPayload = JSON.parse(taskSetup.payload)
-    expect(previousBuildPayload).not.toHaveProperty("phase")
-    expect(previousBuildPayload.artifact).toBe(candidate.commit)
+    // Older builds persisted an output witness in the successful setup receipt.
+    // The task check has already removed that output, so the witness is stale.
+    const previousBuildReceipt = JSON.parse(taskSetup.receipt!)
+    previousBuildReceipt.setupOutputIdentity = "previous-build-output"
+    previousBuildReceipt.check.stdout = previousBuildReceipt.setupOutputIdentity
     f.store.atomic((db) =>
       db
-        .query("UPDATE runner_effects SET payload=? WHERE id=?")
-        .run(JSON.stringify(previousBuildPayload), taskSetup.id),
+        .query("UPDATE runner_effects SET receipt=? WHERE id=?")
+        .run(JSON.stringify(previousBuildReceipt), taskSetup.id),
     )
     await enableAdoptionInstall(f, "false")
     await f.reopen()
