@@ -719,7 +719,7 @@ function recordRetainedQualification(
   attempt: NonNullable<ReturnType<RunnerStore["attempt"]>>,
   artifact: string,
   state: "accepted" | "failed",
-  createdAt = Date.now(),
+  createdAt: number,
 ) {
   const plan = f.store.plan(f.planID)!
   const operation = RetainedVerificationSchema.parse({
@@ -752,22 +752,34 @@ function recordRetainedQualification(
     createdAt,
     updatedAt: createdAt,
   })
-  f.store.atomic((db) =>
-    db
-      .query(
-        `INSERT INTO runner_retained_verifications(
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_retained_verifications(
            id,project_directory,plan_id,task_id,state,payload,cleanup_pending
          ) VALUES(?,?,?,?,?,?,0)`,
-      )
-      .run(
-        operation.id,
-        operation.projectDirectory,
-        operation.planID,
-        operation.taskID,
-        operation.state,
-        JSON.stringify(operation),
-      ),
-  )
+    ).run(
+      operation.id,
+      operation.projectDirectory,
+      operation.planID,
+      operation.taskID,
+      operation.state,
+      JSON.stringify(operation),
+    )
+    f.store.record(f.planID, f.task.id, "RETAINED_VERIFICATION_REQUESTED", {
+      operationID: operation.id,
+      taskRevision: operation.taskRevision,
+      attemptID: operation.attemptID,
+      artifact,
+      owner: operation.owner,
+      requestID: operation.id,
+    })
+    const request = f.store.latestTransitionEntry(
+      f.planID,
+      f.task.id,
+      "RETAINED_VERIFICATION_REQUESTED",
+    )!
+    db.query("UPDATE runner_transitions SET created_at=? WHERE id=?").run(createdAt, request.id)
+  })
   return operation
 }
 
@@ -999,7 +1011,7 @@ test("an accepted adoption stays reviewable after switching to another registere
   expect(f.store.plan(f.planID)?.state).toBe("integrated")
 })
 
-test("the newest retained qualification takes precedence over adoption history", async () => {
+test("later retained requests take precedence after a clock rollback", async () => {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
   const candidate = landCandidate(f, node.artifact!)
@@ -1010,21 +1022,12 @@ test("the newest retained qualification takes precedence over adoption history",
   await waitForAdoptionState(f, requested.adoptionID, "accepted")
 
   const adoption = f.store.adoption(requested.adoptionID)!
-  const taskCheck = f.store.adoptionChecks(adoption.id, "task")[0]!
-  f.store.atomic((db) =>
-    db
-      .query(
-        `UPDATE runner_adoption_checks SET input_fingerprint=?
-         WHERE adoption_id=? AND phase='task' AND check_id=?`,
-      )
-      .run("stale-adoption-check-input", adoption.id, taskCheck.check_id),
-  )
   const retained = recordRetainedQualification(
     f,
     attempt,
     candidate,
     "accepted",
-    Math.max(Date.now(), adoption.created_at + 1),
+    adoption.created_at - 1,
   )
   const source = integrationTaskSources(f.store, [f.task.id], new Map()).get(f.task.id)!
   const qualified = acceptedIntegrationSource(
@@ -1037,25 +1040,64 @@ test("the newest retained qualification takes precedence over adoption history",
   expect(qualified.qualification?.operationID).toBe(retained.id)
   expect(qualified.adoptionQualification).toBeUndefined()
 
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_adoption_checks SET input_fingerprint=? WHERE adoption_id=?")
-      .run(taskCheck.input_fingerprint, adoption.id),
-  )
-  const failedRetained = RetainedVerificationSchema.parse({
-    ...retained,
-    state: "failed",
-    failureReason: "The newest retained check failed",
-    updatedAt: Date.now(),
-  })
-  f.store.atomic((db) =>
-    db
-      .query("UPDATE runner_retained_verifications SET state=?,payload=? WHERE id=?")
-      .run("failed", JSON.stringify(failedRetained), retained.id),
-  )
+  recordRetainedQualification(f, attempt, candidate, "failed", adoption.created_at - 2)
   expect(() =>
     acceptedIntegrationSource(f.store, source, f.task.id, undefined, f.runtime.projectID),
   ).toThrow("no current accepted retained qualification or descendant adoption")
+})
+
+test("a later accepted adoption wins a clock tie and ignores older adoption timestamps", async () => {
+  const f = fixture("failed-task")
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const command = adoptionCommand(f, attempt.id, node.artifact!, candidate)
+  const earlier = (await f.runtime.command(
+    { ...command, requestID: "earlier-adoption" },
+    "owner",
+  )) as {
+    adoptionID: string
+  }
+  f.store.cancelAdoptions(f.planID, "Fixture: previous request stopped")
+  const timestamp = Date.now()
+  const retained = recordRetainedQualification(f, attempt, candidate, "accepted", timestamp)
+  const requested = (await f.runtime.command(command, "owner")) as { adoptionID: string }
+  await waitForAdoptionState(f, requested.adoptionID, "accepted")
+  const request = f.store.latestTransitionEntry(
+    f.planID,
+    f.task.id,
+    "DESCENDANT_ADOPTION_REQUESTED",
+  )!
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_adoptions SET created_at=? WHERE id=?").run(
+      timestamp,
+      requested.adoptionID,
+    )
+    db.query("UPDATE runner_transitions SET created_at=? WHERE id=?").run(timestamp, request.id)
+  })
+
+  const source = integrationTaskSources(f.store, [f.task.id], new Map()).get(f.task.id)!
+  const resolve = () =>
+    acceptedIntegrationSource(f.store, source, f.task.id, undefined, f.runtime.projectID)
+  expect(resolve().adoptionQualification?.adoptionID).toBe(requested.adoptionID)
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_adoptions SET created_at=? WHERE id=?")
+      .run(timestamp + 1, earlier.adoptionID),
+  )
+  expect(resolve().adoptionQualification?.adoptionID).toBe(requested.adoptionID)
+
+  // The matching operation ID under another task cannot establish order for this task.
+  const event = "RETAINED_VERIFICATION_REQUESTED"
+  const entry = f.store.latestTransitionEntry(f.planID, f.task.id, event)!
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_transitions SET task_id=NULL WHERE id=?").run(entry.id),
+  )
+  expect(resolve).toThrow("Cannot prove current qualification request order")
+  // Nor can the right task's latest request name a different operation (even if an older
+  // transition has the ID we want).
+  f.store.record(f.planID, f.task.id, event, { operationID: retained.id })
+  f.store.record(f.planID, f.task.id, event, { operationID: crypto.randomUUID() })
+  expect(resolve).toThrow("Cannot prove current qualification request order")
 })
 
 test("adoption evidence is rechecked at review staging and transactionally at landing", async () => {
@@ -1139,9 +1181,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     before: undefined,
   })
   expect("problem" in landing).toBe(false)
-  updateCheck(taskCheck, "input_fingerprint", "stale-adoption-check-input")
-
-  expect(() =>
+  const land = () =>
     f.store.atomic((db) =>
       recordIntegration(
         f.store,
@@ -1156,8 +1196,14 @@ test("adoption evidence is rechecked at review staging and transactionally at la
         f.runtime.projectID,
         landing,
       ),
-    ),
-  ).toThrow("no current accepted descendant adoption qualification")
+    )
+  updateCheck(taskCheck, "input_fingerprint", "stale-adoption-check-input")
+  expect(land).toThrow("no current accepted descendant adoption qualification")
+  updateCheck(taskCheck, "input_fingerprint", taskCheck.input_fingerprint)
+
+  // Even a valid replacement cannot land under preflight facts for the adoption.
+  recordRetainedQualification(f, attempt, candidate, "accepted", adoption.created_at - 1)
+  expect(land).toThrow("Accepted task source changed while its Auditor review was being proven")
   expect(f.store.plan(f.planID)).toMatchObject({ state: "accepted", artifact: candidate })
   expect(f.store.latestTransition(f.planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
   expect(new IntegrationReviewStore(f.repository).get(review.id)?.state).toBe("reported")

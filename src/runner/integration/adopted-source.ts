@@ -39,7 +39,7 @@ function invalidAdoption(taskID: string): never {
   )
 }
 
-function latestAdoption(
+export function latestCandidateAdoption(
   store: RunnerStore,
   source: IntegrationTaskSource,
 ): AdoptionRow | undefined {
@@ -48,11 +48,14 @@ function latestAdoption(
       .query<{ id: string }, [string, string, string]>(
         `SELECT a.id FROM runner_adoptions a JOIN runner_plans p ON p.id=a.plan_id
          WHERE p.project_directory=? AND a.plan_id=? AND a.task_id=?
-         ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`,
+         ORDER BY a.rowid DESC LIMIT 1`,
       )
       .get(store.repository.projectDirectory, source.node.plan_id, source.node.task_id),
   )
-  return latest ? store.adoption(latest.id) : undefined
+  const adoption = latest ? store.adoption(latest.id) : undefined
+  return adoption && store.sameArtifact(adoption.descendant_commit, source.node.artifact)
+    ? adoption
+    : undefined
 }
 
 function validAttempt(
@@ -89,34 +92,16 @@ function validOriginalAttemptState(adoption: AdoptionRow): boolean {
   return ["ready", "failed"].includes(adoption.node_state) && adoption.attempt_state === "failed"
 }
 
-function matchingAdoption(
-  store: RunnerStore,
+function assertAdoptionBinding(
   source: IntegrationTaskSource,
-  selectedAttemptID?: string,
-  newerQualificationAt?: number,
-): AdoptionRow | undefined {
+  adoption: AdoptionRow,
+  selectedAttemptID: string | undefined,
+): void {
   const { node } = source
-  const adoption = latestAdoption(store, source)
-  if (!candidateAdoptionMatches(store, node, adoption)) return undefined
-  if (!newerThanRetained(adoption, newerQualificationAt)) return undefined
   if (!adoptionStateAccepted(adoption)) return invalidAdoption(node.task_id)
   if (selectedAttemptID || node.state !== "accepted") return invalidAdoption(node.task_id)
   if (!adoptionBindsTask(adoption, node)) return invalidAdoption(node.task_id)
   if (adoption.descendant_commit === adoption.old_artifact) return invalidAdoption(node.task_id)
-  return adoption
-}
-
-function candidateAdoptionMatches(
-  store: RunnerStore,
-  node: IntegrationTaskSource["node"],
-  adoption: AdoptionRow | undefined,
-): adoption is AdoptionRow {
-  if (!adoption || !node.artifact) return false
-  return store.sameArtifact(adoption.descendant_commit, node.artifact)
-}
-
-function newerThanRetained(adoption: AdoptionRow, retainedCreatedAt: number | undefined): boolean {
-  return retainedCreatedAt === undefined || adoption.created_at > retainedCreatedAt
 }
 
 function adoptionStateAccepted(adoption: AdoptionRow): boolean {
@@ -259,21 +244,12 @@ function planAcceptanceMatches(store: RunnerStore, adoption: AdoptionRow): boole
 export function adoptedIntegrationSource(
   store: RunnerStore,
   source: IntegrationTaskSource,
+  adoption: AdoptionRow,
   selectedAttemptID?: string,
   projectID?: string,
-  newerQualificationAt?: number,
-):
-  | {
-      artifact: string
-      attemptID: null
-      baseCommit: string
-      workspace: string
-      adoptionQualification: AdoptionIntegrationQualification
-    }
-  | undefined {
+) {
   const { node } = source
-  const adoption = matchingAdoption(store, source, selectedAttemptID, newerQualificationAt)
-  if (!adoption) return undefined
+  assertAdoptionBinding(source, adoption, selectedAttemptID)
 
   const context = acceptedAdoptionContext(store, source, adoption)
   if (!adoptionFingerprintCurrent(store, projectID, adoption, context.plan))

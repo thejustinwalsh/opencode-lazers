@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from "node:util"
 import { sameProject } from "../../project-key.ts"
 import { RetainedVerificationSchema } from "../retained-verification/schema.ts"
 import type { RetainedVerification } from "../retained-verification/schema.ts"
-import type { AttemptRow, NodeRow, RunnerStore } from "../store.ts"
+import type { AdoptionRow, AttemptRow, NodeRow, RunnerStore } from "../store.ts"
 import {
   adoptedIntegrationSource,
+  latestCandidateAdoption,
   type AdoptionIntegrationQualification,
 } from "./adopted-source.ts"
 import type { IntegrationTaskSource } from "./task-sources.ts"
@@ -55,6 +56,38 @@ function latestQualification(store: RunnerStore, node: NodeRow): LatestQualifica
   if (!row) return undefined
   const operation = RetainedVerificationSchema.parse(JSON.parse(row.payload))
   return { id: row.id, state: row.state, operation }
+}
+
+function adoptionRequestedLater(
+  store: RunnerStore,
+  node: NodeRow,
+  adoption: AdoptionRow,
+  retained: LatestQualification,
+): boolean {
+  const { plan_id: planID, task_id: taskID } = node
+  const adoptedRequest = store.latestTransitionEntry<{ adoptionID?: string }>(
+    planID,
+    taskID,
+    "DESCENDANT_ADOPTION_REQUESTED",
+  )
+  const retainedRequest = store.latestTransitionEntry<{ operationID?: string }>(
+    planID,
+    taskID,
+    "RETAINED_VERIFICATION_REQUESTED",
+  )
+  const { operation } = retained
+  // These requests are recorded in the same transactions as their operation rows.
+  // The shared transition sequence orders them even across a clock rollback.
+  if (
+    adoptedRequest?.payload?.adoptionID !== adoption.id ||
+    retainedRequest?.payload?.operationID !== retained.id ||
+    operation.id !== retained.id ||
+    operation.planID !== planID ||
+    operation.taskID !== taskID ||
+    operation.projectDirectory !== store.repository.projectDirectory
+  )
+    throw new Error(`Cannot prove current qualification request order for accepted task ${taskID}`)
+  return adoptedRequest.id > retainedRequest.id
 }
 
 function qualificationTaskCurrent(
@@ -235,18 +268,12 @@ export function acceptedIntegrationSource(
   if (direct) return direct
 
   const retained = latestQualification(store, source.node)
-  const adopted = adoptedIntegrationSource(
-    store,
-    source,
-    selectedAttemptID,
-    projectID,
-    retained?.operation.createdAt,
-  )
-  if (adopted)
+  const adoption = latestCandidateAdoption(store, source)
+  if (adoption && (!retained || adoptionRequestedLater(store, source.node, adoption, retained)))
     return {
       planID: source.node.plan_id,
       taskID,
-      ...adopted,
+      ...adoptedIntegrationSource(store, source, adoption, selectedAttemptID, projectID),
     }
 
   if (retained) return retainedQualifiedSource(store, source, taskID, selectedAttemptID, retained)
