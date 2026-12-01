@@ -7,12 +7,25 @@ import {
   runProfileInstall,
   type RetainedCheckProfile,
 } from "../../src/runner/retained-verification/isolation.ts"
-import { runProvenProfileInstalls } from "../../src/runner/retained-verification/profile-dependency-install.ts"
+import {
+  profileDependencyOutputIdentity,
+  runProvenProfileInstalls,
+} from "../../src/runner/retained-verification/profile-dependency-install.ts"
+import { setupReceiptMatches } from "../../src/runner/adoption/profile-setup.ts"
 import { parseProfile } from "../../src/projects/profile.ts"
 import { adoptionProfileInput } from "../../src/projects/profile-runtime.ts"
 import { activateRevision } from "../../src/projects/profile-store.ts"
 import { registerProject, resetProjectAliasCache } from "../../src/project-key.ts"
 import { TaskRepository } from "../../src/storage.ts"
+import { fixture as adoptionFixture } from "../adoption-isolated-candidate/runner-fixture.ts"
+import {
+  adoptionCommand,
+  isolatedCandidate,
+  strand,
+  waitForAdoptionState,
+} from "../adoption-isolated-candidate/lifecycle-support.ts"
+import { git } from "../../src/runner/artifacts.ts"
+import { waitForAdoptionCondition } from "../adoption-isolated-candidate/lifecycle-support.ts"
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "lazers-adoption-profile-"))
@@ -173,5 +186,325 @@ test("adoption setup keeps its pinned profile revision after a newer revision ac
     resetProjectAliasCache()
     repository.close()
     rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("setup receipt matching binds success to exact output, workspace and artifact", () => {
+  const f = fixture()
+  try {
+    const outputIdentity = profileDependencyOutputIdentity(f.root)
+    const check = {
+      id: "setup",
+      command: "install",
+      cwd: f.root,
+      artifact: "artifact",
+      inputIdentity: "profile",
+      environmentIdentity: "environment",
+      startedAt: 1,
+      endedAt: 2,
+      exitCode: 0,
+      timedOut: false,
+      stdout: outputIdentity,
+      stderr: "",
+    }
+    const binding = {
+      check,
+      outputIdentity,
+      identity: "profile",
+      checkID: "setup",
+      command: "install",
+      workspace: f.root,
+      artifact: "artifact",
+    }
+    expect(setupReceiptMatches(binding)).toBe(true)
+    expect(setupReceiptMatches({ ...binding, artifact: "other" })).toBe(false)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+const nestedFiles = {
+  ".gitignore": "node_modules/\n",
+  "website/package.json": JSON.stringify({
+    name: "website",
+    private: true,
+    dependencies: { "nested-fixture": "file:../packages/nested-fixture" },
+  }),
+  "packages/nested-fixture/package.json": JSON.stringify({
+    name: "nested-fixture",
+    version: "1.0.0",
+    main: "index.js",
+  }),
+  "packages/nested-fixture/index.js": 'module.exports = "resolved"\n',
+  "website/check.cjs": 'if (require("nested-fixture") !== "resolved") process.exit(7)\n',
+}
+
+async function enableAdoptionInstall(f: ReturnType<typeof adoptionFixture>, install: string) {
+  const { key } = await registerProject(f.repository, {
+    directory: f.root,
+    opencodeProjectID: "project",
+  })
+  const parsed = parseProfile({
+    toolchains: ["bun"],
+    verify: [{ id: "nested", command: "bun run website/check.cjs" }],
+    install,
+    source: { include: ["**"], exclude: [] },
+  })
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  return activateRevision(f.repository, {
+    projectKey: key,
+    profile: parsed.profile,
+    author: { kind: "owner" },
+    reason: "adoption nested dependency lifecycle test",
+    proofs: [
+      {
+        key: "install:0",
+        command: install,
+        outcome: "proven",
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 1,
+        stdoutTail: "",
+        stderrTail: "",
+        ranAt: Date.now(),
+      },
+    ],
+  })
+}
+
+test("TaskRuntime prepares both native adoption workspaces before their authored nested checks", async () => {
+  const combinedCommand = "bun run website/check.cjs"
+  const command = 'test "$(cat result.txt)" = good && bun run website/check.cjs'
+  const f = adoptionFixture("failed-task", undefined, {
+    committedFiles: nestedFiles,
+    taskCommand: command,
+    combinedCommand,
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const { directory, commit } = await isolatedCandidate(f, node.artifact!)
+    const before = {
+      candidate: git(directory, ["rev-parse", "HEAD"]),
+      home: git(f.root, ["rev-parse", "HEAD"]),
+      attempt: git(attempt.workspace, ["rev-parse", "HEAD"]),
+    }
+    const adoption = (await f.runtime.command(
+      { ...adoptionCommand(f, attempt.id, node.artifact!, commit), candidateWorkspace: directory },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionState(f, adoption.adoptionID, "accepted")
+    const adopted = f.store.adoption(adoption.adoptionID)!
+    expect(existsSync(join(adopted.task_workspace!, "website/node_modules/nested-fixture"))).toBe(
+      true,
+    )
+    expect(
+      existsSync(join(adopted.combined_workspace!, "website/node_modules/nested-fixture")),
+    ).toBe(true)
+    expect(f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.state).toBe("completed")
+    expect(f.store.adoptionChecks(adoption.adoptionID, "combined")[0]?.state).toBe("completed")
+    expect({
+      candidate: git(directory, ["rev-parse", "HEAD"]),
+      home: git(f.root, ["rev-parse", "HEAD"]),
+      attempt: git(attempt.workspace, ["rev-parse", "HEAD"]),
+    }).toEqual(before)
+  } finally {
+    await f.runtime.stop()
+  }
+})
+
+test("reopen keeps the pinned profile and completed task receipt when combined setup is interrupted", async () => {
+  let combinedSetupStarted = false
+  const commands: string[][] = []
+  const f = adoptionFixture("failed-task", undefined, {
+    committedFiles: nestedFiles,
+    taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+    combinedCommand: "bun run website/check.cjs",
+    retainedDependencyInstaller: async (input) => {
+      commands.push(input.command ?? [])
+      if (input.candidateWorkspace.includes("-combined") && !combinedSetupStarted) {
+        combinedSetupStarted = true
+        await new Promise<void>((_, reject) => {
+          const abort = () => reject(new Error("cancelled during combined setup"))
+          if (input.signal.aborted) abort()
+          else input.signal.addEventListener("abort", abort, { once: true })
+        })
+      }
+      await runProfileInstall(input)
+    },
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const originalAttempt = structuredClone(f.store.attempt(attempt.id))
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    const homeHead = git(f.root, ["rev-parse", "HEAD"])
+    const installCommand = "bun install --cwd website --no-save --ignore-scripts"
+    await enableAdoptionInstall(f, installCommand)
+    const adoption = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionCondition(
+      f,
+      adoption.adoptionID,
+      "combined setup started after task receipt",
+      () =>
+        combinedSetupStarted &&
+        f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.state === "completed",
+    )
+    const taskReceipt = f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt
+    expect(taskReceipt).toBeTruthy()
+    await enableAdoptionInstall(f, "false")
+    await f.reopen()
+    await waitForAdoptionState(f, adoption.adoptionID, "accepted")
+    expect(commands.length).toBeGreaterThanOrEqual(3)
+    expect(commands.every((command) => command[2] === installCommand)).toBe(true)
+    expect(f.store.adoption(adoption.adoptionID)?.input_fingerprint).toBeTruthy()
+    expect(f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt).toBe(taskReceipt)
+    expect(f.store.attempt(attempt.id)).toEqual(originalAttempt)
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(homeHead)
+    expect(git(candidate.directory, ["rev-parse", "HEAD"])).toBe(candidate.commit)
+  } finally {
+    await f.runtime.stop()
+  }
+})
+
+test("cancelling during owned setup waits for settlement and never starts authored checks", async () => {
+  let installerStarted = false
+  let installerSettled = false
+  let releaseInstaller!: () => void
+  const installerGate = new Promise<void>((resolve) => (releaseInstaller = resolve))
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    committedFiles: nestedFiles,
+    taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+    combinedCommand: "bun run website/check.cjs",
+    retainedDependencyInstaller: async (input) => {
+      installerStarted = true
+      await installerGate
+      try {
+        await runProfileInstall(input)
+      } finally {
+        installerSettled = true
+      }
+    },
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const originalAttempt = structuredClone(f.store.attempt(attempt.id))
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    const homeHead = git(f.root, ["rev-parse", "HEAD"])
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const adoption = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionCondition(
+      f,
+      adoption.adoptionID,
+      "installer activity started",
+      () => installerStarted,
+    )
+    expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+    await f.runtime.command(
+      {
+        action: "cancel",
+        requestID: "cancel-setup",
+        planID: f.planID,
+        reason: "stop during setup",
+      },
+      "owner",
+    )
+    expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+    expect(installerSettled).toBe(false)
+    releaseInstaller()
+    await waitForAdoptionCondition(f, adoption.adoptionID, "cancelled setup settlement", () =>
+      f.store
+        .effects(f.planID)
+        .some((effect) => effect.kind === "adoption-profile-setup" && effect.state === "failed"),
+    )
+    expect(installerSettled).toBe(true)
+    expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+    expect(git(candidate.directory, ["rev-parse", "HEAD"])).toBe(candidate.commit)
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(homeHead)
+    expect(f.store.attempt(attempt.id)).toEqual(originalAttempt)
+  } finally {
+    releaseInstaller()
+    await f.runtime.stop()
+  }
+})
+
+test("TaskRuntime retries a settled partial install without replacing its failed setup receipt", async () => {
+  let installAttempts = 0
+  let releaseRetry!: () => void
+  const retryGate = new Promise<void>((resolve) => (releaseRetry = resolve))
+  const f = adoptionFixture("failed-task", undefined, {
+    committedFiles: nestedFiles,
+    taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+    combinedCommand: "bun run website/check.cjs",
+    retainedDependencyInstaller: async (input) => {
+      if (installAttempts++ === 0) {
+        mkdirSync(join(input.candidateWorkspace, "website/node_modules/nested-fixture"), {
+          recursive: true,
+        })
+        writeFileSync(
+          join(input.candidateWorkspace, "website/node_modules/nested-fixture/index.js"),
+          "partial",
+        )
+        throw new Error("partial dependency install")
+      }
+      if (installAttempts === 2) await retryGate
+      await runProfileInstall(input)
+    },
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const originalAttempt = structuredClone(f.store.attempt(attempt.id))
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    const homeHead = git(f.root, ["rev-parse", "HEAD"])
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const command = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionCondition(
+      f,
+      command.adoptionID,
+      "settled failure and started retry",
+      () =>
+        installAttempts >= 2 &&
+        f.store
+          .effects(f.planID)
+          .some((effect) => effect.kind === "adoption-profile-setup" && effect.state === "failed"),
+    )
+    const failed = f.store
+      .effects(f.planID)
+      .find((effect) => effect.kind === "adoption-profile-setup" && effect.state === "failed")
+    expect(failed?.receipt).toContain("partial dependency install")
+    expect(f.store.adoptionChecks(command.adoptionID, "task")).toHaveLength(0)
+    releaseRetry()
+    await waitForAdoptionState(f, command.adoptionID, "accepted")
+    expect(
+      f.store
+        .effects(f.planID)
+        .filter((effect) => effect.kind === "adoption-profile-setup")
+        .map((effect) => effect.state),
+    ).toEqual(["failed", "completed", "completed"])
+    expect(installAttempts).toBe(3)
+    expect(f.store.attempt(attempt.id)).toEqual(originalAttempt)
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(homeHead)
+    expect(git(candidate.directory, ["rev-parse", "HEAD"])).toBe(candidate.commit)
+  } finally {
+    releaseRetry()
+    await f.runtime.stop()
   }
 })
