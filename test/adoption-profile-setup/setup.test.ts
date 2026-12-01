@@ -387,14 +387,15 @@ test("a missing dependency is reported by the authored check without reinstall o
     )) as { adoptionID: string }
     await waitForAdoptionCondition(f, adoption.adoptionID, "both authored checks recorded", () => {
       const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
-      return checks.length === 2 && checks[1]?.state === "failed"
+      return checks.length === 2 && JSON.parse(checks[1]?.receipt ?? "{}").exitCode !== 0
     })
     const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
     expect(checks.map((check) => [check.check_id, check.state])).toEqual([
       ["remove-dependency", "completed"],
-      ["dependency-required", "failed"],
+      ["dependency-required", "completed"],
     ])
     expect(JSON.parse(checks[1]!.receipt!).exitCode).not.toBe(0)
+    expect(f.store.plan(f.planID)?.reason).toContain("Task verification command failed")
     expect(installs).toEqual([f.store.adoption(adoption.adoptionID)!.task_workspace])
     expect(
       f.store.effects(f.planID).filter((effect) => effect.kind === "adoption-profile-setup"),
