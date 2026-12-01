@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
 import { Effect, Stream } from "effect"
+import { randomUUID } from "node:crypto"
 
 const diagnosticNames = [
   "LAZERS host session fold failed",
@@ -12,10 +13,12 @@ const diagnosticNames = [
 ]
 
 export function coreStartupFixture() {
+  const version = `core-startup-${randomUUID()}`
+  const endpoint = { url: `http://${version}.invalid`, auth: undefined }
   const calls = { sessionList: 0, inboxList: 0, messageList: 0, pricePolicyRead: 0 }
   const diagnostics: string[] = []
   const client = {
-    server: { info: async () => ({ pid: process.pid, version: "test" }) },
+    server: { info: async () => ({ pid: process.pid, version }) },
     experimental: { job: { list: async () => [] } },
     session: {
       active: async () => ({}),
@@ -38,36 +41,40 @@ export function coreStartupFixture() {
 
   const discoverDescriptor = Object.getOwnPropertyDescriptor(Service, "discover")
   const makeDescriptor = Object.getOwnPropertyDescriptor(OpenCode, "make")
-  const warn = console.warn
-  const error = console.error
+  const discover = Service.discover
+  const make = OpenCode.make
+  const consoleMethods = ["log", "warn", "error"] as const
+  const originalConsole = { log: console.log, warn: console.warn, error: console.error }
 
   Object.defineProperty(Service, "discover", {
     configurable: true,
     writable: true,
-    value: async () => ({ url: "http://core-startup.invalid" }),
-  })
+    value: (options) =>
+      options?.version === version && options.file === undefined
+        ? Promise.resolve(endpoint)
+        : discover(options),
+  } satisfies PropertyDescriptor & { value: typeof Service.discover })
   Object.defineProperty(OpenCode, "make", {
     configurable: true,
     writable: true,
-    value: () => client,
-  })
-  console.warn = (...args) => {
-    diagnostics.push(String(args[0]))
-    warn.apply(console, args)
-  }
-  console.error = (...args) => {
-    diagnostics.push(String(args[0]))
-    error.apply(console, args)
+    value: (options) => (options.baseUrl === endpoint.url ? client : make(options)),
+  } satisfies PropertyDescriptor & { value: typeof OpenCode.make })
+  for (const method of consoleMethods) {
+    console[method] = (...args) => {
+      // Effect's default logger sends a prefix followed by the message to console.log.
+      for (const arg of args) if (typeof arg === "string") diagnostics.push(arg)
+      originalConsole[method].apply(console, args)
+    }
   }
 
   return {
     calls,
-    context(directory: string, projectID: string): Plugin.Context {
+    context(directory: string, projectID: string, canonical = directory): Plugin.Context {
       return {
-        app: { version: "test" },
+        app: { version },
         event: { subscribe: () => Stream.never },
         integration: { connection: { active: () => Effect.succeed(null) } },
-        location: { directory, project: { id: projectID, canonical: directory } },
+        location: { directory, project: { id: projectID, canonical } },
         session: {
           get: () => Effect.succeed(null as never),
           list: () => {
@@ -92,8 +99,7 @@ export function coreStartupFixture() {
         throw new Error(`Unexpected core-startup diagnostics:\n${unexpected.join("\n")}`)
     },
     restore() {
-      console.warn = warn
-      console.error = error
+      for (const method of consoleMethods) console[method] = originalConsole[method]
       if (discoverDescriptor) Object.defineProperty(Service, "discover", discoverDescriptor)
       if (makeDescriptor) Object.defineProperty(OpenCode, "make", makeDescriptor)
     },

@@ -54,7 +54,7 @@ function location(data: string, project: string, name: string) {
     directory,
     options: {},
   }
-  const ctx = startup.context(directory, "project-busy")
+  const ctx = startup.context(directory, "project-busy", project)
   return { ctx, info }
 }
 

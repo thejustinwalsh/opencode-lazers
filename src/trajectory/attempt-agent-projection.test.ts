@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { installAttemptAgentSchema } from "./attempt-agent-schema.ts"
 import { attemptAgentProjection } from "./attempt-agent-projection.ts"
 import { trajectoryAgentAttemptsSource } from "../streams/sources/trajectory-agent-attempts.ts"
@@ -16,21 +16,6 @@ import { schemaModules } from "../database-schema.ts"
 import { projectionStatus } from "../projections/lifecycle.ts"
 import { attemptWorkerAgent } from "../runner/worker-agent.ts"
 import { coreStartupFixture } from "../../test/core-startup/fixture.ts"
-
-let startup: ReturnType<typeof coreStartupFixture>
-
-beforeEach(() => {
-  startup = coreStartupFixture()
-})
-
-afterEach(async () => {
-  try {
-    await Bun.sleep(50)
-    startup.assertNoStartupDiagnostics()
-  } finally {
-    startup.restore()
-  }
-})
 
 test("backfill and live triggers preserve frozen and qualified legacy identity", async () => {
   const db = new Database(":memory:")
@@ -169,6 +154,7 @@ test("backfill is paged and selected-agent reads use the project/agent keyset in
 
 test("core startup installs and backfills existing attempts, then releases the projection", async () => {
   const fixture = makeFixture()
+  const startup = coreStartupFixture()
   const { directory, repository } = fixture
   const info = {
     projectID: "project",
@@ -226,8 +212,14 @@ test("core startup installs and backfills existing attempts, then releases the p
       reopened.release()
     }
   } finally {
-    await core?.release()
-    fixture.close()
+    try {
+      await core?.release()
+      fixture.close()
+      await Bun.sleep(50)
+      startup.assertNoStartupDiagnostics()
+    } finally {
+      startup.restore()
+    }
   }
 })
 
