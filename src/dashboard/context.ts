@@ -1,4 +1,3 @@
-import { Contract } from "@opencode/plugin/gui"
 import type { OpenCodeClient } from "@opencode/client/promise"
 import { createMemo } from "solid-js"
 import type { FlowSelection } from "../radar/flow-model.ts"
@@ -11,6 +10,7 @@ import {
   type GuiStream,
   type GuiStreamOptions,
   type StreamsRpc,
+  type StreamsTransport,
 } from "../streams/gui.ts"
 import type { Columns } from "../streams/frame.ts"
 import type { SourceRef } from "../streams/source.ts"
@@ -51,6 +51,7 @@ export type DashboardContext = {
   /** The one registered-project view represented by this server-client connection. */
   scope(target?: OperatorTarget): Promise<OperatorScope>
   sources: {
+    transport(target: OperatorTarget, signal: AbortSignal): StreamsTransport
     stream<F, C extends Columns>(
       target: OperatorTarget,
       source: SourceRef<F, C>,
@@ -98,12 +99,32 @@ export type DashboardContext = {
     withOwner<T>(
       target: OperatorTarget & { kind: "project" },
       operation: (client: OpenCodeClient, options: DashboardOwnerOptions) => Promise<T>,
+      callerSignal?: AbortSignal,
     ): Promise<T>
     owner(scope: OperatorScope, target: OperatorTarget & { kind: "project" }): OperatorProject
   }
 }
 
-export const Dashboard = Contract.define<DashboardContext, "lazers.dashboard">("lazers.dashboard")
+export function dashboardStreams(
+  client: OpenCodeClient,
+  target: OperatorTarget,
+  signal: AbortSignal,
+  directory?: string,
+) {
+  const rpc = client.rpc(Streams)
+  return rpcStreamsTransport(
+    () =>
+      ({
+        ...rpc,
+        open: (
+          request: Parameters<StreamsRpc["open"]>[0],
+          options: Parameters<StreamsRpc["open"]>[1],
+        ) => rpc.openOperator({ ...request, target }, options),
+      }) as unknown as StreamsRpc,
+    signal,
+    directory ? { location: { directory } } : {},
+  )
+}
 
 export function dashboardTargetForRow(
   scope: OperatorScope,
@@ -128,21 +149,33 @@ function targetForDirectory(
 export function createDashboardContext(input: {
   client: () => OpenCodeClient
   signal: AbortSignal
-  preferences: DashboardPreferences
+  preferences?: DashboardPreferences
   observationDirectory?: () => string | undefined
 }): DashboardContext {
   const rpc = (client: OpenCodeClient) => client.rpc(Streams) as unknown as DashboardStreamsRpc
+  const preferences = input.preferences ?? {
+    split: 55,
+    selected: "",
+    detailOpen: false,
+    detailSize: 0.4,
+    flow: null,
+  }
   const assertCurrent = (client: OpenCodeClient, directory: string | undefined) => {
     if (input.client() !== client || input.observationDirectory?.() !== directory)
       throw new Error("The server connection changed.")
     input.signal.throwIfAborted()
   }
-  const scope = async (target: OperatorTarget = { kind: "all" }, client = input.client()) => {
+  const scope = async (
+    target: OperatorTarget = { kind: "all" },
+    client = input.client(),
+    signal = input.signal,
+  ) => {
     const directory = input.observationDirectory?.()
     const current = await rpc(client).operatorScope(
       { target },
-      { signal: input.signal, ...(directory ? { location: { directory } } : {}) },
+      { signal, ...(directory ? { location: { directory } } : {}) },
     )
+    signal.throwIfAborted()
     assertCurrent(client, directory)
     return current
   }
@@ -150,17 +183,7 @@ export function createDashboardContext(input: {
     target: OperatorTarget,
     client: OpenCodeClient,
     directory: string | undefined,
-  ) => {
-    const server = rpc(client)
-    return rpcStreamsTransport(
-      () => ({
-        ...server,
-        open: (request, options) => server.openOperator({ ...request, target }, options),
-      }),
-      input.signal,
-      directory ? { location: { directory } } : {},
-    )
-  }
+  ) => dashboardStreams(client, target, input.signal, directory)
   const read = async <F, C extends Columns>(
     target: OperatorTarget,
     source: SourceRef<F, C>,
@@ -205,6 +228,13 @@ export function createDashboardContext(input: {
   return {
     scope: (target) => scope(target),
     sources: {
+      transport: (target, signal) =>
+        dashboardStreams(
+          input.client(),
+          target,
+          AbortSignal.any([input.signal, signal]),
+          input.observationDirectory?.(),
+        ),
       stream,
       read,
     },
@@ -215,17 +245,18 @@ export function createDashboardContext(input: {
         read(target, taskActivityRef, activityOptions(task, plan, window)),
     },
     preferences: {
-      value: () => input.preferences,
-      update: (patch) => Object.assign(input.preferences, patch),
+      value: () => preferences,
+      update: (patch) => Object.assign(preferences, patch),
     },
     navigation: {
       targetForRow,
       targetForLink: (scope, row) => targetForDirectory(scope, row.owner_directory),
       owner,
-      withOwner: async (target, operation) => {
+      withOwner: async (target, operation, callerSignal) => {
         const client = input.client()
         const endpoint = input.observationDirectory?.()
-        const current = await scope(target, client)
+        const signal = callerSignal ? AbortSignal.any([input.signal, callerSignal]) : input.signal
+        const current = await scope(target, client, signal)
         assertCurrent(client, endpoint)
         const project = owner(current, target)
         const loaded = project.checkouts.filter((checkout) => checkout.loaded)
@@ -240,7 +271,7 @@ export function createDashboardContext(input: {
         const selected = project.checkouts.find((checkout) => checkout.directory === directory)
         if (!selected?.loaded) throw new Error("That project checkout is not loaded.")
         return operation(client, {
-          signal: input.signal,
+          signal,
           location: { directory },
         })
       },

@@ -58,6 +58,7 @@ import { setupRetention } from "./retention/gui.tsx"
 import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
 import { setupDashboard } from "./dashboard/registration.tsx"
+import { dashboardStores } from "./dashboard/preferences.ts"
 
 /** "Never" only for -1; any other persisted value is shown exactly. */
 const keepAliveLabel = (ms: number | undefined) => {
@@ -77,6 +78,7 @@ const stores = {
   ...radarStores,
   ...reviewStores,
   ...automataStores,
+  ...dashboardStores,
   runtime: Store.global(
     Schema.Struct({
       keepAliveMs: Schema.Number.check(
@@ -233,7 +235,7 @@ export default Plugin.define({
     })
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
-    setupDashboard(ctx)
+    setupDashboard(ctx, { trajectory: openTaskTrajectory, review: openReview, plan: openPlanning })
     const Ui = ctx.ui
     const pageLede =
       "Architect, tasks and panels work without local inference. Everything below is optional."

@@ -158,19 +158,24 @@ export function createDashboardTasksBinding(input: {
           if (!row) throw new Error("Task is not available in this Dashboard scope")
           const target = input.dashboard.navigation.targetForRow(value.scope, row)
           const start = (source?: TaskStartSource) =>
-            input.dashboard.navigation.withOwner(target, (client, options) => {
-              assertStart()
-              if (unwrap(client) !== value.client) throw new Error("The server connection changed")
-              return client.rpc(Tasks).startOperator(
-                {
-                  target: { ...target, directory: String(row.project_directory) },
-                  taskID: request.taskID,
-                  revision: request.revision,
-                  ...(source ? { source } : {}),
-                },
-                { ...options, signal: AbortSignal.any([signal, startSignal, options.signal]) },
-              )
-            })
+            input.dashboard.navigation.withOwner(
+              target,
+              (client, options) => {
+                assertStart()
+                if (unwrap(client) !== value.client)
+                  throw new Error("The server connection changed")
+                return client.rpc(Tasks).startOperator(
+                  {
+                    target: { ...target, directory: String(row.project_directory) },
+                    taskID: request.taskID,
+                    revision: request.revision,
+                    ...(source ? { source } : {}),
+                  },
+                  { ...options, signal: AbortSignal.any([signal, startSignal, options.signal]) },
+                )
+              },
+              AbortSignal.any([signal, startSignal]),
+            )
           const result = await start()
           assertStart()
           if (result.status !== "source_required") return result

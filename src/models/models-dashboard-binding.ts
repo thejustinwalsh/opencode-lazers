@@ -1,8 +1,6 @@
 import type { OpenCodeClient } from "@opencode/client/promise"
 import type { DashboardContext } from "../dashboard/context.ts"
 import type { OperatorTarget } from "../projects/operator-contract.ts"
-import { Streams } from "../streams/contract.ts"
-import { rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import type { TaskTrajectoryRequest } from "../tasks/panel.tsx"
 import type { ModelsBinding, ModelsSource } from "./models-binding.ts"
 import { modelsSourceKey } from "./models-binding.ts"
@@ -24,25 +22,11 @@ export type DashboardModelsOptions = {
   target(): OperatorTarget
   /** An exact, explicitly selected owner of settings; All Projects itself is not a write target. */
   settingsOwner(): DashboardModelsOwner | undefined
+  /** An observation endpoint can supply read defaults without being a selected write owner. */
+  canConfigure?(): boolean
   prefs(): ModelsPreference
   save(change: Partial<ModelsPreference>): void
   openTrajectory(target: TaskTrajectoryRequest): void
-}
-
-function projectTransport(client: OpenCodeClient, signal: AbortSignal, target: OperatorTarget) {
-  const rpc = client.rpc(Streams)
-  return rpcStreamsTransport(
-    () => ({
-      open: (request, options) => rpc.openOperator({ ...request, target }, options),
-      slide: rpc.slide,
-      seek: rpc.seek,
-      read: rpc.read,
-      touch: rpc.touch,
-      close: rpc.close,
-      events: rpc.events as unknown as StreamsRpc["events"],
-    }),
-    signal,
-  )
 }
 
 export function createDashboardModelsBinding(options: DashboardModelsOptions): ModelsBinding {
@@ -83,8 +67,8 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
         signal,
         connected: options.connected,
         caller: { operator: owner.operator },
-        streamsFor: (signal) => projectTransport(source.client, signal, owner.operator),
-        comparisonStreams: projectTransport(source.client, signal, owner.comparisonTarget),
+        streamsFor: (signal) => options.dashboard.sources.transport(owner.operator, signal),
+        comparisonStreams: options.dashboard.sources.transport(owner.comparisonTarget, signal),
       })
       // Operator actions validate the current loaded owner before routing to the native location.
       const assertCurrent = () => {
@@ -94,10 +78,17 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
       }
       const authorized = async <T>(action: () => Promise<T>) => {
         assertCurrent()
-        return options.dashboard.navigation.withOwner(owner.operator, () => {
-          assertCurrent()
-          return action()
-        })
+        if (options.canConfigure?.() === false) throw new Error("Select a loaded checkout first.")
+        return options.dashboard.navigation.withOwner(
+          owner.operator,
+          () => {
+            assertCurrent()
+            if (options.canConfigure?.() === false)
+              throw new Error("Select a loaded checkout first.")
+            return action()
+          },
+          signal,
+        )
       }
       const { transport } = connection
       return {

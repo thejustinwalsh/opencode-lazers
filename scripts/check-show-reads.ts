@@ -118,6 +118,7 @@ export const ALLOWED: Record<string, string> = {
   "Projects.startSetup": "command: start the setup Architect session",
   "Projects.dismissSetup": "write: dismiss the setup notice",
   "Tasks.start": "command: start a queued task",
+  "Tasks.startOperator": "command: start one queued task at its authorized Dashboard checkout",
   "Retention.status": "retention settings: the auto-retire setting and last run summary",
   "Retention.preview": "retention preview: counts per kind for a chosen age, behind its control",
   "Retention.retire": "write: retire one slice of old history",

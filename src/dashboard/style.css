@@ -1,7 +1,8 @@
 /* OpenCode 2.4.2, pinned fc31a485: Ui.Dialog wraps children in this
    container/content/header/body/scrollable structure. Match only direct slots
    and keep enough specificity to override the native nested rules. */
-[data-component="dialog-v2"]:has(.lazers-dashboard) > [data-slot="dialog-container"] {
+[data-component="dialog-v2"]:has(.lazers-dashboard, .lazers-dashboard-window)
+  > [data-slot="dialog-container"] {
   --dialog-height: calc(100vh - 32px);
   width: calc(100vw - 32px);
 
@@ -36,6 +37,33 @@
       overflow: hidden;
     }
   }
+}
+.lazers-dashboard-window,
+.lazers-dashboard-feature {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.lazers-dashboard-window > .lazers-dashboard {
+  height: auto;
+  min-height: 0;
+}
+.lazers-dashboard-feature[hidden] {
+  display: none;
+}
+.lazers-dashboard-feature > * {
+  min-height: 0;
+  flex: 1;
+}
+.lazers-dashboard-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
 }
 .lazers-dashboard,
 .lazers-dashboard * {
