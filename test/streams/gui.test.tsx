@@ -262,6 +262,7 @@ test("an initially unavailable RPC reopens on resync without duplicating an in-f
   const service = createStreamsService({ pool, changed: () => {} })
   const wired = wire(service)
   const retry = Promise.withResolvers<void>()
+  const refreshing = Promise.withResolvers<void>()
   let opens = 0
   const transport: StreamsTransport = {
     ...wired.transport,
@@ -270,6 +271,10 @@ test("an initially unavailable RPC reopens on resync without duplicating an in-f
       if (opens === 1) throw new Error("RPC is unavailable: lazers.streams")
       await retry.promise
       return wired.transport.open(input)
+    },
+    read: async (stream) => {
+      await refreshing.promise
+      return wired.transport.read(stream)
     },
   }
   const api = mount(root as never, transport, {
@@ -280,7 +285,8 @@ test("an initially unavailable RPC reopens on resync without duplicating an in-f
   })
   try {
     await until(() => Boolean(api.stream().error()))
-    expect(api.stream().error()?.message).toContain("RPC is unavailable")
+    const initialError = api.stream().error()
+    expect(initialError?.message).toContain("RPC is unavailable")
     wired.emit("resync")
     wired.emit("resync")
     await tick()
@@ -288,13 +294,20 @@ test("an initially unavailable RPC reopens on resync without duplicating an in-f
     retry.resolve()
     await until(() => api.stream().loaded())
     expect(api.stream().loaded()).toBe(true)
+    expect(api.stream().fresh()).toBe(false)
+    expect(api.stream().error()).toBe(initialError)
+
+    refreshing.resolve()
+    await until(() => api.stream().fresh() && api.stream().error() === undefined)
     expect(api.stream().fresh()).toBe(true)
     expect(api.stream().error()).toBeUndefined()
+    expect(opens).toBe(2)
     expect(Number(api.stream().items()[0]?.id)).toBe(441)
     expect(Number(api.stream().items().at(-1)?.id)).toBe(500)
     expect(service.size).toBe(1)
   } finally {
     retry.resolve()
+    refreshing.resolve()
     api.dispose()
     service.dispose()
     root.remove()
