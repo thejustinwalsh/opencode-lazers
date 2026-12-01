@@ -70,6 +70,7 @@ test("a worker whose task is held reads Waiting, the word Tasks shows, not runni
   expect(workerState(session, held)).toMatchObject({ word: "Waiting", tone: "warning" })
   const fine = attempt({ state: "running", reason: null, planState: "running", planReason: null })
   expect(workerState(session, fine).word).toBe("Running")
+  expect(workerState({ ...session, state: "unknown" } as LiveSession, fine).word).toBe("Assigned")
   expect(
     workerState(
       session,

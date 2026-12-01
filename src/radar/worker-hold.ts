@@ -35,13 +35,27 @@ export function taskRowFor(task: TaskRead, taskID: string): ExecutionListRow {
   }
 }
 
-type Assigned = { assignment: { taskID: string; task?: TaskRead } | null }
+type Assigned = {
+  assignment: { taskID: string; task?: TaskRead } | null
+  state?: string
+}
 
 /** The shared task state of a session's assignment, when the read carried the task's state. */
 export function assignedTaskView(session: Assigned, task?: TaskRead): TaskStateView | undefined {
   const read = task ?? session.assignment?.task
   return read && session.assignment
-    ? taskStateView(taskRowFor(read, session.assignment.taskID))
+    ? taskStateView(
+        taskRowFor(read, session.assignment.taskID),
+        session.state === "busy"
+          ? {
+              foreground: "active",
+              waiting: false,
+              holdReason: null,
+              pendingPermissions: 0,
+              pendingForms: 0,
+            }
+          : undefined,
+      )
     : undefined
 }
 
