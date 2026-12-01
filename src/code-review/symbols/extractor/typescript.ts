@@ -145,32 +145,46 @@ function variableSignature(value: Node | null, body: Node | null) {
   return value && body ? { signatureEnd: lastBefore(value, body) } : {}
 }
 
-function variableTarget(outer: Node, declarators: readonly Node[], declarator: Node): Node {
-  return declarators.length === 1 ? outer : declarator
-}
-
 function variableFor(
   outer: Node,
   prefix: string,
-  declarators: readonly Node[],
+  single: boolean,
   declarator: Node,
+  header: readonly Node[],
 ): Declaration | undefined {
   const nameNode = variableName(declarator)
   if (!nameNode) return undefined
   const value = declarator.childForFieldName("value")
   const body = value?.childForFieldName("body") ?? null
   const name = text(nameNode)
-  const target = variableTarget(outer, declarators, declarator)
+  const target = single ? outer : declarator
   return {
     name,
     qualifiedName: prefix + name,
     kind: variableKind(value),
     node: target,
     rangeStart: target,
+    contentNodes: [...header, declarator],
     nameNode,
     ...variableSignature(value, body),
     children: variableChildren(body, prefix, name),
   }
+}
+
+// Keep the shared declaration modifiers in each binding's hash, but not in its
+// displayed range or the hashes of its unrelated siblings.
+function bindingHeader(first: Node, outer: Node): Node[] {
+  const header: Node[] = []
+  for (let child = first; child.id !== outer.id;) {
+    const parent = child.parent
+    if (!parent) break
+    const preceding = parent.children.filter(
+      (sibling): sibling is Node => sibling !== null && sibling.endIndex <= child.startIndex,
+    )
+    header.unshift(...preceding)
+    child = parent
+  }
+  return header
 }
 
 function variableDeclaration(
@@ -178,9 +192,12 @@ function variableDeclaration(
   prefix: string,
   declarators: readonly Node[],
 ): Declaration[] {
+  const first = declarators[0]
+  if (!first) return []
+  const header = bindingHeader(first, outer)
   const declarations: Declaration[] = []
   for (const declarator of declarators) {
-    const declaration = variableFor(outer, prefix, declarators, declarator)
+    const declaration = variableFor(outer, prefix, declarators.length === 1, declarator, header)
     if (declaration) declarations.push(declaration)
   }
   return declarations

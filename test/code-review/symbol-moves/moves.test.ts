@@ -240,6 +240,29 @@ test("registered sections keep array elisions distinct across paths", async () =
   ).toBe(false)
 })
 
+test("moving grouped bindings does not erase changes to their declaration modifiers", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  commitMoveComparison(
+    fixture,
+    {
+      "src/origin.ts": "export const carry = 1, change = 2, before = 3\n",
+    },
+    {
+      "src/target.ts": "export const carry = 1, after = 4\nlet change = 2, other = 5\n",
+    },
+  )
+  const { sections } = await registeredSections(fixture)
+  expect((await sections("src/target.ts")).sections).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: "symbol", name: "carry", change: "moved" }),
+      expect.objectContaining({ kind: "symbol", name: "change", change: "new" }),
+    ]),
+  )
+  expect((await sections("src/origin.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "change", change: "removed" }),
+  )
+})
+
 test("optional trailing commas preserve formatting moves and local formatting sections", async () => {
   const fixture = makeCodeReviewFixture(resources)
   const base = "export function carry(x: number) { return [x] }\n"
