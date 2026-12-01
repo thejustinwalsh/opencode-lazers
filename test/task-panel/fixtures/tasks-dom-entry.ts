@@ -97,7 +97,8 @@ export function mountTaskPanel(
     dispose,
     visible,
     setVisible,
-    setClient: (client: unknown) => setSession("server", () => ({ ...currentSession.server, client })),
+    setClient: (client: unknown) =>
+      setSession("server", () => ({ ...currentSession.server, client })),
     updateServer: () => setSession("server", (server) => ({ ...server })),
   }
 }

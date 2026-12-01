@@ -523,11 +523,9 @@ function TaskPanel(
         (signal: AbortSignal): WindowRead =>
         (source, options) =>
           readWindow(
-            rpcStreamsTransport(
-              () => value.client.rpc(Streams) as unknown as StreamsRpc,
-              signal,
-              { location },
-            ),
+            rpcStreamsTransport(() => value.client.rpc(Streams) as unknown as StreamsRpc, signal, {
+              location,
+            }),
             source,
             options,
           )
