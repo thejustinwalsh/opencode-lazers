@@ -10,8 +10,10 @@ test("findings publish only analyzers installed and proven through bundled WASM"
   // TypeScript API, reachability, diagnostics, paired-test and comment rules
   // remain absent until their analyzer capabilities pass the installed-package probe.
   expect(
-    shippedFindingProviders.map(({ provider }) => provider).filter((provider) =>
-      /typescript|api-ts|reach-ts|diag-ts|shape|comments|paired-test|assertion/i.test(provider),
-    ),
+    shippedFindingProviders
+      .map(({ provider }) => provider)
+      .filter((provider) =>
+        /typescript|api-ts|reach-ts|diag-ts|shape|comments|paired-test|assertion/i.test(provider),
+      ),
   ).toEqual([])
 })
