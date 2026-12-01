@@ -44,6 +44,10 @@ test("delivery evidence correction and check pages retain their filters with int
   const expectedCorrectionIDs: number[] = []
   f.repository.atomic((db) => {
     transition(db, attempt.plan_id, attempt.task_id, "REPAIR", receipt.at - 1)
+    // Seed excluded rows before the page fills so the limit cannot hide a missing filter.
+    transition(db, attempt.plan_id, "foreign-task", "REPAIR", receipt.at)
+    transition(db, foreign.plan_id, attempt.task_id, "REPAIR", receipt.at)
+    transition(db, attempt.plan_id, attempt.task_id, "UNRELATED", receipt.at)
     for (let index = 0; index < 52; index++) {
       const row = db
         .query<{ id: number }, [string, string, string, number]>(
@@ -57,9 +61,6 @@ test("delivery evidence correction and check pages retain their filters with int
         )!
       expectedCorrectionIDs.push(row.id)
     }
-    transition(db, attempt.plan_id, "foreign-task", "REPAIR", receipt.at)
-    transition(db, foreign.plan_id, attempt.task_id, "REPAIR", receipt.at)
-    transition(db, attempt.plan_id, attempt.task_id, "UNRELATED", receipt.at)
 
     const addEvidence = (
       id: string,
