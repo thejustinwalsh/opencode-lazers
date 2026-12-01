@@ -388,6 +388,21 @@ test("reopen keeps the pinned profile and completed task receipt when combined s
     )
     const taskReceipt = f.store.adoptionChecks(adoption.adoptionID, "task")[0]?.receipt
     expect(taskReceipt).toBeTruthy()
+    const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace!
+    const taskSetup = f.store
+      .effects(f.planID)
+      .findLast(
+        (effect) =>
+          effect.kind === "adoption-profile-setup" &&
+          JSON.parse(effect.payload).workspace === taskWorkspace,
+      )!
+    const previousBuildPayload = JSON.parse(taskSetup.payload)
+    delete previousBuildPayload.phase
+    f.store.atomic((db) =>
+      db
+        .query("UPDATE runner_effects SET payload=? WHERE id=?")
+        .run(JSON.stringify(previousBuildPayload), taskSetup.id),
+    )
     await enableAdoptionInstall(f, "false")
     await f.reopen()
     await waitForAdoptionState(f, adoption.adoptionID, "accepted")
