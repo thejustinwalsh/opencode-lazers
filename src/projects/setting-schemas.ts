@@ -22,7 +22,6 @@ const amount = z.number().finite().positive()
 
 /** Which model decides the size and agents of an ask. */
 export const DecisionModelSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("local") }),
   z.strictObject({
     kind: z.literal("external"),
     providerID: z.string().min(1),
@@ -36,7 +35,7 @@ export const globalSettingDefs = {
   globalSlots: setting(count.nullable(), null),
   rootSlots: setting(count.nullable(), null),
   agingMs: setting(amount, 600_000),
-  decisionModel: setting(DecisionModelSchema, { kind: "local" as const }),
+  decisionModel: setting(DecisionModelSchema, { kind: "architect" as const }),
   decisionSlicer: setting(DecisionSlicerSchema, "windows" as const),
 }
 export const projectSettingDefs = {

@@ -4,6 +4,8 @@ import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Window } from "happy-dom"
 import { previewFlow } from "../../src/dashboard/preview.ts"
+import { writeFrame } from "../../src/streams/frame.ts"
+import type { StreamFrame } from "../../src/streams/contract.ts"
 
 const dom = new Window()
 const output = fileURLToPath(
@@ -61,6 +63,101 @@ function withDashboard(
     restore()
   }
 }
+
+function probeConnection() {
+  let respond!: (frame: StreamFrame) => void
+  const pending = new Promise<StreamFrame>((resolve) => {
+    respond = resolve
+  })
+  let streamID: string | undefined
+  let openSignal: AbortSignal | undefined
+  let eventSignal: AbortSignal | undefined
+  const closed: string[] = []
+  const client = {
+    rpc: () => ({
+      openOperator: (input: { stream: string }, { signal }: { signal: AbortSignal }) => {
+        streamID = input.stream
+        openSignal = signal
+        return pending
+      },
+      close: async ({ stream }: { stream: string }) => {
+        closed.push(stream)
+        return { closed: true }
+      },
+      events: {
+        async *subscribe(_: string, { signal }: { signal: AbortSignal }) {
+          eventSignal = signal
+          yield { data: { stream: "unrelated", seq: 1 } }
+          if (!signal.aborted)
+            await new Promise<void>((done) =>
+              signal.addEventListener("abort", () => done(), { once: true }),
+            )
+        },
+      },
+    }),
+  }
+  return {
+    client,
+    get streamID() {
+      return streamID
+    },
+    get openSignal() {
+      return openSignal
+    },
+    get eventSignal() {
+      return eventSignal
+    },
+    closed,
+    reply(id: string) {
+      const buffer = new ArrayBuffer(128)
+      const length = writeFrame(
+        buffer,
+        0,
+        { id: "text" },
+        { revision: 1, count: 1, before: 0, after: 0 },
+        [[id]],
+      )
+      respond({ seq: 1, data: Buffer.from(buffer, 0, length).toString("base64") })
+    },
+  }
+}
+
+test("Dashboard stream replacement retires the original lease and event subscription", async () => {
+  const restore = installDom()
+  const container = dom.document.createElement("div")
+  dom.document.body.append(container)
+  const fixture = mountDashboard(container as unknown as HTMLElement)
+  const original = probeConnection()
+  const replacement = probeConnection()
+  fixture.replaceClient(original.client)
+  const probe = fixture.openOperatorProbe()
+  try {
+    expect(original.streamID).toBeDefined()
+    expect(original.eventSignal?.aborted).toBe(false)
+    fixture.replaceClient(replacement.client)
+    expect(original.openSignal?.aborted).toBe(true)
+    expect(original.eventSignal?.aborted).toBe(true)
+    expect(original.closed).toContain(original.streamID!)
+    expect(replacement.streamID).toBeDefined()
+    original.reply("obsolete")
+    await Bun.sleep(0)
+    expect(probe.stream.items()).toEqual([])
+    expect(replacement.closed).toEqual([])
+    replacement.reply("current")
+    await Bun.sleep(0)
+    expect(probe.stream.items().map((row) => row.id)).toEqual(["current"])
+    expect(probe.stream.fresh()).toBe(true)
+    probe.dispose()
+    expect(replacement.closed).toContain(replacement.streamID!)
+    expect(replacement.openSignal?.aborted).toBe(true)
+    expect(replacement.eventSignal?.aborted).toBe(true)
+  } finally {
+    probe.dispose()
+    fixture.dispose()
+    container.remove()
+    restore()
+  }
+})
 
 function key(element: Element, value: string) {
   return element.dispatchEvent(

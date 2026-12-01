@@ -20,7 +20,7 @@ test("source rejects completion after its absolute deadline before timer callbac
     () => now,
   )
   const completion = relay.forward(
-    "ask",
+    "speak",
     { prompt: "deadline", timeoutMs: 1_000 },
     new AbortController().signal,
   )
@@ -67,7 +67,7 @@ test("pre-delivery disconnects release claims and later requests retain capacity
       current = disconnecting
 
       const pending = relay.forward(
-        "ask",
+        "speak",
         { prompt: "pre-delivery", timeoutMs: 5_000 },
         new AbortController().signal,
       )
@@ -87,7 +87,7 @@ test("pre-delivery disconnects release claims and later requests retain capacity
     }
 
     const valid = relay.forward(
-      "ask",
+      "speak",
       { prompt: "next", timeoutMs: 5_000 },
       new AbortController().signal,
     )
@@ -127,7 +127,7 @@ test("a second live Desktop relay cannot recover another relay's active claim", 
   const first = new DesktopInferenceRelay(() => client, signal)
   const second = new DesktopInferenceRelay(() => client, signal)
   const pending = relay.forward(
-    "ask",
+    "speak",
     { prompt: "shared claim", timeoutMs: 5_000 },
     new AbortController().signal,
   )
@@ -165,7 +165,7 @@ test("relay shutdown bounds a stalled source recovery RPC", async () => {
   })
   const main = new DesktopInferenceRelay(() => client, new AbortController().signal)
   const pending = relay.forward(
-    "ask",
+    "speak",
     { prompt: "stalled recovery", timeoutMs: 5_000 },
     new AbortController().signal,
   )

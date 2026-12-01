@@ -2,40 +2,28 @@ import { expect, test } from "bun:test"
 import {
   DEFAULT_MODEL_KEEP_ALIVE_MS,
   FeaturePolicy,
+  FeatureSettings,
   NEVER_UNLOAD_MS,
   RUNTIME_SETTINGS_INITIAL,
   defaultFeatures,
   featureEnabled,
-  needsChat,
   usesGPU,
 } from "./features.ts"
 
-test("master and dependency switches mask features while retaining individual preferences", async () => {
-  let saved = defaultFeatures(true)
-  const policy = new FeaturePolicy(
-    saved,
-    async (value) => {
-      saved = value
-    },
-    () => {},
-  )
-  await policy.configure({ dictation: false, readAloud: false, questions: false })
-  expect(needsChat(policy.read())).toBe(false)
-  expect(usesGPU(policy.read())).toBe(true)
-  await policy.configure({ decisions: false })
-  expect(policy.read().review).toBe(true)
-  expect(featureEnabled(policy.read(), "review")).toBe(false)
-  expect(usesGPU(policy.read())).toBe(false)
-  await policy.configure({ enabled: false })
-  const restored = new FeaturePolicy(
-    saved,
-    async () => {},
-    () => {},
-  )
-  expect(usesGPU(restored.read())).toBe(false)
-  await restored.configure({ enabled: true, decisions: true })
-  expect(featureEnabled(restored.read(), "review")).toBe(true)
-  expect(featureEnabled(restored.read(), "dictation")).toBe(false)
+test("audio preferences survive the upgrade from local decision and text settings", async () => {
+  const saved = FeatureSettings.parse({
+    enabled: true,
+    questions: true,
+    decisions: true,
+    review: true,
+    dictation: false,
+    readAloud: true,
+  })
+  expect(saved).toEqual({ enabled: true, dictation: false, readAloud: true })
+  expect(usesGPU(saved)).toBe(true)
+  expect(featureEnabled(saved, "dictation")).toBe(false)
+  expect(usesGPU({ ...saved, enabled: false })).toBe(false)
+  expect(usesGPU({ ...saved, readAloud: false })).toBe(false)
 })
 
 test("concurrent partial settings writes preserve each other; failed persistence does not apply a toggle", async () => {

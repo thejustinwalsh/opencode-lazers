@@ -27,7 +27,7 @@ test("a running task under a hold has one state word everywhere: Waiting, not ru
   const held = taskStateView(row({ waiting: true, holdReason: "Worker interrupted" }))
   expect(held).toMatchObject({ label: "Waiting", tone: "waiting", labelTone: "warning" })
   expect(held.explained).toBe(true)
-  expect(taskStateView(row()).label).toBe("Running")
+  expect(taskStateView(row(), { ...quietActivity, foreground: "active" }).label).toBe("Running")
 })
 
 test("each state has a word, a hue, and explains itself only when it asks for attention", () => {
@@ -81,7 +81,7 @@ test("a concern reading rides beside the state word without changing it", () => 
     reasons: ["verify-rounds"],
     totals: { attempts: 1, verifyRounds: 3, attemptMs: 0, tokens: 0, toolCalls: 0, costUSD: null },
   }
-  const view = taskStateView(row({ concern }))
+  const view = taskStateView(row({ concern }), { ...quietActivity, foreground: "active" })
   expect(view).toMatchObject({ label: "Running", tone: "running", concern })
   expect(taskStateView(row()).concern).toBeUndefined()
 })

@@ -35,7 +35,7 @@ test("the pinned safetensors reader shares four IPC slots across concurrent chun
   let activeBytes = 0
   const controller = new AbortController()
   const source = cachedModelRangeSource(
-    "weights",
+    "model",
     async (_id, offset, length) => {
       active++
       activeBytes += length

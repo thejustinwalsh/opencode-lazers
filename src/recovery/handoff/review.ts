@@ -19,7 +19,6 @@ import { handoffReviewFingerprint as makeFingerprint } from "./review-state.ts"
 import type { HandoffReviewContext } from "./store.ts"
 import { SystemOneRequest, SystemOneAnswer, systemOneClient } from "../../webgpu/system-one.ts"
 import type { SystemOneInput, SystemOneOutput } from "../../webgpu/system-one.ts"
-import { DECISION_REVISION } from "../../webgpu/manifest.ts"
 
 const ReviewInput = z.strictObject({
   requestID: z
@@ -49,8 +48,8 @@ interface HandoffReviewFinding extends HandoffReviewDefinition {
 }
 
 const SystemOneUsage = z.strictObject({
-  input_tokens: z.number().int().nonnegative(),
-  output_tokens: z.literal(0),
+  input_tokens: z.number().int().nonnegative().nullable(),
+  output_tokens: z.int().nonnegative().nullable(),
 })
 const HandoffReviewResultSchema = z.strictObject({
   status: z.enum(["feedback", "completed", "completed_with_concerns", "disabled", "unavailable"]),
@@ -60,7 +59,13 @@ const HandoffReviewResultSchema = z.strictObject({
   round: z.int().positive(),
   maxRounds: z.int().positive(),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  model: z.strictObject({ id: z.literal("d1-omni-2b"), revision: z.string() }).optional(),
+  model: z
+    .strictObject({
+      id: z.string(),
+      providerID: z.string().optional(),
+      revision: z.string().optional(),
+    })
+    .optional(),
   answers: z.record(z.string(), SystemOneAnswer),
   findings: z.array(FindingSchema),
   focus: FindingSchema.nullable(),
@@ -76,6 +81,7 @@ const HandoffReviewResultSchema = z.strictObject({
 export type HandoffReviewResult = z.infer<typeof HandoffReviewResultSchema>
 
 type Transport = Parameters<typeof systemOneClient>[0]
+type ReviewTransport = Transport & { model?: { id: string; providerID?: string } }
 export type HandoffReviewAuthorization = (
   actor: HandoffActorType,
   requestID: string,
@@ -169,7 +175,6 @@ function makeBatches(state: ReturnType<typeof modelState>): SystemOneInput[] | u
     const question = questionFor(check)
     const last = batches.at(-1)
     const candidate = {
-      model: "d1-omni-2b" as const,
       state,
       questions: { ...(last?.questions ?? {}), [check.id]: question },
       timeoutMs: INFERENCE_DEADLINE_MS,
@@ -223,7 +228,7 @@ function progressionRecord(context: HandoffReviewContext): ProgressRecord {
   return record
 }
 
-function usageFrom(usage: { input_tokens: number; output_tokens: 0 } | undefined): HandoffUsage {
+function usageFrom(usage: SystemOneOutput["usage"] | undefined): HandoffUsage {
   return {
     inputTokens: usage?.input_tokens ?? null,
     outputTokens: usage ? usage.output_tokens : null,
@@ -253,7 +258,7 @@ export class HandoffReviewer {
 
   constructor(
     private readonly store: HandoffStore,
-    private readonly transport: Transport,
+    private readonly transport: ReviewTransport | (() => ReviewTransport),
     private readonly authorize: HandoffReviewAuthorization,
     private readonly enabled: () => boolean = () => true,
     private readonly now: () => number = Date.now,
@@ -274,6 +279,9 @@ export class HandoffReviewer {
         },
       }
     const state = parsed.data
+    const transport = typeof this.transport === "function" ? this.transport() : this.transport
+    const enabled =
+      this.enabled() && (typeof this.transport !== "function" || Boolean(transport.model))
     const reviewer = HandoffActor.parse(callerInput)
     const checks = handoffReviewChecks()
 
@@ -333,7 +341,7 @@ export class HandoffReviewer {
             {
               path: "evidence",
               message:
-                "The source contract, draft, and evidence exceed the local model request limit. Supply smaller evidence; no text was truncated and no round was reserved.",
+                "The source contract, draft, and evidence exceed the decision request limit. Supply smaller evidence; no text was truncated and no round was reserved.",
             },
           ],
           next: {
@@ -358,11 +366,7 @@ export class HandoffReviewer {
       if (replay.kind === "replay") return replay.result
       if (replay.kind === "stale")
         return this.staleResult(state.requestID, id, replay.result.fingerprint, fingerprint)
-      if (
-        !this.enabled() &&
-        previous?.status === "disabled" &&
-        previous.fingerprint === fingerprint
-      )
+      if (!enabled && previous?.status === "disabled" && previous.fingerprint === fingerprint)
         return previous
 
       const latest = context.rounds.at(-1)
@@ -504,7 +508,7 @@ export class HandoffReviewer {
             }
       }
 
-      if (!this.enabled()) {
+      if (!enabled) {
         const disabled = this.makeDisabledResult({
           requestID: state.requestID,
           reviewID: id,
@@ -526,7 +530,7 @@ export class HandoffReviewer {
         return this.resultFromRecord(saved.record.outcome?.result) ?? disabled
       }
 
-      // Reservation and caller authorization are durable gates before any local inference.
+      // Reservation and caller authorization are durable gates before inference.
       await this.authorize(reviewer, state.requestID, "inference")
       const startedAt = this.now()
       const answers: SystemOneOutput["answers"] = {}
@@ -534,13 +538,19 @@ export class HandoffReviewer {
       const errors: string[] = []
       const client = systemOneClient({
         systemOne: async (request, options) => {
-          const raw = await this.transport.systemOne(request, options)
+          const raw = await transport.systemOne(request, options)
           if (typeof raw === "object" && raw !== null && !("error" in raw)) {
             const measured = SystemOneUsage.safeParse(raw.usage)
             if (measured.success)
               usage = {
-                input_tokens: (usage?.input_tokens ?? 0) + measured.data.input_tokens,
-                output_tokens: 0,
+                input_tokens:
+                  usage?.input_tokens === null || measured.data.input_tokens === null
+                    ? null
+                    : (usage?.input_tokens ?? 0) + measured.data.input_tokens,
+                output_tokens:
+                  usage?.output_tokens === null || measured.data.output_tokens === null
+                    ? null
+                    : (usage?.output_tokens ?? 0) + measured.data.output_tokens,
               }
           }
           return raw
@@ -574,6 +584,7 @@ export class HandoffReviewer {
         answers,
         errors,
         usage,
+        model: transport.model,
         elapsedMs,
       })
       await this.authorize(reviewer, state.requestID, "persist")
@@ -632,6 +643,7 @@ export class HandoffReviewer {
     answers: SystemOneOutput["answers"]
     errors: string[]
     usage: SystemOneOutput["usage"] | undefined
+    model?: ReviewTransport["model"]
     elapsedMs: number
   }): HandoffReviewResult {
     const probabilityFor = (id: string): number | null => {
@@ -675,7 +687,7 @@ export class HandoffReviewer {
       round: input.record.round,
       maxRounds: REVIEW_ROUNDS,
       fingerprint: input.fingerprint,
-      model: { id: "d1-omni-2b", revision: DECISION_REVISION },
+      ...(input.model ? { model: input.model } : {}),
       answers: input.answers,
       findings,
       focus,
@@ -762,7 +774,7 @@ export class HandoffReviewer {
       findings,
       focus: null,
       errors: [],
-      limitation: "Local handoff review is disabled; no semantic findings were established.",
+      limitation: "System One handoff review is disabled; no semantic findings were established.",
       elapsedMs: null,
       usage: usageFrom(undefined),
       next: exhausted
@@ -774,7 +786,7 @@ export class HandoffReviewer {
         : {
             action: "retry",
             instruction:
-              "Local review is disabled. Continue ordinary recovery with this explicit limitation, or retry this review chain if local review is enabled.",
+              "Continue ordinary recovery. Choose a decision model in Settings to run semantic handoff review.",
           },
     })
   }
@@ -788,7 +800,9 @@ export class HandoffReviewer {
     const limitation =
       outcomeStatus === "disabled" || outcomeStatus === "unavailable"
         ? (result.limitation ??
-          (outcomeStatus === "disabled" ? "Local review is disabled." : "Review was unavailable."))
+          (outcomeStatus === "disabled"
+            ? "Decision review is disabled."
+            : "Review was unavailable."))
         : null
     return HandoffReviewOutcome.parse({
       status: outcomeStatus,

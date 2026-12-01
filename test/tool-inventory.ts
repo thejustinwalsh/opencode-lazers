@@ -18,7 +18,6 @@ import {
   registerPlanResolveTool,
   registerPlanTaskTool,
 } from "../src/planning/tools.ts"
-import { registerInferenceTools } from "../src/webgpu/tools.ts"
 import { registerTaskReviewTool } from "../src/webgpu/review-tool.ts"
 import { TaskRepository } from "../src/storage.ts"
 import { TaskAdviceToolInput } from "../src/tasks/advice.ts"
@@ -85,7 +84,6 @@ export async function collectTools(
       registerRunnerTools(ctx, inert()),
       registerTrajectoryTools(ctx as never, inert()),
       registerRecoveryTools(ctx as never, repository, {} as never, inert()),
-      registerInferenceTools(ctx as never),
       registerTaskReviewTool(ctx as never, inert()),
       registerProfileTools(ctx, repository, inert()),
       registerManagedUsageTools({

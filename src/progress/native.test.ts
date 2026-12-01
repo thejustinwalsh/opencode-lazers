@@ -282,7 +282,9 @@ test("F-S3-1 the existing native stream invalidates source caches on activity an
 })
 
 test.each([
+  "session.moved",
   "session.idle",
+  "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
   "form.created",

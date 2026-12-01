@@ -99,18 +99,10 @@ async function forward(
       return worker.settings({}, options)
     case "configure":
       return worker.configure(input as Parameters<typeof worker.configure>[0], options)
-    case "review":
-      return worker.review(input as Parameters<typeof worker.review>[0], options)
-    case "ask":
-      return worker.ask(input as Parameters<typeof worker.ask>[0], options)
     case "speak":
       return worker.speak(input as Parameters<typeof worker.speak>[0], options)
-    case "decide":
-      return worker.decide(input as Parameters<typeof worker.decide>[0], options)
     case "transcribe":
       return worker.transcribe(input as Parameters<typeof worker.transcribe>[0], options)
-    case "systemOne":
-      return worker.systemOne(input as Parameters<typeof worker.systemOne>[0], options)
   }
 }
 

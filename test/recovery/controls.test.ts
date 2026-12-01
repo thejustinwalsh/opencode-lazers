@@ -156,6 +156,21 @@ async function setup(
       callback(editor)
       return { dispose: Effect.void }
     })) as Plugin.Context["tool"]["transform"]
+  const review = async (input: unknown) => {
+    reviewInputs.push(input)
+    if (!options.reviewResult) return { error: "Decision review is unavailable" }
+    const questions =
+      typeof input === "object" && input !== null && "questions" in input
+        ? input.questions
+        : undefined
+    const names = typeof questions === "object" && questions !== null ? Object.keys(questions) : []
+    const noul = options.reviewResult === "completed" ? 0.95 : 0.1
+    return {
+      model: "test/review",
+      answers: Object.fromEntries(names.map((name) => [name, { type: "noul" as const, noul }])),
+      usage: { input_tokens: 42, output_tokens: 0 },
+    }
+  }
   const fakeContext = {
     permission: {
       assert: (input: Parameters<Plugin.Context["permission"]["assert"]>[0]) => {
@@ -203,28 +218,6 @@ async function setup(
         return Effect.succeed({ id: input.id })
       },
     },
-    rpc: () => ({
-      review: (input: unknown) => {
-        reviewInputs.push(input)
-        if (options.reviewResult) {
-          const questions =
-            typeof input === "object" && input !== null && "questions" in input
-              ? input.questions
-              : undefined
-          const questionIDs =
-            typeof questions === "object" && questions !== null ? Object.keys(questions) : []
-          const probability = options.reviewResult === "completed" ? 0.95 : 0.1
-          return Effect.succeed({
-            model: "d1-omni-2b",
-            answers: Object.fromEntries(
-              questionIDs.map((id) => [id, { type: "noul", noul: probability }]),
-            ),
-            usage: { input_tokens: 42, output_tokens: 0 },
-          })
-        }
-        return Effect.fail(new Error("local review is unavailable"))
-      },
-    }),
   } as unknown as Pick<Plugin.Context, "tool" | "permission" | "location" | "session" | "rpc">
   // The host's message list over the same map: newest page first on request, every call counted.
   const listCalls: Array<{ order?: string; limit?: number; cursor?: string }> = []
@@ -264,6 +257,13 @@ async function setup(
       Effect.scoped(
         registerRecoveryTools(fakeContext, repository, hostMessages as never, {
           steer,
+          decisions: {
+            select: () => ({ providerID: "test", id: "review" }),
+            transport: () => ({ systemOne: review }),
+            generate: async () => {
+              throw new Error("unused")
+            },
+          },
           wake: () => void wakes.push("wake"),
         }),
       ),
@@ -1173,7 +1173,7 @@ test("registered verify-to-submit preserves exhausted disabled review status wit
   )
   expect(finalized.report).toMatchObject({
     reviewStatus: "disabled",
-    limitation: "Local handoff review is disabled; no semantic findings were established.",
+    limitation: "System One handoff review is disabled; no semantic findings were established.",
     reviewResult: {
       status: "completed_with_concerns",
       answers: {},

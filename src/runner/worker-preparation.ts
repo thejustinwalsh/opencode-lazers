@@ -144,14 +144,14 @@ export class WorkerPreparation {
   }
   private async prepareNativeWorkerAgent(plan: PlanRow, attempt: AttemptRow, retained: boolean) {
     try {
-      await this.host.prepareWorkerAgent?.({
+      const placed = await this.host.prepareWorkerAgent?.({
         sessionID: attempt.session_id,
         directory: attempt.workspace,
         attemptID: attempt.id,
         model: attemptModel(this.store, attempt),
         moveIfNeeded: !retained,
       })
-      return true
+      return placed !== false
     } catch (error) {
       this.hold(plan, errorText(error))
       return false
@@ -389,7 +389,7 @@ export class WorkerPreparation {
           directory: attempt.workspace,
           attemptID: attempt.id,
           model: attemptModel(this.store, attempt),
-          ...(retainedRepair ? { moveIfNeeded: false } : {}),
+          moveIfNeeded: false,
           text: retainedRepair
             ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
             : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,

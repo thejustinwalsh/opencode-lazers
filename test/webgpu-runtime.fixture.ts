@@ -29,6 +29,7 @@ let attachCalls = 0
 let detachCalls = 0
 let detachFailure: Error | undefined
 let hangDetach = false
+let loseDevice: (() => void) | undefined
 let allocations = 0
 let maximum = 0
 let releases = 0
@@ -36,11 +37,8 @@ let releaseCalls = 0
 let cleanupAttempts = 0
 let failCleanup = false
 let cleanupGate: Promise<void> | undefined
-let failDecisionEnsure = false
-let failDecisionLoad = false
 let chatLoadGate: Promise<void> | undefined
 const chatLoadStarted = Promise.withResolvers<void>()
-let decisionLoadGate: Promise<void> | undefined
 const allocate = () => {
   assert.equal(allocations, 0, "A second GPU model must never allocate")
   allocations++
@@ -60,56 +58,26 @@ mock.module("../src/webgpu/runntime-adapter.ts", () => ({
   loadRunntimeOmni: async () => {
     chatLoadStarted.resolve()
     await chatLoadGate
+    const lost = Promise.withResolvers<void>()
+    loseDevice = () => lost.resolve()
     return {
       dispose: allocate(),
-      lost: new Promise(() => {}),
+      lost: lost.promise,
+      loseDevice,
       deviceInfo: () => ({ description: "Test GPU" }),
       engine: {
-        generate: () => {
+        transcribe: async () => {
           assert.equal(
             traces.at(-1)?.stage,
             "generate",
-            "The stage must reach the independent log sink before model work",
+            "Trace must reach the sink before inference",
           )
           const gate = generationGate
           generationStarted.resolve()
-          return {
-            async *[Symbol.asyncIterator]() {
-              await gate
-              yield ""
-            },
-            result: (async () => {
-              await gate
-              return {
-                text: "ready",
-                inputTokens: 1,
-                completionTokens: 1,
-                finishReason: "stop",
-              }
-            })(),
-          }
+          await gate
+          return "ready"
         },
       },
-    }
-  },
-}))
-mock.module("../src/webgpu/runntime-decision-runtime.ts", () => ({
-  loadDecisionRuntime: async (
-    _read: unknown,
-    _signal: unknown,
-    _progress: unknown,
-    lost: () => void,
-  ) => {
-    await decisionLoadGate
-    if (failDecisionLoad) throw Error("simulated decision model load failure")
-    return {
-      dispose: allocate(),
-      loseDevice: lost,
-      systemOne: async () => ({
-        model: "d1-omni-2b",
-        answers: { q: { type: "noul", noul: 0.9 } },
-        usage: { input_tokens: 1, output_tokens: 0 },
-      }),
     }
   },
 }))
@@ -203,11 +171,7 @@ const files = {
   cancel: async (identity: import("../src/webgpu/ipc.ts").ModelLeaseIdentity) =>
     lease.assert(1, identity),
   ensure: async () => {},
-  decisionEnsure: async () => {
-    if (failDecisionEnsure) throw Error("simulated decision cache failure")
-  },
   status: async () => ({ phase: "cached" }),
-  decisionStatus: async () => ({ phase: "cached" }),
 }
 const ctx = {
   signal: controller.signal,
@@ -300,7 +264,13 @@ try {
   holdTerminalTrace = true
   const firstStarted = generationStarted.promise
   const firstRequestPromise = broker.generate(
-    { prompt: "hello", maxTokens: 16, timeoutMs: 3_000 },
+    {
+      mode: "transcribe",
+      audioBase64: "AAAAAA==",
+      prompt: "hello",
+      maxTokens: 16,
+      timeoutMs: 3_000,
+    },
     controller.signal,
   )
   fakeNow = 10_000
@@ -370,8 +340,8 @@ try {
       (event) =>
         event.stage === "complete" &&
         event.requestID === firstRequestID &&
-        event.actualInputTokens === 1 &&
-        event.outputGeneratedTokens === 1,
+        event.actualInputTokens === undefined &&
+        event.outputGeneratedTokens === undefined,
     ),
   )
   await until(() =>
@@ -450,7 +420,13 @@ try {
   generationStarted = Promise.withResolvers<void>()
   const secondStarted = generationStarted.promise
   const secondRequestPromise = broker.generate(
-    { prompt: "second private request", maxTokens: 16, timeoutMs: 3_000 },
+    {
+      mode: "transcribe",
+      audioBase64: "AAAAAA==",
+      prompt: "second private request",
+      maxTokens: 16,
+      timeoutMs: 3_000,
+    },
     controller.signal,
   )
   fakeNow = 40_000
@@ -557,98 +533,36 @@ try {
   automaticTicks = true
   failTracing = true
   const withoutLogs = await broker.generate(
-    { prompt: "private", maxTokens: 16, timeoutMs: 3_000 },
+    {
+      mode: "transcribe",
+      audioBase64: "AAAAAA==",
+      prompt: "private",
+      maxTokens: 16,
+      timeoutMs: 3_000,
+    },
     controller.signal,
   )
   assert.equal(withoutLogs.ok, true, "A failed diagnostic sink cannot fail model inference")
   failTracing = false
-  const decision = () => {
+  const transcribe = () => {
     const result = broker.generate(
-      { prompt: "{}", mode: "systemone", maxTokens: 1, timeoutMs: 3_000 },
+      {
+        mode: "transcribe",
+        audioBase64: "AAAAAA==",
+        prompt: "audio",
+        maxTokens: 16,
+        timeoutMs: 3_000,
+      },
       controller.signal,
     )
     timerTick()
     return result
   }
-  const chat = () => {
-    const result = broker.generate(
-      { prompt: "switch back to chat", maxTokens: 16, timeoutMs: 3_000 },
-      controller.signal,
-    )
-    timerTick()
-    return result
-  }
-
-  failDecisionEnsure = true
-  assert.equal((await decision()).ok, false, "Cache failure occurs before old-model disposal")
-  failDecisionEnsure = false
-  assert.equal(runtime.modelName(), "ruNNtime Omni", "The resident model wins over a failed target")
-  assert.equal(runtime.resident(), "audio")
-  assert.equal(runtime.state(), "error")
-
-  failCleanup = true
-  assert.equal((await decision()).ok, false, "Failed disposal retains the old allocation")
-  failCleanup = false
-  assert.equal(
-    runtime.modelName(),
-    "ruNNtime Omni",
-    "A tainted resident wins over the requested d1 target",
-  )
-  assert.equal(runtime.resident(), "audio")
-  assert.equal(runtime.state(), "error")
-
-  const decisionLoad = Promise.withResolvers<void>()
-  decisionLoadGate = decisionLoad.promise
-  const oldDisposal = Promise.withResolvers<void>()
-  cleanupGate = oldDisposal.promise
-  const toDecision = decision()
-  await until(() => runtime.modelName() === "ruNNtime Omni" && runtime.phase() === "loading")
-  assert.equal(runtime.resident(), "audio", "A resident remains authoritative during its disposal")
-  oldDisposal.resolve()
-  cleanupGate = undefined
-  await until(() => runtime.modelName() === undefined && runtime.resident() === undefined)
-  assert.equal(runtime.phase(), "loading")
-  assert.equal(runtime.state(), "loading", "After disposal no previous model identity remains")
-  decisionLoad.resolve()
-  decisionLoadGate = undefined
-  assert.equal((await toDecision).ok, true)
-  assert.equal(runtime.modelName(), "d1")
-  assert.equal(runtime.resident(), "decision")
-
-  const chatLoad = Promise.withResolvers<void>()
-  chatLoadGate = chatLoad.promise
-  const toChat = chat()
-  await until(
-    () =>
-      runtime.modelName() === undefined &&
-      runtime.resident() === undefined &&
-      runtime.phase() === "loading",
-  )
-  chatLoad.resolve()
-  chatLoadGate = undefined
-  assert.equal((await toChat).ok, true)
-  assert.equal(runtime.modelName(), "ruNNtime Omni", "Switching back restores the chat identity")
-
-  failDecisionLoad = true
-  assert.equal((await decision()).ok, false, "Load failure occurs after disposing the old model")
-  failDecisionLoad = false
-  assert.equal(runtime.resident(), undefined)
-  assert.equal(runtime.modelName(), undefined, "A failed target has no resident identity")
-  assert.equal(runtime.state(), "error")
-  await Bun.sleep(600)
-  assert.equal(
-    runtime.resident(),
-    undefined,
-    "A failed switch is not retargeted from feature settings",
-  )
-  assert.equal(runtime.modelName(), undefined)
-  assert.equal((await decision()).ok, true)
-  assert.equal(runtime.modelName(), "d1")
 
   for (let loss = 0; loss < 3; loss++) {
     const before = releases
     const recoveryLoad = loss === 0 ? Promise.withResolvers<void>() : undefined
-    if (recoveryLoad) decisionLoadGate = recoveryLoad.promise
+    if (recoveryLoad) chatLoadGate = recoveryLoad.promise
     runtime.simulateDeviceLoss()
     if (recoveryLoad) {
       await until(
@@ -658,14 +572,14 @@ try {
           runtime.phase() === "loading",
       )
       recoveryLoad.resolve()
-      decisionLoadGate = undefined
+      chatLoadGate = undefined
     }
     await until(
       () => releases > before && (runtime.state() === "ready" || runtime.state() === "error"),
     )
     assert.equal(
       runtime.modelName(),
-      runtime.state() === "ready" ? "d1" : undefined,
+      runtime.state() === "ready" ? "ruNNtime Omni" : undefined,
       "Only a resident model has a displayed identity after recovery",
     )
   }
@@ -686,8 +600,8 @@ try {
   await until(() => runtime.state() === "ready")
   assert.equal(allocations, 1, "Repeated loss retries after cooling down without new demand")
   assert.equal(broker.demand().requested, false)
-  assert.equal(runtime.modelName(), "d1")
-  assert.equal((await decision()).ok, true, "The recovered model must serve a fresh request")
+  assert.equal(runtime.modelName(), "ruNNtime Omni")
+  assert.equal((await transcribe()).ok, true, "The recovered model must serve a fresh request")
   for (let loss = 0; loss < 3 && runtime.state() !== "error"; loss++) {
     const before = releases
     runtime.simulateDeviceLoss()
@@ -696,7 +610,7 @@ try {
     )
   }
   assert.equal(runtime.state(), "error")
-  assert.equal((await decision()).ok, true, "An explicit new request may recover before cooldown")
+  assert.equal((await transcribe()).ok, true, "An explicit new request may recover before cooldown")
 
   const gate = Promise.withResolvers<void>()
   cleanupGate = gate.promise
@@ -706,7 +620,11 @@ try {
   await Bun.sleep(10)
   assert.equal(lease.occupied(), true)
   assert.equal(allocations, 1)
-  assert.equal(runtime.modelName(), "d1", "An in-progress unload keeps the resident identity")
+  assert.equal(
+    runtime.modelName(),
+    "ruNNtime Omni",
+    "An in-progress unload keeps the resident identity",
+  )
   await runtime.load()
   assert.equal(allocations, 1)
   gate.resolve()
@@ -720,16 +638,20 @@ try {
   assert.equal(allocations, 0, "Manual unload does not rearm automatic loading")
 
   // Demand can reload after an unload; a disposal failure must retain the main lease.
-  assert.equal((await decision()).ok, true)
+  assert.equal((await transcribe()).ok, true)
   failCleanup = true
   await runtime.unload()
   assert.equal(runtime.state(), "error")
-  assert.equal(runtime.modelName(), "d1", "A tainted resource keeps its retained identity")
+  assert.equal(
+    runtime.modelName(),
+    "ruNNtime Omni",
+    "A tainted resource keeps its retained identity",
+  )
   assert.equal(lease.occupied(), true)
   assert.equal(allocations, 1)
   assert.throws(() => lease.acquire(2))
   assert.equal(
-    (await decision()).ok,
+    (await transcribe()).ok,
     false,
     "A failed-disposal model must not be reused for another request",
   )
@@ -749,13 +671,12 @@ try {
   assert.equal(lease.occupied(), false)
   assert.equal(maximum, 1)
   assert.equal(runtime.modelName(), undefined)
-  setFeatures({ ...defaultFeatures(true), questions: false, dictation: false, readAloud: false })
-  const coldDecisionLoad = runtime.load()
-  assert.equal(runtime.modelName(), undefined, "A cold decision load has no resident identity yet")
-  await coldDecisionLoad
-  assert.equal(runtime.modelName(), "d1")
-  assert.equal(runtime.resident(), "decision")
-  assert.equal((await decision()).ok, true)
+  setFeatures({ ...defaultFeatures(true), dictation: false, readAloud: false })
+  await runtime.load()
+  assert.equal(runtime.resident(), undefined, "Disabling both audio features prevents load")
+  setFeatures(defaultFeatures(true))
+  await runtime.load()
+  assert.equal((await transcribe()).ok, true)
 
   const releasesBeforeDetachFailure = releaseCalls
   const detachCallsBeforeFailure = detachCalls
@@ -784,7 +705,7 @@ try {
   await runtime.unload()
   assert.equal(lease.occupied(), false, "a later successful detachment can retire the lease")
   assert.equal(releaseCalls, releasesBeforeDetachFailure + 1)
-  assert.equal((await decision()).ok, true, "the runtime can load again after safe detachment")
+  assert.equal((await transcribe()).ok, true, "the runtime can load again after safe detachment")
 
   const finalGate = Promise.withResolvers<void>()
   cleanupGate = finalGate.promise

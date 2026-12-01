@@ -12,9 +12,7 @@ The starting point is [ruNNtime's D1 branch][branch] at `68f3a125` in
 initializes WebGPU with `initRunntime`, and returns typed answers and actual
 input tokens from `createD1Decider().systemOne()`. It does not expose D1 in the
 published zoo entry point, implement a quantized D1 weight path, or port audio.
-The community Q8 ONNX export is a parity reference. Its weights are not a
-ruNNtime artifact. Check the upstream main branch for API changes before
-preparing a contribution.
+Check the upstream main branch for API changes before preparing a contribution.
 
 Follow existing ruNNtime zoo patterns for public loaders, model registration,
 weight formats, range loading, executor ownership, errors and disposal. Reuse
@@ -25,19 +23,10 @@ bindings, and the ruNNtime executor's submission and resource lifecycle.
 Reuse persistent buffers and pipelines where the executor supports it.
 Exercise cleanup after cancellation, failed load and device loss.
 
-Use ONNX graphs and reference implementations to recover input/output contracts,
-operator behavior and parity vectors where useful. Translate the required
-operators and supported weights into ruNNtime rather than introducing ONNX
-Runtime as a zoo dependency. For LFM3 Omni, compare against the current Liquid
-engine for streaming, speech and transcription behavior.
-
-Use the current LAZERS runtime as the baseline. D1 Omni 2B Q4F16 reads
-1.57 GB of decoder weights. Desktop reported 4.97 GB of JS heap usage before
-the renderer crash. The 2B path also lost the GPU device on synthetic
-2,538- and 5,138-token decisions. The current recovery retires the failed
-session and loads on the next request. A short native decision succeeded after
-both losses. Measure the candidate on those same inputs and on representative
-task reviews while the Desktop remains responsive.
+Use pinned Liquid references for input/output contracts, operator behavior and
+parity vectors. For LFM3 Omni, compare streaming, speech and transcription against
+the pinned Liquid engine. Measure load, peak memory and device release on
+representative task reviews while Desktop remains responsive.
 
 Work in coherent increments that each deliver a behavior someone can exercise:
 
@@ -84,5 +73,4 @@ Desktop's active sessions, queued work, credentials and cached models.
 [fork]: https://github.com/thejustinwalsh/runntime
 
 References: [Liquid 600M model](https://huggingface.co/LiquidAI/d1-omni-600M),
-[Q8 ONNX parity reference](https://huggingface.co/onnx-community/d1-omni-600M-ONNX),
 [ruNNtime range source](https://docs.swmansion.com/runntime/api/zoo/interfaces/rangesource/).

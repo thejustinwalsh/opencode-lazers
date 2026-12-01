@@ -15,7 +15,12 @@ import { defaultFeatures } from "./features.ts"
 import { SystemOneRequest } from "./system-one.ts"
 import type { SystemOneOutput } from "./system-one.ts"
 
-const request = (prompt: string) => ({ prompt, maxTokens: 16, timeoutMs: 1_000 })
+const request = (prompt: string) => ({
+  mode: "speak" as const,
+  prompt,
+  maxTokens: 16,
+  timeoutMs: 1_000,
+})
 const result = (text: string): InferenceResult => ({
   ok: true,
   text,
@@ -39,48 +44,6 @@ test("FIFO requests run serially, and a polling busy renderer cannot consume the
   broker.complete("window", b.id, result("two"))
   expect((await first).text).toBe("one")
   expect((await second).text).toBe("two")
-  broker.close()
-})
-
-test("native conversations bind route and ordered history while accepting only owner-matched stream deltas", async () => {
-  const broker = new InferenceBroker()
-  broker.attach("window")
-  const deltas: string[] = []
-  const messages = [
-    { role: "system" as const, content: "Follow the system rule." },
-    { role: "user" as const, content: "First question." },
-    { role: "assistant" as const, content: "Previous answer." },
-    { role: "user" as const, content: "Continue." },
-  ]
-  const waiting = broker.generate(
-    {
-      ...request(messages.map((message) => message.content).join("\n")),
-      messages,
-      route: "runntime",
-      streaming: true,
-    },
-    new AbortController().signal,
-    (text) => deltas.push(text),
-  )
-  const job = broker.poll("window").job!
-  expect(job.route).toBe("runntime")
-  expect(job.messages).toEqual(messages)
-  expect(broker.delta("window", "stale-job", "stale")).toEqual({ accepted: false })
-  expect(() => broker.delta("different-owner", job.id, "stale")).toThrow(
-    "Renderer ownership was lost",
-  )
-  expect(broker.delta("window", job.id, "one ")).toEqual({ accepted: true })
-  expect(broker.delta("window", job.id, "two")).toEqual({ accepted: true })
-  broker.complete("window", job.id, {
-    ok: true,
-    text: "one two",
-    error: "",
-    promptTokens: null,
-    completionTokens: null,
-  })
-  expect(deltas).toEqual(["one ", "two"])
-  expect(await waiting).toMatchObject({ promptTokens: null, completionTokens: null })
-  expect(broker.delta("window", job.id, "late")).toEqual({ accepted: false })
   broker.close()
 })
 
@@ -198,189 +161,7 @@ test("a cold request queues before renderer attachment and wakes on demand", asy
   broker.close()
 })
 
-test("System One uses its bounded transport envelope without widening ordinary chat", async () => {
-  const broker = new InferenceBroker()
-  broker.attach("window")
-  const payload = JSON.stringify({
-    model: "d1-omni-2b",
-    state: { shared: "x".repeat(7_026) },
-    questions: Object.fromEntries(
-      Array.from({ length: 14 }, (_, index) => [
-        `check-${index}`,
-        { type: "noul", instructions: `Question ${index}: Is the recorded behavior preserved?` },
-      ]),
-    ),
-    timeoutMs: 60_000,
-  })
-  expect(payload.length).toBeGreaterThan(8_000)
-  expect(payload.length).toBeLessThanOrEqual(64_000)
-  const waiting = broker.generate(
-    { ...request(payload), mode: "systemone" },
-    new AbortController().signal,
-  )
-  const job = broker.poll("window").job!
-  expect(job.mode).toBe("systemone")
-  expect(job.prompt).toBe(payload)
-  broker.complete("window", job.id, result("one complete result"))
-  expect((await waiting).text).toBe("one complete result")
-
-  const oversized = await broker.generate(
-    { ...request("x".repeat(64_001)), mode: "systemone" },
-    new AbortController().signal,
-  )
-  expect(oversized.error).toContain("System One transport payload")
-  const oversizedChat = await broker.generate(
-    request("x".repeat(8_001)),
-    new AbortController().signal,
-  )
-  expect(oversizedChat.error).toContain("experiment limits")
-  broker.close()
-})
-
-test("typed LocalInference.review forwards a measured request through the renderer mailbox", async () => {
-  const stored = new Map<string, unknown>([["webgpu.features", defaultFeatures(true)]])
-  let local!: RpcHandlers<typeof LocalInference>
-  let renderer!: RpcHandlers<typeof RendererInference>
-  const ctx = {
-    options: {},
-    location: { project: { canonical: "/synthetic" } },
-    storage: {
-      get: (key: string) => Effect.succeed(stored.get(key)),
-      set: (key: string, value: unknown) =>
-        Effect.sync(() => {
-          stored.set(key, value)
-        }),
-    },
-    permission: { assert: () => Effect.void },
-    provider: { transform: () => Effect.succeed({ dispose: Effect.void }) },
-    aisdk: { hook: () => Effect.succeed({ dispose: Effect.void }) },
-    tool: {
-      transform: () => Effect.succeed({ dispose: Effect.void }),
-      reload: () => Effect.void,
-    },
-    agent: {
-      transform: () => Effect.succeed({ dispose: Effect.void }),
-      reload: () => Effect.void,
-    },
-    rpc: {
-      register: (definition: { id: string }, handlers: unknown) =>
-        Effect.sync(() => {
-          if (definition.id === RendererInference.id) renderer = handlers as typeof renderer
-          else local = handlers as typeof local
-          return { dispose: Effect.void, events: { emit: () => Effect.void } }
-        }),
-    },
-  } as unknown as Parameters<typeof registerLocalInference>[0]
-  const client = new Proxy(
-    {},
-    {
-      get: (_, key) =>
-        key === "then"
-          ? undefined
-          : (input: unknown, options?: { signal?: AbortSignal }) => {
-              const handler = renderer[key as keyof typeof renderer] as (
-                input: unknown,
-                context: never,
-              ) => Effect.Effect<unknown>
-              return Effect.runPromise(handler(input, {} as never), {
-                signal: options?.signal,
-              })
-            },
-    },
-  ) as RpcClient<typeof RendererInference>
-
-  const stateTextLength = 7_026 - JSON.stringify({ shared: "" }).length
-  const input = SystemOneRequest.parse({
-    model: "d1-omni-2b",
-    state: { shared: "x".repeat(stateTextLength) },
-    questions: Object.fromEntries(
-      Array.from({ length: 14 }, (_, index) => [
-        `check-${index}`,
-        { type: "noul", instructions: `Question ${index}: Does the behavior remain preserved?` },
-      ]),
-    ),
-    timeoutMs: 60_000,
-  })
-  expect(JSON.stringify(input.state)).toHaveLength(7_026)
-  expect(JSON.stringify(input).length).toBeGreaterThan(8_000)
-  expect(Object.keys(input.questions)).toHaveLength(14)
-
-  await Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* registerLocalInference(ctx, async () => client)
-        yield* Effect.promise(async () => {
-          await Effect.runPromise(
-            renderer.attach(
-              { owner: "renderer", contractRevision: GENERATION_RESULT_CONTRACT_REVISION },
-              {} as never,
-            ),
-          )
-          const review = Effect.runPromise(local.review(input, {} as never))
-          const stalePoll = await Effect.runPromise(
-            renderer
-              .poll({ owner: "stale-renderer", available: true }, {
-                error: (type: string, message: string, data: unknown) => ({ type, message, data }),
-              } as never)
-              .pipe(
-                Effect.match({
-                  onFailure: (error) => ({ error }),
-                  onSuccess: (value) => ({ value }),
-                }),
-              ),
-          )
-          expect(stalePoll).toMatchObject({ error: { type: "renderer_ownership_lost" } })
-          await expect(
-            Effect.runPromise(renderer.detach({ owner: "stale-renderer" }, {} as never)),
-          ).resolves.toEqual({})
-          // The replacement still owns the queued review after stale detach.
-          let job: InferenceJob | null = null
-          for (let attempt = 0; attempt < 20 && !job; attempt++) {
-            job = (
-              await Effect.runPromise(
-                renderer.poll({ owner: "renderer", available: true }, {} as never),
-              )
-            ).job
-            if (!job) await Promise.resolve()
-          }
-          expect(job).not.toBeNull()
-          expect(job!.mode).toBe("systemone")
-          expect(job!.feature).toBe("review")
-          expect(job!.prompt).toBe(JSON.stringify(input))
-          const output: SystemOneOutput = {
-            model: "d1-omni-2b" as const,
-            answers: Object.fromEntries(
-              Object.keys(input.questions).map((name) => [
-                name,
-                { type: "noul" as const, noul: 0.95 },
-              ]),
-            ),
-            usage: { input_tokens: 8_192, output_tokens: 0 as const },
-          }
-          await Effect.runPromise(
-            renderer.complete(
-              {
-                owner: "renderer",
-                id: job!.id,
-                result: {
-                  ok: true,
-                  text: JSON.stringify(output),
-                  error: "",
-                  promptTokens: 8_192,
-                  completionTokens: 0,
-                },
-              },
-              {} as never,
-            ),
-          )
-          expect(await review).toEqual(output)
-        })
-      }),
-    ),
-  )
-})
-
-test("public chat and audio RPC settle measured and unknown-usage results through the mailbox", async () => {
+test("public audio RPC settle measured and unknown-usage results through the mailbox", async () => {
   const stored = new Map<string, unknown>([["webgpu.features", defaultFeatures(true)]])
   let local!: RpcHandlers<typeof LocalInference>
   let renderer!: RpcHandlers<typeof RendererInference>
@@ -512,14 +293,16 @@ test("public chat and audio RPC settle measured and unknown-usage results throug
           }
 
           await settles(
-            Effect.runPromise(local.ask(request("chat success"), {} as never)),
+            Effect.runPromise(local.speak(request("speech with measured usage"), {} as never)),
             legacySuccess,
-            "text",
+            "speak",
           )
           await settles(
-            Effect.runPromise(local.ask(request("chat failure"), {} as never)),
+            Effect.runPromise(
+              local.speak(request("speech failure with legacy usage"), {} as never),
+            ),
             legacyFailure,
-            "text",
+            "speak",
           )
           await settles(
             Effect.runPromise(local.speak(request("speech success"), {} as never)),

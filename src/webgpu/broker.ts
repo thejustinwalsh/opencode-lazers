@@ -1,12 +1,6 @@
-import type {
-  InferenceJob,
-  InferenceRequest,
-  InferenceResult,
-  NativeConversationMessage,
-} from "./rpc.ts"
+import type { InferenceJob, InferenceRequest, InferenceResult } from "./rpc.ts"
 import { DEFAULT_VOICE } from "./speech.ts"
 import type { SpeechVoice } from "./speech.ts"
-import { SYSTEM_ONE_TRANSPORT_MAX_CHARS } from "./system-one.ts"
 import type { ChatRoute } from "./inference-route.ts"
 
 export const failed = (error: string): InferenceResult => ({
@@ -81,27 +75,6 @@ export class InferenceBroker {
     if (this.pending?.job.id === id) this.pending.finish(result)
   }
 
-  delta(owner: string, id: string, text: string) {
-    this.assertOwner(owner)
-    const pending = this.pending
-    if (
-      text.length < 1 ||
-      text.length > 8_000 ||
-      !pending ||
-      pending.job.id !== id ||
-      !pending.job.streaming ||
-      !pending.onDelta ||
-      this.cancelled === id
-    )
-      return { accepted: false }
-    try {
-      pending.onDelta(text)
-      return { accepted: true }
-    } catch {
-      return { accepted: false }
-    }
-  }
-
   expire() {
     if (this.owner && this.now() - this.heartbeat > this.heartbeatMs)
       this.disconnect("Desktop renderer heartbeat was lost")
@@ -126,37 +99,20 @@ export class InferenceBroker {
 
   generate(
     request: InferenceRequest & {
-      mode?: "text" | "speak" | "systemone"
+      mode: InferenceJob["mode"]
       audioBase64?: string
       requestID?: string
       voice?: SpeechVoice
-      feature?: InferenceJob["feature"]
-      messages?: NativeConversationMessage[]
       route?: ChatRoute
-      streaming?: boolean
     },
     signal: AbortSignal,
-    onDelta?: (text: string) => void,
   ): Promise<InferenceResult> {
     this.expire()
     if (this.queue.length + Number(Boolean(this.pending)) >= 8)
       return Promise.resolve(failed("Local inference queue is full (8 requests)"))
-    const nativeText = request.messages?.map((message) => message.content).join("\n")
-    const prompt = nativeText ?? request.prompt
-    const promptLimit = request.mode === "systemone" ? SYSTEM_ONE_TRANSPORT_MAX_CHARS : 8_000
-    const nativeLimit = 64_000
     if (
-      !prompt.trim() ||
-      (request.messages
-        ? request.messages.length < 1 ||
-          request.messages.length > 128 ||
-          request.messages.some(
-            (message) =>
-              !["system", "user", "assistant"].includes(message.role) ||
-              message.content.length > nativeLimit,
-          ) ||
-          prompt.length > nativeLimit
-        : request.prompt.length > promptLimit) ||
+      !request.prompt.trim() ||
+      request.prompt.length > 8_000 ||
       !Number.isInteger(request.maxTokens) ||
       request.maxTokens < 1 ||
       request.maxTokens > 512 ||
@@ -164,39 +120,18 @@ export class InferenceBroker {
       request.timeoutMs < 1_000 ||
       request.timeoutMs > 120_000
     )
-      return Promise.resolve(
-        failed(
-          request.mode === "systemone" && request.prompt.length > promptLimit
-            ? `System One transport payload exceeds ${SYSTEM_ONE_TRANSPORT_MAX_CHARS} characters`
-            : "Inference request exceeds the experiment limits",
-        ),
-      )
-    if (request.streaming && !onDelta)
-      return Promise.resolve(failed("Native conversation stream consumer is unavailable"))
-    if (onDelta && !request.streaming)
-      return Promise.resolve(failed("Native conversation stream was not requested"))
+      return Promise.resolve(failed("Audio inference request exceeds its limits"))
     if (signal.aborted) return Promise.resolve(failed("Inference cancelled"))
     return new Promise((resolve) => {
       let settled = false
       const id = crypto.randomUUID()
       const job: InferenceJob = {
         ...request,
-        ...(request.messages ? { messages: [...request.messages] } : {}),
-        prompt,
         id,
-        mode: request.mode ?? (request.audioBase64 ? "transcribe" : "text"),
         audioBase64: request.audioBase64 ?? "",
         requestID: request.requestID ?? id,
         voice: request.voice ?? DEFAULT_VOICE,
-        feature:
-          request.feature ??
-          (request.mode === "systemone"
-            ? "decisions"
-            : request.mode === "speak"
-              ? "readAloud"
-              : request.audioBase64
-                ? "dictation"
-                : "questions"),
+        feature: request.mode === "speak" ? "readAloud" : "dictation",
       }
       const finish = (result: InferenceResult) => {
         if (settled) return
@@ -217,7 +152,7 @@ export class InferenceBroker {
         request.timeoutMs,
       )
       signal.addEventListener("abort", abort, { once: true })
-      this.queue.push({ job, delivered: false, finish, ...(onDelta ? { onDelta } : {}) })
+      this.queue.push({ job, delivered: false, finish })
     })
   }
 
@@ -242,5 +177,4 @@ type QueuedJob = {
   job: InferenceJob
   delivered: boolean
   finish: (result: InferenceResult) => void
-  onDelta?: (text: string) => void
 }

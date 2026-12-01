@@ -109,7 +109,7 @@ test("the spend ceiling is the stored project value, else the plugin option, els
 
 test("a structured setting round-trips and is validated per name", () => {
   const repo = repository()
-  expect(globalSettings(repo).decisionModel).toEqual({ kind: "local" })
+  expect(globalSettings(repo).decisionModel).toEqual({ kind: "architect" })
   expect(globalSettings(repo).decisionSlicer).toBe("windows")
   const external = { kind: "external", providerID: "openrouter", modelID: "x" } as const
   setGlobalSetting(repo, "decisionModel", external)
@@ -124,7 +124,7 @@ test("a structured setting round-trips and is validated per name", () => {
   )
   expect(globalSettings(repo).decisionModel).toEqual(external)
   setGlobalSetting(repo, "decisionModel", undefined)
-  expect(globalSettings(repo).decisionModel).toEqual({ kind: "local" })
+  expect(globalSettings(repo).decisionModel).toEqual({ kind: "architect" })
 })
 
 test("planningAutoDispatch defaults to true and stores false", () => {
@@ -152,7 +152,7 @@ test("a database written before structured values reads unchanged", () => {
     globalSlots: 4,
     rootSlots: null,
     agingMs: 1_200_000,
-    decisionModel: { kind: "local" },
+    decisionModel: { kind: "architect" },
     decisionSlicer: "windows",
   })
   expect(projectSettings(repo, "k")).toEqual({

@@ -26,7 +26,11 @@ export const RADAR_SOURCES = {
 export type RadarScope = { kind: "session" | "project" | "all"; sessionID: string }
 
 /** Every Radar filter: the project is set by the service, whatever the caller sends. */
-type Scoped = { projectDirectory: string; scope: RadarScope }
+type Scoped = {
+  projectDirectory: string
+  projectDirectories?: readonly string[]
+  scope?: RadarScope
+}
 
 /** Active attempts: preparing, running or verifying. A session view reads its own session's. */
 export type RadarAssignmentsFilter = Scoped & { sessionID?: string }
@@ -45,6 +49,7 @@ export type RadarPlanEventsFilter = Scoped & { planID: string; taskID: string }
 
 const attemptColumns = {
   id: "text",
+  project_directory: "text",
   session_id: "text",
   plan_id: "text",
   task_id: "text",
@@ -80,6 +85,7 @@ export const radarAttemptDetail = {
 
 export const radarNativeCallColumns = {
   id: "int",
+  project_directory: "text",
   session_id: "text",
   identity_kind: "text",
   call_id: "text",
@@ -98,6 +104,7 @@ export const radarNativeCallColumns = {
 
 export const radarGroupColumns = {
   task_id: "text",
+  project_directory: "text",
   seq: "int",
   reference: "text",
   title: "text",
@@ -114,6 +121,7 @@ export const radarWorkloadColumns = {
 
 export const radarJournalColumns = {
   change_id: "int",
+  project_directory: "text",
   session_id: "text",
   attempt_id: "text",
   source_seq: "int",
@@ -133,6 +141,7 @@ export const radarSchedulerColumns = {
 export const radarPlanEventColumns = {
   /** The `task_events` id of the edge's latest transition: the selection key. */
   id: "int",
+  project_directory: "text",
   plan_id: "text",
   task_id: "text",
   event: "text",
@@ -146,6 +155,7 @@ export const radarPlanEventDetail = { detail: "json" } as const satisfies Column
 
 export const radarNodeColumns = {
   plan_id: "text",
+  project_directory: "text",
   task_id: "text",
   /** The task's stored reference, joined from `task_schedule` for lifecycle picker labels. */
   reference: "text",

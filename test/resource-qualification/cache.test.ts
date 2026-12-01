@@ -17,7 +17,7 @@ for (const scenario of ["weights", "tokenizer"])
     })
   })
 
-for (const scenario of ["omni-unload", "omni-failure", "d1-unload", "d1-failure"])
+for (const scenario of ["omni-unload", "omni-failure"])
   test(`adapter range retirement: ${scenario}`, async () => {
     const result = await runOwnedTestProcess(
       [
@@ -32,5 +32,5 @@ for (const scenario of ["omni-unload", "omni-failure", "d1-unload", "d1-failure"
     const receipt = JSON.parse(result.stdout)
     expect(receipt.scenario).toBe(scenario)
     expect(receipt.destroyed).toBe(1)
-    expect(receipt.startedReads).toBe(scenario.startsWith("d1-") ? 4 : 2)
+    expect(receipt.startedReads).toBe(2)
   })

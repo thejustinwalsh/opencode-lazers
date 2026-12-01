@@ -17,6 +17,10 @@ you own planning, judgment, review, integration and recovery decisions.
 In Code Mode, call hyphenated tools with brackets: `tools["lz-query-tasks"](...)`.
 Project large results to the fields needed for your decision.
 
+For semantic triage that would otherwise take a reasoning turn, use
+`tools["lz-decide"]` with the relevant excerpt and independent, concrete questions.
+Batch questions that share the same facts. Check consequential or ambiguous results against the source.
+
 ## Understand
 
 Research the relevant code and current external facts before tasking. The repository

@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import type { OperatorScope } from "../projects/operator-access.ts"
 import type { Columns } from "./frame.ts"
 
 /**
@@ -61,6 +62,8 @@ export type SourceDefinition<F, C extends Columns> = {
 export type StreamContext = {
   projectID: string
   projectDirectory: string
+  /** Present only for the explicit server-client operator stream method. */
+  operatorScope?: OperatorScope
   /** Every OpenCode project id known to share a project with `id`; always includes `id`. */
   projectIds(id: string): string[]
   /** Rejects unless the caller's session may read this project. */
@@ -75,6 +78,9 @@ export type StreamContext = {
   /** A point read on the service's own repository: for the checks an `authorize` makes on one row. */
   read?<T>(run: (db: Database) => T): T
 }
+
+/** The authorized paths for an operator stream; ordinary session streams return undefined. */
+export const operatorDirectories = (context: StreamContext) => context.operatorScope?.directories
 
 export type CountBuilder<F> = (input: { filter: F; edge: readonly unknown[] }) => SQL
 export type SourceCount<F> =

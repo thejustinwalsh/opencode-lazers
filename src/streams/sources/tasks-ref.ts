@@ -45,6 +45,7 @@ export type TaskScope = { kind: "session" | "project"; sessionID: string }
 export type TaskScheduleFilter = {
   /** Set by the service for a stream opened over RPC: whatever the caller sends is replaced. */
   project: string
+  projectDirectories?: readonly string[]
   /** Required over RPC; ignored by server-side callers, which name `session` directly. */
   scope?: TaskScope
   state?: TaskStateFilter
@@ -67,6 +68,7 @@ export type TaskScheduleFilter = {
 
 export const taskScheduleColumns = {
   task_id: "text",
+  project_directory: "text",
   seq: "int",
   sort_key: "text",
   reference: "text",
@@ -114,6 +116,7 @@ export const taskScheduleColumns = {
 
 const taskDependencyColumns = {
   parent_task_id: "text",
+  project_directory: "text",
   ord: "int",
   child_task_id: "text",
   kind: "text",
@@ -164,6 +167,7 @@ export const taskDependencyRowColumns = {
 
 export const taskPlanColumns = {
   plan_id: "text",
+  project_directory: "text",
   seq: "int",
   title: "text",
   state: "text",
@@ -182,6 +186,7 @@ export const taskPlanColumns = {
 
 export const taskBlockerColumns = {
   task_id: "text",
+  project_directory: "text",
   blocker_task_id: "text",
   reference: "text",
   title: "text",
@@ -189,6 +194,7 @@ export const taskBlockerColumns = {
 
 export const taskWaitColumns = {
   task_id: "text",
+  project_directory: "text",
   ord: "int",
   plan_id: "text",
   title: "text",
@@ -217,6 +223,7 @@ export type TaskChildFilter = {
   scope?: TaskScope
   /** Set by the service: the project the task belongs to. */
   project?: string
+  projectDirectories?: readonly string[]
   /** Set by the service in a session view: the session the task is linked to. */
   session?: string
   task?: string
@@ -225,6 +232,7 @@ export type TaskChildFilter = {
 export type TaskPlansFilter = {
   scope?: TaskScope
   project: string
+  projectDirectories?: readonly string[]
   planID?: string
   /** Several plans by id, as the plans a plan runs after. */
   planIDs?: readonly string[]
@@ -232,8 +240,17 @@ export type TaskPlansFilter = {
   /** Set by the service in a session view: plans with a task linked to the session. */
   session?: string
 }
-export type TaskCountsFilter = { scope?: TaskScope; project: string; session?: string }
-export type TaskIndexFilter = { scope?: TaskScope; project: string }
+export type TaskCountsFilter = {
+  scope?: TaskScope
+  project: string
+  projectDirectories?: readonly string[]
+  session?: string
+}
+export type TaskIndexFilter = {
+  scope?: TaskScope
+  project: string
+  projectDirectories?: readonly string[]
+}
 
 /**
  * One task's detail (`tasks.detail`, always read at window 1). A filter names the task by id or
@@ -243,6 +260,7 @@ export type TaskIndexFilter = { scope?: TaskScope; project: string }
 export type TaskDetailFilter = {
   scope?: TaskScope
   project?: string
+  projectDirectories?: readonly string[]
   task?: string
   reference?: string
   creator?: string
@@ -250,6 +268,7 @@ export type TaskDetailFilter = {
 }
 export const taskDetailColumns = {
   task_id: "text",
+  project_directory: "text",
   reference: "text",
   revision: "int",
   status: "text",
@@ -277,6 +296,7 @@ export const taskDetailColdColumns = {
 export type TaskAttemptsFilter = TaskChildFilter & { plan?: string }
 export const taskAttemptColumns = {
   id: "text",
+  project_directory: "text",
   number: "int",
   state: "text",
   started_at: "int",
@@ -296,6 +316,7 @@ export const taskActivityColumns = {
   /** The `runner_transitions` id: the order and the key. */
   transition_id: "int",
   task_id: "text",
+  project_directory: "text",
   event: "text",
   at: "float",
 } as const satisfies Columns
@@ -311,6 +332,7 @@ export type TaskAttemptCallsFilter = TaskChildFilter & {
 }
 export const taskAttemptCallColumns = {
   seq: "int",
+  project_directory: "text",
   at: "float",
   status: "text",
   file_targets_json: "json",
@@ -323,11 +345,13 @@ export const taskAttemptCallColumns = {
 export type TaskCurrentActivityFilter = {
   scope?: TaskScope
   project?: string
+  projectDirectories?: readonly string[]
   session?: string
   tasks: readonly string[]
 }
 export const taskCurrentActivityColumns = {
   task_id: "text",
+  project_directory: "text",
   takeover: "bool",
   node_state: "text",
   plan_state: "text",

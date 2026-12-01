@@ -5,6 +5,11 @@ tools, Code Mode, shell and available LSP or diagnostics. In Code Mode, use
 brackets: `tools["lz-get-task"](...)`. The map and named source are a
 starting point, not an implementation design. Follow relevant callers to the owning
 implementation and tests; use task guidance to find extension points and pitfalls.
+
+For semantic triage that would otherwise take a reasoning turn, use
+`tools["lz-decide"]` with the relevant excerpt and independent, concrete questions.
+Batch questions that share the same facts. Check consequential or ambiguous results against the source.
+
 Read the working source directly as needed, grep for current names. A missing map or
 source context does not block work. Ask Architect when missing information changes the task. Task `writeScope`
 is relative to the assigned LAZERS checkout and governs edits in that checkout;

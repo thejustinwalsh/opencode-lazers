@@ -85,7 +85,7 @@ function fakeClient(
         }
       if (definition.id === RendererInference.id)
         return {
-          ask: (input: unknown, options: { signal?: AbortSignal }) => call(input, options),
+          speak: (input: unknown, options: { signal?: AbortSignal }) => call(input, options),
         }
       throw new Error(`Unexpected RPC: ${definition.id}`)
     },
@@ -143,7 +143,7 @@ test("location relay claims once, delivers once, and drops cancelled payloads", 
   const notices: string[] = []
   const relay = new LocationInferenceRelay((event, id) => notices.push(`${event}:${id}`))
   const controller = new AbortController()
-  const completion = relay.forward("ask", request, controller.signal)
+  const completion = relay.forward("speak", request, controller.signal)
   const pending = relay.discover().requests[0]!
   expect(pending.state).toBe("pending")
   expect(JSON.stringify(relay.discover())).not.toContain("private prompt")
@@ -151,12 +151,12 @@ test("location relay claims once, delivers once, and drops cancelled payloads", 
 
   const claimToken = crypto.randomUUID()
   expect(relay.claim(pending.requestID, claimToken)).toMatchObject({
-    method: "ask",
+    method: "speak",
     input: request,
   })
   expect(relay.claim(pending.requestID, "other-claim")).toBeNull()
-  expect(relay.begin(pending.requestID, claimToken)).toMatchObject({ method: "ask" })
-  expect(relay.begin(pending.requestID, claimToken)).toMatchObject({ method: "ask" })
+  expect(relay.begin(pending.requestID, claimToken)).toMatchObject({ method: "speak" })
+  expect(relay.begin(pending.requestID, claimToken)).toMatchObject({ method: "speak" })
   expect(relay.discover().requests[0]?.state).toBe("delivered")
 
   expect(relay.complete(pending.requestID, claimToken, { status: "result", value: result })).toBe(
@@ -166,7 +166,7 @@ test("location relay claims once, delivers once, and drops cancelled payloads", 
   expect(relay.discover().requests).toEqual([])
 
   const aborted = new AbortController()
-  const cancelled = relay.forward("ask", request, aborted.signal)
+  const cancelled = relay.forward("speak", request, aborted.signal)
   const cancelledID = relay.discover().requests[0]!.requestID
   const cancelledToken = crypto.randomUUID()
   relay.claim(cancelledID, cancelledToken)
@@ -186,7 +186,7 @@ test("location relay claims once, delivers once, and drops cancelled payloads", 
 test("location teardown reports delivery uncertainty and control calls retain caller-owned deadlines", async () => {
   const relay = new LocationInferenceRelay()
   const controller = new AbortController()
-  const pending = relay.forward("ask", request, controller.signal)
+  const pending = relay.forward("speak", request, controller.signal)
   const id = relay.discover().requests[0]!.requestID
   const claimToken = crypto.randomUUID()
   relay.claim(id, claimToken)
@@ -213,7 +213,7 @@ test("Desktop resync finds missed notifications and forwards to the default work
     return result
   })
   const main = new DesktopInferenceRelay(() => transport.client, new AbortController().signal)
-  const pending = relay.forward("ask", request, new AbortController().signal)
+  const pending = relay.forward("speak", request, new AbortController().signal)
 
   await main.resync()
   await expect(pending).resolves.toEqual(result)
@@ -237,8 +237,8 @@ test("renderer activity spans concurrent relay requests and ends on transport fa
     onActivity: (active) => activity.push(active),
   })
   try {
-    const first = relay.forward("ask", request, new AbortController().signal)
-    const second = relay.forward("ask", request, new AbortController().signal)
+    const first = relay.forward("speak", request, new AbortController().signal)
+    const second = relay.forward("speak", request, new AbortController().signal)
     await main.resync()
     await waitUntil(() => completions.length === 2)
     expect(activity).toEqual([true])
@@ -252,7 +252,7 @@ test("renderer activity spans concurrent relay requests and ends on transport fa
 
     fail = true
     const failure = relay
-      .forward("ask", request, new AbortController().signal)
+      .forward("speak", request, new AbortController().signal)
       .catch((error) => error)
     main.handleEvent({
       type: `rpc.${InferenceRelay.id}.available`,
@@ -290,7 +290,7 @@ test("a ready renderer accepts a one-second request after handoff overhead witho
     now: () => now,
   })
   const pending = relay.forward(
-    "ask",
+    "speak",
     { ...request, timeoutMs: 1_000 },
     new AbortController().signal,
   )
@@ -312,7 +312,7 @@ test("a renderer reply after the original deadline cannot become a late success"
   const main = new DesktopInferenceRelay(() => transport.client, new AbortController().signal)
   main.start()
   const pending = relay.forward(
-    "ask",
+    "speak",
     { ...request, timeoutMs: 1_000 },
     new AbortController().signal,
   )
@@ -349,7 +349,7 @@ test("replacement clients cannot complete old requests, while subsequent calls u
   const main = new DesktopInferenceRelay(() => current, new AbortController().signal)
   main.start()
 
-  const first = relay.forward("ask", request, new AbortController().signal)
+  const first = relay.forward("speak", request, new AbortController().signal)
   await waitUntil(() => oldCalls === 1)
   current = newTransport.client
   main.refreshConnection()
@@ -358,7 +358,7 @@ test("replacement clients cannot complete old requests, while subsequent calls u
   await Promise.resolve()
   expect(replacementCalls).toBe(0)
 
-  const second = relay.forward("ask", request, new AbortController().signal)
+  const second = relay.forward("speak", request, new AbortController().signal)
   await expect(second).resolves.toMatchObject({ text: "replacement" })
   expect(oldCalls).toBe(1)
   expect(replacementCalls).toBe(1)
@@ -382,7 +382,7 @@ test("disconnect during delivered inference is recovered as uncertain without re
   const main = new DesktopInferenceRelay(() => current, new AbortController().signal)
   main.start()
 
-  const pending = relay.forward("ask", request, new AbortController().signal)
+  const pending = relay.forward("speak", request, new AbortController().signal)
   await waitUntil(() => oldCalls === 1)
   current = undefined
   main.refreshConnection()
@@ -428,7 +428,7 @@ test("repeated pre-delivery disconnect and cancellation cycles release relay cap
       main.refreshConnection()
       await new Promise((resolve) => setTimeout(resolve, 0))
       const controller = new AbortController()
-      const cancelled = relay.forward("ask", request, controller.signal).then(
+      const cancelled = relay.forward("speak", request, controller.signal).then(
         () => ({ ok: true }),
         (error: unknown) => ({ ok: false, error }),
       )
@@ -452,7 +452,7 @@ test("repeated pre-delivery disconnect and cancellation cycles release relay cap
     }
 
     const validController = new AbortController()
-    const valid = relay.forward("ask", request, validController.signal).then(
+    const valid = relay.forward("speak", request, validController.signal).then(
       (value) => ({ ok: true, value }),
       (error: unknown) => ({ ok: false, error }),
     )
@@ -482,7 +482,7 @@ test("delivered cancellation keeps its slot until uncertain renderer work settle
 
   const controllers = Array.from({ length: 8 }, () => new AbortController())
   const delivered = controllers.map((controller) =>
-    relay.forward("ask", request, controller.signal),
+    relay.forward("speak", request, controller.signal),
   )
   try {
     await waitUntil(() => calls.length === 8)
@@ -492,7 +492,7 @@ test("delivered cancellation keeps its slot until uncertain renderer work settle
     )
     await waitUntil(() => relay.discover().requests.length === 0)
 
-    const ninth = relay.forward("ask", request, new AbortController().signal).then(
+    const ninth = relay.forward("speak", request, new AbortController().signal).then(
       (value) => ({ ok: true, value }),
       (error: unknown) => ({ ok: false, error }),
     )
@@ -554,11 +554,11 @@ test("deferred discovery does not block cancellation events or subsequent reques
   await waitUntil(() => transport.subscribers.size > 0)
 
   const firstController = new AbortController()
-  const first = relay.forward("ask", request, firstController.signal)
+  const first = relay.forward("speak", request, firstController.signal)
   await waitUntil(() => workerCalls === 1)
   deferDiscovery = true
 
-  const second = relay.forward("ask", request, new AbortController().signal)
+  const second = relay.forward("speak", request, new AbortController().signal)
   try {
     await discoveryWait
     firstController.abort()

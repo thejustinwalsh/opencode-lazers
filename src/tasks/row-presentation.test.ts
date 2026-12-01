@@ -45,7 +45,9 @@ test("scheduled work stays quiet while running, ready and submitted work is name
     detail: null,
     ...quiet,
   })
-  expect(taskRowPresentation(row({ status: "running" }))).toMatchObject({
+  expect(
+    taskRowPresentation(row({ status: "running" }), activity({ foreground: "active" })),
+  ).toMatchObject({
     tone: "running",
     icon: "ring-progress",
     label: "Running",
@@ -56,6 +58,15 @@ test("scheduled work stays quiet while running, ready and submitted work is name
     label: "Ready",
   })
   expect(taskRowPresentation(row({ status: "submitted" })).label).toBe("Proposed")
+})
+
+test("an idle OpenCode worker stops showing Running before the runner records VERIFY", () => {
+  const working = row({ status: "running" })
+  expect(taskRowPresentation(working).label).toBe("Assigned")
+  expect(taskRowPresentation(working, activity({ foreground: "inactive" })).label).toBe("Idle")
+  const completed = activity({ foreground: "inactive", outcome: "succeeded" })
+  expect(taskRowPresentation(working, completed).label).toBe("Checks pending")
+  expect(taskRowPresentation(row({ status: "verifying" }), completed).label).toBe("Verifying")
 })
 
 test("native attention outranks holds and running state", () => {
@@ -165,7 +176,12 @@ test("a dispatch pause applies only to work that has not started and outranks wa
       }),
     ),
   ).toMatchObject({ label: "Paused", blockers: [{ kind: "task", id: "a" }] })
-  expect(taskRowPresentation(row({ status: "running", dispatchPause })).tone).toBe("running")
+  expect(
+    taskRowPresentation(
+      row({ status: "running", dispatchPause }),
+      activity({ foreground: "active" }),
+    ).tone,
+  ).toBe("running")
 })
 
 test("acceptance, integration, failure and cancellation stay distinct", () => {
@@ -264,7 +280,7 @@ test("every state glyph is a circled mark: host circle icons or Tasks rings, nev
   const glyph = (change: Partial<ExecutionListRow>) => taskRowPresentation(row(change)).icon
   expect(glyph({ status: "queued" })).toBe("ring")
   expect(glyph({ status: "ready" })).toBe("ring-dot")
-  expect(glyph({ status: "running" })).toBe("ring-progress")
+  expect(glyph({ status: "running" })).toBe("ring-clock")
   expect(glyph({ status: "verifying" })).toBe("ring-progress")
   expect(glyph({ status: "submitted" })).toBe("ring-dashed")
   expect(glyph({ status: "cancelled" })).toBe("ring-minus")

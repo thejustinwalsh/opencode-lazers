@@ -24,6 +24,13 @@ test("registered Architect correction enriches the SAME bound steer, retains ori
           if (loseAcknowledgement) throw new Error("acknowledgement lost")
         },
         wake: () => {},
+        decisions: {
+          select: () => undefined,
+          transport: () => ({ systemOne: async () => ({ error: "No decision model selected" }) }),
+          generate: async () => {
+            throw new Error("unused")
+          },
+        },
         gambitGuidance: (command) => {
           if (failLookup) throw new Error("index unavailable")
           return prepareCheckpointGambits(f.repository, f.index, command)

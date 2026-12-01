@@ -7,8 +7,8 @@
  *   bun scripts/planning-report.ts --system-one-study [--repetitions <count>] [--json]
  *
  * The database opens read-only (`mode=ro`); nothing is written. `--replay` re-runs the decision
- * procedure on the recorded ask texts through the live local model and prints how its answers
- * agree with the recorded ones; it writes nothing either.
+ * procedure on recorded ask texts through the configured OpenCode decision provider and prints
+ * agreement with the recorded answers.
  *
  * Definitions: a decision is `complex` when its size is not `one task` and its status is
  * `decided` or `none`. `belowThresholdRate` is the share of non-`unavailable` decisions that
@@ -22,12 +22,11 @@ import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
 import { bandOf } from "../src/planning/decision/observations.ts"
 import { AGENT_ORDER } from "../src/planning/decision/tree.ts"
-import { localDecider } from "../src/planning/decision/deciders.ts"
+import { externalDecider } from "../src/planning/decision/deciders.ts"
 import { decide } from "../src/planning/decision/procedure.ts"
 import type { SlicerStrategy } from "../src/planning/decision/slicers.ts"
 import { runsCost, type RunPrice } from "../src/planning/reviews.ts"
-import { LocalInference } from "../src/webgpu/rpc.ts"
-import { SystemOneRequest } from "../src/webgpu/system-one.ts"
+import { globalSettingsIn } from "../src/projects/settings.ts"
 import { runSystemOneStudyCommand } from "../src/studies/system-one/command.ts"
 
 type Row = {
@@ -595,13 +594,12 @@ async function main(args: readonly string[]) {
   if (args.includes("--replay")) {
     const endpoint = await Service.discover()
     if (!endpoint) throw new Error("The local OpenCode Desktop service is unavailable")
-    const rpc = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }).rpc(
-      LocalInference,
-    )
-    const decider = localDecider(
-      { attached: () => true },
-      () => true,
-      (input) => rpc.systemOne(SystemOneRequest.parse(input)) as never,
+    const selected = globalSettingsIn(db).decisionModel
+    if (selected.kind !== "external") throw new Error("Choose a decision model in LAZERS Settings")
+    const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
+    const decider = externalDecider(
+      (input, signal) => client.experimental.generate.decisions(input, { signal }),
+      selected,
     )
     const strategy = (value("--strategy") ?? "windows") as SlicerStrategy
     const form = (value("--form") ?? "observations") as "observations" | "yesno" | "choice"

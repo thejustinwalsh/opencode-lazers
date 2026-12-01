@@ -1523,21 +1523,38 @@ export function nativeHost(
       const agent = policy && attemptWorkerAgent(policy)
       if (!agent)
         throw new Error("Native worker definition check requires the exact assigned agent")
-      await placeNativeSession(ctx, {
-        sessionID: input.sessionID,
-        directory: input.directory,
-        matches: (session) => promptMatchesAttempt(session, input, ctx.location.project.id, policy),
-        identityError: "Worker definition check target is not the exact assigned session and route",
-        locationError: "Worker definition check target is not in its assigned worktree",
-        ...(input.moveIfNeeded
-          ? {}
-          : {
-              unmovableError:
-                "Retained worker is not in its assigned worktree; refusing to move it",
-            }),
-      })
-      if (isWorkerAgent(agent)) return
-      await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
+      const sessionID = Session.ID.make(input.sessionID)
+      const readAssignedSession = async () => {
+        const session = await Effect.runPromise(ctx.session.get({ sessionID }))
+        if (!promptMatchesAttempt(session, input, ctx.location.project.id, policy))
+          throw new Error(
+            "Worker definition check target is not the exact assigned session and route",
+          )
+        return session
+      }
+      if ((await readAssignedSession()).location.directory !== input.directory) {
+        if (!input.moveIfNeeded)
+          throw new Error("Retained worker is not in its assigned worktree; refusing to move it")
+        const client = await connectedClient()
+        const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
+        if ((await readAssignedSession()).location.directory !== input.directory) {
+          // OpenCode applies admitted moves at its own boundary. The move/idle event wakes the
+          // scheduler; waiting for the session here would stop reconciliation of every plan.
+          if (
+            !inbox.some(
+              (entry) =>
+                entry.type === "move" && entry.payload.location.directory === input.directory,
+            )
+          )
+            await Effect.runPromise(
+              ctx.session.move({ sessionID, directory: AbsolutePath.make(input.directory) }),
+            )
+          return false
+        }
+      }
+      if (!isWorkerAgent(agent))
+        await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
+      return true
     },
     async prompt(input) {
       const attemptPolicy =

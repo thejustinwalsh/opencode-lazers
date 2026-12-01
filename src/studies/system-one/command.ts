@@ -1,14 +1,11 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
-import { featureEnabled } from "../../webgpu/features.ts"
-import { LocalInference } from "../../webgpu/rpc.ts"
-import { SystemOneRequest } from "../../webgpu/system-one.ts"
-import type { SystemOneInput } from "../../webgpu/system-one.ts"
 import type { ExternalGenerate } from "../../planning/decision/deciders.ts"
 import { summarizeSystemOneStudy } from "./report.ts"
-import { LOCAL_D1_ROUTE, selectGoDecisionRoutes } from "./routes.ts"
+import { selectGoDecisionRoutes } from "./routes.ts"
 import { runSystemOneStudy } from "./replay.ts"
 import type { NativeDecisionCatalogModel } from "./routes.ts"
+import type { SystemOneStudyRoute } from "./contract.ts"
 
 function argumentValue(args: readonly string[], name: string) {
   const index = args.indexOf(name)
@@ -76,14 +73,14 @@ async function openCodeServices() {
     baseUrl: endpoint.url,
     headers: Service.headers(endpoint),
   })
-  return { client, localRpc: client.rpc(LocalInference) }
+  return { client }
 }
 
 type OpenCodeServices = Awaited<ReturnType<typeof openCodeServices>>
 
 async function routeSelection(services: OpenCodeServices) {
   const selection = {
-    routes: [LOCAL_D1_ROUTE],
+    routes: [] as SystemOneStudyRoute[],
     unsupported: [] as { providerID: string; modelID: string; reason: string }[],
     catalogError: undefined as string | undefined,
   }
@@ -119,16 +116,6 @@ async function routeSelection(services: OpenCodeServices) {
   return selection
 }
 
-async function localAvailability(services: OpenCodeServices) {
-  if (!services) return { attached: false, featureOn: true }
-  try {
-    const settings = await services.localRpc.settings({})
-    return { attached: true, featureOn: featureEnabled(settings, "decisions") }
-  } catch {
-    return { attached: false, featureOn: true }
-  }
-}
-
 function studyGenerate(services: OpenCodeServices): ExternalGenerate {
   if (!services)
     return async () => {
@@ -138,28 +125,16 @@ function studyGenerate(services: OpenCodeServices): ExternalGenerate {
     (await services.client.experimental.generate.decisions(input, { signal })) as never
 }
 
-function studySystemOne(
-  services: OpenCodeServices,
-): Parameters<typeof runSystemOneStudy>[0]["systemOne"] {
-  if (!services) return async () => ({ error: "OpenCode Desktop service is unavailable" }) as never
-  return async (input: SystemOneInput, signal: AbortSignal) =>
-    (await services.localRpc.systemOne(SystemOneRequest.parse(input), { signal })) as never
-}
-
 /** Run only the committed public synthetic corpus; no recorded planning ask is read or sent. */
 export async function runSystemOneStudyCommand(args: readonly string[]) {
   const repetitions = repetitionsFrom(args)
   const services = await openCodeServices()
   const selection = await routeSelection(services)
-  const local = await localAvailability(services)
   const result = await runSystemOneStudy({
     generate: studyGenerate(services),
-    systemOne: studySystemOne(services),
     routes: selection.routes,
     repetitions,
     unsupportedGoRoutes: selection.unsupported,
-    localAttached: () => local.attached,
-    localFeatureOn: () => local.featureOn,
   })
   if (selection.catalogError) result.routeSelection.catalogError = selection.catalogError
   const summary = summarizeSystemOneStudy(result)

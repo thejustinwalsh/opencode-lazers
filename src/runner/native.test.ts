@@ -584,6 +584,62 @@ test("child prompt uses native move and verifies location before any model work"
   expect(calls).toEqual(["move", "wait", "prompt", "prompt"])
 })
 
+test("worker preparation returns while the native move is queued and observes it before prompting", async () => {
+  const model = { providerID: "native", id: "configured" }
+  let directory = "/parent"
+  let moves = 0
+  let inbox: unknown[] = []
+  const client = {
+    server: { info: async () => ({ pid: 42, version: "2.4.2" }) },
+    session: { inbox: { list: async () => inbox } },
+  } as unknown as NativeInboxClient
+  const host = nativeHost(
+    {
+      app: { version: "2.4.2" },
+      location: { project: { id: "project" } },
+      session: {
+        get: () =>
+          Effect.succeed({
+            id: "ses_worker",
+            agent: "lazers-implementor",
+            projectID: "project",
+            location: { directory },
+            metadata: { lazersAttemptID: "attempt" },
+            model,
+            time: {},
+          }),
+        move: () =>
+          Effect.sync(() => {
+            moves++
+            inbox = [{ type: "move", payload: { location: { directory: "/worker" } } }]
+          }),
+        wait: () => {
+          throw new Error("A queued move must not block the scheduler")
+        },
+      },
+    } as unknown as Plugin.Context,
+    assignedWorkerRepository(),
+    {
+      discover: async () => ({ url: "https://opencode.localhost", auth: undefined }),
+      make: () => client,
+      processID: () => 42,
+    },
+  )
+  const input = {
+    sessionID: "ses_worker",
+    directory: "/worker",
+    attemptID: "attempt",
+    model,
+    moveIfNeeded: true,
+  }
+  expect(await host.prepareWorkerAgent!(input)).toBe(false)
+  expect(await host.prepareWorkerAgent!(input)).toBe(false)
+  expect(moves).toBe(1)
+  directory = "/worker"
+  inbox = []
+  expect(await host.prepareWorkerAgent!(input)).toBe(true)
+})
+
 test("retained repair uses public foreground wait and refuses to move a worker", async () => {
   const calls: string[] = []
   const host = nativeHost(

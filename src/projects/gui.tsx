@@ -11,12 +11,7 @@ import { globalViewOf, projectViewOf } from "./overview-view.ts"
 import { Streams } from "../streams/contract.ts"
 import { createStream, rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import { projectsRefs } from "../streams/sources/projects-ref.ts"
-import {
-  MODEL_CHOICES,
-  SLICER_CHOICES,
-  chooseDecisionModel,
-  planningSettingsView,
-} from "../planning/settings-view.ts"
+import { SLICER_CHOICES, planningSettingsView } from "../planning/settings-view.ts"
 
 type Ctx = Parameters<Plugin.Setup>[0]
 /** Rows the projects window starts with; it doubles while rows remain after it (3 live). */
@@ -288,70 +283,74 @@ export function setupProjects(ctx: Ctx) {
       )
     }
 
-    /** Decision model and slicing. Wide controls sit under the title; the trailing slot holds one select. */
     const PlanningRows = (props: { settings: ProjectsListing["globalSettings"] }) => {
+      type Route = ProjectsListing["globalSettings"]["decisionModel"]
       const view = () =>
         planningSettingsView({
           decisionModel: props.settings.decisionModel,
           decisionSlicer: props.settings.decisionSlicer,
         })
-      const [choosingExternal, setChoosingExternal] = createSignal(false)
-      const providerID = () => drafts()["planning:provider"] ?? view().external?.providerID ?? ""
-      const modelID = () => drafts()["planning:model"] ?? view().external?.modelID ?? ""
-      const showExternal = () => choosingExternal() || view().model.value === "external"
-      const saveModel = (kind: "local" | "external" | "architect") => {
-        const chosen = chooseDecisionModel(kind, { providerID: providerID(), modelID: modelID() })
-        if (!chosen.ok) return refuse("planning", chosen.message)
-        setChoosingExternal(false)
-        void write("planning", () =>
-          ctx.client
-            .rpc(Projects)
-            .setSetting(
-              { scope: { kind: "global" }, name: "decisionModel", value: chosen.value },
-              { signal: signal() },
-            ),
-        )
+      const [selecting, setSelecting] = createSignal(false)
+      const routeKey = (route: Route) =>
+        route.kind === "external" ? JSON.stringify([route.providerID, route.modelID]) : route.kind
+      const chooseModel = async () => {
+        if (selecting()) return
+        setSelecting(true)
+        refuse("planning", undefined)
+        try {
+          const catalog = await ctx.client.model
+            .list({ types: ["decision"] }, { signal: signal() })
+            .catch(() => undefined)
+          if (ctx.signal.aborted) return
+          if (!catalog) refuse("planning", "Could not load external decision models. Try again.")
+          const options = [
+            { title: "Architect decides", route: { kind: "architect" } satisfies Route },
+            ...(catalog?.data ?? [])
+              .filter((model) => model.enabled && model.type === "decision")
+              .map((model) => ({
+                title: model.name || model.id,
+                group: String(model.providerID),
+                description: model.id,
+                route: {
+                  kind: "external",
+                  providerID: String(model.providerID),
+                  modelID: model.id,
+                } satisfies Route,
+              })),
+          ]
+          const current = routeKey(props.settings.decisionModel)
+          const chosen = await ctx.dialogs.select({
+            title: "Choose a decision model",
+            placeholder: "Search model name, provider, or ID",
+            current,
+            options: options.map(({ route, ...option }) => ({ ...option, value: routeKey(route) })),
+          })
+          const next = options.find(({ route }) => routeKey(route) === chosen)
+          if (!next || chosen === routeKey(props.settings.decisionModel) || ctx.signal.aborted)
+            return
+          await write("planning", () =>
+            ctx.client
+              .rpc(Projects)
+              .setSetting(
+                { scope: { kind: "global" }, name: "decisionModel", value: next.route },
+                { signal: signal() },
+              ),
+          )
+        } catch {
+          if (!ctx.signal.aborted)
+            refuse("planning", "Could not open the decision model picker. Try again.")
+        } finally {
+          setSelecting(false)
+        }
       }
       return (
         <>
           <Ui.SettingsRow
-            title={
-              <SettingLabel
-                name="Decision model"
-                hint="sizes each ask, as context for the Architect"
-              />
-            }
+            title={<SettingLabel name="Decision model" hint="sizes each ask for the Architect" />}
             description={
               <span class="lazers-projects-detail">
-                <Show when={showExternal()}>
-                  <span class="lazers-projects-fields">
-                    <label class="lazers-projects-field">
-                      <span>Provider</span>
-                      <Ui.TextInput
-                        label="Decision model provider"
-                        class="lazers-planning-input"
-                        value={providerID()}
-                        onInput={(text) => setDraft("planning:provider", text)}
-                        onSubmit={() => saveModel("external")}
-                      />
-                    </label>
-                    <label class="lazers-projects-field">
-                      <span>Model</span>
-                      <Ui.TextInput
-                        label="Decision model"
-                        class="lazers-planning-input"
-                        value={modelID()}
-                        onInput={(text) => setDraft("planning:model", text)}
-                        onSubmit={() => saveModel("external")}
-                      />
-                    </label>
-                    <Ui.Button size="small" onClick={() => saveModel("external")}>
-                      Use
-                    </Ui.Button>
-                  </span>
-                  <span class="lazers-projects-note">
-                    {view().external?.notice ?? "Sends the ask text to the provider you name."}
-                  </span>
+                <Show when={view().external}>
+                  {(external) => <span class="lazers-projects-note">{external().notice}</span>}
                 </Show>
                 <Show when={refusals().planning}>
                   {(message) => (
@@ -363,22 +362,9 @@ export function setupProjects(ctx: Ctx) {
               </span>
             }
           >
-            <Ui.Select
-              label="Decision model"
-              value={showExternal() ? "external" : view().model.value}
-              options={MODEL_CHOICES.map((choice) => ({
-                value: choice.value,
-                label: choice.label,
-              }))}
-              onChange={(value) => {
-                if (value === "external") {
-                  setChoosingExternal(true)
-                  if (view().model.value === "external") return
-                  return refuse("planning", undefined)
-                }
-                saveModel(value as "local" | "architect")
-              }}
-            />
+            <Ui.Button size="small" disabled={selecting()} onClick={() => void chooseModel()}>
+              {view().external?.modelID ?? view().model.label}
+            </Ui.Button>
           </Ui.SettingsRow>
           <Ui.SettingsRow
             title={
@@ -494,7 +480,6 @@ const projectsStyles = `
 .lazers-projects-name { color:var(--text-strong); }
 .lazers-projects-detail { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .lazers-projects-fields { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin-top:4px; }
-.lazers-planning-input { width:140px; min-width:0; }
 .lazers-projects-number { display:inline-flex; width:96px; min-width:0; }
 .lazers-projects-number > * { width:100%; min-width:0; }
 .lazers-projects-path { color:var(--text-weak); font-family:var(--font-family-mono, ui-monospace, monospace); font-size:12px; overflow-wrap:anywhere; }

@@ -130,6 +130,7 @@ export function acquireLazersCore(ctx: Plugin.Context, info: LazersCoreInfo): La
   return acquireCore<LazersCore, Plugin.Context>({
     key: coreKey(info),
     projectDirectory: info.projectDirectory,
+    databasePath: taskDatabasePath(info.dataDirectory),
     directory: info.directory,
     ctx,
     create: (hub) => section("core:create", () => createLazersCore(hub, info)),

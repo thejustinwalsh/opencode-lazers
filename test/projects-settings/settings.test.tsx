@@ -97,7 +97,7 @@ test("setup summary distinguishes optional setup and hides advanced details", as
   expect(details?.open).toBe(false)
   expect(details?.querySelector("summary")?.textContent).toContain("Advanced profile details")
 })
-async function open(projects = seed, options?: { reachable?: boolean }) {
+async function open(projects = seed, options?: Parameters<typeof mount>[2]) {
   const root = dom.document.createElement("main")
   dom.document.body.append(root)
   const api = mount(root as never, projects, options)
@@ -326,4 +326,39 @@ test("49f6a84a-1: a pushed frame with equal data keeps the row, its focus and an
   expect(ui.q("Reason to pause alpha")).toBe(before)
   expect(ui.q("Reason to pause alpha").value).toBe("Rebuild in prog")
   ui.close()
+})
+
+test("selects and saves an enabled OpenCode decision model from the native picker", async () => {
+  const ui = await open(seed, {
+    decisionPicker: {
+      catalog: [
+        { id: "jev-1.14", providerID: "opencode-go", name: "Jev", enabled: true, type: "decision" },
+        { id: "hidden", providerID: "p", name: "Disabled", enabled: false, type: "decision" },
+        { id: "chat", providerID: "p", name: "Chat", enabled: true, type: "chat" },
+      ],
+      choose(options) {
+        expect(options.map((option) => option.title)).toEqual(["Architect decides", "Jev"])
+        return options.find((option) => option.title === "Jev")?.value
+      },
+    },
+  })
+  try {
+    const button = [...ui.root.querySelectorAll("button")].find(
+      (item) => item.textContent === "Architect decides",
+    )
+    expect(button).toBeDefined()
+    button!.click()
+    await tick()
+    expect(ui.api.calls.find((call) => call.method === "model.list")?.input).toEqual({
+      types: ["decision"],
+    })
+    expect(ui.api.calls.find((call) => call.method === "setSetting")?.input).toEqual({
+      scope: { kind: "global" },
+      name: "decisionModel",
+      value: { kind: "external", providerID: "opencode-go", modelID: "jev-1.14" },
+    })
+    expect(ui.root.textContent).toContain("jev-1.14")
+  } finally {
+    ui.close()
+  }
 })

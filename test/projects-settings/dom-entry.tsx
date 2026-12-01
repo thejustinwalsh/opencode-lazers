@@ -31,6 +31,10 @@ export function harness(
   seed: ProjectView[],
   options: {
     reachable?: boolean
+    decisionPicker?: {
+      catalog: { id: string; providerID: string; name: string; enabled: boolean; type: string }[]
+      choose(options: { title: string; value: string }[]): string | undefined
+    }
     /** Profile views by project key; anything else reads as no profile. */
     profiles?: Record<string, ProfileView>
     /** What `saveProfile` answers. */
@@ -46,10 +50,10 @@ export function harness(
   let globalPause: ProjectsListing["globalPause"] = null
   let reachable = options.reachable ?? true
   const calls: Call[] = []
-  const settings = {
+  const settings: ProjectsListing["globalSettings"] = {
     globalSlots: null,
     agingMs: 600_000,
-    decisionModel: { kind: "local" as const },
+    decisionModel: { kind: "architect" as const },
     decisionSlicer: "windows" as const,
   }
   const ok: ProjectsOutcome = { ok: true }
@@ -101,8 +105,17 @@ export function harness(
     setSetting: (input: {
       scope: ProjectScope
       name: string
-      value: number | null
+      value: number | null | ProjectsListing["globalSettings"]["decisionModel"]
     }): ProjectsOutcome => {
+      if (
+        input.scope.kind === "global" &&
+        input.name === "decisionModel" &&
+        typeof input.value === "object" &&
+        input.value
+      ) {
+        settings.decisionModel = input.value
+        return ok
+      }
       const project = find(input.scope)!
       const defaults: Record<string, number | null> = {
         limit: null,
@@ -110,7 +123,7 @@ export function harness(
         spendCeilingTokens: 5000,
       }
       ;(project.settings as Record<string, number | null>)[input.name] =
-        input.value ?? defaults[input.name] ?? null
+        typeof input.value === "number" ? input.value : (defaults[input.name] ?? null)
       return ok
     },
   }
@@ -292,6 +305,12 @@ export function harness(
     id: "lazers",
     signal: new AbortController().signal,
     client: {
+      model: {
+        list: async (input: Record<string, unknown>) => {
+          calls.push({ method: "model.list", input })
+          return { data: options.decisionPicker?.catalog ?? [] }
+        },
+      },
       rpc: () =>
         new Proxy(
           {},
@@ -393,6 +412,8 @@ export function harness(
         void tabs.push({ id: session.id, ...(opts?.focus ? { focus: true } : {}) }),
     },
     dialogs: {
+      select: async (dialog: { options: { title: string; value: string }[] }) =>
+        options.decisionPicker?.choose(dialog.options),
       confirm: async (dialog: { title: string; description?: string }) => {
         confirms.push(dialog)
         return true

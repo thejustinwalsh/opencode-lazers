@@ -5,13 +5,10 @@ import { Effect } from "effect"
 import { pointer, runbook } from "../guidance/index.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { timedHooks, timedRpc } from "../diagnostics/stall-probe.ts"
-import type { InferenceBroker } from "../webgpu/broker.ts"
-import { defaultFeatures, FeatureSettings, featureEnabled } from "../webgpu/features.ts"
-import { LocalInference } from "../webgpu/rpc.ts"
 import { globalSettings } from "../projects/settings.ts"
-import { SystemOneRequest, type SystemOneInput } from "../webgpu/system-one.ts"
 import type { TaskRepository } from "../storage.ts"
-import { deciderFor, localDecider, type ExternalGenerate } from "./decision/deciders.ts"
+import { externalDecider } from "./decision/deciders.ts"
+import type { ConfiguredDecisions } from "./decision/configured.ts"
 import { PlanningDecisions } from "./decision/step.ts"
 import { currentRepoMap } from "../context/repo-map-store.ts"
 import type { AgentRouteReader } from "../models/agent-route-apply.ts"
@@ -25,32 +22,12 @@ import { PlanningReviews } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
 import { PlanningStore } from "./store.ts"
 
-/**
- * The decision service of one project. Settings choose the model (the local D1 behind the
- * broker, an external catalogue model, or none, so the Architect classifies) and the slicer; both
- * are read at each ask. The local "decisions" feature is read from storage the way the local
- * inference server reads it, so a switched-off feature is recorded as `feature-off`.
- */
+/** Settings select the native decision route and slicer for each new ask. */
 export function createPlanningDecisions(
-  ctx: Pick<Plugin.Context, "rpc" | "storage" | "options" | "experimental">,
+  decisions: ConfiguredDecisions,
   repository: TaskRepository,
-  broker: Pick<InferenceBroker, "attached">,
   projectID: string,
 ): PlanningDecisions {
-  const decisionsOn = async () => {
-    const stored = await Effect.runPromise(ctx.storage.get("webgpu.features"))
-    const parsed = FeatureSettings.safeParse(stored)
-    const features = parsed.success
-      ? parsed.data
-      : defaultFeatures(stored === undefined && ctx.options.webgpu === true)
-    return featureEnabled(features, "decisions")
-  }
-  const systemOne = (input: SystemOneInput, signal: AbortSignal) =>
-    Effect.runPromise(ctx.rpc(LocalInference).systemOne(SystemOneRequest.parse(input)), {
-      signal,
-    }) as never
-  const generate: ExternalGenerate = (input, signal) =>
-    Effect.runPromise(ctx.experimental.generate.decisions(input as never), { signal }) as never
   return new PlanningDecisions({
     store: new PlanningStore(repository),
     projectKey: projectID,
@@ -60,12 +37,10 @@ export function createPlanningDecisions(
     // recommend one and `lz-plan-draft` `guide` returns it.
     runbook: (first) => (first ? runbook("planning-draft") : pointer("planning-draft")),
     decider: async () => {
-      const setting = globalSettings(repository).decisionModel
-      const on = setting.kind === "local" ? await decisionsOn() : true
-      return deciderFor(setting, {
-        local: localDecider(broker, () => on, systemOne),
-        generate,
-      })
+      const model = decisions.select()
+      return model
+        ? externalDecider(decisions.generate, { providerID: model.providerID, modelID: model.id })
+        : undefined
     },
   })
 }

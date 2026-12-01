@@ -4,16 +4,7 @@ import { Schema } from "effect"
 const portable = Schema.toStandardSchemaV1
 const requestID = Schema.String.check(Schema.isBetweenLength(1, 100))
 const claimToken = Schema.String.check(Schema.isBetweenLength(1, 100))
-const method = Schema.Literals([
-  "settings",
-  "configure",
-  "review",
-  "ask",
-  "speak",
-  "decide",
-  "transcribe",
-  "systemOne",
-])
+const method = Schema.Literals(["settings", "configure", "speak", "transcribe"])
 
 const RequestEnvelopeSchema = Schema.Struct({
   requestID,

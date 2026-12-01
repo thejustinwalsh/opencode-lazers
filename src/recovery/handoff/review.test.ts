@@ -541,7 +541,7 @@ test("an authorized current Architect can review; disabled and malformed inferen
   ).toMatchObject({
     status: "disabled",
     result: disabled,
-    limitation: "Local handoff review is disabled; no semantic findings were established.",
+    limitation: "System One handoff review is disabled; no semantic findings were established.",
   })
 
   const malformedTransportReviewer = new HandoffReviewer(

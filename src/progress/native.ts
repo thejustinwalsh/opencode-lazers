@@ -279,6 +279,7 @@ const SESSION_END_EVENTS = new Set([
 
 /** State changes that require a fresh worker observation, including waits inside an active turn. */
 const WORKER_WAKE_EVENTS = new Set([
+  "session.moved",
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
