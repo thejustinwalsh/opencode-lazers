@@ -646,21 +646,11 @@ export function ReviewCodeView(props: {
       () => [props.mode, props.split, props.wrap] as const,
       () => {
         if (!view) return
-        const anchor = captureAnchor()
-        const line = host && visibleLine(host, view.getRenderedItems())
+        // Pierre captures and restores its own line anchor in setOptions.
+        // Forcing another scroll clears that anchor and can target a recycled
+        // row while the split/wrap layout is being measured.
         view.setOptions(options())
         view.render(true)
-        if (pendingTarget) return
-        if (line)
-          scrollTo({
-            type: "line",
-            id: line.itemID,
-            lineNumber: line.line,
-            side: line.side,
-            align: "start",
-            offset: line.offset - FILE_HEADER_HEIGHT,
-          })
-        else restoreAnchor(anchor, [...projected.values()])
       },
       { defer: true },
     ),
