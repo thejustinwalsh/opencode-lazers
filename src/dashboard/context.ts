@@ -111,6 +111,7 @@ function dashboardStreams(
   signal: AbortSignal,
   directory?: string,
   canClose?: () => boolean,
+  admit?: () => Promise<boolean>,
 ) {
   const rpc = client.rpc(Streams)
   return rpcStreamsTransport(
@@ -123,7 +124,7 @@ function dashboardStreams(
         ) => rpc.openOperator({ ...request, target }, options),
       }) as unknown as StreamsRpc,
     signal,
-    { ...(directory ? { location: { directory } } : {}), canClose },
+    { ...(directory ? { location: { directory } } : {}), canClose, admit },
   )
 }
 
@@ -166,6 +167,7 @@ export function createDashboardContext(input: {
   preferences?: DashboardPreferences
   observationDirectory?: () => string | undefined
   canClose?: () => boolean
+  locationLoaded?(directory: string): Promise<boolean>
 }): DashboardContext {
   const rpc = (client: OpenCodeClient) => client.rpc(Streams) as unknown as DashboardStreamsRpc
   const preferences = input.preferences ?? {
@@ -186,6 +188,9 @@ export function createDashboardContext(input: {
     signal = input.signal,
   ) => {
     const directory = input.observationDirectory?.()
+    if (directory && input.locationLoaded && !(await input.locationLoaded(directory)))
+      throw new Error("The Dashboard endpoint is not loaded.")
+    signal.throwIfAborted()
     const current = await rpc(client).operatorScope(
       { target },
       { signal, ...(directory ? { location: { directory } } : {}) },
@@ -198,7 +203,16 @@ export function createDashboardContext(input: {
     target: OperatorTarget,
     client: OpenCodeClient,
     directory: string | undefined,
-  ) => dashboardStreams(client, target, input.signal, directory, input.canClose)
+    signal = input.signal,
+  ) =>
+    dashboardStreams(
+      client,
+      target,
+      signal,
+      directory,
+      input.canClose,
+      directory && input.locationLoaded ? () => input.locationLoaded!(directory) : undefined,
+    )
   const read = async <F, C extends Columns>(
     target: OperatorTarget,
     source: SourceRef<F, C>,
@@ -244,12 +258,11 @@ export function createDashboardContext(input: {
     scope: (target) => scope(target),
     sources: {
       transport: (target, signal) =>
-        dashboardStreams(
-          input.client(),
+        transport(
           target,
-          AbortSignal.any([input.signal, signal]),
+          input.client(),
           input.observationDirectory?.(),
-          input.canClose,
+          AbortSignal.any([input.signal, signal]),
         ),
       stream,
       read,
@@ -275,6 +288,10 @@ export function createDashboardContext(input: {
         const current = await scope(target, client, signal)
         assertCurrent(client, endpoint)
         const directory = loadedCheckout(owner(current, target), target.directory)
+        if (input.locationLoaded && !(await input.locationLoaded(directory)))
+          throw new Error("That project checkout is not loaded.")
+        signal.throwIfAborted()
+        assertCurrent(client, endpoint)
         return operation(client, {
           signal,
           location: { directory },

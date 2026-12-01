@@ -36,12 +36,39 @@ export function observeDashboard(
     revision()
     setEndpoint(undefined)
     setDiscoveryError(undefined)
-    if (!connection || !ref) return
+    if (!connection || !ref) {
+      previous = undefined
+      return
+    }
     if (previous?.client !== connection || previous.server !== ref.id)
       previous = { client: connection, server: ref.id, closed: new Set() }
     const { closed } = previous
     const lifetime = new AbortController()
     let activeDirectory: string | undefined
+    let inventory: Promise<Set<string>> | undefined
+    // A missed shutdown is reconciled at the next RPC, including lease renewals and cleanup.
+    // Share only concurrent reads; caching a positive result would allow a later call to boot it.
+    const loadedLocations = () =>
+      (inventory ??= connection.debug.location
+        .list({ signal: AbortSignal.timeout(5_000) })
+        .then((locations) => new Set(locations.map(({ directory }) => directory)))
+        .finally(() => {
+          inventory = undefined
+        }))
+    const retire = (directory: string) => {
+      closed.add(directory)
+      if (directory !== activeDirectory || lifetime.signal.aborted) return
+      lifetime.abort()
+      setRevision((value) => value + 1)
+    }
+    const locationLoaded = async (directory: string) => {
+      if (closed.has(directory)) return false
+      if (!(await loadedLocations()).has(directory)) {
+        if (directory === activeDirectory) retire(directory)
+        return false
+      }
+      return !closed.has(directory)
+    }
     const off = ref.data.on("location.shutdown", ({ location }) => {
       if (
         lifetime.signal.aborted ||
@@ -50,18 +77,16 @@ export function observeDashboard(
         location.directory !== activeDirectory
       )
         return
-      closed.add(location.directory)
-      lifetime.abort()
-      setRevision((value) => value + 1)
+      retire(location.directory)
     })
     onCleanup(() => {
       off()
       lifetime.abort()
     })
     void (async () => {
-      const locations = await connection.debug.location.list({ signal: lifetime.signal })
+      const locations = await loadedLocations()
       let last: unknown
-      for (const directory of new Set(locations.map((location) => location.directory))) {
+      for (const directory of locations) {
         lifetime.signal.throwIfAborted()
         if (closed.has(directory)) continue
         activeDirectory = directory
@@ -70,6 +95,7 @@ export function observeDashboard(
           signal: lifetime.signal,
           observationDirectory: () => directory,
           canClose: () => !closed.has(directory),
+          locationLoaded,
         })
         try {
           const registry = await dashboard.scope(all)

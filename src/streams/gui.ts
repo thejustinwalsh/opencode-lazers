@@ -324,6 +324,8 @@ export function rpcStreamsTransport(
     location?: { directory: string }
     /** Asked before a stream opens; a location that is not loaded must not be booted by a read. */
     ready?: () => Promise<boolean>
+    /** Confirm a location-bound call can still target its original endpoint. */
+    admit?: () => Promise<boolean>
     /** A retired endpoint has already released its leases; do not reopen it to close them. */
     canClose?: () => boolean
   } = {},
@@ -347,6 +349,13 @@ export function rpcStreamsTransport(
     const lifetime = streams.get(stream)
     if (!lifetime) throw new DOMException("Stream is closed", "AbortError")
     return lifetime.signal
+  }
+  const invoke = async <T>(lifetime: AbortSignal, send: (options: CallOptions) => Promise<T>) => {
+    if (options.admit && !(await options.admit())) throw new Error("The location is not loaded")
+    lifetime.throwIfAborted()
+    const reply = await send(call({ signal: lifetime }))
+    lifetime.throwIfAborted()
+    return reply
   }
   const listeners = new Set<(event: ChangedEvent) => void>()
   let subscription: AbortController | undefined
@@ -403,18 +412,19 @@ export function rpcStreamsTransport(
     open: async (input) => {
       const lifetime = openSignal(input.stream)
       if (options.ready && !(await options.ready())) throw new Error("The location is not loaded")
-      lifetime.throwIfAborted()
-      return rpc().open(input, call({ signal: lifetime }))
+      return invoke(lifetime, (at) => rpc().open(input, at))
     },
     slide: async (stream, delta) =>
-      rpc().slide({ stream, delta }, call({ signal: streamSignal(stream) })),
+      invoke(streamSignal(stream), (at) => rpc().slide({ stream, delta }, at)),
     seek: async (stream, anchor) =>
-      rpc().seek({ stream, anchor }, call({ signal: streamSignal(stream) })),
-    read: async (stream) => rpc().read({ stream }, call({ signal: streamSignal(stream) })),
-    touch: async (stream) => rpc().touch({ stream }, call({ signal: streamSignal(stream) })),
+      invoke(streamSignal(stream), (at) => rpc().seek({ stream, anchor }, at)),
+    read: async (stream) => invoke(streamSignal(stream), (at) => rpc().read({ stream }, at)),
+    touch: async (stream) => invoke(streamSignal(stream), (at) => rpc().touch({ stream }, at)),
     close: async (stream) => {
       streams.get(stream)?.controller.abort()
       streams.delete(stream)
+      if (options.canClose?.() === false) return
+      if (options.admit && !(await options.admit())) return
       if (options.canClose?.() === false) return
       await rpc().close({ stream }, call({ signal: AbortSignal.timeout(5_000) }))
     },

@@ -36,12 +36,15 @@ export function mountLauncher(
       disposeDialog = undefined
     }
     const locationListeners = new Set<(event: { location: { directory: string } }) => void>()
+    const [connected, setConnected] = createSignal(true)
     const server = {
       id: "sidecar",
       name: "Local OpenCode",
       builtin: true,
       compatible: true,
-      connected: true,
+      get connected() {
+        return connected()
+      },
       local: true,
       client,
       data: {
@@ -115,6 +118,7 @@ export function mountLauncher(
     return {
       close,
       invocations,
+      setConnected,
       locationShutdown: (directory: string) => {
         for (const listener of [...locationListeners]) listener({ location: { directory } })
       },

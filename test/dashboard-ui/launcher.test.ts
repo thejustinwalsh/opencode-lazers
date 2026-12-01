@@ -82,7 +82,8 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
   const directory = fixture.repository.projectDirectory
   const repository = fixture.repository
   const taskOwner = new TaskRepository(repository.path, "/dashboard/task-owner")
-  const loaded = () => [directory, taskOwner.projectDirectory]
+  let loadedDirectories = [directory, taskOwner.projectDirectory]
+  const loaded = () => loadedDirectories
   const owner = new TaskScheduleOwner(repository)
   const pool = readerPool(repository.path, { workers: 1 })
   const bundle = await mkdtemp(join(tmpdir(), "lz-dashboard-launcher-"))
@@ -95,9 +96,17 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
   let observationDirectory = directory
   const callsAfterShutdown: string[] = []
   let observationRetired = false
+  const callsAfterMissedShutdown: string[] = []
+  let missedShutdown = false
+  const held = Promise.withResolvers<void>()
+  let holdNextTaskOpen = false
+  let pendingOpen: AbortSignal | undefined
+  let lateOpenReturned = false
   const assertEndpoint = (options: { location?: { directory: string } }) => {
     if (observationRetired && options.location?.directory === directory)
       callsAfterShutdown.push(directory)
+    if (missedShutdown && options.location?.directory === taskOwner.projectDirectory)
+      callsAfterMissedShutdown.push(taskOwner.projectDirectory)
     expect(options.location?.directory).toBe(observationDirectory)
   }
   ensureHostSessionStateSchema(repository)
@@ -124,21 +133,32 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       negotiation.push(options.location?.directory ?? "default")
       if (observationRetired && options.location?.directory === directory)
         callsAfterShutdown.push(directory)
+      if (missedShutdown && options.location?.directory === taskOwner.projectDirectory)
+        callsAfterMissedShutdown.push(taskOwner.projectDirectory)
       if (options.location?.directory !== observationDirectory)
         throw new Error("Not a LAZERS endpoint")
       return service.operatorScope(input.target)
     },
-    openOperator: (
+    openOperator: async (
       input: Parameters<typeof service.openOperator>[0] & {
         target: Parameters<typeof service.openOperator>[1]
       },
-      options: Options,
+      options: Options & { signal: AbortSignal },
     ) => {
       assertEndpoint(options)
       const { target, ...request } = input
       actual.set(request.stream, request.source)
       seen.add(request.source)
-      return service.openOperator(request, target)
+      const hold = holdNextTaskOpen && request.source === "tasks.schedule"
+      if (hold) holdNextTaskOpen = false
+      const frame = await service.openOperator(request, target)
+      if (hold) {
+        pendingOpen = options.signal
+        // A reply already made by the server can arrive despite client cancellation.
+        await held.promise
+        lateOpenReturned = true
+      }
+      return frame
     },
     slide: (input: Parameters<typeof service.slide>[0], options: Options) => {
       assertEndpoint(options)
@@ -416,6 +436,9 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       () => named("Models")?.getAttribute("aria-pressed") === "true",
     )
     await until("active leases on the endpoint to retire", () => actual.size > 0)
+    holdNextTaskOpen = true
+    named("Tasks")!.click()
+    await until("task open outstanding on old endpoint", () => pendingOpen !== undefined)
     // Shutdown closes its service; the native inventory can still briefly contain the path.
     for (const stream of actual.keys()) service.close({ stream })
     actual.clear()
@@ -423,13 +446,50 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     observationDirectory = taskOwner.projectDirectory
     launcher.locationShutdown(directory)
     await until(
-      "Dashboard moved its streams to the other loaded endpoint",
-      () => actual.size > 0 && negotiation.at(-1) === observationDirectory,
+      "Dashboard rendered tasks from the other loaded endpoint",
+      () =>
+        negotiation.at(-1) === observationDirectory &&
+        Boolean(container.querySelector(`[data-task-id="${task}"]`)),
     )
+    expect(pendingOpen?.aborted).toBe(true)
+    held.resolve()
+    await until("old reply delivered after failover", () => lateOpenReturned)
+    expect(container.querySelector(`[data-task-id="${task}"]`)).not.toBeNull()
     expect(callsAfterShutdown).toEqual([])
     launcher.close()
     await until("second close retires all leases", () => actual.size === 0)
+
+    loadedDirectories = [taskOwner.projectDirectory]
+    launcher.open()
+    await until("fallback endpoint reopened with outstanding leases", () => actual.size > 0)
+    // Lose the event. The next RPC must learn the path is absent before routing.
+    loadedDirectories = []
+    for (const stream of actual.keys()) service.close({ stream })
+    actual.clear()
+    missedShutdown = true
+    named("Automata")!.click()
+    await until("missing endpoint surfaced", () =>
+      Boolean(container.textContent?.includes("No loaded LAZERS endpoint")),
+    )
+    expect(callsAfterMissedShutdown).toEqual([])
+    expect(callsAfterShutdown).toEqual([])
+    launcher.setConnected(false)
+    await until("disconnected status", () =>
+      Boolean(container.textContent?.includes("No connected server")),
+    )
+    // The same ServerRef/client can reconnect after the host loads a fresh location at this path.
+    observationRetired = false
+    observationDirectory = directory
+    loadedDirectories = [directory]
+    launcher.setConnected(true)
+    await until(
+      "reconnect rediscovered the freshly loaded endpoint",
+      () => actual.size > 0 && negotiation.at(-1) === directory,
+    )
+    launcher.close()
+    await until("reconnected leases closed normally", () => actual.size === 0)
   } finally {
+    held.resolve()
     launcher?.dispose()
     service.dispose()
     await pool.close()
