@@ -175,14 +175,11 @@ function inventoryMismatch(
 
 function inventoryState(
   inventory: TypeScriptSurfaceInventory,
-  comparison: TypeScriptSurfaceComparison,
   side: TypeScriptSurfaceSide,
 ): { complete: boolean; gaps: TypeScriptSurfaceGap[] } {
   const gaps: TypeScriptSurfaceGap[] = []
-  const matches = !inventoryMismatch(inventory, comparison, side)
-  if (!matches) gaps.push({ code: "input-mismatch", side })
   const complete = inventoryIsComplete(inventory, side, gaps)
-  return { complete: matches && complete, gaps }
+  return { complete, gaps }
 }
 
 function relevantFiles(
@@ -316,8 +313,10 @@ async function collectSide(
 ): Promise<CollectedSide> {
   if (!rawInventory) return unavailableSide(side, "input-unavailable")
   if (!validInventory(rawInventory)) return unavailableSide(side, "input-mismatch")
+  if (inventoryMismatch(rawInventory, comparison, side))
+    return unavailableSide(side, "input-mismatch")
 
-  const state = inventoryState(rawInventory, comparison, side)
+  const state = inventoryState(rawInventory, side)
   const relevant = relevantFiles(rawInventory, side, limits)
   const captured = await captureFiles(
     reader,

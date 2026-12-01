@@ -28,6 +28,7 @@ export function extractSymbols(
   source: string,
   grammar: string,
   indexID: string,
+  includeExportSyntax = false,
 ): InternalSymbolFact[] {
   const declarations = declarationsFor(root, grammar)
   const output: InternalSymbolFact[] = []
@@ -64,13 +65,28 @@ export function extractSymbols(
       assertSymbolCapacity(output)
       const occurrence = recordOccurrence(occurrences, declaration)
       const symbol = symbolFor(declaration, parent, output.length)
-      output.push(factFor(source, declaration, symbol, occurrence, foldQuotes))
+      const fact = factFor(source, declaration, symbol, occurrence, foldQuotes)
+      if (includeExportSyntax && parent === undefined) {
+        const syntax = exportSyntaxFor(declaration)
+        if (syntax) fact.exportSyntax = syntax
+      }
+      output.push(fact)
       parentIDs.set(declaration, symbol.id)
       visit(declaration.children, declaration)
     }
   }
   visit(declarations, undefined)
   return output
+}
+
+function exportSyntaxFor(declaration: Declaration): InternalSymbolFact["exportSyntax"] {
+  let owner: Node | null = declaration.node
+  while (owner && owner.parent?.type !== "program") owner = owner.parent
+  if (owner?.type !== "export_statement") return undefined
+  if (owner.children.some((child) => child?.type === "default")) return "default"
+  if (declaration.kind === "export" && owner.children.some((child) => child?.type === "*"))
+    return "star"
+  return "named"
 }
 
 function assertSymbolCapacity(output: readonly InternalSymbolFact[]) {

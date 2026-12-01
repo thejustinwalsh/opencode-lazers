@@ -18,6 +18,7 @@ export interface TypeScriptPackageSide {
   side: TypeScriptSurfaceSide
   revision: string
   packages: Map<string, ParsedTypeScriptPackage>
+  packagesByName: Map<string, ParsedTypeScriptPackage>
   gaps: TypeScriptSurfaceGap[]
 }
 
@@ -90,7 +91,7 @@ function rangeAt(text: string, offset: number): TypeScriptSurfacePin["range"] {
   const before = text.slice(0, offset)
   const startLine = before.split("\n").length
   const startLineOffset = before.lastIndexOf("\n") + 1
-  const startCol = new TextEncoder().encode(text.slice(startLineOffset, offset)).byteLength
+  const startCol = offset - startLineOffset
   const tokenLength =
     text.slice(offset).match(/^"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/)?.[0].length ?? 1
   const after = text.slice(0, offset + tokenLength)
@@ -99,19 +100,34 @@ function rangeAt(text: string, offset: number): TypeScriptSurfacePin["range"] {
     startLine,
     endLine: after.split("\n").length,
     startCol,
-    endCol: new TextEncoder().encode(text.slice(endLineOffset, offset + tokenLength)).byteLength,
+    endCol: offset + tokenLength - endLineOffset,
   }
 }
 
-function manifestKeyOffset(text: string, key: string): number {
-  const token = JSON.stringify(key)
-  let offset = text.indexOf(token)
-  while (offset >= 0) {
-    const following = text.slice(offset + token.length).trimStart()
-    if (following.startsWith(":")) return offset
-    offset = text.indexOf(token, offset + token.length)
+// The manifest has already been validated by JSON.parse. Ignore string contents
+// and index only root keys and direct children of the root exports object.
+function manifestKeyOffsets(text: string) {
+  const root = new Map<string, number>()
+  const subpaths = new Map<string, number>()
+  let depth = 0
+  let inExports = false
+  for (const token of text.matchAll(/("(?:\\.|[^"\\])*")(?:\s*(:))?|[[\]{}]/g)) {
+    const [lexeme, quoted, colon] = token
+    if (quoted) {
+      if (!colon) continue
+      const key: string = JSON.parse(quoted)
+      if (depth === 1) {
+        root.set(key, token.index)
+        if (key === "exports") {
+          subpaths.clear()
+          inExports = /^\s*\{/.test(text.slice(token.index + lexeme.length))
+        }
+      }
+      if (depth === 2 && inExports) subpaths.set(key, token.index)
+    } else if (lexeme === "{" || lexeme === "[") depth++
+    else if (--depth === 1) inExports = false
   }
-  return -1
+  return { root, subpaths }
 }
 
 function pinFor(
@@ -119,15 +135,14 @@ function pinFor(
   side: TypeScriptSurfaceSide,
   manifestPath: string,
   text: string,
-  key: string,
+  offset: number | undefined,
 ): TypeScriptSurfacePin {
-  const offset = manifestKeyOffset(text, key)
   return {
     comparisonID: input.comparison.comparisonID,
     side,
     revision: side === "base" ? input.comparison.baseRevision : input.comparison.headRevision,
     path: manifestPath,
-    ...(offset < 0 ? {} : { range: rangeAt(text, offset) }),
+    ...(offset === undefined ? {} : { range: rangeAt(text, offset) }),
   }
 }
 
@@ -155,6 +170,7 @@ function declaredExports(
   manifest: Record<string, unknown>,
 ): Map<string, unknown> | null | undefined {
   if (!Object.hasOwn(manifest, "exports")) return undefined
+  if (manifest.exports === null) return new Map()
   return exportsMap(manifest.exports) ?? null
 }
 
@@ -183,35 +199,6 @@ function manifestTargets(
   }
 }
 
-function expandPattern(
-  subpath: string,
-  targets: readonly string[],
-  root: string,
-  files: ReadonlySet<string>,
-): Array<{ subpath: string; targetPath: string }> {
-  const target = targets.find((candidate) => candidate.includes("*"))
-  if (!target || !subpath.includes("*")) return []
-  const targetStar = target.indexOf("*")
-  const joinedPrefix = joinPackagePath(root, target.slice(0, targetStar))
-  if (joinedPrefix === undefined) return []
-  const prefix = joinedPrefix.length > 0 ? `${joinedPrefix}/` : ""
-  const suffix = target.slice(targetStar + 1)
-  const subpathStar = subpath.indexOf("*")
-  const subpathPrefix = subpath.slice(0, subpathStar)
-  const subpathSuffix = subpath.slice(subpathStar + 1)
-  const matches: Array<{ subpath: string; targetPath: string }> = []
-  for (const path of files) {
-    if (!path.startsWith(prefix) || !path.endsWith(suffix)) continue
-    const wildcard = path.slice(prefix.length, path.length - suffix.length)
-    if (wildcard.length === 0) continue
-    matches.push({
-      subpath: `${subpathPrefix}${wildcard}${subpathSuffix}`,
-      targetPath: path,
-    })
-  }
-  return matches
-}
-
 function addManifestEntry(
   entries: Map<string, ParsedTypeScriptEntry>,
   input: TypeScriptSurfaceInput,
@@ -221,28 +208,19 @@ function addManifestEntry(
   packageName: string,
   root: string,
   sourceFiles: ReadonlySet<string>,
-  manifestPinKey: string,
+  pinOffset: number | undefined,
   subpath: string,
   value: unknown,
 ): void {
-  const targets = candidateTargets(value)
-  const pinKey = subpath === "." ? manifestPinKey : subpath
-  const pin = pinFor(input, side, manifestPath, text, pinKey)
-  const wildcard = expandPattern(subpath, targets, root, sourceFiles)
-  if (wildcard.length > 0) {
-    for (const match of wildcard)
-      entries.set(match.subpath, {
-        packageName,
-        manifestPath,
-        subpath: match.subpath,
-        targetPath: match.targetPath,
-        pin,
-      })
-    return
-  }
-  const targetPath = targets
-    .map((target) => resolvedTarget(root, target, sourceFiles))
-    .find((target) => target !== undefined)
+  if (value === null) return
+  const pin = pinFor(input, side, manifestPath, text, pinOffset)
+  // Patterns require precedence and target substitution. Keep the literal key as
+  // a coverage gap rather than guessing concrete subpaths from the inventory.
+  const targetPath = subpath.includes("*")
+    ? undefined
+    : candidateTargets(value)
+        .map((target) => resolvedTarget(root, target, sourceFiles))
+        .find((target) => target !== undefined)
   entries.set(subpath, { packageName, manifestPath, subpath, targetPath, pin })
 }
 
@@ -261,6 +239,7 @@ function buildManifestEntries(
     sideInput.files.filter((file) => file.kind === "source").map((file) => file.path),
   )
   const entries = new Map<string, ParsedTypeScriptEntry>()
+  const offsets = manifestKeyOffsets(text)
   for (const [subpath, value] of candidates)
     addManifestEntry(
       entries,
@@ -271,7 +250,7 @@ function buildManifestEntries(
       packageName,
       root,
       sourceFiles,
-      manifestPinKey,
+      offsets.subpaths.get(subpath) ?? offsets.root.get(manifestPinKey),
       subpath,
       value,
     )
@@ -325,8 +304,6 @@ function reportEntryGaps(
         entry: entry.subpath,
       })
   }
-  if (parsed.entries.size === 0)
-    gaps.push({ code: "entry-unresolved", side, path: parsed.manifestPath, entry: "." })
 }
 
 function registerPackage(
@@ -379,7 +356,13 @@ export function readTypeScriptPackageSide(
   }
   if (packages.size === 0 && sideInput.files.every((file) => file.kind !== "package"))
     gaps.push({ code: "entry-unresolved", side })
-  return { side, revision: sideInput.revision, packages, gaps }
+  return {
+    side,
+    revision: sideInput.revision,
+    packages,
+    packagesByName: new Map([...packages.values()].map((pkg) => [pkg.name, pkg])),
+    gaps,
+  }
 }
 
 export function typeScriptPackageEntries(side: TypeScriptPackageSide): ParsedTypeScriptEntry[] {

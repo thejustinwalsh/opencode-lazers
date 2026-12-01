@@ -8,6 +8,7 @@ export const SymbolWorkerRequestSchema = z.strictObject({
   grammar: z.enum(["typescript", "tsx", "javascript", "rust", "python"]),
   indexID: Hash,
   includeLexicalSpans: z.literal(true).optional(),
+  includeExportSyntax: z.literal(true).optional(),
 })
 export type SymbolWorkerRequest = z.infer<typeof SymbolWorkerRequestSchema>
 
@@ -25,6 +26,7 @@ export const InternalSymbolFactSchema = z.strictObject({
   shapeHash: Hash,
   signatureHash: Hash.nullable(),
   ownTextHash: Hash,
+  exportSyntax: z.enum(["named", "default", "star"]).optional(),
 })
 export type InternalSymbolFact = z.infer<typeof InternalSymbolFactSchema>
 

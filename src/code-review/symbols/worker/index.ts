@@ -50,7 +50,15 @@ async function parseTree(parser: Parser, request: SymbolWorkerRequest) {
     const root = tree.rootNode
     const payload = request.includeLexicalSpans
       ? { facts: [], lexicalSpans: lexicalSpansFor(root) }
-      : { facts: extractSymbols(root, request.source, request.grammar, request.indexID) }
+      : {
+          facts: extractSymbols(
+            root,
+            request.source,
+            request.grammar,
+            request.indexID,
+            request.includeExportSyntax,
+          ),
+        }
     const encodedSize = Buffer.byteLength(JSON.stringify(payload), "utf8")
     if (encodedSize > 2_000_000) throw new Error("symbol output capacity exceeded")
     return SymbolWorkerResponseSchema.parse({ ok: true, state: "parsed", ...payload })

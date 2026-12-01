@@ -407,3 +407,143 @@ test("reader receives explicit comparison side and revision pins", async () => {
     ]),
   )
 })
+
+const simpleManifest = JSON.stringify({ name: "fixture", exports: "./index.ts" })
+
+test("export names follow syntax ownership, not the first token on a line", async () => {
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(
+      {
+        "package.json": simpleManifest,
+        "index.ts": "export const visible = 1; const privateBinding = 2;\n",
+      },
+      {
+        "package.json": simpleManifest,
+        "index.ts": [
+          "const privateBinding = 2; export const inline = 3;",
+          "export const visible = 1,",
+          "  multiline = 4;",
+          "export { inline as alias,",
+          "  multiline as otherAlias };",
+          "",
+        ].join("\n"),
+      },
+    ),
+  )
+
+  expect(result.exports.map(({ change, name }) => [change, name])).toEqual([
+    ["export-added", "inline"],
+    ["export-added", "multiline"],
+    ["export-added", "alias"],
+    ["export-added", "otherAlias"],
+  ])
+})
+
+test("an invalid counterpart manifest does not remove all of a package's exports", async () => {
+  const base = {
+    "package.json": simpleManifest,
+    "index.ts": "export const visible = 1;",
+    "other/package.json": JSON.stringify({ name: "other", exports: "./index.ts" }),
+    "other/index.ts": "export type Kept = string;",
+  }
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(base, {
+      ...base,
+      "package.json": '{"name":"fixture","exports":',
+      "other/index.ts": "export type Kept = number;",
+    }),
+  )
+
+  expect(result.status).toBe("partial")
+  expect(result.coverage.gaps).toContainEqual({
+    code: "manifest-invalid",
+    side: "head",
+    path: "package.json",
+  })
+  expect(result.coverage.base.parsedEntries).toBe(1)
+  expect(result.coverage.head.parsedEntries).toBe(1)
+  expect(result.exports).toEqual([
+    expect.objectContaining({ change: "declaration-shape-changed", name: "Kept" }),
+  ])
+})
+
+test("patterns and null blockers do not manufacture concrete package entries", async () => {
+  const sources = {
+    "lib/foo.ts": "export const foo = 1;",
+    "lib/pre-bar.ts": "export const bar = 1;",
+    "lib/index.ts": "export const root = 1;",
+  }
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(
+      {
+        ...sources,
+        "package.json": JSON.stringify({ name: "fixture", exports: "./lib/index.ts" }),
+      },
+      {
+        ...sources,
+        "package.json": JSON.stringify({
+          name: "fixture",
+          exports: {
+            ".": "./lib/index.ts",
+            "./*": "./lib/*.ts",
+            "./foo": null,
+            "./prefix-*": "./lib/pre-*.ts",
+          },
+        }),
+      },
+    ),
+  )
+
+  expect(result.exports).toEqual([])
+  expect(result.coverage.gaps).toEqual([
+    { code: "entry-unresolved", side: "head", path: "package.json", entry: "./*" },
+    { code: "entry-unresolved", side: "head", path: "package.json", entry: "./prefix-*" },
+  ])
+})
+
+test("a foreign inventory cannot cause text reads or produce pins", async () => {
+  const files = { "package.json": simpleManifest, "index.ts": "export const visible = 1;" }
+  const capture = reader(files, files)
+  const reads: TypeScriptSurfaceSide[] = []
+  const result = await analyzeTypeScriptSurfaceComparison({
+    ...capture,
+    async readInventory(id, side, signal) {
+      const inventory = await capture.readInventory(id, side, signal)
+      return side === "head" ? { ...inventory, revision: "foreign" } : inventory
+    },
+    async readText(id, side, path, signal) {
+      reads.push(side)
+      return capture.readText(id, side, path, signal)
+    },
+  })
+
+  expect(reads).toEqual(["base", "base"])
+  expect(result.exports).toEqual([])
+  expect(result.coverage.gaps).toEqual([{ code: "input-mismatch", side: "head" }])
+})
+
+test("an entry pins the actual exports key rather than a nested lookalike", async () => {
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(
+      { "package.json": simpleManifest, "index.ts": "export const visible = 1;" },
+      {
+        "package.json": [
+          "{",
+          '  "name": "fixture",',
+          '  "metadata": { "./extra": "irrelevant" },',
+          '  "exports": {',
+          '    ".": "./index.ts", "./🌘": null, "./\\u0065xtra": "./extra.ts"',
+          "  }",
+          "}",
+        ].join("\n"),
+        "index.ts": "export const visible = 1;",
+        "extra.ts": "export const extra = 2;",
+      },
+    ),
+  )
+  expect(result.exports[0]).toMatchObject({
+    change: "entry-added",
+    entry: "./extra",
+    pin: { range: { startLine: 5, startCol: 37, endLine: 5, endCol: 51 } },
+  })
+})

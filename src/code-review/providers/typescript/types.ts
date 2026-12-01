@@ -11,7 +11,7 @@ export const TYPESCRIPT_SURFACE_VERSION = [
   `tsx:${SYMBOL_GRAMMARS.tsx.version}`,
   `javascript:${SYMBOL_GRAMMARS.javascript.version}`,
   SYMBOL_EXTRACTOR_VERSION,
-  "package-surface@1",
+  "package-surface@2",
 ].join(";")
 export const TYPESCRIPT_SURFACE_TOOL = {
   name: "tree-sitter-typescript",
