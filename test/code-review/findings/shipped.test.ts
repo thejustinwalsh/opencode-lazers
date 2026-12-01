@@ -160,52 +160,59 @@ test("actual shipped WASM findings share pinned paging with Architect, without c
   await expect(call("findings", { comparisonID, side: "staged" })).rejects.toThrow()
 })
 
-test("unreadable captured TypeScript input stays incomplete across Changes and Architect", async () => {
-  const { fixture, comparison, call, architect } = await createShippedFindingFixture(resources)
-  const comparisonID = comparison.identity.comparisonID
-  const captured = fixture.resolver.store.file(comparisonID, "head", "src/index.ts")
-  expect(captured?.objectID).toBeString()
-  fixture.repository.atomic((db) =>
-    db
-      .query(
-        `UPDATE code_review_files SET object_id=?
+test.each(["unreadable", "missing"])(
+  "%s captured TypeScript input stays incomplete across Changes and Architect",
+  async (fault) => {
+    const { fixture, comparison, call, architect } = await createShippedFindingFixture(resources)
+    const comparisonID = comparison.identity.comparisonID
+    const captured = fixture.resolver.store.file(comparisonID, "head", "src/index.ts")
+    expect(captured?.objectID).toBeString()
+    fixture.repository.atomic((db) =>
+      db
+        .query(
+          `${fault === "missing" ? "DELETE FROM code_review_files" : "UPDATE code_review_files SET object_id=?"}
          WHERE project_directory=? AND comparison_id=? AND side='head' AND path='src/index.ts'`,
-      )
-      .run(`sha256:${"f".repeat(64)}`, fixture.projectDirectory, comparisonID),
-  )
-  const output = ReviewFindingsPageSchema.parse(
-    await call("findings", { comparisonID, provider: "tree-sitter-typescript" }),
-  )
-  expect(output.providers).toMatchObject([
-    { state: expect.stringMatching(/^(?:partial|unavailable)$/) },
-  ])
-  expect(output.findings).toEqual([])
-  const architectOutput = ReviewFindingsPageSchema.parse(
-    (await architect({ comparisonID, provider: "tree-sitter-typescript" })).output,
-  )
-  expect(architectOutput).toEqual(output)
-  const filter = await codeReviewFindingsSource.authorize!(
-    { sessionID: "ses-findings", comparisonID, provider: "tree-sitter-typescript" },
-    {
-      projectID: "project",
-      projectDirectory: fixture.projectDirectory,
-      projectIds: (id) => [id],
-      assertRead: async () => {},
-    },
-  )
-  const stream = openHostStream(codeReviewFindingsSource, {
-    filter,
-    window: 1,
-    runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
-  })
-  try {
-    await stream.ready()
-    const [row] = stream.items
-    expect(ReviewFindingsPageSchema.parse(row?.page)).toEqual(output)
-  } finally {
-    stream.close()
-  }
-})
+        )
+        .run(
+          ...(fault === "missing" ? [] : [`sha256:${"f".repeat(64)}`]),
+          fixture.projectDirectory,
+          comparisonID,
+        ),
+    )
+    const output = ReviewFindingsPageSchema.parse(
+      await call("findings", { comparisonID, provider: "tree-sitter-typescript" }),
+    )
+    expect(output.providers).toMatchObject([
+      { state: expect.stringMatching(/^(?:partial|unavailable)$/) },
+    ])
+    expect(output.findings).toEqual([])
+    const architectOutput = ReviewFindingsPageSchema.parse(
+      (await architect({ comparisonID, provider: "tree-sitter-typescript" })).output,
+    )
+    expect(architectOutput).toEqual(output)
+    const filter = await codeReviewFindingsSource.authorize!(
+      { sessionID: "ses-findings", comparisonID, provider: "tree-sitter-typescript" },
+      {
+        projectID: "project",
+        projectDirectory: fixture.projectDirectory,
+        projectIds: (id) => [id],
+        assertRead: async () => {},
+      },
+    )
+    const stream = openHostStream(codeReviewFindingsSource, {
+      filter,
+      window: 1,
+      runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
+    })
+    try {
+      await stream.ready()
+      const [row] = stream.items
+      expect(ReviewFindingsPageSchema.parse(row?.page)).toEqual(output)
+    } finally {
+      stream.close()
+    }
+  },
+)
 
 test("Fallow cannot borrow a nearby receipt, and plan evidence keeps nonexclusive attribution", async () => {
   const { fixture, comparison, base, head, read, call } =
@@ -412,6 +419,62 @@ test("test/comment prioritizes late changed files and reports cap overflow", asy
     ),
   ).toMatchObject({ providers: [{ state: "partial" }] })
   expect(comparison.identity.comparisonID).not.toBe(overflow.comparison.identity.comparisonID)
+})
+
+test("exact pinned moves preserve comments and conventional test identities", async () => {
+  const { read } = await createShippedFindingFixture(resources, { moves: true })
+  const page = await read({ provider: "lazers-test-comment" })
+  expect(page.providers).toMatchObject([{ state: "complete" }])
+  const rowsAt = (path: string) =>
+    page.findings.filter(({ location }) => location.source.path === path)
+  expect(rowsAt("src/relocated.ts")).toEqual([])
+  expect(rowsAt("src/moved.test.ts")).toEqual([])
+  expect(
+    rowsAt("src/ambiguous.test.ts").filter(({ rule }) => rule.startsWith("test.paired-test-")),
+  ).toEqual([])
+  expect(rowsAt("src/ambiguous.spec.ts")).toEqual([])
+  expect(rowsAt("src/relocated.test.ts")).toMatchObject([
+    {
+      rule: "test.paired-test-changed",
+      location: { source: { side: "head" } },
+      related: [
+        { source: { side: "head", path: "src/relocated.ts" } },
+        { source: { side: "base", path: "src/moved.ts" } },
+      ],
+    },
+  ])
+  expect(rowsAt("src/another.test.ts")).toMatchObject([
+    {
+      rule: "test.paired-test-untouched",
+      related: [
+        { source: { side: "head", path: "src/rebased-path.ts" } },
+        { source: { side: "base", path: "src/another.ts" } },
+      ],
+    },
+  ])
+})
+
+test("a missing captured base object does not turn comments or pairs into additions", async () => {
+  const { fixture, comparison, read } = await createShippedFindingFixture(resources, {
+    moves: true,
+  })
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `UPDATE code_review_files SET object_id=NULL
+       WHERE project_directory=? AND comparison_id=? AND side='base' AND path='src/shipping.ts'`,
+      )
+      .run(fixture.projectDirectory, comparison.identity.comparisonID),
+  )
+  const page = await read({ provider: "lazers-test-comment" })
+  expect(page.providers).toMatchObject([{ state: "partial" }])
+  expect(
+    page.findings.filter(
+      ({ location, rule }) =>
+        location.source.path === complexityFile ||
+        (rule.startsWith("test.paired-test-") && location.source.path === "src/shipping.test.ts"),
+    ),
+  ).toEqual([])
 })
 
 test("the Changes host stream authorizes and reads the same findings page as Architect", async () => {

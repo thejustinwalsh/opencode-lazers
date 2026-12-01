@@ -20,9 +20,8 @@ import { analyzeTestCommentFacts } from "../providers/test-comment/provider.ts"
 import {
   TEST_COMMENT_TOOL,
   TEST_COMMENT_PROVIDER_VERSION,
-  type TestCommentSourceIdentity,
-  type TestCommentSourcePair,
 } from "../providers/test-comment/contract.ts"
+import { selectTestCommentCandidates } from "./test-comment-candidates.ts"
 
 type Draft = Omit<ReviewFinding, "provider" | "version" | "id">
 export type FindingBatch = {
@@ -312,6 +311,7 @@ const typescriptSurface: FindingProvider = {
           revision: side === "base" ? baseRevision! : headRevision!,
           complete:
             paths[side].complete &&
+            paths[side].paths.length === inventory.comparison.fileCount &&
             paths[side].paths.filter(semanticInput).every((path) => {
               const file = inventory.file(side, path)
               return Boolean(
@@ -398,109 +398,9 @@ const typescriptSurface: FindingProvider = {
   },
 }
 
-type TestCommentSelection = {
-  files: TestCommentSourcePair[]
-  pairedTests: Array<{ source: TestCommentSourcePair; test: TestCommentSourcePair }>
-  changedInventoryComplete: boolean
-  omittedCandidates: boolean
-}
-
-const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?)$/
-const TEST_DIRECTORY = /(?:^|\/)(?:test|tests|__tests__)\//
-
-function selectTestCommentCandidates(inventory: FindingInventory): TestCommentSelection {
-  const changedBase = inventory.paths("base", true)
-  const changedHead = inventory.paths("head", true)
-  const changedPaths = [...new Set([...changedBase.paths, ...changedHead.paths])].sort()
-  const isTestPath = (path: string) =>
-    SOURCE_EXTENSION.test(path) &&
-    (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) || TEST_DIRECTORY.test(path))
-  const isSourcePath = (path: string) => SOURCE_EXTENSION.test(path) && !isTestPath(path)
-  const changedSources = changedPaths.filter(isSourcePath)
-  const changedTests = changedPaths.filter(isTestPath)
-  const exists = (side: "base" | "head", path: string) => {
-    const file = inventory.file(side, path)
-    return Boolean(file?.objectID && file.kind !== "absent")
-  }
-  const identity = (side: "base" | "head", path: string): TestCommentSourceIdentity | null => {
-    if (!exists(side, path)) return null
-    try {
-      return inventory.resolver.sourceIdentity(
-        inventory.comparison,
-        side,
-        path,
-      ) as TestCommentSourceIdentity
-    } catch {
-      return null
-    }
-  }
-  const pairFor = (path: string): TestCommentSourcePair => ({
-    base: identity("base", path),
-    head: identity("head", path),
-  })
-  const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-  const sourceStem = (path: string) => path.replace(/\.[cm]?[jt]sx?$/, "")
-  const testCounterparts = (path: string) => {
-    const stem = sourceStem(path)
-    const dirs = [
-      stem,
-      stem.replace(/(^|\/)src\//, "$1test/"),
-      stem.replace(/(^|\/)src\//, "$1tests/"),
-    ]
-    return [
-      ...new Set(
-        dirs.flatMap((basePath) =>
-          [".test", ".spec"].flatMap((suffix) =>
-            extensions.map((extension) => `${basePath}${suffix}${extension}`),
-          ),
-        ),
-      ),
-    ]
-  }
-  const sourceCounterparts = (path: string) => {
-    const stem = sourceStem(path).replace(/\.(?:test|spec)$/, "")
-    const dirs = [stem, stem.replace(/(^|\/)(?:test|tests|__tests__)\//, "$1src/")]
-    return [
-      ...new Set(
-        dirs.flatMap((basePath) => extensions.map((extension) => `${basePath}${extension}`)),
-      ),
-    ]
-  }
-  const counterpart = (paths: readonly string[]) => {
-    const matches = [...new Set(paths)].filter(
-      (path) => exists("base", path) || exists("head", path),
-    )
-    return matches.length === 1 ? matches[0] : undefined
-  }
-  const pairSpecs = new Map<string, { source: string; test: string }>()
-  for (const source of changedSources) {
-    const test = counterpart(testCounterparts(source))
-    if (test) pairSpecs.set(`${source}\n${test}`, { source, test })
-  }
-  for (const test of changedTests) {
-    const source = counterpart(sourceCounterparts(test))
-    if (source) pairSpecs.set(`${source}\n${test}`, { source, test })
-  }
-  const orderedSpecs = [...pairSpecs.values()].sort((left, right) =>
-    `${left.source}\n${left.test}`.localeCompare(`${right.source}\n${right.test}`),
-  )
-  const candidateFiles = [
-    ...new Set([...changedSources, ...changedTests, ...orderedSpecs.map(({ source }) => source)]),
-  ].sort()
-  return {
-    files: candidateFiles.slice(0, 50).map(pairFor),
-    pairedTests: orderedSpecs.slice(0, 50).map(({ source, test }) => ({
-      source: pairFor(source),
-      test: pairFor(test),
-    })),
-    changedInventoryComplete: changedBase.complete && changedHead.complete,
-    omittedCandidates: candidateFiles.length > 50 || orderedSpecs.length > 50,
-  }
-}
-
 async function readTestCommentFacts(
   inventory: FindingInventory,
-  selection: TestCommentSelection,
+  selection: ReturnType<typeof selectTestCommentCandidates>,
   signal: AbortSignal,
 ): Promise<FindingBatch> {
   const { comparisonID } = inventory.comparison.identity
@@ -529,10 +429,7 @@ async function readTestCommentFacts(
   )
   const projected = projectTestCommentFindings(inventory, result.facts)
   const partial =
-    result.coverage.status !== "complete" ||
-    projected.invalidPin ||
-    !selection.changedInventoryComplete ||
-    selection.omittedCandidates
+    result.coverage.status !== "complete" || projected.invalidPin || selection.incomplete
   return {
     state: partial ? "partial" : "complete",
     reason: partial ? "incomplete-coverage" : undefined,

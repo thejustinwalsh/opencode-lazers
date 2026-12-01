@@ -44,6 +44,25 @@ export class FindingInventory {
     return this.resolver.store.file(this.comparison.identity.comparisonID, side, path)
   }
 
+  uniqueObjectPath(side: CodeReviewSide, objectID: string) {
+    const { resolver, comparison } = this
+    const rows = resolver.repository.read((db) =>
+      db
+        .query<{ path: string }, [string, string, CodeReviewSide, string]>(
+          `SELECT path FROM code_review_files
+         WHERE project_directory=? AND comparison_id=? AND side=? AND object_id=?
+         LIMIT 2`,
+        )
+        .all(
+          resolver.repository.projectDirectory,
+          comparison.identity.comparisonID,
+          side,
+          objectID,
+        ),
+    )
+    return rows.length === 1 ? rows[0]?.path : undefined
+  }
+
   location(
     side: CodeReviewSide,
     path: string,

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs"
+import { renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect } from "effect"
 import {
@@ -22,7 +22,7 @@ export const complexityFile = "src/shipping.ts"
 
 export async function createShippedFindingFixture(
   resources: CodeReviewFixtureResources,
-  options: { overflowChanged?: boolean; wideInventory?: boolean } = {},
+  options: { overflowChanged?: boolean; wideInventory?: boolean; moves?: boolean } = {},
 ) {
   const fixture = makeCodeReviewFixture(resources)
   const root = fixture.projectDirectory
@@ -65,12 +65,31 @@ export async function createShippedFindingFixture(
       `export const value${index} = ${index}\n`,
     )
   put("src/z-late.ts", "export function shipping(value: number): number { return value }\n")
+  if (options.moves) {
+    put(
+      "src/moved.ts",
+      "/** Shipping value number returns value. */\nexport function shipping(value: number): number { return value + 1 }\n",
+    )
+    put("src/moved.test.ts", "test('moved', () => { expect(shipping(2)).toBe(2) })\n")
+    put("src/another.ts", "export const another = 12\n")
+    put("src/another.test.ts", "test('another', () => { expect(another).toBe(12) })\n")
+    put("src/ambiguous.ts", "export const ambiguous = 1\n")
+    put("src/ambiguous.test.ts", "test('ambiguous', () => { expect(ambiguous).toBe(1) })\n")
+    put("src/ambiguous.spec.ts", "test('other possibility', () => { expect(true).toBe(true) })\n")
+  }
   const inlineMarker = "// gitleaks:allow\n"
   const unchanged = "const stable = 1\nconst alsoStable = 2\nconst stillStable = 3\n"
   put("src/inline.ts", `${inlineMarker}const obsolete = 0\n${unchanged}`)
   git(root, "add", ".")
   git(root, "commit", "-m", "findings baseline")
   const base = git(root, "rev-parse", "HEAD")
+  if (options.moves) {
+    renameSync(join(root, "src/moved.ts"), join(root, "src/relocated.ts"))
+    renameSync(join(root, "src/moved.test.ts"), join(root, "src/relocated.test.ts"))
+    renameSync(join(root, "src/another.ts"), join(root, "src/rebased-path.ts"))
+    put("src/ambiguous.ts", "export const ambiguous = 2\n")
+    put("src/ambiguous.test.ts", "test('ambiguous', () => { expect(ambiguous).toBe(2) })\n")
+  }
   put(
     complexityFile,
     [
