@@ -86,6 +86,25 @@ The original failure also reproduced on the unchanged pre-feature baseline;
 it was not waived as inherited. Registered native checkout paths remain
 authoritative, including older returned locations.
 
+The first actual LZ-322 adoption call then exposed a startup migration gap:
+`no such column: a.candidate_index`. The new column installers existed, but
+runner generation remained 23, so an existing generation-23 database skipped
+them. No adoption was accepted and no manual database repair was performed.
+
+Direct registered Auditor commit `f03e848bd` advances the runner generation to 24. Its populated generation-23 fixture was produced by the actual committed
+pre-change installer at `1d65b7d5`, not by rewinding the new schema. The new
+regressions prove column defaults, retained row and fingerprint preservation,
+repeat startup, and transaction rollback/retry. Quality and 60 upgrade/adoption
+tests passed. Architect reviewed the owning installer, fixture provenance, and
+test assertions before composing the repair.
+
+The candidate also includes main's `/lz-setup` commit `08aa4e57f` and review
+evidence commit `9bbdf2665`. Release coordination reported 57 focused tests,
+quality, and GUI bundle verification for the setup command, and observed the
+composer command opening **LZ · Set up LAZERS** with its Architect working in
+regular Desktop. These are attributed producer and walkthrough observations;
+the new composed head still requires its own release checks.
+
 Final qualification will use the existing release packer against the exact
 composed head. Previous archives and receipts remain preserved; no overwrite,
 publication, service or window reload, new Desktop profile, or private-backup

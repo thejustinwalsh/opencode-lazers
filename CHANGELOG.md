@@ -17,6 +17,12 @@
   to existing detail views.
 - Isolated native-checkout descendant qualification that preserves retained
   worker attempts and drafts in the shared checkout.
+- `/lz-setup` opens the current project's setup Architect from the Desktop composer.
+
+### Fixed
+
+- Install isolated-adoption storage when upgrading an existing runner-generation-23
+  database, preserving retained records and legacy qualification fingerprints.
 
 ### Release status
 
