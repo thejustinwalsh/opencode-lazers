@@ -1,7 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Callout, Disclosure, Identifiers, Row, Rows, Section } from "../details/index.ts"
 import { durationText } from "../details/index.ts"
-import { createStream } from "../streams/gui.ts"
 import { automataRefs } from "../streams/sources/automata-ref.ts"
 import { bytesOfHex } from "./content.ts"
 import { ArtifactActions } from "./artifact-actions.tsx"
@@ -13,7 +12,10 @@ import {
   StateGlyph,
   createGrowingWindow,
   createKeyedRows,
+  automataStream,
+  automataServer,
   type AutomataContext,
+  type AutomataUi,
   type Connection,
 } from "./panel-shared.tsx"
 import { describeSchedule } from "./schedule.ts"
@@ -27,7 +29,7 @@ const TEXT_PIECES = 2
 const FILE_PAGE = 50
 
 export type RunCommands = {
-  openSession(sessionID: string): void
+  openSession(sessionID: string, directory?: string): void
   openLink(target: LinkTarget): void
   runAgain(runID: string): void
   discard(runID: string): void
@@ -46,6 +48,7 @@ const number = (value: unknown) => (value == null ? undefined : Number(value))
 
 export type AutomataRowView = {
   id: string
+  projectDirectory: string
   name: string
   kind: string
   state: string
@@ -67,7 +70,7 @@ const whereText = (config: AutomataConfig) =>
 
 /** Why the newest run is not fine, in one sentence, with what to do beside it. */
 function RunCallout(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   run: Cell
   commands: RunCommands
   busy: boolean
@@ -98,7 +101,9 @@ function RunCallout(props: {
           <Show when={number(props.run.started_at) !== undefined || state() === "waiting"}>
             <Ui.Button
               size="small"
-              onClick={() => props.commands.openSession(text(props.run.session_id))}
+              onClick={() =>
+                props.commands.openSession(text(props.run.session_id), text(props.run.directory))
+              }
             >
               Open session
             </Ui.Button>
@@ -119,7 +124,7 @@ function RunCallout(props: {
 }
 
 function RunDetail(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   connection: Connection
   automataID: string
   run: Cell
@@ -131,7 +136,7 @@ function RunDetail(props: {
 }) {
   const Ui = props.ctx.ui
   const run = () => props.run
-  const detail = createStream(props.connection.transport, automataRefs.runs, () => ({
+  const detail = automataStream(props.connection, automataRefs.runs, () => ({
     filter: {
       sessionID: props.connection.session,
       automataID: props.automataID,
@@ -141,7 +146,7 @@ function RunDetail(props: {
     window: 1,
   }))
   const linkWindow = createGrowingWindow()
-  const links = createStream(props.connection.transport, automataRefs.links, () => ({
+  const links = automataStream(props.connection, automataRefs.links, () => ({
     filter: { sessionID: props.connection.session, runID: text(run().id) },
     order: "created",
     window: linkWindow.window(),
@@ -211,7 +216,12 @@ function RunDetail(props: {
               <Ui.Button
                 size="small"
                 icon="square-arrow-top-right"
-                onClick={() => props.commands.openSession(text(sessions.row(key).target_id))}
+                onClick={() =>
+                  props.commands.openSession(
+                    text(sessions.row(key).target_id),
+                    text(sessions.row(key).owner_directory),
+                  )
+                }
               >
                 {index() === 0 ? "Open session" : "Open continued session"}
               </Ui.Button>
@@ -241,11 +251,18 @@ function RunDetail(props: {
             </Disclosure>
           </Show>
           <div class="lz-automata-inline">
-            <Show when={props.ctx.desktop}>
+            <Show
+              when={
+                automataServer(props.ctx, props.connection)?.local === true && props.ctx.desktop
+              }
+            >
               {(desktop) => (
                 <Ui.Button
                   size="small"
-                  onClick={() => void desktop().reveal(text(run().location_directory))}
+                  onClick={() => {
+                    if (automataServer(props.ctx, props.connection)?.local === true)
+                      void desktop().reveal(text(run().location_directory))
+                  }}
                 >
                   Show folder
                 </Ui.Button>
@@ -307,7 +324,7 @@ function RunDetail(props: {
 function FolderFiles(props: { connection: Connection; runID: string; ui: AutomataContext["ui"] }) {
   const Ui = props.ui
   const [pages, setPages] = createSignal(1)
-  const files = createStream(props.connection.transport, automataRefs.files, () => ({
+  const files = automataStream(props.connection, automataRefs.files, () => ({
     filter: { sessionID: props.connection.session, runID: props.runID },
     order: "found",
     window: FILE_PAGE * pages(),
@@ -325,7 +342,7 @@ function FolderFiles(props: { connection: Connection; runID: string; ui: Automat
 }
 
 function ArtifactView(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   connection: Connection
   ownerID: string
   artifact: Cell
@@ -338,7 +355,7 @@ function ArtifactView(props: {
   // Primitives: a live update brings a new row object, not another artifact, and reopens nothing.
   const artifactID = createMemo(() => text(props.artifact.id))
   const shown = createMemo(() => revision() ?? Number(props.artifact.revision))
-  const revisionRow = createStream(props.connection.transport, automataRefs.revisions, () => ({
+  const revisionRow = automataStream(props.connection, automataRefs.revisions, () => ({
     filter: {
       sessionID: props.connection.session,
       artifactID: artifactID(),
@@ -356,7 +373,7 @@ function ArtifactView(props: {
     revision: shown(),
     from,
   })
-  const content = createStream(props.connection.transport, automataRefs.content, () => ({
+  const content = automataStream(props.connection, automataRefs.content, () => ({
     filter: contentFilter(),
     order: "content",
     // A window of one piece: another type's bytes are read when a person asks for them.
@@ -372,7 +389,7 @@ function ArtifactView(props: {
     return decoded
   })
   const historyWindow = createGrowingWindow()
-  const history = createStream(props.connection.transport, automataRefs.revisions, () => ({
+  const history = automataStream(props.connection, automataRefs.revisions, () => ({
     filter: { sessionID: props.connection.session, artifactID: artifactID() },
     order: "newest",
     window: historyWindow.window(),
@@ -504,7 +521,7 @@ function ArtifactView(props: {
 }
 
 export function AutomataDetail(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   connection: Connection
   automata: AutomataRowView
   now: number
@@ -525,13 +542,13 @@ export function AutomataDetail(props: {
     }
     return id
   })
-  const runs = createStream(props.connection.transport, automataRefs.runs, () => ({
+  const runs = automataStream(props.connection, automataRefs.runs, () => ({
     filter: { sessionID: props.connection.session, automataID: props.automata.id },
     order: "newest",
     window: RUN_PAGE * pages(),
   }))
   const artifactWindow = createGrowingWindow()
-  const artifacts = createStream(props.connection.transport, automataRefs.artifacts, () => ({
+  const artifacts = automataStream(props.connection, automataRefs.artifacts, () => ({
     filter: { sessionID: props.connection.session, automataID: props.automata.id },
     order: "created",
     window: artifactWindow.window(),

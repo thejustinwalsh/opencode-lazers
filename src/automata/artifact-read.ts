@@ -15,9 +15,19 @@ export function artifactReader(input: {
   let disposed = false
   let version = 0
   createEffect(
-    on([input.connection, input.artifactID, input.ownerID, input.revision], () => version++, {
-      defer: true,
-    }),
+    on(
+      [
+        input.connection,
+        input.artifactID,
+        input.ownerID,
+        input.revision,
+        () => input.connection().active?.(),
+      ],
+      () => version++,
+      {
+        defer: true,
+      },
+    ),
   )
   onCleanup(() => {
     disposed = true
@@ -34,9 +44,11 @@ export function artifactReader(input: {
       !disposed &&
       started === version &&
       input.connection() === connection &&
+      connection.active?.() !== false &&
       input.artifactID() === id &&
       input.ownerID() === owner &&
       input.revision() === revision
+    if (!current()) return undefined
     const revisions = await readWindow(connection.transport, automataRefs.revisions, {
       filter: { sessionID: connection.session, artifactID: id, revision },
       order: "newest",
