@@ -93,6 +93,63 @@ function addGap(gaps: Map<string, TestCommentCoverageGap>, gap: TestCommentCover
   gaps.set(key, gap)
 }
 
+function commentsForPair(
+  pair: TestCommentSourcePair,
+  parsed: ReadonlyMap<string, ParsedPinnedSource>,
+): { head: ParsedPinnedSource; analysis: ReturnType<typeof observeChangedComments> } | undefined {
+  if (!pair.head) return undefined
+  const head = parsed.get(pinnedSourceKey(pair.head))
+  const base = pair.base ? parsed.get(pinnedSourceKey(pair.base)) : undefined
+  if (!head || (pair.base && !base)) return undefined
+  return {
+    head,
+    analysis: observeChangedComments(
+      base?.lexed.comments ?? [],
+      head.lexed.comments,
+      head.lexed.tokens,
+      head.text,
+    ),
+  }
+}
+
+function commentObservationFact(
+  head: ParsedPinnedSource,
+  observation: ReturnType<typeof observeChangedComments>["observations"][number],
+): TestCommentFact {
+  return makeFact({
+    kind: "comment-observation",
+    rule: observation.rule,
+    subject: sourceLocation(head, observation.span),
+    related: observation.related ? [sourceLocation(head, observation.related)] : [],
+    provenance: provenance(head),
+    data: {
+      commentKind: observation.commentKind,
+      ...(observation.targetName ? { targetName: observation.targetName } : {}),
+      ...(observation.statementCount ? { statementCount: observation.statementCount } : {}),
+    },
+  })
+}
+
+function commentFactsForPair(
+  pair: TestCommentSourcePair,
+  parsed: ReadonlyMap<string, ParsedPinnedSource>,
+): { facts: TestCommentFact[]; gaps: TestCommentCoverageGap[] } {
+  const result = commentsForPair(pair, parsed)
+  if (!result) return { facts: [], gaps: [] }
+  if (result.analysis.exceededLimit) {
+    return {
+      facts: [],
+      gaps: [{ side: null, path: result.head.identity.path, reason: "analysis-limit-exceeded" }],
+    }
+  }
+  return {
+    facts: result.analysis.observations.map((observation) =>
+      commentObservationFact(result.head, observation),
+    ),
+    gaps: [],
+  }
+}
+
 function commentFacts(
   pairs: readonly TestCommentSourcePair[],
   parsed: ReadonlyMap<string, ParsedPinnedSource>,
@@ -100,41 +157,9 @@ function commentFacts(
   const facts: TestCommentFact[] = []
   const gaps: TestCommentCoverageGap[] = []
   for (const pair of pairs) {
-    if (!pair.head) continue
-    const head = parsed.get(pinnedSourceKey(pair.head))
-    const base = pair.base ? parsed.get(pinnedSourceKey(pair.base)) : undefined
-    if (!head || (pair.base && !base)) continue
-    const analysis = observeChangedComments(
-      base?.lexed.comments ?? [],
-      head.lexed.comments,
-      head.lexed.tokens,
-      head.text,
-    )
-    if (analysis.exceededLimit) {
-      gaps.push({
-        side: null,
-        path: head.identity.path,
-        reason: "analysis-limit-exceeded",
-      })
-      continue
-    }
-    for (const observation of analysis.observations) {
-      const related = observation.related ? [sourceLocation(head, observation.related)] : []
-      facts.push(
-        makeFact({
-          kind: "comment-observation",
-          rule: observation.rule,
-          subject: sourceLocation(head, observation.span),
-          related,
-          provenance: provenance(head),
-          data: {
-            commentKind: observation.commentKind,
-            ...(observation.targetName ? { targetName: observation.targetName } : {}),
-            ...(observation.statementCount ? { statementCount: observation.statementCount } : {}),
-          },
-        }),
-      )
-    }
+    const result = commentFactsForPair(pair, parsed)
+    facts.push(...result.facts)
+    gaps.push(...result.gaps)
   }
   return { facts, gaps }
 }
@@ -191,32 +216,41 @@ function refSort(left: TestCommentSourceIdentity, right: TestCommentSourceIdenti
   )
 }
 
-export async function analyzeTestCommentFacts(
-  input: TestCommentInput,
-  reader: PinnedBoundedReader,
-  signal: AbortSignal,
-): Promise<z.infer<typeof TestCommentResultSchema>> {
-  const normalized = TestCommentInputSchema.parse(input)
-  const expectedContext: { value?: string } = {}
-  const files = normalizePairs(normalized.files)
-  const pairedTests = normalizeTestPairs(normalized.pairedTests)
-  for (const pair of files) validatePair(pair, normalized.comparisonID, expectedContext)
-  for (const pair of pairedTests) {
-    validatePair(pair.source, normalized.comparisonID, expectedContext)
-    validatePair(pair.test, normalized.comparisonID, expectedContext)
-  }
+type SourceSelection = {
+  files: TestCommentSourcePair[]
+  pairedTests: TestCommentInput["pairedTests"]
+  analysisPairs: TestCommentSourcePair[]
+  refs: TestCommentSourceIdentity[]
+}
 
+function normalizeSelection(input: TestCommentInput, comparisonID: string): SourceSelection {
+  const files = normalizePairs(input.files)
+  const pairedTests = normalizeTestPairs(input.pairedTests)
+  const expectedContext: { value?: string } = {}
+  for (const pair of files) validatePair(pair, comparisonID, expectedContext)
+  for (const pair of pairedTests) {
+    validatePair(pair.source, comparisonID, expectedContext)
+    validatePair(pair.test, comparisonID, expectedContext)
+  }
   const analysisPairs = normalizePairs([...files, ...pairedTests.map((pair) => pair.test)])
-  const allPairs = [...analysisPairs, ...pairedTests.map((pair) => pair.source)]
   const refsByKey = new Map<string, TestCommentSourceIdentity>()
-  for (const pair of allPairs) {
+  for (const pair of [...analysisPairs, ...pairedTests.map((pair) => pair.source)]) {
     for (const source of refsInPair(pair)) refsByKey.set(pinnedSourceKey(source), source)
   }
-  const refs = [...refsByKey.values()].sort(refSort)
-  const gaps = new Map<string, TestCommentCoverageGap>()
-  if (files.length === 0 && pairedTests.length === 0)
-    addGap(gaps, { side: null, path: null, reason: "empty-selection" })
+  return {
+    files,
+    pairedTests,
+    analysisPairs,
+    refs: [...refsByKey.values()].sort(refSort),
+  }
+}
 
+async function readSources(
+  refs: readonly TestCommentSourceIdentity[],
+  reader: PinnedBoundedReader,
+  signal: AbortSignal,
+): Promise<{ sources: Map<string, PinnedTextSource>; gaps: Map<string, TestCommentCoverageGap> }> {
+  const gaps = new Map<string, TestCommentCoverageGap>()
   const sources = new Map<string, PinnedTextSource>()
   let totalBytes = 0
   for (const [index, source] of refs.entries()) {
@@ -246,9 +280,17 @@ export async function analyzeTestCommentFacts(
     totalBytes += bytes
     sources.set(pinnedSourceKey(source), loaded.source)
   }
+  return { sources, gaps }
+}
 
+async function parseSources(
+  pairs: readonly TestCommentSourcePair[],
+  sources: ReadonlyMap<string, PinnedTextSource>,
+  gaps: Map<string, TestCommentCoverageGap>,
+  signal: AbortSignal,
+): Promise<Map<string, ParsedPinnedSource>> {
   const parsed = new Map<string, ParsedPinnedSource>()
-  for (const pair of analysisPairs) {
+  for (const pair of pairs) {
     for (const source of refsInPair(pair)) {
       const key = pinnedSourceKey(source)
       if (!sources.has(key) || parsed.has(key)) continue
@@ -257,11 +299,19 @@ export async function analyzeTestCommentFacts(
       else parsed.set(key, result.source)
     }
   }
+  return parsed
+}
 
-  const assertionResult = assertionResults(analysisPairs, parsed)
-  const commentResult = commentFacts(analysisPairs, parsed)
+function collectFacts(
+  selection: SourceSelection,
+  sources: ReadonlyMap<string, PinnedTextSource>,
+  parsed: ReadonlyMap<string, ParsedPinnedSource>,
+  gaps: Map<string, TestCommentCoverageGap>,
+): TestCommentFact[] {
+  const assertionResult = assertionResults(selection.analysisPairs, parsed)
+  const commentResult = commentFacts(selection.analysisPairs, parsed)
   const facts = [
-    ...pairedTestFacts(pairedTests, sources),
+    ...pairedTestFacts(selection.pairedTests, sources),
     ...assertionResult.facts,
     ...commentResult.facts,
   ]
@@ -272,6 +322,15 @@ export async function analyzeTestCommentFacts(
     addGap(gaps, { side: null, path: null, reason: "analysis-limit-exceeded" })
     orderedFacts.splice(MAX_FACTS)
   }
+  return orderedFacts
+}
+
+function coverageFor(
+  gaps: Map<string, TestCommentCoverageGap>,
+  requestedSources: number,
+  readSources: number,
+  parsedSources: number,
+) {
   const maxGaps = TEST_COMMENT_MAX_READS * 3
   if (gaps.size > maxGaps)
     addGap(gaps, { side: null, path: null, reason: "analysis-limit-exceeded" })
@@ -279,17 +338,27 @@ export async function analyzeTestCommentFacts(
     .sort(([left], [right]) => left.localeCompare(right))
     .slice(0, maxGaps)
     .map(([, gap]) => gap)
-  const readSources = sources.size
-  const coverage = {
+  return {
     status: orderedGaps.length === 0 ? "complete" : readSources === 0 ? "unavailable" : "partial",
-    requestedSources: refs.length,
+    requestedSources,
     readSources,
-    parsedSources: parsed.size,
+    parsedSources,
     gaps: orderedGaps,
   } as const
-  const resultID = hashText(
+}
+
+function resultIdentity(
+  comparisonID: string,
+  files: readonly TestCommentSourcePair[],
+  pairedTests: TestCommentInput["pairedTests"],
+  refs: readonly TestCommentSourceIdentity[],
+  sources: ReadonlyMap<string, PinnedTextSource>,
+  facts: readonly TestCommentFact[],
+  coverage: ReturnType<typeof coverageFor>,
+): string {
+  return hashText(
     JSON.stringify({
-      comparisonID: normalized.comparisonID,
+      comparisonID,
       producerVersion: PRODUCER_VERSION,
       files: files.map(sourcePairIdentityKey),
       pairedTests: pairedTests.map(
@@ -299,9 +368,33 @@ export async function analyzeTestCommentFacts(
         pinnedSourceKey(source),
         sources.get(pinnedSourceKey(source))?.sourceHash ?? null,
       ]),
-      facts: orderedFacts.map((fact) => fact.id),
+      facts: facts.map((fact) => fact.id),
       coverage,
     }),
+  )
+}
+
+export async function analyzeTestCommentFacts(
+  input: TestCommentInput,
+  reader: PinnedBoundedReader,
+  signal: AbortSignal,
+): Promise<z.infer<typeof TestCommentResultSchema>> {
+  const normalized = TestCommentInputSchema.parse(input)
+  const selection = normalizeSelection(normalized, normalized.comparisonID)
+  const loaded = await readSources(selection.refs, reader, signal)
+  if (selection.files.length === 0 && selection.pairedTests.length === 0)
+    addGap(loaded.gaps, { side: null, path: null, reason: "empty-selection" })
+  const parsed = await parseSources(selection.analysisPairs, loaded.sources, loaded.gaps, signal)
+  const orderedFacts = collectFacts(selection, loaded.sources, parsed, loaded.gaps)
+  const coverage = coverageFor(loaded.gaps, selection.refs.length, loaded.sources.size, parsed.size)
+  const resultID = resultIdentity(
+    normalized.comparisonID,
+    selection.files,
+    selection.pairedTests,
+    selection.refs,
+    loaded.sources,
+    orderedFacts,
+    coverage,
   )
   return TestCommentResultSchema.parse({
     comparisonID: normalized.comparisonID,

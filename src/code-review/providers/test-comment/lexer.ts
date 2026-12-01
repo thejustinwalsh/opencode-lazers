@@ -99,26 +99,130 @@ function regexEnd(source: string, start: number): number {
   let cursor = start + 1
   let inCharacterClass = false
   while (cursor < source.length) {
-    const char = source[cursor]
-    if (char === "\\") cursor += 2
-    else if (char === "[") {
-      inCharacterClass = true
+    const escaped = escapedRegexEnd(source, cursor)
+    if (escaped !== undefined) {
+      cursor = escaped
+      continue
+    }
+    const classState = regexCharacterClassState(source[cursor]!)
+    if (classState !== undefined) {
+      inCharacterClass = classState
       cursor++
-    } else if (char === "]") {
-      inCharacterClass = false
-      cursor++
-    } else if (char === "/" && !inCharacterClass) {
-      cursor++
-      while (identifierPart(source[cursor])) cursor++
-      return cursor
-    } else if (char === "\n" || char === "\r") return start + 1
-    else cursor++
+      continue
+    }
+    const boundary = regexBoundary(source, cursor, inCharacterClass)
+    if (boundary === "invalid") return start + 1
+    if (boundary === "closed") return regexFlagsEnd(source, cursor + 1)
+    cursor++
   }
   return start + 1
 }
 
+function escapedRegexEnd(source: string, cursor: number): number | undefined {
+  return source[cursor] === "\\" ? cursor + 2 : undefined
+}
+
+function regexCharacterClassState(char: string): boolean | undefined {
+  if (char === "[") return true
+  if (char === "]") return false
+  return undefined
+}
+
+function regexBoundary(
+  source: string,
+  cursor: number,
+  inCharacterClass: boolean,
+): "closed" | "invalid" | undefined {
+  const char = source[cursor]
+  if (char === "/" && !inCharacterClass) return "closed"
+  if (char === "\n" || char === "\r") return "invalid"
+  return undefined
+}
+
+function regexFlagsEnd(source: string, cursor: number): number {
+  while (identifierPart(source[cursor])) cursor++
+  return cursor
+}
+
 function operatorAt(source: string, start: number): string {
   return OPERATORS.find((operator) => source.startsWith(operator, start)) ?? source[start]!
+}
+
+function commentToken(source: string, start: number): LexToken | undefined {
+  if (source.startsWith("//", start)) {
+    let end = start + 2
+    while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++
+    return makeToken(source, "comment", start, end)
+  }
+  if (!source.startsWith("/*", start)) return undefined
+  const close = source.indexOf("*/", start + 2)
+  return makeToken(source, "comment", start, close < 0 ? source.length : close + 2)
+}
+
+function makeToken(
+  source: string,
+  kind: LexToken["kind"],
+  start: number,
+  end: number,
+): LexToken {
+  return { kind, value: source.slice(start, end), start, end }
+}
+
+function quotedToken(source: string, start: number): LexToken | undefined {
+  const quote = source[start]!
+  if (quote !== "'" && quote !== '"') return undefined
+  return makeToken(source, "string", start, quotedEnd(source, start, quote))
+}
+
+function templateToken(source: string, start: number): LexToken | undefined {
+  return source[start] === "`"
+    ? makeToken(source, "template", start, templateEnd(source, start))
+    : undefined
+}
+
+function regexToken(
+  source: string,
+  start: number,
+  previous: LexToken | undefined,
+): LexToken | undefined {
+  if (source[start] !== "/" || !regexCanStart(previous)) return undefined
+  const end = regexEnd(source, start)
+  return end > start + 1 ? makeToken(source, "string", start, end) : undefined
+}
+
+function identifierToken(source: string, start: number): LexToken | undefined {
+  if (!identifierStart(source[start])) return undefined
+  let end = start + 1
+  while (identifierPart(source[end])) end++
+  return makeToken(source, "identifier", start, end)
+}
+
+function numberToken(source: string, start: number): LexToken | undefined {
+  if (!/[0-9]/.test(source[start]!)) return undefined
+  let end = start + 1
+  while (/[A-Za-z0-9_.]/.test(source[end] ?? "")) end++
+  return makeToken(source, "number", start, end)
+}
+
+function punctuationToken(source: string, start: number): LexToken {
+  const operator = operatorAt(source, start)
+  return makeToken(source, "punctuation", start, start + operator.length)
+}
+
+function tokenAt(
+  source: string,
+  start: number,
+  previous: LexToken | undefined,
+): LexToken {
+  return (
+    commentToken(source, start) ??
+    quotedToken(source, start) ??
+    templateToken(source, start) ??
+    regexToken(source, start, previous) ??
+    identifierToken(source, start) ??
+    numberToken(source, start) ??
+    punctuationToken(source, start)
+  )
 }
 
 export function lexTypeScript(source: string): LexedSource {
@@ -126,74 +230,14 @@ export function lexTypeScript(source: string): LexedSource {
   const comments: LexToken[] = []
   let cursor = 0
   while (cursor < source.length) {
-    const char = source[cursor]!
-    if (/\s/.test(char)) {
+    if (/\s/.test(source[cursor]!)) {
       cursor++
       continue
     }
-
-    const start = cursor
-    const next = source[cursor + 1]
-    if (char === "/" && next === "/") {
-      cursor += 2
-      while (cursor < source.length && source[cursor] !== "\n" && source[cursor] !== "\r") cursor++
-      const token = {
-        kind: "comment",
-        value: source.slice(start, cursor),
-        start,
-        end: cursor,
-      } as const
-      tokens.push(token)
-      comments.push(token)
-      continue
-    }
-    if (char === "/" && next === "*") {
-      const close = source.indexOf("*/", cursor + 2)
-      cursor = close < 0 ? source.length : close + 2
-      const token = {
-        kind: "comment",
-        value: source.slice(start, cursor),
-        start,
-        end: cursor,
-      } as const
-      tokens.push(token)
-      comments.push(token)
-      continue
-    }
-    if (char === "'" || char === '"') {
-      cursor = quotedEnd(source, cursor, char)
-      tokens.push({ kind: "string", value: source.slice(start, cursor), start, end: cursor })
-      continue
-    }
-    if (char === "`") {
-      cursor = templateEnd(source, cursor)
-      tokens.push({ kind: "template", value: source.slice(start, cursor), start, end: cursor })
-      continue
-    }
-    if (char === "/" && regexCanStart(tokens.at(-1))) {
-      const end = regexEnd(source, cursor)
-      if (end > cursor + 1) {
-        cursor = end
-        tokens.push({ kind: "string", value: source.slice(start, cursor), start, end: cursor })
-        continue
-      }
-    }
-    if (identifierStart(char)) {
-      cursor++
-      while (identifierPart(source[cursor])) cursor++
-      tokens.push({ kind: "identifier", value: source.slice(start, cursor), start, end: cursor })
-      continue
-    }
-    if (/[0-9]/.test(char)) {
-      cursor++
-      while (/[A-Za-z0-9_.]/.test(source[cursor] ?? "")) cursor++
-      tokens.push({ kind: "number", value: source.slice(start, cursor), start, end: cursor })
-      continue
-    }
-
-    const operator = operatorAt(source, cursor)
-    cursor += operator.length
-    tokens.push({ kind: "punctuation", value: operator, start, end: cursor })
+    const token = tokenAt(source, cursor, tokens.at(-1))
+    cursor = token.end
+    tokens.push(token)
+    if (token.kind === "comment") comments.push(token)
   }
   return { tokens, comments }
 }

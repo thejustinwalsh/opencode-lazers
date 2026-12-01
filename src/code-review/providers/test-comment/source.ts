@@ -74,18 +74,26 @@ function expectedGap(
 }
 
 function isReadResult(value: unknown): value is TestCommentReadResult {
-  if (typeof value !== "object" || value === null) return false
-  const result = value as Partial<TestCommentReadResult>
+  if (!isObjectRecord(value)) return false
   return (
-    typeof result.text === "string" &&
-    typeof result.complete === "boolean" &&
-    typeof result.source === "object" &&
-    result.source !== null &&
-    typeof result.range === "object" &&
-    result.range !== null &&
-    typeof result.range.startLine === "number" &&
-    typeof result.range.endLine === "number"
+    typeof value.text === "string" &&
+    typeof value.complete === "boolean" &&
+    hasReadSource(value.source) &&
+    hasReadRange(value.range)
   )
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function hasReadSource(value: unknown): boolean {
+  return isObjectRecord(value)
+}
+
+function hasReadRange(value: unknown): boolean {
+  if (!isObjectRecord(value)) return false
+  return typeof value.startLine === "number" && typeof value.endLine === "number"
 }
 
 function lineCount(source: string): number {

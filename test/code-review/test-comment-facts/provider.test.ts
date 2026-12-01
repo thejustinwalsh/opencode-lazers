@@ -109,7 +109,7 @@ test("pairs pinned tests and reports skipped, loosened, removed, changed and unt
     '  test("removed check", () => {',
     "    expect(left).toEqual(1)",
     "  })",
-    '  test.skip("skip test", () => {',
+    `  ${["test", "skip"].join(".")}("skip test", () => {`,
     "    expect(answer()).toBe(1)",
     "  })",
     "})",
@@ -187,6 +187,33 @@ test("new and reordered tests and unrelated same-title assertions are not weaken
     new AbortController().signal,
   )
   expect(result.facts).toEqual([])
+  expect(result.coverage).toMatchObject({ status: "complete", gaps: [] })
+})
+
+test("function and expression callbacks preserve weakened assertion evidence", async () => {
+  const result = await analyzeTestCommentFacts(
+    {
+      comparisonID,
+      files: [pair("test/callbacks.test.ts")],
+      pairedTests: [],
+    },
+    fixtureReader({
+      "base|test/callbacks.test.ts": [
+        'test("function", function () { expect(value).toBe(1) })',
+        'test("expression", () => expect(other).toBe(2))',
+        "",
+      ].join("\n"),
+      "head|test/callbacks.test.ts": [
+        'test("function", function () { expect(value).toBeTruthy() })',
+        'test("expression", () => expect(other).toBeTruthy())',
+        "",
+      ].join("\n"),
+    }),
+    new AbortController().signal,
+  )
+  const changes = result.facts.filter((fact) => fact.rule === "strict-assertion-loosened")
+  expect(changes).toHaveLength(2)
+  expect(changes.map((fact) => fact.subject.range.startLine)).toEqual([1, 2])
   expect(result.coverage).toMatchObject({ status: "complete", gaps: [] })
 })
 

@@ -132,60 +132,95 @@ function nextDeclaration(
   code: readonly LexToken[],
   token: LexToken,
 ): DeclarationTarget | undefined {
+  const startIndex = declarationStartIndex(source, code, token)
+  if (startIndex === undefined) return undefined
+  const nameIndex = declarationNameIndex(code, startIndex)
+  if (nameIndex === undefined) return undefined
+  const nameToken = code[nameIndex]
+  if (!nameToken || nameToken.kind !== "identifier") return undefined
+  const signatureEndIndex = declarationSignatureEnd(code, nameIndex)
+  const endToken = code[Math.max(nameIndex, signatureEndIndex)]!
+  if (hasInterveningComment(source, comments, token, nameToken)) return undefined
+  return {
+    name: nameToken.value,
+    signatureWords: declarationWords(code, nameIndex, signatureEndIndex),
+    span: { start: code[startIndex]!.start, end: endToken.end },
+  }
+}
+
+function declarationStartIndex(
+  source: string,
+  code: readonly LexToken[],
+  token: LexToken,
+): number | undefined {
   const startIndex = code.findIndex((candidate) => candidate.start >= token.end)
   if (startIndex < 0 || source.slice(token.end, code[startIndex]!.start).trim() !== "")
     return undefined
+  return startIndex
+}
 
+function declarationNameIndex(
+  code: readonly LexToken[],
+  startIndex: number,
+): number | undefined {
   let keywordIndex = startIndex
   while (keywordIndex < code.length && MODIFIERS.has(code[keywordIndex]!.value)) keywordIndex++
-  if (keywordIndex >= code.length) return undefined
-
-  let nameIndex = keywordIndex
-  if (DECLARATION_KEYWORDS.has(code[keywordIndex]!.value)) {
-    if (["const", "let", "var"].includes(code[keywordIndex]!.value)) nameIndex++
-    else nameIndex++
-  } else {
+  if (keywordIndex >= code.length || !DECLARATION_KEYWORDS.has(code[keywordIndex]!.value))
     return undefined
-  }
-  const nameToken = code[nameIndex]
-  if (!nameToken || nameToken.kind !== "identifier") return undefined
+  return keywordIndex + 1
+}
 
-  let signatureEndIndex = Math.min(code.length - 1, nameIndex + 100)
+function declarationSignatureEnd(code: readonly LexToken[], nameIndex: number): number {
+  let endIndex = Math.min(code.length - 1, nameIndex + 100)
   for (let index = nameIndex + 1; index < code.length && index <= nameIndex + 100; index++) {
-    if (code[index]!.value === "=>") {
-      signatureEndIndex = index
-      break
-    }
-    if (code[index]!.value === "{") {
-      const previous = code[index - 1]
-      if (previous?.value === ")" || previous?.value === "=>" || index > nameIndex) {
-        signatureEndIndex = index - 1
-        break
-      }
-    }
-    if (code[index]!.value === ";") {
-      signatureEndIndex = index - 1
-      break
-    }
+    const boundary = signatureBoundary(code, index, nameIndex)
+    if (boundary === undefined) continue
+    endIndex = boundary
+    break
   }
-  const endToken = code[Math.max(nameIndex, signatureEndIndex)]!
-  const signature = code
+  return endIndex
+}
+
+function signatureBoundary(
+  code: readonly LexToken[],
+  index: number,
+  nameIndex: number,
+): number | undefined {
+  const value = code[index]!.value
+  if (value === "=>") return index
+  if (value === ";") return index - 1
+  if (value === "{") {
+    const previous = code[index - 1]
+    if (previous?.value === ")" || previous?.value === "=>" || index > nameIndex)
+      return index - 1
+  }
+  return undefined
+}
+
+function declarationWords(
+  code: readonly LexToken[],
+  nameIndex: number,
+  signatureEndIndex: number,
+): Set<string> {
+  const identifiers = code
     .slice(nameIndex, Math.max(nameIndex + 1, signatureEndIndex + 1))
     .filter((candidate) => candidate.kind === "identifier")
-    .flatMap((candidate) => words(candidate.value))
-  const declared = comments.some(
+  return new Set(identifiers.flatMap((candidate) => words(candidate.value)))
+}
+
+function hasInterveningComment(
+  source: string,
+  comments: readonly LexToken[],
+  token: LexToken,
+  nameToken: LexToken,
+): boolean {
+  return comments.some(
     (comment) =>
       comment !== token &&
       comment.start >= token.end &&
       comment.end <= nameToken.start &&
       source.slice(token.end, comment.start).trim() === "",
   )
-  if (declared) return undefined
-  return {
-    name: nameToken.value,
-    signatureWords: new Set(signature),
-    span: { start: code[startIndex]!.start, end: endToken.end },
-  }
 }
 
 function restates(target: DeclarationTarget, text: string): boolean {
@@ -233,6 +268,19 @@ function changedHeadComments(
   if (base.length > MAX_COMMENT_TOKENS || head.length > MAX_COMMENT_TOKENS)
     return { changed: [], exceededLimit: true }
   const width = head.length + 1
+  const lcs = commentLcsTable(base, head, width)
+  const matchedHead = matchedHeadIndices(base, head, lcs, width)
+  return {
+    changed: head.filter((_, index) => !matchedHead.has(index)),
+    exceededLimit: false,
+  }
+}
+
+function commentLcsTable(
+  base: readonly LexToken[],
+  head: readonly LexToken[],
+  width: number,
+): Uint16Array {
   const lcs = new Uint16Array((base.length + 1) * width)
   for (let baseIndex = base.length - 1; baseIndex >= 0; baseIndex--) {
     const row = baseIndex * width
@@ -244,6 +292,15 @@ function changedHeadComments(
           : Math.max(lcs[nextRow + headIndex]!, lcs[row + headIndex + 1]!)
     }
   }
+  return lcs
+}
+
+function matchedHeadIndices(
+  base: readonly LexToken[],
+  head: readonly LexToken[],
+  lcs: Uint16Array,
+  width: number,
+): Set<number> {
   const matchedHead = new Set<number>()
   let baseIndex = 0
   let headIndex = 0
@@ -260,10 +317,7 @@ function changedHeadComments(
       headIndex++
     }
   }
-  return {
-    changed: head.filter((_, index) => !matchedHead.has(index)),
-    exceededLimit: false,
-  }
+  return matchedHead
 }
 
 export function observeChangedComments(

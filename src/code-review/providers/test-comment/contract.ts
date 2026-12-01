@@ -10,13 +10,13 @@ export type TestCommentSourceIdentity = z.infer<typeof TestCommentSourceIdentity
 
 export const TEST_COMMENT_PROVIDER_VERSION = 1
 export const TEST_COMMENT_TOOL = "lazers-test-comment"
-export const TEST_COMMENT_MAX_FILES = 50
+const TEST_COMMENT_MAX_FILES = 50
 export const TEST_COMMENT_MAX_SOURCE_BYTES = 1_000_000
 export const TEST_COMMENT_MAX_SOURCE_LINES = 20_000
 export const TEST_COMMENT_MAX_READS = 200
 export const TEST_COMMENT_MAX_TOTAL_SOURCE_BYTES = 5_000_000
 
-export const TestCommentRangeSchema = z.strictObject({
+const TestCommentRangeSchema = z.strictObject({
   startLine: z.int().positive(),
   startCol: z.int().nonnegative(),
   endLine: z.int().positive(),
@@ -24,13 +24,12 @@ export const TestCommentRangeSchema = z.strictObject({
 })
 export type TestCommentRange = z.infer<typeof TestCommentRangeSchema>
 
-export const TestCommentLineRangeSchema = z.strictObject({
-  startLine: z.literal(1),
-  endLine: z.literal(TEST_COMMENT_MAX_SOURCE_LINES),
-})
-export type TestCommentLineRange = z.infer<typeof TestCommentLineRangeSchema>
+type TestCommentLineRange = {
+  startLine: 1
+  endLine: typeof TEST_COMMENT_MAX_SOURCE_LINES
+}
 
-export const TestCommentSourcePairSchema = z
+const TestCommentSourcePairSchema = z
   .strictObject({
     base: TestCommentSourceIdentitySchema.nullable(),
     head: TestCommentSourceIdentitySchema.nullable(),
@@ -38,7 +37,7 @@ export const TestCommentSourcePairSchema = z
   .refine((pair) => pair.base !== null || pair.head !== null)
 export type TestCommentSourcePair = z.infer<typeof TestCommentSourcePairSchema>
 
-export const TestCommentPairedTestSchema = z.strictObject({
+const TestCommentPairedTestSchema = z.strictObject({
   source: TestCommentSourcePairSchema,
   test: TestCommentSourcePairSchema,
 })
@@ -139,7 +138,7 @@ export const TestCommentFactSchema = z.discriminatedUnion("kind", [
 ])
 export type TestCommentFact = z.infer<typeof TestCommentFactSchema>
 
-export const TestCommentCoverageGapSchema = z.strictObject({
+const TestCommentCoverageGapSchema = z.strictObject({
   side: z.enum(["base", "head"]).nullable(),
   path: z.string().min(1).max(4096).nullable(),
   reason: z.enum([
@@ -159,15 +158,13 @@ export const TestCommentCoverageGapSchema = z.strictObject({
 })
 export type TestCommentCoverageGap = z.infer<typeof TestCommentCoverageGapSchema>
 
-export const TestCommentCoverageSchema = z.strictObject({
+const TestCommentCoverageSchema = z.strictObject({
   status: z.enum(["complete", "partial", "unavailable"]),
   requestedSources: z.int().nonnegative(),
   readSources: z.int().nonnegative(),
   parsedSources: z.int().nonnegative(),
   gaps: z.array(TestCommentCoverageGapSchema).max(TEST_COMMENT_MAX_READS * 3),
 })
-export type TestCommentCoverage = z.infer<typeof TestCommentCoverageSchema>
-
 export const TestCommentResultSchema = z.strictObject({
   comparisonID: Hash,
   producerVersion: z.string().min(1).max(256),
@@ -175,8 +172,6 @@ export const TestCommentResultSchema = z.strictObject({
   facts: z.array(TestCommentFactSchema).max(10_000),
   coverage: TestCommentCoverageSchema,
 })
-export type TestCommentResult = z.infer<typeof TestCommentResultSchema>
-
 export function sourcePairIdentityKey(pair: TestCommentSourcePair): string {
   return `${pair.base ? JSON.stringify(pair.base) : "-"}\n${pair.head ? JSON.stringify(pair.head) : "-"}`
 }
