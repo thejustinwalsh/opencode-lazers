@@ -1,4 +1,4 @@
-import { defineSource, type StreamContext } from "../source.ts"
+import { defineSource, operatorDirectories, type StreamContext } from "../source.ts"
 import {
   RADAR_FLOW_SOURCES,
   radarStepColumns,
@@ -40,17 +40,47 @@ export function assertOwnOrChild(
     throw new Error("Selected session is unavailable in this project scope")
 }
 
-async function checked<F extends { scope: RadarScope; projectDirectory: string }>(
-  input: F,
-  context: StreamContext,
-  sessionIDs: readonly string[],
-): Promise<F> {
+async function checked<
+  F extends {
+    scope?: RadarScope
+    projectDirectory: string
+    projectDirectories?: readonly string[]
+  },
+>(input: F, context: StreamContext, sessionIDs: readonly string[]): Promise<F> {
+  const directories = operatorDirectories(context)
+  if (directories) {
+    const {
+      scope: _clientScope,
+      projectDirectory: _clientProject,
+      projectDirectories: _clientDirectories,
+      ...rest
+    } = input
+    return {
+      ...rest,
+      projectDirectory: context.projectDirectory,
+      projectDirectories: directories,
+    } as unknown as F
+  }
   const scope = input.scope
   if (!scope?.sessionID || !["session", "project", "all"].includes(scope.kind))
     throw new Error("A Radar read names its scope")
   await context.assertRead(scope.sessionID)
   assertOwnOrChild(context, scope, sessionIDs)
-  return { ...input, projectDirectory: context.projectDirectory }
+  const { projectDirectories: _clientDirectories, ...rest } = input
+  return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
+}
+
+function projectFilter(input: {
+  projectDirectory: string
+  projectDirectories?: readonly string[]
+}) {
+  if (input.projectDirectories === undefined)
+    return { clause: "project_directory = ?", params: [input.projectDirectory] }
+  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
+  return {
+    clause: `project_directory IN (${input.projectDirectories.map(() => "?").join(",")})`,
+    params: [...input.projectDirectories],
+  }
 }
 
 /** One session's steps, newest first, through `transcript_steps_order`. */
@@ -65,10 +95,13 @@ defineSource({
     ],
   },
   authorize: (input: RadarStepsFilter, context) => checked(input, context, [input.sessionID]),
-  filter: (input: RadarStepsFilter) => ({
-    where: "project_directory = ? AND session_id = ?",
-    params: [input.projectDirectory, input.sessionID],
-  }),
+  filter(input: RadarStepsFilter) {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND session_id = ?`,
+      params: [...project.params, input.sessionID],
+    }
+  },
   columns: radarStepColumns,
 })
 
@@ -86,9 +119,10 @@ defineSource({
   filter(input: RadarTranscriptsFilter) {
     const ids = input.sessionIDs ?? []
     if (ids.length === 0) return { where: "0", params: [] }
+    const project = projectFilter(input)
     return {
-      where: `project_directory = ? AND session_id IN (${ids.map(() => "?").join(",")})`,
-      params: [input.projectDirectory, ...ids],
+      where: `${project.clause} AND session_id IN (${ids.map(() => "?").join(",")})`,
+      params: [...project.params, ...ids],
     }
   },
   columns: radarTranscriptColumns,

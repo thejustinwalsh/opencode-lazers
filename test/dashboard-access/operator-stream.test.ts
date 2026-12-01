@@ -1,0 +1,624 @@
+import { Database } from "bun:sqlite"
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createDashboardContext, dashboardTargetForRow } from "../../src/dashboard/context.ts"
+import { modelViewSource } from "../../src/streams/sources/models.ts"
+import { radarSessionsSource } from "../../src/streams/sources/host-sessions.ts"
+import { radarFlowRefs, RADAR_FLOW_SOURCES } from "../../src/streams/sources/radar-flow-ref.ts"
+import { AUTOMATA_SOURCES, automataRefs } from "../../src/streams/sources/automata-ref.ts"
+import { Streams } from "../../src/streams/contract.ts"
+import { resolveOperatorScope } from "../../src/projects/operator-access.ts"
+import { readFrame } from "../../src/streams/frame.ts"
+import { base64ToBytes } from "../../src/streams/gui.ts"
+import { readerPool, type ReaderPool } from "../../src/streams/pool.ts"
+import { createStreamsService } from "../../src/streams/rpc.ts"
+import type { Columns } from "../../src/streams/frame.ts"
+import { findSource, streamColumns, type StreamContext } from "../../src/streams/source.ts"
+import { taskScheduleSource } from "../../src/streams/sources/tasks.ts"
+import { taskScheduleRef } from "../../src/streams/sources/tasks-ref.ts"
+
+const directoryFor = (key: string) => `/registered/${key}`
+let directory: string
+let db: Database
+let pool: ReaderPool
+let repository: { path: string; read<T>(run: (database: Database) => T): T }
+
+const sqliteType = (kind: string) =>
+  kind === "text" || kind === "json" ? "TEXT" : kind === "float" ? "REAL" : "INTEGER"
+
+function insertTasks(projectDirectory: string, prefix: string, count: number, offset = 0) {
+  const names = Object.keys(taskScheduleSource.columns)
+  const values = names.map((name) => {
+    if (name === "task_id") return ""
+    if (name === "project_directory") return projectDirectory
+    if (name === "sort_key") return String(offset).padStart(4, "0")
+    if (name === "reference") return `${prefix}-${String(offset).padStart(3, "0")}`
+    if (name === "title" || name === "objective") return `${prefix} task ${offset}`
+    if (name === "status") return "submitted"
+    if (name === "bucket") return "open"
+    if (name === "retired" || name === "stale" || name === "takeover") return 0
+    if (name === "seq" || name === "revision") return offset + 1
+    if (name === "created_at") return "2026-12-01T00:00:00.000Z"
+    if (name === "session_id") return `session-${prefix}`
+    if (name === "search_text") return `${prefix} task ${offset}`.toLowerCase()
+    if (name === "wait_plan_ids" || name === "blocker_task_ids") return "[]"
+    if (name === "dependency_count" || name === "blocker_count" || name === "wait_plans_count")
+      return 0
+    if (name === "dependency_waiting") return 0
+    if (name === "decision") return "none"
+    return null
+  })
+  const insert = db.query(
+    `INSERT INTO task_schedule(${[...names, "search_text"].join(",")})
+     VALUES(${[...names, "search_text"].map(() => "?").join(",")})`,
+  )
+  for (let index = 0; index < count; index++) {
+    const sequence = offset + index
+    const row = [...values]
+    row[names.indexOf("task_id")] = `${prefix}-${String(sequence).padStart(3, "0")}`
+    row[names.indexOf("sort_key")] = String(sequence).padStart(4, "0")
+    row[names.indexOf("reference")] = `${prefix}-${String(sequence).padStart(3, "0")}`
+    row[names.indexOf("title")] = `${prefix} task ${sequence}`
+    row[names.indexOf("objective")] = `${prefix} task ${sequence}`
+    row.push(`${prefix} task ${sequence}`.toLowerCase())
+    insert.run(...row)
+  }
+}
+
+function makeService() {
+  const context: StreamContext = {
+    projectID: "serving-project",
+    projectDirectory: "/serving",
+    projectIds: (id) => [id],
+    assertRead: async () => {
+      throw new Error("operator reads must not require a session")
+    },
+    read: (run) => repository.read(run),
+  }
+  const watchers = new Set<() => void>()
+  const changed: [string, number][] = []
+  const service = createStreamsService({
+    pool,
+    context,
+    changed: (stream, sequence) => changed.push([stream, sequence]),
+    resolveOperatorScope: (target) => resolveOperatorScope(repository, target, () => []),
+    watchOperatorScope: (listener) => {
+      watchers.add(listener)
+      return () => watchers.delete(listener)
+    },
+  })
+  return {
+    service,
+    changed,
+    watchers,
+    invalidate: () => {
+      for (const listener of [...watchers]) listener()
+    },
+  }
+}
+
+function decode(
+  frame: { data: string },
+  window: number,
+  source: { columns: Columns; detail?: Columns } = taskScheduleSource,
+) {
+  const bytes = base64ToBytes(frame.data)
+  const columns = streamColumns(source, window)
+  const view = readFrame(bytes.buffer, bytes.byteOffset, columns)
+  return {
+    header: view.header,
+    rows: Array.from({ length: view.header.count }, (_, index) => view.row(index)),
+  }
+}
+
+async function allRows(service: ReturnType<typeof makeService>["service"], stream: string) {
+  let frame = await service.openOperator(
+    { stream, source: taskScheduleSource.name, filter: {}, order: "schedule", window: 17 },
+    { kind: "all" },
+  )
+  const rows = [...decode(frame, 17).rows]
+  while (decode(frame, 17).header.after !== 0) {
+    frame = await service.slide({ stream, delta: 17 })
+    appendAfterLast(rows, decode(frame, 17).rows)
+  }
+  return rows
+}
+
+function appendAfterLast(rows: Record<string, unknown>[], next: Record<string, unknown>[]) {
+  const previous = rows.at(-1)
+  if (!previous) return rows.push(...next)
+  const overlap = next.findIndex(
+    (row) =>
+      row.project_directory === previous.project_directory && row.task_id === previous.task_id,
+  )
+  rows.push(...next.slice(overlap < 0 ? 0 : overlap + 1))
+}
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "lazers-dashboard-access-"))
+  const path = join(directory, "dashboard.sqlite")
+  db = new Database(path, { strict: true })
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE lazers_projects(key TEXT, code TEXT, name TEXT, created_at TEXT);
+    CREATE TABLE lazers_project_paths(key TEXT, path TEXT);
+    CREATE TABLE task_schedule(
+      ${Object.entries(taskScheduleSource.columns)
+        .map(([name, kind]) => `${name} ${sqliteType(kind)}`)
+        .join(",")},
+      search_text TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE model_decision_views(
+      id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, filter_key TEXT NOT NULL,
+      request TEXT NOT NULL, state TEXT NOT NULL, identity TEXT, revision INTEGER,
+      price_identity TEXT, snapshot_id TEXT, context TEXT, counts TEXT, summary TEXT,
+      sources TEXT, benchmark TEXT, entry_count INTEGER NOT NULL DEFAULT 0,
+      point_count INTEGER NOT NULL DEFAULT 0, benchmark_count INTEGER NOT NULL DEFAULT 0,
+      produced_at INTEGER, last_read_at INTEGER NOT NULL, last_error TEXT
+    );
+    CREATE TABLE host_session_state(
+      id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
+      role TEXT NOT NULL, agent TEXT, title TEXT, attempt_id TEXT, task_id TEXT,
+      parent_session_id TEXT, directory TEXT, busy INTEGER NOT NULL, last_busy_at INTEGER,
+      last_idle_at INTEGER, pending_input INTEGER NOT NULL, pending_permissions INTEGER NOT NULL,
+      pending_forms INTEGER NOT NULL, outcome TEXT, archived INTEGER NOT NULL,
+      route_provider TEXT, route_model TEXT, route_variant TEXT, tokens_in INTEGER,
+      tokens_out INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER,
+      tokens_cache_write INTEGER, created_at INTEGER, updated_at INTEGER NOT NULL,
+      host_updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE transcript_steps(
+      id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
+      message_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider_id TEXT, model_id TEXT,
+      variant TEXT, created_at INTEGER, streamed_at INTEGER, completed_at INTEGER,
+      input_tokens INTEGER, output_tokens INTEGER, error_type TEXT
+    );
+    CREATE TABLE transcript_sessions(
+      id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
+      read_state TEXT NOT NULL, message_count INTEGER NOT NULL
+    );
+    CREATE TABLE automata_artifacts(
+      seq INTEGER PRIMARY KEY, id TEXT NOT NULL, automata_id TEXT NOT NULL,
+      project_directory TEXT NOT NULL, name TEXT NOT NULL, media_type TEXT NOT NULL,
+      revision INTEGER NOT NULL, bytes INTEGER NOT NULL, task_id TEXT, run_id TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE task_references(
+      project_directory TEXT NOT NULL, task_id TEXT NOT NULL, reference TEXT NOT NULL
+    );
+    CREATE TABLE task_events(
+      id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, task_id TEXT NOT NULL,
+      plan_id TEXT, event TEXT NOT NULL, at REAL NOT NULL, origin TEXT NOT NULL,
+      payload TEXT, kind TEXT NOT NULL
+    );
+  `)
+  repository = { path, read: (run) => run(db) }
+  for (const [key, code] of [
+    ["alpha", "AL"],
+    ["beta", "BE"],
+  ] as const) {
+    db.query("INSERT INTO lazers_projects(key,code,name,created_at) VALUES(?,?,?,?)").run(
+      key,
+      code,
+      key,
+      "2026-01-01T00:00:00.000Z",
+    )
+    db.query("INSERT INTO lazers_project_paths(key,path) VALUES(?,?)").run(key, directoryFor(key))
+    insertTasks(directoryFor(key), code, 50)
+  }
+  db.query(
+    "UPDATE task_schedule SET plan_id='shared-plan' WHERE task_id IN ('AL-000','BE-000')",
+  ).run()
+  db.query(
+    `INSERT INTO task_events
+     (id,project_directory,task_id,plan_id,event,at,origin,kind)
+     VALUES(?,?,?,?,?,?,?,'transition')`,
+  ).run(1, directoryFor("alpha"), "AL-000", "shared-plan", "running", 1, "trn1")
+  db.query(
+    `INSERT INTO task_events
+     (id,project_directory,task_id,plan_id,event,at,origin,kind)
+     VALUES(?,?,?,?,?,?,?,'transition')`,
+  ).run(2, directoryFor("beta"), "BE-000", "shared-plan", "running", 1, "trn2")
+  insertTasks("/not-registered", "OUT", 4)
+  pool = readerPool(path, { workers: 1 })
+})
+
+afterEach(async () => {
+  await pool.close()
+  db.close()
+  rmSync(directory, { recursive: true, force: true })
+})
+
+test("sessionless operator inventory and global task pages are registered-project bounded", async () => {
+  const { service } = makeService()
+  const scope = service.operatorScope()
+  expect(scope.coverage.projects.map((project) => project.key)).toEqual(["alpha", "beta"])
+  expect(scope.coverage.datastore.kind).toBe("lazers-plugin-database")
+  const rows = await allRows(service, "all")
+  expect(rows).toHaveLength(100)
+  expect(rows.some((row) => row.project_directory === "/not-registered")).toBe(false)
+  expect(rows.slice(0, 4).map((row) => row.project_directory)).toEqual([
+    directoryFor("alpha"),
+    directoryFor("beta"),
+    directoryFor("alpha"),
+    directoryFor("beta"),
+  ])
+  service.dispose()
+})
+
+test("Dashboard source and owner bindings use registered scope and the loaded row owner", async () => {
+  const { service } = makeService()
+  const routedLocations: string[] = []
+  const client = {
+    rpc: () => ({
+      operatorScope: (
+        { target }: { target?: { kind: "all" } | { kind: "project"; key: string } },
+        options?: { location?: { directory: string } },
+      ) => {
+        if (options?.location) routedLocations.push(options.location.directory)
+        return resolveOperatorScope(repository, target, () => [directoryFor("alpha")])
+      },
+      openOperator: (input: {
+        stream: string
+        source: string
+        filter: unknown
+        order: string
+        window: number
+        target: { kind: "all" } | { kind: "project"; key: string; directory?: string }
+      }) => {
+        const { target, ...request } = input
+        return service.openOperator(request, target)
+      },
+      slide: (input: { stream: string; delta: number }) => service.slide(input),
+      seek: (input: { stream: string; anchor: never }) => service.seek(input),
+      read: (input: { stream: string }) => service.read(input),
+      touch: (input: { stream: string }) => Promise.resolve(service.touch(input)),
+      close: (input: { stream: string }) => Promise.resolve(service.close(input)),
+    }),
+  }
+  const preferences = {
+    split: 55,
+    selected: "",
+    detailOpen: false,
+    detailSize: 0.4,
+    flow: null,
+  }
+  const binding = createDashboardContext({
+    client: () => client as never,
+    signal: new AbortController().signal,
+    preferences,
+  })
+  const scope = await binding.scope()
+  const rows = await binding.sources.read({ kind: "all" }, taskScheduleRef, {
+    filter: { project: "" },
+    order: "schedule",
+    window: 10,
+  })
+  expect(rows).toHaveLength(10)
+  const target = binding.navigation.targetForRow(scope, rows[0]!)
+  expect(target).toEqual({ kind: "project", key: "alpha", directory: directoryFor("alpha") })
+  const activity = await binding.activity.read({ kind: "all" }, "AL-000", "shared-plan")
+  expect(activity).toHaveLength(1)
+  expect(activity[0]?.project_directory).toBe(directoryFor("alpha"))
+  await binding.navigation.withOwner(target, (ownerClient, options) =>
+    ownerClient.rpc(Streams).operatorScope({ target }, options),
+  )
+  expect(routedLocations).toEqual([directoryFor("alpha")])
+  await expect(
+    binding.navigation.withOwner(
+      { kind: "project", key: "beta", directory: directoryFor("beta") },
+      async () => {
+        throw new Error("an unloaded project must not be routed")
+      },
+    ),
+  ).rejects.toThrow("not loaded")
+  binding.preferences.update({ selected: "selected-task" })
+  expect(binding.preferences.value().selected).toBe("selected-task")
+  expect(() => dashboardTargetForRow(scope, { project_directory: "/not-registered" })).toThrow(
+    "outside the registered Dashboard scope",
+  )
+  service.dispose()
+})
+
+test("operator Models reads only matching stored views, including unloaded registered checkouts", async () => {
+  const request = {
+    filters: { persona: null, taskKind: null, period: { from: null, to: null } },
+    basis: null,
+    taskID: null,
+  }
+  const filterKey = JSON.stringify([null, null, null, null, null, null])
+  db.query(
+    `INSERT INTO model_decision_views
+     (id,project_directory,filter_key,request,state,entry_count,last_read_at)
+     VALUES(?,?,?,?,?,?,?)`,
+  ).run(1, directoryFor("alpha"), filterKey, JSON.stringify(request), "ready", 3, 10)
+  const filter = { projectDirectory: "/untrusted", view: request }
+  const authorized = await modelViewSource.authorize!(filter as never, {
+    projectID: "serving-project",
+    projectDirectory: "/serving",
+    projectIds: (id) => [id],
+    assertRead: async () => {
+      throw new Error("operator reads must not require a session")
+    },
+    read: (run) => repository.read(run),
+    operatorScope: resolveOperatorScope(repository, { kind: "all" }, () => []),
+  })
+  expect(authorized.viewIDs).toEqual([{ projectDirectory: directoryFor("alpha"), viewID: 1 }])
+  const { service } = makeService()
+  const frame = await service.openOperator(
+    {
+      stream: "stored-models",
+      source: modelViewSource.name,
+      filter,
+      order: "key",
+      window: 1,
+    },
+    { kind: "all" },
+  )
+  const rows = decode(frame, 1, modelViewSource).rows
+  expect(rows).toHaveLength(1)
+  expect(rows[0]?.project_directory).toBe(directoryFor("alpha"))
+  expect(rows[0]?.state).toBe("ready")
+  expect(
+    db
+      .query<{ last_read_at: number }, [number]>(
+        "SELECT last_read_at FROM model_decision_views WHERE id=?",
+      )
+      .get(1)?.last_read_at,
+  ).toBe(10)
+  service.close({ stream: "stored-models" })
+  service.dispose()
+})
+
+test("operator Radar session rows are project-qualified and exclude unregistered locations", async () => {
+  const insert = db.query(
+    `INSERT INTO host_session_state
+     (id,project_directory,session_id,role,busy,pending_input,pending_permissions,pending_forms,
+      archived,updated_at,host_updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+  )
+  insert.run(1, directoryFor("alpha"), "alpha-session", "unmanaged", 0, 0, 0, 0, 0, 10, 10)
+  insert.run(2, directoryFor("beta"), "beta-session", "unmanaged", 0, 0, 0, 0, 0, 10, 10)
+  insert.run(3, "/not-registered", "outside-session", "unmanaged", 0, 0, 0, 0, 0, 10, 10)
+  const { service } = makeService()
+  const frame = await service.openOperator(
+    {
+      stream: "radar-sessions",
+      source: radarSessionsSource.name,
+      filter: { projectDirectory: "/untrusted" },
+      order: "recent",
+      window: 10,
+    },
+    { kind: "all" },
+  )
+  const rows = decode(frame, 10, radarSessionsSource).rows
+  expect(rows.map((row) => row.project_directory).sort()).toEqual([
+    directoryFor("alpha"),
+    directoryFor("beta"),
+  ])
+  expect(rows.map((row) => row.session_id).sort()).toEqual(["alpha-session", "beta-session"])
+  service.close({ stream: "radar-sessions" })
+  service.dispose()
+})
+
+test("operator Radar flow reads are project-qualified across registered locations", async () => {
+  for (const [id, projectDirectory] of [
+    [1, directoryFor("alpha")],
+    [2, directoryFor("beta")],
+    [3, "/not-registered"],
+  ] as const) {
+    db.query(
+      `INSERT INTO transcript_steps
+       (id,project_directory,session_id,message_id,ordinal,model_id,completed_at)
+       VALUES(?,?,?,?,?,?,?)`,
+    ).run(id, projectDirectory, "shared-session", `message-${id}`, id, "test-model", 10)
+    db.query(
+      `INSERT INTO transcript_sessions
+       (id,project_directory,session_id,read_state,message_count) VALUES(?,?,?,?,?)`,
+    ).run(id, projectDirectory, "shared-session", "available", id)
+  }
+  const { service } = makeService()
+  const steps = await service.openOperator(
+    {
+      stream: "operator-flow-steps",
+      source: RADAR_FLOW_SOURCES.steps,
+      filter: {
+        projectDirectory: "/untrusted",
+        projectDirectories: ["/not-registered"],
+        sessionID: "shared-session",
+      },
+      order: "recent",
+      window: 10,
+    },
+    { kind: "all" },
+  )
+  const stepRows = decode(steps, 10, radarFlowRefs.steps).rows
+  expect(stepRows.map((row) => row.project_directory).sort()).toEqual([
+    directoryFor("alpha"),
+    directoryFor("beta"),
+  ])
+  const transcripts = await service.openOperator(
+    {
+      stream: "operator-flow-transcripts",
+      source: RADAR_FLOW_SOURCES.transcripts,
+      filter: { projectDirectory: "/untrusted", sessionIDs: ["shared-session"] },
+      order: "key",
+      window: 10,
+    },
+    { kind: "all" },
+  )
+  const transcriptRows = decode(transcripts, 10, radarFlowRefs.transcripts).rows
+  expect(transcriptRows.map((row) => row.project_directory).sort()).toEqual([
+    directoryFor("alpha"),
+    directoryFor("beta"),
+  ])
+  service.dispose()
+})
+
+test("ordinary Radar session reads cannot inject operator project directories", async () => {
+  const context: StreamContext = {
+    projectID: "serving-project",
+    projectDirectory: "/serving",
+    projectIds: (id) => [id],
+    assertRead: async () => {},
+    read: (run) => repository.read(run),
+  }
+  const sessions = await radarSessionsSource.authorize!(
+    {
+      projectDirectory: "/untrusted",
+      projectDirectories: ["/not-registered"],
+      scope: { kind: "project", sessionID: "eligible-session" },
+    },
+    context,
+  )
+  expect(sessions.projectDirectory).toBe("/serving")
+  expect(
+    (sessions as { projectDirectories?: readonly string[] }).projectDirectories,
+  ).toBeUndefined()
+  const flow = findSource(RADAR_FLOW_SOURCES.steps)!
+  const steps = await flow.authorize!(
+    {
+      projectDirectory: "/untrusted",
+      projectDirectories: ["/not-registered"],
+      scope: { kind: "project", sessionID: "eligible-session" },
+      sessionID: "selected-session",
+    } as never,
+    context,
+  )
+  expect((steps as { projectDirectory: string }).projectDirectory).toBe("/serving")
+  expect((steps as { projectDirectories?: readonly string[] }).projectDirectories).toBeUndefined()
+})
+
+test("operator Automata artifact pages retain project-qualified keys beyond one window", async () => {
+  const insert = db.query(
+    `INSERT INTO automata_artifacts
+     (seq,id,automata_id,project_directory,name,media_type,revision,bytes,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?)`,
+  )
+  for (let index = 0; index < 26; index++) {
+    insert.run(
+      index * 2 + 1,
+      `alpha-${index}`,
+      "shared-automata",
+      directoryFor("alpha"),
+      `alpha artifact ${index}`,
+      "text/plain",
+      1,
+      100,
+      index,
+    )
+    insert.run(
+      index * 2 + 2,
+      `beta-${index}`,
+      "shared-automata",
+      directoryFor("beta"),
+      `beta artifact ${index}`,
+      "text/plain",
+      1,
+      100,
+      index,
+    )
+  }
+  const { service } = makeService()
+  const stream = "operator-artifacts"
+  let frame = await service.openOperator(
+    {
+      stream,
+      source: AUTOMATA_SOURCES.artifacts,
+      filter: { projectDirectory: "/untrusted", automataID: "shared-automata" },
+      order: "created",
+      window: 11,
+    },
+    { kind: "all" },
+  )
+  const rowsBySequence = new Map(
+    decode(frame, 11, automataRefs.artifacts).rows.map((row) => [row.seq, row]),
+  )
+  while (decode(frame, 11, automataRefs.artifacts).header.after !== 0) {
+    frame = await service.slide({ stream, delta: 11 })
+    for (const row of decode(frame, 11, automataRefs.artifacts).rows)
+      rowsBySequence.set(row.seq, row)
+  }
+  const rows = [...rowsBySequence.values()]
+  expect(rows).toHaveLength(52)
+  expect(new Set(rows.map((row) => row.seq)).size).toBe(52)
+  expect(rows.slice(0, 26).every((row) => row.project_directory === directoryFor("alpha"))).toBe(
+    true,
+  )
+  expect(rows.slice(26).every((row) => row.project_directory === directoryFor("beta"))).toBe(true)
+  service.close({ stream })
+  service.dispose()
+})
+
+test("selected and foreign registered targets are checked before source authorization", async () => {
+  const { service } = makeService()
+  const rows = await allRowsForProject(service)
+  expect(rows).toHaveLength(50)
+  expect(rows.every((row) => row.project_directory === directoryFor("alpha"))).toBe(true)
+  await expect(
+    service.openOperator(
+      {
+        stream: "foreign-checkout",
+        source: taskScheduleSource.name,
+        filter: {},
+        order: "schedule",
+        window: 10,
+      },
+      { kind: "project", key: "alpha", directory: "/not-registered" },
+    ),
+  ).rejects.toThrow("not registered")
+  await expect(
+    service.openOperator(
+      {
+        stream: "foreign-project",
+        source: taskScheduleSource.name,
+        filter: {},
+        order: "schedule",
+        window: 10,
+      },
+      { kind: "project", key: "gamma" },
+    ),
+  ).rejects.toThrow("not registered")
+  expect(service.size).toBe(0)
+  service.dispose()
+})
+
+test("registry changes revoke an operator window and replacement/disposal release its watcher", async () => {
+  const { service, watchers, invalidate } = makeService()
+  const input = {
+    source: taskScheduleSource.name,
+    filter: {},
+    order: "schedule",
+    window: 10,
+  }
+  await service.openOperator({ stream: "replace", ...input }, { kind: "all" })
+  expect(watchers.size).toBe(1)
+  await service.openOperator({ stream: "replace", ...input }, { kind: "all" })
+  expect(watchers.size).toBe(1)
+  db.query("INSERT INTO lazers_project_paths(key,path) VALUES(?,?)").run("alpha", "/alpha-new")
+  invalidate()
+  expect(service.touch({ stream: "replace" }).alive).toBe(false)
+  expect(watchers.size).toBe(0)
+  await service.openOperator({ stream: "dispose", ...input }, { kind: "project", key: "beta" })
+  expect(watchers.size).toBe(1)
+  service.dispose()
+  expect(service.size).toBe(0)
+  expect(watchers.size).toBe(0)
+})
+
+async function allRowsForProject(service: ReturnType<typeof makeService>["service"]) {
+  const stream = "selected"
+  let frame = await service.openOperator(
+    { stream, source: taskScheduleSource.name, filter: {}, order: "schedule", window: 13 },
+    { kind: "project", key: "alpha", directory: directoryFor("alpha") },
+  )
+  const rows = [...decode(frame, 13).rows]
+  while (decode(frame, 13).header.after !== 0) {
+    frame = await service.slide({ stream, delta: 13 })
+    appendAfterLast(rows, decode(frame, 13).rows)
+  }
+  service.close({ stream })
+  return rows
+}

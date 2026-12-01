@@ -1,4 +1,4 @@
-import { defineSource, type StreamContext } from "../source.ts"
+import { defineSource, operatorDirectories, type StreamContext } from "../source.ts"
 import {
   RADAR_SOURCES,
   radarAssignmentColumns,
@@ -36,21 +36,57 @@ import { assertOwnOrChild } from "./radar-flow.ts"
  * session's attempt and calls only (`liveAttempt`'s equality, `live-store.ts`); the group,
  * workload and lifecycle reads were project-wide in a session view before and stay so.
  */
-async function scoped<F extends { scope: RadarScope; projectDirectory: string }>(
+async function scoped<F extends { scope?: RadarScope; projectDirectory: string }>(
   input: F,
   context: StreamContext,
 ): Promise<F> {
+  const directories = operatorDirectories(context)
+  if (directories) {
+    const {
+      scope: _clientScope,
+      projectDirectory: _clientDirectory,
+      projectDirectories: _clientDirectories,
+      ...rest
+    } = input as F & { projectDirectories?: readonly string[] }
+    return {
+      ...rest,
+      projectDirectory: context.projectDirectory,
+      projectDirectories: directories,
+    } as unknown as F
+  }
   const scope = input.scope
   if (!scope?.sessionID || !["session", "project", "all"].includes(scope.kind))
     throw new Error("A Radar read names its scope")
   await context.assertRead(scope.sessionID)
-  return { ...input, projectDirectory: context.projectDirectory }
+  const {
+    projectDirectory: _clientDirectory,
+    projectDirectories: _clientDirectories,
+    ...rest
+  } = input as F & { projectDirectories?: readonly string[] }
+  return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
 }
 
 /** A session view reads only its own session. */
-function ownSession(input: { scope: RadarScope; sessionID?: string }) {
-  if (input.scope.kind === "session" && input.sessionID !== input.scope.sessionID)
+function ownSession(input: { scope?: RadarScope; sessionID?: string }) {
+  if (input.scope?.kind === "session" && input.sessionID !== input.scope.sessionID)
     throw new Error("Selected session is unavailable in this project scope")
+}
+
+const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(",")
+function projectFilter(
+  input: {
+    projectDirectory: string
+    projectDirectories?: readonly string[]
+  },
+  column = "project_directory",
+) {
+  if (input.projectDirectories === undefined)
+    return { clause: `${column} = ?`, params: [input.projectDirectory] }
+  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
+  return {
+    clause: `${column} IN (${placeholders(input.projectDirectories)})`,
+    params: [...input.projectDirectories],
+  }
 }
 
 const ACTIVE = "radar_attempts.state IN ('preparing','running','verifying')"
@@ -80,19 +116,21 @@ export const radarAssignmentsSource = defineSource({
   orders: {
     recent: [
       { column: "started_at", direction: "desc" },
+      { column: "project_directory", direction: "asc" },
       { column: "id", direction: "desc" },
     ],
   },
   async authorize(input: RadarAssignmentsFilter, context) {
     const checked = await scoped(input, context)
     // A session view lists its own session's attempt, as the old read's session filter did.
-    return input.scope.kind === "session"
+    return input.scope?.kind === "session"
       ? { ...checked, sessionID: input.scope.sessionID }
       : checked
   },
   filter(input: RadarAssignmentsFilter) {
-    const clauses = ["radar_attempts.project_directory = ?", ACTIVE]
-    const params: string[] = [input.projectDirectory]
+    const path = projectFilter(input, "radar_attempts.project_directory")
+    const clauses = [path.clause, ACTIVE]
+    const params: string[] = [...path.params]
     if (input.sessionID !== undefined) {
       clauses.push("radar_attempts.session_id = ?")
       params.push(input.sessionID)
@@ -110,6 +148,7 @@ export const radarAttemptSource = defineSource({
   orders: {
     recent: [
       { column: "started_at", direction: "desc" },
+      { column: "project_directory", direction: "asc" },
       { column: "id", direction: "desc" },
     ],
   },
@@ -118,10 +157,10 @@ export const radarAttemptSource = defineSource({
     return scoped(input, context)
   },
   filter(input: RadarAttemptFilter) {
-    // `session_id` is UNIQUE on `runner_attempts`: one row.
+    const path = projectFilter(input, "radar_attempts.project_directory")
     return {
-      where: "radar_attempts.session_id = ? AND radar_attempts.project_directory = ?",
-      params: [input.sessionID, input.projectDirectory],
+      where: `radar_attempts.session_id = ? AND ${path.clause}`,
+      params: [input.sessionID, ...path.params],
     }
   },
   columns: radarAttemptColumns,
@@ -136,19 +175,22 @@ export const radarNativeCallsSource = defineSource({
   orders: {
     recent: [
       { column: "first_observed_at", direction: "desc" },
+      { column: "project_directory", direction: "asc" },
       { column: "id", direction: "asc" },
     ],
   },
   async authorize(input: RadarNativeCallsFilter, context) {
     const checked = await scoped(input, context)
     // A subagent's calls belong to its parent's view, as the old live read listed them.
-    assertOwnOrChild(context, input.scope, [input.sessionID])
+    if (!context.operatorScope && input.scope)
+      assertOwnOrChild(context, input.scope, [input.sessionID])
     return checked
   },
   filter(input: RadarNativeCallsFilter) {
+    const path = projectFilter(input)
     return {
-      where: `project_directory = ? AND session_id = ?${input.nativeOnly ? " AND identity_kind = 'native-call'" : ""}`,
-      params: [input.projectDirectory, input.sessionID],
+      where: `${path.clause} AND session_id = ?${input.nativeOnly ? " AND identity_kind = 'native-call'" : ""}`,
+      params: [...path.params, input.sessionID],
     }
   },
   columns: radarNativeCallColumns,
@@ -170,6 +212,7 @@ export const radarGroupSource = defineSource({
   orders: {
     recent: [
       { column: "seq", direction: "desc" },
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
     ],
   },
@@ -177,9 +220,10 @@ export const radarGroupSource = defineSource({
   filter(input: RadarGroupFilter) {
     const predicate = GROUPS[input.group]
     if (!predicate) throw new Error(`Unknown Radar group ${String(input.group)}`)
+    const path = projectFilter(input)
     return {
-      where: `project_directory = ? AND retired = 0 AND ${predicate}`,
-      params: [input.projectDirectory],
+      where: `${path.clause} AND retired = 0 AND ${predicate}`,
+      params: path.params,
     }
   },
   columns: radarGroupColumns,
@@ -207,10 +251,10 @@ export const radarWorkloadSource = defineSource({
   key: ["project_directory"],
   orders: { key: [{ column: "project_directory", direction: "asc" }] },
   authorize: (input: RadarProjectFilter, context) => scoped(input, context),
-  filter: (input: RadarProjectFilter) => ({
-    where: "radar_workload.project_directory = ?",
-    params: [input.projectDirectory],
-  }),
+  filter: (input: RadarProjectFilter) => {
+    const path = projectFilter(input, "radar_workload.project_directory")
+    return { where: path.clause, params: path.params }
+  },
   columns: radarWorkloadColumns,
   count: { exact: "scan" },
 })
@@ -220,14 +264,20 @@ export const radarJournalSource = defineSource({
   name: RADAR_SOURCES.journal,
   table: "recovery_progress_facts",
   key: ["change_id"],
-  orders: { recent: [{ column: "change_id", direction: "desc" }] },
+  orders: {
+    recent: [
+      { column: "project_directory", direction: "asc" },
+      { column: "change_id", direction: "desc" },
+    ],
+  },
   authorize: (input: RadarJournalFilter, context) => scoped(input, context),
   filter(input: RadarJournalFilter) {
+    const path = projectFilter(input)
     return input.attemptID === undefined
-      ? { where: "project_directory = ?", params: [input.projectDirectory] }
+      ? { where: path.clause, params: path.params }
       : {
-          where: "project_directory = ? AND attempt_id = ?",
-          params: [input.projectDirectory, input.attemptID],
+          where: `${path.clause} AND attempt_id = ?`,
+          params: [...path.params, input.attemptID],
         }
   },
   columns: radarJournalColumns,
@@ -239,10 +289,10 @@ export const radarSchedulerSource = defineSource({
   key: ["project_directory"],
   orders: { key: [{ column: "project_directory", direction: "asc" }] },
   authorize: (input: RadarProjectFilter, context) => scoped(input, context),
-  filter: (input: RadarProjectFilter) => ({
-    where: "project_directory = ?",
-    params: [input.projectDirectory],
-  }),
+  filter: (input: RadarProjectFilter) => {
+    const path = projectFilter(input)
+    return { where: path.clause, params: path.params }
+  },
   columns: radarSchedulerColumns,
   count: { exact: "scan" },
 })
@@ -264,13 +314,20 @@ export const radarPlanEventsSource = defineSource({
   table: PLAN_EDGES,
   tables: ["task_events"],
   key: ["id"],
-  orders: { id: [{ column: "id", direction: "asc" }] },
+  orders: {
+    id: [
+      { column: "project_directory", direction: "asc" },
+      { column: "id", direction: "asc" },
+    ],
+  },
   authorize: (input: RadarPlanEventsFilter, context) => scoped(input, context),
-  filter: (input: RadarPlanEventsFilter) => ({
-    where:
-      "radar_plan_edges.project_directory = ? AND radar_plan_edges.plan_id = ? AND radar_plan_edges.task_id = ?",
-    params: [input.projectDirectory, input.planID, input.taskID],
-  }),
+  filter: (input: RadarPlanEventsFilter) => {
+    const path = projectFilter(input, "radar_plan_edges.project_directory")
+    return {
+      where: `${path.clause} AND radar_plan_edges.plan_id = ? AND radar_plan_edges.task_id = ?`,
+      params: [...path.params, input.planID, input.taskID],
+    }
+  },
   columns: radarPlanEventColumns,
   detail: radarPlanEventDetail,
   count: { exact: "scan" },
@@ -284,22 +341,27 @@ export const radarPlanEventsSource = defineSource({
  */
 export const radarNodesSource = defineSource({
   name: RADAR_SOURCES.nodes,
-  table: `(SELECT runner_nodes.*, task_schedule.reference AS reference
-    FROM runner_nodes LEFT JOIN task_schedule ON task_schedule.task_id=runner_nodes.task_id) AS runner_nodes`,
+  table: `(SELECT runner_nodes.*, runner_plans.project_directory AS project_directory,
+      task_schedule.reference AS reference
+    FROM runner_nodes JOIN runner_plans ON runner_plans.id=runner_nodes.plan_id
+      LEFT JOIN task_schedule ON task_schedule.task_id=runner_nodes.task_id) AS runner_nodes`,
   tables: ["runner_nodes", "runner_plans", "task_schedule"],
   key: ["task_id"],
   orders: {
     plan: [
       { column: "ordinal", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
     ],
   },
   authorize: (input: RadarNodesFilter, context) => scoped(input, context),
-  filter: (input: RadarNodesFilter) => ({
-    where:
-      "plan_id = ? AND EXISTS (SELECT 1 FROM runner_plans p WHERE p.id = runner_nodes.plan_id AND p.project_directory = ?)",
-    params: [input.planID, input.projectDirectory],
-  }),
+  filter: (input: RadarNodesFilter) => {
+    const path = projectFilter(input, "p.project_directory")
+    return {
+      where: `plan_id = ? AND EXISTS (SELECT 1 FROM runner_plans p WHERE p.id = runner_nodes.plan_id AND ${path.clause})`,
+      params: [input.planID, ...path.params],
+    }
+  },
   columns: radarNodeColumns,
   count: { exact: "scan" },
 })

@@ -4,8 +4,11 @@ import { onCleanup } from "solid-js"
 import { DashboardShell } from "./shell.tsx"
 import type { FlowSelection } from "../radar/flow-model.ts"
 import css from "./style.css?inline"
+import { createDashboardContext, Dashboard } from "./context.ts"
 
-export function setupDashboard(ctx: Pick<SetupContext<unknown>, "add" | "dialogs" | "ui">) {
+export function setupDashboard(
+  ctx: Pick<SetupContext<unknown>, "add" | "dialogs" | "ui" | "client" | "signal" | "provide">,
+) {
   const preferences: {
     split: number
     selected: string
@@ -13,6 +16,14 @@ export function setupDashboard(ctx: Pick<SetupContext<unknown>, "add" | "dialogs
     detailSize: number
     flow: FlowSelection
   } = { split: 55, selected: "one", detailOpen: false, detailSize: 0.4, flow: null }
+  ctx.provide(
+    Dashboard,
+    createDashboardContext({
+      client: () => ctx.client,
+      signal: ctx.signal,
+      preferences,
+    }),
+  )
   let dialog: ReturnType<typeof ctx.dialogs.open> | undefined
   let disposed = false
   const open = () => {

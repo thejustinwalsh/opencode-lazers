@@ -60,7 +60,7 @@ function rowsOf(db: Database, where: string, ...params: string[]): ProjectRow[] 
     }))
 }
 
-export function projects(repository: TaskRepository): ProjectRow[] {
+export function projects(repository: Pick<TaskRepository, "read">): ProjectRow[] {
   return repository.read((db) => rowsOf(db, ""))
 }
 

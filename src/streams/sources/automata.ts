@@ -1,4 +1,4 @@
-import { defineSource, type StreamContext } from "../source.ts"
+import { defineSource, operatorDirectories, type StreamContext } from "../source.ts"
 import {
   AUTOMATA_SOURCES,
   automataArtifactColumns,
@@ -19,17 +19,54 @@ import {
   type AutomataRunsFilter,
 } from "./automata-ref.ts"
 
-/** The caller reads this project through an eligible session; the project is the service's own. */
-async function ownProject<F extends { sessionID: string; projectDirectory?: string }>(
-  input: F,
-  context: StreamContext,
-): Promise<F> {
+/** The caller reads this project through an eligible session or the server-client operator path. */
+async function ownProject<
+  F extends {
+    sessionID?: string
+    projectDirectory?: string
+    projectDirectories?: readonly string[]
+  },
+>(input: F, context: StreamContext): Promise<F> {
+  const directories = operatorDirectories(context)
+  if (directories) {
+    const {
+      sessionID: _clientSession,
+      projectDirectory: _clientDirectory,
+      projectDirectories: _clientDirectories,
+      ...rest
+    } = input
+    return {
+      ...rest,
+      projectDirectory: context.projectDirectory,
+      projectDirectories: directories,
+    } as unknown as F
+  }
+  if (!input.sessionID) throw new Error("Automata scope is unavailable")
   await context.assertRead(input.sessionID)
-  return { ...input, projectDirectory: context.projectDirectory }
+  const {
+    projectDirectory: _clientDirectory,
+    projectDirectories: _clientDirectories,
+    ...rest
+  } = input
+  return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
 }
 
 const REFERENCE = (task: string, project: string) =>
   `(SELECT t.reference FROM task_references t WHERE t.project_directory=${project} AND t.task_id=${task})`
+
+const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(",")
+function projectFilter(input: {
+  projectDirectory?: string
+  projectDirectories?: readonly string[]
+}) {
+  if (input.projectDirectories === undefined)
+    return { clause: "project_directory = ?", params: [input.projectDirectory ?? ""] }
+  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
+  return {
+    clause: `project_directory IN (${placeholders(input.projectDirectories)})`,
+    params: [...input.projectDirectories],
+  }
+}
 
 /** The newest run of each Automata comes from the `(automata_id, seq)` index, one seek per row. */
 defineSource({
@@ -49,14 +86,16 @@ defineSource({
   orders: {
     name: [
       { column: "name", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "id", direction: "asc" },
     ],
   },
   authorize: ownProject<AutomataListFilter>,
   filter(input: AutomataListFilter) {
+    const project = projectFilter(input)
     return {
-      where: `project_directory=?${input.id ? " AND id=?" : ` AND state${input.archived ? "=" : "<>"}'archived'`}`,
-      params: [input.projectDirectory ?? "", ...(input.id ? [input.id] : [])],
+      where: `${project.clause}${input.id ? " AND id=?" : ` AND state${input.archived ? "=" : "<>"}'archived'`}`,
+      params: [...project.params, ...(input.id ? [input.id] : [])],
     }
   },
   columns: automataListColumns,
@@ -91,16 +130,18 @@ defineSource({
     "automata_artifact_revisions",
   ],
   key: ["seq"],
-  orders: { newest: [{ column: "seq", direction: "desc" }] },
+  orders: {
+    newest: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "desc" },
+    ],
+  },
   authorize: ownProject<AutomataRunsFilter>,
   filter(input: AutomataRunsFilter) {
+    const project = projectFilter(input)
     return {
-      where: `project_directory=? AND automata_id=?${input.runID ? " AND id=?" : ""}`,
-      params: [
-        input.projectDirectory ?? "",
-        input.automataID,
-        ...(input.runID ? [input.runID] : []),
-      ],
+      where: `${project.clause} AND automata_id=?${input.runID ? " AND id=?" : ""}`,
+      params: [...project.params, input.automataID, ...(input.runID ? [input.runID] : [])],
     }
   },
   columns: automataRunColumns,
@@ -164,12 +205,20 @@ defineSource({
     "planning_plannings",
   ],
   key: ["seq"],
-  orders: { created: [{ column: "seq", direction: "asc" }] },
+  orders: {
+    created: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "asc" },
+    ],
+  },
   authorize: ownProject<AutomataLinksFilter>,
-  filter: (input: AutomataLinksFilter) => ({
-    where: "project_directory=? AND run_id=?",
-    params: [input.projectDirectory ?? "", input.runID],
-  }),
+  filter: (input: AutomataLinksFilter) => {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND run_id=?`,
+      params: [...project.params, input.runID],
+    }
+  },
   columns: automataLinkColumns,
 })
 
@@ -183,12 +232,20 @@ defineSource({
     FROM automata_artifacts a) AS automata_artifact_list`,
   tables: ["automata_artifacts", "task_references"],
   key: ["seq"],
-  orders: { created: [{ column: "seq", direction: "asc" }] },
+  orders: {
+    created: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "asc" },
+    ],
+  },
   authorize: ownProject<AutomataArtifactsFilter>,
-  filter: (input: AutomataArtifactsFilter) => ({
-    where: "project_directory=? AND automata_id=?",
-    params: [input.projectDirectory ?? "", input.automataID],
-  }),
+  filter: (input: AutomataArtifactsFilter) => {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND automata_id=?`,
+      params: [...project.params, input.automataID],
+    }
+  },
   columns: automataArtifactColumns,
 })
 
@@ -202,16 +259,20 @@ defineSource({
     AS automata_artifact_history`,
   tables: ["automata_artifact_revisions", "automata_artifacts"],
   key: ["seq"],
-  orders: { newest: [{ column: "seq", direction: "desc" }] },
-  authorize: ownProject<AutomataRevisionsFilter>,
-  filter: (input: AutomataRevisionsFilter) => ({
-    where: `project_directory=? AND artifact_id=?${input.revision ? " AND revision=?" : ""}`,
-    params: [
-      input.projectDirectory ?? "",
-      input.artifactID,
-      ...(input.revision ? [input.revision] : []),
+  orders: {
+    newest: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "desc" },
     ],
-  }),
+  },
+  authorize: ownProject<AutomataRevisionsFilter>,
+  filter: (input: AutomataRevisionsFilter) => {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND artifact_id=?${input.revision ? " AND revision=?" : ""}`,
+      params: [...project.params, input.artifactID, ...(input.revision ? [input.revision] : [])],
+    }
+  },
   columns: automataRevisionColumns,
 })
 
@@ -226,12 +287,22 @@ defineSource({
   // Pieces are written before their revision, which is what makes them readable.
   tables: ["automata_artifact_revisions", "automata_artifacts"],
   key: ["ord"],
-  orders: { content: [{ column: "ord", direction: "asc" }] },
+  orders: {
+    content: [
+      { column: "project_directory", direction: "asc" },
+      { column: "artifact_id", direction: "asc" },
+      { column: "revision", direction: "asc" },
+      { column: "ord", direction: "asc" },
+    ],
+  },
   authorize: ownProject<AutomataContentFilter>,
-  filter: (input: AutomataContentFilter) => ({
-    where: "project_directory=? AND artifact_id=? AND revision=? AND ord>=?",
-    params: [input.projectDirectory ?? "", input.artifactID, input.revision, input.from ?? 0],
-  }),
+  filter: (input: AutomataContentFilter) => {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND artifact_id=? AND revision=? AND ord>=?`,
+      params: [...project.params, input.artifactID, input.revision, input.from ?? 0],
+    }
+  },
   columns: automataContentColumns,
 })
 
@@ -244,11 +315,19 @@ defineSource({
     AS automata_folder_files`,
   tables: ["automata_location_files", "automata_locations"],
   key: ["seq"],
-  orders: { found: [{ column: "seq", direction: "asc" }] },
+  orders: {
+    found: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "asc" },
+    ],
+  },
   authorize: ownProject<AutomataFilesFilter>,
-  filter: (input: AutomataFilesFilter) => ({
-    where: "project_directory=? AND run_id=?",
-    params: [input.projectDirectory ?? "", input.runID],
-  }),
+  filter: (input: AutomataFilesFilter) => {
+    const project = projectFilter(input)
+    return {
+      where: `${project.clause} AND run_id=?`,
+      params: [...project.params, input.runID],
+    }
+  },
   columns: automataFileColumns,
 })
