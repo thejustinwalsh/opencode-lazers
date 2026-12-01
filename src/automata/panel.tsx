@@ -128,7 +128,12 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Open
                 ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
               }
               openLink={(target) =>
-                openLink(ctx, { session: props.session, project: value.project }, target, props.openers)
+                openLink(
+                  ctx,
+                  { session: props.session, project: value.project },
+                  target,
+                  props.openers,
+                )
               }
             />
           )
