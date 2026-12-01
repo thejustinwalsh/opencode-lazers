@@ -23,7 +23,9 @@ import {
 } from "../providers/test-comment/contract.ts"
 import { selectTestCommentCandidates } from "./test-comment-candidates.ts"
 
-type Draft = Omit<ReviewFinding, "provider" | "version" | "id">
+type Draft = Omit<ReviewFinding, "provider" | "version" | "id"> & {
+  discriminator?: readonly (string | number | null)[]
+}
 export type FindingBatch = {
   state: FindingProviderState["state"]
   reason?: string
@@ -35,9 +37,16 @@ export type FindingProvider = {
   read(inventory: FindingInventory, signal: AbortSignal): Promise<FindingBatch> | FindingBatch
 }
 
-export function findingOf(provider: FindingProvider, draft: Draft): ReviewFinding {
+export function findingOf(
+  provider: FindingProvider,
+  { discriminator, ...draft }: Draft,
+): ReviewFinding {
   const fact = { provider: provider.provider, version: provider.version, ...draft }
-  return { ...fact, id: fingerprint(fact) }
+  return { ...fact, id: fingerprint(discriminator ? [fact, discriminator] : fact) }
+}
+
+function inclusiveEndLine(range: { startLine: number; endLine: number; endCol: number }) {
+  return Math.max(range.startLine, range.endLine - Number(range.endCol === 0))
 }
 
 const cccc: FindingProvider = {
@@ -289,12 +298,6 @@ const typescriptSurface: FindingProvider = {
   async read(inventory, signal) {
     const { comparisonID, baseRevision, headRevision } = inventory.comparison.identity
     const read = inventory.reader()
-    const paths = {
-      base: inventory.paths("base", false),
-      head: inventory.paths("head", false),
-    }
-    const semanticInput = (path: string) =>
-      path === "package.json" || path.endsWith("/package.json") || /\.(?:[cm]?[jt]sx?)$/i.test(path)
     const validIdentity = (id: string, side: "base" | "head", revision: string) =>
       id === comparisonID &&
       Boolean(revision) &&
@@ -309,28 +312,7 @@ const typescriptSurface: FindingProvider = {
             : "",
           side,
           revision: side === "base" ? baseRevision! : headRevision!,
-          complete:
-            paths[side].complete &&
-            paths[side].paths.length === inventory.comparison.fileCount &&
-            paths[side].paths.filter(semanticInput).every((path) => {
-              const file = inventory.file(side, path)
-              return Boolean(
-                file && (file.kind === "absent" || (file.objectID && file.kind !== "binary")),
-              )
-            }),
-          files: paths[side].paths.filter(semanticInput).flatMap((path) => {
-            const file = inventory.file(side, path)
-            if (file?.kind === "absent") return []
-            return [
-              {
-                path,
-                kind:
-                  path === "package.json" || path.endsWith("/package.json")
-                    ? ("package" as const)
-                    : ("source" as const),
-              },
-            ]
-          }),
+          ...inventory.typeScriptPaths(side),
         }),
         readText: async (id, side, path, readSignal) => {
           const revision = side === "base" ? baseRevision! : headRevision!
@@ -357,7 +339,7 @@ const typescriptSurface: FindingProvider = {
       reason: result.status === "partial" ? "incomplete-coverage" : undefined,
       findings: result.exports.flatMap((fact): Draft[] => {
         const endLine = (range: typeof fact.pin.range) =>
-          range ? Math.max(range.startLine, range.endLine - Number(range.endCol === 0)) : undefined
+          range ? inclusiveEndLine(range) : undefined
         const primary = inventory.location(
           fact.pin.side,
           fact.pin.path,
@@ -373,6 +355,7 @@ const typescriptSurface: FindingProvider = {
         }
         return [
           {
+            discriminator: [fact.packageName, fact.entry, fact.name ?? null],
             rule: `typescript.${fact.change}`,
             severity: "warning",
             provenance: fact.provenance === "tree-sitter" ? "syntax" : "heuristic",
@@ -443,16 +426,14 @@ function projectTestCommentFindings(
 ) {
   const findings: Draft[] = []
   let invalidPin = false
+  const locate = ({ side, path, range }: (typeof facts)[number]["subject"]) => {
+    if (range.startLine === range.endLine && range.startCol === range.endCol)
+      return inventory.location(side, path)
+    return inventory.location(side, path, range.startLine, inclusiveEndLine(range))
+  }
   for (const fact of facts) {
-    const location = inventory.location(
-      fact.subject.side,
-      fact.subject.path,
-      fact.subject.range.startLine,
-      fact.subject.range.endLine,
-    )
-    const related = fact.related.map((pin) =>
-      inventory.location(pin.side, pin.path, pin.range.startLine, pin.range.endLine),
-    )
+    const location = locate(fact.subject)
+    const related = fact.related.map(locate)
     if (!location || related.some((pin) => !pin)) {
       invalidPin = true
       continue

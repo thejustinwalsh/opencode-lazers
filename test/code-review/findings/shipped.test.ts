@@ -214,6 +214,68 @@ test.each(["unreadable", "missing"])(
   },
 )
 
+test("registered TypeScript facts survive irrelevant rows and keep distinct compact facts private", async () => {
+  const { fixture, comparison, read, architect } = await createShippedFindingFixture(resources, {
+    compactSurface: true,
+  })
+  const { comparisonID } = comparison.identity
+  const provider = "tree-sitter-typescript"
+  const inventory = new FindingInventory(fixture.resolver, comparison)
+  expect(inventory.paths("head", false)).toMatchObject({ complete: false })
+  expect(inventory.paths("head", false).paths).not.toContain("src/index.ts")
+  const baseline = await read({ provider })
+  expect(baseline.providers).toMatchObject([{ state: "complete" }])
+  const sameLine = (rule: string, path: string, line: number) =>
+    baseline.findings.filter(
+      ({ rule: actual, location }) =>
+        actual === rule &&
+        location.source.path === path &&
+        location.range?.startLine === line &&
+        location.range.endLine === line,
+    )
+  const subpaths = sameLine("typescript.entry-added", "package.json", 1)
+  const declarations = sameLine("typescript.export-added", "src/index.ts", 3)
+  expect(subpaths).toHaveLength(2)
+  expect(declarations).toHaveLength(2)
+  expect(new Set([...subpaths, ...declarations].map(({ id }) => id)).size).toBe(4)
+
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `UPDATE code_review_files SET object_id=?
+       WHERE project_directory=? AND comparison_id=? AND side='head' AND path='src/unchanged-00.ts'`,
+      )
+      .run(`sha256:${"f".repeat(64)}`, fixture.projectDirectory, comparisonID),
+  )
+  const filter = await codeReviewFindingsSource.authorize!(
+    { sessionID: "ses-findings", comparisonID, provider },
+    {
+      projectID: "project",
+      projectDirectory: fixture.projectDirectory,
+      projectIds: (id) => [id],
+      assertRead: async () => {},
+    },
+  )
+  const stream = openHostStream(codeReviewFindingsSource, {
+    filter,
+    window: 1,
+    runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
+  })
+  try {
+    await stream.ready()
+    const page = ReviewFindingsPageSchema.parse(stream.items[0]?.page)
+    expect(page.providers).toMatchObject([{ state: "partial" }])
+    expect(page.findings).toEqual(baseline.findings)
+    const other = await architect({ comparisonID, provider })
+    expect(other.output).toEqual(page)
+    for (const published of [JSON.stringify(page), other.content]) {
+      expect(published).not.toMatch(/private-subpath|PrivateDeclaration|discriminator/)
+    }
+  } finally {
+    stream.close()
+  }
+})
+
 test("Fallow cannot borrow a nearby receipt, and plan evidence keeps nonexclusive attribution", async () => {
   const { fixture, comparison, base, head, read, call } =
     await createShippedFindingFixture(resources)
@@ -422,7 +484,7 @@ test("test/comment prioritizes late changed files and reports cap overflow", asy
 })
 
 test("exact pinned moves preserve comments and conventional test identities", async () => {
-  const { read } = await createShippedFindingFixture(resources, { moves: true })
+  const { read, call } = await createShippedFindingFixture(resources, { moves: true })
   const page = await read({ provider: "lazers-test-comment" })
   expect(page.providers).toMatchObject([{ state: "complete" }])
   const rowsAt = (path: string) =>
@@ -443,7 +505,8 @@ test("exact pinned moves preserve comments and conventional test identities", as
       ],
     },
   ])
-  expect(rowsAt("src/another.test.ts")).toMatchObject([
+  const paired = rowsAt("src/another.test.ts")
+  expect(paired).toMatchObject([
     {
       rule: "test.paired-test-untouched",
       related: [
@@ -452,6 +515,18 @@ test("exact pinned moves preserve comments and conventional test identities", as
       ],
     },
   ])
+  for (const { source, range } of [paired[0]!.location, ...paired[0]!.related]) {
+    expect(range).toEqual({ startLine: 1, endLine: 1 })
+    expect(await call("source", { source, ...range })).toMatchObject({
+      source,
+      startLine: 1,
+      endLine: 1,
+      lineCount: 1,
+      text: source.path.endsWith(".test.ts")
+        ? "test('another', () => { expect(another).toBe(12) })\n"
+        : "export const another = 12\n",
+    })
+  }
 })
 
 test("a missing captured base object does not turn comments or pairs into additions", async () => {

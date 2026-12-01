@@ -40,6 +40,40 @@ export class FindingInventory {
     }
   }
 
+  typeScriptPaths(side: "base" | "head") {
+    const { resolver, comparison } = this
+    const scope = [
+      resolver.repository.projectDirectory,
+      comparison.identity.comparisonID,
+      side,
+    ] as const
+    return resolver.repository.read((db) => {
+      const rows = db
+        .query<{ path: string; kind: "source" | "package" }, [string, string, string, number]>(
+          `SELECT path, CASE WHEN path = 'package.json' OR path GLOB '*/package.json'
+           THEN 'package' ELSE 'source' END AS kind
+         FROM code_review_files
+         WHERE project_directory=? AND comparison_id=? AND side=? AND code_review_files.kind <> 'absent'
+           AND (path = 'package.json' OR path GLOB '*/package.json'
+             OR lower(path) GLOB '*.[jt]s' OR lower(path) GLOB '*.[jt]sx'
+             OR lower(path) GLOB '*.[cm][jt]s')
+         ORDER BY path LIMIT ?`,
+        )
+        .all(...scope, FILE_LIMIT + 1)
+      // Historical capture records a row on each side even for an absent path.
+      const count = db
+        .query<{ n: number }, [string, string, string]>(
+          `SELECT count(*) AS n FROM code_review_files
+         WHERE project_directory=? AND comparison_id=? AND side=?`,
+        )
+        .get(...scope)?.n
+      return {
+        files: rows.slice(0, FILE_LIMIT),
+        complete: rows.length <= FILE_LIMIT && count === comparison.fileCount,
+      }
+    })
+  }
+
   file(side: CodeReviewSide, path: string) {
     return this.resolver.store.file(this.comparison.identity.comparisonID, side, path)
   }

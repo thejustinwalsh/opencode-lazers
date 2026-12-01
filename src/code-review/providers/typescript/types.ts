@@ -161,8 +161,7 @@ export interface TypeScriptSurfaceSideInput {
   side: TypeScriptSurfaceSide
   revision: string
   files: readonly TypeScriptSurfaceInputFile[]
-  complete: boolean
-  inventoryFiles: number
+  inventoryComplete: boolean
   omittedFiles: readonly TypeScriptSurfaceInventoryFile[]
 }
 

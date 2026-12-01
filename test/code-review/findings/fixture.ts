@@ -22,7 +22,12 @@ export const complexityFile = "src/shipping.ts"
 
 export async function createShippedFindingFixture(
   resources: CodeReviewFixtureResources,
-  options: { overflowChanged?: boolean; wideInventory?: boolean; moves?: boolean } = {},
+  options: {
+    overflowChanged?: boolean
+    wideInventory?: boolean
+    moves?: boolean
+    compactSurface?: boolean
+  } = {},
 ) {
   const fixture = makeCodeReviewFixture(resources)
   const root = fixture.projectDirectory
@@ -65,6 +70,11 @@ export async function createShippedFindingFixture(
       `export const value${index} = ${index}\n`,
     )
   put("src/z-late.ts", "export function shipping(value: number): number { return value }\n")
+  if (options.compactSurface) {
+    for (let index = 0; index < 1_030; index++)
+      put(`src/a-doc-${String(index).padStart(4, "0")}.txt`, "unrelated\n")
+    put("src/optional.ts", "export const optional = 1\n")
+  }
   if (options.moves) {
     put(
       "src/moved.ts",
@@ -109,9 +119,24 @@ export async function createShippedFindingFixture(
     [
       "export const current = 1",
       "export function stable(value: string): string { return value }",
+      ...(options.compactSurface
+        ? ["export const PrivateDeclarationAlpha = 1; export const PrivateDeclarationBeta = 2;"]
+        : []),
       "",
     ].join("\n"),
   )
+  if (options.compactSurface)
+    put(
+      "package.json",
+      JSON.stringify({
+        name: "@fixture/review",
+        exports: {
+          ".": "./src/index.ts",
+          "./private-subpath-alpha": "./src/optional.ts",
+          "./private-subpath-beta": "./src/optional.ts",
+        },
+      }),
+    )
   put("src/shipping.test.ts", "test('shipping', () => { expect(shipping(1)).toBeTruthy() })\n")
   put(
     "src/z-late.ts",
