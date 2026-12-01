@@ -9,7 +9,7 @@ import {
 } from "./types.ts"
 import { SYMBOL_GRAMMARS, SYMBOL_PARSER_VERSION } from "../../symbols/manifest.ts"
 
-function limitsOf(options: TypeScriptSurfaceOptions) {
+export function typeScriptSurfaceLimits(options: TypeScriptSurfaceOptions) {
   const limits = { ...DEFAULT_TYPESCRIPT_SURFACE_LIMITS, ...options.limits }
   if (
     !Number.isSafeInteger(limits.maxFilesPerSide) ||
@@ -58,7 +58,11 @@ export async function analyzeTypeScriptSurfaceComparison(
 ): Promise<TypeScriptSurfaceResult> {
   const signal = options.signal ?? new AbortController().signal
   signal.throwIfAborted()
-  const collected = await collectTypeScriptSurfaceInput(reader, limitsOf(options), signal)
+  const collected = await collectTypeScriptSurfaceInput(
+    reader,
+    typeScriptSurfaceLimits(options),
+    signal,
+  )
   signal.throwIfAborted()
   if (!collected.input)
     return emptyResult(collected.comparisonID, collected.base, collected.head, collected.gaps)

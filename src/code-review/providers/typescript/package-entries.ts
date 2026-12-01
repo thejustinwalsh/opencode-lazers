@@ -171,30 +171,20 @@ function expandPattern(
   return matches
 }
 
-function parseManifest(
-  input: TypeScriptSurfaceInput,
-  side: TypeScriptSurfaceSide,
-  sideInput: TypeScriptSurfaceSideInput,
-  manifestPath: string,
-  text: string,
-): ParsedTypeScriptPackage | undefined {
-  let manifest: Record<string, unknown>
+function parseManifestText(text: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(text)
-    if (!object(parsed)) return undefined
-    manifest = parsed
+    return object(parsed) ? parsed : undefined
   } catch {
     return undefined
   }
-  if (typeof manifest.name !== "string" || manifest.name.length === 0) return undefined
-  const root = dirname(manifestPath)
-  const sourceFiles = new Set(
-    sideInput.files.filter((file) => file.kind === "source").map((file) => file.path),
-  )
-  const hasExports = Object.hasOwn(manifest, "exports")
-  const exported = hasExports ? exportsMap(manifest.exports) : undefined
-  if (hasExports && !exported) return undefined
-  const candidates =
+}
+
+function manifestCandidates(
+  manifest: Record<string, unknown>,
+  exported: Map<string, unknown> | undefined,
+): Map<string, unknown> {
+  return (
     exported ??
     new Map([
       [
@@ -202,22 +192,46 @@ function parseManifest(
         manifest.types ?? manifest.typings ?? manifest.source ?? manifest.module ?? manifest.main,
       ],
     ])
-  const manifestPinKey =
-    exported !== undefined
-      ? "exports"
-      : (["types", "typings", "source", "module", "main"].find(
-          (key) => typeof manifest[key] === "string",
-        ) ?? "exports")
+  )
+}
+
+function manifestPinKey(
+  manifest: Record<string, unknown>,
+  exported: Map<string, unknown> | undefined,
+) {
+  if (exported !== undefined) return "exports"
+  return (
+    ["types", "typings", "source", "module", "main"].find(
+      (key) => typeof manifest[key] === "string",
+    ) ?? "exports"
+  )
+}
+
+function entriesForManifest(
+  input: TypeScriptSurfaceInput,
+  side: TypeScriptSurfaceSide,
+  sideInput: TypeScriptSurfaceSideInput,
+  manifestPath: string,
+  text: string,
+  name: string,
+  root: string,
+  manifest: Record<string, unknown>,
+  exported: Map<string, unknown> | undefined,
+): Map<string, ParsedTypeScriptEntry> {
+  const sourceFiles = new Set(
+    sideInput.files.filter((file) => file.kind === "source").map((file) => file.path),
+  )
+  const candidates = manifestCandidates(manifest, exported)
+  const defaultPinKey = manifestPinKey(manifest, exported)
   const entries = new Map<string, ParsedTypeScriptEntry>()
   for (const [subpath, value] of candidates) {
     const targets = candidateTargets(value)
-    const pinKey = subpath === "." ? manifestPinKey : subpath
-    const pin = pinFor(input, side, manifestPath, text, pinKey)
+    const pin = pinFor(input, side, manifestPath, text, subpath === "." ? defaultPinKey : subpath)
     const wildcard = expandPattern(subpath, targets, root, sourceFiles)
     if (wildcard.length > 0) {
       for (const match of wildcard)
         entries.set(match.subpath, {
-          packageName: manifest.name,
+          packageName: name,
           manifestPath,
           subpath: match.subpath,
           targetPath: match.targetPath,
@@ -229,14 +243,110 @@ function parseManifest(
       .map((target) => resolvedTarget(root, target, sourceFiles))
       .find((target) => target !== undefined)
     entries.set(subpath, {
-      packageName: manifest.name,
+      packageName: name,
       manifestPath,
       subpath,
       targetPath,
       pin,
     })
   }
-  return { name: manifest.name, root, manifestPath, entries }
+  return entries
+}
+
+function parseManifest(
+  input: TypeScriptSurfaceInput,
+  side: TypeScriptSurfaceSide,
+  sideInput: TypeScriptSurfaceSideInput,
+  manifestPath: string,
+  text: string,
+): ParsedTypeScriptPackage | undefined {
+  const manifest = parseManifestText(text)
+  const name = manifest?.name
+  if (!manifest || typeof name !== "string" || name.length === 0) return undefined
+  const root = dirname(manifestPath)
+  const hasExports = Object.hasOwn(manifest, "exports")
+  const exported = hasExports ? exportsMap(manifest.exports) : undefined
+  if (hasExports && !exported) return undefined
+  const entries = entriesForManifest(
+    input,
+    side,
+    sideInput,
+    manifestPath,
+    text,
+    name,
+    root,
+    manifest,
+    exported,
+  )
+  return { name, root, manifestPath, entries }
+}
+
+function isManifestFile(file: TypeScriptSurfaceSideInput["files"][number]): boolean {
+  return (
+    file.kind === "package" || file.path === "package.json" || file.path.endsWith("/package.json")
+  )
+}
+
+interface PackageSideState {
+  packages: Map<string, ParsedTypeScriptPackage>
+  gaps: TypeScriptSurfaceGap[]
+  duplicateNames: Set<string>
+}
+
+function rejectDuplicateName(
+  state: PackageSideState,
+  parsed: ParsedTypeScriptPackage,
+  side: TypeScriptSurfaceSide,
+  path: string,
+): boolean {
+  if (state.duplicateNames.has(parsed.name)) {
+    state.gaps.push({ code: "manifest-invalid", side, path })
+    return true
+  }
+  const sameName = [...state.packages.values()].find((pkg) => pkg.name === parsed.name)
+  if (!sameName) return false
+  state.packages.delete(sameName.root)
+  state.duplicateNames.add(parsed.name)
+  state.gaps.push({ code: "manifest-invalid", side, path: sameName.manifestPath })
+  state.gaps.push({ code: "manifest-invalid", side, path })
+  return true
+}
+
+function addParsedPackage(
+  state: PackageSideState,
+  parsed: ParsedTypeScriptPackage,
+  side: TypeScriptSurfaceSide,
+  path: string,
+): void {
+  if (rejectDuplicateName(state, parsed, side, path)) return
+  if (state.packages.has(parsed.root)) {
+    state.gaps.push({ code: "manifest-invalid", side, path })
+    return
+  }
+  state.packages.set(parsed.root, parsed)
+  addEntryGaps(state.gaps, parsed, side, path)
+}
+
+function addEntryGaps(
+  gaps: TypeScriptSurfaceGap[],
+  parsed: ParsedTypeScriptPackage,
+  side: TypeScriptSurfaceSide,
+  path: string,
+): void {
+  for (const entry of parsed.entries.values()) {
+    if (!entry.targetPath) gaps.push({ code: "entry-unresolved", side, path, entry: entry.subpath })
+  }
+  if (parsed.entries.size === 0) gaps.push({ code: "entry-unresolved", side, path, entry: "." })
+}
+
+function addOmittedPackageGaps(
+  gaps: TypeScriptSurfaceGap[],
+  sideInput: TypeScriptSurfaceSideInput,
+  side: TypeScriptSurfaceSide,
+): void {
+  for (const missing of sideInput.omittedFiles)
+    if (missing.kind === "package")
+      gaps.push({ code: "input-unavailable", side, path: missing.path })
 }
 
 export function readTypeScriptPackageSide(
@@ -246,47 +356,17 @@ export function readTypeScriptPackageSide(
   const sideInput = input[side]
   const packages = new Map<string, ParsedTypeScriptPackage>()
   const gaps: TypeScriptSurfaceGap[] = []
-  const duplicateNames = new Set<string>()
+  const state = { packages, gaps, duplicateNames: new Set<string>() }
   for (const file of sideInput.files) {
-    if (
-      file.kind !== "package" &&
-      file.path !== "package.json" &&
-      !file.path.endsWith("/package.json")
-    )
-      continue
+    if (!isManifestFile(file)) continue
     const parsed = parseManifest(input, side, sideInput, file.path, file.text)
     if (!parsed) {
       gaps.push({ code: "manifest-invalid", side, path: file.path })
       continue
     }
-    if (duplicateNames.has(parsed.name)) {
-      gaps.push({ code: "manifest-invalid", side, path: file.path })
-      continue
-    }
-    const sameName = [...packages.values()].find((pkg) => pkg.name === parsed.name)
-    if (sameName) {
-      packages.delete(sameName.root)
-      duplicateNames.add(parsed.name)
-      gaps.push({ code: "manifest-invalid", side, path: sameName.manifestPath })
-      gaps.push({ code: "manifest-invalid", side, path: file.path })
-      continue
-    }
-    if (packages.has(parsed.root)) {
-      gaps.push({ code: "manifest-invalid", side, path: file.path })
-      continue
-    }
-    packages.set(parsed.root, parsed)
-    for (const entry of parsed.entries.values()) {
-      if (!entry.targetPath)
-        gaps.push({ code: "entry-unresolved", side, path: file.path, entry: entry.subpath })
-    }
-    if (parsed.entries.size === 0)
-      gaps.push({ code: "entry-unresolved", side, path: file.path, entry: "." })
+    addParsedPackage(state, parsed, side, file.path)
   }
-  for (const missing of sideInput.omittedFiles) {
-    if (missing.kind === "package")
-      gaps.push({ code: "input-unavailable", side, path: missing.path })
-  }
+  addOmittedPackageGaps(gaps, sideInput, side)
   if (packages.size === 0 && sideInput.files.every((file) => file.kind !== "package"))
     gaps.push({ code: "entry-unresolved", side })
   return { side, revision: sideInput.revision, packages, gaps }

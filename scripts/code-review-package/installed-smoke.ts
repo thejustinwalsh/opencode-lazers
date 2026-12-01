@@ -21,8 +21,57 @@ import {
   TYPESCRIPT_SURFACE_VERSION,
   type TypeScriptSurfaceReader,
 } from "opencode-lazers/code-review/typescript-surface"
+import {
+  analyzeTypeScriptReviewComparison,
+  TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
+  TYPESCRIPT_REVIEW_TOOL,
+  type TypeScriptSurfaceReader as TypeScriptReviewReader,
+} from "opencode-lazers/code-review/typescript"
 
 export const installedSmokePath = fileURLToPath(import.meta.url)
+
+function capturedTypeScriptReader(
+  comparisonID: string,
+  files: { base: Record<string, string>; head: Record<string, string> },
+): TypeScriptSurfaceReader {
+  return {
+    async readComparison() {
+      return {
+        comparisonID,
+        baseRevision: "installed-base",
+        headRevision: "installed-head",
+      }
+    },
+    async readInventory(id, side) {
+      return {
+        comparisonID: id,
+        side,
+        revision: side === "base" ? "installed-base" : "installed-head",
+        complete: true,
+        files: Object.keys(files[side]).map((path) => ({
+          path,
+          kind: path.endsWith("/package.json")
+            ? ("package" as const)
+            : path.endsWith("tsconfig.json")
+              ? ("config" as const)
+              : ("source" as const),
+        })),
+      }
+    },
+    async readText(id, side, path) {
+      const text = files[side][path]
+      return text === undefined
+        ? undefined
+        : {
+            comparisonID: id,
+            side,
+            revision: side === "base" ? "installed-base" : "installed-head",
+            path,
+            text,
+          }
+    },
+  }
+}
 
 function requireAnalysis(condition: unknown, producer: string): asserts condition {
   if (!condition) throw new Error(`Installed ${producer} analysis failed`)
@@ -121,41 +170,10 @@ async function checkTypeScriptSurface(): Promise<void> {
     }),
     "packages/demo/src/index.ts": "export function value(input: string): string { return input }\n",
   }
-  const files = { base: baseFiles, head: headFiles }
-  const comparisonID = "installed-typescript-surface"
-  const reader: TypeScriptSurfaceReader = {
-    async readComparison() {
-      return {
-        comparisonID,
-        baseRevision: "installed-base",
-        headRevision: "installed-head",
-      }
-    },
-    async readInventory(id, side) {
-      return {
-        comparisonID: id,
-        side,
-        revision: side === "base" ? "installed-base" : "installed-head",
-        complete: true,
-        files: Object.keys(files[side]).map((path) => ({
-          path,
-          kind: path.endsWith("/package.json") ? ("package" as const) : ("source" as const),
-        })),
-      }
-    },
-    async readText(id, side, path) {
-      const text = files[side][path]
-      return text === undefined
-        ? undefined
-        : {
-            comparisonID: id,
-            side,
-            revision: side === "base" ? "installed-base" : "installed-head",
-            path,
-            text,
-          }
-    },
-  }
+  const reader = capturedTypeScriptReader("installed-typescript-surface", {
+    base: baseFiles,
+    head: headFiles,
+  })
   const result = await analyzeTypeScriptSurfaceComparison(reader)
   requireAnalysis(
     TYPESCRIPT_SURFACE_TOOL.version === TYPESCRIPT_SURFACE_VERSION,
@@ -176,6 +194,85 @@ async function checkTypeScriptSurface(): Promise<void> {
   )
   requireAnalysis(!("diagnostics" in result) && !("callers" in result), "TypeScript surface scope")
   requireAnalysis(!JSON.stringify(result).includes("input: number"), "TypeScript surface privacy")
+}
+
+async function checkTypeScriptReview(): Promise<void> {
+  const config = JSON.stringify({
+    compilerOptions: {
+      strict: true,
+      module: "ESNext",
+      moduleResolution: "Bundler",
+    },
+    include: ["src/**/*.ts"],
+  })
+  const packageManifest = JSON.stringify({
+    name: "@installed/review",
+    exports: { ".": "./src/index.ts" },
+  })
+  const baseFiles: Record<string, string> = {
+    "packages/demo/package.json": packageManifest,
+    "packages/demo/tsconfig.json": config,
+    "packages/demo/src/index.ts":
+      "export function total(value: number, fee: number): number { return value + fee }\n",
+    "packages/demo/src/cart.ts":
+      'import { total } from "@installed/review";\nexport function cartTotal(value: number): number { return total(value, 1) }\n',
+    "packages/demo/src/invoice.ts":
+      'import { total } from "@installed/review";\nexport function invoiceTotal(value: number): number { return total(value, 1) }\n',
+  }
+  const headFiles: Record<string, string> = {
+    ...baseFiles,
+    "packages/demo/src/index.ts":
+      "export function total(value: number, fee: number, taxable: boolean): number { return value + fee + Number(taxable) }\n",
+    "packages/demo/src/cart.ts":
+      'import { total } from "@installed/review";\nexport function cartTotal(value: number): number { return total(value, 1, false) }\n',
+  }
+  const reader: TypeScriptReviewReader = capturedTypeScriptReader("installed-typescript-review", {
+    base: baseFiles,
+    head: headFiles,
+  })
+  const result = await analyzeTypeScriptReviewComparison(reader)
+  requireAnalysis(
+    TYPESCRIPT_REVIEW_TOOL.version === TYPESCRIPT_LANGUAGE_SERVICE_VERSION &&
+      TYPESCRIPT_LANGUAGE_SERVICE_VERSION === "5.9.3",
+    "TypeScript language service",
+  )
+  requireAnalysis(result.status === "complete", "TypeScript review")
+  requireAnalysis(
+    result.surface.some(
+      (fact) =>
+        fact.change === "signature-changed" &&
+        fact.name === "total" &&
+        fact.pin.path === "packages/demo/src/index.ts",
+    ),
+    "TypeScript API signature",
+  )
+  requireAnalysis(
+    result.callers.some(
+      (fact) =>
+        fact.change === "caller-changed" &&
+        fact.provenance === "language-service" &&
+        fact.pin.path === "packages/demo/src/cart.ts",
+    ),
+    "TypeScript resolved caller",
+  )
+  requireAnalysis(
+    result.callers.some(
+      (fact) =>
+        fact.change === "caller-unchanged" &&
+        fact.provenance === "language-service" &&
+        fact.pin.path === "packages/demo/src/invoice.ts",
+    ),
+    "TypeScript unchanged caller",
+  )
+  requireAnalysis(
+    result.diagnostics.some(
+      (fact) =>
+        fact.compilerCode === 2554 &&
+        fact.pin.side === "head" &&
+        fact.pin.path === "packages/demo/src/invoice.ts",
+    ),
+    "TypeScript introduced diagnostic",
+  )
 }
 
 async function probeSymbols(
@@ -360,6 +457,7 @@ export async function runInstalledSmoke(): Promise<void> {
   await checkStructural()
   await checkSymbols()
   await checkTypeScriptSurface()
+  await checkTypeScriptReview()
   await checkCccc()
   await checkJscpd()
   await checkGitleaks()

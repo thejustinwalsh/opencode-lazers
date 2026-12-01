@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { TYPESCRIPT_SURFACE_VERSION } from "../../src/code-review/providers/typescript/types.ts"
+import {
+  TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
+  TYPESCRIPT_SURFACE_VERSION,
+} from "../../src/code-review/providers/typescript/types.ts"
 import {
   assertReviewPackageFiles,
   reviewPackageFiles,
@@ -23,7 +26,7 @@ test("TypeScript surface export includes its shared Tree-sitter worker and WASM 
   expect(manifest.exports["./code-review/typescript-surface"]?.default).toBe(
     "./dist/code-review-typescript-surface.js",
   )
-  expect(manifest.dependencies["typescript-ls"]).toBeUndefined()
+  expect(manifest.dependencies["typescript-ls"]).toBe("npm:typescript@5.9.3")
   expect(producer).toEqual({
     specifier: "opencode-lazers/code-review/typescript-surface",
     version: TYPESCRIPT_SURFACE_VERSION,
@@ -35,6 +38,29 @@ test("TypeScript surface export includes its shared Tree-sitter worker and WASM 
       "dist/tree-sitter-tsx.wasm",
       "dist/tree-sitter-javascript.wasm",
     ],
+  })
+})
+
+test("TypeScript language-service export packages its hosted worker", async () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url))
+  const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+    exports: Record<string, { default?: string }>
+    dependencies: Record<string, string>
+  }
+  const producer = reviewProducers.find(
+    ({ specifier }) => specifier === "opencode-lazers/code-review/typescript",
+  )
+
+  expect(manifest.exports["./code-review/typescript"]?.default).toBe(
+    "./dist/code-review-typescript.js",
+  )
+  expect(manifest.dependencies["typescript-ls"]).toBe("npm:typescript@5.9.3")
+  expect(producer).toEqual({
+    specifier: "opencode-lazers/code-review/typescript",
+    version: TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
+    api: "dist/code-review-typescript.js",
+    workers: ["dist/code-review-typescript-worker.js"],
+    assets: [],
   })
 })
 
