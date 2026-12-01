@@ -27,6 +27,7 @@ import {
   workingTreeIdentity,
   writeCheckReceipt,
 } from "./artifacts.ts"
+import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 import { protectedPaths, scopeReportEmpty, type ScopeReport } from "./scope.ts"
 import { FALLOW_CHECK_ID } from "./fallow-check.ts"
@@ -56,6 +57,7 @@ import {
   recordCandidateArtifact,
   recoverCandidatePublication,
 } from "./candidate-publication.ts"
+import { verificationReviewHead } from "./verification-target.ts"
 
 /** What `VerificationCandidate` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationCandidateDeps = {
@@ -562,13 +564,12 @@ export class VerificationCandidate {
   /** The recorded artifact as `commitArtifact` describes it, whatever the workspace holds now. */
   private async recordedCandidate(plan: PlanRow, attempt: AttemptRow) {
     const commit = attempt.artifact!
+    const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
     const scopeBase = await reviewedScopeBase(
       attempt.workspace,
       attempt.base_commit,
       commit,
-      this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
-        ? undefined
-        : await gitAsync(this.store.planGitDirectory(plan.id), ["rev-parse", "HEAD"]),
+      reviewedHead,
     )
     const changed = await gitAsync(attempt.workspace, [
       "diff",
@@ -578,7 +579,10 @@ export class VerificationCandidate {
       scopeBase,
       commit,
     ])
-    return { commit, identity: commit, scopeBase, paths: changed.split("\0").filter(Boolean) }
+    const paths = changed.split("\0").filter(Boolean)
+    const violations = protectedPaths(paths, this.store.effectiveScope(attempt.task_id))
+    if (violations.length) throw new ArtifactScopeViolation(violations)
+    return { commit, identity: commit, scopeBase, paths }
   }
   /** Commits the attempt's workspace as the candidate artifact; undefined when verification must stop. */
   async commitVerificationCandidate(
@@ -595,18 +599,18 @@ export class VerificationCandidate {
         const recorded = await this.recordedCandidate(plan, attempt)
         return verificationCurrent() ? recorded : undefined
       }
-      const homeDirectory = this.store.planGitDirectory(plan.id)
       const head = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
       const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       const checkedCandidate = this.candidateAlreadyChecked(plan, attempt, proposal, head, repairID)
       const retainFixes =
         (preparation === "prepared" || checkedCandidate) && this.preparationAllowed(attempt)
+      const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
       const artifact = await commitArtifact(
         attempt.workspace,
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         !isHome || retainFixes,
-        !isHome ? await gitAsync(homeDirectory, ["rev-parse", "HEAD"]) : undefined,
+        reviewedHead,
       )
       if (!verificationCurrent()) return undefined
       // Publish the private snapshot before starting checks. Recreating
@@ -617,28 +621,12 @@ export class VerificationCandidate {
       return artifact
     } catch (error) {
       if (!verificationCurrent()) return undefined
+      if (error instanceof VerificationReviewBasisError || error instanceof ArtifactScopeViolation)
+        throw error
       try {
-        this.progress.recordAttemptOutcome(
-          attempt.id,
-          error instanceof ArtifactScopeViolation ? "artifact-scope-violation" : "artifact-error",
-          errorText(error),
-        )
+        this.progress.recordAttemptOutcome(attempt.id, "artifact-error", errorText(error))
       } catch {
         // The task state machine remains authoritative if annotation storage is unavailable.
-      }
-      if (error instanceof ArtifactScopeViolation) {
-        this.store.fenced(this.owner, fence, () => {
-          this.store.record(plan.id, attempt.task_id, "SCOPE_DECISION_REQUIRED", {
-            attemptID: attempt.id,
-            workspace: attempt.workspace,
-            baseCommit: attempt.base_commit,
-            kind: "protected",
-            paths: error.paths,
-            reason: error.message,
-          })
-          this.hold(plan, error.message, ["amend-scope", "audit", "reconcile", "cancel"])
-        })
-        return undefined
       }
       this.failAttempt(plan, attempt, errorText(error))
       return undefined
@@ -861,17 +849,16 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
   ): Promise<Awaited<ReturnType<typeof commitArtifact>> | undefined> {
     try {
-      const homeDirectory = this.store.planGitDirectory(plan.id)
-      const isHome = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace)
       // Capture automatic fixes in the delivered source; cleanliness is not a pass/fail condition.
       if (await artifactUnchanged(attempt.workspace, artifact.commit)) return artifact
       const previousHead = await gitAsync(attempt.workspace, ["rev-parse", "HEAD"])
+      const reviewedHead = await verificationReviewHead(this.core, plan.id, attempt)
       const updated = await commitArtifact(
         attempt.workspace,
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         true,
-        !isHome ? await gitAsync(homeDirectory, ["rev-parse", "HEAD"]) : undefined,
+        reviewedHead,
       )
       if (!verificationCurrent()) return undefined
       await publishCandidate(
@@ -886,6 +873,7 @@ export class VerificationCandidate {
       // Anything but the commit its checks passed on is checked first.
       return updated.commit !== artifact.commit ? undefined : updated
     } catch (error) {
+      if (error instanceof VerificationReviewBasisError) throw error
       this.hold(plan, errorText(error))
       return undefined
     }
@@ -910,13 +898,12 @@ export class VerificationCandidate {
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         true,
-        isHome
-          ? undefined
-          : await gitAsync(this.store.planGitDirectory(plan.id), ["rev-parse", "HEAD"]),
+        await verificationReviewHead(this.core, plan.id, attempt),
       )
       if (commit !== head) await gitAsync(attempt.workspace, ["update-ref", "HEAD", commit, head])
       return commit === artifact.commit ? undefined : commit
     } catch (error) {
+      if (error instanceof VerificationReviewBasisError) throw error
       // The files stay in the workspace; the attempt says why the repair does not start from them.
       try {
         this.progress.recordAttemptOutcome(attempt.id, "artifact-error", errorText(error))

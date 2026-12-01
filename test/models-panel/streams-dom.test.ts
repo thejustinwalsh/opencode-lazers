@@ -178,6 +178,19 @@ test("Dashboard mounts full Models without a session and scopes reads and source
   expect(assignments()?.getAttribute("aria-selected")).toBe("true")
 })
 
+test("an observation-only Models scope refreshes views without reporting a write failure", async () => {
+  const { host, root } = mount({ dashboard: true, canConfigure: false })
+  const refresh = () => root.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')
+  await until(
+    () => Boolean(host.lastOpen("models.view") && refresh() && !refresh()?.disabled),
+    "read-only Models ready",
+  )
+  click(refresh()!)
+  await settle()
+  expect(host.sourceCalls.filter((call) => call.method === "refreshSources")).toEqual([])
+  expect(text(root)).not.toContain("Select a loaded checkout first.")
+})
+
 test("agent assignment preference selects the exact native agent and returns its identity", async () => {
   const { host, root } = mount({
     preferences: { tab: "assignments", assignmentAgentID: "auditor" },

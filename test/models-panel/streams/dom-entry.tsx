@@ -247,6 +247,7 @@ export function harness(
     /** Answers the opens of these sources only after `answer()`: a slow stream. */
     lateSources?: string[]
     dashboard?: boolean
+    canConfigure?: boolean
   } = {},
 ) {
   let data = options.data ?? story.initial
@@ -420,6 +421,7 @@ export function harness(
               active={active}
               connected={() => true}
               target={() => ({ kind: "all" })}
+              canConfigure={() => options.canConfigure ?? true}
               settingsOwner={() => {
                 ownerRevision()
                 return { operator: { ...operator }, projectID: PROJECT.id }

@@ -21,6 +21,7 @@ import { withTestHangGuard } from "./test-hang-guard.ts"
 import { shellParts } from "./test-progress/bun-command.ts"
 import { bunFailureOutput } from "./test-progress/failure-output.ts"
 import type { VerificationDeadlineReceipt } from "./verification-timeout.ts"
+import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
 import { protectedPaths, type ScopeGuard } from "./scope.ts"
 import type { TaskProposal } from "../task.ts"
 import type { FallowReviewResult } from "../audit/review.ts"
@@ -413,11 +414,20 @@ export class ArtifactScopeViolation extends Error {
 }
 
 async function singleMergeBase(directory: string, left: string, right: string): Promise<string> {
-  const bases = (await gitAsync(directory, ["merge-base", "--all", left, right]))
-    .split(/\s+/)
-    .filter(Boolean)
+  let output: string
+  try {
+    output = await gitAsync(directory, ["merge-base", "--all", left, right])
+  } catch (error) {
+    throw new VerificationReviewBasisError(
+      `Cannot safely determine a merge base for ${left} and ${right}`,
+      { cause: error },
+    )
+  }
+  const bases = output.split(/\s+/).filter(Boolean)
   if (bases.length !== 1 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(bases[0] ?? ""))
-    throw new Error(`Cannot safely determine a unique merge base for ${left} and ${right}`)
+    throw new VerificationReviewBasisError(
+      `Cannot safely determine a unique merge base for ${left} and ${right}`,
+    )
   return bases[0]!
 }
 
@@ -434,16 +444,27 @@ async function mergedScopeTree(
     merged = await gitAsync(directory, ["merge-tree", "--write-tree", base, incorporated])
   } catch (error) {
     const detail = error instanceof Error ? error.message : "unknown"
-    throw new Error(
+    throw new VerificationReviewBasisError(
       `Cannot safely construct a conflict-free reviewed artifact baseline: ${detail.slice(0, 1500)}`,
       { cause: error },
     )
   }
   const tree = merged.trim()
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tree))
-    throw new Error("Git did not return a tree for the reviewed artifact baseline")
-  if ((await gitAsync(directory, ["cat-file", "-t", tree])) !== "tree")
-    throw new Error("Git did not return a tree for the reviewed artifact baseline")
+    throw new VerificationReviewBasisError(
+      "Git did not return a tree for the reviewed artifact baseline",
+    )
+  try {
+    if ((await gitAsync(directory, ["cat-file", "-t", tree])) !== "tree")
+      throw new VerificationReviewBasisError(
+        "Git did not return a tree for the reviewed artifact baseline",
+      )
+  } catch (error) {
+    if (error instanceof VerificationReviewBasisError) throw error
+    throw new VerificationReviewBasisError("Could not read the reviewed artifact baseline tree", {
+      cause: error,
+    })
+  }
   return tree
 }
 

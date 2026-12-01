@@ -1,4 +1,4 @@
-import type { FlowModel } from "../radar/flow-model.ts"
+import type { FlowModel } from "../../src/radar/flow-model.ts"
 
 /** Invented records, never connected to project data. */
 export const previewFlow: FlowModel = {

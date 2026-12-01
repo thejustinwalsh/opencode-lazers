@@ -8,8 +8,9 @@ import type {
 } from "@opencode/plugin/gui"
 import { createRoot, createSignal } from "solid-js"
 import { render } from "solid-js/web"
-import { setupDashboard } from "../../src/dashboard/registration.tsx"
-import { Dashboard, type DashboardContext } from "../../src/dashboard/context.ts"
+import { registerDashboardLauncher } from "../../src/dashboard/registration.tsx"
+import { createDashboardContext } from "../../src/dashboard/context.ts"
+import { DashboardPreview } from "./preview-shell.tsx"
 import { sourceRef } from "../../src/streams/source.ts"
 import { detailsPaneStyles } from "../../src/details-pane.css.ts"
 import radarStyles from "../../src/radar/panel.css?inline"
@@ -21,7 +22,6 @@ export function mountDashboard(container: HTMLElement, baselineCss?: string) {
   let unmount: (() => void) | undefined
   let command!: CommandEntry
   let titlebar!: TitlebarEntry
-  let dashboard!: DashboardContext
   const lifetime = new AbortController()
   const [client, replaceClient] = createSignal<unknown>()
   const counts = { opens: 0, closes: 0 }
@@ -61,26 +61,26 @@ export function mountDashboard(container: HTMLElement, baselineCss?: string) {
       </svg>
     ),
   }
+  const preferences = { split: 55, selected: "one", detailOpen: false, detailSize: 0.4, flow: null }
+  const dashboard = createDashboardContext({
+    client: () => client() as SetupContext<unknown>["client"],
+    signal: lifetime.signal,
+    preferences,
+  })
   const dispose = createRoot((dispose) => {
-    setupDashboard({
-      add: (kind: unknown, value: unknown) => {
-        if (kind === Command) command = value as CommandEntry
-        if (kind === TitlebarItem) titlebar = value as TitlebarEntry
-        if (kind === Style) styles.textContent += baselineCss ?? String(value)
-      },
-      dialogs: { open },
-      ui,
-      get client() {
-        return client()
-      },
-      signal: lifetime.signal,
-      provide: (kind: unknown, value: DashboardContext) => {
-        if (kind === Dashboard) dashboard = value
-      },
-      get sessions() {
-        throw new Error("Dashboard must not request a session")
-      },
-    } as unknown as SetupContext<unknown>)
+    registerDashboardLauncher(
+      {
+        add: (kind: unknown, value: unknown) => {
+          if (kind === Command) command = value as CommandEntry
+          if (kind === TitlebarItem) titlebar = value as TitlebarEntry
+          if (kind === Style) styles.textContent += baselineCss ?? String(value)
+        },
+        dialogs: { open },
+        ui,
+      } as unknown as SetupContext<unknown>,
+      "Sample data",
+      () => <DashboardPreview ui={ui as Ui} preferences={preferences} />,
+    )
     return dispose
   })
   return {

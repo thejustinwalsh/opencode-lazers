@@ -3,8 +3,7 @@ import { createMemo, createSignal, type Accessor } from "solid-js"
 import { unwrap } from "solid-js/store"
 import type { DashboardContext } from "../dashboard/context.ts"
 import type { OperatorScope } from "../projects/operator-access.ts"
-import { Streams } from "../streams/contract.ts"
-import { readWindow, rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
+import { readWindow } from "../streams/gui.ts"
 import { Tasks, type TaskStartSource, type TaskStartSourceRequired } from "./contract.ts"
 import { taskChanges } from "./events.ts"
 import { initialTaskView, type TaskContext } from "./panel.tsx"
@@ -120,20 +119,8 @@ export function createDashboardTasksBinding(input: {
         if (binding.key() !== key || !input.visible())
           throw new Error("The Dashboard connection changed")
       }
-      const rpc = value.client.rpc(Streams)
       const transport = (lifetime: AbortSignal) =>
-        rpcStreamsTransport(
-          () =>
-            ({
-              ...rpc,
-              open: (
-                request: Parameters<StreamsRpc["open"]>[0],
-                options: Parameters<StreamsRpc["open"]>[1],
-              ) => rpc.openOperator({ ...request, target: value.scope.target }, options),
-            }) as unknown as StreamsRpc,
-          lifetime,
-          value.observationDirectory ? { location: { directory: value.observationDirectory } } : {},
-        )
+        input.dashboard.sources.transport(value.scope.target, lifetime)
       const streams = transport(signal)
       return {
         key,
@@ -158,19 +145,24 @@ export function createDashboardTasksBinding(input: {
           if (!row) throw new Error("Task is not available in this Dashboard scope")
           const target = input.dashboard.navigation.targetForRow(value.scope, row)
           const start = (source?: TaskStartSource) =>
-            input.dashboard.navigation.withOwner(target, (client, options) => {
-              assertStart()
-              if (unwrap(client) !== value.client) throw new Error("The server connection changed")
-              return client.rpc(Tasks).startOperator(
-                {
-                  target: { ...target, directory: String(row.project_directory) },
-                  taskID: request.taskID,
-                  revision: request.revision,
-                  ...(source ? { source } : {}),
-                },
-                { ...options, signal: AbortSignal.any([signal, startSignal, options.signal]) },
-              )
-            })
+            input.dashboard.navigation.withOwner(
+              target,
+              (client, options) => {
+                assertStart()
+                if (unwrap(client) !== value.client)
+                  throw new Error("The server connection changed")
+                return client.rpc(Tasks).startOperator(
+                  {
+                    target: { ...target, directory: String(row.project_directory) },
+                    taskID: request.taskID,
+                    revision: request.revision,
+                    ...(source ? { source } : {}),
+                  },
+                  { ...options, signal: AbortSignal.any([signal, startSignal, options.signal]) },
+                )
+              },
+              AbortSignal.any([signal, startSignal]),
+            )
           const result = await start()
           assertStart()
           if (result.status !== "source_required") return result

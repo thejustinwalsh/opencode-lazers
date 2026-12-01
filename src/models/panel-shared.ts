@@ -3,7 +3,7 @@ import type { SetupContext } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import type { ModelDecisionTaskKind } from "./decision-contract.ts"
 
-const Preference = Schema.Struct({
+export const ModelsPreferenceSchema = Schema.Struct({
   tab: Schema.Literals(["compare", "assignments"]),
   assignmentAgentID: Schema.optional(Schema.NullOr(Schema.String)),
   persona: Schema.NullOr(Schema.Literals(["ui", "systems", "small-refactoring"])),
@@ -37,7 +37,7 @@ const Preference = Schema.Struct({
   topScroll: Schema.Number,
   inspectorScroll: Schema.Number,
 })
-const initial: typeof Preference.Type = {
+const initial: typeof ModelsPreferenceSchema.Type = {
   tab: "compare",
   persona: null,
   taskKind: null,
@@ -50,14 +50,15 @@ const initial: typeof Preference.Type = {
 }
 
 export const modelsStores = {
-  modelsView: Store.session(Schema.Struct({ projects: Schema.Record(Schema.String, Preference) }), {
-    projects: {},
-  }),
+  modelsView: Store.session(
+    Schema.Struct({ projects: Schema.Record(Schema.String, ModelsPreferenceSchema) }),
+    { projects: {} },
+  ),
 }
 
 export type ModelsContext = SetupContext<{ stores: typeof modelsStores }>
 export type Tab = "compare" | "assignments"
-export type ModelsPreference = typeof Preference.Type
+export type ModelsPreference = typeof ModelsPreferenceSchema.Type
 export const modelsInitialPreference = initial
 const knownModelPersonaLabels: Record<string, string> = {
   ui: "UI",
