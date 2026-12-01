@@ -64,7 +64,7 @@ export const codeReviewCommentsSource = defineSource({
     ],
     newest: [
       { column: "created_at", direction: "desc" },
-      { column: "comment_id", direction: "asc" },
+      { column: "comment_id", direction: "desc" },
     ],
   },
   async authorize(input: CodeReviewCommentsFilter, context) {

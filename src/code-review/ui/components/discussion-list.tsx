@@ -190,7 +190,7 @@ export function DiscussionList(props: {
             merged.push(comment)
             known.add(comment.id)
           }
-        merged.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+        merged.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
         return merged
       })
       setCommentsHasMore(page.hasMore)
@@ -257,7 +257,7 @@ export function DiscussionList(props: {
           current.some((entry) => entry.id === comment.id)
             ? current
             : [comment, ...current].sort(
-                (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+                (a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id),
               ),
         )
     } catch (error) {
