@@ -78,11 +78,11 @@ export function taskNoticeBindings(db: Database, taskID: string, project: string
            AND r.kind IN ('owner-retargeted-queued-notice','retired-session-cleaned')) AS moved,
          EXISTS(SELECT 1 FROM runner_nodes n WHERE n.plan_id=o.plan_id AND n.task_id<>?1) AS shared
        FROM runner_nodes n JOIN runner_outbox o ON o.plan_id=n.plan_id
-       WHERE n.task_id=?1 ORDER BY o.rowid LIMIT 10001`,
+       WHERE n.task_id=?1 ORDER BY o.rowid LIMIT 129`,
     )
     .all(taskID)
   const targets = new Map<string, Set<string>>()
-  if (rows.length > 10000) return { targets, unresolved: true }
+  if (rows.length > 128) return { targets, unresolved: true }
   const notices = new Map(rows.map((row) => [row.id, row]))
   let unresolved = false
   for (const row of rows) {

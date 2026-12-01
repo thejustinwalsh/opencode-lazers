@@ -20,6 +20,10 @@ export type OwnedOperation = {
   // never a boundary within a shared/live session.
   reportChildren?: string[]
   reportOutcomes?: string[]
+  integrationReview?: {
+    id: string
+    inputs: Array<{ id: string; route: OwnedOperation["route"] }>
+  }
 }
 
 type NativeTotals = {
@@ -71,17 +75,13 @@ function snapshotMatches(messages: TranscriptMeasurement[], native: NativeTotals
   })
 }
 
-function historyIssues(messages: TranscriptMeasurement[], operation: OwnedOperation) {
-  if (operation.reportChildren)
-    return reportHistoryIssues(messages, operation.reportChildren, operation.reportOutcomes ?? [])
+function inputHistoryIssues(messages: TranscriptMeasurement[], operation: OwnedOperation) {
+  const review = operation.integrationReview
+  if (review) return reviewInputIssues(messages, review)
   const inputs = messages.filter((message) => message.type === "user")
   const issues: string[] = []
   if (inputs.length !== 1 || inputs[0]?.id !== operation.inputID)
     issues.push("Shared, reused or missing operation input history.")
-  if (messages.some((message) => !["user", "assistant", "idle"].includes(message.type)))
-    issues.push("Auxiliary, compacted or unsupported native history.")
-  if (messages.some((message) => message.retry || message.failed || message.unownedWork))
-    issues.push("Unmeasured failed provider retry or unowned tool/child work.")
   if (
     !operation.route ||
     messages.some(
@@ -93,6 +93,37 @@ function historyIssues(messages: TranscriptMeasurement[], operation: OwnedOperat
   return issues
 }
 
+function reviewInputIssues(
+  messages: TranscriptMeasurement[],
+  review: NonNullable<OwnedOperation["integrationReview"]>,
+) {
+  let index = 0
+  let route: OwnedOperation["route"] = null
+  for (const message of messages) {
+    if (message.type === "user") {
+      const input = review.inputs[index++]
+      if (input?.id !== message.id || message.integrationReviewID !== review.id)
+        return ["Unexpected or unowned native review input."]
+      route = input.route
+    } else if (
+      message.type === "assistant" &&
+      (!route || fingerprint(message.route) !== fingerprint(route))
+    )
+      return ["Missing or changed exact route for review input."]
+  }
+  return index === review.inputs.length && index > 0 ? [] : ["Missing native review input."]
+}
+
+function historyIssues(messages: TranscriptMeasurement[], operation: OwnedOperation) {
+  if (operation.reportChildren)
+    return reportHistoryIssues(messages, operation.reportChildren, operation.reportOutcomes ?? [])
+  const issues = inputHistoryIssues(messages, operation)
+  if (messages.some((message) => !["user", "assistant", "idle"].includes(message.type)))
+    issues.push("Auxiliary, compacted or unsupported native history.")
+  if (messages.some((message) => message.retry || message.failed || message.unownedWork))
+    issues.push("Unmeasured failed provider retry or unowned tool/child work.")
+  return issues
+}
 function reportHistoryIssues(
   messages: TranscriptMeasurement[],
   children: string[],
@@ -134,7 +165,7 @@ export function readOwnedOperation(db: Database, project: string, operation: Own
   const messages = db
     .query<{ measurement_json: string }, [string, string]>(
       `SELECT measurement_json FROM transcript_measurements
-     WHERE project_directory=? AND session_id=? ORDER BY ordinal LIMIT 10001`,
+     WHERE project_directory=? AND session_id=? ORDER BY ordinal LIMIT 513`,
     )
     .all(project, operation.sessionID)
     .map((row) => JSON.parse(row.measurement_json) as TranscriptMeasurement)
@@ -156,7 +187,7 @@ export function readOwnedOperation(db: Database, project: string, operation: Own
     messages.length !== transcript.messageCount
   )
     issues.push("Transcript projection is incomplete or compacted.")
-  if (messages.length > 10000) issues.push("Operation exceeds this bounded accounting read.")
+  if (messages.length > 512) issues.push("Operation exceeds this bounded accounting read.")
   if (!snapshotMatches(messages, native))
     issues.push("Missing categories or unreconciled auxiliary/failed usage.")
   return {

@@ -2,8 +2,9 @@ import type { TaskRepository } from "../../storage.ts"
 import type { ManagedUsageIndexReader } from "../../models/managed-usage-valuation.ts"
 import { valueOwnedOperation } from "../../models/operation-valuation.ts"
 import { readOwnedOperation } from "../../managed-usage/owned-operation.ts"
-import { saveSource, type SourceInput } from "./accounting-sources.ts"
+import { measurementUnchanged, saveSource, type SourceInput } from "./accounting-sources.ts"
 import { taskNoticeBindings } from "./accounting-notices.ts"
+import type { ownedTaskReviews } from "./accounting-review.ts"
 
 async function saveReportSource(
   repository: TaskRepository,
@@ -15,6 +16,7 @@ async function saveReportSource(
   signal: AbortSignal,
   at: number,
   outcomes?: string[],
+  marketStamp?: string,
 ) {
   const directory = repository.read(
     (db) =>
@@ -38,10 +40,12 @@ async function saveReportSource(
     },
     taskID,
     category: taskID ? "work" : "review",
+    ...(marketStamp === undefined ? {} : { marketStamp }),
   }
   const read = repository.read((db) =>
     readOwnedOperation(db, repository.projectDirectory, input.operation),
   )
+  if (measurementUnchanged(repository, projectKey, input, read.source)) return
   saveSource(repository, projectKey, input, await valueOwnedOperation(read, readIndex, signal), at)
 }
 
@@ -54,43 +58,32 @@ export async function refreshBuilderReportSources(
   readIndex: ManagedUsageIndexReader,
   signal: AbortSignal,
   at: number,
+  parents: Set<string>,
+  marketStamp: string,
 ) {
-  let after = ""
-  for (;;) {
-    const parents = repository.read((db) =>
+  for (const parent of parents) {
+    const children = repository.read((db) =>
       db
-        .query<{ parent_session_id: string }, [string, string]>(
-          `SELECT DISTINCT r.parent_session_id FROM gambit_builder_runs r
-       WHERE r.project_key=? AND r.parent_session_id>? AND EXISTS(
-         SELECT 1 FROM gambit_run_transitions t WHERE t.run_id=r.id AND t.to_state='creating')
-       ORDER BY r.parent_session_id LIMIT 100`,
-        )
-        .all(projectKey, after),
-    )
-    for (const parent of parents) {
-      const children = repository.read((db) =>
-        db
-          .query<{ session_id: string }, [string, string]>(
-            `SELECT r.session_id FROM gambit_builder_runs r WHERE r.project_key=? AND r.parent_session_id=?
+        .query<{ session_id: string }, [string, string]>(
+          `SELECT r.session_id FROM gambit_builder_runs r WHERE r.project_key=? AND r.parent_session_id=?
          AND EXISTS(SELECT 1 FROM gambit_run_transitions t WHERE t.run_id=r.id AND t.to_state='creating')
-         ORDER BY r.rowid LIMIT 10001`,
-          )
-          .all(projectKey, parent.parent_session_id)
-          .map((row) => row.session_id),
-      )
-      await saveReportSource(
-        repository,
-        projectKey,
-        parent.parent_session_id,
-        children,
-        null,
-        readIndex,
-        signal,
-        at,
-      )
-    }
-    if (parents.length < 100) return
-    after = parents.at(-1)!.parent_session_id
+         ORDER BY r.rowid LIMIT 513`,
+        )
+        .all(projectKey, parent)
+        .map((row) => row.session_id),
+    )
+    await saveReportSource(
+      repository,
+      projectKey,
+      parent,
+      children,
+      null,
+      readIndex,
+      signal,
+      at,
+      undefined,
+      marketStamp,
+    )
   }
 }
 
@@ -101,49 +94,44 @@ export async function refreshWorkerReportSources(
   readIndex: ManagedUsageIndexReader,
   signal: AbortSignal,
   at: number,
+  reviews: ReturnType<typeof ownedTaskReviews>["sessions"],
 ) {
   const { targets } = repository.read((db) =>
     taskNoticeBindings(db, taskID, repository.projectDirectory),
   )
-  let after = ""
-  for (;;) {
-    const parents = repository.read((db) =>
-      db
-        .query<{ parent_id: string }, [string, string]>(
-          `SELECT DISTINCT COALESCE(h.parent_session_id,p.owner) AS parent_id
+  const parents = repository.read((db) => {
+    const workers = db
+      .query<{ parent_id: string; session_id: string }, [string]>(
+        `SELECT COALESCE(h.parent_session_id,p.owner) AS parent_id,a.session_id
        FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
        LEFT JOIN host_session_state h ON h.project_directory=p.project_directory AND h.session_id=a.session_id
-       WHERE a.task_id=? AND COALESCE(h.parent_session_id,p.owner)>?
-       ORDER BY parent_id LIMIT 100`,
-        )
-        .all(taskID, after),
+       WHERE a.task_id=? ORDER BY a.rowid LIMIT 33`,
+      )
+      .all(taskID)
+    return Map.groupBy(
+      [
+        ...workers,
+        ...reviews.map(({ operation, parent }) => ({
+          parent_id: parent,
+          session_id: operation.sessionID,
+        })),
+      ],
+      (row) => row.parent_id,
     )
-    for (const parent of parents) {
-      const children = repository.read((db) =>
-        db
-          .query<{ session_id: string }, [string, string]>(
-            `SELECT a.session_id FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id
-         LEFT JOIN host_session_state h ON h.project_directory=p.project_directory AND h.session_id=a.session_id
-         WHERE a.task_id=? AND COALESCE(h.parent_session_id,p.owner)=? ORDER BY a.rowid LIMIT 10001`,
-          )
-          .all(taskID, parent.parent_id)
-          .map((row) => row.session_id),
-      )
-      await saveReportSource(
-        repository,
-        projectKey,
-        parent.parent_id,
-        children,
-        taskID,
-        readIndex,
-        signal,
-        at,
-        [...(targets.get(parent.parent_id) ?? [])],
-      )
-      targets.delete(parent.parent_id)
-    }
-    if (parents.length < 100) break
-    after = parents.at(-1)!.parent_id
+  })
+  for (const [parent, children] of parents) {
+    await saveReportSource(
+      repository,
+      projectKey,
+      parent,
+      [...new Set(children.map((row) => row.session_id))],
+      taskID,
+      readIndex,
+      signal,
+      at,
+      [...(targets.get(parent) ?? [])],
+    )
+    targets.delete(parent)
   }
   for (const [parent, outcomes] of targets)
     await saveReportSource(repository, projectKey, parent, [], taskID, readIndex, signal, at, [

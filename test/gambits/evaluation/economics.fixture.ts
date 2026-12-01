@@ -35,6 +35,7 @@ export function nativeMeasurements(
     parentID?: string | null
     directory?: string
     outcomeNotice?: OutcomeOwnership
+    review?: { id: string; inputs: string[]; wrongInput?: boolean }
   },
 ) {
   const model = {
@@ -89,8 +90,16 @@ export function nativeMeasurements(
         ]
       : []),
   ]
-  const page: unknown[] = reports.length
-    ? reports.flatMap((report, i) => [
+  const boundaries = options.review?.inputs.map((id) => ({
+    id,
+    type: "user",
+    metadata: {
+      lazersIntegrationReviewID: options.review?.wrongInput ? "foreign" : options.review?.id,
+    },
+  }))
+  const measuredBoundaries = reports.length ? reports : boundaries
+  const page: unknown[] = measuredBoundaries?.length
+    ? measuredBoundaries.flatMap((report, i) => [
         report,
         {
           ...step,
@@ -105,7 +114,7 @@ export function nativeMeasurements(
   if (options.shared)
     page.push({ id: `${inputID}-shared`, type: "user", text: "not retained either" })
   page.push({ id: `${sessionID}-idle`, type: "idle" })
-  const count = reports.length || 1
+  const count = measuredBoundaries?.length || 1
   repository.atomic((db) => {
     writeTranscriptPage(
       db,
@@ -119,11 +128,13 @@ export function nativeMeasurements(
       id: sessionID,
       projectID: "project",
       parentID: options.parentID === undefined ? "owner" : options.parentID,
-      agent: reports.length
-        ? "architect"
-        : options.builder
-          ? "gambit-builder"
-          : "lazers-implementor",
+      agent: options.review
+        ? "auditor"
+        : reports.length
+          ? "architect"
+          : options.builder
+            ? "gambit-builder"
+            : "lazers-implementor",
       title: "Owned input",
       directory: options.directory ?? repository.projectDirectory,
       archived: false,
@@ -370,10 +381,20 @@ export async function economicFixture(mode: EconomicMode = "cost") {
   }
   let index = quoteIndex()
   const readIndex: ManagedUsageIndexReader = async () => ({ index, freshness: "current" })
-  const reconcile = async () => {
-    // The real collector's cursor is bounded to 100 receipts, not bypassed with observeIn.
-    for (let i = 0; i < 2; i++)
-      await reconcileEvaluation(f.repository, f.projectKey, Date.now(), readIndex)
+  const reconcile = async (reader = readIndex) => {
+    for (let i = 0; i < 20; i++) {
+      await reconcileEvaluation(f.repository, f.projectKey, Date.now(), reader)
+      const pending = f.repository.read((db) =>
+        db
+          .query(
+            `SELECT 1 FROM gambit_evaluation_cursor WHERE project_key=? AND
+         (delivery_after<>0 OR builder_completed<>builder_revision)`,
+          )
+          .get(f.projectKey),
+      )
+      if (!pending) return
+    }
+    throw new Error("Fixture reconciliation did not finish")
   }
   return {
     ...f,

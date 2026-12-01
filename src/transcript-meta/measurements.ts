@@ -19,6 +19,7 @@ export type TranscriptMeasurement = {
   unownedWork: boolean
   reportChildID: string | null
   outcomeBinding?: string | null
+  integrationReviewID?: string
 }
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -42,7 +43,12 @@ const LOCAL_TOOLS = new Set([
   "lz-report-progress",
   "lz-query-tasks",
   "lz-inspect-trajectory",
+  "lz-inspect-plan",
+  "lz-fallow-report",
+  "lz-get-audit",
+  "lz-query-audits",
   "lz-read-gambit",
+  "lz-report-integration-review",
   "lz-source-search",
   "lz-source-expand",
 ])
@@ -94,6 +100,7 @@ export function transcriptMeasurement(raw: unknown, ordinal: number): Transcript
   if (typeof message.id !== "string" || typeof message.type !== "string") return null
   const step = transcriptStep(raw, ordinal)
   const content = Array.isArray(message.content) ? message.content.map(object) : []
+  const reviewID = object(message.metadata).lazersIntegrationReviewID
   return {
     id: message.id,
     type: message.type,
@@ -109,6 +116,9 @@ export function transcriptMeasurement(raw: unknown, ordinal: number): Transcript
     failed: Boolean(step?.errorType),
     unownedWork: content.some(unownedTool),
     ...syntheticBindings(message.id, message.type, message.metadata),
+    ...(message.type === "user" && typeof reviewID === "string" && reviewID.length <= 200
+      ? { integrationReviewID: reviewID }
+      : {}),
   }
 }
 

@@ -6,11 +6,13 @@ import type { DeliveryReceipt } from "../delivery/contract.ts"
 import type { Observation } from "./contract.ts"
 import { evaluateIn, observeIn } from "./records.ts"
 import type { ManagedUsageIndexReader } from "../../models/managed-usage-valuation.ts"
-import { refreshBuilderSources, refreshWorkSources } from "./accounting-sources.ts"
-import { refreshBuilderReportSources, refreshWorkerReportSources } from "./accounting-reports.ts"
-import { collectedEconomics } from "./accounting.ts"
+import { refreshWorkSources } from "./accounting-sources.ts"
+import { refreshWorkerReportSources } from "./accounting-reports.ts"
+import { builderOverheadCurrent, reconcileBuilderOverhead } from "./accounting-sweep.ts"
+import { accountingBasis, collectedEconomics } from "./accounting.ts"
 import { ensureTranscriptMetaSchema } from "../../transcript-meta/schema.ts"
 import { PlanInput } from "../../runner/schema.ts"
+import { refreshTaskChecksAndReviews } from "./unattributed-work.ts"
 
 type Evidence = ReturnType<typeof deliveryEvidence>
 
@@ -67,7 +69,7 @@ function planContract(repository: TaskRepository, receipt: DeliveryReceipt) {
       .get(receipt.attemptID),
   )
   const plan = row && PlanInput.safeParse(JSON.parse(row.body)).data
-  if (!row?.base || !plan || row.reused) return null
+  if (!row?.base || !plan || row.reused || plan.nodes.length !== 1) return null
   return {
     base: row.base,
     workspaceMode: plan.workspaceMode,
@@ -113,7 +115,11 @@ function observationDesign(
   return randomizedAssignment(receipt, evidence) ? "randomized-v2" : "observational"
 }
 
-function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): Observation {
+function observationFor(
+  repository: TaskRepository,
+  receipt: DeliveryReceipt,
+  shared: ReturnType<typeof accountingBasis>,
+): Observation {
   const evidence = deliveryEvidence(repository, receipt)
   const task = taskContract(repository.get(receipt.taskID))
   const plan = planContract(repository, receipt)
@@ -125,7 +131,7 @@ function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): O
   )
   const outcome = outcomeOf(evidence)
   const economics = repository.read((db) =>
-    collectedEconomics(db, receipt, outcome, repository.projectDirectory),
+    collectedEconomics(db, receipt, outcome, repository.projectDirectory, shared),
   )
   const nativeFacts = {
     candidateID: receipt.candidateID,
@@ -182,22 +188,49 @@ export async function reconcileEvaluation(
         )
         .get(projectKey)?.delivery_after ?? 0,
   )
-  const page = deliveryPage(repository, projectKey, { after })
+  const budget = 20
+  const rows = deliveryPage(repository, projectKey, { after, limit: budget + 1 })
+  const page = rows.slice(0, budget)
   // Native measurement and Models valuation may await; never hold the evaluation
   // write transaction across host/price reads. The existing tick owns this work.
   if (page.length) {
-    await refreshBuilderSources(repository, projectKey, readIndex, signal, at)
-    await refreshBuilderReportSources(repository, projectKey, readIndex, signal, at)
+    if (!(await reconcileBuilderOverhead(repository, projectKey, readIndex, signal, at)))
+      return false
     for (const taskID of new Set(page.map(({ receipt }) => receipt.taskID))) {
       await refreshWorkSources(repository, projectKey, taskID, readIndex, signal, at)
-      await refreshWorkerReportSources(repository, projectKey, taskID, readIndex, signal, at)
+      const reviews = await refreshTaskChecksAndReviews(
+        repository,
+        taskID,
+        projectKey,
+        readIndex,
+        signal,
+        at,
+      )
+      await refreshWorkerReportSources(
+        repository,
+        projectKey,
+        taskID,
+        readIndex,
+        signal,
+        at,
+        reviews,
+      )
     }
   }
   let changed = false
   repository.atomic((db) => {
+    if (page.length && !builderOverheadCurrent(db, projectKey)) return
+    if (!page.length) {
+      if (after)
+        db.query("UPDATE gambit_evaluation_cursor SET delivery_after=0 WHERE project_key=?").run(
+          projectKey,
+        )
+      return
+    }
+    const shared = accountingBasis(db, projectKey)
     const touched = new Map<string, Set<string>>()
     for (const { receipt } of page) {
-      const fact = observationFor(repository, receipt)
+      const fact = observationFor(repository, receipt, shared)
       // A later rescue must not replace the original randomized assignment.
       const first = db
         .query<{ id: string }, [string, string, number]>(
@@ -220,7 +253,7 @@ export async function reconcileEvaluation(
       `INSERT INTO gambit_evaluation_cursor(project_key,delivery_after) VALUES(?,?)
       ON CONFLICT(project_key) DO UPDATE SET delivery_after=excluded.delivery_after
       WHERE gambit_evaluation_cursor.delivery_after IS NOT excluded.delivery_after`,
-    ).run(projectKey, page.length === 100 ? page.at(-1)!.sequence : 0)
+    ).run(projectKey, rows.length > budget ? page.at(-1)!.sequence : 0)
   })
   return changed
 }

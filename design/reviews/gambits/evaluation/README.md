@@ -39,6 +39,9 @@ commit, workspace mode and checked source/manifest/lock identity. The exact
 worktree path proves attribution, not comparability. Competing eligibility is
 checked in both arms before considering which candidates were actually exposed.
 Post-promotion use is logged but does not become a randomized trial.
+V4 adds owned integration-review rounds and combined checks to work accounting.
+Multi-task plans may disclose attributable graph shares, but cannot form
+independent per-task comparison clusters.
 
 ```text
 pt ~ Beta(1 + treatment successes, 1 + treatment failures)
@@ -103,6 +106,22 @@ and the complete native history matches its exact notice binding. Pending,
 retargeted, mixed or otherwise unverifiable carriers remain unresolved.
 No timestamp boundary or partial shared-session allocation is inferred.
 
+Integration review accounting follows the runner's saved review ID, selected
+task, rounds, prompt IDs and exact routes. The native review prompt carries the
+binding only after the recorded Auditor's session/worktree/route check. A reused
+session qualifies once if its whole input history belongs to that single review
+and task. It includes failed and superseded rounds with measured usage. Missing
+inputs, shared sessions, unsupported provider retries and mismatched routes
+remain unknown. The parent account includes the review's native completion
+report once. Checks the Auditor itself runs are already in its assistant spans.
+
+Separate runner graph effects record their accepted participant set. Settled
+check spans, including failed checks with usable receipts, are unioned per
+graph workspace. When the complete participant set is observed, that effort is
+divided equally over its task units. Missing participants, resource cleanup or
+phase receipts, or overlapping spans with different participant sets leave
+effort unknown. Graph receipts do not add assistant usage.
+
 For each arm and metric let `X` be full allocated net cost/active elapsed effort,
 and `Y` be acceptance (0/1). The deterministic delta-method interval uses:
 
@@ -153,9 +172,21 @@ identity; observations link those immutable versions. Repricing, late usage,
 new maintenance costs and observed-cohort growth append facts and evaluations.
 Mixed cached market epochs cannot qualify money; this does not erase measured
 effort. Mixed cohort versions or unread assignments cannot qualify economics while the
-100-receipt reconciliation cursor catches up. The upfront reservation checks
+20-receipt reconciliation cursor catches up. The upfront reservation checks
 that its supporting observation and price sources are still current, including
 between slices.
+
+The existing cursor advances through eight Builder runs and at most eight
+parent operations per tick, with one cached-market stamp read. Builder, native
+session and transcript writes invalidate the sweep; a price refresh starts a
+new sweep. Completed unchanged sources reuse their valuations. The cursor
+survives restart, and incomplete work cannot authorize economic delivery.
+Worker attempts, review rounds, notices, transcript rows and graph receipts
+also have explicit read limits; exceeded coverage is unresolved, not clipped
+into a positive decision. SQLite aggregates current shared overhead once per
+delivery slice; observations reference a publication position instead of
+copying every overhead link. This is a bound on fetched rows and valuation
+operations, not a claim of constant SQL or statistical evaluation time.
 
 ### Lifecycle and rewrites
 
@@ -190,8 +221,9 @@ paid inference. Its native session/inbox/message/job reads exercise original
 input admission, lost acknowledgement, unprompted restart, cancellation and
 the rejected-creation/absence settlement. Seven child model requests produce
 four native child-report requests; one explicit runner-shaped synthetic notice
-exercises Architect admission and measured result delivery: **twelve** scripted
-requests in total.
+exercises Architect admission and measured result delivery. One further
+exact-input integration Auditor call and its native report bring the total to
+**fourteen** scripted requests.
 The rejected creation dispatches no model request. This is native
 mechanical evidence, **not** measured production efficacy or provider availability.
 
@@ -216,10 +248,10 @@ checks, and recorded inventory execution spans; it is not CPU time, human labor
 or task wall age. Missing spans stay unknown. Shared/reused input sessions, mixed
 Architect report histories, native
 provider error/retry histories, compaction, unmeasured auxiliary usage or
-unsupported child/tool work cannot supply complete economics. A separate native
-integration review currently makes both metrics unresolved; a graph check whose
-duration cannot be assigned makes active effort unresolved without erasing known
-inference money. General live-session
+unsupported child/tool work cannot supply complete economics. A graph check
+whose duration cannot be assigned makes active effort unresolved without
+erasing known inference money. Legacy Auditor prompts without the native
+ownership marker remain unresolved. General live-session
 reenrollment remains unavailable; this feature does not bypass that host barrier.
 No production efficacy or savings are claimed. Ordinary dispatch remains independent.
 

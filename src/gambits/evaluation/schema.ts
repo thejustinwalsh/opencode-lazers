@@ -51,7 +51,12 @@ export function installEvaluationSchema(db: Database) {
     );
     CREATE TABLE IF NOT EXISTS gambit_evaluation_cursor (
       project_key TEXT PRIMARY KEY,
-      delivery_after INTEGER NOT NULL DEFAULT 0
+      delivery_after INTEGER NOT NULL DEFAULT 0,
+      builder_after INTEGER NOT NULL DEFAULT 0,
+      builder_revision INTEGER NOT NULL DEFAULT 0,
+      builder_started INTEGER NOT NULL DEFAULT -1,
+      builder_completed INTEGER NOT NULL DEFAULT -1,
+      builder_prices TEXT
     );
     CREATE TABLE IF NOT EXISTS gambit_review_inputs (
       run_id TEXT PRIMARY KEY REFERENCES gambit_builder_runs(id),
@@ -86,6 +91,10 @@ export function installEvaluationSchema(db: Database) {
       ON gambit_economic_sources(project_key,task_id,category,sequence);
     CREATE INDEX IF NOT EXISTS gambit_economic_current_source
       ON gambit_economic_current(sequence);
+    CREATE INDEX IF NOT EXISTS gambit_economic_scope_sequence
+      ON gambit_economic_sources(project_key,task_id,sequence);
+    CREATE INDEX IF NOT EXISTS gambit_economic_operation_sequence
+      ON gambit_economic_sources(project_key,operation_key,sequence);
     CREATE TABLE IF NOT EXISTS gambit_observation_accounting (
       observation_sequence INTEGER NOT NULL REFERENCES gambit_observation_facts(sequence),
       source_sequence INTEGER NOT NULL REFERENCES gambit_economic_sources(sequence),
@@ -94,6 +103,18 @@ export function installEvaluationSchema(db: Database) {
     CREATE INDEX IF NOT EXISTS gambit_observation_accounting_source
       ON gambit_observation_accounting(source_sequence,observation_sequence);
   `)
+  for (const [name, type] of [
+    ["builder_after", "INTEGER NOT NULL DEFAULT 0"],
+    ["builder_revision", "INTEGER NOT NULL DEFAULT 0"],
+    ["builder_started", "INTEGER NOT NULL DEFAULT -1"],
+    ["builder_completed", "INTEGER NOT NULL DEFAULT -1"],
+    ["builder_prices", "TEXT"],
+  ] as const) {
+    const present = db
+      .query(`SELECT 1 FROM pragma_table_info('gambit_evaluation_cursor') WHERE name=?`)
+      .get(name)
+    if (!present) db.exec(`ALTER TABLE gambit_evaluation_cursor ADD COLUMN ${name} ${type}`)
+  }
   for (const table of [
     "gambit_observation_facts",
     "gambit_evaluations",

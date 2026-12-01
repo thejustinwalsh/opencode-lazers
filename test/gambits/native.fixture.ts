@@ -15,6 +15,7 @@ import type { HostMessageClient } from "../../src/core/host-messages.ts"
 import { createGambitHost } from "../../src/gambits/host.ts"
 import { registerGambitBuilder } from "../../src/gambits/register.ts"
 import type { NativeInboxClient } from "../../src/runner/native.ts"
+import { nativeHost } from "../../src/runner/native.ts"
 import { TaskRepository } from "../../src/storage.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { DelegatedAgentCapacity } from "../../src/runner/delegated-agent-capacity.ts"
@@ -43,6 +44,7 @@ process.env.XDG_DATA_HOME = join(root, "data")
 process.env.XDG_CACHE_HOME = join(root, "cache")
 let calls = 0
 let parentReports = 0
+let reviewCalls = 0
 let nativeSourceReplies = 0
 const researchPath = join(root, "work", "probe.txt")
 writeFileSync(researchPath, "NATIVE-RESEARCH-SOURCE")
@@ -64,7 +66,8 @@ globalThis.fetch = Object.assign(
     if (builder) {
       calls++
       if (sourceRead) nativeSourceReplies++
-    } else if (body.includes("<background-result")) parentReports++
+    } else if (body.includes("LAZERS-OWNED-REVIEW-PROBE")) reviewCalls++
+    else if (body.includes("<background-result")) parentReports++
     else throw new Error("Unexpected model request")
     const tools = builder && !sourceRead
     const delta = tools
@@ -146,6 +149,12 @@ try {
                 editor.update(Agent.ID.make("architect"), (agent) => {
                   agent.name = Agent.Name.make("Architect")
                   agent.permissions = [{ action: "*", resource: "*", effect: "allow" }]
+                }),
+              )
+              yield* context.agent.transform((editor) =>
+                editor.update(Agent.ID.make("auditor"), (agent) => {
+                  agent.name = Agent.Name.make("Auditor")
+                  agent.mode = "subagent"
                 }),
               )
               yield* registerGambitBuilder(context, () => ({
@@ -533,6 +542,83 @@ try {
   )
   assert.equal(calls, 7)
   host.create = create
+  const reviewID = crypto.randomUUID()
+  const reviewer = `ses_${crypto.randomUUID()}`
+  const reviewInput = `msg_${crypto.randomUUID().replaceAll("-", "")}`
+  const runnerHost = nativeHost(ctx, repository)
+  await runnerHost.createIntegrationReview!({
+    id: reviewer,
+    parentID: String(parent.id),
+    model: route,
+    directory,
+    title: "Exact review input probe",
+    reviewID,
+  })
+  const reviewPrompt = {
+    sessionID: reviewer,
+    id: reviewInput,
+    reviewID,
+    directory,
+    model: route,
+    text: "LAZERS-OWNED-REVIEW-PROBE: Return the empty result.",
+  }
+  await assert.rejects(
+    runnerHost.promptIntegrationReview!({ ...reviewPrompt, reviewID: "wrong-owner" }),
+  )
+  await runnerHost.promptIntegrationReview!(reviewPrompt)
+  await Effect.runPromise(sdk.experimental.session.wait({ sessionID: Session.ID.make(reviewer) }))
+  const reviewNative = await nativeHostSessionSource(ctx, { session: async () => null }).get(
+    reviewer,
+  )
+  const reviewMessages = await messages.message.list({
+    sessionID: reviewer as never,
+    limit: 50,
+    ...hostPage("asc"),
+  })
+  repository.atomic((db) => {
+    writeHostSession(db, directory, String(parent.projectID), reviewer, reviewNative)
+    writeTranscriptPage(db, directory, reviewer, UNREAD_TRANSCRIPT, reviewMessages.data, undefined)
+  })
+  const reviewRead = repository.read((db) =>
+    readOwnedOperation(db, directory, {
+      id: reviewID,
+      sessionID: reviewer,
+      inputID: reviewInput,
+      directory,
+      creationConfirmed: true,
+      settled: true,
+      route: null,
+      integrationReview: {
+        id: reviewID,
+        inputs: [
+          {
+            id: reviewInput,
+            route: {
+              providerID: route.providerID,
+              modelID: route.id,
+              variant: route.variant,
+            },
+          },
+        ],
+      },
+    }),
+  )
+  assert.deepEqual(reviewRead.issues, [])
+  assert.equal(reviewCalls, 1)
+  await Effect.runPromise(sdk.experimental.session.wait({ sessionID: parent.id }))
+  const delivered = await messages.message.list({
+    sessionID: parent.id as never,
+    limit: 50,
+    ...hostPage("desc"),
+  })
+  assert.ok(
+    delivered.data.some(
+      (message) =>
+        message.type === "synthetic" &&
+        message.metadata?.source === "subagent" &&
+        message.metadata?.childID === reviewer,
+    ),
+  )
   await replacement.dispose()
   await service.dispose()
   console.log(
@@ -550,7 +636,8 @@ try {
       nativeOperationAccounting: true,
       nativeReportAccounting: true,
       nativeOutcomeAccounting: true,
-      totalScriptedRequests: calls + parentReports,
+      nativeReviewAccounting: true,
+      totalScriptedRequests: calls + parentReports + reviewCalls,
       parentReports,
     }),
   )

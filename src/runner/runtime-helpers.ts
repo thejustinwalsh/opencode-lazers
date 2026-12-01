@@ -171,6 +171,7 @@ export type RetainedRepairRecord = {
 }
 
 export type PlanFallowContext = {
+  participantTaskIDs: string[]
   workspace: string
   artifact: string
   baseCommit: string

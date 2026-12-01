@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-export const EVALUATOR = "gambit-benefit/beta-log-ratio-v3"
+export const EVALUATOR = "gambit-benefit/beta-log-ratio-v4"
 export const POLICY = {
   qualityMargin: 0.05,
   nonInferiorityMargin: 0.05,
@@ -53,6 +53,7 @@ export const Observation = z.strictObject({
       cohortKey: z.string(),
       deliveryWatermark: z.number().int().nonnegative().optional(),
       marketBasis: z.string().nullable().optional(),
+      overheadSequence: z.number().int().nonnegative().optional(),
       assumptions: z.string(),
     })
     .optional(),

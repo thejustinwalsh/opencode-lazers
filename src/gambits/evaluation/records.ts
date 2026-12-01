@@ -53,8 +53,13 @@ export function observeIn(db: Database, raw: Observation, at: number) {
       `INSERT INTO gambit_observation_accounting(observation_sequence,source_sequence)
       SELECT ?,s.sequence FROM gambit_economic_current c
       JOIN gambit_economic_sources s ON s.sequence=c.sequence
-      WHERE c.project_key=? AND (s.task_id=? OR s.task_id IS NULL)`,
-    ).run(sequence.sequence, fact.accounting.projectKey, fact.accounting.taskID)
+      WHERE c.project_key=? AND (s.task_id=? OR (? IS NULL AND s.task_id IS NULL))`,
+    ).run(
+      sequence.sequence,
+      fact.accounting.projectKey,
+      fact.accounting.taskID,
+      fact.accounting.overheadSequence ?? null,
+    )
   return { previousContext: previous?.context }
 }
 
@@ -131,8 +136,11 @@ export function currentSupport(
 ) {
   return db
     .query(
-      `SELECT 1 FROM gambit_evaluations e WHERE e.candidate_id=? AND e.context<>? AND e.version=?
+      `SELECT 1 FROM gambit_evaluations e WHERE e.candidate_id=?1 AND e.context<>?2 AND e.version=?3
        AND json_extract(e.summary_json,'$.decision') IN ('improving','cost-only','effort-only')
+       AND (json_extract(e.summary_json,'$.decision')='improving' OR EXISTS(
+         SELECT 1 FROM gambit_evaluation_cursor k WHERE k.project_key=?4
+           AND k.builder_after=0 AND k.builder_revision=k.builder_completed))
        AND NOT EXISTS(SELECT 1 FROM gambit_evaluations n WHERE n.candidate_id=e.candidate_id
          AND n.context=e.context AND n.sequence>e.sequence)
        AND NOT EXISTS(
@@ -143,12 +151,14 @@ export function currentSupport(
            c.sequence<>f.sequence OR (
              json_extract(e.summary_json,'$.decision')!='improving' AND (
                json_extract(f.fact_json,'$.accounting.deliveryWatermark') IS NOT
-                 (SELECT MAX(sequence) FROM gambit_deliveries WHERE project_key=?)
+                 (SELECT MAX(sequence) FROM gambit_deliveries WHERE project_key=?4)
+               OR json_extract(f.fact_json,'$.accounting.overheadSequence') IS NOT
+                 COALESCE((SELECT MAX(s.sequence) FROM gambit_economic_sources s
+                   WHERE s.project_key=?4 AND s.task_id IS NULL),0)
                OR EXISTS(
                  SELECT 1 FROM gambit_economic_current ec
                  JOIN gambit_economic_sources s ON s.sequence=ec.sequence
-                 WHERE ec.project_key=? AND (s.task_id IS NULL OR
-                   s.task_id=json_extract(f.fact_json,'$.accounting.taskID'))
+                 WHERE ec.project_key=?4 AND s.task_id=json_extract(f.fact_json,'$.accounting.taskID')
                  AND NOT EXISTS(SELECT 1 FROM gambit_observation_accounting a
                    WHERE a.observation_sequence=f.sequence AND a.source_sequence=s.sequence)
                )
@@ -157,7 +167,7 @@ export function currentSupport(
          )
        ) LIMIT 1`,
     )
-    .get(candidateID, otherThan, EVALUATOR, projectKey, projectKey)
+    .get(candidateID, otherThan, EVALUATOR, projectKey)
 }
 
 /** Evaluation and delivery eligibility change share the owning repository transaction. */

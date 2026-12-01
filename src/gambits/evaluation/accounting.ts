@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { fingerprint } from "../../identity.ts"
 import type { Database } from "bun:sqlite"
 import type { DeliveryReceipt } from "../delivery/contract.ts"
@@ -13,15 +12,20 @@ type Totals = {
   effort: number | null
 }
 
-function groupTotals(db: Database, receipt: DeliveryReceipt, category: string): Totals {
+function groupTotals(
+  db: Database,
+  projectKey: string,
+  category: string,
+  taskID: string | null,
+): Totals {
   return db
-    .query<Totals, [string, string, string]>(
+    .query<Totals, [string, string, string | null]>(
       `SELECT COUNT(*) AS count,COUNT(s.money) AS moneyKnown,SUM(s.money) AS money,
       COUNT(s.effort) AS effortKnown,SUM(s.effort) AS effort
      FROM gambit_economic_current c JOIN gambit_economic_sources s ON s.sequence=c.sequence
-     WHERE c.project_key=? AND s.category=? AND (s.task_id=? OR s.task_id IS NULL)`,
+     WHERE c.project_key=? AND s.category=? AND s.task_id IS ?`,
     )
-    .get(receipt.projectKey, category, receipt.taskID)!
+    .get(projectKey, category, taskID)!
 }
 
 function knownTotal(group: Totals, metric: "money" | "effort", emptyAllowed: boolean) {
@@ -29,42 +33,27 @@ function knownTotal(group: Totals, metric: "money" | "effort", emptyAllowed: boo
   return group[`${metric}Known`] === group.count ? group[metric] : null
 }
 
-function marketBasis(db: Database, receipt: DeliveryReceipt) {
+function marketBasis(db: Database, projectKey: string, taskID: string | null) {
   return db
-    .query<{ n: number; basis: string | null }, [string, string]>(
+    .query<{ n: number; basis: string | null }, [string, string | null]>(
       `SELECT COUNT(DISTINCT json_extract(s.source_json,'$.source.prices[0].marketBasis')) AS n,
         MIN(json_extract(s.source_json,'$.source.prices[0].marketBasis')) AS basis
        FROM gambit_economic_current c JOIN gambit_economic_sources s ON s.sequence=c.sequence
-       WHERE c.project_key=? AND s.money IS NOT NULL AND (s.task_id=? OR s.task_id IS NULL)`,
+       WHERE c.project_key=? AND s.money IS NOT NULL AND s.task_id IS ?`,
     )
-    .get(receipt.projectKey, receipt.taskID)!
+    .get(projectKey, taskID)!
 }
 
-function sourceKey(
-  db: Database,
-  receipt: DeliveryReceipt,
-  scope: "all" | "overhead" | "work" = "all",
-) {
-  const digest = createHash("sha256")
-  let after = 0
-  for (;;) {
-    const rows = db
-      .query<{ sequence: number; source_key: string }, [string, string, string, string, number]>(
-        `SELECT s.sequence,s.source_key FROM gambit_economic_current c
-       JOIN gambit_economic_sources s ON s.sequence=c.sequence
-       WHERE c.project_key=? AND (s.task_id=? OR s.task_id IS NULL)
-        AND (?!='overhead' OR s.task_id IS NULL)
-        AND (?!='work' OR s.task_id IS NOT NULL)
-       AND s.sequence>? ORDER BY s.sequence LIMIT 100`,
-      )
-      .all(receipt.projectKey, receipt.taskID, scope, scope, after)
-    for (const row of rows) digest.update(row.source_key)
-    if (rows.length < 100) return digest.digest("hex")
-    after = rows.at(-1)!.sequence
-  }
+function latestPublication(db: Database, projectKey: string, taskID: string | null) {
+  return db
+    .query<{ sequence: number }, [string, string | null]>(
+      `SELECT COALESCE(MAX(sequence),0) AS sequence FROM gambit_economic_sources
+     WHERE project_key=? AND task_id IS ?`,
+    )
+    .get(projectKey, taskID)!.sequence
 }
 
-function cohort(db: Database, receipt: DeliveryReceipt) {
+export function accountingBasis(db: Database, projectKey: string) {
   const units = db
     .query<{ n: number }, [string]>(
       `SELECT COUNT(*) AS n FROM (
@@ -72,7 +61,25 @@ function cohort(db: Database, receipt: DeliveryReceipt) {
       WHERE project_key=? AND json_extract(receipt_json,'$.arm')!='without'
       GROUP BY task_id,task_revision)`,
     )
-    .get(receipt.projectKey)!.n
+    .get(projectKey)!.n
+  const deliveryWatermark = db
+    .query<{ n: number }, [string]>(
+      "SELECT COALESCE(MAX(sequence),0) AS n FROM gambit_deliveries WHERE project_key=?",
+    )
+    .get(projectKey)!.n
+  const overheadSequence = latestPublication(db, projectKey, null)
+  return {
+    units,
+    deliveryWatermark,
+    overheadSequence,
+    cohortKey: fingerprint({ overheadSequence, deliveryWatermark, units }),
+    initialization: groupTotals(db, projectKey, "initialization", null),
+    review: groupTotals(db, projectKey, "review", null),
+    market: marketBasis(db, projectKey, null),
+  }
+}
+
+function cohort(db: Database, receipt: DeliveryReceipt, units: number) {
   const exposed = db
     .query<{ n: number }, [string, string, number]>(
       `SELECT COUNT(DISTINCT candidate_id) AS n FROM gambit_deliveries
@@ -125,30 +132,26 @@ export function collectedEconomics(
   receipt: DeliveryReceipt,
   outcome: Observation["outcome"],
   projectDirectory: string,
+  shared: ReturnType<typeof accountingBasis>,
 ) {
   const groups = {
-    work: groupTotals(db, receipt, "work"),
-    initialization: groupTotals(db, receipt, "initialization"),
-    review: groupTotals(db, receipt, "review"),
+    work: groupTotals(db, receipt.projectKey, "work", receipt.taskID),
+    initialization: shared.initialization,
+    review: shared.review,
   }
-  const allocation = cohort(db, receipt)
-  const key = sourceKey(db, receipt)
+  const allocation = cohort(db, receipt, shared.units)
+  const workSourceKey = String(latestPublication(db, receipt.projectKey, receipt.taskID))
+  const key = fingerprint([shared.overheadSequence, workSourceKey])
   const gaps = unattributedWork(db, receipt.taskID, projectDirectory, receipt.projectKey)
-  const market = marketBasis(db, receipt)
-  const deliveryWatermark = db
-    .query<{ n: number }, [string]>(
-      "SELECT COALESCE(MAX(sequence),0) AS n FROM gambit_deliveries WHERE project_key=?",
-    )
-    .get(receipt.projectKey)!.n
-  const cohortKey = fingerprint({
-    overhead: sourceKey(db, receipt, "overhead"),
-    deliveryWatermark,
-    units: allocation.units,
-  })
+  const market = marketBasis(db, receipt.projectKey, receipt.taskID)
+  const mixedPrices =
+    market.n > 1 ||
+    shared.market.n > 1 ||
+    Boolean(market.basis && shared.market.basis && market.basis !== shared.market.basis)
   const assumptions =
     "Market inference USD and native/check active elapsed spans; exclusively owned single-input sessions; categorized call sums reconcile to terminal native totals; no unrecorded external inference. Delivery is included in worker usage. Builder research/revision are included once in init/review; all project Builder overhead is divided equally over observed exposed task units and equally among their exposed candidates. Future work receives no amortization."
   const basis = JSON.stringify({
-    version: 3,
+    version: 4,
     sourceKey: key,
     allocation,
     gaps: gaps.facts,
@@ -162,7 +165,7 @@ export function collectedEconomics(
       receipt,
       outcome,
       basis,
-      gaps.paidWork || market.n > 1,
+      gaps.paidWork || mixedPrices,
     ),
     effort: metricFor("effort", groups, allocation, receipt, outcome, basis, gaps.activeEffort),
     accounting: {
@@ -171,11 +174,12 @@ export function collectedEconomics(
       cohortUnits: allocation.units,
       exposedCandidates: allocation.exposed,
       sourceKey: key,
-      workSourceKey: sourceKey(db, receipt, "work"),
+      workSourceKey,
       assumptions,
-      cohortKey,
-      deliveryWatermark,
-      marketBasis: market.basis,
+      cohortKey: shared.cohortKey,
+      deliveryWatermark: shared.deliveryWatermark,
+      overheadSequence: shared.overheadSequence,
+      marketBasis: market.basis ?? shared.market.basis,
     },
   }
 }

@@ -92,13 +92,12 @@ test("ordinary owned native measurements flow through Models, collector, immutab
   const before = evaluationPage(f.repository, f.candidate.id)
   await f.reconcile()
   expect(evaluationPage(f.repository, f.candidate.id)).toEqual(before)
-  for (let i = 0; i < 2; i++)
-    await reconcileEvaluation(f.repository, f.projectKey, Date.now(), async (routes, signal) => {
-      const state = await f.readIndex(routes, signal)
-      return routes[0]?.usage?.uncachedInput?.value === 30
-        ? { ...state, marketBasis: "different-market-epoch" }
-        : state
-    })
+  await f.reconcile(async (routes, signal) => {
+    const state = await f.readIndex(routes, signal)
+    return routes[0]?.usage?.uncachedInput?.value === 30
+      ? { ...state, marketBasis: "different-market-epoch" }
+      : state
+  })
   expect(latest(f)).toMatchObject({ decision: "unresolved", economics: { money: null } })
   await f.reconcile()
   expect(latest(f).decision).toBe("cost-only")

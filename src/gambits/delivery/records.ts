@@ -80,17 +80,17 @@ export function candidatePage(
 export function deliveryPage(
   repository: TaskRepository,
   projectKey: string,
-  input: { taskID?: string; candidateID?: string; after?: number } = {},
+  input: { taskID?: string; candidateID?: string; after?: number; limit?: number } = {},
 ) {
   return repository.read((db) =>
     db
       .query<
         { sequence: number; receipt_json: string },
-        [string, string | null, string | null, string | null, string | null, number]
+        [string, string | null, string | null, string | null, string | null, number, number]
       >(
         `SELECT sequence,receipt_json FROM gambit_deliveries
      WHERE project_key=? AND (? IS NULL OR task_id=?) AND (? IS NULL OR candidate_id=?) AND sequence>?
-     ORDER BY sequence LIMIT 100`,
+     ORDER BY sequence LIMIT ?`,
       )
       .all(
         projectKey,
@@ -99,6 +99,7 @@ export function deliveryPage(
         input.candidateID ?? null,
         input.candidateID ?? null,
         input.after ?? 0,
+        Math.min(100, input.limit ?? 100),
       )
       .map((row) => ({
         sequence: row.sequence,

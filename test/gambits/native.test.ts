@@ -25,6 +25,7 @@ test("Builder admission, queued-input cancellation and result reads use the publ
     nativeOperationAccounting: true,
     nativeReportAccounting: true,
     nativeOutcomeAccounting: true,
-    totalScriptedRequests: 12,
+    nativeReviewAccounting: true,
+    totalScriptedRequests: 14,
   })
 })

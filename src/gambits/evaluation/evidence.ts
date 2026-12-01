@@ -18,11 +18,19 @@ export function evaluationEvidencePage(
       .all(candidateID, `${taskID}:${taskRevision}`, after.observationAfter ?? 0)
     const sources = db
       .query<{ sequence: number; source_json: string }, [string, string, number]>(
-        `SELECT s.sequence,s.source_json FROM gambit_economic_sources s WHERE EXISTS(
+        `SELECT s.sequence,s.source_json FROM gambit_economic_sources s WHERE (EXISTS(
         SELECT 1 FROM gambit_observation_accounting a
         JOIN gambit_observation_facts f ON f.sequence=a.observation_sequence
-        WHERE a.source_sequence=s.sequence AND f.candidate_id=? AND f.unit_id=?)
-       AND s.sequence>? ORDER BY s.sequence LIMIT 50`,
+        WHERE a.source_sequence=s.sequence AND f.candidate_id=?1 AND f.unit_id=?2)
+        OR (s.task_id IS NULL AND json_extract(s.source_json,'$.publication')=1 AND EXISTS(
+          SELECT 1 FROM gambit_observation_facts f WHERE f.candidate_id=?1 AND f.unit_id=?2
+          AND s.project_key=json_extract(f.fact_json,'$.accounting.projectKey')
+          AND s.sequence<=json_extract(f.fact_json,'$.accounting.overheadSequence')
+          AND NOT EXISTS(SELECT 1 FROM gambit_economic_sources n
+            WHERE n.project_key=s.project_key AND n.operation_key=s.operation_key
+            AND n.sequence>s.sequence
+            AND n.sequence<=json_extract(f.fact_json,'$.accounting.overheadSequence'))
+        ))) AND s.sequence>?3 ORDER BY s.sequence LIMIT 50`,
       )
       .all(candidateID, `${taskID}:${taskRevision}`, after.accountingAfter ?? 0)
     const stats = privacyStats()
