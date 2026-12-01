@@ -49,14 +49,11 @@ type IndexedCrossFilePath =
   | { state: "fallback" | "unavailable" }
 
 type PathFailure = { ok: false; state: "fallback" | "unavailable" }
-type PathFiles =
-  | { ok: true; base: StoredCodeReviewFile; head: StoredCodeReviewFile }
-  | PathFailure
-type SizedPathFiles = { ok: true; base: StoredCodeReviewFile; head: StoredCodeReviewFile; bytes: number }
-  | PathFailure
+type PathFiles = { ok: true; base: StoredCodeReviewFile; head: StoredCodeReviewFile } | PathFailure
+type SizedPathFiles =
+  { ok: true; base: StoredCodeReviewFile; head: StoredCodeReviewFile; bytes: number } | PathFailure
 type IndexedPathSides =
-  | { ok: true; base: ParsedSymbolSource; head: ParsedSymbolSource }
-  | PathFailure
+  { ok: true; base: ParsedSymbolSource; head: ParsedSymbolSource } | PathFailure
 type PinnedComparison = NonNullable<ReturnType<CodeReviewResolver["store"]["comparison"]>>
 
 function emptyParsedSource(): ParsedSymbolSource {
@@ -144,8 +141,7 @@ function sizePathFiles(files: PathFiles): SizedPathFiles {
   if (!files.ok) return files
   const baseSize = sourceSize(files.base)
   const headSize = sourceSize(files.head)
-  if (baseSize === undefined || headSize === undefined)
-    return { ok: false, state: "unavailable" }
+  if (baseSize === undefined || headSize === undefined) return { ok: false, state: "unavailable" }
   const bytes = baseSize + headSize
   if (!Number.isSafeInteger(bytes) || bytes > MAX_CROSS_FILE_SOURCE_BYTES)
     return { ok: false, state: "fallback" }
@@ -216,14 +212,12 @@ async function scanChangedPaths(
   for (const { path } of paths) {
     signal.throwIfAborted()
     const indexed = await indexCrossFilePath(input, comparison, path, indexIDs)
-    if (indexed.state !== "ready")
-      return crossFileBuild(indexed.state, [], indexIDs)
+    if (indexed.state !== "ready") return crossFileBuild(indexed.state, [], indexIDs)
     sourceBytes += indexed.sourceBytes
     if (!Number.isSafeInteger(sourceBytes) || sourceBytes > MAX_CROSS_FILE_SOURCE_BYTES)
       return crossFileBuild("fallback", [], indexIDs)
     symbolCount += indexed.symbolCount
-    if (symbolCount > MAX_CROSS_FILE_SYMBOLS)
-      return crossFileBuild("fallback", [], indexIDs)
+    if (symbolCount > MAX_CROSS_FILE_SYMBOLS) return crossFileBuild("fallback", [], indexIDs)
     candidates.push(indexed.candidate)
   }
   return crossFileBuild("ready", candidates, indexIDs)

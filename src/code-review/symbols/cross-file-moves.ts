@@ -55,10 +55,7 @@ function addMoveCandidate(
   candidates.set(key, matching)
 }
 
-function addFileCandidates(
-  file: CrossFileCandidatePair,
-  candidates: MoveCandidates,
-): void {
+function addFileCandidates(file: CrossFileCandidatePair, candidates: MoveCandidates): void {
   const unmatched = unmatchedFacts(file.base.facts, file.head.facts)
   if (file.base.path)
     for (const fact of unmatched.bases) addMoveCandidate(candidates.bases, fact, file.base.path)
@@ -75,10 +72,7 @@ function collectMoveCandidates(files: readonly CrossFileCandidatePair[]): MoveCa
   return candidates
 }
 
-function uniqueMoveForKey(
-  key: string,
-  candidates: MoveCandidates,
-): CrossFileMove | undefined {
+function uniqueMoveForKey(key: string, candidates: MoveCandidates): CrossFileMove | undefined {
   const bases = candidates.bases.get(key)
   const heads = candidates.heads.get(key)
   if (bases?.length !== 1 || heads?.length !== 1) return undefined
