@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test"
-import { Cause, Effect, Queue, Stream } from "effect"
+import { afterEach, expect, spyOn, test } from "bun:test"
+import { Cause, Effect, Fiber, Queue, Stream } from "effect"
 import { joinNativeEvents, nativeEventSubscriptions } from "../event-hub.ts"
 
 // Lifetime counterexamples for the single shared subscription: retry ownership,
@@ -52,22 +52,43 @@ test("one retry owner: joins during the pause do not multiply paced attempts", a
 test("final leave cancels the pending retry and releases the retired context", async () => {
   const types = nextTypes("retired-context")
   let subscribes = 0
+  let gap!: () => void
+  const failed = new Promise<void>((resolve) => {
+    gap = resolve
+  })
+  const settled: Promise<void>[] = []
+  const fork = Effect.runFork
+  const forking = spyOn(Effect, "runFork").mockImplementation((effect, options) => {
+    const fiber = fork(effect, options)
+    settled.push(Effect.runPromise(Fiber.await(fiber)).then(() => {}))
+    return fiber
+  })
   const handle: { leave?: () => void } = {}
   const join = () => {
     const ctx = { event: { subscribe: () => (subscribes++, Stream.fail("closed")) } }
-    handle.leave = joinNativeEvents(ctx as never, types, { event: () => {} })
+    handle.leave = joinNativeEvents(ctx as never, types, { event: () => {}, gap })
     return new WeakRef(ctx)
   }
-  const ref = join()
-  await Bun.sleep(30)
-  expect(subscribes).toBe(1)
-  handle.leave?.()
-  // The consumer drops its leave handle as a disposed plugin copy does.
-  delete handle.leave
+  let ref: WeakRef<object>
+  try {
+    ref = join()
+    await failed
+    expect(subscribes).toBe(1)
+    expect(settled).toHaveLength(2) // failed subscription and paced retry
+  } finally {
+    handle.leave?.()
+    // The consumer drops its leave handle as a disposed plugin copy does.
+    delete handle.leave
+    forking.mockRestore()
+    await Promise.all(settled)
+  }
   expect(stats(types)).toBeUndefined()
-  for (let round = 0; round < 5 && ref.deref(); round++) {
+  for (let round = 0; round < 5; round++) {
+    // deref() keeps the referent alive until the end of its job, even across gc().
+    await Bun.sleep(0)
     Bun.gc(true)
     await Bun.sleep(10)
+    if (!ref.deref()) break
   }
   // Nothing pending still holds the host context after the hub retired.
   expect(ref.deref()).toBeUndefined()
