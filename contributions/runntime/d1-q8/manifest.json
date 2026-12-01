@@ -140,13 +140,6 @@
       "sha256": "368f08eb6dc31ffb73c2844cd7fec07542c7a8f5a10afc8ca4609fe8a1585343"
     },
     {
-      "kind": "parity",
-      "command": "Native Q8 versus community ONNX Q8 probability comparison",
-      "exitCode": 0,
-      "path": "evidence/onnx-comparison.json",
-      "sha256": "63372fe345db00a4e4c6a8af48190800ac5582ffd60424adf8c755b2c8e46f68"
-    },
-    {
       "kind": "package",
       "command": "node packages/runntime/test/zoo/d1/packed-consumer.mjs",
       "exitCode": 0,

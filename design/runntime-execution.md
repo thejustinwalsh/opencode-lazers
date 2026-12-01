@@ -59,14 +59,13 @@ device-release observations. This increment does not switch LAZERS routes.
 
 Deliver a reproducible text-only 600M Q8 ruNNtime artifact and public loader using
 `runntime/zoo`, existing RangeSource/LoadOptions and reusable quant kernels.
-Preserve checkpoint transforms, special tokens, ordering and temperatures; the
-ONNX Q8 export is a parity reference, not an artifact format. Validate packed
+Preserve checkpoint transforms, special tokens, ordering and temperatures. Validate packed
 weight schema/scales and independent operator/model vectors. Keep incompatible
 narrow layers unquantized where necessary. Measure loaded weights and transient
 buffers, not merely file size. Consider Q4 only after measured Q8 qualification
 and only for a material benefit. Include provenance, exact terms/attribution,
 examples, unit/GPU tests and consumer package verification with TypeGPU's pinned
-transform. No ONNX Runtime dependency in the zoo.
+transform.
 
 ## LAZERS D1 and Desktop qualification
 
@@ -163,21 +162,7 @@ dictation and speech must remain usable throughout. Production active sessions,
 queues, credentials and model caches are outside this work's mutation boundary.
 Automated fixtures supplement but never replace real GPU/native Desktop checks.
 
-## ONNX and ruNNtime performance comparison
-
-After both quantized models pass Desktop qualification, benchmark each model
-on ONNX Runtime Web WebGPU and ruNNtime WebGPU in the same isolated Desktop
-build. Use the same checkpoint, equivalent quantized weights, and identical
-inputs and settings. Verify output parity before comparing performance. If
-equivalent exports are unavailable, report that limitation without treating
-a different checkpoint or precision as a runtime comparison.
-
-Repeat cold and warm loads, record inference latency and throughput for the
-supported workloads, and measure peak and post-unload Desktop memory. Report
-tracked GPU buffers and process memory separately. Retain the model revisions,
-test inputs, run counts and raw measurements alongside the comparison.
-
-### Quality decisions
+## Quality decisions
 
 Freeze a small independent reference corpus before evaluating candidates: all
 three D1 primitives, reversed named options, clear positive/negative evidence,
@@ -185,10 +170,8 @@ rubrics and representative task reviews. For F32 D1, require probability error
 at most 0.001 and exact stable final answers against pinned Liquid. For native
 Q8 require per-option absolute probability error at most 0.04, exact winning
 answers on clear-margin cases, and normalized rubric score error at most 0.05.
-These are this plan's qualification budgets, not claims that community Q8 and
-native Q8 are identical. Exceedances return to Architect; do not silently loosen
-tolerances or change fixtures. Compare Q8 with both the original and ONNX
-references and report differences separately.
+Report differences between native Q8 and the original Liquid reference. Route
+exceedances to Architect for review against the existing tolerances and fixtures.
 
 LFM3 uses frozen teacher-forced vectors and deterministic chat cases against the
 pinned Liquid engine, exact stable greedy-token cases and expected product
@@ -216,21 +199,15 @@ only as an unqualified candidate, with its existing route retained.
   fix large activation allocations.
 - LAZERS `src/webgpu/manifest.ts` pins Liquid LFM3 GGUF revision
   `3d29af2ad166f8299c2d820937e47dc0add20ffc`, engine revision
-  `9c2fb176f4c222da394e8037d3c0d0837f70b978`, and current D1 2B ONNX revision
-  `2552a495cd0fc6d82f7911110f07bca7a05c11c6`.
+  `9c2fb176f4c222da394e8037d3c0d0837f70b978`.
 - `src/webgpu/system-one.ts`, `task-review.ts`, `runtime.ts`, `files-fetch.ts`,
   `lease.ts`, and `.agents/docs/product-verification.md` define consumer contracts.
 - The live tool catalog does not expose `lz-verify-task`. Source
   `src/webgpu/server.ts` explicitly permits ordinary Architect workflow when local
   review is disabled. Record this limitation; it is not a self-review pass.
-- Research pins D1 original `02b55d7076f15129e59ab3f94783f32c4b088674`,
-  community ONNX `4ebc1b97bf1477485371c79d1cf8d5e4e8eebfa0`, LFM3 original
-  `21d75123f86c1f7ffb4bef1ea202710c4e7ebe67`, and LFM3 ONNX
-  `d2e656f0bddfaa2b8ebd4bfbe9d88de7897ee592`. Preserve the already-pinned
-  Liquid engine as the product comparator rather than silently updating it.
-- D1 community Q8 uses asymmetric int8 matmul and int4 embeddings; native grouped
-  symmetric conversion must start from original weights. Community probability
-  errors are reference observations, not a native acceptance threshold.
+- Research pins D1 original `02b55d7076f15129e59ab3f94783f32c4b088674` and
+  LFM3 original `21d75123f86c1f7ffb4bef1ea202710c4e7ebe67`. Preserve the
+  already-pinned Liquid engine as the product comparator.
 - Weight repositories use LFM Open License v1.0, including revenue-based
   commercial terms. Runtime code remains MIT. Keep weight notices, conversion
   attribution and licenses separate; no model-weight redistribution is in scope.

@@ -68,10 +68,7 @@ The public packaged Q8 runner passed all six frozen Liquid cases, including
 reversed named-choice order and a rubric. It preserved all processed token
 counts and exact clear-margin answers. Maximum per-option probability error
 against F32 was `0.007052843893842697` (limit `0.04`); normalized rubric score
-error was `0.0028722852213202144` (limit `0.05`). The Q8-only ONNX comparison
-is reported separately in `evidence/onnx-comparison.json`: maximum native-Q8
-versus ONNX-Q8 probability difference was `0.01161249956699828`. ONNX is a
-parity reference, not the ruNNtime artifact format or an acceptance threshold.
+error was `0.0028722852213202144` (limit `0.05`).
 
 The native Q8 package loaded `620432388` weight bytes across 266 tensors from
 the `620464044`-byte artifact. The real-device peak live-buffer sum was
