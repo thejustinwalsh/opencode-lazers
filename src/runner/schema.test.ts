@@ -139,6 +139,23 @@ test("managed integration attempt selections disambiguate every batch task", () 
   ).toBe(false)
 })
 
+test("adopt-descendant accepts an explicit candidate checkout and scopes it to that action", () => {
+  const command = {
+    requestID: "adopt-bound-native-candidate",
+    planID: crypto.randomUUID(),
+    action: "adopt-descendant" as const,
+    taskID: crypto.randomUUID(),
+    attemptID: crypto.randomUUID(),
+    artifact: "a".repeat(40),
+    descendantCommit: "b".repeat(40),
+    targetBranch: "feature/review",
+    candidateWorkspace: "/project.worktrees/reviewed-candidate",
+    reason: "Use the exact reviewed isolated native checkout.",
+  }
+  expect(CommandInput.parse(command)).toEqual(command)
+  expect(CommandInput.safeParse({ ...command, action: "audit" as const }).success).toBe(false)
+})
+
 test("resume exposes only the exact task and attempt bindings for retained-repair recovery", () => {
   const command = {
     requestID: "resume-retained-repair-after-fence-failure",

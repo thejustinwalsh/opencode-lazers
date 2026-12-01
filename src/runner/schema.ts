@@ -445,7 +445,16 @@ export const CommandInput = z
     descendantCommit: z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
-      .optional(),
+      .optional()
+      .describe("Exact reviewed descendant commit at the candidate checkout's HEAD."),
+    candidateWorkspace: z
+      .string()
+      .min(1)
+      .max(4096)
+      .optional()
+      .describe(
+        "adopt-descendant only: exact isolated native checkout under the canonical project worktree parent. Omit to keep legacy adoption bound to the plan home.",
+      ),
     adoptionID: z.uuid().optional(),
     targetBranch: z
       .string()
@@ -453,7 +462,7 @@ export const CommandInput = z
       .max(200)
       .optional()
       .describe(
-        "Required for integrated and integration-target, including plan-level settlement. The reviewed local target branch, not an assumed default. Inspect the plan's recorded target and workspace Git branch/head first; the runner does not switch checkouts or merge into the default branch.",
+        "Required for integrated, integration-target and adopt-descendant. The reviewed local target branch, not an assumed default. Adoption requires the candidate checkout to be on this branch; the runner does not switch checkouts or merge into the default branch.",
       ),
     expectedTargetHead: z
       .string()
@@ -587,6 +596,12 @@ export const CommandInput = z
         code: "custom",
         path: ["externalPredecessor"],
         message: "externalPredecessor is only supported by verify-retained",
+      })
+    if (command.candidateWorkspace !== undefined && command.action !== "adopt-descendant")
+      context.addIssue({
+        code: "custom",
+        path: ["candidateWorkspace"],
+        message: "candidateWorkspace is only supported by adopt-descendant",
       })
     if (command.action === "resume" && !command.taskID) {
       if (!command.reason?.trim())
