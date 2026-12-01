@@ -194,6 +194,7 @@ type PairContext = {
   headMarks: Map<string, Set<number>>
   baseChildren: ReturnType<typeof childrenOf>
   headChildren: ReturnType<typeof childrenOf>
+  includeUnmatched: boolean
   output: CodeReviewSection[]
 }
 
@@ -248,6 +249,7 @@ function processRenames(context: PairContext, matched: ExactPairs) {
 }
 
 function processUnmatched(context: PairContext, matched: ExactPairs) {
+  if (!context.includeUnmatched) return
   for (const head of matched.remainingHeads) {
     context.output.push(
       sectionFor({
@@ -393,8 +395,10 @@ export function deriveChangedSections(input: {
   base: SideFacts
   head: SideFacts
   crossFileCandidates?: readonly CrossFileCandidatePair[]
+  crossFileCoverageComplete?: boolean
 }): CodeReviewSection[] {
   if (input.diff.engine !== "difftastic") return []
+  const crossFileCoverageComplete = input.crossFileCoverageComplete !== false
   const baseMarks = marksOf(input.diff, "base", input.base.text)
   const headMarks = marksOf(input.diff, "head", input.head.text)
   const baseOwned = ownerByMark(baseMarks, input.base.facts)
@@ -406,8 +410,9 @@ export function deriveChangedSections(input: {
     head: input.head,
     baseMarks: baseOwned.owned,
     headMarks: headOwned.owned,
+    includeUnmatched: crossFileCoverageComplete,
   })
-  const moves = crossFileMoves(input.crossFileCandidates ?? [])
+  const moves = crossFileCoverageComplete ? crossFileMoves(input.crossFileCandidates ?? []) : []
   const movedBases = new Set(moves.map((move) => `${move.basePath}\0${move.base.symbol.id}`))
   const movedHeads = new Set(moves.map((move) => `${move.headPath}\0${move.head.symbol.id}`))
   const symbols = localSymbols.filter((section) => {

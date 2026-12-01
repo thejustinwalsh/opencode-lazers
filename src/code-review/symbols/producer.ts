@@ -255,15 +255,14 @@ export class CodeReviewSymbolProducer {
       indexSource: (source, sourceSignal) =>
         this.indexSource(source, sourceSignal, undefined, true),
     })
-    if (related.state !== "ready")
-      return {
-        state: related.state,
-        baseIndexID: base.indexID,
-        headIndexID: head.indexID,
-        relatedIndexIDs: related.indexIDs,
-        sections: [],
-      }
-    return this.classifiedSections(structural, texts, base, head, related)
+    return this.classifiedSections(
+      structural,
+      texts,
+      base,
+      head,
+      related,
+      related.state === "ready",
+    )
   }
 
   private classifiedSections(
@@ -272,8 +271,9 @@ export class CodeReviewSymbolProducer {
     base: ParsedSource,
     head: ParsedSource,
     related: CrossFileBuild,
+    crossFileCoverageComplete: boolean,
   ): SectionBuild {
-    const state = "ready" as const
+    const state = crossFileCoverageComplete ? "ready" : "fallback"
     const sectionsID = this.sectionsID(
       structural,
       base.indexID,
@@ -295,7 +295,8 @@ export class CodeReviewSymbolProducer {
         text: texts.headText,
         facts: head.facts,
       },
-      crossFileCandidates: related.candidates,
+      crossFileCandidates: crossFileCoverageComplete ? related.candidates : [],
+      crossFileCoverageComplete,
     })
     return {
       state,

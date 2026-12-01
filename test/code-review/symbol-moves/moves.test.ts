@@ -8,6 +8,7 @@ import {
   type CodeReviewFixtureResources,
 } from "../../../src/code-review/analysis/test-fixture.ts"
 import { CodeReviewResolver } from "../../../src/code-review/comparisons/resolver.ts"
+import { readCrossFileInputs } from "../../../src/code-review/symbols/cross-file-inputs.ts"
 import {
   setupNativeConsumers,
   type NativeConsumerResources,
@@ -87,6 +88,49 @@ async function registeredSections(
     )
   return { comparison, sections }
 }
+
+test("cross-file inventory reads bounded facts from both pinned sides", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  commitMoveComparison(
+    fixture,
+    { "src/a.ts": "export function local() { return 1 }\n" },
+    { "src/a.ts": "export function local() { return 2 }\n" },
+  )
+  const comparison = await fixture.resolver.resolve(
+    {
+      taskID: fixture.taskID,
+      mode: "attempt",
+      attemptID: fixture.secondAttemptID,
+    } as never,
+    new AbortController().signal,
+  )
+
+  const build = await readCrossFileInputs({
+    resolver: fixture.resolver,
+    comparisonID: comparison.identity.comparisonID,
+    selectedBasePath: "src/a.ts",
+    selectedHeadPath: "src/a.ts",
+    selectedBaseSide: "base",
+    selectedHeadSide: "head",
+    signal: new AbortController().signal,
+    indexSource: async (source) => ({
+      indexID: source.side === "base" ? "a".repeat(64) : "b".repeat(64),
+      state: "parsed",
+      facts: [],
+    }),
+  })
+
+  expect(build).toMatchObject({
+    state: "ready",
+    candidates: [
+      {
+        base: { path: "src/a.ts", facts: [] },
+        head: { path: "src/a.ts", facts: [] },
+      },
+    ],
+    indexIDs: ["a".repeat(64), "b".repeat(64)],
+  })
+})
 
 test("registered sections expose unique cross-file moves with pinned paths and exact text equality", async () => {
   const fixture = makeCodeReviewFixture(resources)
@@ -172,20 +216,32 @@ test("registered sections expose unique cross-file moves with pinned paths and e
   )
 })
 
-test("unparseable comparison inputs produce explicit fallback instead of false absence", async () => {
+test("unparseable cross-file inputs retain local sections and explicit mapped moves", async () => {
   const fixture = makeCodeReviewFixture(resources)
   const source = "export function carry() { return 1 }\n"
+  const editedBase = "export function edited() { return 1 }\n"
+  const editedHead = "export function edited() { return 2 }\n"
   commitMoveComparison(
     fixture,
-    { "src/old.ts": source },
+    { "src/old.ts": source, "src/edited.ts": editedBase },
     {
       "src/new.ts": source,
       "src/broken.ts": "export function {",
+      "src/edited.ts": editedHead,
     },
   )
   const { sections } = await registeredSections(fixture)
   const page = await sections("src/new.ts")
   expect(page).toMatchObject({ state: "fallback", sections: [], nextCursor: null })
+  expect(await sections("src/broken.ts")).toMatchObject({
+    state: "fallback",
+    sections: [],
+    nextCursor: null,
+  })
+  expect(await sections("src/edited.ts")).toMatchObject({
+    state: "fallback",
+    sections: [expect.objectContaining({ kind: "symbol", name: "edited", change: "body" })],
+  })
 
   const mapped = await sections("src/new.ts", "src/old.ts")
   expect(mapped).toMatchObject({
@@ -206,9 +262,11 @@ test("bounded cross-file scans fall back when the changed-source inventory is in
   const fixture = makeCodeReviewFixture(resources)
   const baseFiles: Record<string, string> = {
     "src/old.ts": "export function carry() { return 1 }\n",
+    "src/edited.ts": "export function edited() { return 1 }\n",
   }
   const headFiles: Record<string, string> = {
     "src/new.ts": "export function carry() { return 1 }\n",
+    "src/edited.ts": "export function edited() { return 2 }\n",
   }
   for (let index = 0; index < 16; index++) {
     const path = `src/extra-${index}.ts`
@@ -221,6 +279,10 @@ test("bounded cross-file scans fall back when the changed-source inventory is in
     state: "fallback",
     sections: [],
     nextCursor: null,
+  })
+  expect(await sections("src/edited.ts")).toMatchObject({
+    state: "fallback",
+    sections: [expect.objectContaining({ kind: "symbol", name: "edited", change: "body" })],
   })
 })
 

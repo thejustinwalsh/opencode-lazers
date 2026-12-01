@@ -1,6 +1,6 @@
 export const SYMBOL_PARSER_VERSION = "web-tree-sitter@0.27.1"
 export const SYMBOL_EXTRACTOR_VERSION = "declarations@1"
-export const SYMBOL_CLASSIFIER_VERSION = "changed-sections@2"
+export const SYMBOL_CLASSIFIER_VERSION = "changed-sections@3"
 
 export const SYMBOL_GRAMMARS = {
   typescript: {
