@@ -1,5 +1,6 @@
 import { createRoot, createSignal } from "solid-js"
-import { setupNotice } from "../../src/projects/setup-notice.tsx"
+import { Command } from "@opencode/plugin/gui"
+import { registerProjectSetup } from "../../src/projects/setup-notice.tsx"
 import type { SetupStartedView, SetupStatusView } from "../../src/projects/contract.ts"
 
 type Toast = {
@@ -18,6 +19,7 @@ export function noticeHarness(options: {
   const tabs: { session: { server: string; id: string }; options?: { focus?: boolean } }[] = []
   const settings: (string | undefined)[] = []
   const calls: { method: string; input: Record<string, unknown>; location?: unknown }[] = []
+  const commands: Command[] = []
   const methods: Record<string, (input: never) => unknown> = {
     setupStatus: () => {
       if (options.status === "offline") throw new Error("offline")
@@ -45,6 +47,9 @@ export function noticeHarness(options: {
   }
   const [current, setCurrent] = createSignal<unknown>()
   const ctx = {
+    add: (registry: unknown, command: Command) => {
+      if (registry === Command) commands.push(command)
+    },
     signal: new AbortController().signal,
     sessions: { current, list: () => [] },
     toast: { show: (toast: Toast) => (toasts.push(toast), { dismiss() {} }) },
@@ -52,7 +57,7 @@ export function noticeHarness(options: {
     layout: { settings: (page?: string) => void settings.push(page) },
   }
   const dispose = createRoot((dispose) => {
-    setupNotice(ctx as never)
+    registerProjectSetup(ctx as never)
     return dispose
   })
   return {
@@ -60,6 +65,7 @@ export function noticeHarness(options: {
     tabs,
     settings,
     calls,
+    commands,
     mount: (id: string, directory = "/work/alpha") => setCurrent({ id, server, directory }),
     dispose,
   }
