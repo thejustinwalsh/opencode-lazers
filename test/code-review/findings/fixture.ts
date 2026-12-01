@@ -1,0 +1,196 @@
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { Effect } from "effect"
+import {
+  git,
+  makeCodeReviewFixture,
+  type CodeReviewFixtureResources,
+} from "../../../src/code-review/analysis/test-fixture.ts"
+import type { CodeReviewComparison } from "../../../src/code-review/contract.ts"
+import { registerCodeReview } from "../../../src/code-review/comparisons/rpc.ts"
+import { registerReadReviewTool } from "../../../src/code-review/discussions/read-tool.ts"
+import { FALLOW_CHECK_ID } from "../../../src/task.ts"
+import {
+  ReviewFindingsPageSchema,
+  type ReviewFindingsSelection,
+} from "../../../src/code-review/findings/contract.ts"
+
+export const secretCanary = ["AKIA", "QYLPMN5H", "HHFPZAM2"].join("")
+export const existingCopy = "src/copy-a.ts"
+export const addedCopy = "src/copy-c.ts"
+export const complexityFile = "src/shipping.ts"
+
+export async function createShippedFindingFixture(resources: CodeReviewFixtureResources) {
+  const fixture = makeCodeReviewFixture(resources)
+  const root = fixture.projectDirectory
+  const put = (path: string, source: string) => writeFileSync(join(root, path), source)
+  const clone = [
+    "export function measure(values: number[]): number {",
+    "  const scaled = values.map((item) => item * 2 + 1)",
+    "  const selected = scaled.filter((item) => item >= 0)",
+    ...Array.from(
+      { length: 20 },
+      (_, index) => `  const slot${index} = values[${index}] ?? ${index}`,
+    ),
+    "  return selected.reduce((sum, item) => sum + item, slot1 + slot9)",
+    "}",
+    "",
+  ].join("\n")
+  const prefix = "export function shipping(value: number) {\n"
+  put(complexityFile, `${prefix}  return value\n}\n`)
+  put(existingCopy, clone)
+  put("src/copy-b.ts", clone)
+  put("src/config.ts", "export const region = 'eu'\n")
+  const inlineMarker = "// gitleaks:allow\n"
+  const unchanged = "const stable = 1\nconst alsoStable = 2\nconst stillStable = 3\n"
+  put("src/inline.ts", `${inlineMarker}const obsolete = 0\n${unchanged}`)
+  git(root, "add", ".")
+  git(root, "commit", "-m", "findings baseline")
+  const base = git(root, "rev-parse", "HEAD")
+  put(
+    complexityFile,
+    [
+      prefix.trimEnd(),
+      ...Array.from(
+        { length: 24 },
+        (_, index) => `  if (value === ${index} && value > 0) value += ${index}`,
+      ),
+      "  return value",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  put(addedCopy, clone)
+  put("src/config.ts", `export const region = 'eu'\nexport const key = '${secretCanary}'\n`)
+  put("src/inline.ts", `${inlineMarker}${unchanged}${inlineMarker}`)
+  git(root, "add", ".")
+  git(root, "commit", "-m", "findings head")
+  const head = git(root, "rev-parse", "HEAD")
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `
+    UPDATE runner_attempts SET base_commit=?, artifact=? WHERE id=?
+  `,
+      )
+      .run(base, head, fixture.secondAttemptID),
+  )
+
+  const handlers: Record<string, (input: unknown) => Effect.Effect<unknown>> = {}
+  let tool!: {
+    execute(input: unknown, context: unknown): Effect.Effect<{ output: unknown; content: string }>
+  }
+  const ctx = {
+    rpc: {
+      register: (_definition: unknown, methods: object) => {
+        Object.assign(handlers, methods)
+        return Effect.succeed({})
+      },
+    },
+    tool: {
+      transform: (apply: (editor: unknown) => void) => {
+        apply({
+          add: (entry: typeof tool) => {
+            tool = entry
+          },
+        })
+        return Effect.void
+      },
+    },
+    session: {
+      get: ({ sessionID }: { sessionID: string }) =>
+        Effect.succeed({
+          id: sessionID,
+          projectID: sessionID === "ses-foreign" ? "another-project" : "project",
+          agent: "architect",
+        }),
+    },
+    permission: { assert: () => Effect.void },
+  }
+  await Effect.runPromise(
+    Effect.scoped(registerCodeReview(ctx as never, fixture.repository, fixture.runner, "project")),
+  )
+  registerReadReviewTool(ctx as never, fixture.repository, fixture.runner, "project")
+  const sessionID = "ses-findings"
+  const call = (name: string, input: object, signal?: AbortSignal) =>
+    Effect.runPromise(handlers[name]!({ sessionID, ...input }), { signal })
+  const comparison = (await call("resolve", {
+    taskID: fixture.taskID,
+    mode: "attempt",
+    attemptID: fixture.secondAttemptID,
+  })) as CodeReviewComparison
+  return {
+    fixture,
+    comparison,
+    base,
+    head,
+    call,
+    read: async (
+      request: Omit<ReviewFindingsSelection, "comparisonID"> = {},
+      signal?: AbortSignal,
+    ) =>
+      ReviewFindingsPageSchema.parse(
+        await call(
+          "findings",
+          { comparisonID: comparison.identity.comparisonID, ...request },
+          signal,
+        ),
+      ),
+    architect: (request: ReviewFindingsSelection) =>
+      Effect.runPromise(tool.execute(request, { sessionID, agent: "architect" })),
+  }
+}
+
+export function recordFallow(
+  fixture: ReturnType<typeof makeCodeReviewFixture>,
+  input: { base: string; head: string; plan?: boolean; legacy?: boolean; line?: number },
+) {
+  const result = {
+    status: "findings",
+    package: {
+      verdict: "warn",
+      base: input.base,
+      head: input.head.slice(0, 7),
+      config: { source: "repo", classesNotChecked: [] },
+      thresholds: { cyclomatic: 20, cognitive: 15 },
+      summary: { errors: 0, warnings: 1, inherited: 0 },
+      timings: { elapsedMs: 1 },
+      findings: [
+        {
+          id: `raw:${secretCanary}`,
+          rule: "code-duplication",
+          class: "duplication",
+          severity: "warn",
+          attribution: "introduced",
+          file: addedCopy,
+          line: input.line ?? 2,
+          message: `Fixture evidence ${secretCanary}`,
+          relatedLocations: [{ file: existingCopy, line: 2 }],
+          ...(input.plan
+            ? { taskIDs: [fixture.taskID, "98220263-d87e-41d2-a4c0-dbba473c5745"] }
+            : {}),
+        },
+      ],
+    },
+  }
+  const kind = `${input.plan ? "graph-" : ""}verify:${input.legacy ? "lazers-fallow" : FALLOW_CHECK_ID}`
+  const check = { artifact: input.head, id: FALLOW_CHECK_ID, timedOut: false, fallow: result }
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `
+    INSERT INTO runner_effects(id, plan_id, task_id, attempt_id, kind, state, payload, receipt, fence)
+    VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, 1)
+  `,
+      )
+      .run(
+        crypto.randomUUID(),
+        fixture.planID,
+        input.plan ? null : fixture.taskID,
+        input.plan ? null : fixture.secondAttemptID,
+        kind,
+        JSON.stringify({ artifact: input.head }),
+        JSON.stringify(input.legacy ? { result: { check } } : { check }),
+      ),
+  )
+}

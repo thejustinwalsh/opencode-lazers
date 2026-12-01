@@ -16,9 +16,12 @@ import type { ReadingAnchor, ReadingViewport } from "../reading/anchor.ts"
 import { visibleLine, type VisibleLine } from "../reading/visible-line.ts"
 import { FALLBACK_ATTRIBUTE, HOST_SYNTAX_THEME, bridgeStyle, reviewShadowCSS } from "./theme.ts"
 import type { ReviewSectionAnnotation } from "../sections/annotations.ts"
+import type { ReviewAnnotation } from "../findings/annotations.ts"
+import type { ReviewFinding } from "../../findings/contract.ts"
+import { findingAnnotationButton } from "../findings/annotation-button.ts"
 import { sectionAnnotationLabel } from "../sections/annotations.ts"
 
-export type ReviewItem = CodeViewDiffItem<ReviewSectionAnnotation>
+export type ReviewItem = CodeViewDiffItem<ReviewAnnotation>
 
 /** Height of a file header row, in px; Pierre reserves it for each file before it mounts. */
 export const FILE_HEADER_HEIGHT = 32
@@ -60,6 +63,7 @@ export function ReviewCodeView(props: {
   header(id: string): JSX.Element
   onSelection(selection: CodeViewLineSelection | null): void
   onSectionSelect?(section: ReviewSectionAnnotation): void
+  onFindingSelect?(finding: ReviewFinding): void
   /** After Pierre drew: which files are mounted now. */
   onRendered(ids: string[]): void
   onScroll?(scrollTop: number): void
@@ -70,7 +74,7 @@ export function ReviewCodeView(props: {
   label: string
 }): JSX.Element {
   let host: HTMLDivElement | undefined
-  let view: CodeView<ReviewSectionAnnotation, undefined> | undefined
+  let view: CodeView<ReviewAnnotation, undefined> | undefined
   let off = () => {}
   let pendingTarget: CodeViewScrollTarget | undefined
   let targetFrame = 0
@@ -188,7 +192,7 @@ export function ReviewCodeView(props: {
       if (item.element.shadowRoot) visit(item.element.shadowRoot)
   }
 
-  const options = (): CodeViewOptions<ReviewSectionAnnotation, undefined> => ({
+  const options = (): CodeViewOptions<ReviewAnnotation, undefined> => ({
     theme: { dark: HOST_SYNTAX_THEME, light: HOST_SYNTAX_THEME },
     themeType: props.mode,
     preferredHighlighter: "shiki-js",
@@ -209,20 +213,26 @@ export function ReviewCodeView(props: {
     renderAnnotation: (annotation) => {
       const element = document.createElement("div")
       element.className = "lz-review-section-annotation"
+      const metadata = annotation.metadata
+      if ("finding" in metadata) {
+        const { finding } = metadata
+        element.append(findingAnnotationButton(finding, () => props.onFindingSelect?.(finding)))
+        return element
+      }
       const button = document.createElement("button")
       button.type = "button"
       button.className = "lz-review-section-button"
       button.textContent =
-        annotation.metadata.sectionKind === "symbol"
-          ? `${annotation.metadata.change} · ${annotation.metadata.name}`
-          : `Outside declarations · +${annotation.metadata.additions} −${annotation.metadata.deletions}`
-      button.setAttribute("aria-label", `Go to ${sectionAnnotationLabel(annotation.metadata)}`)
-      button.title = `${sectionAnnotationLabel(annotation.metadata)}${
-        annotation.metadata.side === "base"
-          ? ` · after: ${annotation.metadata.headPath ?? "removed"}`
-          : ` · before: ${annotation.metadata.basePath ?? "added"}`
+        metadata.sectionKind === "symbol"
+          ? `${metadata.change} · ${metadata.name}`
+          : `Outside declarations · +${metadata.additions} −${metadata.deletions}`
+      button.setAttribute("aria-label", `Go to ${sectionAnnotationLabel(metadata)}`)
+      button.title = `${sectionAnnotationLabel(metadata)}${
+        metadata.side === "base"
+          ? ` · after: ${metadata.headPath ?? "removed"}`
+          : ` · before: ${metadata.basePath ?? "added"}`
       }`
-      button.addEventListener("click", () => props.onSectionSelect?.(annotation.metadata))
+      button.addEventListener("click", () => props.onSectionSelect?.(metadata))
       element.append(button)
       return element
     },
@@ -243,7 +253,7 @@ export function ReviewCodeView(props: {
 
   onMount(() => {
     if (!host) return
-    view = new CodeView<ReviewSectionAnnotation, undefined>(options(), props.pool)
+    view = new CodeView<ReviewAnnotation, undefined>(options(), props.pool)
     view.setup(host)
     const initialItems = untrack(() => props.snapshot?.() ?? props.items)
     for (const item of initialItems) currentItems.set(item.id, item)
@@ -324,7 +334,7 @@ export function ReviewCodeView(props: {
         const pending = pendingTarget
         off()
         view.cleanUp()
-        view = new CodeView<ReviewSectionAnnotation, undefined>(options(), pool)
+        view = new CodeView<ReviewAnnotation, undefined>(options(), pool)
         view.setup(host)
         view.setItems(untrack(() => props.items.map((item) => currentItems.get(item.id) ?? item)))
         view.render(true)

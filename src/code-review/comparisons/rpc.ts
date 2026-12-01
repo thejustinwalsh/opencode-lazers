@@ -23,6 +23,8 @@ import {
 import { CodeReviewResolver } from "./resolver.ts"
 import { readStructuralComparison } from "../analysis/structural.ts"
 import { CodeReviewSymbolProducer } from "../symbols/producer.ts"
+import { reviewFindingsReader } from "../findings/read.ts"
+import { ReviewFindingsInputSchema } from "../findings/contract.ts"
 
 type ReviewContext = Pick<Plugin.Context, "rpc" | "session" | "permission">
 
@@ -58,7 +60,23 @@ export function registerCodeReview(
   return Effect.gen(function* () {
     const resolver = new CodeReviewResolver(repository, runner, projectID)
     const symbolProducer = new CodeReviewSymbolProducer(resolver)
+    const findings = reviewFindingsReader(resolver)
     yield* timedRpc(ctx.rpc).register(CodeReview, {
+      findings: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const request = ReviewFindingsInputSchema.parse(input)
+            await authorizeCodeReview(
+              ctx,
+              request.sessionID,
+              projectID,
+              repository.projectDirectory,
+              signal,
+            )
+            return findings.read(request, signal)
+          },
+          catch: (error) => error,
+        }).pipe(Effect.orDie),
       resolve: (input) =>
         Effect.tryPromise({
           try: async (signal) => {

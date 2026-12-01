@@ -1,8 +1,22 @@
 import type { Columns } from "../frame.ts"
 import { sourceRef, type SourceRef } from "../source.ts"
 import type { CodeReviewSide } from "../../code-review/contract.ts"
+import type { ReviewFindingsSelection } from "../../code-review/findings/contract.ts"
 
-export const CODE_REVIEW_SOURCES = { files: "codeReview.files" } as const
+export const CODE_REVIEW_SOURCES = {
+  files: "codeReview.files",
+  findings: "codeReview.findings",
+} as const
+
+export type CodeReviewFindingsRequest = ReviewFindingsSelection & { sessionID: string }
+export const codeReviewFindingsColumns = {
+  comparison_id: "text",
+  page: "json",
+} as const satisfies Columns
+export const codeReviewFindingsRef: SourceRef<
+  CodeReviewFindingsRequest,
+  typeof codeReviewFindingsColumns
+> = sourceRef({ name: CODE_REVIEW_SOURCES.findings, columns: codeReviewFindingsColumns })
 
 export type CodeReviewScope = {
   kind: "project" | "session"

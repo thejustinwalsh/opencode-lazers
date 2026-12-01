@@ -4,3 +4,4 @@
  * imports this: `index.ts` (SQL sources) stays the worker's set.
  */
 import "./trajectory-host.ts"
+import "../../code-review/findings/stream.ts"

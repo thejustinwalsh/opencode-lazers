@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
+import { ReviewFindingsInputSchema, ReviewFindingsPageSchema } from "./findings/contract.ts"
 import { StructuralDiffSchema } from "./structural/contract.ts"
 import {
   CODE_REVIEW_CONTRACT_VERSION,
@@ -364,6 +365,10 @@ export const CodeReview = Rpc.define({
   id: "lazers.codeReview",
   events: {},
   methods: {
+    findings: {
+      input: ReviewFindingsInputSchema,
+      output: ReviewFindingsPageSchema,
+    },
     resolve: {
       input: CodeReviewResolveInputSchema,
       output: CodeReviewComparisonSchema,
