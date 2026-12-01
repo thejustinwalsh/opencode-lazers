@@ -31,6 +31,10 @@
       "types": "./src/code-review/providers/gitleaks/index.ts",
       "default": "./dist/code-review-gitleaks.js"
     },
+    "./code-review/typescript-surface": {
+      "types": "./src/code-review/providers/typescript/index.ts",
+      "default": "./dist/code-review-typescript-surface.js"
+    },
     "./code-review/symbols": {
       "types": "./src/code-review/symbols/index.ts",
       "default": "./dist/code-review-symbols.js"

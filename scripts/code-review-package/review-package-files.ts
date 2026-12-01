@@ -1,5 +1,6 @@
 import { access } from "node:fs/promises"
 import { join } from "node:path"
+import { TYPESCRIPT_SURFACE_VERSION } from "../../src/code-review/providers/typescript/types.ts"
 
 export const reviewProducers = [
   {
@@ -29,6 +30,18 @@ export const reviewProducers = [
     api: "dist/code-review-gitleaks.js",
     workers: ["dist/gitleaks-worker.js"],
     assets: ["dist/gitleaks.wasm"],
+  },
+  {
+    specifier: "opencode-lazers/code-review/typescript-surface",
+    version: TYPESCRIPT_SURFACE_VERSION,
+    api: "dist/code-review-typescript-surface.js",
+    workers: ["dist/code-review-symbols-worker.js"],
+    assets: [
+      "dist/web-tree-sitter.wasm",
+      "dist/tree-sitter-typescript.wasm",
+      "dist/tree-sitter-tsx.wasm",
+      "dist/tree-sitter-javascript.wasm",
+    ],
   },
   {
     specifier: "opencode-lazers/code-review/symbols",
