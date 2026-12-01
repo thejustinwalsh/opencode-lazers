@@ -398,7 +398,7 @@ test("a missing dependency is reported by the authored check without reinstall o
     expect(JSON.parse(checks[0]!.receipt!).exitCode).toBe(0)
     expect(JSON.parse(checks[1]!.receipt!)).toMatchObject({
       exitCode: 1,
-      stderr: expect.stringContaining("Cannot find module 'nested-fixture'"),
+      stderr: expect.stringMatching(/Cannot find (?:module|package) 'nested-fixture'/),
     })
     expect(f.store.plan(f.planID)?.reason).toContain("Task verification command failed")
     const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace
@@ -677,6 +677,66 @@ for (const cancelled of [false, true]) {
     }
   })
 }
+
+test("cancelled cleanup preserves unsettled combined setup even without authored checks", async () => {
+  let combinedSetupStarted = false
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    skipCombinedCheck: true,
+    allowUnsettledActivityShutdown: true,
+    retainedDependencyInstaller: async ({ candidateWorkspace, signal }) => {
+      if (!candidateWorkspace.endsWith("-combined")) return
+      combinedSetupStarted = true
+      await new Promise<void>((_, reject) => {
+        const abort = () => reject(new RetainedSetupProcessTreeUncertainError("unobserved setup"))
+        if (signal.aborted) abort()
+        else signal.addEventListener("abort", abort, { once: true })
+      })
+    },
+  })
+  const { node, attempt } = await strand(f)
+  const candidate = await isolatedCandidate(f, node.artifact!)
+  await enableAdoptionInstall(f, "true")
+  const { adoptionID } = (await f.runtime.command(
+    {
+      ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+      candidateWorkspace: candidate.directory,
+    },
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionCondition(
+    f,
+    adoptionID,
+    "combined setup started",
+    () => combinedSetupStarted,
+  )
+  const row = f.store.adoption(adoptionID)!
+  const workspace = row.combined_workspace!
+  // Make the clean phase checkout eligible for removal except for its installer.
+  git(f.root, ["merge", "--ff-only", row.combined_artifact!])
+  await f.runtime.command(
+    {
+      action: "cancel",
+      requestID: "cancel-combined-setup",
+      planID: f.planID,
+      reason: "stop setup",
+    },
+    "owner",
+  )
+  await waitForAdoptionState(f, adoptionID, "cancelled")
+  expect(f.store.adoptionChecks(adoptionID, "combined")).toHaveLength(0)
+  expect(
+    f.store
+      .effects(f.planID)
+      .find(
+        (effect) =>
+          effect.kind === "adoption-profile-setup" &&
+          JSON.parse(effect.payload).workspace === workspace,
+      )?.state,
+  ).toBe("uncertain")
+  expect(f.events).not.toContain(`remove:${workspace}`)
+  expect(existsSync(workspace)).toBe(true)
+})
 
 test("TaskRuntime retries a settled partial install without replacing its failed setup receipt", async () => {
   let installAttempts = 0

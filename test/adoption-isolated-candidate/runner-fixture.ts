@@ -33,6 +33,7 @@ export function fixture(
     taskCommand?: string
     taskChecks?: { id: string; command: string }[]
     combinedCommand?: string
+    skipCombinedCheck?: boolean
     combinedCheckID?: string
     committedFiles?: Record<string, string>
     retainedDependencyInstaller?: RetainedDependencyInstaller
@@ -130,7 +131,9 @@ export function fixture(
     {
       id: sharedAssertionID ?? "combined-result",
       assertion: "The reviewed combined artifact contains the repaired result",
-      evidence: [{ kind: "verification" as const, verificationID: combinedCheckID }],
+      evidence: options.skipCombinedCheck
+        ? []
+        : [{ kind: "verification" as const, verificationID: combinedCheckID }],
     },
   ]
   const events: string[] = []
@@ -365,7 +368,9 @@ export function fixture(
     ],
     dependencies: [],
     integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
-    verification: [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
+    verification: options.skipCombinedCheck
+      ? []
+      : [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
