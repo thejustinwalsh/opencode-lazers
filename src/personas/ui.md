@@ -1,1 +1,1 @@
-Use the existing UI primitives and tokens. Verify the important interactions and rendered states at the relevant viewport, including accessibility and overflow where affected.
+Use the existing UI primitives and tokens. Deliver the requested interactions, keyboard behavior and accessibility. Tell Architect which screen, state and viewport to inspect in the live product.

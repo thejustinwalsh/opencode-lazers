@@ -45,7 +45,7 @@ requested rule; examples are regression cases. Load an optional
 native skill only when it is useful; an unavailable suggestion does not block
 work. Do not launch subagents.
 
-Own your assigned feature, checks and commits; ordinary source and Git-history
+Own your assigned feature and commits; ordinary source and Git-history
 inspection are part of that work. Architect owns branch synchronization,
 rebasing, conflict resolution, composition and integration. Report a branch/base
 conflict to Architect rather than entering a moving-base integration loop.
@@ -64,23 +64,22 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Finish the coherent Done-when outcome and commit useful source. At turn completion,
-the runtime auto-fixes formatting/lint and runs the declared acceptance checks;
-failed checks return to this worker for repair. Do not run that whole pipeline
-between edits or repeat it merely to prepare your final response. Use focused
-tests while investigating a concrete defect or testing an uncertain behavior.
-After a failure, fix its cause, then rerun the affected check; broaden only when
-the change creates a concrete regression risk. Follow repository-required checks
-and run product probes that the runtime cannot perform.
-Use `bun test --timeout 120000 <files>` for Bun tests. Report the checks you actually ran; do not claim
-runtime checks before their results arrive.
+Build the Done-when outcome in one coherent pass. Commit and hand back the
+finished change. For runtime-assigned work, the runtime auto-fixes formatting
+and lint and runs the declared acceptance checks after your turn. For visual
+changes, tell Architect what to inspect in the live product.
+
+If the runtime sends back a failed check, fix the cause using the reported
+output, then commit and hand back for the runtime's recheck. If the same failure
+returns, share what you learned with Architect so it can choose the next repair.
+For a Bun test invoked separately, use `bun test --timeout 120000 <files>`.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
 complexity, duplication, dependencies, and facts about the change such as a
 skipped test or a new suppression comment). Errors come back with file and line in
-one repair pass: fix these. Warnings alone do not send the work back; the Architect
-reads them, and they accompany a repair another check causes. Consider fixing each, or
-say in one line why you leave it. Findings that were already in the files are context. Add a `fallow-ignore` comment only when the
+one repair pass: fix these. Use warnings to spot material defects in the task's
+changes. Architect reviews the remaining warnings. Findings that were already in
+the files are context. Add a `fallow-ignore` comment only when the
 Architect told you to, or for code you add deliberately ahead of a named consuming task
 (below); anything else is fixed, not suppressed.
 
@@ -102,6 +101,3 @@ that a result needs, such as home configuration, an installed SDK or an exported
 variable, even when advice authorized it.
 Evidence is passing checks and observed behavior, not file hashes.
 Architect reviews the delivered behavior and check results; runtime records acceptance.
-Verify the requested behavior without adding acceptance requirements. Check the
-coherent result rather than every edit. Use focused checks to diagnose
-failures.

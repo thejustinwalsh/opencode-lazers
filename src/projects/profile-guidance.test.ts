@@ -110,15 +110,19 @@ test("with no profile nothing is installed, and a later profile still installs",
   expect(await ensureArchitectProfileGuidance(f.session, f.repository, "ses_a2")).toBe(true)
 })
 
-test("workers are skipped, and an existing entry is left alone", async () => {
+test("workers are skipped, and stale Architect verification guidance is replaced once", async () => {
   const f = await fixture()
   f.activate()
   f.agents.set("ses_w", "lazers-implementor")
   expect(await ensureArchitectProfileGuidance(f.session, f.repository, "ses_w")).toBe(false)
   f.agents.set("ses_a3", "architect")
-  f.entries.set("ses_a3", new Map([[architectProfileKey, "existing"]]))
+  f.entries.set("ses_a3", new Map([[architectProfileKey, "Put each verify entry in a task"]]))
+  expect(await ensureArchitectProfileGuidance(f.session, f.repository, "ses_a3")).toBe(true)
+  expect(f.entries.get("ses_a3")!.get(architectProfileKey)).toContain(
+    "Append the affected flow's test paths",
+  )
   expect(await ensureArchitectProfileGuidance(f.session, f.repository, "ses_a3")).toBe(false)
-  expect(f.puts).toEqual([])
+  expect(f.puts).toEqual(["ses_a3"])
 })
 
 test("a hand-started Architect session in a project without a profile gets the pointer once", async () => {

@@ -171,7 +171,7 @@ export function evaluateRules(
       `verification failed ${facts.verifyFailures} time(s) in ${facts.verifyRounds} round(s) after ${tokenLabel(facts.tokens)} tokens`,
       million(facts.tokens),
       "steer",
-      "Read the failing check, name the cause, and send a correction that names that check with lz-checkpoint-recovery-worker before another repair is spent on it.",
+      "Review the diff, failed check, and prior repairs. Send one complete correction with lz-checkpoint-recovery-worker and name the check that will assess it.",
       "VERIFY and REPAIR transitions of this task; attempt token counts, summed",
     )
   if (facts.repairsAndResumes >= t.repairCycles && facts.tokens >= t.repairCycleTokens)
@@ -304,7 +304,7 @@ export function evaluateChecks(
       magnitude: e.failedRuns,
       action: "steer" as const,
       because:
-        "Read the failing output and the worker's account, then send a correction that names this check with lz-checkpoint-recovery-worker, or acknowledge ordinary test-first work.",
+        "Compare the failure and the worker's account with the task outcome. Acknowledge progress if the approach is working, or send one complete repair brief with lz-checkpoint-recovery-worker and name this check.",
       evidence: [
         {
           kind: "trajectory" as const,

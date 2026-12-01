@@ -1316,6 +1316,7 @@ test("a retry prompt carries the Architect's reason and the preceding failed che
   const text = promptText(f, attempts[1]!)
   expect(text).toContain("Architect correction: Create the missing fixture first")
   expect(text).toContain("The previous attempt failed verification")
+  expect(text).toContain("commit and hand back for runtime verification")
   expect(text).toContain("exit 7")
   expect(text).toContain("retry-check-defect")
   expect(promptText(f, failed)).not.toContain("Create the missing fixture first")

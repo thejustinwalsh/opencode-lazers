@@ -456,8 +456,8 @@ export class WorkerPreparation {
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
           text: retainedRepair
-            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and report concise results.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Follow your assigned worker role, use the task's code-grounded guidance, and finish with a commit and concise results. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
+            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and hand it back for runtime checks.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
+            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Use the task's code-grounded guidance to deliver its Done-when outcome. Commit the result and hand it back for runtime checks. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
         })
         this.receipt(
           effect,

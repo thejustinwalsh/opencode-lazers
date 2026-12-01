@@ -14,8 +14,9 @@ test("a worker reports checks it ran apart from variants and keeps declared fail
     "A passing variant, or a rerun of unchanged work, does not replace a declared failure",
   )
   expect(worker).toContain("intermittent failure")
-  // Focused variants stay a diagnostic tool.
-  expect(worker).toContain("Use focused checks to diagnose failures.")
+  expect(worker).toContain("Commit and hand back the finished change")
+  expect(worker).toContain("runs the declared acceptance checks after your turn")
+  expect(worker).toContain("tell Architect what to inspect in the live product")
 })
 
 test("a worker reports setup a result needs that is not committed, authorized or not", () => {

@@ -14,6 +14,7 @@ import { observeReviewInput } from "./review-input.ts"
 import type { ReviewInputBinding, ReviewInputEvidence } from "./review-input.ts"
 import { retainedVerificationsForPlan } from "./retained-verification/store.ts"
 import { sameProject } from "../project-key.ts"
+import { taskChainBase } from "./task-chain-base.ts"
 
 function requiredAttemptAgent(policy: string) {
   const agentID = attemptWorkerAgent(policy)
@@ -24,6 +25,14 @@ import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+
+export function retainedArtifactIsBaseline(attempt: AttemptRow, attempts: readonly AttemptRow[]) {
+  // A no-op retry may start at a prior task artifact. That is not an unchanged task baseline.
+  return (
+    attempt.artifact === attempt.base_commit &&
+    attempt.artifact === taskChainBase(attempt, attempts)
+  )
+}
 
 /** What `RetainedRepairPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type RetainedRepairPreparationDeps = {
@@ -230,7 +239,10 @@ export class RetainedRepairPreparation {
       throw new Error("Retained repair artifact is missing or not the workspace HEAD")
     const home = this.store.planWorkspaceDirectory(plan.id)
     const sourceHead = await gitAsync(home, ["rev-parse", "HEAD"])
-    if (await commitIsAncestor(home, command.artifact, sourceHead))
+    if (
+      !retainedArtifactIsBaseline(attempt, attempts) &&
+      (await commitIsAncestor(home, command.artifact, sourceHead))
+    )
       throw new Error("Source-landed task work cannot be repaired in its retained workspace")
     if (
       this.store

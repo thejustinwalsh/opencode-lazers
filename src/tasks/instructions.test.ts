@@ -493,7 +493,10 @@ test("task instructions do not invite dropping a check failure that a later run 
   const instructions = taskInstructions(detail)
   expect(instructions).not.toContain("Report only failures")
   expect(instructions).toContain(
-    "After you finish and commit, runtime auto-fixes formatting/lint and runs these checks",
+    "After you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks",
   )
-  expect(instructions).toContain("do not repeat the acceptance pipeline after each edit")
+  expect(instructions).toContain("Hand back the finished change for acceptance")
+  expect(taskInstructions(detail, activeCargoProfile())).toContain(
+    "Hand back the finished change for acceptance",
+  )
 })

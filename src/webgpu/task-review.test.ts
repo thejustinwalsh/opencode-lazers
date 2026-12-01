@@ -19,6 +19,9 @@ test("self-review questions cover unnecessary requirements and repetition as wel
   expect(checks.find((c) => c.question.includes("repeat instructions"))!.guidance).toContain(
     "preserving necessary requirements",
   )
+  const verification = checks.find((c) => c.family === "verification")!
+  expect(verification.guidance).toContain("reuse the closest existing flow check")
+  expect(verification.guidance).toContain("observe in the live product")
 })
 
 test("System One separates its transport envelope from measured token capacity", () => {
