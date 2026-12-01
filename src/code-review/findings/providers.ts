@@ -286,49 +286,82 @@ const typescriptSurface: FindingProvider = {
       base: inventory.paths("base", false),
       head: inventory.paths("head", false),
     }
-    const result = await analyzeTypeScriptSurfaceComparison({
-      readComparison: async () =>
-        baseRevision && headRevision ? { comparisonID, baseRevision, headRevision } : undefined,
-      readInventory: async (id, side) => ({
-        comparisonID: id,
-        side,
-        revision: side === "base" ? baseRevision! : headRevision!,
-        complete: paths[side].complete,
-        files: paths[side].paths.flatMap((path) => {
-          const file = inventory.file(side, path)
-          if (!file?.objectID || file.kind === "binary") return []
-          return [{
-            path,
-            kind: path === "package.json" || path.endsWith("/package.json") ? "package" as const : "source" as const,
-          }]
+    const result = await analyzeTypeScriptSurfaceComparison(
+      {
+        readComparison: async () =>
+          baseRevision && headRevision ? { comparisonID, baseRevision, headRevision } : undefined,
+        readInventory: async (id, side) => ({
+          comparisonID: id,
+          side,
+          revision: side === "base" ? baseRevision! : headRevision!,
+          complete: paths[side].complete,
+          files: paths[side].paths.flatMap((path) => {
+            const file = inventory.file(side, path)
+            if (!file?.objectID || file.kind === "binary") return []
+            return [
+              {
+                path,
+                kind:
+                  path === "package.json" || path.endsWith("/package.json")
+                    ? ("package" as const)
+                    : ("source" as const),
+              },
+            ]
+          }),
         }),
-      }),
-      readText: async (id, side, path, readSignal) => {
-        const source = await inventory.reader()(side, path, readSignal)
-        return source.status === "present"
-          ? { comparisonID: id, side, revision: side === "base" ? baseRevision! : headRevision!, path, text: source.content }
-          : undefined
+        readText: async (id, side, path, readSignal) => {
+          const source = await inventory.reader()(side, path, readSignal)
+          return source.status === "present"
+            ? {
+                comparisonID: id,
+                side,
+                revision: side === "base" ? baseRevision! : headRevision!,
+                path,
+                text: source.content,
+              }
+            : undefined
+        },
       },
-    }, { signal })
-    if (result.status === "unavailable") return { state: "unavailable", reason: "analysis-unavailable" }
+      { signal },
+    )
+    if (result.status === "unavailable")
+      return { state: "unavailable", reason: "analysis-unavailable" }
     return {
       state: result.status,
       reason: result.status === "partial" ? "incomplete-coverage" : undefined,
       findings: result.exports.flatMap((fact): Draft[] => {
-        const primary = inventory.location(fact.pin.side, fact.pin.path, fact.pin.range?.startLine, fact.pin.range?.endLine)
-        const related = fact.related.flatMap((pin) => inventory.location(pin.side, pin.path, pin.range?.startLine, pin.range?.endLine) ?? [])
+        const primary = inventory.location(
+          fact.pin.side,
+          fact.pin.path,
+          fact.pin.range?.startLine,
+          fact.pin.range?.endLine,
+        )
+        const related = fact.related.flatMap(
+          (pin) =>
+            inventory.location(pin.side, pin.path, pin.range?.startLine, pin.range?.endLine) ?? [],
+        )
         if (!primary) return []
-        return [{
-          rule: fact.change === "declaration-shape-changed" ? "typescript.declaration-shape-changed" : `typescript.${fact.change}`,
-          severity: "warning",
-          provenance: "heuristic",
-          summary: `${fact.change}: ${fact.name ?? fact.entry}`,
-          location: primary,
-          related,
-        }]
+        return [
+          {
+            rule:
+              fact.change === "declaration-shape-changed"
+                ? "typescript.declaration-shape-changed"
+                : `typescript.${fact.change}`,
+            severity: "warning",
+            provenance: "heuristic",
+            summary: `${fact.change}: ${fact.name ?? fact.entry}`,
+            location: primary,
+            related,
+          },
+        ]
       }),
     }
   },
 }
 
-export const shippedFindingProviders: readonly FindingProvider[] = [cccc, jscpd, gitleaks, typescriptSurface]
+export const shippedFindingProviders: readonly FindingProvider[] = [
+  cccc,
+  jscpd,
+  gitleaks,
+  typescriptSurface,
+]
