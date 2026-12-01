@@ -17,10 +17,11 @@ fixture checks, the repaired SSR harness, the causal Automata repair and its
 deterministic regressions, and preservation of colliding archive output. Broad qualification is
 still failed; no live observation is inferred from those checks.
 
-The [composed candidate record](composition-20261201.md) separates the later
-33-failure run and successful installed package from composed-head checks. It
-also records release coordination's Desktop and Chrome observations, the pending
-focused startup assertion correction, and isolated-adoption qualification work.
+The [composed candidate record](composition-20261201.md) separates all later
+assembled and installed results by revision. It records the reviewed startup
+correction, generation-24 adoption repair, LZ-350–355 follow-ups, passing focused
+composition checks, and attributed Desktop, Chrome and audio observations.
+Fresh complete qualification of the final composition remains pending.
 
 ## Installed archive, 2026-11-30
 
@@ -85,15 +86,16 @@ declared packaging check must rebuild the committed candidate.
 Builds emitted Vite's inherited `inlineDynamicImports` deprecation warning.
 No live host behavior is inferred from those builds.
 
-## Remaining required observations
+## Walkthrough handoff and remaining limits
 
 Architect owns integration/activation and the driver owns the regular Desktop
-walkthrough. No final loaded service/GUI identity or observations were supplied
-to this worker. These cases are **not qualified**:
+walkthrough. This table began as the original worker's handoff; later reported
+observations are recorded in the composed candidate record, not retroactively
+attributed to this worker or archive. Unobserved cases remain open.
 
 | Case                                 | Remaining observation                                                                                                                                                                                                                                                                       |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Private-copy upgrade preservation    | New owned copy of the unchanged consistent backup; installed startup/restart, full original-column SQL comparison, integrity/read checks and cleanup receipt. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) are historical, not this assembled candidate.                      |
+| Upgrade preservation                 | Genuine prior-release and populated owned fixtures cover the task's transactional preservation contract. Private-backup execution is not authorized or added as a new acceptance gate. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) remain historical.                        |
 | Required native integration review   | Actual registered Auditor report, participating/combined checks, Architect judgment, source/target lineage and retained reads after eligible native cleanup. Schema tests are not native review.                                                                                            |
 | Independent PR/trunk roots           | Two feature homes and trunk; correct target/scope, unrelated progress, review and cleanup/recovery.                                                                                                                                                                                         |
 | Settings, Agents, Models, capacity   | Saved/current state, draft-safe navigation, exact native routes and live hierarchical capacity.                                                                                                                                                                                             |

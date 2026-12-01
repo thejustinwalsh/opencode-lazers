@@ -23,12 +23,18 @@
 
 - Install isolated-adoption storage when upgrading an existing runner-generation-23
   database, preserving retained records and legacy qualification fingerprints.
+- Show authoritative worker and takeover activity in Trajectory while preserving
+  hold and attention states; reject stale task, attempt and owner observations.
+- Release retired native-event context references and deliver cadence reviews
+  to the current Architect without cancelling unrelated queued input.
+- Keep startup and toolchain qualification fixtures isolated, with real diagnostic
+  controls and environment-correct executable discovery.
 
 ### Release status
 
 This is preparation, not publication or a completed live qualification. See
 [the prepared release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.0.md) for installation boundaries
-and outstanding Desktop, audio and private-copy preservation checks.
+and outstanding loaded-build observations and final composed qualification checks.
 
 ## 0.2.1 - 2026-11-28
 
