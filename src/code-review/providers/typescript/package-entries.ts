@@ -15,7 +15,6 @@ export interface ParsedTypeScriptPackage {
 }
 
 export interface TypeScriptPackageSide {
-  inventoryComplete: boolean
   manifestCatalogComplete: boolean
   packages: Map<string, ParsedTypeScriptPackage>
   packagesByName: Map<string, ParsedTypeScriptPackage>
@@ -366,7 +365,6 @@ export function readTypeScriptPackageSide(
   if (packages.size === 0 && sideInput.files.every((file) => file.kind !== "package"))
     gaps.push({ code: "entry-unresolved", side })
   return {
-    inventoryComplete: sideInput.inventoryComplete,
     manifestCatalogComplete:
       sideInput.inventoryComplete &&
       !gaps.some(({ code }) => code === "manifest-invalid" || code === "input-unavailable"),

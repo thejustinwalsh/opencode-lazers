@@ -27,6 +27,7 @@ export async function createShippedFindingFixture(
     wideInventory?: boolean
     moves?: boolean
     compactSurface?: boolean
+    widePackageEntry?: boolean
   } = {},
 ) {
   const fixture = makeCodeReviewFixture(resources)
@@ -125,15 +126,21 @@ export async function createShippedFindingFixture(
       "",
     ].join("\n"),
   )
-  if (options.compactSurface)
+  if (options.widePackageEntry) put("src/entry.ts", "export const capturedEntry = true\n")
+  if (options.compactSurface || options.widePackageEntry)
     put(
       "package.json",
       JSON.stringify({
         name: "@fixture/review",
         exports: {
           ".": "./src/index.ts",
-          "./private-subpath-alpha": "./src/optional.ts",
-          "./private-subpath-beta": "./src/optional.ts",
+          ...(options.compactSurface
+            ? {
+                "./private-subpath-alpha": "./src/optional.ts",
+                "./private-subpath-beta": "./src/optional.ts",
+              }
+            : {}),
+          ...(options.widePackageEntry ? { "./captured-entry": "./src/entry.ts" } : {}),
         },
       }),
     )
