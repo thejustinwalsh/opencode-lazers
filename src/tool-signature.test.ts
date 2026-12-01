@@ -138,9 +138,14 @@ test("pinned tools are the read paths used on most sessions; the rarest are foun
     .filter((tool) => tool.options?.pinned === true)
     .map((tool) => tool.name)
   expect(pinned.sort()).toEqual([
+    "lz-enroll-managed-usage",
     "lz-get-task",
     "lz-inspect-trajectory",
     "lz-query-tasks",
+    "lz-read-managed-usage",
+    "lz-read-review",
     "lz-repo-snapshot",
+    "lz-source-expand",
+    "lz-source-search",
   ])
 })
