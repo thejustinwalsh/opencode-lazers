@@ -82,6 +82,7 @@ const [wrap, setWrap] = createSignal(false)
 const read = new Set<string>()
 let handle: ReviewCodeViewHandle | undefined
 let selected: { path: string; side: string; line: number } | undefined
+let selectionEvents = 0
 const items = createMemo(() => [
   {
     id: path,
@@ -112,7 +113,7 @@ const dispose = render(
       fallback={new Set()}
       header={(id) => <span>{id}</span>}
       label="Test sections"
-      onSelection={() => {}}
+      onSelection={() => selectionEvents++}
       onRendered={() => {}}
       sectionRead={(pin) => read.has(pin)}
       onSectionRead={(pin, marked) => {
@@ -160,6 +161,7 @@ Object.assign(window, {
       selection: handle?.selection(),
       navigationPending: handle?.navigationPending(),
       finding: Boolean(button("cccc · test-rule")),
+      selectionEvents,
     }),
     toggle: (text: string) => button(text)?.click(),
     before: () =>
@@ -170,6 +172,11 @@ Object.assign(window, {
       section("body · body")?.querySelector<HTMLButtonElement>("[aria-pressed]")?.click(),
     changePin: () => setSource("pin-b"),
     selectMoved: () => handle?.select({ id: path, range: { start: 3, end: 3, side: "additions" } }),
+    showFullFile: () => {
+      selectionEvents = 0
+      button("Show full file")?.click()
+    },
+    showSections: () => button("Show sections")?.click(),
     arriveFinding: () => {
       const finding = {
         provider: "cccc",

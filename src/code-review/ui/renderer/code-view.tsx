@@ -125,6 +125,7 @@ export function ReviewCodeView(props: {
   const expanded = new Map<string, boolean>()
   const fullFiles = new Set<string>()
   let projectionVersion = 0
+  let restoringSelection = false
   const pathFor = (id: string) => slices.get(id)?.path ?? id
   const canonicalSelection = (selection: CodeViewLineSelection | null) =>
     selection ? { ...selection, id: pathFor(selection.id) } : null
@@ -263,13 +264,29 @@ export function ReviewCodeView(props: {
     const pending = pendingTarget
     const targetPath = pending && "id" in pending ? pathFor(pending.id) : undefined
     edit()
-    rebuild()
-    restoreProjectedSelection(original, selection)
+    reconcileLayoutSelection(original, selection)
     if (pending) return restorePendingTarget(pending, targetPath)
     // Pierre preserves a still-visible item/line itself. Translate only when
     // the original row no longer exists in this projection.
     if (line && linePath && !openItem(line.itemID) && projected.has(linePath))
       restoreLine(line, linePath)
+  }
+
+  function reconcileLayoutSelection(
+    original: CodeViewLineSelection | null | undefined,
+    canonical: CodeViewLineSelection | null,
+  ) {
+    // Pierre emits a deselection when a projected item disappears. The source
+    // selection still exists when only its renderer item changed; don't drop
+    // the panel's exact columns or reset a discussion draft during the swap.
+    const previous = restoringSelection
+    restoringSelection = Boolean(canonical && currentItems.has(canonical.id))
+    try {
+      rebuild()
+      if (restoringSelection) restoreProjectedSelection(original, canonical)
+    } finally {
+      restoringSelection = previous
+    }
   }
 
   function restorePendingTarget(target: CodeViewScrollTarget, path: string | undefined) {
@@ -539,7 +556,9 @@ export function ReviewCodeView(props: {
       }
       return element
     },
-    onSelectedLinesChange: (selection) => props.onSelection(canonicalSelection(selection)),
+    onSelectedLinesChange: (selection) => {
+      if (!restoringSelection) props.onSelection(canonicalSelection(selection))
+    },
     onPostRender: () => {
       markFallback()
       nameHunkControls()

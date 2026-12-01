@@ -110,6 +110,8 @@ test("mounted Pierre sections preserve real coordinates, disclosure and exact re
         selectMoved(): void
         layout(): void
         arriveFinding(): void
+        showFullFile(): void
+        showSections(): void
       }
     }
   ).__sectionFixture
@@ -141,6 +143,18 @@ test("mounted Pierre sections preserve real coordinates, disclosure and exact re
     expect(fixture.state()).toMatchObject({
       finding: true,
       navigationPending: false,
+      selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
+    })
+    fixture.showFullFile()
+    expect(fixture.state()).toMatchObject({
+      move: undefined,
+      selectionEvents: 0,
+      selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
+    })
+    fixture.showSections()
+    expect(fixture.state()).toMatchObject({
+      move: "true",
+      selectionEvents: 0,
       selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
     })
     fixture.markBody()
