@@ -58,3 +58,33 @@ test("real multi-file Bun dots reset inactivity while a genuinely silent child t
   expect(silent.timedOut).toBe(true)
   expect(checkResourcesSettled(silent)).toBe(true)
 }, 30_000)
+
+test("a truncated Bun receipt retains failing test names from the omitted output", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-bun-test-failures-"))
+  roots.push(root)
+  writeFileSync(
+    join(root, "large.test.ts"),
+    `
+    import { expect, test } from "bun:test"
+    for (const name of ["specific first failure", "specific middle failure", "specific last failure"]) {
+      test(name, () => {
+        console.error("padding".repeat(6500))
+        expect(1).toBe(2)
+      })
+    }
+  `,
+  )
+  const result = await runCheck(
+    root,
+    "candidate",
+    {
+      id: "large-suite",
+      command: "bun test large.test.ts",
+    },
+    join(root, "failures.json"),
+  )
+  expect(result.exitCode).toBe(1)
+  expect(result.stderr).toContain("bytes omitted")
+  expect(result.stderr).toContain("(fail) specific middle failure")
+  expect(result.stderr.length).toBeLessThan(34_000)
+})
