@@ -14,7 +14,6 @@ import {
 const cleanups: (() => void)[] = []
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
-  delete process.env.LAZERS_REQUIRE_TOOLCHAINS
 })
 const git = (cwd: string, args: string[]) =>
   Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe" }).stdout.toString().trim()
@@ -95,20 +94,33 @@ test("cargo availability follows current PATH and HOME, including restored input
   })
 })
 
-test("npm cache probes distinguish a missing runtime, retry cache misses, and prepend npm's bin", () => {
-  const tools = fakeTools({})
-  const decoy = fakeTools({})
-  cleanups.push(tools.cleanup, decoy.cleanup)
+test("cargo with a missing interpreter follows the optional and required gates", () => {
+  const tools = fakeTools({ cargo: "#!/definitely/missing/cargo-interpreter\nexit 0" })
+  cleanups.push(tools.cleanup)
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    withEnv({ PATH: tools.bin, LAZERS_REQUIRE_TOOLCHAINS: undefined }, () => {
+      expect(requireToolchain("cargo", "builds the fixture")).toBe(false)
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(/^SKIPPED \(cargo cannot run here .+\): builds the fixture$/),
+      )
+      process.env.LAZERS_REQUIRE_TOOLCHAINS = "1"
+      expect(() => requireToolchain("cargo", "builds the fixture")).toThrow(
+        "Toolchain cargo is required by LAZERS_REQUIRE_TOOLCHAINS: cargo cannot run here",
+      )
+    })
+  } finally {
+    warn.mockRestore()
+  }
+})
 
+test("npm cache probes distinguish a missing runtime and retry cache misses", () => {
+  const tools = fakeTools({})
+  cleanups.push(tools.cleanup)
   const npm = join(tools.bin, "npm")
   const emptyCache = join(tools.bin, "empty-cache")
   const populatedCache = join(tools.bin, "populated-cache")
   const script = `#!/bin/sh
-tool_dir=\${0%/*}
-case "$PATH" in
-  "$tool_dir":*) ;;
-  *) echo "npm tool directory was not prepended to PATH" >&2; exit 127 ;;
-esac
 if [ "$npm_config_cache" = "$EMPTY_CACHE" ]; then
   echo "npm error code ENOTCACHED" >&2
   echo "cache mode is 'only-if-cached' but no cached response is available" >&2
@@ -119,7 +131,7 @@ exit 0
 
   withEnv(
     {
-      PATH: `${decoy.bin}${delimiter}${tools.bin}`,
+      PATH: tools.bin,
       HOME: join(tools.bin, "home"),
       EMPTY_CACHE: emptyCache,
       npm_config_cache: emptyCache,
@@ -144,12 +156,12 @@ exit 0
 
       const warn = spyOn(console, "warn").mockImplementation(() => {})
       try {
-        expect(requireToolchain("npm-cache", "installs fixture packages", () => missingRuntime)).toBe(false)
+        expect(requireToolchain("npm-cache", "installs fixture packages")).toBe(false)
         expect(warn).toHaveBeenCalledWith(
           `SKIPPED (${missingRuntime.reason}): installs fixture packages`,
         )
         process.env.LAZERS_REQUIRE_TOOLCHAINS = "1"
-        expect(() => requireToolchain("npm-cache", "installs fixture packages", () => missingRuntime)).toThrow(
+        expect(() => requireToolchain("npm-cache", "installs fixture packages")).toThrow(
           "Toolchain npm-cache is required by LAZERS_REQUIRE_TOOLCHAINS",
         )
       } finally {
@@ -157,6 +169,19 @@ exit 0
       }
     },
   )
+})
+
+test("npm cache readiness preserves PATH order for npm's Node interpreter", () => {
+  const earlier = fakeTools({ node: "#!/bin/sh\nexit 127" })
+  const later = fakeTools({ npm: "#!/usr/bin/env node", node: "#!/bin/sh\nexit 0" })
+  cleanups.push(earlier.cleanup, later.cleanup)
+
+  withEnv({ PATH: [earlier.bin, later.bin].join(delimiter) }, () => {
+    expect(toolchainAvailable("npm-cache")).toEqual({
+      available: false,
+      reason: "npm cannot run here (exit 127)",
+    })
+  })
 })
 
 test("npm cache readiness does not accept npm found only in a known home", () => {
@@ -176,7 +201,9 @@ test("npm cache readiness does not accept npm found only in a known home", () =>
 test("a missing toolchain warns loudly and reports unavailable", () => {
   const warn = spyOn(console, "warn").mockImplementation(() => {})
   try {
-    expect(requireToolchain("cargo", "builds the fixture", missing)).toBe(false)
+    withEnv({ LAZERS_REQUIRE_TOOLCHAINS: undefined }, () => {
+      expect(requireToolchain("cargo", "builds the fixture", missing)).toBe(false)
+    })
     expect(warn).toHaveBeenCalledWith("SKIPPED (cargo is absent): builds the fixture")
   } finally {
     warn.mockRestore()
@@ -184,11 +211,12 @@ test("a missing toolchain warns loudly and reports unavailable", () => {
 })
 
 test("under LAZERS_REQUIRE_TOOLCHAINS=1 a missing toolchain throws", () => {
-  process.env.LAZERS_REQUIRE_TOOLCHAINS = "1"
-  expect(() => requireToolchain("cargo", "builds the fixture", missing)).toThrow(
-    "Toolchain cargo is required by LAZERS_REQUIRE_TOOLCHAINS",
-  )
-  expect(requireToolchain("cargo", "t", () => ({ available: true, reason: "" }))).toBe(true)
+  withEnv({ LAZERS_REQUIRE_TOOLCHAINS: "1" }, () => {
+    expect(() => requireToolchain("cargo", "builds the fixture", missing)).toThrow(
+      "Toolchain cargo is required by LAZERS_REQUIRE_TOOLCHAINS",
+    )
+    expect(requireToolchain("cargo", "t", () => ({ available: true, reason: "" }))).toBe(true)
+  })
 })
 
 test("availability reports a reason for every name", () => {
