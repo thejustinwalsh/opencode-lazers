@@ -228,7 +228,7 @@ export function registerManagedUsageTools(input: {
       description:
         "Read stored privacy-safe managed-session generations with immutable task/plan attribution and current cached market quotes. Current native capture coverage is unavailable; historical usage and explicit gaps remain readable. Continue pages only with the returned cursor and unchanged scope and limit.",
       input: declareInput(ManagedUsageReadInputSchema),
-      output: z.toJSONSchema(ManagedUsageReportSchema, { io: "output" }),
+      output: ManagedUsageReportSchema,
       options: {
         codemode: true,
         pinned: true,
