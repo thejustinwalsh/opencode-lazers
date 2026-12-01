@@ -764,7 +764,8 @@ test("pending worker placement does not block another plan's dispatch or idle se
     if (!f.store.attempts(pendingPlan).some(({ id }) => id === input.attemptID)) return
     if (!input.placement.previous) {
       worker.directory = f.root
-      expect(input.placement.record({})).toBe(true)
+      expect(input.placement.claim()).toBe(true)
+      expect(input.placement.claim()).toBe(false)
       moves++
       expect(input.placement.record({ moveID: "msg_exact_placement" })).toBe(true)
     }
@@ -825,6 +826,41 @@ test("pending worker placement does not block another plan's dispatch or idle se
     await registration.dispose()
     await restarted.stop()
   }
+})
+
+test("a late native placement refusal cannot block the replacement scheduler's attempt", async () => {
+  const f = fixture({
+    delayed: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  const entered = Promise.withResolvers<void>()
+  const refuse = Promise.withResolvers<void>()
+  f.host.prepareWorkerAgent = async ({ placement }) => {
+    expect(placement.claim()).toBe(true)
+    entered.resolve()
+    await refuse.promise
+    throw new Error("Native placement destination is unavailable")
+  }
+  const pending = f.runtime.tick().catch((error: unknown) => error)
+  await Promise.race([
+    entered.promise,
+    pending.then((result) => {
+      throw new Error("Scheduler exited before entering placement", { cause: result })
+    }),
+  ])
+  const [attempt] = f.store.attempts(f.receipt.planID)
+  try {
+    f.store.releaseLease(f.runtime.owner)
+    expect(f.store.claim("replacement")).not.toBeNull()
+  } finally {
+    refuse.resolve()
+  }
+  const result = await pending
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("running")
+  expect(result).toEqual(new Error("Stale scheduler fence"))
+  expect(f.store.attempt(attempt!.id)?.state).toBe("preparing")
+  expect(f.store.effects(f.receipt.planID).some(({ kind }) => kind === "prompt")).toBe(false)
 })
 
 test("a route removed after admission blocks dispatch before creating a worker", async () => {

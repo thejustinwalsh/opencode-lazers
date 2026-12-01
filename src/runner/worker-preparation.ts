@@ -145,41 +145,57 @@ export class WorkerPreparation {
     })
     return adopted
   }
+  private placementCurrent(plan: PlanRow, attempt: AttemptRow) {
+    const current = this.store.attempt(attempt.id)
+    return (
+      this.store.plan(plan.id)?.state === "running" &&
+      current?.plan_id === plan.id &&
+      current.task_id === attempt.task_id &&
+      current.state === "preparing" &&
+      current.session_id === attempt.session_id &&
+      current.workspace === attempt.workspace &&
+      current.message_id === attempt.message_id &&
+      current.policy === attempt.policy
+    )
+  }
+
   private placementJournal(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const identity = {
       attemptID: attempt.id,
       sessionID: attempt.session_id,
       directory: attempt.workspace,
     }
-    const previous = this.store.latestTransition<WorkerPlacementObservation & typeof identity>(
-      plan.id,
-      attempt.task_id,
-      placementEvent,
-    )
-    return {
-      previous:
-        previous?.attemptID === identity.attemptID &&
+    const latest = () => {
+      const previous = this.store.latestTransition<WorkerPlacementObservation & typeof identity>(
+        plan.id,
+        attempt.task_id,
+        placementEvent,
+      )
+      return previous?.attemptID === identity.attemptID &&
         previous.sessionID === identity.sessionID &&
         previous.directory === identity.directory
-          ? previous
-          : undefined,
-      record: (observation: WorkerPlacementObservation) =>
-        this.store.fenced(this.owner, fence, () => {
-          const current = this.store.attempts(plan.id).find(({ id }) => id === attempt.id)
-          if (
-            this.store.plan(plan.id)?.state !== "running" ||
-            current?.state !== "preparing" ||
-            current.session_id !== identity.sessionID ||
-            current.workspace !== identity.directory ||
-            current.message_id !== attempt.message_id
-          )
-            return false
-          this.store.recordOnce(plan.id, attempt.task_id, placementEvent, {
-            ...identity,
-            ...observation,
-          })
-          return true
-        }),
+        ? previous
+        : undefined
+    }
+    const persist = (observation: WorkerPlacementObservation, claim: boolean) => {
+      return this.store.fencedAtomic(this.owner, fence, () => {
+        if (!this.placementCurrent(plan, attempt)) return false
+        const current = latest()
+        if (claim && current) return false
+        const moveID = current?.moveID ?? observation.moveID
+        if (observation.moveID && observation.moveID !== moveID) return false
+        this.store.recordOnce(plan.id, attempt.task_id, placementEvent, {
+          ...identity,
+          ...observation,
+          ...(moveID ? { moveID } : {}),
+        })
+        return true
+      })
+    }
+    return {
+      previous: latest(),
+      claim: () => persist({}, true),
+      record: (observation: WorkerPlacementObservation) => persist(observation, false),
     }
   }
 
@@ -200,7 +216,9 @@ export class WorkerPreparation {
       })
       return placement !== "pending"
     } catch (error) {
-      this.hold(plan, errorText(error))
+      this.store.fencedAtomic(this.owner, fence, () => {
+        if (this.placementCurrent(plan, attempt)) this.hold(plan, errorText(error))
+      })
       return false
     }
   }

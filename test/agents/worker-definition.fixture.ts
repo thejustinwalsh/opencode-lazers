@@ -267,6 +267,22 @@ try {
     attemptID,
   })
   const binding = { sessionID, directory: workspace, attemptID, model, moveIfNeeded: true }
+  // Exercise the real pinned pre-admission error before placing the same worker successfully.
+  await assert.rejects(
+    prepareEmbeddedWorker(
+      sdk,
+      host.prepareWorkerAgent!,
+    )({
+      ...binding,
+      directory: join(workspace, "missing-native-destination"),
+    }),
+    { _tag: "Session.DestinationNotFoundError" },
+  )
+  assert.equal(
+    (await Effect.runPromise(sdk.sessions.get({ sessionID }))).location.directory,
+    project,
+  )
+  assert.deepEqual(await Effect.runPromise(sdk.session.inbox.list({ sessionID })), [])
   const prepare = prepareEmbeddedWorker(sdk, host.prepareWorkerAgent!)
   const assertEffectiveDefinition = async (system: string) => {
     const actual = await read(workspace)

@@ -222,7 +222,8 @@ async function prepareWorkerPlacement(
       )
     // The pinned move endpoint does not accept an input ID or return one. Record the intent
     // first, then retain the host-created ID if queued. Missing evidence never authorizes replay.
-    if (!record({})) return "pending"
+    if (!placement.claim()) return "pending"
+    previous = {}
     await Effect.runPromise(
       ctx.session.move({ sessionID, directory: AbsolutePath.make(input.directory) }),
     )

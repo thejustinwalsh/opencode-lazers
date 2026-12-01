@@ -135,9 +135,9 @@ export type WorkerInstruction = {
 }
 export type WorktreeLocationRetirement =
   "evicted" | "not-loaded" | "active-session" | "current-location" | "unavailable"
-/** All host uncertainty is an error. null means authoritative not-found only. */
 export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
+/** Host uncertainty is an error unless the operation explicitly reports a pending observation. */
 export interface RunnerHost {
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
@@ -237,7 +237,9 @@ export interface RunnerHost {
     moveIfNeeded: boolean
     placement: {
       previous?: WorkerPlacementObservation
-      /** Persist before sending; false means the attempt no longer owns the reservation. */
+      /** Exclusively persist the intent before sending; false never authorizes a move. */
+      claim(): boolean
+      /** Persist readback only while this preparation still owns the reservation. */
       record(observation: WorkerPlacementObservation): boolean
     }
   }): Promise<"pending" | void>

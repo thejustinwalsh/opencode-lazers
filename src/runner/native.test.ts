@@ -609,6 +609,11 @@ function workerPlacementFixture() {
       get previous() {
         return previous
       },
+      claim: () => {
+        if (previous) return false
+        previous = {}
+        return true
+      },
       record: (observation: WorkerPlacementObservation) => {
         previous = observation
         return true
@@ -638,6 +643,7 @@ function workerPlacementFixture() {
     admissions: 0,
     inbox: [] as unknown[],
     moveError: undefined as Error | undefined,
+    loseMoveReply: false,
     discoveryUnavailable: false,
   }
   const ctx = {
@@ -652,7 +658,13 @@ function workerPlacementFixture() {
               state.admissions++
               state.active = true
               state.inbox = [move]
-            }),
+            }).pipe(
+              Effect.andThen(() =>
+                state.loseMoveReply
+                  ? Effect.fail(new Error("native acknowledgement unavailable"))
+                  : Effect.void,
+              ),
+            ),
       wait: () =>
         Effect.promise(() => {
           waitEntered.resolve("stuck on native wait")
@@ -722,12 +734,12 @@ test("a disappeared native move is not replayed when the original worker did not
 
 test("native placement uncertainty is retained but a conclusive native move refusal is reported", async () => {
   const uncertain = workerPlacementFixture()
-  uncertain.state.moveError = new Error("native acknowledgement unavailable")
+  uncertain.state.loseMoveReply = true
   expect(await uncertain.host().prepareWorkerAgent!(uncertain.input)).toBe("pending")
   expect(uncertain.input.placement.previous?.problem).toContain("acknowledgement unavailable")
-  uncertain.state.moveError = undefined
   expect(await uncertain.host().prepareWorkerAgent!(uncertain.input)).toBe("pending")
-  expect(uncertain.state.admissions).toBe(0)
+  expect(uncertain.input.placement.previous?.moveID).toBe(uncertain.move.id)
+  expect(uncertain.state.admissions).toBe(1)
 
   const refused = workerPlacementFixture()
   refused.state.moveError = Object.assign(new Error("destination missing"), {

@@ -6,12 +6,7 @@ import { join } from "node:path"
 import { git } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
 
-import {
-  forgetVerificationActivity,
-  startVerificationActivity,
-  verificationActivitiesForDatabase,
-  verificationActivityKey,
-} from "./verification-activities.ts"
+import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import { settleVerification } from "../../test/runner/verification-driver.ts"
 import {
   acceptPlan,
@@ -101,8 +96,9 @@ test("real Git worktrees execute a dependency graph, verify combined content and
   )
   expect(readFileSync(join(f.root, "dirty-sentinel.txt"), "utf8")).toBe("preserve me")
   expect(
+    // Plan delivery can adopt a task-stream Architect before the combined result.
     f.inbox
-      .get("owner")
+      .get(plan.owner)
       ?.some(
         (entry) =>
           entry.metadata &&

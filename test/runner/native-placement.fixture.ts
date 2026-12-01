@@ -35,6 +35,11 @@ export function prepareEmbeddedWorker(sdk: EmbeddedHost, prepare: Prepare) {
         get previous() {
           return previous
         },
+        claim() {
+          if (previous) return false
+          previous = {}
+          return true
+        },
         record(observation: WorkerPlacementObservation) {
           previous = observation
           return true

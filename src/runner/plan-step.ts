@@ -815,9 +815,11 @@ export class PlanStep {
         this.dispatch(plan, node, fence, admissionRequestID, turn),
       )
     } catch (error) {
-      const current = this.store.plan(plan.id)
-      if (current && current.state !== "blocked")
-        this.hold(current, `Dispatch failed for ${node.task_id}: ${errorText(error)}`)
+      this.store.fencedAtomic(this.owner, fence, () => {
+        const current = this.store.plan(plan.id)
+        if (current && current.state !== "blocked")
+          this.hold(current, `Dispatch failed for ${node.task_id}: ${errorText(error)}`)
+      })
       return undefined
     }
   }
