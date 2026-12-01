@@ -381,7 +381,11 @@ export function ReviewCodeView(props: {
             align: "start",
             offset: line.offset - FILE_HEADER_HEIGHT,
           })
-        else restoreAnchor(anchor, untrack(() => props.items))
+        else
+          restoreAnchor(
+            anchor,
+            untrack(() => props.items),
+          )
       },
       { defer: true },
     ),
