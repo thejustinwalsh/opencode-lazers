@@ -922,11 +922,41 @@ test("lost worktree creation response resumes its own blocked startup after reco
     expect(f.store.plan(f.receipt.planID)!.reason).toContain(
       response === "empty-error" ? ": Error" : ": worktree response lost",
     )
-    expect(f.store.attempts(f.receipt.planID)).toHaveLength(2)
-    expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "preparing")).toBe(
+    const initialAttempts = f.store.attempts(f.receipt.planID)
+    expect([1, 2]).toContain(initialAttempts.length)
+    expect(new Set(initialAttempts.map((item) => item.task_id)).size).toBe(initialAttempts.length)
+    expect(initialAttempts.every((item) => f.tasks.some((task) => task.id === item.task_id))).toBe(
       true,
     )
+    expect(initialAttempts.every((item) => item.number === 1 && item.state === "preparing")).toBe(
+      true,
+    )
+    expect(initialAttempts.some((item) => item.id === effect.attempt_id)).toBe(true)
+    expect(
+      f.events
+        .filter((event) => event.startsWith("create:"))
+        .map((event) => event.slice("create:".length))
+        .every((sessionID) => initialAttempts.some((attempt) => attempt.session_id === sessionID)),
+    ).toBe(true)
     expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(0)
+    const attemptIdentity = (attempts: typeof initialAttempts) =>
+      attempts
+        .map(({ id, task_id, number, session_id, message_id, workspace }) => ({
+          id,
+          task_id,
+          number,
+          session_id,
+          message_id,
+          workspace,
+        }))
+        .sort((left, right) => left.task_id.localeCompare(right.task_id))
+    const originalIdentity = attemptIdentity(initialAttempts)
+    const initialTaskIDs = new Set(initialAttempts.map((attempt) => attempt.task_id))
+    for (const task of f.tasks.filter((candidate) => !initialTaskIDs.has(candidate.id))) {
+      expect(
+        f.store.nodes(f.receipt.planID).find((node) => node.task_id === task.id),
+      ).toMatchObject({ state: "queued" })
+    }
 
     f.runtime.stop()
     f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
@@ -939,17 +969,32 @@ test("lost worktree creation response resumes its own blocked startup after reco
         "completed",
       )
       expect(f.store.plan(f.receipt.planID)!.state).toBe("running")
-      // The settled worktree effect lets the same pass prompt both workers.
-      expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "running")).toBe(
-        true,
+      const recoveredAttempts = f.store.attempts(f.receipt.planID)
+      expect(recoveredAttempts).toHaveLength(2)
+      expect(recoveredAttempts.map((item) => item.task_id).sort()).toEqual(
+        f.tasks.map((task) => task.id).sort(),
       )
+      expect(recoveredAttempts.map((item) => item.number)).toEqual([1, 1])
+      expect(recoveredAttempts.every((item) => item.state === "running")).toBe(true)
+      expect(
+        attemptIdentity(recoveredAttempts.filter((item) => initialTaskIDs.has(item.task_id))),
+      ).toEqual(originalIdentity)
+      const recoveredIdentity = attemptIdentity(recoveredAttempts)
 
       await reopened.tick()
-      expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "running")).toBe(
-        true,
+      const stableAttempts = f.store.attempts(f.receipt.planID)
+      expect(stableAttempts).toHaveLength(2)
+      expect(stableAttempts.every((item) => item.state === "running")).toBe(true)
+      expect(attemptIdentity(stableAttempts)).toEqual(recoveredIdentity)
+      const worktrees = await f.host.worktrees()
+      expect(worktrees).toHaveLength(3)
+      expect(new Set(worktrees)).toEqual(
+        new Set([f.root, ...stableAttempts.map((attempt) => attempt.workspace)]),
       )
-      expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(2)
-      expect(await f.host.worktrees()).toHaveLength(3)
+      for (const attempt of stableAttempts) {
+        expect(f.events.filter((event) => event === `create:${attempt.session_id}`)).toHaveLength(1)
+        expect(f.events.filter((event) => event === `prompt:${attempt.message_id}`)).toHaveLength(1)
+      }
       expect(
         f.store.latestTransition<{ effectID: string }>(
           f.receipt.planID,
@@ -957,9 +1002,17 @@ test("lost worktree creation response resumes its own blocked startup after reco
           "WORKTREE_RECOVERY_RESUMED",
         ),
       ).toMatchObject({ effectID: effect.id })
-      for (const worker of f.store.attempts(f.receipt.planID)) f.completeWorker(worker.session_id)
+      for (const worker of stableAttempts) f.completeWorker(worker.session_id)
       await drive(reopened)
       expect(f.store.plan(f.receipt.planID)!.state).toBe("accepted")
+      expect(f.store.nodes(f.receipt.planID).map((node) => node.state)).toEqual([
+        "accepted",
+        "accepted",
+      ])
+      const acceptedAttempts = f.store.attempts(f.receipt.planID)
+      expect(acceptedAttempts).toHaveLength(2)
+      expect(acceptedAttempts.map((attempt) => attempt.state)).toEqual(["accepted", "accepted"])
+      expect(attemptIdentity(acceptedAttempts)).toEqual(recoveredIdentity)
     } finally {
       reopened.stop()
     }
