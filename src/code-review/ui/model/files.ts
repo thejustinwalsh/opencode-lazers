@@ -129,6 +129,26 @@ export function joinFiles(
   })
 }
 
+/** A context file requested by exact key, not a row from the changed-files listing. */
+export function unchangedReviewFile(
+  comparison: CodeReviewComparison,
+  path: string,
+  baseRow: FileRow,
+  headRow: FileRow,
+): ReviewFile | undefined {
+  const baseSide = sideOf(baseRow)
+  const headSide = sideOf(headRow)
+  if (!baseSide || !headSide || baseSide.revision !== headSide.revision) return undefined
+  return makeReviewFile(
+    comparison,
+    path,
+    { baseRow, headRow, baseSide, headSide },
+    "unchanged",
+    false,
+    ["head"],
+  )
+}
+
 function joinPath(
   comparison: Pick<CodeReviewComparison, "identity" | "sides">,
   path: string,

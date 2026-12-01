@@ -1,8 +1,14 @@
 import type { FileDiffMetadata } from "@pierre/diffs"
 import { batch, createSignal, getOwner, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
-import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
-import { headSides, joinFiles, readable, sourceIdentity } from "./model/files.ts"
+import type { CodeReviewComparison, CodeReviewSide, CodeReviewSourceIdentity } from "../contract.ts"
+import {
+  headSides,
+  joinFiles,
+  readable,
+  sourceIdentity,
+  unchangedReviewFile,
+} from "./model/files.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
@@ -15,6 +21,7 @@ import {
   CONTEXT_LINES,
   lineCounts,
   pierreRegions,
+  toContextDiff,
   toLineDiff,
   toPierreDiff,
 } from "./renderer/structural.ts"
@@ -331,6 +338,43 @@ export class ReviewSession {
   private readonly built = new Map<string, ReviewItem>()
   private findingsByPath = new Map<string, ReviewFinding[]>()
 
+  async revealFindingSource(source: CodeReviewSourceIdentity, navigation: AbortSignal) {
+    const { comparisonID, path, side, revision } = source
+    const identity = this.comparison.identity
+    const signal = AbortSignal.any([this.signal, navigation])
+    if (
+      identity.comparisonID !== comparisonID ||
+      identity.projectID !== source.projectID ||
+      (side !== "base" && side !== "head") ||
+      !(await this.inventoryReady(signal))
+    )
+      return false
+    const current = this.file(path)
+    if (current) return current[side]?.revision === revision
+    if (identity.mode === "live") return false
+    const [base, head] = await Promise.all([
+      this.transport.fileAt({ comparisonID, side: "base", path }, signal),
+      this.transport.fileAt({ comparisonID, side: "head", path }, signal),
+    ])
+    signal.throwIfAborted()
+    if (
+      base.status !== "present" ||
+      head.status !== "present" ||
+      base.row.status !== "unchanged" ||
+      head.row.status !== "unchanged" ||
+      (side === "base" ? base.row : head.row).object_id !== revision
+    )
+      return false
+    const file = unchangedReviewFile(this.comparison, path, base.row, head.row)
+    if (!file) return false
+    if (!this.file(path))
+      batch(() => {
+        this.setFiles([...this.files(), file])
+        this.setItems([...this.items(), this.placeholderItem(file)])
+      })
+    return true
+  }
+
   setFindings(findings: readonly ReviewFinding[]) {
     if (this.signal.aborted) return
     const grouped = new Map<string, ReviewFinding[]>()
@@ -509,6 +553,10 @@ export class ReviewSession {
   ) {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
+    if (file.status === "unchanged") {
+      this.publishReadyFile(path, texts, undefined, undefined, setView)
+      return undefined
+    }
     this.publishReadyFile(path, texts, undefined, undefined, setView, true)
     this.sourceLoads.get(path)?.resolve()
     const analysis = await this.readAnalysis(path, file, signal)
@@ -617,6 +665,7 @@ export class ReviewSession {
       texts,
       matching,
       sections,
+      unchanged: file?.status === "unchanged",
     })
     this.texts.set(path, texts)
     const item = this.annotateFindings(
@@ -641,16 +690,19 @@ export function readyFileProjection(input: {
   texts: FileTexts
   matching: FileAnalysis | undefined
   sections: LoadedSections | undefined
+  unchanged?: boolean
 }) {
   const engineDiff = input.matching?.status === "ready" ? input.matching.diff : undefined
   const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
-  const fileDiff = engineDiff
-    ? toPierreDiff(engineDiff, input.texts)
-    : toLineDiff(
-        input.headPath,
-        input.basePath !== input.headPath ? input.basePath : undefined,
-        input.texts,
-      )
+  const fileDiff = input.unchanged
+    ? toContextDiff(input.headPath, input.texts)
+    : engineDiff
+      ? toPierreDiff(engineDiff, input.texts)
+      : toLineDiff(
+          input.headPath,
+          input.basePath !== input.headPath ? input.basePath : undefined,
+          input.texts,
+        )
   return {
     fileDiff,
     structural,

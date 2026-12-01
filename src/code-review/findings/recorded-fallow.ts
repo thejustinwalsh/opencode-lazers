@@ -3,6 +3,7 @@ import { z } from "zod"
 import type { TaskRepository } from "../../storage.ts"
 import { FALLOW_CHECK_IDS } from "../../task.ts"
 import type { CodeReviewComparisonIdentity } from "../contract.ts"
+import { lineOffsets } from "../comparisons/inventory.ts"
 import { redactReviewText } from "../discussions/privacy.ts"
 import type { FindingProvider } from "./providers.ts"
 import type { FindingInventory } from "./inventory.ts"
@@ -81,7 +82,7 @@ function locations(inventory: FindingInventory, signal: AbortSignal) {
     if (!start || !end) return head
     if (!counts.has(file)) {
       const source = await read("head", file, signal)
-      counts.set(file, source.status === "present" ? source.content.split("\n").length : 0)
+      counts.set(file, source.status === "present" ? lineOffsets(source.content).length : 0)
     }
     if (start > end || end > counts.get(file)!) {
       partial = true

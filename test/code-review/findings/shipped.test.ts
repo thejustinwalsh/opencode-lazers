@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
-import { rmSync } from "node:fs"
-import type { CodeReviewFixtureResources } from "../../../src/code-review/analysis/test-fixture.ts"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import {
+  git,
+  type CodeReviewFixtureResources,
+} from "../../../src/code-review/analysis/test-fixture.ts"
 import { CodeReviewComparisonSchema } from "../../../src/code-review/contract.ts"
 import { ReviewFindingsPageSchema } from "../../../src/code-review/findings/contract.ts"
 import {
@@ -28,6 +32,7 @@ test("actual shipped WASM findings share pinned paging with Architect, without c
   const { fixture, comparison, base, head, read, call, architect } =
     await createShippedFindingFixture(resources)
   recordFallow(fixture, { base, head, legacy: true })
+  writeFileSync(join(fixture.projectDirectory, "src/config.ts"), "// no secret in the worktree\n")
   const { comparisonID } = comparison.identity
   const first = await read({ limit: 1 })
   const rows = [...first.findings]
@@ -57,6 +62,9 @@ test("actual shipped WASM findings share pinned paging with Architect, without c
     rule: "aws-access-token",
     location: { source: { side: "head", path: "src/config.ts" }, range: { startLine: 2 } },
   })
+  expect(rows.filter(({ rule }) => rule === "secret.allow.inline")).toMatchObject([
+    { location: { source: { path: "src/inline.ts" }, range: { startLine: 5 } } },
+  ])
   expect(rows.find((row) => row.provider === "fallow")).toMatchObject({
     version: "unrecorded",
     auditAttribution: "introduced",
@@ -118,6 +126,16 @@ test("Fallow cannot borrow a nearby receipt, and plan evidence keeps nonexclusiv
   })
 })
 
+test("a recorded range after the last pinned line degrades to a file location", async () => {
+  const { fixture, base, head, read } = await createShippedFindingFixture(resources)
+  const text = git(fixture.projectDirectory, "show", `${head}:${addedCopy}`)
+  recordFallow(fixture, { base, head, line: text.split("\n").length + 1 })
+  expect(await read({ provider: "fallow" })).toMatchObject({
+    providers: [{ state: "partial", reason: "incomplete-recording" }],
+    findings: [{ location: { source: { path: addedCopy }, range: null } }],
+  })
+})
+
 test("provider isolation distinguishes busy, empty, failed, and aborted work", async () => {
   const { fixture, comparison } = await createShippedFindingFixture(resources)
   const signal = new AbortController().signal
@@ -169,16 +187,8 @@ test("the Changes host stream authorizes and reads the same findings page as Arc
         projectID: "project",
         projectDirectory: fixture.projectDirectory,
         projectIds: (id) => [id],
-        assertRead: async () => {
-          throw new Error("Requires the action check")
-        },
-        assertAction: async (sessionID, action, paths) => {
-          if (
-            sessionID !== filter.sessionID ||
-            action !== "read" ||
-            paths?.[0] !== fixture.projectDirectory
-          )
-            throw new Error("denied")
+        assertRead: async (sessionID) => {
+          if (sessionID !== filter.sessionID) throw new Error("denied")
         },
       },
     )

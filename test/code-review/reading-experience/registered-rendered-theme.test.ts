@@ -5,17 +5,26 @@ import type { CodeReviewFixtureResources } from "../../../src/code-review/analys
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
-import {
-  findingAnnotations,
-  type ReviewAnnotation,
-} from "../../../src/code-review/ui/findings/annotations.ts"
+import type { ReviewAnnotation } from "../../../src/code-review/ui/findings/annotations.ts"
 import { findingAnnotationButton } from "../../../src/code-review/ui/findings/annotation-button.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
-import { complexityFile, createShippedFindingFixture } from "../findings/fixture.ts"
+import { complexityFile, createShippedFindingFixture, existingCopy } from "../findings/fixture.ts"
+import {
+  setupNativeConsumers,
+  type NativeConsumerResources,
+} from "../consumer-integration/native-consumers.ts"
+import { bindHostRuntime } from "../../../src/streams/host-source.ts"
+import { reviewFindingsReader } from "../../../src/code-review/findings/read.ts"
+import { applyReviewTarget } from "../../../src/code-review/ui/loading/navigation.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
+const consumers: NativeConsumerResources = { pools: [], streamServices: [] }
+const unbind: (() => void)[] = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const service of consumers.streamServices.splice(0)) service.dispose()
+  for (const close of unbind.splice(0)) close()
+  for (const pool of consumers.pools.splice(0)) await pool.close()
   for (const repository of resources.repositories.splice(0)) repository.close()
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -125,26 +134,68 @@ describe("registered reading experience in Pierre shadow roots", () => {
   test("renders structural marks, context and fallbacks under inherited host tokens", async () => {
     const { session, fallbackPath, items } = await buildRenderedItems(resources)
     const shipped = await createShippedFindingFixture(resources)
-    const { findings } = await shipped.read({ provider: "cccc" })
+    const { fixture, comparison } = shipped
+    unbind.push(
+      bindHostRuntime(fixture.projectDirectory, {
+        reviewFindings: reviewFindingsReader(fixture.resolver),
+      }),
+    )
+    const { transport } = setupNativeConsumers(fixture, consumers)
+    const signal = new AbortController().signal
+    const { findings } = await transport.findings!(
+      { comparisonID: comparison.identity.comparisonID },
+      signal,
+    )
     const fact = findings.find((row) => row.location.source.path === complexityFile)!
     expect(fact).toBeDefined()
-    const { resolver } = shipped.fixture
-    const signal = new AbortController().signal
-    const [base, head] = await Promise.all(
-      (["base", "head"] as const).map((side) =>
-        resolver.structuralSourceText(
-          resolver.sourceIdentity(shipped.comparison, side, complexityFile),
-          signal,
-        ),
+    const clone = findings.find((row) => row.provider === "jscpd")!
+    const related = clone.related.find(({ source }) => source.path === existingCopy)!
+    const findingSession = new ReviewSession(transport, comparison, signal)
+    await findingSession.load()
+    await findingSession.ensureSource(complexityFile)
+    findingSession.setFindings(findings)
+    expect(findingSession.file(existingCopy)).toBeUndefined()
+    expect(
+      await findingSession.revealFindingSource(
+        { ...related.source, revision: "0".repeat(40) },
+        signal,
       ),
-    )
-    items.push({
-      id: complexityFile,
-      type: "diff",
-      version: 1,
-      fileDiff: toLineDiff(complexityFile, undefined, { base: base!, head: head! }),
-      annotations: findingAnnotations([fact]),
+    ).toBe(false)
+    expect(await findingSession.revealFindingSource(related.source, signal)).toBe(true)
+    let navigation: unknown
+    await applyReviewTarget({
+      session: findingSession,
+      handle: {
+        select: () => {},
+        scrollTo: (target) => {
+          navigation = target
+        },
+      },
+      target: {
+        requestID: "related-source",
+        comparisonID: comparison.identity.comparisonID,
+        path: related.source.path,
+        side: related.source.side,
+        ...related.range,
+      },
+      signal,
+      isCurrent: () => true,
+      clearTarget: () => {},
+      notify: (reason) => {
+        throw new Error(reason)
+      },
+      select: () => {},
     })
+    expect(navigation).toMatchObject({
+      id: existingCopy,
+      type: "range",
+      range: { side: "additions", start: related.range!.startLine },
+    })
+    items.push(
+      ...findingSession
+        .currentItems()
+        .filter((item) => [complexityFile, existingCopy].includes(item.id)),
+    )
     let selectedFinding: string | undefined
 
     const dom = new Window({ url: "https://review.localhost" })
@@ -199,6 +250,10 @@ describe("registered reading experience in Pierre shadow roots", () => {
       expect(findingButton?.textContent).toContain("cccc · complexity.increased")
       findingButton?.click()
       expect(selectedFinding).toBe(fact.id)
+      const context = rendered.find((item) => item.id === existingCopy)?.element?.shadowRoot
+      expect(
+        context?.querySelector('[data-line][data-line-type="context"]')?.textContent,
+      ).toContain("export function measure")
       for (const item of rendered)
         item.element.toggleAttribute(theme.FALLBACK_ATTRIBUTE, item.id === fallbackPath)
 

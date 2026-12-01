@@ -1,4 +1,4 @@
-import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
+import type { CodeReviewComparison, CodeReviewHunk, CodeReviewSide } from "../contract.ts"
 import type { CodeReviewResolver } from "../comparisons/resolver.ts"
 import { isConfidentialSourcePath } from "../comparisons/git.ts"
 import type { ChangedLineRange } from "../providers/jscpd/contract.ts"
@@ -89,8 +89,30 @@ export class FindingInventory {
   }
 }
 
+function headChanges(path: string, hunks: readonly CodeReviewHunk[]) {
+  const ranges: ChangedLineRange[] = []
+  let delta = 0
+  for (const { baseStart, baseEnd, headStart, headEnd } of hunks) {
+    // The stored inclusive endpoints represent both a zero-line anchor and a one-line
+    // span as start === end. At a zero-context hunk the preceding unchanged prefix is
+    // aligned, so the offset from the running line delta identifies the empty side.
+    const offset = baseStart - headStart - delta
+    if (offset === 1 && headStart === headEnd) {
+      delta += baseEnd - baseStart + 1
+      continue
+    }
+    if (headStart < 1 || (offset !== 0 && !(offset === -1 && baseStart === baseEnd)))
+      return undefined
+    const baseCount = offset === -1 ? 0 : baseEnd - baseStart + 1
+    delta += baseCount - (headEnd - headStart + 1)
+    ranges.push({ path, startLine: headStart, endLine: headEnd })
+  }
+  return ranges
+}
+
 export function changedFiles(inventory: FindingInventory) {
   const selected = inventory.paths("head", true)
+  let complete = selected.complete
   const changedLines: ChangedLineRange[] = []
   const files = selected.paths.flatMap((path): GitleaksChangedFile[] => {
     const file = inventory.file("head", path)
@@ -98,12 +120,11 @@ export function changedFiles(inventory: FindingInventory) {
     const status = file.status === "deleted" ? "removed" : file.status
     const binary = file.kind === "binary" || inventory.file("base", path)?.kind === "binary"
     if (status !== "removed" && !binary) {
-      for (const hunk of file.hunks) {
-        if (hunk.headStart > 0)
-          changedLines.push({ path, startLine: hunk.headStart, endLine: hunk.headEnd })
-      }
+      const ranges = headChanges(path, file.hunks)
+      if (ranges) changedLines.push(...ranges)
+      else complete = false
     }
     return [{ path, status, binary }]
   })
-  return { files, changedLines, complete: selected.complete }
+  return { files, changedLines, complete }
 }

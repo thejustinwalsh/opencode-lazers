@@ -41,6 +41,9 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
   put(existingCopy, clone)
   put("src/copy-b.ts", clone)
   put("src/config.ts", "export const region = 'eu'\n")
+  const inlineMarker = "// gitleaks:allow\n"
+  const unchanged = "const stable = 1\nconst alsoStable = 2\nconst stillStable = 3\n"
+  put("src/inline.ts", `${inlineMarker}const obsolete = 0\n${unchanged}`)
   git(root, "add", ".")
   git(root, "commit", "-m", "findings baseline")
   const base = git(root, "rev-parse", "HEAD")
@@ -59,6 +62,7 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
   )
   put(addedCopy, clone)
   put("src/config.ts", `export const region = 'eu'\nexport const key = '${secretCanary}'\n`)
+  put("src/inline.ts", `${inlineMarker}${unchanged}${inlineMarker}`)
   git(root, "add", ".")
   git(root, "commit", "-m", "findings head")
   const head = git(root, "rev-parse", "HEAD")
@@ -139,7 +143,7 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
 
 export function recordFallow(
   fixture: ReturnType<typeof makeCodeReviewFixture>,
-  input: { base: string; head: string; plan?: boolean; legacy?: boolean },
+  input: { base: string; head: string; plan?: boolean; legacy?: boolean; line?: number },
 ) {
   const result = {
     status: "findings",
@@ -159,7 +163,7 @@ export function recordFallow(
           severity: "warn",
           attribution: "introduced",
           file: addedCopy,
-          line: 2,
+          line: input.line ?? 2,
           message: `Fixture evidence ${secretCanary}`,
           relatedLocations: [{ file: existingCopy, line: 2 }],
           ...(input.plan

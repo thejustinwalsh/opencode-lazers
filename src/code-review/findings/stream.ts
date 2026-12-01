@@ -16,8 +16,7 @@ export const codeReviewFindingsSource = defineHostSource({
   columns: codeReviewFindingsColumns,
   async authorize(input: CodeReviewFindingsRequest, context) {
     const request = ReviewFindingsInputSchema.parse(input)
-    if (!context.assertAction) throw new Error("Code review scope is unavailable")
-    await context.assertAction(request.sessionID, "read", [context.projectDirectory])
+    await context.assertRead(request.sessionID)
     return request
   },
   open(request: CodeReviewFindingsRequest, runtime: FindingsHostRuntime, { window }) {

@@ -803,8 +803,17 @@ export function ReviewPanel(
   }
 
   const findings = createFindings(session, transport)
-  const jumpToFinding = ({ source, range }: FindingLocation) => {
-    if (source.comparisonID !== session()?.comparison.identity.comparisonID) return
+  const jumpToFinding = async ({ source, range }: FindingLocation) => {
+    const current = session()
+    if (!current || source.comparisonID !== current.comparison.identity.comparisonID) return
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
+    const ready = await current.revealFindingSource(source, signal).catch(() => false)
+    if (signal.aborted || session() !== current) return
+    if (!ready) {
+      setNotice("The finding's pinned source is unavailable. No location was applied.")
+      return
+    }
     save({
       target: {
         requestID: crypto.randomUUID(),
