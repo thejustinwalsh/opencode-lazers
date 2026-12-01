@@ -6,6 +6,7 @@ import { fingerprint } from "../identity.ts"
 import { type TaskProposal } from "../task.ts"
 import {
   artifactExists,
+  ArtifactScopeViolation,
   checkFailureHolds,
   reviewedScopeBase,
   verificationEnvironmentIdentity,
@@ -168,8 +169,56 @@ export class VerificationReview {
     const verificationCurrent = this.verificationCurrentGuard(plan, attempt, repairID)
     if (!verificationCurrent()) return
     if (this.verificationAwaitsTaskContinuation(plan, attempt, proposal)) return
-    const holdBasisError = (error: unknown) =>
-      this.holdReviewBasisError(plan, verificationCurrent, error)
+    try {
+      await this.verifyCandidate(plan, attempt, proposal, fence, repairID, verificationCurrent)
+    } catch (error) {
+      if (error instanceof ArtifactScopeViolation) {
+        if (verificationCurrent()) this.holdProtectedScope(plan, attempt, error, fence)
+        return
+      }
+      if (!(error instanceof VerificationReviewBasisError)) throw error
+      if (verificationCurrent())
+        this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
+          "reconcile",
+          "resume",
+          "audit",
+          "cancel",
+        ])
+    }
+  }
+
+  private holdProtectedScope(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    error: ArtifactScopeViolation,
+    fence: number,
+  ) {
+    try {
+      this.progress.recordAttemptOutcome(attempt.id, "artifact-scope-violation", error.message)
+    } catch {
+      // The scope decision does not depend on progress storage.
+    }
+    this.store.fenced(this.owner, fence, () => {
+      this.store.record(plan.id, attempt.task_id, "SCOPE_DECISION_REQUIRED", {
+        attemptID: attempt.id,
+        workspace: attempt.workspace,
+        baseCommit: attempt.base_commit,
+        kind: "protected",
+        paths: error.paths,
+        reason: error.message,
+      })
+      this.hold(plan, error.message, ["amend-scope", "audit", "reconcile", "cancel"])
+    })
+  }
+
+  private async verifyCandidate(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    proposal: TaskProposal,
+    fence: number,
+    repairID: string | undefined,
+    verificationCurrent: () => boolean,
+  ) {
     const preparation = await this.prepareVerificationCandidate(plan, attempt, proposal, fence)
     if (preparation === "pending" || preparation === "held") return
     let artifact = await this.commitVerificationCandidate(
@@ -182,8 +231,7 @@ export class VerificationReview {
       verificationCurrent,
     )
     if (!artifact) return
-    const scope = await this.reviewScope(plan, attempt, artifact).catch(holdBasisError)
-    if (scope === null) return
+    const scope = await this.reviewScope(plan, attempt, artifact)
     this.recordAttemptArtifact(plan, attempt, artifact.commit, fence)
     await this.stampIdentity(true)
     try {
@@ -209,8 +257,8 @@ export class VerificationReview {
     const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
     if (this.verificationReasons(attempt, failures, review, scope).length) {
-      const late = await this.captureFailedWorkspace(plan, attempt, artifact).catch(holdBasisError)
-      if (late === null || !verificationCurrent()) return
+      const late = await this.captureFailedWorkspace(plan, attempt, artifact)
+      if (!verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
         if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
         this.decideVerification(plan, attempt, failures, review, scope)
@@ -238,23 +286,6 @@ export class VerificationReview {
       verificationCurrent,
       scope,
     )
-  }
-
-  /** Null stops verification; an undefined late capture still allows the failure decision. */
-  private holdReviewBasisError(
-    plan: PlanRow,
-    verificationCurrent: () => boolean,
-    error: unknown,
-  ): null {
-    if (!(error instanceof VerificationReviewBasisError)) throw error
-    if (verificationCurrent())
-      this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
-        "reconcile",
-        "resume",
-        "audit",
-        "cancel",
-      ])
-    return null
   }
 
   /**
@@ -303,7 +334,7 @@ export class VerificationReview {
   }
   /**
    * Classifies every changed path against the task's scope, records the report for the repair and
-   * the acceptance notice, and measures the size signal. Cached per candidate and scope.
+   * the acceptance notice, and measures the size signal. Cached per candidate, scope and baseline.
    */
   async reviewScope(
     plan: PlanRow,
@@ -311,15 +342,18 @@ export class VerificationReview {
     artifact: { commit: string; scopeBase: string },
   ): Promise<ScopeReport> {
     const model = this.store.effectiveScope(attempt.task_id)
-    const key = `${attempt.id}:${artifact.commit}:${fingerprint(model)}`
+    const base = await this.taskScopeBase(attempt, artifact)
+    const key = `${attempt.id}:${artifact.commit}:${base}:${fingerprint(model)}`
     const cached = this.scopeReports.get(key)
     if (cached) return cached
-    const base = await this.taskScopeBase(attempt, artifact)
     const changes = await collectScopeChanges(attempt.workspace, base, artifact.commit)
+    const classified = classifyChanges(changes, model)
+    const violations = classified.filter((change) => change.class === "protected")
+    if (violations.length) throw new ArtifactScopeViolation(violations.map((change) => change.path))
     const report = buildScopeReport({
       attemptID: attempt.id,
       model,
-      classified: classifyChanges(changes, model),
+      classified,
       owners: this.scopeOwners(plan, attempt.task_id),
       amendmentReasons: this.store
         .activityEvents(plan.id, attempt.task_id, { events: ["SCOPE_AMENDED"] })

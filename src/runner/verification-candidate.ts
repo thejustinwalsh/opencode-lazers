@@ -579,7 +579,10 @@ export class VerificationCandidate {
       scopeBase,
       commit,
     ])
-    return { commit, identity: commit, scopeBase, paths: changed.split("\0").filter(Boolean) }
+    const paths = changed.split("\0").filter(Boolean)
+    const violations = protectedPaths(paths, this.store.effectiveScope(attempt.task_id))
+    if (violations.length) throw new ArtifactScopeViolation(violations)
+    return { commit, identity: commit, scopeBase, paths }
   }
   /** Commits the attempt's workspace as the candidate artifact; undefined when verification must stop. */
   async commitVerificationCandidate(
@@ -618,37 +621,12 @@ export class VerificationCandidate {
       return artifact
     } catch (error) {
       if (!verificationCurrent()) return undefined
-      if (error instanceof VerificationReviewBasisError) {
-        this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
-          "reconcile",
-          "resume",
-          "audit",
-          "cancel",
-        ])
-        return undefined
-      }
+      if (error instanceof VerificationReviewBasisError || error instanceof ArtifactScopeViolation)
+        throw error
       try {
-        this.progress.recordAttemptOutcome(
-          attempt.id,
-          error instanceof ArtifactScopeViolation ? "artifact-scope-violation" : "artifact-error",
-          errorText(error),
-        )
+        this.progress.recordAttemptOutcome(attempt.id, "artifact-error", errorText(error))
       } catch {
         // The task state machine remains authoritative if annotation storage is unavailable.
-      }
-      if (error instanceof ArtifactScopeViolation) {
-        this.store.fenced(this.owner, fence, () => {
-          this.store.record(plan.id, attempt.task_id, "SCOPE_DECISION_REQUIRED", {
-            attemptID: attempt.id,
-            workspace: attempt.workspace,
-            baseCommit: attempt.base_commit,
-            kind: "protected",
-            paths: error.paths,
-            reason: error.message,
-          })
-          this.hold(plan, error.message, ["amend-scope", "audit", "reconcile", "cancel"])
-        })
-        return undefined
       }
       this.failAttempt(plan, attempt, errorText(error))
       return undefined
@@ -895,6 +873,7 @@ export class VerificationCandidate {
       // Anything but the commit its checks passed on is checked first.
       return updated.commit !== artifact.commit ? undefined : updated
     } catch (error) {
+      if (error instanceof VerificationReviewBasisError) throw error
       this.hold(plan, errorText(error))
       return undefined
     }
@@ -919,7 +898,7 @@ export class VerificationCandidate {
         attempt.base_commit,
         this.store.effectiveScope(attempt.task_id),
         true,
-        isHome ? undefined : await verificationReviewHead(this.core, plan.id, attempt),
+        await verificationReviewHead(this.core, plan.id, attempt),
       )
       if (commit !== head) await gitAsync(attempt.workspace, ["update-ref", "HEAD", commit, head])
       return commit === artifact.commit ? undefined : commit
