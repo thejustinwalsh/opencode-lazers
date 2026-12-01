@@ -167,6 +167,8 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
     terminal: ["completed"],
   },
   gambitRevision: {
+    // Corrected/unavailable support retracts active eligibility to candidate;
+    // concrete harm/no-benefit retires irreversibly.
     observable: ["candidate", "active", "retired"],
     architect: [],
     terminal: ["retired"],

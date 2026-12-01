@@ -62,7 +62,7 @@ export function prepareReceipt(
     route,
     ...failureIdentity(failure),
     arm: failure ? "rescue" : active ? "active" : "with",
-    policy: "selective-interleave-v1",
+    policy: "selective-randomized-v2",
     probability: 1,
     assignmentRate: failure || active ? 1 : 0.5,
     preparationID: measurement.id,

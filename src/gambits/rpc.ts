@@ -77,5 +77,10 @@ export function registerGambits(
         await authorize(input.sessionID, ACTIONS.configure, true)
         return service.setDeliveryPolicy(input)
       }),
+    attributeRegression: (input) =>
+      Effect.promise(async () => {
+        await authorize(input.sessionID, ACTIONS.configure, true)
+        return service.attributeRegression(input)
+      }),
   })
 }

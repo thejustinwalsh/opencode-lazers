@@ -8,6 +8,7 @@ import { ensureHostSessionStateSchema } from "../host-sessions/state.ts"
 import { RunnerStore } from "../runner/store.ts"
 import type { TaskRepository } from "../storage.ts"
 import { dateMillis, transcriptStep, type TranscriptStep } from "./step.ts"
+import { installTranscriptMeasurements, writeTranscriptMeasurements } from "./measurements.ts"
 
 /**
  * `transcript_steps` and `transcript_sessions`: the metadata LAZERS derives from the transcripts
@@ -63,7 +64,7 @@ export const TRANSCRIPT_META_QUEUE = "transcript_meta_dirty"
  * Raise when the stored derivation changes: the seed queues every session again. 2: every shown
  * session, not only attempt sessions. 3: the last non-empty page's cursor; compactions.
  */
-const TRANSCRIPT_META_GENERATION = 3
+const TRANSCRIPT_META_GENERATION = 4
 
 const TABLES_SQL = `
   CREATE TABLE transcript_steps (
@@ -142,9 +143,11 @@ function installTranscriptMetaSchema(db: Database) {
   for (const trigger of TRIGGERS) db.exec(`DROP TRIGGER IF EXISTS ${trigger.name}`)
   db.exec(
     `DROP TABLE IF EXISTS transcript_steps; DROP TABLE IF EXISTS transcript_sessions;
+     DROP TABLE IF EXISTS transcript_measurements;
      DROP TABLE IF EXISTS ${TRANSCRIPT_META_QUEUE};`,
   )
   db.exec(TABLES_SQL)
+  installTranscriptMeasurements(db)
   resetProjectionState(db, TRANSCRIPT_META)
   createTriggers(db)
 }
@@ -338,6 +341,7 @@ export function writeTranscriptPage(
   next: string | undefined,
   tail?: TranscriptPageStart,
 ): StoredTranscriptSession {
+  writeTranscriptMeasurements(db, project, sessionID, from.base, page, next === undefined)
   const upsert = db.query(
     `INSERT INTO transcript_steps(project_directory,session_id,message_id,${STEP_COLUMNS.join(",")})
      VALUES(?,?,?,${STEP_COLUMNS.map(() => "?").join(",")})
