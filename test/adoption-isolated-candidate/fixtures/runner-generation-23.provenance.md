@@ -10,7 +10,7 @@ From the current checkout, with the baseline commit checked out cleanly and its
 locked dependencies installed:
 
 ```sh
-bun run test/upgrade/fixtures/build-runner-generation-23.fixture.ts <baseline-checkout>
+bun run test/adoption-isolated-candidate/fixtures/build-runner-generation-23.fixture.ts <baseline-checkout>
 ```
 
 The builder checks the baseline revision and imports its `prepareDatabase`,
