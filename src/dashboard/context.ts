@@ -43,7 +43,7 @@ type DashboardStreamsRpc = StreamsRpc & {
   openOperator(input: OperatorOpenInput, options: { signal: AbortSignal }): Promise<StreamFrame>
   operatorScope(
     input: { target?: OperatorTarget },
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; location?: { directory: string } },
   ): Promise<OperatorScope>
 }
 
@@ -129,18 +129,28 @@ export function createDashboardContext(input: {
   client: () => OpenCodeClient
   signal: AbortSignal
   preferences: DashboardPreferences
+  observationDirectory?: () => string | undefined
 }): DashboardContext {
   const rpc = (client: OpenCodeClient) => client.rpc(Streams) as unknown as DashboardStreamsRpc
-  const assertCurrent = (client: OpenCodeClient) => {
-    if (input.client() !== client) throw new Error("The server connection changed.")
+  const assertCurrent = (client: OpenCodeClient, directory: string | undefined) => {
+    if (input.client() !== client || input.observationDirectory?.() !== directory)
+      throw new Error("The server connection changed.")
     input.signal.throwIfAborted()
   }
   const scope = async (target: OperatorTarget = { kind: "all" }, client = input.client()) => {
-    const current = await rpc(client).operatorScope({ target }, { signal: input.signal })
-    assertCurrent(client)
+    const directory = input.observationDirectory?.()
+    const current = await rpc(client).operatorScope(
+      { target },
+      { signal: input.signal, ...(directory ? { location: { directory } } : {}) },
+    )
+    assertCurrent(client, directory)
     return current
   }
-  const transport = (target: OperatorTarget, client: OpenCodeClient) => {
+  const transport = (
+    target: OperatorTarget,
+    client: OpenCodeClient,
+    directory: string | undefined,
+  ) => {
     const server = rpc(client)
     return rpcStreamsTransport(
       () => ({
@@ -148,6 +158,7 @@ export function createDashboardContext(input: {
         open: (request, options) => server.openOperator({ ...request, target }, options),
       }),
       input.signal,
+      directory ? { location: { directory } } : {},
     )
   }
   const read = async <F, C extends Columns>(
@@ -156,8 +167,9 @@ export function createDashboardContext(input: {
     options: GuiStreamOptions<F>,
   ) => {
     const client = input.client()
-    const rows = await readWindow(transport(target, client), source, options)
-    assertCurrent(client)
+    const directory = input.observationDirectory?.()
+    const rows = await readWindow(transport(target, client, directory), source, options)
+    assertCurrent(client, directory)
     return rows
   }
   const stream = <F, C extends Columns>(
@@ -166,7 +178,7 @@ export function createDashboardContext(input: {
     options: () => GuiStreamOptions<F>,
   ) =>
     createStream(
-      createMemo(() => transport(target, input.client())),
+      createMemo(() => transport(target, input.client(), input.observationDirectory?.())),
       source,
       options,
     )
@@ -212,8 +224,9 @@ export function createDashboardContext(input: {
       owner,
       withOwner: async (target, operation) => {
         const client = input.client()
+        const endpoint = input.observationDirectory?.()
         const current = await scope(target, client)
-        assertCurrent(client)
+        assertCurrent(client, endpoint)
         const project = owner(current, target)
         const loaded = project.checkouts.filter((checkout) => checkout.loaded)
         const directory =
