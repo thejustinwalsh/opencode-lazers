@@ -68,6 +68,7 @@ const DECLARATION_KEYWORDS = new Set([
   "let",
   "var",
 ])
+const INITIALIZED_DECLARATIONS = new Set(["const", "let", "var", "type"])
 const MODIFIERS = new Set([
   "export",
   "default",
@@ -137,7 +138,8 @@ function nextDeclaration(
   const nameIndex = declarationNameIndex(code, startIndex)
   if (nameIndex === undefined) return undefined
   const nameToken = code[nameIndex]
-  if (!nameToken || nameToken.kind !== "identifier") return undefined
+  if (!nameToken || nameToken.kind !== "identifier" || nameToken.value.length > 200)
+    return undefined
   const signatureEndIndex = declarationSignatureEnd(code, nameIndex)
   const endToken = code[Math.max(nameIndex, signatureEndIndex)]!
   if (hasInterveningComment(source, comments, token, nameToken)) return undefined
@@ -169,8 +171,12 @@ function declarationNameIndex(code: readonly LexToken[], startIndex: number): nu
 
 function declarationSignatureEnd(code: readonly LexToken[], nameIndex: number): number {
   let endIndex = Math.min(code.length - 1, nameIndex + 100)
+  const initialized = INITIALIZED_DECLARATIONS.has(code[nameIndex - 1]!.value)
   for (let index = nameIndex + 1; index < code.length && index <= nameIndex + 100; index++) {
-    const boundary = signatureBoundary(code, index, nameIndex)
+    const boundary =
+      initialized && code[index]!.value === "="
+        ? index - 1
+        : signatureBoundary(code, index, nameIndex)
     if (boundary === undefined) continue
     endIndex = boundary
     break
@@ -241,7 +247,7 @@ function codeLikeComment(text: string): number {
     /^(?:try|else)\s*\{/,
     /^function\s+[$\w]+\s*\(/,
     /^class\s+[$\w]+(?:\s+extends\s+[$\w.]+)?\s*\{/,
-    /^import\s+(?:[$\w{*'"])/,
+    /^import\s+(?:(?:[\w$*{][^;]*\sfrom\s+)?(?:"[^"]+"|'[^']+'))\s*;?$/,
     /^export\s+(?:default\s+)?(?:function|class|const|let|var|type|interface)\b/,
   ]
   const structuralLine = /^(?:[})\]]+;?)$/

@@ -12,8 +12,7 @@ export type Assertion = {
   form: string
   matcher: string
   subject: string
-  expected: string
-  wildcard: boolean
+  expected: readonly LexToken[]
   signature: string
   span: SourceSpan
 }
@@ -306,63 +305,30 @@ function canonical(tokens: readonly LexToken[], start: number, end: number): str
     .join("|")
 }
 
-function wildcardIn(tokens: readonly LexToken[], start: number, end: number): boolean {
-  for (let index = start; index + 3 < end; index++) {
-    if (
-      tokens[index]!.value === "expect" &&
-      tokens[index + 1]!.value === "." &&
-      [
-        "any",
-        "anything",
-        "arrayContaining",
-        "objectContaining",
-        "stringContaining",
-        "stringMatching",
-        "closeTo",
-      ].includes(tokens[index + 2]!.value) &&
-      tokens[index + 3]!.value === "("
-    )
-      return true
+function concreteLiteral(tokens: readonly LexToken[]):
+  | {
+      kind: "Number" | "String" | "Boolean" | "null"
+      truthy: boolean | undefined
+    }
+  | undefined {
+  const token = tokens[0]
+  if (tokens.length === 2 && token?.value === "-") return numericLiteral(tokens[1])
+  if (tokens.length !== 1 || !token) return undefined
+  if (token.value === "null") return { kind: "null", truthy: false }
+  if (token.value === "true" || token.value === "false")
+    return { kind: "Boolean", truthy: token.value === "true" }
+  if (token.kind === "string") {
+    const body = token.value.slice(1, -1)
+    // Escaped line continuations need not contribute characters to the runtime string.
+    return { kind: "String", truthy: body.includes("\\") ? undefined : body.length > 0 }
   }
-  return false
+  return numericLiteral(token)
 }
 
-function staticTruthiness(value: string): boolean | undefined {
-  if (value === "identifier:true") return true
-  if (value === "identifier:false" || value === "identifier:null") return false
-  if (value === "identifier:undefined") return undefined
-  return numericTruthiness(value) ?? stringTruthiness(value) ?? nonPrimitiveTruthiness(value)
-}
-
-function numericTruthiness(value: string): boolean | undefined {
-  const numeric = value.match(/^(?:number:)?(-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?n?)$/i)
-  if (!numeric) return undefined
-  const literal = numeric[1]!
-  if (literal.endsWith("n")) return literal !== "0n" && literal !== "-0n"
-  return Number(literal) !== 0
-}
-
-function stringTruthiness(value: string): boolean | undefined {
-  if (!/^string:(["']).*\1$/.test(value)) return undefined
-  const literal = value.slice("string:".length)
-  return literal.slice(1, -1).length > 0
-}
-
-function nonPrimitiveTruthiness(value: string): boolean | undefined {
-  return value.startsWith("punctuation:{") ||
-    value.startsWith("punctuation:[") ||
-    value.startsWith("identifier:function") ||
-    value.startsWith("identifier:class")
-    ? true
-    : undefined
-}
-
-function isUndefinedLiteral(value: string): boolean {
-  return (
-    value === "identifier:undefined" ||
-    value === "identifier:void|number:0" ||
-    value === "identifier:void|number:0n"
-  )
+function numericLiteral(token: LexToken | undefined) {
+  if (token?.kind !== "number" || !/^(0|[1-9]\d*)(\.\d*)?(e[+-]?\d+)?$/i.test(token.value))
+    return undefined
+  return { kind: "Number", truthy: Number(token.value) !== 0 } as const
 }
 
 function assertionForExpect(
@@ -385,7 +351,6 @@ function assertionForExpect(
     matcher: matched.matcher,
     subject,
     expected: matched.expected,
-    wildcard: matched.wildcard,
     signature: canonical(tokens, index, matched.close + 1),
     span: { start: tokens[index]!.start, end: tokens[matched.close]!.end },
   }
@@ -395,12 +360,12 @@ function expectMatcher(
   tokens: readonly LexToken[],
   start: number,
   pairs: ReadonlyMap<number, number>,
-):
-  | { matcher: string; close: number; negated: boolean; expected: string; wildcard: boolean }
-  | undefined {
+): { matcher: string; close: number; negated: boolean; expected: LexToken[] } | undefined {
   const chain = propertyChain(tokens, start)
   const matcher = chain?.names.at(-1)
   if (!chain || !matcher || !EXPECT_MATCHERS.has(matcher)) return undefined
+  const modifiers = chain.names.slice(0, -1)
+  if (modifiers.length > 1 || (modifiers.length === 1 && modifiers[0] !== "not")) return undefined
   const close = pairs.get(chain.open)
   if (close === undefined) return undefined
   const expectedArg = splitArguments(tokens, chain.open, close, pairs)[0]
@@ -408,8 +373,7 @@ function expectMatcher(
     matcher,
     close,
     negated: chain.names.includes("not"),
-    expected: expectedArg ? canonical(tokens, expectedArg.start, expectedArg.end) : "",
-    wildcard: expectedArg ? wildcardIn(tokens, expectedArg.start, expectedArg.end) : false,
+    expected: expectedArg ? tokens.slice(expectedArg.start, expectedArg.end) : [],
   }
 }
 
@@ -440,8 +404,7 @@ function assertAssertion(
     form: matcher === "assert" ? "assert" : `assert.${matcher}`,
     matcher,
     subject: canonical(tokens, subjectArg.start, subjectArg.end),
-    expected: expectedArg ? canonical(tokens, expectedArg.start, expectedArg.end) : "",
-    wildcard: false,
+    expected: expectedArg ? tokens.slice(expectedArg.start, expectedArg.end) : [],
     signature: canonical(tokens, index, call.close + 1),
     span: { start: tokens[index]!.start, end: tokens[call.close]!.end },
   }
@@ -643,60 +606,49 @@ function extractTests(
   return { tests: blocks, unsupportedSyntax }
 }
 
-function commonRun(left: readonly string[], right: readonly string[]): Array<[number, number]> {
-  const rows = Array.from({ length: left.length + 1 }, () =>
-    new Array<number>(right.length + 1).fill(0),
-  )
-  for (let i = left.length - 1; i >= 0; i--) {
-    for (let j = right.length - 1; j >= 0; j--) {
-      rows[i]![j] =
-        left[i] === right[j]
-          ? rows[i + 1]![j + 1]! + 1
-          : Math.max(rows[i + 1]![j]!, rows[i]![j + 1]!)
-    }
+function withoutExactMatches(left: readonly Assertion[], right: readonly Assertion[]): Assertion[] {
+  const counts = new Map<string, number>()
+  for (const { signature } of right) counts.set(signature, (counts.get(signature) ?? 0) + 1)
+  return left.filter(({ signature }) => {
+    const count = counts.get(signature) ?? 0
+    if (count === 0) return true
+    counts.set(signature, count - 1)
+    return false
+  })
+}
+
+function assertionsBySubject(assertions: readonly Assertion[]): Map<string, Assertion[]> {
+  const bySubject = new Map<string, Assertion[]>()
+  for (const assertion of assertions) {
+    const key = `${assertion.family}:${assertion.subject}`
+    const group = bySubject.get(key) ?? []
+    group.push(assertion)
+    bySubject.set(key, group)
   }
-  const result: Array<[number, number]> = []
-  for (let i = 0, j = 0; i < left.length && j < right.length;) {
-    if (left[i] === right[j]) result.push([i++, j++])
-    else if (rows[i + 1]![j]! >= rows[i]![j + 1]!) i++
-    else j++
-  }
-  return result
+  return bySubject
 }
 
 function alignAssertions(base: readonly Assertion[], head: readonly Assertion[]) {
-  const exact = commonRun(
-    base.map((assertion) => assertion.signature),
-    head.map((assertion) => assertion.signature),
-  )
-  const pairedBase = new Set(exact.map(([index]) => index))
-  const pairedHead = new Set(exact.map(([, index]) => index))
+  const bases = assertionsBySubject(withoutExactMatches(base, head))
+  const heads = assertionsBySubject(withoutExactMatches(head, base))
   const changed: Array<[Assertion, Assertion]> = []
   const removed: Assertion[] = []
-  for (let baseIndex = 0; baseIndex < base.length; baseIndex++) {
-    if (pairedBase.has(baseIndex)) continue
-    const before = base[baseIndex]!
-    const headIndex = head.findIndex(
-      (after, index) =>
-        !pairedHead.has(index) &&
-        before.family === after.family &&
-        before.subject === after.subject,
-    )
-    if (headIndex >= 0) {
-      pairedBase.add(baseIndex)
-      pairedHead.add(headIndex)
-      changed.push([before, head[headIndex]!])
-    } else {
-      removed.push(before)
-    }
+  for (const [key, before] of bases) {
+    const after = heads.get(key)
+    if (!after) removed.push(...before)
+    else if (before.length === 1 && after.length === 1) changed.push([before[0]!, after[0]!])
   }
   return { changed, removed }
 }
 
 function weakenedMatcher(base: Assertion, head: Assertion): boolean {
   if (base.family !== head.family || !strictAssertion(base)) return false
-  if (base.family === "expect" && base.form.startsWith("not.")) return false
-  return weakenedByMatcher(base, head)
+  if (base.form.startsWith("not.") || head.form.startsWith("not.")) return false
+  const literal = concreteLiteral(base.expected)
+  if (!literal) return false
+  if (isTruthinessMatcher(head.matcher)) return literal.truthy === true
+  if (head.matcher === "toBeFalsy") return literal.truthy === false
+  return head.matcher === "toBeDefined"
 }
 
 function strictAssertion(assertion: Assertion): boolean {
@@ -705,22 +657,8 @@ function strictAssertion(assertion: Assertion): boolean {
     : STRICT_ASSERT_MATCHERS.has(assertion.matcher)
 }
 
-function weakenedByMatcher(base: Assertion, head: Assertion): boolean {
-  if (isTruthinessMatcher(head.matcher)) return staticTruthiness(base.expected) === true
-  if (head.matcher === "toBeFalsy") return staticTruthiness(base.expected) === false
-  return isDefinedMatcher(head.matcher) && hasDefinedExpectedValue(base.expected)
-}
-
 function isTruthinessMatcher(matcher: string): boolean {
   return matcher === "toBeTruthy" || matcher === "ok" || matcher === "assert"
-}
-
-function isDefinedMatcher(matcher: string): boolean {
-  return matcher === "toBeDefined"
-}
-
-function hasDefinedExpectedValue(expected: string): boolean {
-  return expected !== "" && !isUndefinedLiteral(expected)
 }
 
 function groupTests(tests: readonly TestBlock[]): Map<string, TestBlock[]> {
@@ -810,13 +748,12 @@ function compareChangedAssertions(
 }
 
 function isWidenedExpectedValue(base: Assertion, head: Assertion): boolean {
-  return (
-    base.family === "expect" &&
-    head.family === "expect" &&
-    base.form === head.form &&
-    base.expected !== "" &&
-    head.wildcard
-  )
+  if (base.form !== head.form || (base.form !== "toEqual" && base.form !== "toStrictEqual"))
+    return false
+  const literal = concreteLiteral(base.expected)
+  if (!literal || literal.kind === "null") return false
+  const expected = head.expected.map((token) => token.value).join(" ")
+  return expected === "expect . anything ( )" || expected === `expect . any ( ${literal.kind} )`
 }
 
 export function compareTests(

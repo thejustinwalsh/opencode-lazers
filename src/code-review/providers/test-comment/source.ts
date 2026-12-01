@@ -12,7 +12,7 @@ import {
   type TestCommentSourceIdentity,
 } from "./contract.ts"
 import { grammarForPath } from "../../symbols/manifest.ts"
-import { parseSymbolSource } from "../../symbols/producer.ts"
+import { runSymbolWorker } from "../../symbols/worker-client.ts"
 import { lexTypeScript, type LexedSource } from "./lexer.ts"
 
 export type PinnedTextSource = {
@@ -181,9 +181,12 @@ export async function parsePinnedSource(
       sourceHash: source.sourceHash,
     }),
   )
-  let parsed: Awaited<ReturnType<typeof parseSymbolSource>>
+  let parsed: Awaited<ReturnType<typeof runSymbolWorker>>
   try {
-    parsed = await parseSymbolSource(source.identity.path, source.text, parseID, signal)
+    parsed = await runSymbolWorker(
+      { source: source.text, grammar, indexID: parseID, includeLexicalSpans: true },
+      signal,
+    )
   } catch {
     signal.throwIfAborted()
     return {
@@ -197,22 +200,16 @@ export async function parsePinnedSource(
       status: "gap",
       gap: expectedGap(source.identity, "syntax-error"),
     }
-  if (parsed.state === "unavailable")
+  if (!parsed.lexicalSpans)
     return {
       status: "gap",
       gap: expectedGap(source.identity, "parser-unavailable"),
     }
-  if (parsed.state !== "parsed")
-    return {
-      status: "gap",
-      gap: expectedGap(source.identity, "unsupported-language"),
-    }
-
   return {
     status: "ready",
     source: {
       ...source,
-      lexed: lexTypeScript(source.text),
+      lexed: lexTypeScript(source.text, parsed.lexicalSpans),
     },
   }
 }

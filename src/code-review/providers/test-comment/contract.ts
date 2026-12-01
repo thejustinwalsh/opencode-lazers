@@ -8,7 +8,7 @@ export const TestCommentSourceIdentitySchema = CodeReviewSourceIdentitySchema.ex
 })
 export type TestCommentSourceIdentity = z.infer<typeof TestCommentSourceIdentitySchema>
 
-export const TEST_COMMENT_PROVIDER_VERSION = 1
+export const TEST_COMMENT_PROVIDER_VERSION = 2
 export const TEST_COMMENT_TOOL = "lazers-test-comment"
 const TEST_COMMENT_MAX_FILES = 50
 export const TEST_COMMENT_MAX_SOURCE_BYTES = 1_000_000

@@ -1,11 +1,12 @@
 import { parentPort } from "node:worker_threads"
-import { Language, Parser } from "web-tree-sitter"
+import { Language, Parser, type Node } from "web-tree-sitter"
 import { extractSymbols } from "../extractor.ts"
 import { grammarWasmPath, runtimeWasmPath } from "../runtime-assets.ts"
 import {
   SymbolWorkerBatchRequestSchema,
   SymbolWorkerBatchResponseSchema,
   type InternalSymbolFact,
+  type LexicalSpan,
   type SymbolWorkerBatchRequest,
   SymbolWorkerRequestSchema,
   SymbolWorkerResponseSchema,
@@ -15,9 +16,30 @@ import {
 export type SymbolWorkerResult = {
   state: "parsed" | "syntax-error"
   facts: InternalSymbolFact[]
+  lexicalSpans?: LexicalSpan[]
 }
 
 if (!parentPort) throw new Error("Symbol parser requires an owned worker")
+
+const LEXICAL_KINDS = {
+  comment: "comment",
+  string: "string",
+  template_string: "template",
+  regex: "opaque",
+  jsx_text: "opaque",
+  hash_bang_line: "opaque",
+} as const
+
+function lexicalSpansFor(root: Node): LexicalSpan[] {
+  return root
+    .descendantsOfType(Object.keys(LEXICAL_KINDS))
+    .map((node) => ({
+      kind: LEXICAL_KINDS[node.type as keyof typeof LEXICAL_KINDS],
+      start: node.startIndex,
+      end: node.endIndex,
+    }))
+    .sort((left, right) => left.start - right.start || right.end - left.end)
+}
 
 async function parseTree(parser: Parser, request: SymbolWorkerRequest) {
   const tree = parser.parse(request.source)
@@ -25,10 +47,13 @@ async function parseTree(parser: Parser, request: SymbolWorkerRequest) {
     if (!tree || tree.rootNode.hasError)
       return SymbolWorkerResponseSchema.parse({ ok: true, state: "syntax-error", facts: [] })
 
-    const facts = extractSymbols(tree.rootNode, request.source, request.grammar, request.indexID)
-    const encodedSize = Buffer.byteLength(JSON.stringify(facts), "utf8")
+    const root = tree.rootNode
+    const payload = request.includeLexicalSpans
+      ? { facts: [], lexicalSpans: lexicalSpansFor(root) }
+      : { facts: extractSymbols(root, request.source, request.grammar, request.indexID) }
+    const encodedSize = Buffer.byteLength(JSON.stringify(payload), "utf8")
     if (encodedSize > 2_000_000) throw new Error("symbol output capacity exceeded")
-    return SymbolWorkerResponseSchema.parse({ ok: true, state: "parsed", facts })
+    return SymbolWorkerResponseSchema.parse({ ok: true, state: "parsed", ...payload })
   } finally {
     tree?.delete()
   }

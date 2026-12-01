@@ -270,6 +270,52 @@ test("changed comments identify restated docs and commented code, not prose, str
   })
 })
 
+test("only parser-confirmed comments produce observations, with UTF-16 pinned columns", async () => {
+  const path = "src/view.tsx"
+  const result = await analyzeTestCommentFacts(
+    { comparisonID, files: [added(path)], pairedTests: [] },
+    fixtureReader({
+      [`head|${path}`]: [
+        "export const view = <div>",
+        "  // const example = 1;",
+        "</div>",
+        'const label = "😺"; // const obsolete = 2;',
+        "void label;",
+      ].join("\r\n"),
+    }),
+    new AbortController().signal,
+  )
+  expect(result.coverage).toMatchObject({ status: "complete", gaps: [] })
+  expect(result.facts.map(({ rule, subject }) => ({ rule, subject }))).toEqual([
+    { rule: "commented-out-code", subject: location("head", path, 4, 20, 4, 42) },
+  ])
+})
+
+test("documentation ranges stop at the binding signature and prose is not commented-out code", async () => {
+  const path = "src/count.ts"
+  const result = await analyzeTestCommentFacts(
+    { comparisonID, files: [added(path)], pairedTests: [] },
+    fixtureReader({
+      [`head|${path}`]: [
+        "/** Total count. */",
+        "export const totalCount = 2",
+        "export function calculate() { return totalCount }",
+        "// import the helper before running the script",
+        '// import { old } from "./old";',
+      ].join("\n"),
+    }),
+    new AbortController().signal,
+  )
+  expect(result.facts.map(({ rule, subject, related }) => ({ rule, subject, related }))).toEqual([
+    {
+      rule: "doc-restates-signature",
+      subject: location("head", path, 1, 0, 1, 19),
+      related: [location("head", path, 2, 0, 2, 23)],
+    },
+    { rule: "commented-out-code", subject: location("head", path, 5, 0, 5, 31), related: [] },
+  ])
+})
+
 test("comment alignment limits produce an explicit coverage gap", async () => {
   const manyComments = Array.from({ length: 1_001 }, (_, index) => `// note ${index}`).join("\n")
   const result = await analyzeTestCommentFacts(
@@ -350,6 +396,40 @@ test("unrecognized assertion forms leave a coverage gap", async () => {
       },
     ],
   })
+})
+
+test("only comparable predicates widen, even when unchanged assertions are reordered", async () => {
+  const path = "test/predicates.test.ts"
+  const base = [
+    'test("negated", () => { expect(value).toBe(1) })',
+    'test("dynamic", () => { expect(value).toBe(expected()) })',
+    'test("incompatible", () => { expect(value).toEqual(42) })',
+    'test("wildcard", () => { expect(value).toEqual(expect.anything()) })',
+    'test("positive", () => { expect(value).toEqual(42) })',
+    'test("reordered", () => { expect(value).toBe(1); expect(value).toBeTruthy(); expect(value).toBe(2) })',
+  ].join("\n")
+  const head = [
+    'test("negated", () => { expect(value).not.toBeTruthy() })',
+    'test("dynamic", () => { expect(value).toBeDefined() })',
+    'test("incompatible", () => { expect(value).toEqual(expect.any(String)) })',
+    'test("wildcard", () => { expect(value).toEqual(expect.any(Number)) })',
+    'test("positive", () => { expect(value).toEqual(expect.any(Number)) })',
+    'test("reordered", () => { expect(value).toBe(2); expect(value).toBeTruthy(); expect(value).toBe(1) })',
+  ].join("\n")
+  const result = await analyzeTestCommentFacts(
+    { comparisonID, files: [pair(path)], pairedTests: [] },
+    fixtureReader({ [`base|${path}`]: base, [`head|${path}`]: head }),
+    new AbortController().signal,
+  )
+
+  expect(result.coverage).toMatchObject({ status: "complete", gaps: [] })
+  expect(result.facts.map(({ rule, subject, related }) => ({ rule, subject, related }))).toEqual([
+    {
+      rule: "expected-value-widened",
+      subject: location("head", path, 5, 25, 5, 66),
+      related: [location("base", path, 5, 25, 5, 50)],
+    },
+  ])
 })
 
 test("syntax, bounded-read and abort failures remain explicit instead of claiming clean coverage", async () => {
