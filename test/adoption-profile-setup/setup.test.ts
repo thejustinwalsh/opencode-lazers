@@ -9,11 +9,7 @@ import {
   RetainedSetupProcessTreeUncertainError,
   type RetainedCheckProfile,
 } from "../../src/runner/retained-verification/isolation.ts"
-import {
-  profileDependencyOutputIdentity,
-  runProvenProfileInstalls,
-} from "../../src/runner/retained-verification/profile-dependency-install.ts"
-import { setupReceiptMatches } from "../../src/runner/adoption/profile-setup.ts"
+import { runProvenProfileInstalls } from "../../src/runner/retained-verification/profile-dependency-install.ts"
 import { parseProfile } from "../../src/projects/profile.ts"
 import { adoptionProfileInput } from "../../src/projects/profile-runtime.ts"
 import { activateRevision } from "../../src/projects/profile-store.ts"
@@ -195,59 +191,6 @@ test("adoption setup keeps its pinned profile revision after a newer revision ac
   }
 })
 
-test("setup receipt matching binds success to exact output, workspace and artifact", () => {
-  const f = fixture()
-  try {
-    const outputIdentity = profileDependencyOutputIdentity(f.root)
-    const check = {
-      id: "setup",
-      command: "install",
-      cwd: f.root,
-      artifact: "artifact",
-      inputIdentity: "profile",
-      environmentIdentity: "environment",
-      startedAt: 1,
-      endedAt: 2,
-      exitCode: 0,
-      timedOut: false,
-      stdout: outputIdentity,
-      stderr: "",
-    }
-    const binding = {
-      check,
-      outputIdentity,
-      identity: "profile",
-      environmentIdentity: "environment",
-      checkID: "setup",
-      command: "install",
-      workspace: f.root,
-      artifact: "artifact",
-    }
-    expect(setupReceiptMatches(binding)).toBe(true)
-    expect(setupReceiptMatches({ ...binding, artifact: "other" })).toBe(false)
-    expect(setupReceiptMatches({ ...binding, environmentIdentity: "other" })).toBe(false)
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
-
-test("dependency witness excludes unrelated cache trees but detects relevant nested output changes", () => {
-  const f = fixture()
-  try {
-    const baseline = profileDependencyOutputIdentity(f.root)
-    mkdirSync(join(f.root, ".cache", "bundler", "node_modules"), { recursive: true })
-    writeFileSync(join(f.root, ".cache", "bundler", "node_modules", "noise.js"), "ignored")
-    expect(profileDependencyOutputIdentity(f.root)).toBe(baseline)
-    mkdirSync(join(f.root, "website", "node_modules", "nested-fixture"), { recursive: true })
-    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "resolved")
-    const installed = profileDependencyOutputIdentity(f.root)
-    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "tampered")
-    expect(profileDependencyOutputIdentity(f.root)).not.toBe(installed)
-  } finally {
-    rmSync(f.root, { recursive: true, force: true })
-  }
-})
-
 const nestedFiles = {
   ".gitignore": "node_modules/\n",
   "website/package.json": JSON.stringify({
@@ -349,13 +292,18 @@ test("TaskRuntime prepares both native adoption workspaces before their authored
   }
 })
 
-test("adoption notices when a passing task check changes installed dependencies in the live runtime", async () => {
+test("adoption continues after a task check changes ignored installed dependencies", async () => {
+  const installs: string[] = []
   const f = adoptionFixture("failed-task", undefined, {
     manualTicks: true,
     committedFiles: nestedFiles,
     taskCommand:
       'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
     combinedCommand: "bun run website/check.cjs",
+    retainedDependencyInstaller: async (input) => {
+      installs.push(input.candidateWorkspace)
+      await runProfileInstall(input)
+    },
   })
   try {
     const { node, attempt } = await strand(f)
@@ -368,13 +316,28 @@ test("adoption notices when a passing task check changes installed dependencies 
       },
       "owner",
     )) as { adoptionID: string }
-    await waitForAdoptionCondition(f, adoption.adoptionID, "adoption settles", () =>
-      ["accepted", "held"].includes(f.store.adoption(adoption.adoptionID)?.state ?? ""),
-    )
+    await waitForAdoptionState(f, adoption.adoptionID, "accepted")
     const row = f.store.adoption(adoption.adoptionID)!
-    expect(row.state).toBe("held")
-    expect(row.hold_reason).toContain("task profile setup output changed")
-    expect(row.combined_workspace).toBeNull()
+    const checks = ["task", "combined"].flatMap((phase) =>
+      f.store.adoptionChecks(adoption.adoptionID, phase as "task" | "combined"),
+    )
+    expect(checks.map((check) => [check.check_id, JSON.parse(check.receipt!).exitCode])).toEqual([
+      ["task-check", 0],
+      ["combined-check", 0],
+    ])
+    expect(checks.map((check) => check.workspace)).toEqual([
+      row.task_workspace,
+      row.combined_workspace,
+    ])
+    const setups = f.store
+      .effects(f.planID)
+      .filter((effect) => effect.kind === "adoption-profile-setup")
+    expect(setups.map((effect) => effect.state)).toEqual(["completed", "completed"])
+    expect(setups.map((effect) => JSON.parse(effect.payload).workspace)).toEqual([
+      row.task_workspace,
+      row.combined_workspace,
+    ])
+    expect(installs).toEqual([row.task_workspace, row.combined_workspace])
   } finally {
     await f.runtime.stop()
   }
