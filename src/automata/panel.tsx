@@ -111,9 +111,25 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Open
           return (
             <AutomataBody
               ctx={ctx}
-              session={props.session}
-              openers={props.openers}
               connection={{ ...value, transport }}
+              preferences={() =>
+                ctx.stores.automataView(props.session).value?.projects[value.project] ?? initial
+              }
+              savePreferences={(change) =>
+                ctx.stores.automataView(props.session).update((draft) => {
+                  draft.projects[value.project] = {
+                    ...(draft.projects[value.project] ?? initial),
+                    ...change,
+                  }
+                })
+              }
+              connected={() => props.session.server.connected}
+              openSession={(sessionID) =>
+                ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
+              }
+              openLink={(target) =>
+                openLink(ctx, { session: props.session, project: value.project }, target, props.openers)
+              }
             />
           )
         }}
@@ -124,21 +140,17 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Open
 
 function AutomataBody(props: {
   ctx: AutomataContext
-  session: PanelProps["session"]
-  openers: Openers
   connection: Connection
+  preferences(): AutomataView
+  savePreferences(change: Partial<AutomataView>): void
+  connected(): boolean
+  openSession(sessionID: string): void
+  openLink: RunCommands["openLink"]
 }) {
   const { ctx, connection } = props
   const Ui = ctx.ui
-  const prefs = () =>
-    ctx.stores.automataView(props.session).value?.projects[connection.project] ?? initial
-  const save = (change: Partial<AutomataView>) =>
-    ctx.stores.automataView(props.session).update((draft) => {
-      draft.projects[connection.project] = {
-        ...(draft.projects[connection.project] ?? initial),
-        ...change,
-      }
-    })
+  const prefs = props.preferences
+  const save = props.savePreferences
   const [pages, setPages] = createSignal(1)
   const [editing, setEditing] = createSignal<{ id?: string }>()
   const [busy, setBusy] = createSignal(false)
@@ -191,7 +203,7 @@ function AutomataBody(props: {
     subject: "Automata",
     hasContent: asOf() !== undefined,
     loading: !list.loaded() && !list.error(),
-    disconnected: !props.session.server.connected,
+    disconnected: !props.connected(),
     ...(list.error() ? { error: list.error()!.message } : {}),
     ...(asOf() ? { asOf: asOf()! } : {}),
   }))
@@ -238,12 +250,10 @@ function AutomataBody(props: {
     window: 2,
   }))
   const currentRun = () => liveRun.items().find((run) => String(run.state) !== "skipped")
-  const openSession = (sessionID: string) =>
-    ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
+  const openSession = props.openSession
   const commands: RunCommands = {
     openSession,
-    openLink: (target) =>
-      openLink(ctx, { session: props.session, project: connection.project }, target, props.openers),
+    openLink: props.openLink,
     runAgain: (runID) => {
       const id = selectedID()
       if (id) void runNow(id, runID)
