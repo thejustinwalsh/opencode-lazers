@@ -216,6 +216,30 @@ test("registered sections expose unique cross-file moves with pinned paths and e
   )
 })
 
+test("registered sections keep array elisions distinct across paths", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  commitMoveComparison(
+    fixture,
+    { "src/old-slots.ts": "export function slots() { return [1,,2] }\n" },
+    { "src/new-slots.ts": "export function slots() { return [1,2] }\n" },
+  )
+  const { sections } = await registeredSections(fixture)
+  const added = await sections("src/new-slots.ts")
+  const removed = await sections("src/old-slots.ts")
+
+  expect(added.sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "slots", change: "new" }),
+  )
+  expect(removed.sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "slots", change: "removed" }),
+  )
+  expect(
+    [...added.sections, ...removed.sections].some(
+      (section) => section.kind === "symbol" && section.change === "moved",
+    ),
+  ).toBe(false)
+})
+
 test("unparseable cross-file inputs retain local sections and explicit mapped moves", async () => {
   const fixture = makeCodeReviewFixture(resources)
   const source = "export function carry() { return 1 }\n"

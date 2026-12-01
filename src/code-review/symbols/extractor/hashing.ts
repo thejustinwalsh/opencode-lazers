@@ -19,7 +19,7 @@ function ignoredNode(node: Node, excluded: ReadonlySet<number>): boolean {
   return excluded.has(node.id) || isComment(node)
 }
 
-const PUNCTUATION_TYPES = new Set([";", ","])
+const PUNCTUATION_TYPES = new Set([";"])
 const QUOTE_TYPES = new Set(["'", '"'])
 
 function pythonStringStartShape(node: Node): string {

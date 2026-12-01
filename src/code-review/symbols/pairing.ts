@@ -82,38 +82,106 @@ function pairByOccurrence(matched: ExactPairs, pairedParent: boolean): ExactPair
   return result
 }
 
-function renamedPair(
-  base: InternalSymbolFact,
-  head: InternalSymbolFact,
-  remainingBases: readonly InternalSymbolFact[],
-  remainingHeads: readonly InternalSymbolFact[],
-): boolean {
-  const sameShape = (candidate: InternalSymbolFact) =>
-    candidate.symbol.kind === head.symbol.kind &&
-    candidate.shapeHash === head.shapeHash &&
-    candidate.symbol.name !== head.symbol.name
-  const candidates = remainingBases.filter(sameShape)
-  if (candidates.length !== 1 || candidates[0] !== base) return false
-  return (
-    remainingHeads.filter(
-      (candidate) =>
-        candidate.symbol.kind === base.symbol.kind &&
-        candidate.shapeHash === base.shapeHash &&
-        candidate.symbol.name !== base.symbol.name,
-    ).length === 1
-  )
+type RenameShapeGroup = {
+  count: number
+  nameCounts: Map<string, number>
+  factsByName: Map<string, Map<InternalSymbolFact, number>>
+}
+type RenameShapeIndex = Map<string, RenameShapeGroup>
+
+function renameShapeKey(fact: InternalSymbolFact): string {
+  return `${fact.symbol.kind}\0${fact.shapeHash}`
+}
+
+function addRenameCandidate(index: RenameShapeIndex, fact: InternalSymbolFact): void {
+  const key = renameShapeKey(fact)
+  const group = index.get(key) ?? {
+    count: 0,
+    nameCounts: new Map<string, number>(),
+    factsByName: new Map<string, Map<InternalSymbolFact, number>>(),
+  }
+  const name = fact.symbol.name
+  const facts = group.factsByName.get(name) ?? new Map<InternalSymbolFact, number>()
+  group.count += 1
+  group.nameCounts.set(name, (group.nameCounts.get(name) ?? 0) + 1)
+  facts.set(fact, (facts.get(fact) ?? 0) + 1)
+  group.factsByName.set(name, facts)
+  index.set(key, group)
+}
+
+function renameShapeIndex(facts: readonly InternalSymbolFact[]): RenameShapeIndex {
+  const index: RenameShapeIndex = new Map()
+  for (const fact of facts) addRenameCandidate(index, fact)
+  return index
+}
+
+function uniqueDifferentNameCandidate(
+  index: RenameShapeIndex,
+  fact: InternalSymbolFact,
+): InternalSymbolFact | undefined {
+  const group = index.get(renameShapeKey(fact))
+  if (!group || group.count - (group.nameCounts.get(fact.symbol.name) ?? 0) !== 1)
+    return undefined
+  for (const [name, candidates] of group.factsByName) {
+    if (name !== fact.symbol.name) return candidates.keys().next().value
+  }
+  return undefined
+}
+
+function removeRenameCandidate(index: RenameShapeIndex, fact: InternalSymbolFact): void {
+  const key = renameShapeKey(fact)
+  const group = index.get(key)
+  const name = fact.symbol.name
+  const candidates = group?.factsByName.get(name)
+  const count = candidates?.get(fact)
+  if (!group || !candidates || count === undefined) return
+
+  group.count -= 1
+  if (count === 1) candidates.delete(fact)
+  else candidates.set(fact, count - 1)
+  const nameCount = group.nameCounts.get(name)!
+  if (nameCount === 1) {
+    group.nameCounts.delete(name)
+    group.factsByName.delete(name)
+  } else group.nameCounts.set(name, nameCount - 1)
+  if (group.count === 0) index.delete(key)
+}
+
+function consumeRenamePair(
+  pair: [InternalSymbolFact, InternalSymbolFact],
+  bases: RenameShapeIndex,
+  heads: RenameShapeIndex,
+  pairedBases: Set<InternalSymbolFact>,
+  pairedHeads: Set<InternalSymbolFact>,
+): void {
+  const [base, head] = pair
+  removeRenameCandidate(bases, base)
+  removeRenameCandidate(heads, head)
+  pairedBases.add(base)
+  pairedHeads.add(head)
+}
+
+function removePairedFacts(facts: InternalSymbolFact[], paired: Set<InternalSymbolFact>): void {
+  const remaining = facts.filter((fact) => !paired.has(fact))
+  facts.splice(0, facts.length, ...remaining)
 }
 
 export function takeRenamedPairs(matched: ExactPairs): [InternalSymbolFact, InternalSymbolFact][] {
+  const bases = renameShapeIndex(matched.remainingBases)
+  const heads = renameShapeIndex(matched.remainingHeads)
   const pairs: [InternalSymbolFact, InternalSymbolFact][] = []
-  for (const head of [...matched.remainingHeads]) {
-    const base = matched.remainingBases.find((candidate) =>
-      renamedPair(candidate, head, matched.remainingBases, matched.remainingHeads),
-    )
-    if (!base) continue
-    matched.remainingBases.splice(matched.remainingBases.indexOf(base), 1)
-    matched.remainingHeads.splice(matched.remainingHeads.indexOf(head), 1)
-    pairs.push([base, head])
+  const pairedBases = new Set<InternalSymbolFact>()
+  const pairedHeads = new Set<InternalSymbolFact>()
+  for (const head of matched.remainingHeads) {
+    const base = uniqueDifferentNameCandidate(bases, head)
+    if (!base || uniqueDifferentNameCandidate(heads, base) !== head) continue
+    const pair: [InternalSymbolFact, InternalSymbolFact] = [base, head]
+    consumeRenamePair(pair, bases, heads, pairedBases, pairedHeads)
+    pairs.push(pair)
+  }
+  if (pairs.length > 0) {
+    removePairedFacts(matched.remainingBases, pairedBases)
+    removePairedFacts(matched.remainingHeads, pairedHeads)
   }
   return pairs
 }
