@@ -37,6 +37,11 @@ import {
   adoptionCheckInputMatches as matchesAdoptionCheckInput,
   adoptionCheckReceiptMatches as matchesAdoptionCheckReceipt,
 } from "./integration/adoption-check-evidence.ts"
+import {
+  reobserveAdoptionCandidate,
+  sameAdoptionCandidate,
+  type AdoptionCandidateObservation,
+} from "./adoption/candidate.ts"
 
 export class AdoptionExecution {
   constructor(
@@ -130,7 +135,8 @@ export class AdoptionExecution {
     if (!this.runtime.validArchitect(owner))
       throw new Error("Descendant adoption needs a live Architect of this project")
     const input = PlanInput.parse(JSON.parse(plan.body))
-    const directory = this.runtime.store.planWorkspaceDirectory(plan.id)
+    const homeDirectory = this.runtime.store.planWorkspaceDirectory(plan.id)
+    const directory = adoption.candidate_workspace || homeDirectory
     const task = this.runtime.store.repository.get(adoption.task_id)
     const node = this.runtime.store
       .nodes(plan.id)
@@ -221,15 +227,22 @@ export class AdoptionExecution {
         adoption.input_fingerprint
     )
       throw new Error("Task, plan, or authorized scope changed during adoption verification")
-    const branch = await gitAsync(directory, ["branch", "--show-current"])
-    const head = await gitAsync(directory, ["rev-parse", "HEAD"])
-    if (branch !== adoption.target_branch || head !== adoption.landing_head)
-      throw new Error("Reviewed landing branch or HEAD changed during adoption")
-    if (
-      (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"])) ||
-      (await gitAsync(directory, ["ls-files", "-u", "-z"]))
-    )
-      throw new Error("Dirty or unmerged candidate checkout cannot publish adoption")
+    const candidateBinding = await reobserveAdoptionCandidate({
+      directory,
+      projectDirectory: this.runtime.directory,
+      planWorkspace: homeDirectory,
+      attemptWorkspace: attempt.workspace,
+      targetBranch: adoption.target_branch,
+      descendantCommit: adoption.descendant_commit,
+      expectedTree: adoption.candidate_tree,
+      expectedIndex: adoption.candidate_index || adoption.candidate_tree,
+      ...(adoption.candidate_workspace
+        ? {
+            nativeWorktrees: await this.runtime.host.worktrees(),
+            expectedDirectory: adoption.candidate_workspace,
+          }
+        : {}),
+    })
     const candidate = await gitAsync(directory, [
       "rev-parse",
       `${adoption.descendant_commit}^{commit}`,
@@ -241,9 +254,13 @@ export class AdoptionExecution {
     if (
       candidate !== adoption.descendant_commit ||
       oldArtifact !== adoption.old_artifact ||
-      (await gitAsync(directory, ["rev-parse", `${candidate}^{tree}`])) !==
-        adoption.candidate_tree ||
-      (await gitAsync(directory, ["write-tree"])) !== adoption.candidate_tree
+      !sameAdoptionCandidate(candidateBinding, {
+        directory,
+        branch: adoption.target_branch,
+        commit: adoption.descendant_commit,
+        tree: adoption.candidate_tree,
+        index: adoption.candidate_index || adoption.candidate_tree,
+      })
     )
       throw new Error("Candidate or index no longer matches the reviewed adoption inputs")
     await gitAsync(directory, ["merge-base", "--is-ancestor", oldArtifact, candidate])
@@ -791,11 +808,29 @@ export class AdoptionExecution {
     // Sampled concurrently outside the fenced transaction; the transaction
     // re-validates plan, adoption, node and attempt state before publishing.
     const homeDirectory = this.runtime.store.planWorkspaceDirectory(plan.id)
-    const [publicationStatus, publicationBranch, publicationHead] = await Promise.all([
-      gitAsync(homeDirectory, ["status", "--porcelain", "--untracked-files=all"]),
-      gitAsync(homeDirectory, ["branch", "--show-current"]),
-      gitAsync(homeDirectory, ["rev-parse", "HEAD"]),
-    ])
+    const publicationDirectory = adoption.candidate_workspace || homeDirectory
+    let publicationCandidate: AdoptionCandidateObservation
+    try {
+      publicationCandidate = await reobserveAdoptionCandidate({
+        directory: publicationDirectory,
+        projectDirectory: this.runtime.directory,
+        planWorkspace: homeDirectory,
+        attemptWorkspace: context.attempt.workspace,
+        targetBranch: adoption.target_branch,
+        descendantCommit: adoption.descendant_commit,
+        expectedTree: adoption.candidate_tree,
+        expectedIndex: adoption.candidate_index || adoption.candidate_tree,
+        ...(adoption.candidate_workspace
+          ? {
+              nativeWorktrees: await this.runtime.host.worktrees(),
+              expectedDirectory: adoption.candidate_workspace,
+            }
+          : {}),
+      })
+    } catch (error) {
+      this.holdAdoption(plan, adoption.id, errorText(error), "held", fence)
+      return
+    }
     this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
       const current = this.runtime.store.adoption(adoption!.id)
       const currentPlan = this.runtime.store.plan(plan.id)
@@ -850,9 +885,13 @@ export class AdoptionExecution {
         return
       }
       if (
-        publicationBranch !== adoption!.target_branch ||
-        publicationHead !== adoption!.landing_head ||
-        publicationStatus
+        !sameAdoptionCandidate(publicationCandidate, {
+          directory: publicationDirectory,
+          branch: adoption!.target_branch,
+          commit: adoption!.descendant_commit,
+          tree: adoption!.candidate_tree,
+          index: adoption!.candidate_index || adoption!.candidate_tree,
+        })
       )
         return
       const activeWorker = this.runtime.conflictingActiveAttempt(adoption!.task_id)
@@ -898,6 +937,15 @@ export class AdoptionExecution {
         descendantCommit: adoption!.descendant_commit,
         targetBranch: adoption!.target_branch,
         landingHead: adoption!.landing_head,
+        ...(adoption!.candidate_workspace
+          ? {
+              candidateWorkspace: adoption!.candidate_workspace,
+              candidateBranch: adoption!.target_branch,
+              candidateCommit: adoption!.descendant_commit,
+              candidateTree: adoption!.candidate_tree,
+              candidateIndex: adoption!.candidate_index || adoption!.candidate_tree,
+            }
+          : {}),
         reason: adoption!.reason,
         taskChecks: taskReceipts,
         combinedChecks: combinedReceipts,

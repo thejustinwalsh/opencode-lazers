@@ -21,6 +21,7 @@ import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { planJoin } from "./identity-read.ts"
+import { observeAdoptionCandidate } from "./adoption/candidate.ts"
 
 /** What `AdoptionPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 /** Integration events read per page when looking for the reviewed baseline. */
@@ -56,6 +57,12 @@ export function currentAdoptionInputFingerprint(
       landingHead: adoption.landing_head,
       reviewedBaseline: adoption.reviewed_baseline,
       candidateTree: adoption.candidate_tree,
+      ...(adoption.candidate_workspace
+        ? {
+            candidateWorkspace: adoption.candidate_workspace,
+            candidateIndex: adoption.candidate_index || adoption.candidate_tree,
+          }
+        : {}),
       combinedArtifact: adoption.combined_artifact,
       reason: adoption.reason,
       environmentIdentity: adoption.environment_identity,
@@ -341,17 +348,24 @@ export class AdoptionPreparation {
     if (!this.adoptionWorkerIdle(latest, worker))
       throw new Error("Latest worker activity or control state is not conclusively idle")
 
-    const branch = await gitAsync(directory, ["branch", "--show-current"])
-    const head = await gitAsync(directory, ["rev-parse", "HEAD"])
-    if (branch !== command.targetBranch || command.descendantCommit !== head)
-      throw new Error("Reviewed descendant must be the exact current HEAD of targetBranch")
-    if (
-      (await gitAsync(directory, ["status", "--porcelain", "--untracked-files=all"])) ||
-      (await gitAsync(directory, ["ls-files", "-u", "-z"]))
-    )
-      throw new Error("Dirty or unmerged candidate checkout cannot be adopted")
-    const oldArtifact = await gitAsync(directory, ["rev-parse", `${command.artifact}^{commit}`])
-    const descendantCommit = await gitAsync(directory, [
+    const candidate = await observeAdoptionCandidate({
+      directory: command.candidateWorkspace ?? directory,
+      projectDirectory: this.directory,
+      planWorkspace: directory,
+      attemptWorkspace: latest.workspace,
+      targetBranch: command.targetBranch,
+      descendantCommit: command.descendantCommit,
+      ...(command.candidateWorkspace !== undefined
+        ? { nativeWorktrees: await this.host.worktrees() }
+        : {}),
+    })
+    const branch = candidate.branch
+    const head = candidate.commit
+    const oldArtifact = await gitAsync(candidate.directory, [
+      "rev-parse",
+      `${command.artifact}^{commit}`,
+    ])
+    const descendantCommit = await gitAsync(candidate.directory, [
       "rev-parse",
       `${command.descendantCommit}^{commit}`,
     ])
@@ -359,7 +373,12 @@ export class AdoptionPreparation {
       throw new Error("Adoption artifacts must be exact full commit identities")
     if (oldArtifact === descendantCommit)
       throw new Error("Reviewed candidate must be a strict descendant of the old artifact")
-    await gitAsync(directory, ["merge-base", "--is-ancestor", oldArtifact, descendantCommit])
+    await gitAsync(candidate.directory, [
+      "merge-base",
+      "--is-ancestor",
+      oldArtifact,
+      descendantCommit,
+    ])
     const reviewedBaseline = await this.reviewedAdoptionBaseline(
       branch,
       oldArtifact,
@@ -371,7 +390,8 @@ export class AdoptionPreparation {
       throw new Error(
         `Worker artifact contains changes outside the task's authorized scope: ${violations.slice(0, 20).join(", ")}`,
       )
-    const candidateTree = await gitAsync(directory, ["rev-parse", `${descendantCommit}^{tree}`])
+    const candidateTree = candidate.tree
+    const candidateIndex = candidate.index
     const branches = remainingIntegrationOrder(
       input.integrationOrder,
       planWorkNodes(this.store, plan.id),
@@ -382,7 +402,7 @@ export class AdoptionPreparation {
         throw new Error("Combined adoption requires every other task's accepted artifact")
       return other.artifact
     })
-    const combinedArtifact = await combineArtifacts(directory, input.baseCommit, branches)
+    const combinedArtifact = await combineArtifacts(candidate.directory, input.baseCommit, branches)
     const seed = {
       taskID: task.id,
       taskRevision: task.revision,
@@ -395,6 +415,10 @@ export class AdoptionPreparation {
       landingHead: head,
       reviewedBaseline,
       candidateTree,
+      ...(command.candidateWorkspace !== undefined ? { candidateIndex } : {}),
+      ...(command.candidateWorkspace !== undefined
+        ? { candidateWorkspace: candidate.directory }
+        : {}),
       combinedArtifact,
       reason: command.reason,
     }
@@ -426,6 +450,8 @@ type AdoptionFingerprintInput = {
   landingHead: string
   reviewedBaseline: string
   candidateTree: string
+  candidateIndex?: string
+  candidateWorkspace?: string
   combinedArtifact: string
   reason: string
   environmentIdentity: string
@@ -467,6 +493,8 @@ function adoptionInputFingerprint(
       combinedArtifact: input.combinedArtifact,
     })
   const ref = (sha: string) => store.treeRef(sha)
+  if (input.candidateWorkspace && !input.candidateIndex)
+    throw new Error("Bound candidate adoption is missing its index tree")
   return `${FINGERPRINT_V2_PREFIX}${fingerprint({
     ...base,
     planBody: store.planBodyIdentity(input.plan.body),
@@ -475,5 +503,12 @@ function adoptionInputFingerprint(
     landingHead: ref(input.landingHead),
     reviewedBaseline: input.reviewedBaseline ? ref(input.reviewedBaseline) : "",
     combinedArtifact: ref(input.combinedArtifact),
+    ...(input.candidateWorkspace
+      ? {
+          candidateWorkspace: input.candidateWorkspace,
+          candidateTree: ref(input.candidateTree),
+          candidateIndex: ref(input.candidateIndex!),
+        }
+      : {}),
   })}`
 }

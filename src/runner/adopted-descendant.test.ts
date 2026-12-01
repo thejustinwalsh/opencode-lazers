@@ -1,28 +1,12 @@
-import { installExtensions } from "../storage/installation/contract.ts"
-import { integrationReviewInstallationExtension } from "../storage/installation/integration-review.ts"
 import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
-import { afterEach, expect, test } from "bun:test"
-import { withFallowConfig } from "../../test/runner/fallow-config.ts"
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
-import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { expect, test } from "bun:test"
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
-import { TaskRepository } from "../storage.ts"
 import { fingerprint } from "../identity.ts"
-import type { HostSession, RunnerHost, WorkerInstruction } from "./host.ts"
-import type { OutcomeInboxEntry } from "./inbox.ts"
 import { TaskRuntime } from "./runtime.ts"
 import { RunnerStore } from "./store.ts"
 import { git, verificationEnvironmentIdentity } from "./artifacts.ts"
-import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import { proofForArtifact } from "./integration-proof.ts"
 import { recordIntegration } from "./integration/record.ts"
 import { acceptedIntegrationSource } from "./integration/accepted-source.ts"
@@ -31,619 +15,19 @@ import { prepareReviewLanding } from "./integration-review/gate.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { registerProject, sameProject } from "../project-key.ts"
 import { RetainedVerificationSchema } from "./retained-verification/schema.ts"
-
-type Mode = "failed-task" | "blocked-combined"
-type TestFixture = ReturnType<typeof fixture>
-
-const cleanups: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup()
-})
-
-function fixture(
-  mode: Mode,
-  sharedAssertionID?: string,
-  options: {
-    cancelledSibling?: boolean
-    manualTicks?: boolean
-    taskTiming?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
-    verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
-  } = {},
-) {
-  const root = mkdtempSync(join(tmpdir(), "lazers-adopt-descendant-"))
-  const worktreeParent = `${realpathSync(root)}.worktrees`
-  const data = mkdtempSync(join(tmpdir(), "lazers-adopt-data-"))
-  git(root, ["init", "--initial-branch=main"])
-  writeFileSync(join(root, "seed.txt"), "baseline\n")
-  git(root, ["add", "seed.txt"])
-  git(root, [
-    "-c",
-    "user.name=fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "-m",
-    "baseline",
-  ])
-  const base = git(root, ["rev-parse", "HEAD"])
-  const repositoryPath = join(data, "tasks.sqlite")
-  const taskLog = join(data, "task-checks.log")
-  const graphLog = join(data, "graph-checks.log")
-  const taskGate = join(data, "task-check-gate")
-  const taskStarted = join(data, "task-check-started")
-  const taskRelease = join(data, "task-check-release")
-  const taskTimeoutGate = join(data, "task-check-timeout-gate")
-  const mutationGate = join(data, "task-check-mutation-gate")
-  const graphGate = join(data, "graph-check-gate")
-  const graphStarted = join(data, "graph-check-started")
-  const graphRelease = join(data, "graph-check-release")
-  const initialValue = mode === "failed-task" ? "bad" : "old"
-  const repository = new TaskRepository(repositoryPath, root)
-  installExtensions(repository, [integrationReviewInstallationExtension])
-  const store = new RunnerStore(repository)
-  const taskCommand =
-    mode === "failed-task"
-      ? `if [ -f '${taskGate}' ]; then printf started > '${taskStarted}'; while [ ! -f '${taskRelease}' ]; do sleep 0.01; done; fi; if [ -f '${taskTimeoutGate}' ]; then sleep 3; fi; if [ -f '${mutationGate}' ]; then printf mutated > result.txt; exit 0; fi; printf x >> '${taskLog}'; test "$(cat result.txt)" = good`
-      : `printf x >> '${taskLog}'; test -s result.txt`
-  const graphCommand = `if [ -f '${graphGate}' ]; then printf started > '${graphStarted}'; while [ ! -f '${graphRelease}' ]; do sleep 0.01; done; fi; printf x >> '${graphLog}'; test "$(cat result.txt)" = good`
-  const task = (() => {
-    const proposal = validProposal()
-    proposal.objective = "Verify an adopted committed descendant"
-    proposal.writeScope = ["result.txt"]
-    proposal.protectedScope = ["unauthorized-worker.txt"]
-    proposal.verification = [
-      {
-        id: "task-check",
-        command: taskCommand,
-        timeoutMs: 60_000,
-        ...options.taskTiming,
-      },
-    ]
-    proposal.acceptance = [
-      {
-        id: "task-result",
-        assertion: "The task result satisfies its fresh check",
-        evidence: [{ kind: "verification", verificationID: "task-check" }],
-      },
-    ]
-    if (sharedAssertionID) proposal.acceptance[0]!.id = sharedAssertionID
-    proposal.limits.maxRepairAttempts = 0
-    return repository.insert({
-      schemaVersion: 1,
-      id: crypto.randomUUID(),
-      revision: 1,
-      status: "submitted",
-      createdAt: new Date().toISOString(),
-      provenance: {
-        projectID: "project",
-        projectDirectory: root,
-        workspaceDirectory: root,
-        sessionID: "owner",
-        startingRevision: { kind: "git" as const, commit: base },
-      },
-      proposal,
-    })
-  })()
-  const taskAcceptance = [
-    {
-      id: sharedAssertionID ?? "combined-result",
-      assertion: "The reviewed combined artifact contains the repaired result",
-      evidence: [{ kind: "verification" as const, verificationID: "combined-check" }],
-    },
-  ]
-  const events: string[] = []
-  const sessions = new Map<string, HostSession>()
-  const sessionReads: { id: string; messages: boolean }[] = []
-  const instructionWrites: { sessionID: string; key: string; text: string }[] = []
-  const instructions = new Map<string, Map<string, string>>()
-  const inbox = new Map<string, OutcomeInboxEntry[]>()
-  let adoptionStarted = false
-  const adoptionWrites = { sessions: 0, prompts: 0, instructions: 0 }
-  let loseNextWorktreeResponse = false
-  let observationGate:
-    | { promise: Promise<HostSession | null>; resolve: (session: HostSession | null) => void }
-    | undefined
-  let workerSessionHook: { remaining: number; action: () => void } | undefined
-  const ownerSession: HostSession = {
-    id: "owner",
-    projectID: "project",
-    directory: root,
-    agent: "architect",
-    archived: false,
-    busy: false,
-    pendingInput: false,
-    pendingPermissions: 0,
-    pendingForms: 0,
-
-    model: { providerID: "fixture", id: "architect" },
-    tokens: null,
-    tools: 0,
-    cost: null,
-    messages: [],
-  }
-  sessions.set(ownerSession.id, ownerSession)
-  const rejectAdoptionInstructionUpdate = (): never => {
-    adoptionWrites.instructions++
-    events.push("adoption-instruction-write")
-    throw new Error("Descendant adoption must not update worker instructions")
-  }
-  const instructionEffectMatches = (input: WorkerInstruction, payload: string) => {
-    const value = JSON.parse(payload) as { key?: string; text?: string }
-    return value.key === input.key && value.text === input.text
-  }
-  const requireInstructionEffect = (input: WorkerInstruction) => {
-    const effect = store
-      .effects(submitted.planID)
-      .findLast(
-        (item) =>
-          item.kind === "scope-instruction" && instructionEffectMatches(input, item.payload),
-      )
-    expect(effect?.state).toMatch(/intended|uncertain/)
-  }
-  const instructionTargetIsOwned = (target: HostSession | undefined, input: WorkerInstruction) =>
-    Boolean(
-      target &&
-      !target.archived &&
-      target.projectID === input.projectID &&
-      target.directory === input.directory &&
-      target.metadata?.lazersAttemptID === input.attemptID,
-    )
-  const requireInstructionTarget = (input: WorkerInstruction) => {
-    if (!instructionTargetIsOwned(sessions.get(input.sessionID), input))
-      throw new Error("Scope instruction target is not the owned worker attempt")
-  }
-  const saveInstruction = (input: WorkerInstruction) => {
-    const sessionInstructions = instructions.get(input.sessionID) ?? new Map<string, string>()
-    if (sessionInstructions.get(input.key) === input.text) return
-    sessionInstructions.set(input.key, input.text)
-    instructions.set(input.sessionID, sessionInstructions)
-    events.push(`instruction:${input.key}`)
-  }
-  const host: RunnerHost = {
-    workerModel: async () => ({ providerID: "fixture", id: "worker" }),
-    worktree: async ({ directory, base: commit }) => {
-      mkdirSync(dirname(directory), { recursive: true })
-      git(root, ["worktree", "add", "--detach", directory, commit])
-      const actual = realpathSync(directory)
-      events.push(`worktree:${actual}`)
-      if (loseNextWorktreeResponse) {
-        loseNextWorktreeResponse = false
-        throw new Error("worktree response lost after creation")
-      }
-      return actual
-    },
-    worktrees: async () =>
-      git(root, ["worktree", "list", "--porcelain"])
-        .split("\n")
-        .filter((line) => line.startsWith("worktree "))
-        .map((line) => line.slice("worktree ".length)),
-    removeWorktree: async (directory) => {
-      git(root, ["worktree", "remove", directory])
-      events.push(`remove:${directory}`)
-    },
-    session: async (id, options) => {
-      sessionReads.push({ id, messages: options?.messages === true })
-      if (observationGate && id !== "owner") return observationGate.promise
-      if (id !== "owner" && workerSessionHook) {
-        workerSessionHook.remaining--
-        if (workerSessionHook.remaining === 0) {
-          const hook = workerSessionHook.action
-          workerSessionHook = undefined
-          hook()
-        }
-      }
-      const session = structuredClone(sessions.get(id) ?? null)
-      if (session && id !== "owner") {
-        if (!options?.messages) delete session.turn
-        if (session.pendingInput === false) delete session.pendingInput
-        if (session.pendingPermissions === 0) delete session.pendingPermissions
-        if (session.pendingForms === 0) delete session.pendingForms
-      }
-      return session
-    },
-    outcomeInbox: async (sessionID) => structuredClone(inbox.get(sessionID) ?? []),
-    architectInputPage: async (sessionID) => ({
-      inbox: (inbox.get(sessionID) ?? []).map((entry) => ({
-        id: entry.id,
-        type: entry.type,
-        ...(entry.delivery ? { delivery: entry.delivery } : {}),
-        ...(entry.metadata ? { metadata: entry.metadata } : {}),
-      })),
-      messages: (sessions.get(sessionID)?.messages ?? []).map((message) => ({
-        id: message.id,
-        type: message.type ?? "user",
-        ...(message.metadata ? { metadata: message.metadata } : {}),
-      })),
-      nextCursor: null,
-    }),
-    cancelOutcome: async ({ sessionID, inboxID }) => {
-      inbox.set(
-        sessionID,
-        (inbox.get(sessionID) ?? []).filter((entry) => entry.id !== inboxID),
-      )
-    },
-    create: async (input) => {
-      if (adoptionStarted) {
-        adoptionWrites.sessions++
-        events.push("adoption-session-write")
-        throw new Error("Descendant adoption must not create a worker session")
-      }
-      events.push(`create:${input.id}`)
-      sessions.set(input.id, {
-        id: input.id,
-        parentID: input.parentID,
-        projectID: "project",
-        directory: input.directory,
-        agent: input.agent,
-        metadata: { lazersAttemptID: input.attemptID },
-        model: input.model,
-        archived: false,
-        busy: false,
-        pendingInput: false,
-        pendingPermissions: 0,
-        pendingForms: 0,
-
-        tokens: null,
-        tools: 0,
-        cost: null,
-        messages: [],
-      })
-    },
-    createArchitect: async () => {
-      throw new Error("Adoption must not create an Architect session")
-    },
-    prompt: async (input) => {
-      if (adoptionStarted) {
-        adoptionWrites.prompts++
-        events.push("adoption-prompt-write")
-        throw new Error("Descendant adoption must not prompt a worker")
-      }
-      events.push(`prompt:${input.id}`)
-      const session = sessions.get(input.sessionID)!
-      writeFileSync(join(input.directory, "result.txt"), `${initialValue}\n`)
-      git(input.directory, ["add", "result.txt"])
-      git(input.directory, [
-        "-c",
-        "user.name=fixture",
-        "-c",
-        "user.email=fixture@example.invalid",
-        "commit",
-        "-m",
-        "initial worker artifact",
-      ])
-      session.messages.push({ id: input.id, text: input.text })
-      session.busy = false
-      session.pendingInput = false
-      session.outcome = "succeeded"
-      session.turn = { inputID: input.id, state: "completed" }
-    },
-    updateInstruction: async (input) => {
-      if (adoptionStarted) rejectAdoptionInstructionUpdate()
-      instructionWrites.push({ sessionID: input.sessionID, key: input.key, text: input.text })
-      requireInstructionEffect(input)
-      requireInstructionTarget(input)
-      saveInstruction(input)
-    },
-    notify: async (input) => {
-      events.push(`notify:${input.id}`)
-      const entries = inbox.get(input.sessionID) ?? []
-      if (!entries.some((entry) => entry.id === input.id))
-        entries.push({
-          id: input.id,
-          type: "synthetic",
-          delivery: "queue",
-          ...(input.metadata ? { metadata: input.metadata } : {}),
-        })
-      inbox.set(input.sessionID, entries)
-    },
-    interrupt: async (id) => {
-      const session = sessions.get(id)
-      if (session) {
-        session.busy = false
-        session.outcome = "interrupted"
-      }
-    },
-  }
-  const cancelledSibling = options.cancelledSibling
-    ? repository.insert({
-        ...task,
-        id: crypto.randomUUID(),
-        proposal: { ...task.proposal, writeScope: ["cancelled.txt"] },
-      })
-    : undefined
-  const planInput = {
-    requestID: "adoption-test-plan",
-    objective: "Verify and accept an explicitly reviewed descendant without another worker turn",
-    workspaceMode: "isolated" as const,
-    baseCommit: base,
-    workerModel: { providerID: "fixture", id: "worker" },
-    nodes: [
-      { taskID: task.id, revision: 1 as const },
-      ...(cancelledSibling ? [{ taskID: cancelledSibling.id, revision: 1 as const }] : []),
-    ],
-    dependencies: [],
-    integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
-    verification: [{ id: "combined-check", command: graphCommand, timeoutMs: 5000 }],
-    acceptance: taskAcceptance,
-  }
-  const submitted = store.submit(planInput, "owner") as { planID: string }
-  if (cancelledSibling) {
-    // A deliberate cancellation: its intent precedes the move, as `requestTaskCancel` records it.
-    store.record(submitted.planID, cancelledSibling.id, "TASK_CANCEL_REQUESTED", {
-      caller: "owner",
-      attemptID: null,
-    })
-    store.move(submitted.planID, cancelledSibling.id, "CANCEL")
-  }
-  const runtimeOptions = (verificationTimeoutDefaults = options.verificationTimeoutDefaults) => ({
-    ...(options.manualTicks ? { requestTick: () => Promise.resolve() } : {}),
-    ...(verificationTimeoutDefaults ? { verificationTimeoutDefaults } : {}),
-  })
-  const guardAdoptionWrites = (runtime: TaskRuntime) => {
-    const command = runtime.command.bind(runtime)
-    runtime.command = async (input, caller) => {
-      if (
-        typeof input === "object" &&
-        input !== null &&
-        "action" in input &&
-        input.action === "adopt-descendant"
-      )
-        adoptionStarted = true
-      return command(input, caller)
-    }
-  }
-  const runtime = new TaskRuntime(
-    withFallowConfig(store),
-    host,
-    "project",
-    undefined,
-    runtimeOptions(),
-  )
-  guardAdoptionWrites(runtime)
-  const f = {
-    root,
-    data,
-    base,
-    task,
-    taskLog,
-    graphLog,
-    taskGate,
-    taskStarted,
-    taskRelease,
-    taskTimeoutGate,
-    mutationGate,
-    graphGate,
-    graphStarted,
-    graphRelease,
-    initialValue,
-    repositoryPath,
-    repository,
-    store,
-    events,
-    sessions,
-    sessionReads,
-    instructionWrites,
-    get adoptionWrites() {
-      return { ...adoptionWrites }
-    },
-    host,
-    planID: submitted.planID,
-    planInput,
-    runtime,
-    get loseNextWorktreeResponse() {
-      return loseNextWorktreeResponse
-    },
-    set loseNextWorktreeResponse(value: boolean) {
-      loseNextWorktreeResponse = value
-    },
-    setObservationGate() {
-      let resolve!: (session: HostSession | null) => void
-      const promise = new Promise<HostSession | null>((done) => {
-        resolve = done
-      })
-      observationGate = { promise, resolve }
-      return (session: HostSession | null) => {
-        observationGate?.resolve(session)
-        observationGate = undefined
-      }
-    },
-    setWorkerSessionHook(calls: number, action: () => void) {
-      workerSessionHook = { remaining: calls, action }
-    },
-    async useProjectID(projectID: string) {
-      await f.runtime.stop()
-      f.store.releaseLease(f.runtime.owner)
-      for (const session of sessions.values()) session.projectID = projectID
-      f.runtime = new TaskRuntime(f.store, host, projectID, undefined, runtimeOptions())
-      guardAdoptionWrites(f.runtime)
-    },
-    async reopen(verificationTimeoutDefaults = options.verificationTimeoutDefaults) {
-      await f.runtime.stop()
-      f.repository.close()
-      f.repository = new TaskRepository(repositoryPath, root)
-      f.store = new RunnerStore(f.repository)
-      f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
-      f.runtime = new TaskRuntime(
-        f.store,
-        host,
-        "project",
-        undefined,
-        runtimeOptions(verificationTimeoutDefaults),
-      )
-      guardAdoptionWrites(f.runtime)
-    },
-  }
-  cleanups.push(async () => {
-    // A failed assertion can skip a test's explicit release while a tick is waiting on it.
-    observationGate?.resolve(null)
-    observationGate = undefined
-    await f.runtime.stop()
-    try {
-      for (const directory of await host.worktrees())
-        if (
-          existsSync(directory) &&
-          (!existsSync(root) || realpathSync(directory) !== realpathSync(root))
-        ) {
-          try {
-            git(root, ["worktree", "remove", "--force", directory])
-          } catch {
-            rmSync(directory, { recursive: true, force: true })
-          }
-        }
-    } catch {
-      // The temporary repository may already have been removed.
-    }
-    f.repository.close()
-    rmSync(worktreeParent, { recursive: true, force: true })
-    rmSync(root, { recursive: true, force: true })
-    rmSync(data, { recursive: true, force: true })
-  })
-  return f
-}
+import { verificationActivitiesForDatabase } from "./verification-activities.ts"
+import { fixture, type TestFixture } from "../../test/adoption-isolated-candidate/runner-fixture.ts"
+import {
+  adoptionCommand,
+  isolatedCandidate,
+  strand,
+  waitForAdoptionCondition,
+  waitForAdoptionState,
+  workingFileBytes,
+} from "../../test/adoption-isolated-candidate/lifecycle-support.ts"
 
 async function drive(runtime: TaskRuntime, count = 3) {
   for (let index = 0; index < count; index++) await runtime.tick()
-}
-
-async function waitForAdoptionCondition(
-  f: TestFixture,
-  adoptionID: string,
-  description: string,
-  complete: () => boolean,
-  awaitOwnedCheck = false,
-) {
-  // A diagnostic bound, not a budget: the loop returns as soon as `complete()` holds. A 1.2 s bound
-  // and a 1 s task-check timeout failed the plan (check exit 1) when the machine was loaded.
-  const deadline = Date.now() + 60_000
-  let ticks = 0
-  let maxTickMs = 0
-  let activityWaits = 0
-  let activityWaitMs = 0
-  while (true) {
-    if (complete()) return
-    const tickStarted = Date.now()
-    await f.runtime.tick()
-    ticks++
-    maxTickMs = Math.max(maxTickMs, Date.now() - tickStarted)
-    if (complete()) return
-    if (awaitOwnedCheck) {
-      const active = verificationActivitiesForDatabase(f.repository.path).find(
-        (activity) => activity.state === "running" && activity.metadata.adoptionID === adoptionID,
-      )
-      if (active) {
-        const waitStarted = Date.now()
-        await active.settled
-        activityWaits++
-        activityWaitMs += Date.now() - waitStarted
-        if (complete()) return
-        // Settle a launched check first, then reconcile its durable receipt
-        // before considering any diagnostic deadline.
-        const reconcileStarted = Date.now()
-        await f.runtime.tick()
-        ticks++
-        maxTickMs = Math.max(maxTickMs, Date.now() - reconcileStarted)
-        if (complete()) return
-        continue
-      }
-    }
-    if (Date.now() >= deadline) break
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  }
-  if (complete()) return
-  throw new Error(
-    `${description} did not settle: ${JSON.stringify({
-      plan: { state: f.store.plan(f.planID)?.state, reason: f.store.plan(f.planID)?.reason },
-      adoption: {
-        state: f.store.adoption(adoptionID)?.state,
-        reason: f.store.adoption(adoptionID)?.reason,
-        taskWorkspace: f.store.adoption(adoptionID)?.task_workspace,
-        combinedWorkspace: f.store.adoption(adoptionID)?.combined_workspace,
-      },
-      checks: f.store.adoptionChecks(adoptionID).map((check) => {
-        let receipt: Record<string, unknown> | undefined
-        try {
-          const value = check.receipt
-            ? JSON.parse(check.receipt)
-            : existsSync(check.receipt_path)
-              ? JSON.parse(readFileSync(check.receipt_path, "utf8"))
-              : undefined
-          if (value && typeof value === "object") receipt = value as Record<string, unknown>
-        } catch {
-          receipt = undefined
-        }
-        return {
-          phase: check.phase,
-          state: check.state,
-          receipt: receipt
-            ? {
-                exitCode: receipt.exitCode,
-                timedOut: receipt.timedOut,
-                stdout: receipt.stdout,
-                stderr: receipt.stderr,
-              }
-            : false,
-        }
-      }),
-      activities: verificationActivitiesForDatabase(f.repository.path).map((activity) => ({
-        state: activity.state,
-        metadata: activity.metadata,
-        error: activity.error instanceof Error ? activity.error.message : activity.error,
-      })),
-      ticks,
-      maxTickMs,
-      activityWaits,
-      activityWaitMs,
-    })}`,
-  )
-}
-
-async function waitForAdoptionState(f: TestFixture, adoptionID: string, state: string) {
-  const complete = () => {
-    if (f.store.adoption(adoptionID)?.state !== state) return false
-    const plan = f.store.plan(f.planID)
-    if (state === "accepted" || state === "cancelled") return plan?.state === state
-    return true
-  }
-  const wait = () =>
-    waitForAdoptionCondition(f, adoptionID, `adoption state ${state}`, complete, true)
-  await wait()
-  if (state === "held") return
-  // Activity settlement can schedule a tick immediately before its waiter sees
-  // the intermediate state; drain that queued tick before a test mutates inputs.
-  await f.runtime.tick()
-  if (!complete()) await wait()
-}
-
-async function strand(f: TestFixture) {
-  await f.runtime.command({ requestID: "run-plan", planID: f.planID, action: "run" }, "owner")
-  const expectedNodeState = f.initialValue === "bad" ? "failed" : "accepted"
-  const deadline = Date.now() + 30_000
-  while (Date.now() < deadline) {
-    await f.runtime.tick()
-    const active = verificationActivitiesForDatabase(f.repository.path).filter(
-      (activity) => activity.state === "running",
-    )
-    await Promise.all(active.map((activity) => activity.settled))
-    const node = f.store.nodes(f.planID)[0]
-    if (
-      f.store.plan(f.planID)?.state === "blocked" &&
-      node?.state === expectedNodeState &&
-      active.length === 0
-    )
-      break
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  }
-  const node = f.store.nodes(f.planID)[0]!
-  const attempt = f.store.attempts(f.planID)[0]!
-  expect(f.store.plan(f.planID)?.state).toBe("blocked")
-  expect(node.state).toBe(expectedNodeState)
-  expect(
-    f.instructionWrites.some(({ text }) =>
-      text.includes('Authorized cumulative write scope: ["result.txt"]'),
-    ),
-  ).toBe(true)
-  expect(attempt.artifact).toBe(node.artifact)
-  return { node, attempt }
 }
 
 function trackedHistory(f: TestFixture) {
@@ -693,25 +77,6 @@ function landCandidate(f: TestFixture, oldArtifact: string) {
     "reviewed descendant fix",
   ])
   return git(f.root, ["rev-parse", "HEAD"])
-}
-
-function adoptionCommand(
-  f: TestFixture,
-  attemptID: string,
-  oldArtifact: string,
-  candidate: string,
-) {
-  return {
-    requestID: "adopt-reviewed-descendant",
-    planID: f.planID,
-    action: "adopt-descendant",
-    taskID: f.task.id,
-    attemptID,
-    artifact: oldArtifact,
-    descendantCommit: candidate,
-    targetBranch: "main",
-    reason: "Reviewed and landed the correction on main",
-  }
 }
 
 function recordRetainedQualification(
@@ -1490,6 +855,10 @@ test("adoption scope uses the latest reviewed integration baseline, not interven
     "owner",
   )) as { adoptionID: string }
   expect(f.store.adoption(requested.adoptionID)?.reviewed_baseline).toBe(reviewedBaseline)
+  expect(f.store.adoption(requested.adoptionID)).toMatchObject({
+    candidate_workspace: "",
+    candidate_index: "",
+  })
   await waitForAdoptionState(f, requested.adoptionID, "accepted")
   expect(f.store.adoption(requested.adoptionID)?.state).toBe("accepted")
   expect(f.store.plan(f.planID)).toMatchObject({ state: "accepted", artifact: candidate })
@@ -1663,11 +1032,16 @@ test("supplemental scope cannot be revoked during a writer or an active adoption
 })
 
 test.each(["task", "combined"] as const)(
-  "restart recovers the %s check receipt cut without replaying checks",
+  "restart recovers the bound candidate at the %s check receipt cut without replaying checks",
   async (cutPhase) => {
     const f = fixture("failed-task", undefined, { manualTicks: true })
     const { node, attempt } = await strand(f)
-    const candidate = landCandidate(f, node.artifact!)
+    const candidateBinding = await isolatedCandidate(f, node.artifact!)
+    const homeBefore = {
+      branch: git(f.root, ["branch", "--show-current"]),
+      head: git(f.root, ["rev-parse", "HEAD"]),
+      files: workingFileBytes(f.root),
+    }
     const complete = f.store.completeAdoptionCheck.bind(f.store)
     let cut = false
     f.store.completeAdoptionCheck = (adoptionID, phase, checkID, receipt, fence) => {
@@ -1678,9 +1052,13 @@ test.each(["task", "combined"] as const)(
       return complete(adoptionID, phase, checkID, receipt, fence)
     }
     const requested = (await f.runtime.command(
-      adoptionCommand(f, attempt.id, node.artifact!, candidate),
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidateBinding.commit),
+        candidateWorkspace: candidateBinding.directory,
+      },
       "owner",
     )) as { adoptionID: string }
+    const persistedBinding = f.store.adoption(requested.adoptionID)!
     try {
       await waitForAdoptionCondition(
         f,
@@ -1715,7 +1093,21 @@ test.each(["task", "combined"] as const)(
     await f.reopen()
     await waitForAdoptionState(f, requested.adoptionID, "accepted")
 
-    expect(f.store.adoption(requested.adoptionID)?.state).toBe("accepted")
+    expect(f.store.adoption(requested.adoptionID)).toMatchObject({
+      state: "accepted",
+      candidate_workspace: realpathSync(candidateBinding.directory),
+      descendant_commit: candidateBinding.commit,
+      target_branch: "main",
+      candidate_tree: git(candidateBinding.directory, ["rev-parse", "HEAD^{tree}"]),
+      candidate_index: git(candidateBinding.directory, ["write-tree"]),
+      input_fingerprint: persistedBinding.input_fingerprint,
+    })
+    expect(await f.host.worktrees()).toContain(realpathSync(candidateBinding.directory))
+    expect({
+      branch: git(f.root, ["branch", "--show-current"]),
+      head: git(f.root, ["rev-parse", "HEAD"]),
+      files: workingFileBytes(f.root),
+    }).toEqual(homeBefore)
     expect(
       f.store.adoptionChecks(requested.adoptionID).every((check) => check.state === "completed"),
     ).toBe(true)
@@ -2058,8 +1450,11 @@ test("a worker activated after the final idle observation still fences adoption 
 test("cancellation during a fresh check fences acceptance and cleans the settled adoption workspace", async () => {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
-  const candidate = landCandidate(f, node.artifact!)
-  const command = adoptionCommand(f, attempt.id, node.artifact!, candidate)
+  const candidate = await isolatedCandidate(f, node.artifact!)
+  const command = {
+    ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+    candidateWorkspace: candidate.directory,
+  }
   const requested = (await f.runtime.command(command, "owner")) as { adoptionID: string }
   const adoption = f.store.adoption(requested.adoptionID)!
   writeFileSync(f.taskGate, "wait\n")
@@ -2089,15 +1484,28 @@ test("cancellation during a fresh check fences acceptance and cleans the settled
   const taskWorkspace = f.store
     .effects(f.planID)
     .find((effect) => effect.kind === "adoption-task-worktree")!
-  expect(f.events).toContain(`remove:${JSON.parse(taskWorkspace.receipt!).workspace}`)
+  const taskWorkspacePath = JSON.parse(taskWorkspace.receipt!).workspace as string
+  await waitForAdoptionCondition(
+    f,
+    adoption.id,
+    "cancelled task-check workspace cleanup",
+    () => f.events.includes(`remove:${taskWorkspacePath}`),
+    true,
+  )
+  expect(f.events).toContain(`remove:${taskWorkspacePath}`)
+  expect(await f.host.worktrees()).toContain(realpathSync(candidate.directory))
+  expect(git(candidate.directory, ["rev-parse", "HEAD"])).toBe(candidate.commit)
 })
 
 test("cancellation during combined checks prevents acceptance and cleans settled adoption workspaces", async () => {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
-  const candidate = landCandidate(f, node.artifact!)
+  const candidate = await isolatedCandidate(f, node.artifact!)
   const requested = (await f.runtime.command(
-    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    {
+      ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+      candidateWorkspace: candidate.directory,
+    },
     "owner",
   )) as { adoptionID: string }
   writeFileSync(f.graphGate, "wait\n")
@@ -2126,9 +1534,18 @@ test("cancellation during combined checks prevents acceptance and cleans settled
     .filter((effect) => effect.kind.startsWith("adoption-") && effect.kind.endsWith("worktree"))
     .map((effect) => JSON.parse(effect.receipt!).workspace as string)
   expect(adoptionWorkspaces.length).toBeGreaterThan(0)
+  await waitForAdoptionCondition(
+    f,
+    requested.adoptionID,
+    "cancelled combined-check workspace cleanup",
+    () => adoptionWorkspaces.every((workspace) => f.events.includes(`remove:${workspace}`)),
+    true,
+  )
   expect(adoptionWorkspaces.every((workspace) => f.events.includes(`remove:${workspace}`))).toBe(
     true,
   )
+  expect(await f.host.worktrees()).toContain(realpathSync(candidate.directory))
+  expect(git(candidate.directory, ["rev-parse", "HEAD"])).toBe(candidate.commit)
 })
 
 test("timed-out adoption checks hold without repair, new worker turns, or acceptance", async () => {

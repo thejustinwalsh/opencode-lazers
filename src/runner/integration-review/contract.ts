@@ -5,19 +5,39 @@ import type { AdoptionIntegrationQualification } from "../integration/adopted-so
 const Commit = z.string().regex(/^[a-f0-9]{40,64}$/i)
 const CheckID = z.string().min(1)
 const Text = z.string().trim().min(1)
-const AdoptionQualificationSchema = z.object({
-  adoptionID: z.uuid(),
-  inputFingerprint: z.string().regex(/^(?:v2:)?[a-f0-9]{64}$/),
-  planRevision: z.int().positive(),
-  taskRevision: z.int().positive(),
-  originalAttemptID: z.uuid(),
-  originalAttemptState: z.string().min(1),
-  originalArtifact: Commit,
-  descendantCommit: Commit,
-  combinedArtifact: Commit,
-  taskCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  combinedCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-}) satisfies z.ZodType<AdoptionIntegrationQualification>
+const AdoptionQualificationSchema = z
+  .object({
+    adoptionID: z.uuid(),
+    inputFingerprint: z.string().regex(/^(?:v2:)?[a-f0-9]{64}$/),
+    planRevision: z.int().positive(),
+    taskRevision: z.int().positive(),
+    originalAttemptID: z.uuid(),
+    originalAttemptState: z.string().min(1),
+    originalArtifact: Commit,
+    descendantCommit: Commit,
+    combinedArtifact: Commit,
+    candidateWorkspace: z.string().min(1).max(4096).optional(),
+    candidateBranch: z.string().min(1).max(512).optional(),
+    candidateTree: Commit.optional(),
+    candidateIndex: Commit.optional(),
+    taskCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    combinedCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .superRefine((qualification, context) => {
+    const candidateFields = [
+      qualification.candidateWorkspace,
+      qualification.candidateBranch,
+      qualification.candidateTree,
+      qualification.candidateIndex,
+    ]
+    const count = candidateFields.filter((value) => value !== undefined).length
+    if (count !== 0 && count !== candidateFields.length)
+      context.addIssue({
+        code: "custom",
+        path: ["candidateWorkspace"],
+        message: "Explicit candidate identity must include workspace, branch, tree and index",
+      })
+  }) satisfies z.ZodType<AdoptionIntegrationQualification>
 
 export const IntegrationReviewCheckSchema = z.object({
   id: CheckID,

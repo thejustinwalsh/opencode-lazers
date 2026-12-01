@@ -201,6 +201,8 @@ export type AdoptionRow = {
   landing_head: string
   reviewed_baseline: string
   candidate_tree: string
+  candidate_index: string
+  candidate_workspace: string
   input_fingerprint: string
   environment_identity: string
   reason: string
@@ -357,6 +359,8 @@ const ADOPTION_COLUMNS = [
   "landing_head",
   "reviewed_baseline",
   "candidate_tree",
+  "candidate_index",
+  "candidate_workspace",
   "input_fingerprint",
   "environment_identity",
   "reason",
@@ -1019,7 +1023,8 @@ export class RunnerStore {
         node_state TEXT NOT NULL, attempt_state TEXT NOT NULL,
         old_artifact TEXT NOT NULL, descendant_commit TEXT NOT NULL, target_branch TEXT NOT NULL,
         landing_head TEXT NOT NULL, reviewed_baseline TEXT NOT NULL DEFAULT '',
-        candidate_tree TEXT NOT NULL, input_fingerprint TEXT NOT NULL,
+        candidate_tree TEXT NOT NULL, candidate_index TEXT NOT NULL DEFAULT '',
+        candidate_workspace TEXT NOT NULL DEFAULT '', input_fingerprint TEXT NOT NULL,
         environment_identity TEXT NOT NULL,
         reason TEXT NOT NULL, combined_artifact TEXT NOT NULL, task_workspace TEXT,
         combined_workspace TEXT, state TEXT NOT NULL, hold_reason TEXT,
@@ -1292,6 +1297,14 @@ export class RunnerStore {
         if (!adoptionColumns.has("reviewed_baseline"))
           db.exec(
             "ALTER TABLE runner_adoptions ADD COLUMN reviewed_baseline TEXT NOT NULL DEFAULT ''",
+          )
+        if (!adoptionColumns.has("candidate_index"))
+          db.exec(
+            "ALTER TABLE runner_adoptions ADD COLUMN candidate_index TEXT NOT NULL DEFAULT ''",
+          )
+        if (!adoptionColumns.has("candidate_workspace"))
+          db.exec(
+            "ALTER TABLE runner_adoptions ADD COLUMN candidate_workspace TEXT NOT NULL DEFAULT ''",
           )
         const adoptionEvidenceColumns = new Set(
           db
@@ -4867,6 +4880,8 @@ export class RunnerStore {
     landingHead: string
     reviewedBaseline: string
     candidateTree: string
+    candidateIndex?: string
+    candidateWorkspace?: string
     inputFingerprint: string
     environmentIdentity: string
     reason: string
@@ -4901,9 +4916,10 @@ export class RunnerStore {
         `INSERT INTO runner_adoptions(
           id,plan_id,task_id,request_id,owner,plan_version,task_revision,attempt_id,node_state,attempt_state,
           old_artifact,descendant_commit,target_branch,landing_head,reviewed_baseline,candidate_tree,
+          candidate_index,candidate_workspace,
           input_fingerprint,environment_identity,reason,combined_artifact,task_workspace,combined_workspace,
           state,hold_reason,created_at,updated_at
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,'pending',NULL,?,?)`,
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,'pending',NULL,?,?)`,
       ).run(
         input.id,
         input.planID,
@@ -4921,6 +4937,8 @@ export class RunnerStore {
         input.landingHead,
         input.reviewedBaseline,
         input.candidateTree,
+        input.candidateIndex ?? "",
+        input.candidateWorkspace ?? "",
         input.inputFingerprint,
         input.environmentIdentity,
         input.reason,
@@ -4936,6 +4954,13 @@ export class RunnerStore {
         targetBranch: input.targetBranch,
         landingHead: input.landingHead,
         reviewedBaseline: input.reviewedBaseline,
+        ...(input.candidateWorkspace
+          ? {
+              candidateWorkspace: input.candidateWorkspace,
+              candidateTree: input.candidateTree,
+              candidateIndex: input.candidateIndex ?? input.candidateTree,
+            }
+          : {}),
         reason: input.reason,
       })
       this.repository.changed()

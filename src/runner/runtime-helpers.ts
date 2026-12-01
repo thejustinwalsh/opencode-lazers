@@ -208,6 +208,8 @@ export type AdoptionSeed = {
   landingHead: string
   reviewedBaseline: string
   candidateTree: string
+  candidateIndex?: string
+  candidateWorkspace?: string
   environmentIdentity: string
   inputFingerprint: string
   reason: string
