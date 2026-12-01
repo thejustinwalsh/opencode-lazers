@@ -9,7 +9,7 @@ import { Effect } from "effect"
 import { z } from "zod"
 import { isWorkerAgent } from "../runner/worker-agent.ts"
 import type { TaskRepository } from "../storage.ts"
-import { LocalInference } from "../webgpu/rpc.ts"
+import type { ConfiguredDecisions } from "../planning/decision/configured.ts"
 import { HandoffReviewer } from "./handoff/review.ts"
 import { HandoffStore } from "./handoff/store.ts"
 import {
@@ -63,6 +63,7 @@ export function registerRecoveryTools(
   runtime: {
     /** Steers the attempt's own running worker; never starts an idle one. */
     steer: SteerWorker
+    decisions: ConfiguredDecisions
     /** Look at the new record now instead of at the next reconciliation. */
     wake: () => void
     gambitGuidance?: (command: RecoveryCheckpointRecord) => Promise<string>
@@ -77,11 +78,9 @@ export function registerRecoveryTools(
     Effect.flatMap(() => Effect.promise(() => repository.retryBusy(run)))
   const reviewer = new HandoffReviewer(
     store,
-    {
-      systemOne: (input, options) =>
-        Effect.runPromise(ctx.rpc(LocalInference).review(input), {
-          ...(options?.signal ? { signal: options.signal } : {}),
-        }),
+    () => {
+      const model = runtime.decisions.select()
+      return { ...runtime.decisions.transport(model), model }
     },
     async (caller, _requestID, _phase) => {
       await Effect.runPromise(

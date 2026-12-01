@@ -12,7 +12,7 @@ const result = {
 test("recovery requires the source-stored claim token", async () => {
   const relay = new LocationInferenceRelay()
   const completion = relay.forward(
-    "ask",
+    "speak",
     { prompt: "owned claim", timeoutMs: 5_000 },
     new AbortController().signal,
   )
@@ -60,7 +60,7 @@ test("isolated Desktop module imports cannot recover another import's healthy cl
   const first = new firstModule.DesktopInferenceRelay(() => client, signal)
   const second = new secondModule.DesktopInferenceRelay(() => client, signal)
   const pending = relay.forward(
-    "ask",
+    "speak",
     { prompt: "isolated relay claim", timeoutMs: 5_000 },
     new AbortController().signal,
   )

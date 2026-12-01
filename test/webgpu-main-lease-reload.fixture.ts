@@ -26,7 +26,7 @@ mock.module("../src/webgpu/runntime-adapter.ts", () => ({
     },
     lost: new Promise(() => {}),
     deviceInfo: () => ({ description: "Registered reload test GPU" }),
-    engine: { generate: async function* () {} },
+    engine: { transcribe: async () => "ready" },
   }),
 }))
 mock.module("../src/webgpu/runntime-decision-runtime.ts", () => ({
@@ -289,7 +289,13 @@ try {
   assert.equal(attachCalls, 1)
 
   const queued = broker.generate(
-    { prompt: "queued across renderer reload", maxTokens: 8, timeoutMs: 10_000 },
+    {
+      mode: "transcribe",
+      audioBase64: "AAAAAA==",
+      prompt: "queued across renderer reload",
+      maxTokens: 8,
+      timeoutMs: 10_000,
+    },
     requestController.signal,
   )
   assert.equal(broker.demand().requested, true)

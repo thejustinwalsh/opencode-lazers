@@ -1,5 +1,7 @@
-import type { SystemOneQuestion } from "../../webgpu/system-one.ts"
-import type { Answers } from "./procedure.ts"
+import { describe } from "../../webgpu/system-one.ts"
+import type { SystemOneAnswer, SystemOneQuestion } from "../../webgpu/system-one.ts"
+import type { z } from "zod"
+type TypedAnswers = Record<string, z.infer<typeof SystemOneAnswer>>
 
 type ExternalQuestion =
   | {
@@ -144,7 +146,7 @@ function malformedAnswer(name: string): never {
   throw new MalformedExternalDecisionResponse(`answer type does not match ${name}`)
 }
 
-function predicateAnswer(name: string, answer: ExternalAnswer): Answers[string] {
+function predicateAnswer(name: string, answer: ExternalAnswer): TypedAnswers[string] {
   if (answer.type !== "predicate") return malformedAnswer(name)
   if (!isProbability(answer.probability))
     throw new MalformedExternalDecisionResponse(`invalid predicate probability for ${name}`)
@@ -155,7 +157,7 @@ function choiceAnswer(
   name: string,
   question: Extract<SystemOneQuestion, { type: "choice" }>,
   answer: ExternalAnswer,
-): Answers[string] {
+): TypedAnswers[string] {
   if (answer.type !== "choice") return malformedAnswer(name)
   const choices = Object.keys(question.criteria)
   if (!choices.includes(String(answer.choice)) || !isProbability(answer.confidence))
@@ -172,7 +174,7 @@ function scoreAnswer(
   name: string,
   question: Extract<SystemOneQuestion, { type: "score" }>,
   answer: ExternalAnswer,
-): Answers[string] {
+): TypedAnswers[string] {
   if (answer.type !== "score") return malformedAnswer(name)
   const levels = question.criteria.map((_, index) => String(index))
   if (
@@ -184,6 +186,11 @@ function scoreAnswer(
     throw new MalformedExternalDecisionResponse(`invalid score answer for ${name}`)
   return {
     type: "score",
+    score: answer.score,
+    confidence: answer.confidence,
+    legend: Object.fromEntries(
+      question.criteria.map((label, index) => [String(index), describe(label)]),
+    ),
     probabilities: checkedProbabilities(name, answer.probabilities, levels),
   }
 }
@@ -192,7 +199,7 @@ function decodedAnswer(
   name: string,
   question: SystemOneQuestion,
   answer: ExternalAnswer,
-): Answers[string] {
+): TypedAnswers[string] {
   if (answer.type === "error") throw new Error(`${answer.reason}: ${answer.message ?? ""}`)
   if (question.type === "noul") return predicateAnswer(name, answer)
   if (question.type === "choice") return choiceAnswer(name, question, answer)
@@ -242,9 +249,9 @@ function namedAnswers(value: unknown, questions: Record<string, SystemOneQuestio
 export function decodeExternalAnswers(
   result: unknown,
   questions: Record<string, SystemOneQuestion>,
-): Answers {
+): TypedAnswers {
   const byName = namedAnswers(result, questions)
-  const answers: Answers = {}
+  const answers: TypedAnswers = {}
   for (const [name, question] of Object.entries(questions))
     answers[name] = decodedAnswer(name, question, byName.get(name)!)
   return answers

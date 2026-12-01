@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 import { planningSettingsView } from "./settings-view.ts"
 
-test("default settings show Local (D1), the default slicer and the switch on", () => {
+test("default settings show Architect decides, the default slicer and the switch on", () => {
   expect(
-    planningSettingsView({ decisionModel: { kind: "local" }, decisionSlicer: "windows" }),
+    planningSettingsView({ decisionModel: { kind: "architect" }, decisionSlicer: "windows" }),
   ).toEqual({
-    model: { value: "local", label: "Local (D1)" },
+    model: { value: "architect", label: "Architect decides" },
     slicer: { value: "windows", label: "Sentence windows (default)" },
     autoDispatch: true,
   })

@@ -141,7 +141,7 @@ test("owner renewal cannot extend a caller deadline or replay expired delivered 
     () => now,
   )
   const pending = observed(
-    source.forward("ask", { timeoutMs: 1_000 }, new AbortController().signal),
+    source.forward("speak", { timeoutMs: 1_000 }, new AbortController().signal),
   )
   const id = source.discover().requests[0]!.requestID
   const token = crypto.randomUUID()

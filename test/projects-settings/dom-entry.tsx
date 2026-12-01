@@ -53,7 +53,7 @@ export function harness(
   const settings: ProjectsListing["globalSettings"] = {
     globalSlots: null,
     agingMs: 600_000,
-    decisionModel: { kind: "local" as const },
+    decisionModel: { kind: "architect" as const },
     decisionSlicer: "windows" as const,
   }
   const ok: ProjectsOutcome = { ok: true }

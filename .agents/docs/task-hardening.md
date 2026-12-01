@@ -1,6 +1,6 @@
 # Advisory task hardening
 
-Implemented for the optional WebGPU experiment, OpenCode 2.2.5, 2026-10-31. This records the user's agreed progress policy, not a claim that the local reviewer is SOTA or certifies a task.
+This contract defines the advisory task review and its progression rules.
 
 ## Intent and boundary
 
@@ -75,7 +75,7 @@ Results:
 - `busy`: a call for this review is active; wait for it to finish.
 - `stale`: this completed review belongs to another draft; verify the new draft separately.
 
-Nothing is submitted by the verifier. The original task-submission tool remains the persistence boundary. Native permission `lz-verify-task` is asserted before review-state access or inference. Architect receives that permission and review guidance only when the local-inference master, System One decisions, and Task review switches are on. Disabling review removes its tool/guidance and cancels its local inference while ordinary submission and the core task workflow remain available. See [feature controls](webgpu-api.md#feature-controls).
+The original task-submission tool owns persistence. Native permission `lz-verify-task` is asserted before review-state access or inference. The configured OpenCode decision model scores the review. With **Architect decides**, Architect reviews and continues ordinary submission. See [System One routing](webgpu-api.md#system-one).
 
 ## User communication
 
@@ -88,9 +88,9 @@ A retained [fresh-context rehearsal](../evidence/task-hardening/presentation-202
 ## Bounds and evidence
 
 - Three rounds, 64 concrete checks, at most 16 questions per inference batch, 60-second inclusive round deadline.
-- Existing local transport limit: 8,000 serialized characters per batch; oversized state fails explicitly, with no truncation.
+- The shared request envelope is capped at 64,000 serialized characters per batch. Oversized state returns a correction with the full input preserved.
 - Review records persist through the host's plugin storage under `task-review.<UUID>`, scoped additionally to canonical project, session, and agent. In-flight calls have a 120-second stale-call lease. A crashed attempt consumes its reserved round; exhaustion continues with an interrupted-review concern.
-- Records retain the supplied states and structured results for up to three rounds, checklist version, question definitions, model/checkpoint revision, fingerprints, probabilities, dispositions, and measured usage. They contain task/evidence text and stay in plugin storage. No automatic upload or fine-tuning occurs. Future training needs independently reviewed labels; model answers and non-regression are not ground truth.
+- Records retain the supplied states and structured results for up to three rounds, checklist version, question definitions, selected provider and model, fingerprints, probabilities, dispositions, and measured usage. They contain task/evidence text and stay in plugin storage. No automatic upload or fine-tuning occurs. Future training needs independently reviewed labels; model answers and non-regression are not ground truth.
 - Review histories are not attached to the submitted TaskSpec in this increment. Durable submission linkage and UI display are separate follow-ups.
 - The store has no cross-process compare-and-swap API. The tool serializes a review in its host plugin instance and uses a persisted lease across reloads. It does not claim distributed transaction guarantees.
 

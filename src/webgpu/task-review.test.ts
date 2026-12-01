@@ -106,6 +106,7 @@ test("structural errors and oversized tasks never invoke the model or save a rev
 test("task adapter preserves its storage key, record/history shape, and result fields", async () => {
   const store = memory()
   const reviewer = new TaskReviewer(store, {
+    model: { providerID: "opencode-go", id: "jev-1.14" },
     systemOne: async (request) => reply(request),
   })
   const result = await reviewer.verify(draft(), "owner", new AbortController().signal)
@@ -272,7 +273,7 @@ test("inference errors remain explicit and may retry identical state within the 
   const one = await reviewer.verify(input, "owner", new AbortController().signal)
   expect(one.status).toBe("unavailable")
   if (!("usage" in one)) throw Error("Expected review result")
-  expect(one.usage).toEqual({ input_tokens: null, output_tokens: 0 })
+  expect(one.usage).toEqual({ input_tokens: null, output_tokens: null })
   if (!("reviewID" in one)) throw Error("Expected review")
   const resumed = { ...input, reviewID: one.reviewID }
   await reviewer.verify(resumed, "owner", new AbortController().signal)
@@ -501,7 +502,7 @@ test("a later batch error preserves prior answers and history without establishi
   expect(calls).toBe(2)
   expect(Object.keys(partial.answers)).toEqual(Object.keys(batches[0]!.questions))
   expect(partial.errors).toEqual(["later batch failed"])
-  expect(partial.usage).toEqual({ input_tokens: null, output_tokens: 0 })
+  expect(partial.usage).toEqual({ input_tokens: null, output_tokens: null })
   expect(partial.findings.every((finding) => finding.score === null)).toBe(true)
 
   const resumed = await reviewer.verify(

@@ -6,9 +6,7 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { InferenceBroker } from "./broker.ts"
 import { defaultFeatures } from "./features.ts"
 import type { InferenceTraceEvent } from "./inference-trace.ts"
-import type { ChatRoute } from "./inference-route.ts"
-import type { NativeConversationMessage } from "./rpc.ts"
-import { DECISION_REPOSITORY, DECISION_REVISION, MODEL_FILES } from "./manifest.ts"
+import { MODEL_FILES } from "./manifest.ts"
 import { GENERATION_RESULT_CONTRACT_REVISION, LocalInference } from "./rpc.ts"
 
 const solid: typeof import("solid-js") = await import(
@@ -20,11 +18,9 @@ let allocations = 0
 let serverContractRevision = "old-contract"
 let failCompletion = false
 let failNextAudioLoad = false
-let decisionProvisioned = false
 let heldAudioLoad: PromiseWithResolvers<void> | undefined
 let loseLastDevice: (() => void) | undefined
 let attachedOwner: string | undefined
-let lastRunntimeMessages: readonly NativeConversationMessage[] | undefined
 const traces: InferenceTraceEvent[] = []
 
 const allocate = () => {
@@ -52,21 +48,6 @@ mock.module("./runntime-adapter.ts", () => ({
     loseLastDevice = () => lost.resolve({ reason: "simulated" })
     return {
       engine: {
-        generate: (messages: readonly NativeConversationMessage[]) => {
-          lastRunntimeMessages = messages
-          return {
-            async *[Symbol.asyncIterator]() {
-              yield "ruNNtime "
-              yield "reply"
-            },
-            result: Promise.resolve({
-              text: "ruNNtime reply",
-              inputTokens: 8,
-              completionTokens: 3,
-              finishReason: "stop",
-            }),
-          }
-        },
         transcribe: async () => "ruNNtime transcript",
         speak: () => ({
           async *[Symbol.asyncIterator]() {
@@ -86,23 +67,6 @@ mock.module("./runntime-adapter.ts", () => ({
   },
 }))
 
-mock.module("./runntime-decision-runtime.ts", () => ({
-  loadDecisionRuntime: async (
-    _read: unknown,
-    _signal: unknown,
-    _progress: unknown,
-    lost: () => void,
-  ) => ({
-    dispose: allocate(),
-    loseDevice: lost,
-    systemOne: async () => ({
-      model: "d1-omni-2b",
-      answers: { q: { type: "noul", noul: 0.9 } },
-      usage: { input_tokens: 4, output_tokens: 0 },
-    }),
-  }),
-}))
-
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { gpu: {} } })
 const { createInferenceRuntime } = await import("./runtime.ts")
 const broker = new InferenceBroker()
@@ -113,11 +77,7 @@ const files = {
   release: async () => {},
   cancel: async () => {},
   ensure: async () => {},
-  decisionEnsure: async () => {
-    if (!decisionProvisioned) throw new Error("D1 checkpoint has not been provisioned")
-  },
   status: async () => ({ phase: "cached", downloadedBytes: 0, cachedBytes: 1 }),
-  decisionStatus: async () => ({ phase: "cached", downloadedBytes: 0, cachedBytes: 1 }),
   trace: async (event: InferenceTraceEvent) => traces.push(event),
 }
 let pollUnavailable = false
@@ -150,8 +110,6 @@ const worker = {
     }
     broker.complete(owner, id, result)
   },
-  delta: async ({ owner, id, text }: { owner: string; id: string; text: string }) =>
-    broker.delta(owner, id, text),
   demand: async () => broker.demand(),
 }
 const ctx = {
@@ -216,26 +174,13 @@ const tickUntil = async (condition: () => boolean, description: string) => {
 }
 const submit = async (input: {
   prompt: string
-  mode?: "speak" | "systemone"
+  mode?: "speak" | "transcribe"
   audioBase64?: string
   requestID?: string
-  feature?: "questions" | "decisions" | "readAloud" | "dictation"
-  messages?: readonly NativeConversationMessage[]
-  route?: ChatRoute
-  streaming?: boolean
-  onText?: (text: string) => void
 }) => {
   const pending = broker.generate(
-    {
-      ...input,
-      maxTokens: input.mode === "systemone" ? 1 : 32,
-      timeoutMs: 4_000,
-      messages: input.messages ? [...input.messages] : undefined,
-      route: input.route,
-      streaming: input.streaming,
-    },
+    { ...input, mode: input.mode ?? "speak", maxTokens: 32, timeoutMs: 4_000 },
     controller.signal,
-    input.onText,
   )
   let settled = false
   void pending.finally(() => {
@@ -268,27 +213,23 @@ try {
   await initialLoad
   await until(() => runtime.state() === "ready", "first compatible Omni load")
   assert.equal(runtime.contractStatus(), "compatible")
-  const nativeDeltas: string[] = []
-  const nativeMessages: NativeConversationMessage[] = [
-    { role: "system", content: "System context" },
-    { role: "user", content: "First question" },
-    { role: "assistant", content: "Previous answer" },
-    { role: "user", content: "Follow-up question" },
-  ]
-  const nativeReply = await submit({
-    prompt: "Follow-up question",
-    messages: nativeMessages,
-    route: "runntime",
-    streaming: true,
-    onText: (text) => nativeDeltas.push(text),
+  const transcript = await submit({
+    prompt: "Transcribe",
+    mode: "transcribe",
+    audioBase64: "AAAAAA==",
   })
-  assert.equal(nativeReply.text, "ruNNtime reply")
-  assert.deepEqual(nativeDeltas, ["ruNNtime ", "reply"])
-  assert.deepEqual(lastRunntimeMessages, nativeMessages)
-  const nativeTrace = traces.find((event) => event.backend === "runntime" && event.mode === "text")!
-  assert.equal(nativeTrace.modelRepository, "LiquidAI/LFM3-Omni-2B-GGUF")
-  assert.equal(nativeTrace.modelRevision, "3d29af2ad166f8299c2d820937e47dc0add20ffc")
-  assert.equal(nativeTrace.modelPrecision, "language Q4_K_M + projector Q8_0")
+  assert.equal(transcript.text, "ruNNtime transcript")
+  assert.equal(transcript.promptTokens, null)
+  const transcriptionTrace = traces.find(
+    (event) => event.backend === "runntime" && event.mode === "transcribe",
+  )!
+  assert.equal(transcriptionTrace.modelRepository, "LiquidAI/LFM3-Omni-2B-GGUF")
+  assert.equal(transcriptionTrace.modelRevision, "3d29af2ad166f8299c2d820937e47dc0add20ffc")
+  assert.equal(transcriptionTrace.modelPrecision, "language Q4_K_M + projector Q8_0")
+  const sameDevice = loseLastDevice
+  const sameModelSpeech = await submit({ prompt: "Read aloud", mode: "speak" })
+  assert.ok(sameModelSpeech.audioBase64)
+  assert.equal(loseLastDevice, sameDevice, "dictation and speech reuse the same Omni instance")
   await tick()
   assert.equal(
     runtime.modelIdentity()?.backend,
@@ -301,7 +242,6 @@ try {
   const failedAudio = await submit({
     prompt: "failed audio load",
     mode: "speak",
-    feature: "readAloud",
   })
   assert.equal(failedAudio.ok, false)
   assert.match(failedAudio.error, /simulated audio model load failure/)
@@ -315,7 +255,7 @@ try {
   assert.equal(displayedName, undefined)
   assert.equal(recoveryEnabled, false)
 
-  const speech = await submit({ prompt: "ruNNtime audio", mode: "speak", feature: "readAloud" })
+  const speech = await submit({ prompt: "ruNNtime audio", mode: "speak" })
   assert.equal(speech.ok, true)
   assert.equal(speech.promptTokens, null)
   assert.equal(speech.completionTokens, null)
@@ -365,27 +305,6 @@ try {
   assert.equal(displayedName, "ruNNtime Omni")
   assert.equal(recoveryEnabled, true)
 
-  decisionProvisioned = true
-  const decision = await submit({
-    prompt: JSON.stringify({ questions: { q: {} } }),
-    mode: "systemone",
-    feature: "decisions",
-  })
-  assert.equal(decision.ok, true)
-  assert.equal(runtime.modelIdentity()?.backend, "d1")
-  assert.equal(runtime.modelIdentity()?.repository, DECISION_REPOSITORY)
-  assert.equal(runtime.modelIdentity()?.revision, DECISION_REVISION)
-  assert.match(runtime.modelIdentity()?.precision ?? "", /Q8/)
-  assert.equal(displayedBackend, "d1")
-  assert.equal(displayedName, "d1")
-  assert.equal(recoveryEnabled, true)
-  const decisionTrace = traces.find((event) => event.mode === "systemone")!
-  assert.equal(decisionTrace.backend, "d1")
-  assert.equal(decisionTrace.modelRepository, DECISION_REPOSITORY)
-  assert.equal(decisionTrace.modelRevision, DECISION_REVISION)
-  assert.match(decisionTrace.modelArtifacts ?? "", /d1-omni-600m-text-q8\.safetensors sha256:/)
-  assert.doesNotMatch(decisionTrace.modelArtifacts ?? "", /LFM3-Omni/)
-
   now += 60_001
   pollUnavailable = true
   await tickUntil(() => runtime.state() === "error", "disconnected idle eviction")
@@ -422,7 +341,12 @@ try {
   )
   const cancellation = new AbortController()
   const cancelled = broker.generate(
-    { prompt: "cancelled before renderer handles it", maxTokens: 8, timeoutMs: 4_000 },
+    {
+      mode: "speak",
+      prompt: "cancelled before renderer handles it",
+      maxTokens: 8,
+      timeoutMs: 4_000,
+    },
     cancellation.signal,
   )
   assert.ok(attachedOwner)

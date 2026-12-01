@@ -77,6 +77,6 @@ Keep one LAZERS path in the global `plugins` list. Restart OpenCode Desktop and 
 
 The task workflow uses your selected OpenCode model. Local inference does not need to be on.
 
-Local WebGPU features live in **Settings → LAZERS**. The Omni files total about 1.6 GB. D1 weights and its tokenizer total about 625 MB. Each model downloads on first use, independently of the other model.
+Local dictation and Read Aloud live in **Settings → LAZERS**. They share the ruNNtime Omni model, which downloads about 1.6 GB on first use. Choose the model for System One decisions under **Projects → Decision model**.
 
 See [user controls](../reference/user-controls.md#local-inference) for feature switches and cache controls.

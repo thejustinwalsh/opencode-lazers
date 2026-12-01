@@ -1,6 +1,6 @@
+import { recordedD1Decider } from "./reference-d1.ts"
 import {
   externalDecider,
-  localDecider,
   MalformedExternalDecisionResponse,
   type ExternalGenerate,
 } from "../../planning/decision/deciders.ts"
@@ -23,7 +23,7 @@ import type {
 } from "./contract.ts"
 import { routeKey } from "./routes.ts"
 
-type LocalSystemOne = Parameters<typeof localDecider>[2]
+type LocalSystemOne = Parameters<typeof recordedD1Decider>[2]
 
 type UsageCapture = {
   inputTokens: number | null
@@ -144,7 +144,7 @@ function errorDetails(error: unknown) {
 function makeExecutor(
   route: SystemOneStudyRoute,
   input: {
-    systemOne: LocalSystemOne
+    systemOne?: LocalSystemOne
     generate: ExternalGenerate
     localAttached: () => boolean
     localFeatureOn: () => boolean
@@ -157,6 +157,7 @@ function makeExecutor(
   }
   if (route.kind === "local-d1") {
     const trackedSystemOne: LocalSystemOne = async (request: SystemOneInput, signal) => {
+      if (!input.systemOne) throw new Error("Historical D1 replay requires a reference transport")
       const response = await input.systemOne(request, signal)
       if ("error" in response) resetUsage()
       else {
@@ -167,7 +168,7 @@ function makeExecutor(
     }
     return {
       route,
-      decider: localDecider(
+      decider: recordedD1Decider(
         { attached: input.localAttached },
         input.localFeatureOn,
         trackedSystemOne,
@@ -293,7 +294,7 @@ async function runAttempts(
 
 export async function runSystemOneStudy(input: {
   generate: ExternalGenerate
-  systemOne: LocalSystemOne
+  systemOne?: LocalSystemOne
   routes: readonly SystemOneStudyRoute[]
   unsupportedGoRoutes?: SystemOneStudyResult["routeSelection"]["unsupported"]
   repetitions?: number

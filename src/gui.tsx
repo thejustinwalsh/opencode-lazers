@@ -9,15 +9,11 @@ import { runtimeStatusLine } from "./webgpu/runtime-status.ts"
 import { SettingLabel } from "./settings-label.tsx"
 import { LocalModel } from "./webgpu/contract.ts"
 import {
-  DECISION_BYTES,
-  DECISION_REVISION,
   MODEL_BYTES,
   MODEL_REVISION,
   LFM3_TOKENIZER_REVISION,
   RUNNTIME_REVISION,
 } from "./webgpu/manifest.ts"
-import type { Decision } from "./webgpu/decisions.ts"
-import { DECISION_CONTEXT_MAX_LENGTH } from "./webgpu/decisions.ts"
 import { panelErrorMessage } from "./panel-error.ts"
 import { panelStatusStyles } from "./panel-status.tsx"
 import { detailsPaneStyles } from "./details-pane.css.ts"
@@ -322,16 +318,8 @@ export default Plugin.define({
     const files = ctx.main(ModelFiles)
     const Settings = bindPlugin(() => {
       const [cache, setCache] = createSignal<Awaited<ReturnType<typeof files.status>>>()
-      const [decisionCache, setDecisionCache] =
-        createSignal<Awaited<ReturnType<typeof files.decisionStatus>>>()
       const [action, setAction] = createSignal("")
       const [error, setError] = createSignal("")
-      const [prompt, setPrompt] = createSignal("Reply with exactly: local GPU ready.")
-      const [reply, setReply] = createSignal("")
-      const [decisionKind, setDecisionKind] = createSignal<Decision["kind"]>("boolean")
-      const [question, setQuestion] = createSignal("Has the request been approved?")
-      const [evidence, setEvidence] = createSignal("The user explicitly approved this request.")
-      const [decisionReply, setDecisionReply] = createSignal("")
       const [speech, setSpeech] = createSignal("The local model is ready.")
       const [speechURL, setSpeechURL] = createSignal("")
       const [transcript, setTranscript] = createSignal("")
@@ -340,23 +328,19 @@ export default Plugin.define({
       const [rendererCaptureBusy, setRendererCaptureBusy] = createSignal(false)
       const [rendererCaptureError, setRendererCaptureError] = createSignal("")
       const cachedBytes = () =>
-        (cache()?.phase === "downloading"
+        cache()?.phase === "downloading"
           ? (cache()?.downloadedBytes ?? 0)
-          : (cache()?.cachedBytes ?? 0)) +
-        (decisionCache()?.phase === "downloading"
-          ? (decisionCache()?.downloadedBytes ?? 0)
-          : (decisionCache()?.cachedBytes ?? 0))
-      const downloading = () =>
-        cache()?.phase === "downloading" || decisionCache()?.phase === "downloading"
+          : (cache()?.cachedBytes ?? 0)
+      const downloading = () => cache()?.phase === "downloading"
       const cacheLabel = () =>
         downloading()
           ? "Downloading from Hugging Face"
-          : cache()?.phase === "verifying" || decisionCache()?.phase === "verifying"
-            ? "Verifying cached models"
-            : cache()?.phase === "cached" && decisionCache()?.phase === "cached"
+          : cache()?.phase === "verifying"
+            ? "Verifying cached model"
+            : cache()?.phase === "cached"
               ? "Cached on this device"
               : cachedBytes() > 0
-                ? "Some models are cached"
+                ? "Partially downloaded"
                 : "Not downloaded"
       const [previewing, setPreviewing] = createSignal(false)
       let previewAudio: HTMLAudioElement | undefined
@@ -372,13 +356,11 @@ export default Plugin.define({
       createEffect(() => {
         const key = (
           {
-            test: "questions",
-            decision: "decisions",
             speak: "readAloud",
             preview: "readAloud",
             transcribe: "dictation",
           } as const
-        )[action() as "test" | "decision" | "speak" | "preview" | "transcribe"]
+        )[action() as "speak" | "preview" | "transcribe"]
         if (!features().enabled || (key && !enabled(key))) test?.abort()
         if (!enabled("readAloud") && speechURL()) {
           URL.revokeObjectURL(speechURL())
@@ -392,7 +374,6 @@ export default Plugin.define({
         cacheRefreshing = true
         try {
           setCache(await files.status({ signal: settingsSignal() }))
-          setDecisionCache(await files.decisionStatus({ signal: settingsSignal() }))
           setRendererCapture(await files.rendererCaptureStatus({ signal: settingsSignal() }))
         } catch (cause) {
           setError(String(cause))
@@ -426,24 +407,12 @@ export default Plugin.define({
           await refresh()
         }
       }
-      const testModel = () =>
-        perform("test", async () => {
-          test = new AbortController()
-          setReply("")
-          const result = await runtime.generate(prompt(), test.signal)
-          if (!result.ok) throw new Error(result.error)
-          const tokens = [
-            result.promptTokens === undefined ? "" : `${result.promptTokens} input tokens`,
-            result.completionTokens === undefined ? "" : `${result.completionTokens} output tokens`,
-          ].filter(Boolean)
-          setReply(tokens.length ? `${result.text}\n\n${tokens.join(" · ")}` : result.text)
-        })
       const clear = async () => {
         if (
           !(await ctx.dialogs.confirm({
-            title: "Remove downloaded models?",
+            title: "Remove downloaded Omni model?",
             description:
-              "This unloads the local models and removes LAZERS’ cached weights. Enabled local features will download the models they need again, up to 3.19 GB from Hugging Face.",
+              "This unloads Omni and clears its cache. The next audio request can download it again.",
             confirm: "Remove model files",
             danger: true,
           }))
@@ -509,29 +478,6 @@ export default Plugin.define({
           detail: runtime.detail(),
           ...(runtime.modelName() ? { modelName: runtime.modelName()! } : {}),
         })
-      const testDecision = () =>
-        perform("decision", async () => {
-          test = new AbortController()
-          setDecisionReply("")
-          const context = evidence()
-          if (context.length > DECISION_CONTEXT_MAX_LENGTH)
-            throw new Error(
-              `Decision context must be at most ${DECISION_CONTEXT_MAX_LENGTH.toLocaleString()} characters.`,
-            )
-          const kind = decisionKind()
-          const decision: Decision =
-            kind === "boolean"
-              ? { kind }
-              : kind === "choice"
-                ? { kind, choices: ["approved", "not-approved"] }
-                : { kind, minimum: 0, maximum: 1 }
-          const result = await runtime.decide(
-            { question: question(), context, decision, timeoutMs: 60_000 },
-            test.signal,
-          )
-          if (!result.ok) throw new Error(result.error)
-          setDecisionReply(JSON.stringify(result))
-        })
       return (
         <Ui.SettingsLayout title="LAZERS" description={pageLede}>
           <div class="lazers-settings-head">
@@ -581,9 +527,6 @@ export default Plugin.define({
             </Ui.SettingsRow>
             {(
               [
-                ["questions", "Local questions", "for agents and the test panel"],
-                ["decisions", "System One decisions", "typed decisions API"],
-                ["review", "Task review", "advisory check before submission · needs decisions"],
                 ["dictation", "Dictation", "microphone button and push-to-talk"],
                 ["readAloud", "Read aloud", "speaker button and speech"],
               ] as const
@@ -595,12 +538,7 @@ export default Plugin.define({
                   label={label}
                   hideLabel
                   checked={features()[key]}
-                  disabled={
-                    !settingsReady() ||
-                    saving() ||
-                    !features().enabled ||
-                    (key === "review" && !features().decisions)
-                  }
+                  disabled={!settingsReady() || saving() || !features().enabled}
                   onChange={(value) => {
                     void configure(key, value)
                   }}
@@ -615,7 +553,7 @@ export default Plugin.define({
                   class="lazers-settings-progress"
                   aria-label="Model download"
                   value={cachedBytes()}
-                  max={MODEL_BYTES + DECISION_BYTES}
+                  max={MODEL_BYTES}
                 />
               </Show>
             }
@@ -666,7 +604,7 @@ export default Plugin.define({
               title={
                 <SettingLabel
                   name="Downloaded models"
-                  hint={`${cacheLabel()} · ${formatBytes(cachedBytes())} of ${formatBytes(MODEL_BYTES + DECISION_BYTES)}`}
+                  hint={`${cacheLabel()} · ${formatBytes(cachedBytes())} of ${formatBytes(MODEL_BYTES)}`}
                 />
               }
             >
@@ -677,7 +615,7 @@ export default Plugin.define({
                   Boolean(action()) ||
                   runtime.state() === "loading" ||
                   runtime.state() === "busy" ||
-                  (cache()?.cachedBytes ?? 0) + (decisionCache()?.cachedBytes ?? 0) === 0
+                  (cache()?.cachedBytes ?? 0) === 0
                 }
                 onClick={() => {
                   void clear()
@@ -889,7 +827,6 @@ export default Plugin.define({
                   />
                 </Show>
                 <p class="lazers-local-path">{cache()?.directory}</p>
-                <p class="lazers-local-path">{decisionCache()?.directory}</p>
                 <p class="lazers-local-meta">
                   Q4_K_M model + Q8 projector · verified immutable revision{" "}
                   <code>{MODEL_REVISION.slice(0, 8)}</code>
@@ -898,10 +835,6 @@ export default Plugin.define({
                   ruNNtime public API: exact Q4_K_M language and Q8_0 projector pair · code revision{" "}
                   <code>{RUNNTIME_REVISION.slice(0, 8)}</code> · tokenizer revision{" "}
                   <code>{LFM3_TOKENIZER_REVISION.slice(0, 8)}</code>
-                </p>
-                <p class="lazers-local-meta">
-                  d1-Omni-2B Q4f16 decoder · text decisions · revision{" "}
-                  <code>{DECISION_REVISION.slice(0, 8)}</code>
                 </p>
               </section>
               <section aria-labelledby="lazers-speech-title">
@@ -964,84 +897,11 @@ export default Plugin.define({
                   <pre class="lazers-local-reply">{transcript()}</pre>
                 </Show>
               </section>
-              <section aria-labelledby="lazers-test-title">
-                <h2 id="lazers-test-title">Try local inference</h2>
-                <p>Send a short request through the plugin’s server RPC and back to this GPU.</p>
-                <Ui.TextInput
-                  label="Local inference prompt"
-                  value={prompt()}
-                  onInput={setPrompt}
-                  disabled={Boolean(action())}
-                />
-                <div class="lazers-local-actions">
-                  <Ui.Button
-                    disabled={Boolean(action()) || !prompt().trim() || !enabled("questions")}
-                    busy={action() === "test"}
-                    onClick={() => {
-                      void testModel()
-                    }}
-                  >
-                    Run locally
-                  </Ui.Button>
-                </div>
-                <Show when={reply()}>
-                  <pre class="lazers-local-reply">{reply()}</pre>
-                </Show>
-              </section>
-              <section aria-labelledby="lazers-decision-title">
-                <h2 id="lazers-decision-title">Try a typed decision</h2>
-                <p>
-                  Validate a boolean, an exact choice, or a score from 0 to 1 against supplied
-                  evidence.
-                </p>
-                <div class="lazers-local-actions">
-                  <Ui.Menu
-                    label={`Decision type: ${decisionKind()}`}
-                    trigger="button"
-                    disabled={Boolean(action()) || !enabled("decisions")}
-                    items={(["boolean", "choice", "score"] as const).map((kind) => ({
-                      label: kind,
-                      onSelect: () => setDecisionKind(kind),
-                    }))}
-                  />
-                </div>
-                <Ui.TextInput
-                  label="Decision question"
-                  value={question()}
-                  onInput={setQuestion}
-                  disabled={Boolean(action())}
-                />
-                <div class="lazers-local-actions">
-                  <Ui.TextInput
-                    label="Decision context"
-                    value={evidence()}
-                    onInput={setEvidence}
-                    disabled={Boolean(action())}
-                  />
-                </div>
-                <Show when={decisionKind() === "choice"}>
-                  <p class="lazers-local-meta">Choices: approved · not-approved</p>
-                </Show>
-                <div class="lazers-local-actions">
-                  <Ui.Button
-                    busy={action() === "decision"}
-                    disabled={Boolean(action()) || !enabled("decisions")}
-                    onClick={() => {
-                      void testDecision()
-                    }}
-                  >
-                    Ask for decision
-                  </Ui.Button>
-                </div>
-                <Show when={decisionReply()}>
-                  <pre class="lazers-local-reply">{decisionReply()}</pre>
-                </Show>
-              </section>
             </Show>
           </details>
-          <Show when={error() || cache()?.error || decisionCache()?.error}>
+          <Show when={error() || cache()?.error}>
             <p class="lazers-settings-hint" role="alert">
-              {error() || cache()?.error || decisionCache()?.error}
+              {error() || cache()?.error}
             </p>
           </Show>
         </Ui.SettingsLayout>

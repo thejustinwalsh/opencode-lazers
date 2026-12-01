@@ -1,3 +1,5 @@
+import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
+import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
 import { registerBudget } from "./budget/server.ts"
@@ -220,12 +222,8 @@ export default Plugin.define({
           workspace: nativeWorkspace,
         }),
       )
-      const planningDecisions = createPlanningDecisions(
-        ctx,
-        repository,
-        core.inferenceBroker,
-        projectID,
-      )
+      const decisionModels = configuredDecisions(ctx, repository)
+      const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>
         registerPackagedAgentRequestComposition(ctx),
@@ -494,8 +492,12 @@ export default Plugin.define({
       yield* sectionEffect("setup:LocalInference", () =>
         registerLocalInference(ctx, undefined, core.inferenceBroker).pipe(Effect.orDie),
       )
+      yield* sectionEffect("setup:TaskReview", () =>
+        registerConfiguredTaskReview(ctx, decisionModels),
+      )
       yield* sectionEffect("setup:RecoveryTools", () =>
         registerRecoveryTools(ctx, repository, core.host.messages, {
+          decisions: decisionModels,
           steer: (input) => core.host.steerWorker!(input),
           wake: () => core.wake(),
           gambitGuidance: (command) =>

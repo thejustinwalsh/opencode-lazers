@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setGlobalSetting } from "../projects/settings.ts"
 import { TaskRepository } from "../storage.ts"
-import { defaultFeatures } from "../webgpu/features.ts"
+import { configuredDecisions } from "./decision/configured.ts"
 import { createPlanningDecisions } from "./server.ts"
 
 const cleanup: (() => void)[] = []
@@ -13,7 +13,7 @@ afterEach(() => {
   while (cleanup.length) cleanup.pop()!()
 })
 
-function fixture(features: unknown) {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), "lazers-planning-server-"))
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
   cleanup.push(() => {
@@ -22,9 +22,6 @@ function fixture(features: unknown) {
   })
   const sent: unknown[] = []
   const ctx = {
-    storage: { get: () => Effect.succeed(features) },
-    options: {},
-    rpc: () => ({ systemOne: () => Effect.die("local model must not be called") }),
     experimental: {
       generate: {
         decisions: (input: unknown) => {
@@ -53,9 +50,8 @@ function fixture(features: unknown) {
     },
   }
   const service = createPlanningDecisions(
-    ctx as never,
+    configuredDecisions(ctx as never, repository),
     repository,
-    { attached: () => true },
     "proj",
   )
   return { repository, service, sent }
@@ -68,11 +64,11 @@ const ask = {
   agent: "architect",
 }
 
-test("a switched-off decisions feature is recorded as feature-off and the note guides the Architect", async () => {
-  const { repository, service } = fixture({ ...defaultFeatures(true), decisions: false })
+test("a missing selection leaves decisions to the Architect without calling a model", async () => {
+  const { repository, service } = fixture()
   service.start(ask)
   const note = await service.noteFor("s1", "m1")
-  expect(note).toContain("decision model not run (feature-off)")
+  expect(note).toContain("decision model not run (no-model)")
   expect(note).toContain("answer these about the ask yourself")
   const row = repository.read((db) =>
     db
@@ -81,11 +77,11 @@ test("a switched-off decisions feature is recorded as feature-off and the note g
       )
       .get(),
   )
-  expect(row).toEqual({ status: "unavailable", reason: "feature-off" })
+  expect(row).toEqual({ status: "unavailable", reason: "no-model" })
 })
 
 test("Settings choose the external model and the slicer", async () => {
-  const { repository, service, sent } = fixture(defaultFeatures(true))
+  const { repository, service, sent } = fixture()
   setGlobalSetting(repository, "decisionModel", {
     kind: "external",
     providerID: "opencode-go",
@@ -108,8 +104,68 @@ test("Settings choose the external model and the slicer", async () => {
 })
 
 test("the architect setting leaves the classification to the Architect", async () => {
-  const { repository, service } = fixture(defaultFeatures(true))
+  const { repository, service } = fixture()
   setGlobalSetting(repository, "decisionModel", { kind: "architect" })
   service.start(ask)
   expect(await service.noteFor("s1", "m1")).toContain("decision model not run (no-model)")
+})
+
+test("review transport uses the selected model, retains measured usage, and respects changes", async () => {
+  const { repository, sent } = fixture()
+  const decisions = configuredDecisions(
+    {
+      experimental: {
+        generate: {
+          decisions: (input: unknown) => {
+            sent.push(input)
+            return Effect.succeed({
+              answers: [{ type: "predicate", name: "check", probability: 0.85 }],
+              tokens: { input: 30, output: 7 },
+            })
+          },
+        },
+      },
+    } as never,
+    repository,
+  )
+  const request = {
+    state: { task: "Fix audio" },
+    questions: { check: { type: "noul" as const, instructions: "Is the task specific?" } },
+  }
+  repository.atomic((db) => {
+    db.run("INSERT INTO lazers_settings VALUES (?, ?, ?, ?)", [
+      "global",
+      "decisionModel",
+      '{"kind":"local"}',
+      1,
+    ])
+  })
+  expect(decisions.select()).toBeUndefined()
+  expect(await decisions.transport(decisions.select()).systemOne(request)).toHaveProperty("error")
+  expect(sent).toHaveLength(0)
+
+  setGlobalSetting(repository, "decisionModel", {
+    kind: "external",
+    providerID: "opencode-go",
+    modelID: "jev-1.14",
+  })
+  const firstReview = decisions.transport(decisions.select())
+  setGlobalSetting(repository, "decisionModel", {
+    kind: "external",
+    providerID: "openrouter",
+    modelID: "typesafe/jev-1.14",
+  })
+  expect(await firstReview.systemOne(request)).toEqual({
+    model: "opencode-go/jev-1.14",
+    answers: { check: { type: "noul", noul: 0.85 } },
+    usage: { input_tokens: 30, output_tokens: 7 },
+  })
+  expect(await decisions.transport(decisions.select()).systemOne(request)).toHaveProperty(
+    "model",
+    "openrouter/typesafe/jev-1.14",
+  )
+  expect(sent.map((request) => (request as { model: unknown }).model)).toEqual([
+    { providerID: "opencode-go", id: "jev-1.14" },
+    { providerID: "openrouter", id: "typesafe/jev-1.14" },
+  ])
 })

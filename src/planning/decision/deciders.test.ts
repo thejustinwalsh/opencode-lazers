@@ -1,54 +1,8 @@
 import { expect, test } from "bun:test"
 import { agentChoiceQuestion } from "./tree.ts"
-import {
-  deciderFor,
-  externalDecider,
-  localDecider,
-  MalformedExternalDecisionResponse,
-} from "./deciders.ts"
+import { externalDecider, MalformedExternalDecisionResponse } from "./deciders.ts"
 
 const signal = new AbortController().signal
-
-test("the local decider declines at once without a window, and never calls the model", async () => {
-  let calls = 0
-  const decider = localDecider(
-    { attached: () => false },
-    () => true,
-    async () => {
-      calls++
-      return { error: "unreachable" }
-    },
-  )
-  expect(decider.available()).toEqual({ ok: false, reason: "no-window" })
-  expect(calls).toBe(0)
-  const off = localDecider(
-    { attached: () => true },
-    () => false,
-    async () => ({ error: "" }),
-  )
-  expect(off.available()).toEqual({ ok: false, reason: "feature-off" })
-})
-
-test("the local decider maps System One answers and reports input tokens", async () => {
-  const decider = localDecider(
-    { attached: () => true },
-    () => true,
-    async (input) => {
-      expect(input.timeoutMs).toBe(10_000)
-      return {
-        answers: {
-          a: { type: "noul", noul: 0.7 },
-          b: { type: "choice", choice: "x", probabilities: { x: 1 }, confidence: 1 },
-        },
-        usage: { input_tokens: 95 },
-      }
-    },
-  )
-  expect(decider.available()).toEqual({ ok: true })
-  const reply = await decider.ask("state", {}, signal)
-  expect(reply.inputTokens).toBe(95)
-  expect(reply.answers.a).toEqual({ type: "noul", noul: 0.7 })
-})
 
 test("the external mapping keeps a 5-way choice's keys and probabilities", async () => {
   let sent: unknown
@@ -156,9 +110,4 @@ test("a model the host refuses makes the external decider unavailable", async ()
   expect(decider.available()).toEqual({ ok: true })
   await expect(decider.ask("s", {}, signal)).rejects.toThrow()
   expect(decider.available()).toEqual({ ok: false, reason: "no-model" })
-})
-
-test("deciderFor returns nothing for the architect setting", () => {
-  expect(deciderFor({ kind: "architect" }, {})).toBeUndefined()
-  expect(deciderFor({ kind: "external", providerID: "p", modelID: "m" }, {})).toBeUndefined()
 })

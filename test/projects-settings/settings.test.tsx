@@ -337,18 +337,14 @@ test("selects and saves an enabled OpenCode decision model from the native picke
         { id: "chat", providerID: "p", name: "Chat", enabled: true, type: "chat" },
       ],
       choose(options) {
-        expect(options.map((option) => option.title)).toEqual([
-          "Local (D1)",
-          "Architect decides",
-          "Jev",
-        ])
+        expect(options.map((option) => option.title)).toEqual(["Architect decides", "Jev"])
         return options.find((option) => option.title === "Jev")?.value
       },
     },
   })
   try {
     const button = [...ui.root.querySelectorAll("button")].find(
-      (item) => item.textContent === "Local (D1)",
+      (item) => item.textContent === "Architect decides",
     )
     expect(button).toBeDefined()
     button!.click()

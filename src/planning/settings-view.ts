@@ -6,7 +6,6 @@ type Slicer = z.infer<typeof DecisionSlicerSchema>
 
 /** One small control each: a select. Anything wider goes in the row's description. */
 const MODEL_CHOICES: readonly { value: DecisionModel["kind"]; label: string }[] = [
-  { value: "local", label: "Local (D1)" },
   { value: "external", label: "External model" },
   { value: "architect", label: "Architect decides" },
 ]

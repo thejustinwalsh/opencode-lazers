@@ -41,7 +41,9 @@ is a separate study and its private inputs and measurements are not part of thes
 
 ## Native evidence and run history
 
-Reproduce with:
+The current runner replays the public corpus against OpenCode Go routes. The historical D1 measurements below remain in the retained result file.
+
+Run with:
 
 ```sh
 bun scripts/planning-report.ts --system-one-study --repetitions 2 --json

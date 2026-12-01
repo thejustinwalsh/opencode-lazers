@@ -3,7 +3,6 @@ import { Schema } from "effect"
 import { ModelCache, modelCacheDirectory } from "./cache.ts"
 import { ModelFiles } from "./ipc.ts"
 import type { ModelLeaseAcquire, ModelLeaseIdentity } from "./ipc.ts"
-import { DECISION_FILES, DECISION_REVISION, decisionURL } from "./manifest.ts"
 import { dirname, join } from "node:path"
 import { pid } from "node:process"
 import { performance } from "node:perf_hooks"
@@ -53,12 +52,6 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
   if (configured !== undefined && typeof configured !== "string")
     throw new Error("dataDirectory must be a string")
   const cache = new ModelCache(modelCacheDirectory(configured))
-  const decisions = new ModelCache(
-    join(dirname(cache.directory), DECISION_REVISION),
-    DECISION_FILES,
-    fetch,
-    decisionURL,
-  )
   const persistedLease = ctx.storage.store("webgpu-model-lease", {
     schema: Schema.Unknown,
     initial: null,
@@ -78,7 +71,7 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
   let providerEpoch = ""
   const lease = new ModelLease(
     async () => {
-      await Promise.all([cache.stop(), decisions.stop()])
+      await cache.stop()
     },
     previousLease,
     (state) => {
@@ -293,7 +286,6 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
       return registration === undefined ? undefined : trackLeaseOperation(registration)
     },
     status: async () => ({ ...(await cache.status()), occupied: lease.occupied() }),
-    decisionStatus: async () => ({ ...(await decisions.status()), occupied: lease.occupied() }),
     acquire: (request: ModelLeaseAcquire, caller) => {
       caller.signal.throwIfAborted()
       const acquisition = trackLeaseOperation(lease.acquire(caller.window, request))
@@ -314,16 +306,6 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
       caller.signal.throwIfAborted()
       lease.assert(caller.window, identity)
       await cache.ensure(caller.signal)
-    },
-    decisionEnsure: async (identity: ModelLeaseIdentity, caller) => {
-      caller.signal.throwIfAborted()
-      lease.assert(caller.window, identity)
-      await decisions.ensure(caller.signal)
-    },
-    decisionRead: ({ id, offset, length, ...identity }, caller) => {
-      caller.signal.throwIfAborted()
-      lease.assert(caller.window, identity)
-      return decisions.read(id, offset, length)
     },
     read: ({ id, offset, length, ...identity }, caller) => {
       caller.signal.throwIfAborted()
@@ -351,7 +333,6 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
       caller.signal.throwIfAborted()
       lease.assert(caller.window, identity)
       cache.cancel()
-      decisions.cancel()
     },
     trace: (event, caller) => {
       lastTrace.set(caller.window, event)
@@ -372,7 +353,6 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
       await trackLeaseOperation(
         lease.clear(async () => {
           await cache.clear()
-          await decisions.clear()
         }),
       )
     },
@@ -400,7 +380,7 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
         while (inFlightLeaseOperations.size)
           await Promise.allSettled(Array.from(inFlightLeaseOperations))
         await armedCaptures.shutdown()
-        await Promise.all([cache.stop(), decisions.stop()])
+        await cache.stop()
         lease.providerStopped()
       } catch (error) {
         try {

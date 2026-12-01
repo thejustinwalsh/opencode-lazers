@@ -28,7 +28,7 @@ const question = z.discriminatedUnion("type", [
 ])
 export const SystemOneRequest = z
   .strictObject({
-    model: z.literal("d1-omni-2b"),
+    model: z.string().optional(),
     state: content,
     questions: z
       .record(z.string().min(1).max(100), question)
@@ -62,9 +62,12 @@ export const SystemOneAnswer = z.discriminatedUnion("type", [
   }),
 ])
 export const SystemOneSuccess = z.strictObject({
-  model: z.literal("d1-omni-2b"),
+  model: z.string(),
   answers: z.record(z.string(), SystemOneAnswer),
-  usage: z.strictObject({ input_tokens: z.int().min(0), output_tokens: z.literal(0) }),
+  usage: z.strictObject({
+    input_tokens: z.int().min(0).nullable(),
+    output_tokens: z.int().min(0).nullable(),
+  }),
 })
 export const SystemOneResult = z.union([SystemOneSuccess, z.strictObject({ error: z.string() })])
 export type SystemOneOutput = z.infer<typeof SystemOneSuccess>
@@ -161,55 +164,5 @@ export function validateSystemOne(input: SystemOneInput, result: unknown): Syste
   return output
 }
 
-/** Port of LiquidAI's prompt.py/api.py for the three core text primitives; not generated JSON. */
-export function probabilities(scores: readonly number[], temperature: number): number[] {
-  if (
-    !scores.length ||
-    scores.some((n) => !Number.isFinite(n)) ||
-    !Number.isFinite(temperature) ||
-    !(temperature > 0)
-  )
-    throw new Error("Invalid decision logits")
-  const maximum = Math.max(...scores)
-  const exps = scores.map((n) => Math.exp((n - maximum) / temperature))
-  const sum = exps.reduce((a, b) => a + b, 0)
-  return exps.map((n) => n / sum)
-}
-
-export function readAnswer(q: SystemOneQuestion, probs: number[]): z.infer<typeof SystemOneAnswer> {
-  if (q.type === "noul") return { type: "noul", noul: probs[0]! }
-  const best = probs.indexOf(Math.max(...probs))
-  if (q.type === "choice") {
-    const names = Object.keys(q.criteria)
-    return {
-      type: "choice",
-      choice: names[best]!,
-      confidence: probs[best]!,
-      probabilities: Object.fromEntries(names.map((name, i) => [name, probs[i]!])),
-    }
-  }
-  return {
-    type: "score",
-    score: probs.reduce((sum, p, i) => sum + p * i, 0),
-    confidence: probs[best]!,
-    probabilities: Object.fromEntries(probs.map((p, i) => [String(i), p])),
-    legend: Object.fromEntries(q.criteria.map((text, i) => [String(i), describe(text)])),
-  }
-}
-
 export const describe = (value: unknown): string =>
   typeof value === "string" ? value : JSON.stringify(value, null, 2)
-
-export function renderQuestion(q: SystemOneQuestion, codes: readonly string[]): string {
-  const text = describe(q.instructions)
-  if (q.type === "noul")
-    return `${text}${q.criteria ? `\nYes: ${describe(q.criteria.true)}\nNo: ${describe(q.criteria.false)}` : ""}\n\nReply with yes or no only.`
-  if (q.type === "score")
-    return `${text}\n\n${q.criteria.map((level, i) => `${i} ${describe(level)}`).join("\n")}\n\nReply with a single digit 0-${q.criteria.length - 1} only.`
-  return `${text}\n\nOptions:\n${Object.entries(q.criteria)
-    .map(
-      ([name, description], i) =>
-        `${codes[i]} ${description ? describe(description) : name.replaceAll("_", " ")}`,
-    )
-    .join("\n")}\n\nReply with the option code only.`
-}

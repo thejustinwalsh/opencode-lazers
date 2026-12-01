@@ -3,10 +3,6 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { ModelFiles } from "./ipc.ts"
 import {
   MODEL_BYTES,
-  DECISION_BYTES,
-  DECISION_FILES,
-  DECISION_REPOSITORY,
-  DECISION_REVISION,
   LFM3_TOKENIZER_REVISION,
   MODEL_FILES,
   MODEL_REPOSITORY,
@@ -21,18 +17,14 @@ import {
   isRendererOwnershipLost,
 } from "./rpc.ts"
 import type { InferenceJob } from "./rpc.ts"
-import type { DecisionInput } from "./decisions.ts"
 import { failed } from "./broker.ts"
 import { decodePCM16, wavBase64 } from "./audio.ts"
-import { loadDecisionRuntime, type DecisionRuntime } from "./runntime-decision-runtime.ts"
-import type { SystemOneInput } from "./system-one.ts"
 import { ExclusiveModels, retryLoad } from "./lifecycle.ts"
 import { DEFAULT_VOICE, runntimeSpeechVoice } from "./speech.ts"
 import type { SpeechVoice } from "./speech.ts"
-import { DEFAULT_MODEL_KEEP_ALIVE_MS, featureEnabled, usesGPU, needsChat } from "./features.ts"
+import { DEFAULT_MODEL_KEEP_ALIVE_MS, featureEnabled, usesGPU } from "./features.ts"
 import type { Features, LocalFeature } from "./features.ts"
 import { loadRunntimeOmni } from "./runntime-adapter.ts"
-import { modelKindForInference } from "./inference-route.ts"
 import type { ChatRoute, ModelKind } from "./inference-route.ts"
 
 import type { InferenceTraceEvent, InferenceTraceMark, TraceStage } from "./inference-trace.ts"
@@ -223,7 +215,6 @@ export function createInferenceRuntime(
     })
   const models = new ExclusiveModels<{
     audio: Awaited<ReturnType<typeof loadRunntimeOmni>>
-    decision: { engine: DecisionRuntime; dispose(): Promise<void> }
   }>()
   const transcripts = new Map<string, (text: string) => void>()
   let owner: ModelLeaseGrant | undefined
@@ -240,7 +231,6 @@ export function createInferenceRuntime(
   let switching = false
   let recovery: Promise<void> | undefined
   let recoveryController: AbortController | undefined
-  let recoveryKind: ModelKind | undefined
   let lastUsed = wallNow()
   let autoload = false
   let losses: number[] = []
@@ -308,11 +298,9 @@ export function createInferenceRuntime(
     setState(models.current() ? "ready" : "unloaded")
     setPhase(models.current() ? "ready" : "unloaded")
     setDetail(
-      models.current() === "decision"
-        ? "d1 ready · chat and speech load on demand"
-        : models.current() === "audio"
-          ? "ruNNtime Omni ready · d1 loads on demand"
-          : "Unloaded; the next request loads the cached model",
+      models.current()
+        ? "ruNNtime Omni ready"
+        : "Unloaded; the next request loads the cached model",
     )
   }
   const fail = (error: unknown) => {
@@ -699,11 +687,7 @@ export function createInferenceRuntime(
   const ensureModel = async (kind: ModelKind, signal: AbortSignal) => {
     const requestedSignal = signal
     signal = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
-    if (
-      (kind === "audio" && !needsChat(features())) ||
-      (kind === "decision" && !featureEnabled(features(), "decisions"))
-    )
-      throw Error("This model's local features are turned off")
+    if (!usesGPU(features())) throw Error("Local audio is turned off")
     if (models.get(kind)) {
       setResident(models.current())
       return
@@ -730,106 +714,55 @@ export function createInferenceRuntime(
     setState("loading")
     setPhase("loading")
     setResident(models.current())
-    setDetail(
-      kind === "decision"
-        ? "Loading d1 decision model from cache"
-        : "Loading ruNNtime Omni from verified cache",
-    )
+    setDetail("Loading ruNNtime Omni from verified cache")
     try {
       if (!usesGPU(features())) throw Error("Local inference is turned off")
-      if (supportsLeaseHandoff) {
-        if (kind !== "decision") await files.ensure(leaseIdentity(lease), { signal })
-        else await files.decisionEnsure(leaseIdentity(lease), { signal })
-      } else {
+      if (supportsLeaseHandoff) await files.ensure(leaseIdentity(lease), { signal })
+      else {
         const legacy = files as unknown as {
           ensure(input: { owner: string }, options: { signal: AbortSignal }): Promise<void>
-          decisionEnsure(input: { owner: string }, options: { signal: AbortSignal }): Promise<void>
         }
-        if (kind !== "decision") await legacy.ensure({ owner: lease.owner }, { signal })
-        else await legacy.decisionEnsure({ owner: lease.owner }, { signal })
+        await legacy.ensure({ owner: lease.owner }, { signal })
       }
       if (models.current() && (models.current() !== kind || models.isTainted())) {
         await models.release()
         setResident(models.current())
       }
-      if (kind === "audio") {
-        const loaded = await models.ensure(
-          "audio",
-          () =>
-            retryLoad(
-              async () => {
-                await traceStage("session-create")
-                const model = await loadRunntimeOmni({
-                  read: (id, offset, length, readSignal) =>
-                    readModelFile(id, offset, length, readSignal ?? signal),
-                  signal,
-                  onProgress: (name, done, total) =>
-                    setDetail(
-                      `Loading ruNNtime Omni audio · ${name} · ${Math.floor((done / total) * 100)}%`,
-                    ),
-                })
-                await traceStage("session-ready")
-                let intentional = false
-                void model.lost.then(() => {
-                  if (!intentional && !disposed && !unloading) recover("audio")
-                })
-                return {
-                  ...model,
-                  dispose: async () => {
-                    intentional = true
-                    await model.dispose()
-                  },
-                }
-              },
-              signal,
-              setDetail,
-            ),
-          signal,
-        )
-        void loaded
-        setGPU("WebGPU · ruNNtime TypeGPU · shader-f16")
-      } else {
-        await models.ensure(
-          "decision",
-          () =>
-            retryLoad(
-              async () => {
-                const engine = await loadDecisionRuntime(
-                  (id, offset, length, readSignal = signal) => {
-                    if (!supportsLeaseHandoff)
-                      return (
-                        files as unknown as {
-                          decisionRead(
-                            input: { owner: string; id: string; offset: number; length: number },
-                            options: { signal: AbortSignal },
-                          ): Promise<string>
-                        }
-                      ).decisionRead(
-                        { owner: lease.owner, id, offset, length },
-                        { signal: readSignal },
-                      )
-                    return files.decisionRead(
-                      { ...leaseIdentity(lease), id, offset, length },
-                      { signal: readSignal },
-                    )
-                  },
-                  signal,
-                  setDetail,
-                  () => {
-                    runtimeTrace.mark("device-lost")
-                    if (!disposed && !unloading) recover("decision")
-                  },
-                  traceStage,
-                )
-                return { engine, dispose: () => engine.dispose() }
-              },
-              signal,
-              setDetail,
-            ),
-          signal,
-        )
-        setGPU("WebGPU · ruNNtime d1 Omni 600M Q8")
-      }
+      const loaded = await models.ensure(
+        "audio",
+        () =>
+          retryLoad(
+            async () => {
+              await traceStage("session-create")
+              const model = await loadRunntimeOmni({
+                read: (id, offset, length, readSignal) =>
+                  readModelFile(id, offset, length, readSignal ?? signal),
+                signal,
+                onProgress: (name, done, total) =>
+                  setDetail(
+                    `Loading ruNNtime Omni audio · ${name} · ${Math.floor((done / total) * 100)}%`,
+                  ),
+              })
+              await traceStage("session-ready")
+              let intentional = false
+              void model.lost.then(() => {
+                if (!intentional && !disposed && !unloading) recover("audio")
+              })
+              return {
+                ...model,
+                dispose: async () => {
+                  intentional = true
+                  await model.dispose()
+                },
+              }
+            },
+            signal,
+            setDetail,
+          ),
+        signal,
+      )
+      void loaded
+      setGPU("WebGPU · ruNNtime TypeGPU · shader-f16")
       signal.throwIfAborted()
       setResident(models.current())
       lastUsed = wallNow()
@@ -845,16 +778,13 @@ export function createInferenceRuntime(
     }
   }
 
-  let decisionExecuting = false
   const recover = (kind: ModelKind) => {
     if (recovery || disposed || unloading) return
-    const waitForDemand = kind === "decision" && decisionExecuting
     setState("loading")
     setPhase("loading")
     losses = losses.filter((time) => wallNow() - time < 60_000)
     losses.push(wallNow())
     recoveryController = new AbortController()
-    recoveryKind = kind
     const recoverySignal = AbortSignal.any([
       ctx.signal,
       recoveryController.signal,
@@ -867,13 +797,6 @@ export function createInferenceRuntime(
         await models.release()
         setResident(models.current())
         if (disposed || unloading) return
-        if (waitForDemand) {
-          // A failed decision may have exhausted GPU memory. Release its device
-          // now and let the next queued job choose and load its model.
-          setGPU("")
-          ready()
-          return
-        }
         if (losses.length > 2) {
           recoveryRetry = { kind, at: wallNow() + 60_000 }
           throw new Error(
@@ -888,19 +811,11 @@ export function createInferenceRuntime(
       } finally {
         recovery = undefined
         recoveryController = undefined
-        recoveryKind = undefined
       }
     })()
   }
 
   const run = async (job: InferenceJob, token: string, controller: AbortController) => {
-    const inferenceKind = modelKindForInference(job.mode)
-    const systemOne = inferenceKind === "decision"
-    const backend = systemOne ? "d1" : "runntime"
-    const modelArtifacts = artifactIdentity(
-      systemOne ? DECISION_FILES : MODEL_FILES,
-      systemOne ? [] : [tokenizerIdentity],
-    )
     const trace = runtimeTrace.begin({
       requestID: job.requestID,
       jobID: job.id,
@@ -908,35 +823,16 @@ export function createInferenceRuntime(
       feature: job.feature,
       configuredEP: "webgpu",
       observedEP: "webgpu",
-      backend,
-      modelRepository: systemOne ? DECISION_REPOSITORY : MODEL_REPOSITORY,
-      modelRevision: systemOne ? DECISION_REVISION : MODEL_REVISION,
-      modelPrecision: systemOne ? "Q8" : "language Q4_K_M + projector Q8_0",
-      modelArtifacts,
+      backend: "runntime",
+      modelRepository: MODEL_REPOSITORY,
+      modelRevision: MODEL_REVISION,
+      modelPrecision: "language Q4_K_M + projector Q8_0",
+      modelArtifacts: artifactIdentity(MODEL_FILES, [tokenizerIdentity]),
       runtimeRevision: RUNNTIME_REVISION,
-      contextCapacityTokens: systemOne ? 16_384 : 4_096,
+      contextCapacityTokens: 4_096,
       configuredMaxTokens: job.maxTokens,
     })
     activeInputTokens = undefined
-    let streamedText = ""
-    const deliverText = async (text: string) => {
-      if (!text) return
-      controller.signal.throwIfAborted()
-      if (!job.streaming) {
-        transcripts.get(job.requestID)?.(text)
-        return
-      }
-      streamedText += text
-      for (let offset = 0; offset < text.length; offset += 8_000) {
-        const { accepted } = await worker().delta(
-          { owner: token, id: job.id, text: text.slice(offset, offset + 8_000) },
-          { signal: AbortSignal.any([controller.signal, serviceSignal()]) },
-        )
-        if (!accepted)
-          throw new Error("Native conversation stream was cancelled or lost renderer ownership")
-        controller.signal.throwIfAborted()
-      }
-    }
     trace.mark("polled", { active: true, inputChars: job.prompt.length, ...heap() })
     await traceWrites
     const deadline = setTimeout(
@@ -953,94 +849,41 @@ export function createInferenceRuntime(
         throw Error("This local inference feature is turned off")
       recoveryRetry = undefined
       await traceStage("loading")
-      await ensureModel(inferenceKind, controller.signal)
+      await ensureModel("audio", controller.signal)
       setState("busy")
       setPhase("busy")
-      setDetail(
-        job.mode === "systemone"
-          ? "Evaluating decision questions locally"
-          : job.mode === "transcribe"
-            ? "Transcribing locally"
-            : job.mode === "speak"
-              ? "Generating speech locally"
-              : "Generating locally",
-      )
-      if (systemOne) {
-        const input = JSON.parse(job.prompt)
-        const engine = models.get("decision")!.engine
-        decisionExecuting = true
-        const output = await engine.systemOne(input, controller.signal, traceStage).finally(() => {
-          decisionExecuting = false
+      setDetail(job.mode === "transcribe" ? "Transcribing locally" : "Generating speech locally")
+      const engine = models.get("audio")!.engine
+      await traceStage("session-create")
+      await traceStage("session-ready")
+      await traceStage("generate", heap())
+      if (job.mode === "transcribe") {
+        const text = await engine.transcribe(decodePCM16(job.audioBase64), {
+          maxNewTokens: job.maxTokens,
+          signal: controller.signal,
         })
-        result = {
-          ok: true,
-          text: JSON.stringify(output),
-          error: "",
-          promptTokens: output.usage.input_tokens,
-          completionTokens: 0,
-        }
-      } else if (inferenceKind === "audio" && job.mode !== "text") {
-        const engine = models.get("audio")!.engine
-        await traceStage("session-create")
-        await traceStage("session-ready")
-        await traceStage("generate", heap())
-        if (job.mode === "transcribe") {
-          const text = await engine.transcribe(decodePCM16(job.audioBase64), {
-            maxNewTokens: job.maxTokens,
-            signal: controller.signal,
-          })
-          controller.signal.throwIfAborted()
-          if (text) await deliverText(text)
-          result = { ok: true, text, error: "", promptTokens: null, completionTokens: null }
-        } else {
-          const generation = engine.speak(job.prompt, {
-            temperature: 0.4,
-            maxAudioFrames: 256,
-            voice: runntimeSpeechVoice(job.voice),
-            signal: controller.signal,
-          })
-          for await (const _chunk of generation) controller.signal.throwIfAborted()
-          const output = await generation.result
-          controller.signal.throwIfAborted()
-          if (output.finishReason === "length")
-            throw new Error("Speech segment exceeded the audio frame budget; use shorter text")
-          result = {
-            ok: true,
-            text: job.prompt,
-            error: "",
-            promptTokens: null,
-            completionTokens: null,
-            audioBase64: wavBase64(output.samples, output.sampleRate),
-          }
-        }
+        controller.signal.throwIfAborted()
+        if (text) transcripts.get(job.requestID)?.(text)
+        result = { ok: true, text, error: "", promptTokens: null, completionTokens: null }
       } else {
-        const engine = models.get("audio")!.engine
-        if (!("generate" in engine)) throw Error("ruNNtime chat route is unavailable")
-        await traceStage("session-create")
-        await traceStage("session-ready")
-        await traceStage("generate", heap())
-        const generation = engine.generate(
-          job.messages ?? [{ role: "user", content: job.prompt }],
-          {
-            maxNewTokens: job.maxTokens,
-            signal: controller.signal,
-          },
-        )
-        for await (const text of generation) {
-          controller.signal.throwIfAborted()
-          await deliverText(text)
-        }
+        const generation = engine.speak(job.prompt, {
+          temperature: 0.4,
+          maxAudioFrames: 256,
+          voice: runntimeSpeechVoice(job.voice),
+          signal: controller.signal,
+        })
+        for await (const _chunk of generation) controller.signal.throwIfAborted()
         const output = await generation.result
         controller.signal.throwIfAborted()
-        if (job.streaming && streamedText !== output.text)
-          throw new Error("ruNNtime stream did not match its final text")
+        if (output.finishReason === "length")
+          throw new Error("Speech segment exceeded the audio frame budget; use shorter text")
         result = {
           ok: true,
-          text: output.text,
+          text: job.prompt,
           error: "",
-          promptTokens: output.inputTokens,
-          completionTokens: output.completionTokens,
-          finishReason: output.finishReason,
+          promptTokens: null,
+          completionTokens: null,
+          audioBase64: wavBase64(output.samples, output.sampleRate),
         }
       }
     } catch (error) {
@@ -1130,10 +973,7 @@ export function createInferenceRuntime(
         !(await worker().demand({}, { signal: ctx.signal })).requested &&
         !active
       ) {
-        await ensureModel(
-          modelKindForInference(needsChat(features()) ? "text" : "systemone"),
-          ctx.signal,
-        )
+        await ensureModel("audio", ctx.signal)
         ready()
       }
       return
@@ -1157,13 +997,9 @@ export function createInferenceRuntime(
           { signal },
         )
         attachPending = false
-        // Let the mailbox select the model if an inference request is already waiting.
-        // Warming chat first would allocate it only to immediately switch to decisions.
+        // Let a queued request load the model against its own deadline.
         if (warm && !(await worker().demand({}, { signal })).requested)
-          await ensureModel(
-            modelKindForInference(needsChat(features()) ? "text" : "systemone"),
-            signal,
-          )
+          await ensureModel("audio", signal)
         nextLoadAttempt = 0
         loadFailures = 0
         autoload = false
@@ -1246,10 +1082,7 @@ export function createInferenceRuntime(
     if (!owner) return load(true)
     nextLoadAttempt = wallNow() + Math.min(30_000, 1_000 * 2 ** Math.min(loadFailures++, 5))
     try {
-      await ensureModel(
-        modelKindForInference(needsChat(features()) ? "text" : "systemone"),
-        ctx.signal,
-      )
+      await ensureModel("audio", ctx.signal)
       nextLoadAttempt = 0
       loadFailures = 0
       ready()
@@ -1359,29 +1192,12 @@ export function createInferenceRuntime(
         recoveryRetry = undefined
         recover(kind)
       }
-      if (
-        owner &&
-        !active &&
-        !initializing &&
-        !switching &&
-        !recovery &&
-        !recoveryRetry &&
-        state() !== "error" &&
-        !models.isTainted() &&
-        ((models.current() === "audio" && !needsChat(features())) ||
-          (models.current() === "decision" && !featureEnabled(features(), "decisions")))
-      ) {
-        await releaseResident()
-      }
       if (state() === "loading") {
-        const [a, b] = await Promise.all([
-          files.status({ signal: serviceSignal() }),
-          files.decisionStatus({ signal: serviceSignal() }),
-        ])
-        if (a.phase === "downloading" || b.phase === "downloading") {
+        const cache = await files.status({ signal: serviceSignal() })
+        if (cache.phase === "downloading") {
           setPhase("downloading")
           setDetail(
-            `Downloading local models · ${Math.floor(((a.downloadedBytes + b.downloadedBytes) / (MODEL_BYTES + DECISION_BYTES)) * 100)}%`,
+            `Downloading Omni · ${Math.floor((cache.downloadedBytes / MODEL_BYTES) * 100)}%`,
           )
         } else setPhase("loading")
       } else if (
@@ -1458,27 +1274,11 @@ export function createInferenceRuntime(
   })
   if (ctx.signal.aborted) end()
   let wasEnabled = false
-  let previous: Features | undefined
   createEffect(() => {
     const settings = features()
     const enabled = usesGPU(settings)
     if (active && !featureEnabled(settings, active.feature))
       active.controller.abort(new Error("Feature turned off"))
-    if (
-      previous &&
-      ((needsChat(previous) && !needsChat(settings)) ||
-        (featureEnabled(previous, "decisions") && !featureEnabled(settings, "decisions")))
-    ) {
-      if (initializing) {
-        loadController?.abort(new Error("Model features turned off"))
-        autoload = enabled
-      }
-      if (
-        (recoveryKind === "audio" && !needsChat(settings)) ||
-        (recoveryKind === "decision" && !featureEnabled(settings, "decisions"))
-      )
-        recoveryController?.abort(new Error("Model features turned off"))
-    }
     if (!enabled) {
       autoload = false
       loadController?.abort(new Error("Local inference turned off"))
@@ -1492,19 +1292,9 @@ export function createInferenceRuntime(
       }
     }
     wasEnabled = enabled
-    previous = settings
   })
   const modelIdentity = () => {
     const kind = resident()
-    if (kind === "decision")
-      return {
-        backend: "d1" as const,
-        repository: DECISION_REPOSITORY,
-        revision: DECISION_REVISION,
-        precision: "Q8",
-        artifacts: artifactIdentity(DECISION_FILES),
-        runtimeRevision: RUNNTIME_REVISION,
-      }
     if (kind === "audio")
       return {
         backend: "runntime" as const,
@@ -1527,7 +1317,6 @@ export function createInferenceRuntime(
     contractStatus,
     modelName: () => {
       const kind = resident()
-      if (kind === "decision") return "d1"
       if (kind === "audio") return "ruNNtime Omni"
       return undefined
     },
@@ -1548,21 +1337,8 @@ export function createInferenceRuntime(
       active?.controller.abort(new Error("Local inference cancelled"))
       cancelLease()
     },
-    canSimulateDeviceLoss: () => {
-      const current = resident()
-      return Boolean(
-        current && state() === "ready" && (models.get("decision") || models.get("audio")),
-      )
-    },
-    simulateDeviceLoss: () => {
-      const audio = models.get("audio")
-      if (audio) audio.loseDevice()
-      else models.get("decision")?.engine.loseDevice()
-    },
-    generate: (prompt: string, signal?: AbortSignal) =>
-      rpc().ask({ prompt, maxTokens: 128, timeoutMs: OMNI_REQUEST_TIMEOUT_MS }, { signal }),
-    decide: (input: DecisionInput, signal?: AbortSignal) => rpc().decide(input, { signal }),
-    systemOne: (input: SystemOneInput, signal?: AbortSignal) => rpc().systemOne(input, { signal }),
+    canSimulateDeviceLoss: () => Boolean(state() === "ready" && models.get("audio")),
+    simulateDeviceLoss: () => models.get("audio")?.loseDevice(),
     speak: (prompt: string, signal?: AbortSignal, route?: ChatRoute) =>
       rpc().speak(
         {

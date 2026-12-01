@@ -303,12 +303,8 @@ export function setupProjects(ctx: Ctx) {
             .catch(() => undefined)
           if (ctx.signal.aborted) return
           if (!catalog) refuse("planning", "Could not load external decision models. Try again.")
-          const builtins = [
-            { kind: "local", title: "Local (D1)" },
-            { kind: "architect", title: "Architect decides" },
-          ] as const
           const options = [
-            ...builtins.map(({ kind, title }) => ({ title, route: { kind } satisfies Route })),
+            { title: "Architect decides", route: { kind: "architect" } satisfies Route },
             ...(catalog?.data ?? [])
               .filter((model) => model.enabled && model.type === "decision")
               .map((model) => ({

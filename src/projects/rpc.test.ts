@@ -174,7 +174,7 @@ test("structured and boolean settings save through the RPC and list back", async
     refusal: "SETTING_INVALID",
   })
   expect(global("decisionModel", null)).toEqual({ ok: true })
-  expect(f.ops.list().globalSettings.decisionModel).toEqual({ kind: "local" })
+  expect(f.ops.list().globalSettings.decisionModel).toEqual({ kind: "architect" })
 })
 
 test("root capacity distinguishes inherited default, explicit unlimited, and clearing", async () => {

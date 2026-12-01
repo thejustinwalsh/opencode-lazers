@@ -52,7 +52,7 @@ export function makeClient(
         }
       if (definition.id === RendererInference.id) {
         const call = (_input: unknown, options: { signal?: AbortSignal }) => infer(options.signal)
-        return { ask: call, settings: call, configure: call }
+        return { speak: call, settings: call, configure: call }
       }
       throw new Error(`Unexpected RPC: ${definition.id}`)
     },

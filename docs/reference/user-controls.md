@@ -54,19 +54,16 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 
 Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
 
-Under **Projects → Decision model**, choose **Local (D1)**, a decision model from OpenCode’s enabled provider catalog, or **Architect decides**. This setting applies to the planning advice for new Architect requests. An external model receives the request text through its provider.
+Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 
 ### Local inference
 
 Local inference starts off. Turn on **Run local models on this device** to use local features, then select the ones you need:
 
-- **Local questions** for local text answers.
-- **System One decisions** for typed local decisions.
-- **Task review** for an advisory check before submission. This option needs System One decisions.
 - **Dictation** for microphone input.
 - **Read aloud** for local speech output.
 
-The section header shows the model's current state. The Omni download uses about 1.6 GB. The D1 download uses about 625 MB. Each model downloads on first use and has a separate cache.
+The section header shows the model's current state. The Omni download uses about 1.6 GB. Both audio features share this model and its cache.
 
 **Keep model loaded** sets how long an idle model stays in GPU memory: **Always**, **1 minute**, **5 minutes**, or **15 minutes**. Turn off local inference to stop local work and release GPU memory. Downloaded models stay on disk until you remove them.
 

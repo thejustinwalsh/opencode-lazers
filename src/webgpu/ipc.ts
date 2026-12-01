@@ -255,7 +255,6 @@ export const ModelFiles = Ipc.define({
       input: Schema.Struct({ generationID: leaseID, generationSequence: leaseSequence }),
     },
     status: { output: CacheStatus },
-    decisionStatus: { output: CacheStatus },
     acquire: { input: LeaseAcquire, output: LeaseGrant },
     reconcileAcquire: {
       input: Schema.Struct({
@@ -266,16 +265,6 @@ export const ModelFiles = Ipc.define({
       output: Schema.Struct({ lease: Schema.NullOr(LeaseGrant) }),
     },
     ensure: { input: LeaseIdentity },
-    decisionEnsure: { input: LeaseIdentity },
-    decisionRead: {
-      input: Schema.Struct({
-        ...LeaseIdentity.fields,
-        id: Schema.String,
-        offset: Schema.Number,
-        length: Schema.Number,
-      }),
-      output: Schema.String,
-    },
     read: {
       input: Schema.Struct({
         ...LeaseIdentity.fields,

@@ -1,14 +1,9 @@
 import tgpu, { type TgpuRoot } from "typegpu"
-import { adapterBufferLimits, D1_MAX_BUFFER_BYTES } from "./device-limits"
-import { createD1Decider, createLfm3Omni, initRunntime, models } from "runntime/zoo"
+import { adapterBufferLimits } from "./device-limits"
+import { createLfm3Omni, initRunntime } from "runntime/zoo"
 import type { Lfm3Omni, RangeSource, WeightCache } from "runntime/zoo"
 import { cachedRange } from "./files-fetch.ts"
-import {
-  DECISION_FILES,
-  MODEL_FILES,
-  LFM3_TOKENIZER_REVISION,
-  LFM3_TOKENIZER_URL,
-} from "./manifest.ts"
+import { MODEL_FILES, LFM3_TOKENIZER_REVISION, LFM3_TOKENIZER_URL } from "./manifest.ts"
 import { CleanupUncertainError } from "./lifecycle.ts"
 
 export type ModelFileID = (typeof MODEL_FILES)[number]["id"]
@@ -57,7 +52,7 @@ function boundedModelRead(read: ModelFileRead, lifetime: AbortSignal): ModelFile
 
 /** Adapts the renderer's verified, lease-protected cache to ruNNtime's public half-open ranges. */
 export function cachedModelRangeSource(
-  id: ModelFileID | (typeof DECISION_FILES)[number]["id"],
+  id: ModelFileID,
   read: ModelFileRead,
   signal: AbortSignal,
 ): RangeSource {
@@ -171,9 +166,9 @@ function destroyAfterFailedLoad(root: TgpuRoot, cause: unknown): never {
   throw cause
 }
 
-async function initializeRoot(signal: AbortSignal, maxBufferBytes?: number): Promise<TgpuRoot> {
+async function initializeRoot(signal: AbortSignal): Promise<TgpuRoot> {
   signal.throwIfAborted()
-  const requiredLimits = await adapterBufferLimits(maxBufferBytes)
+  const requiredLimits = await adapterBufferLimits()
   signal.throwIfAborted()
   const root = await tgpu.init({ device: { optionalFeatures: ["shader-f16"], requiredLimits } })
   try {
@@ -239,36 +234,5 @@ export async function loadRunntimeOmni({ read, signal, onProgress }: LoadOptions
     return destroyAfterFailedLoad(root, error)
   } finally {
     ranges.loaded()
-  }
-}
-
-export async function loadRunntimeDecision({ read, signal, onProgress }: LoadOptions) {
-  const root = await initializeRoot(signal, D1_MAX_BUFFER_BYTES)
-  const ranges = modelRangeLifetime(signal)
-  let tokenizerURL: string | undefined
-  try {
-    signal.throwIfAborted()
-    const tokenizer = await cachedModelRangeSource("tokenizer", read, ranges.signal).read(
-      0,
-      DECISION_FILES[1].bytes,
-    )
-    tokenizerURL = URL.createObjectURL(
-      new Blob([new Uint8Array(tokenizer)], { type: "application/json" }),
-    )
-    const engine = await createD1Decider(
-      {
-        ...models.d1.D1_OMNI_600M.Q8,
-        modelPath: cachedModelRangeSource("weights", read, ranges.signal),
-        tokenizerPath: tokenizerURL,
-      },
-      { signal, onProgress },
-    )
-    return owned(root, engine, ranges.abort)
-  } catch (error) {
-    ranges.abort()
-    return destroyAfterFailedLoad(root, error)
-  } finally {
-    ranges.loaded()
-    if (tokenizerURL) URL.revokeObjectURL(tokenizerURL)
   }
 }

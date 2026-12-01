@@ -7,7 +7,6 @@ import { SystemOneRequest, systemOneClient } from "./system-one.ts"
 import type { SystemOneInput, SystemOneOutput } from "./system-one.ts"
 import { REVIEW_VERSION, reviewChecks, reviewQuestions } from "./review-questions.ts"
 import type { ReviewCheck } from "./review-questions.ts"
-import { DECISION_REVISION } from "./manifest.ts"
 
 const text = z.string().min(1).max(6_000)
 export const TaskReviewInput = z.strictObject({
@@ -28,6 +27,9 @@ export const TaskReviewInput = z.strictObject({
 export type ReviewInput = z.input<typeof TaskReviewInput>
 type ReviewState = z.output<typeof TaskReviewInput>
 type Transport = Parameters<typeof systemOneClient>[0]
+type ReviewTransport = Transport & {
+  model?: { id: string; providerID?: string; revision?: string }
+}
 export interface ReviewStore {
   get(key: string): Promise<unknown>
   set(key: string, value: unknown): Promise<void>
@@ -44,12 +46,12 @@ interface ReviewResult {
   round: number
   maxRounds: number
   fingerprint: string
-  model: { id: "d1-omni-2b"; revision: string }
+  model?: ReviewTransport["model"]
   answers: SystemOneOutput["answers"]
   findings: Finding[]
   focus: Finding | null
   errors: string[]
-  usage: { input_tokens: number | null; output_tokens: 0 }
+  usage: { input_tokens: number | null; output_tokens: number | null }
   next: { action: "revise_or_clarify" | "retry" | "submit"; tool: string; instruction: string }
 }
 interface RecordState extends ReviewProgressionRecord<Finding> {
@@ -71,12 +73,12 @@ const fingerprint = (state: ReviewState) =>
     )
     .digest("hex")
 
-/** One known tool, up to three changed-state rounds; d1 judges, code owns progression. */
+/** One known tool, up to three changed-state rounds; the configured model scores, code owns progression. */
 export class TaskReviewer {
   private readonly running = new Set<string>()
   constructor(
     private readonly store: ReviewStore,
-    private readonly transport: Transport,
+    private readonly transport: ReviewTransport | (() => ReviewTransport),
     private readonly now = Date.now,
   ) {}
 
@@ -100,6 +102,17 @@ export class TaskReviewer {
           tool: "lz-verify-task",
           instruction:
             "Fix these structural errors and call this tool again. Nothing was submitted.",
+        },
+      }
+    const transport = typeof this.transport === "function" ? this.transport() : this.transport
+    if (typeof this.transport === "function" && !transport.model)
+      return {
+        status: "unavailable",
+        next: {
+          action: "submit",
+          tool: "lz-submit-task",
+          instruction:
+            "Continue with Architect review. Choose a decision model in Settings to use automated review.",
         },
       }
     const state = parsed.data
@@ -185,7 +198,7 @@ export class TaskReviewer {
           round: record.round,
           maxRounds: REVIEW_ROUNDS,
           fingerprint: hash,
-          model: { id: "d1-omni-2b", revision: DECISION_REVISION },
+          ...(transport.model ? { model: transport.model } : {}),
           answers: {},
           findings: reviewProgression.limit(checks).map((check) => ({
             ...check,
@@ -193,7 +206,7 @@ export class TaskReviewer {
           })),
           focus: null,
           errors: ["The last verification call was interrupted; the round budget is exhausted."],
-          usage: { input_tokens: null, output_tokens: 0 },
+          usage: { input_tokens: null, output_tokens: null },
           next: {
             action: "submit",
             tool: "lz-submit-task",
@@ -216,7 +229,6 @@ export class TaskReviewer {
       for (const [name, question] of questions) {
         const batch = batches.at(-1)
         const candidate = {
-          model: "d1-omni-2b" as const,
           state: shared,
           questions: { ...(batch?.questions ?? {}), [name]: question },
           timeoutMs: 60_000,
@@ -241,7 +253,7 @@ export class TaskReviewer {
       record.busyUntil = this.now() + 120_000
       await this.store.set(key, record)
       const answers: SystemOneOutput["answers"] = {}
-      const usage = { input_tokens: 0 as number | null, output_tokens: 0 as const }
+      const usage = { input_tokens: 0 as number | null, output_tokens: 0 as number | null }
       const errors: string[] = []
       const deadline = this.now() + 60_000
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
@@ -250,7 +262,7 @@ export class TaskReviewer {
         if (this.now() >= deadline) throw new Error("Task review deadline exceeded")
       }
       try {
-        const client = systemOneClient(this.transport)
+        const client = systemOneClient(transport)
         for (const batch of batches) {
           assertWithinDeadline()
           const remaining = Math.floor(deadline - this.now())
@@ -260,9 +272,17 @@ export class TaskReviewer {
             result = await client.systemOne({ ...batch, timeoutMs: remaining }, { signal: bounded })
           } catch (error) {
             usage.input_tokens = null
+            usage.output_tokens = null
             throw error
           }
-          if (usage.input_tokens !== null) usage.input_tokens += result.usage.input_tokens
+          usage.input_tokens =
+            usage.input_tokens === null || result.usage.input_tokens === null
+              ? null
+              : usage.input_tokens + result.usage.input_tokens
+          usage.output_tokens =
+            usage.output_tokens === null || result.usage.output_tokens === null
+              ? null
+              : usage.output_tokens + result.usage.output_tokens
           assertWithinDeadline()
           Object.assign(answers, result.answers)
         }
@@ -314,7 +334,7 @@ export class TaskReviewer {
         round: record.round,
         maxRounds: REVIEW_ROUNDS,
         fingerprint: hash,
-        model: { id: "d1-omni-2b", revision: DECISION_REVISION },
+        ...(transport.model ? { model: transport.model } : {}),
         answers,
         findings,
         focus,

@@ -9,7 +9,6 @@ const parent = new AbortController()
 const reads: AbortSignal[] = []
 let pending: Promise<PromiseSettledResult<Uint8Array>[]> | undefined
 let paths: { modelPath: RangeSource; projectorPath: RangeSource } | undefined
-let decisionPath: RangeSource | undefined
 let destroyed = 0
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
 mock.module("typegpu", () => ({
@@ -38,16 +37,8 @@ mock.module("runntime/zoo", () => ({
     }
     return { async dispose() {} }
   },
-  createD1Decider: async (config: { modelPath: RangeSource }) => {
-    decisionPath = config.modelPath
-    if (scenario === "d1-unload") return { async dispose() {} }
-    pending = Promise.allSettled(Array.from({ length: 16 }, () => config.modelPath.read(0, 4)))
-    await turn()
-    throw new Error("upload failed")
-  },
 }))
-const { loadRunntimeOmni, loadRunntimeDecision } =
-  await import("../../src/webgpu/runntime-adapter.ts")
+const { loadRunntimeOmni } = await import("../../src/webgpu/runntime-adapter.ts")
 const options = {
   signal: parent.signal,
   read: async (id: string, _offset: number, length: number, signal?: AbortSignal) => {
@@ -72,14 +63,8 @@ try {
     assert.equal(reads.length, 2)
     assert.ok(reads.every((signal) => !signal.aborted))
     await model.dispose()
-  } else if (scenario === "d1-unload") {
-    const model = await loadRunntimeDecision(options)
-    pending = Promise.allSettled(Array.from({ length: 16 }, () => decisionPath!.read(0, 4)))
-    await turn()
-    await model.dispose()
   } else {
-    const load = scenario === "d1-failure" ? loadRunntimeDecision : loadRunntimeOmni
-    await assert.rejects(load(options), /upload failed/)
+    await assert.rejects(loadRunntimeOmni(options), /upload failed/)
   }
   assert.ok(reads.length > 0)
   assert.equal(getEventListeners(parent.signal, "abort").length, 0)
@@ -88,7 +73,7 @@ try {
     "all model and projector reads must retire with their owner",
   )
   const started = reads.length
-  const late = scenario.startsWith("d1-") ? decisionPath! : paths!.projectorPath
+  const late = paths!.projectorPath
   await assert.rejects(late.read(0, 4))
   assert.equal(reads.length, started)
   assert.equal(destroyed, 1)
