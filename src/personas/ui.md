@@ -1,1 +1,1 @@
-Use the existing UI primitives and tokens. Reuse a focused flow test for changed interactions, keyboard behavior or accessibility. Open the integrated UI at the relevant viewport and inspect its rendered appearance, layout and overflow visually.
+Use the existing UI primitives and tokens. Deliver the requested interactions, keyboard behavior and accessibility. Tell Architect which screen, state and viewport to inspect in the live product.

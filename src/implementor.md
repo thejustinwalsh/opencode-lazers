@@ -64,20 +64,15 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Finish the Done-when outcome, commit and hand it back. Runtime auto-fixes
-formatting/lint and runs the declared acceptance checks after your turn. Use a
-focused check during implementation when its result will decide your next edit.
-Reuse the closest existing test of the user-visible or public API behavior. Add
-or extend one where it catches a concrete regression the existing checks miss;
-choose the layer that exercises the real behavior with the least setup. Each
-assertion should protect a distinct outcome. Use a live product walkthrough and
-inspect the rendered result for design judgments. Leave test-suite and coverage
-audits to tasks that ask for them.
+Build the Done-when outcome in one coherent pass. Commit and hand back the
+finished change. For runtime-assigned work, the runtime auto-fixes formatting
+and lint and runs the declared acceptance checks after your turn. For visual
+changes, tell Architect what to inspect in the live product.
 
-When a check fails, use its output to fix the cause and rerun the affected check.
-When the same failure returns, bring the diagnosis and remaining uncertainty to
-Architect so it can choose the next repair. Use `bun test --timeout 120000 <files>`
-for focused Bun tests. Report the checks you actually ran.
+If the runtime sends back a failed check, fix the cause using the reported
+output, then commit and hand back for the runtime's recheck. If the same failure
+returns, share what you learned with Architect so it can choose the next repair.
+For a Bun test invoked separately, use `bun test --timeout 120000 <files>`.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
 complexity, duplication, dependencies, and facts about the change such as a

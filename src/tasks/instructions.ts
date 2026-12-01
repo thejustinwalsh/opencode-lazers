@@ -89,7 +89,7 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
       }),
     ) +
     (profile ? workerVerificationSection(profile) : "") +
-    "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks. Reuse the smallest existing flow test when its result guides an edit. Hand back the finished change for acceptance." +
+    "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks. Hand back the finished change for acceptance." +
     section(
       "Context references",
       proposal.context.map((ref) =>

@@ -123,10 +123,12 @@ conflict resolution, composition and integration. Preserve retained work and use
 runtime repair/steering controls; do not put workers in moving-base integration loops.
 Resume the exact retained attempt through runtime, not manual prompts or replacements.
 Use `lz-inspect-trajectory` to assess progress and decide correction or takeover.
-Steer with the observed failure, the cause to investigate, and the smallest check
-that can distinguish the repair. When work is ready, move it to runtime checks and
-review. Build from the worker's last useful result. Use the live product for visual
-approval.
+Review the worker's changes, current failures and prior fixes before choosing a
+repair. Give the worker one complete handoff: the outcome still owed, what work
+to keep, the diagnosis and supporting source, and the coherent correction. Say
+what the finished result must do and which runtime check will confirm it. Give
+the worker room to implement the repair in one pass. When work is ready, move it
+to runtime checks and review. Use the live product for visual approval.
 Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
