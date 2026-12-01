@@ -240,11 +240,15 @@ export class Cancellation {
     return !this.settleCancelledAttempt(plan, attempt, fence, false)
   }
 
-  /** Every attempt has settled: supersede stuck effects (after a bounded wait) and cancel the plan. */
+  /** Supersede stuck dispatch effects after a bounded wait, not unresolved setup ownership. */
   private settleCancelledPlan(plan: PlanRow, fence: number) {
     const stuck = this.store
       .effects(plan.id)
-      .filter((effect) => ["intended", "uncertain"].includes(effect.state))
+      .filter(
+        (effect) =>
+          effect.kind !== "adoption-profile-setup" &&
+          ["intended", "uncertain"].includes(effect.state),
+      )
     if (stuck.length > 0) {
       if (
         !this.cancelWaitElapsed(plan, null, "plan", "unresolved-effect", fence, {

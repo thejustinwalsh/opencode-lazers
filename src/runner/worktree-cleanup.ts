@@ -21,6 +21,7 @@ import {
 import type { TaskRuntime } from "./runtime.ts"
 import {
   checkSettlementProblem,
+  effectSuperseded,
   errorText,
   isRecord,
   isCommitID,
@@ -181,7 +182,7 @@ export class WorktreeCleanup {
       .some(
         (entry) =>
           entry.kind === "adoption-profile-setup" &&
-          ["intended", "uncertain", "held"].includes(entry.state) &&
+          (["intended", "uncertain", "held"].includes(entry.state) || effectSuperseded(entry)) &&
           JSON.parse(entry.payload).workspace === workspace,
       )
     if (unsettledSetup)

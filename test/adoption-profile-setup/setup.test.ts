@@ -732,8 +732,8 @@ test("cancelled cleanup preserves unsettled combined setup even without authored
         (effect) =>
           effect.kind === "adoption-profile-setup" &&
           JSON.parse(effect.payload).workspace === workspace,
-      )?.state,
-  ).toBe("uncertain")
+      ),
+  ).toMatchObject({ state: "uncertain" })
   expect(f.events).not.toContain(`remove:${workspace}`)
   expect(existsSync(workspace)).toBe(true)
 })
