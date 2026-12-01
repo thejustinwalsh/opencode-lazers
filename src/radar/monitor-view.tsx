@@ -952,6 +952,42 @@ export function RadarMonitorView(props: Props) {
           <div class="lazers-radar-pane-top">
             <div class="lazers-radar-top">
               <PanelStatus ui={Ui} status={status} skeleton="rows" />
+              <Show when={props.data().inventory}>
+                {(inventory) => (
+                  <nav aria-label="Radar inventory pages">
+                    <For each={["sessions", "assignments"] as const}>
+                      {(name) => {
+                        const page = () => inventory()[name]
+                        return (
+                          <span>
+                            {name}: {page().visible} shown
+                            {" · "}
+                            {page().before === "more" ? "more" : page().before} before
+                            {" · "}
+                            {page().after === "more" ? "more" : page().after} after
+                            <button
+                              type="button"
+                              aria-label={`Previous ${name}`}
+                              disabled={!page().before}
+                              onClick={() => page().slide(-40)}
+                            >
+                              Previous
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Next ${name}`}
+                              disabled={!page().after}
+                              onClick={() => page().slide(40)}
+                            >
+                              Next
+                            </button>
+                          </span>
+                        )
+                      }}
+                    </For>
+                  </nav>
+                )}
+              </Show>
               <Show
                 when={
                   props.view !== "map" &&

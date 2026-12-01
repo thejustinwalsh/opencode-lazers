@@ -42,6 +42,17 @@ export type RadarMonitorData = {
   asOf?: number
   connection: "connecting" | "connected" | "reconnecting" | "disconnected"
   selectedSessionID: string | null
+  inventory?: {
+    sessions: InventoryPage
+    assignments: InventoryPage
+  }
+}
+
+type InventoryPage = {
+  visible: number
+  before: number | "more"
+  after: number | "more"
+  slide: (delta: number) => void
 }
 
 export type MonitorSource = {
@@ -250,6 +261,20 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
       ...(failure ? { readError: failure.message } : {}),
       connection,
       selectedSessionID: null,
+      inventory: {
+        sessions: {
+          visible: sessions.items().length,
+          before: sessions.before(),
+          after: sessions.after(),
+          slide: sessions.slide,
+        },
+        assignments: {
+          visible: assignments.items().length,
+          before: assignments.before(),
+          after: assignments.after(),
+          slide: assignments.slide,
+        },
+      },
     }
   })
 }
