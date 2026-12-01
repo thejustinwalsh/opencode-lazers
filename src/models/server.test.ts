@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 import { Agent } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Exit, Schema, Scope } from "effect"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
@@ -974,6 +974,22 @@ test("operator settings require the exact registered live checkout and no native
     directory: root,
     opencodeProjectID: projectID,
   })
+  const otherDirectory = join(root, "other-checkout")
+  mkdirSync(otherDirectory)
+  const otherRepository = new TaskRepository(path, otherDirectory)
+  const other = await registerProject(otherRepository, {
+    directory: otherDirectory,
+    opencodeProjectID: "other-native-project",
+  })
+  otherRepository.close()
+  const otherLive = acquireCore({
+    key: `other-models-operator:${path}`,
+    projectDirectory: otherDirectory,
+    databasePath: path,
+    directory: otherDirectory,
+    ctx: {},
+    create: () => ({ core: {}, dispose: () => {} }),
+  })
   const live = acquireCore({
     key: `models-operator:${path}`,
     projectDirectory: root,
@@ -1003,6 +1019,14 @@ test("operator settings require the exact registered live checkout and no native
       ),
     ).toMatchObject({ type: "not_written", data: { reason: "authorization" } })
     expect(
+      await rejects(
+        methods.configure({
+          operator: { kind: "project", key: other.key, directory: otherDirectory },
+          ...update,
+        }),
+      ),
+    ).toMatchObject({ type: "not_written", data: { reason: "authorization" } })
+    expect(
       await rejects(methods.configure({ operator, sessionID: "ses-native", ...update })),
     ).toMatchObject({ type: "not_written", data: { reason: "validation" } })
     expect(await Effect.runPromise(methods.configure({ operator, ...update }))).toMatchObject({
@@ -1023,6 +1047,7 @@ test("operator settings require the exact registered live checkout and no native
       data: { reason: "authorization" },
     })
   } finally {
+    await otherLive.release()
     await live.release()
     await harness.close()
     repository.close()

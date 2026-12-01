@@ -10,7 +10,8 @@ import type { ModelCandidate } from "./comparison-presentation.ts"
 import type { ModelDecisionOverview } from "./decision-contract.ts"
 import type { ModelPriceSource } from "./price-source-settings.ts"
 import { configurationCost } from "./configuration-cost.ts"
-import type { ConfigurationCost, CostRoute, ObservedMarket } from "./configuration-cost.ts"
+import type { ConfigurationCost, CostRoute } from "./configuration-cost.ts"
+import type { CurrentPricePin } from "./valuation-schema.ts"
 
 /**
  * The inputs of the ranked catalog, as pure functions of the decision overview, the comparison
@@ -52,7 +53,7 @@ export function chartPoints(
   candidates: readonly ModelCandidate[],
   catalog: CatalogNames,
 ): ComparisonChartPoint[] {
-  const marketSource = overview.context.priceIndex.source
+  const marketFor = observedMarketLookup(overview.context)
   const routeByConfiguration = new Map(
     references.map((reference) => [reference.configurationID, reference.estimate.route] as const),
   )
@@ -67,9 +68,50 @@ export function chartPoints(
             route,
           }
         : {}),
-      marketSource,
+      marketSource: route
+        ? (marketFor(route).source ?? "unavailable")
+        : overview.context.priceIndex.source,
     }
   })
+}
+
+type ObservedDecisionMarket = {
+  source: Exclude<ModelDecisionOverview["context"]["priceIndex"]["source"], "unavailable"> | null
+  retrievedAt: string | null
+}
+
+/** Index checkout pins by exact route; never substitute the serving location's quote. */
+function observedMarketLookup(context: ModelDecisionOverview["context"]) {
+  const pins = context.priceIndex.pins
+  const oldest = pins.map((pin) => pin.retrievedAt).toSorted()[0] ?? null
+  const source = context.priceIndex.source
+  const market: ObservedDecisionMarket = {
+    source: source === "unavailable" ? null : source,
+    retrievedAt: oldest,
+  }
+  const pooledMarkets = new Map<string, ObservedDecisionMarket>()
+  const routeKey = (route: CostRoute) =>
+    JSON.stringify([route.providerID, route.modelID, route.variant])
+  for (const project of context.projectPricing ?? [])
+    for (const pin of project.index?.pins ?? []) {
+      if (!pin.route || pin.resolution.route !== "resolved") continue
+      const key = routeKey(pin.route)
+      pooledMarkets.set(key, mergeObservedPin(pin, pooledMarkets.get(key)))
+    }
+  return (route: CostRoute) => pooledMarkets.get(routeKey(route)) ?? market
+}
+
+function mergeObservedPin(
+  pin: CurrentPricePin,
+  previous?: ObservedDecisionMarket,
+): ObservedDecisionMarket {
+  const source = pin.provenance.source === "native-catalog" ? "opencode" : "openrouter"
+  const { retrievedAt } = pin.provenance
+  const older = previous?.retrievedAt ?? retrievedAt
+  return {
+    source: previous && previous.source !== source ? "mixed" : source,
+    retrievedAt: older < retrievedAt ? older : retrievedAt,
+  }
 }
 
 /**
@@ -81,33 +123,11 @@ export function observedCosts(
   overview: ModelDecisionOverview,
   routeOf: (configurationID: string) => CostRoute | undefined = () => undefined,
 ): Map<string, ConfigurationCost> {
-  const pins = overview.context.priceIndex.pins
-  const oldest = pins.map((pin) => pin.retrievedAt).toSorted()[0] ?? null
-  const source = overview.context.priceIndex.source
-  const market: ObservedMarket = {
-    source: source === "unavailable" ? null : source,
-    retrievedAt: oldest,
-  }
+  const marketFor = observedMarketLookup(overview.context)
   const points = new Map(overview.graph.points.map((point) => [point.configurationID, point]))
   const references = new Map(
     (overview.graph.referenceEstimates ?? []).map((item) => [item.configurationID, item]),
   )
-  const pooledMarkets = new Map<string, ObservedMarket>()
-  for (const project of overview.context.projectPricing ?? [])
-    for (const pin of project.index?.pins ?? []) {
-      if (!pin.route || pin.resolution.route !== "resolved") continue
-      const key = JSON.stringify([pin.route.providerID, pin.route.modelID, pin.route.variant])
-      const previous = pooledMarkets.get(key)
-      const source = pin.provenance.source === "native-catalog" ? "opencode" : "openrouter"
-      const retrievedAt = pin.provenance.retrievedAt
-      pooledMarkets.set(key, {
-        source: previous && previous.source !== source ? "mixed" : source,
-        retrievedAt:
-          previous?.retrievedAt && previous.retrievedAt < retrievedAt
-            ? previous.retrievedAt
-            : retrievedAt,
-      })
-    }
   const costs = new Map<string, ConfigurationCost>()
   for (const configurationID of new Set([...points.keys(), ...references.keys()])) {
     const reference = references.get(configurationID)
@@ -121,9 +141,7 @@ export function observedCosts(
         point: points.get(configurationID) ?? null,
         reference: reference?.estimate ?? null,
         tokensPerAcceptedTask: reference?.tokensPerAcceptedTask ?? null,
-        market:
-          pooledMarkets.get(JSON.stringify([route.providerID, route.modelID, route.variant])) ??
-          market,
+        market: marketFor(route),
       }),
     )
   }

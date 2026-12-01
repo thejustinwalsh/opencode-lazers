@@ -161,6 +161,14 @@ test("Dashboard mounts full Models without a session and scopes reads and source
     operator: { kind: "project", key: "models-fixture" },
   })
   expect(host.sourceCalls[0]?.input.sessionID).toBeUndefined()
+  host.reloadOwner()
+  const refresh = root.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+  await until(() => Boolean(refresh && !refresh.disabled), "enabled Refresh")
+  click(refresh)
+  await until(
+    () => host.sourceCalls.some((call) => call.input.force === true),
+    "refresh still targets the same owner after its metadata reloads",
+  )
   click(assignments()!)
   await until(() => assignments()?.getAttribute("aria-selected") === "true", "shared Assignments")
   host.setActive(false)

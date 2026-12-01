@@ -384,6 +384,7 @@ export function harness(
     },
   }
   const [active, setActive] = createSignal(true)
+  const [ownerRevision, setOwnerRevision] = createSignal(0)
   const mounted = options.dashboard
     ? {
         dispose: render(() => {
@@ -419,7 +420,10 @@ export function harness(
               active={active}
               connected={() => true}
               target={() => ({ kind: "all" })}
-              settingsOwner={() => ({ operator, projectID: PROJECT.id })}
+              settingsOwner={() => {
+                ownerRevision()
+                return { operator: { ...operator }, projectID: PROJECT.id }
+              }}
               prefs={prefs}
               save={(patch) => setPrefs((previous) => ({ ...previous, ...patch }))}
               openTrajectory={(target) =>
@@ -440,6 +444,7 @@ export function harness(
     trajectories,
     agentSettings,
     setActive,
+    reloadOwner: () => setOwnerRevision((revision) => revision + 1),
     openCount: () => known.size,
     /** How many frames were answered as backfilling. */
     heldFrames: () => heldFrames,

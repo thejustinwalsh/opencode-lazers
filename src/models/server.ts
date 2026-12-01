@@ -485,6 +485,7 @@ export function registerModelsServer(
       open: (request) =>
         lease.openView(projectDirectory, StoredDecisionViewRequestSchema.parse(request)),
       release: (viewID) => lease.releaseView(viewID),
+      refreshPricePolicy: () => pricePolicyProjection.refresh(),
       refreshHostAgents: (agentID) => {
         void refreshHostAgents()
         if (agentID)

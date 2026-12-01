@@ -5,6 +5,7 @@ import { Streams } from "../streams/contract.ts"
 import { rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import type { TaskTrajectoryRequest } from "../tasks/panel.tsx"
 import type { ModelsBinding, ModelsSource } from "./models-binding.ts"
+import { modelsSourceKey } from "./models-binding.ts"
 import { createModelsConnection } from "./models-session-connection.ts"
 import type { ModelsPreference } from "./panel-shared.ts"
 import { createMemo, onCleanup } from "solid-js"
@@ -47,19 +48,26 @@ function projectTransport(client: OpenCodeClient, signal: AbortSignal, target: O
 export function createDashboardModelsBinding(options: DashboardModelsOptions): ModelsBinding {
   const disposal = new AbortController()
   onCleanup(() => disposal.abort())
-  const current = createMemo(() => {
-    const owner = options.settingsOwner()
-    if (!owner) return undefined
-    return {
-      client: unwrap(options.client()),
-      server: owner.operator.key,
-      projectID: owner.projectID,
-      project: owner.operator.directory,
-      directory: owner.operator.directory,
-      comparisonTarget: options.target(),
-      operator: owner.operator,
-    }
-  })
+  const current = createMemo(
+    () => {
+      const owner = options.settingsOwner()
+      if (!owner) return undefined
+      return {
+        client: unwrap(options.client()),
+        server: owner.operator.key,
+        projectID: owner.projectID,
+        project: owner.operator.directory,
+        directory: owner.operator.directory,
+        comparisonTarget: options.target(),
+        operator: owner.operator,
+      }
+    },
+    undefined,
+    {
+      equals: (left, right) =>
+        left?.client === right?.client && modelsSourceKey(left) === modelsSourceKey(right),
+    },
+  )
   return {
     current,
     ready: options.active,
@@ -79,12 +87,18 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
         comparisonStreams: projectTransport(source.client, signal, owner.comparisonTarget),
       })
       // Operator actions validate the current loaded owner before routing to the native location.
-      const authorized = <T>(action: () => Promise<T>) =>
-        options.dashboard.navigation.withOwner(owner.operator, () => {
-          signal.throwIfAborted()
-          if (current() !== owner) throw new Error("Models settings owner changed.")
+      const assertCurrent = () => {
+        signal.throwIfAborted()
+        if (!options.active() || current() !== owner)
+          throw new Error("Models settings owner changed.")
+      }
+      const authorized = async <T>(action: () => Promise<T>) => {
+        assertCurrent()
+        return options.dashboard.navigation.withOwner(owner.operator, () => {
+          assertCurrent()
           return action()
         })
+      }
       const { transport } = connection
       return {
         ...connection,

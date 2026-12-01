@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test"
-import {
-  pooledDecisionViewParts,
-  type ModelDecisionPriceState,
-} from "../../src/models/decision-read.ts"
+import type { ModelDecisionPriceState } from "../../src/models/decision-read.ts"
+import { pooledDecisionViewParts } from "../../src/models/decision-pool.ts"
 import { ModelDecisionReadInputSchema } from "../../src/models/decision-contract.ts"
 import type { CurrentPricePin } from "../../src/models/valuation-schema.ts"
 import { modelConfigurationID } from "../../src/models/model-identity.ts"

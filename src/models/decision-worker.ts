@@ -1,5 +1,6 @@
 import { parentPort, workerData } from "node:worker_threads"
-import { createModelDecisionReader, pooledDecisionViewParts } from "./decision-read.ts"
+import { createModelDecisionReader } from "./decision-read.ts"
+import { pooledDecisionViewParts } from "./decision-pool.ts"
 import { defaultModelPriceSourcePolicy } from "./price-source-settings.ts"
 import { storedModelPriceSourcePolicy } from "./price-source-projection.ts"
 import { observationRevisionStamp } from "../core/stamp-gate.ts"

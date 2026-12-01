@@ -17,6 +17,19 @@ export type ModelsSource = {
   comparisonTarget?: OperatorTarget
 }
 
+export function modelsSourceKey(source: ModelsSource | undefined) {
+  return source
+    ? JSON.stringify([
+        source.server,
+        source.projectID,
+        source.project,
+        source.session,
+        source.directory,
+        source.comparisonTarget ?? null,
+      ])
+    : ""
+}
+
 export type ModelsConnection = {
   streams: StreamsTransport
   comparisonStreams?: StreamsTransport

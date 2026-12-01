@@ -232,7 +232,6 @@ function SessionModelPanel(
 }
 
 /** Complete Models UI for a Dashboard host; it supplies explicit scope and stable preferences. */
-// fallow-ignore-next-line unused-export -- consumed by LZ333
 export function DashboardModelsPanel(
   props: DashboardModelsOptions & {
     ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">

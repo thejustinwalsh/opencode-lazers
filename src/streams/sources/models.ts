@@ -4,6 +4,7 @@ import { WorkerPersona } from "../../runner/schema.ts"
 import {
   openDecisionViewFor,
   refreshHostAgentsFor,
+  refreshOperatorPricePolicy,
   releaseDecisionViewFor,
 } from "../../models/decision-view-registry.ts"
 import { DecisionViewRequestSchema } from "../../models/decision-view-build.ts"
@@ -373,7 +374,10 @@ export const modelPricePolicySource = defineSource({
   count: { exact: "scan" },
   async authorize(input: ModelPricePolicyFilter, context) {
     const checked = await scoped(input, context, "lz-get-model-settings")
-    if (!context.operatorScope) await refreshModelPriceSourcePolicyFor(checked.projectDirectory)
+    const operator = context.operatorScope
+    if (!operator) await refreshModelPriceSourcePolicyFor(checked.projectDirectory)
+    else if (operator.directories.length === 1)
+      await refreshOperatorPricePolicy(operator.directories[0]!, operator.coverage.datastore.id)
     return checked
   },
   filter(input: ModelPricePolicyFilter) {

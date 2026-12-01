@@ -1,13 +1,5 @@
-import { Streams } from "../streams/contract.ts"
 import { pricesLabel } from "./prices-label.ts"
-import {
-  createStream,
-  readWindow,
-  rpcStreamsTransport,
-  type GuiStream,
-  type StreamsRpc,
-} from "../streams/gui.ts"
-import { taskScheduleRef } from "../streams/sources/tasks-ref.ts"
+import { createStream, readWindow, type GuiStream } from "../streams/gui.ts"
 import {
   MODEL_ASSIGNMENTS_WINDOW,
   modelAssignmentsRef,
@@ -19,13 +11,10 @@ import {
   modelPricePolicyRef,
   modelViewRef,
 } from "../streams/sources/models-ref.ts"
-import { trajectoryEffortRef } from "../trajectory-panel/streams.ts"
-import { summaryOf } from "../tasks/summary-row.ts"
 import { createKeyed } from "@opencode/plugin/gui"
 import { createPanelStatus } from "../panel-status.tsx"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import type { Accessor, JSX } from "solid-js"
-import { Models } from "./contract.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
 import { isAgentSubject } from "./agent-ids.ts"
 import type { ModelMappingSubject as WorkerPersona } from "./agent-ids.ts"
@@ -70,15 +59,10 @@ import {
   decisionStatus as statusOfContext,
   emptyModelDecisionFilters,
 } from "./comparison-state.ts"
-import type {
-  ModelComparisonPanelData,
-  ModelComparisonTransport,
-  ModelDecisionStatus,
-} from "./comparison-state.ts"
+import type { ModelComparisonPanelData, ModelDecisionStatus } from "./comparison-state.ts"
 import type { DecisionInspectionFacts } from "./decision-read.ts"
 import type { DecisionViewBenchmark, DecisionViewSource } from "./decision-view-build.ts"
-import { readTaskDetail } from "../tasks/detail-read.ts"
-import type { TaskTrajectoryOpener, TaskTrajectoryRequest } from "../tasks/panel.tsx"
+import type { TaskTrajectoryRequest } from "../tasks/panel.tsx"
 import {
   boundedModelLabel,
   currentMarketEstimateSummary,
@@ -87,10 +71,11 @@ import {
   routeLabel,
   selectedModelFacts,
 } from "./comparison-presentation.ts"
-import { READ_DEADLINE_MS, withReadDeadline } from "./read-deadline.ts"
+import { READ_DEADLINE_MS } from "./read-deadline.ts"
 import { marketSummarySource, modelPersonaLabels, modelTaskKindLabels } from "./panel-shared.ts"
 import type { ModelsContext, Tab } from "./panel-shared.ts"
 import type { ModelsBinding, ModelsConnection } from "./models-binding.ts"
+import { modelsSourceKey } from "./models-binding.ts"
 
 type ModelsProps = { ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">; binding: ModelsBinding }
 
@@ -184,18 +169,7 @@ export function createModelsController(props: ModelsProps) {
       selectedConfigurationID: selection.selectedConfigurationID,
     }),
   )
-  const keyOf = (value: ReturnType<typeof current>) =>
-    value
-      ? JSON.stringify([
-          value.server,
-          value.projectID,
-          value.project,
-          value.session,
-          value.directory,
-          value.comparisonTarget ?? null,
-        ])
-      : ""
-  const expectedKey = () => keyOf(current())
+  const expectedKey = () => modelsSourceKey(current())
 
   onCleanup(() => {
     assignmentPickerRequest++
@@ -603,7 +577,7 @@ export function createModelsController(props: ModelsProps) {
   /** What the panel shows: the state's selections and reads, with the streams' data beside them. */
   const visible = createMemo(() => {
     const panel = data()
-    if (!panel.key || panel.key !== expectedKey()) return undefined
+    if (!binding.ready() || !panel.key || panel.key !== expectedKey()) return undefined
     const contributors = contributorRows()
     return {
       ...panel,
@@ -1219,6 +1193,16 @@ export function createModelsController(props: ModelsProps) {
   }
   let lastAssignmentDraftKey = ""
   let lastAssignmentDraftClient: NonNullable<ReturnType<typeof current>>["client"] | undefined
+  let assignmentOwnerKey = ""
+  let assignmentOwnerClient: typeof lastAssignmentDraftClient
+  createEffect(() => {
+    const key = expectedKey()
+    const client = current()?.client
+    if (key === assignmentOwnerKey && client === assignmentOwnerClient) return
+    assignmentOwnerKey = key
+    assignmentOwnerClient = client
+    setAssignmentPrefill(undefined)
+  })
   createEffect(
     on(
       () => prefs().assignmentAgentID,
@@ -1230,40 +1214,46 @@ export function createModelsController(props: ModelsProps) {
       },
     ),
   )
-  createEffect(() => {
+  const assignmentDraft = () => {
     const panel = visible()
     const persona = assignmentPersona()
     const scope = assignmentScope()
     const setting = assignmentSettings()
     const prefill = assignmentPrefill()
-    const source = current()
-    if (!panel?.settings || !persona || !setting) {
-      // A hidden Dashboard tab closes its leases without abandoning its unsaved draft.
-      if (!source?.comparisonTarget || source.client !== lastAssignmentDraftClient)
-        lastAssignmentDraftKey = ""
-      return
-    }
+    const native = assignmentNative()
+    if (!panel?.settings || !persona || !setting) return undefined
     const layer = setting.layers[scope]
-    const carried = !assignmentNative() && prefill?.persona === persona ? prefill : undefined
-    const key = JSON.stringify([
-      panel.key,
-      panel.settings.taskID,
-      persona,
-      assignmentNative(),
-      scope,
-      layer?.revision,
-      carried?.version,
-    ])
-    if (key === lastAssignmentDraftKey && source?.client === lastAssignmentDraftClient) return
-    lastAssignmentDraftKey = key
-    lastAssignmentDraftClient = source?.client
-    setAssignmentRoute(
-      carried?.route ?? {
+    const carried = !native && prefill?.persona === persona ? prefill : undefined
+    return {
+      key: JSON.stringify([
+        panel.key,
+        panel.settings.taskID,
+        persona,
+        native,
+        scope,
+        layer?.revision,
+        carried?.version,
+      ]),
+      route: carried?.route ?? {
         providerID: layer?.route?.providerID ?? "",
         id: layer?.route?.id ?? "",
         variant: layer?.route?.variant ?? "",
       },
-    )
+    }
+  }
+  createEffect(() => {
+    const source = current()
+    const draft = assignmentDraft()
+    const sameClient = source?.client === lastAssignmentDraftClient
+    if (!draft) {
+      // A hidden Dashboard tab closes its leases without abandoning its unsaved draft.
+      if (!source?.comparisonTarget || !sameClient) lastAssignmentDraftKey = ""
+      return
+    }
+    if (draft.key === lastAssignmentDraftKey && sameClient) return
+    lastAssignmentDraftKey = draft.key
+    lastAssignmentDraftClient = source?.client
+    setAssignmentRoute(draft.route)
   })
   const assignmentDirty = () => {
     const draft = assignmentRoute()

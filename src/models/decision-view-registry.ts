@@ -11,6 +11,7 @@ type Opener = {
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
   refreshHostAgents?(agentID?: string): void
+  refreshPricePolicy?(): Promise<void>
 }
 const key = Symbol.for("lazers.models.decisionViewOpeners.v1")
 const host = globalThis as typeof globalThis & { [key]?: Map<string, Opener[]> }
@@ -68,4 +69,9 @@ export function refreshHostAgentsFor(
   datastoreID?: string,
 ) {
   findOpener(projectDirectory, datastoreID)?.refreshHostAgents?.(agentID)
+}
+
+/** Refresh an exact live operator checkout's stored policy without booting a location. */
+export function refreshOperatorPricePolicy(projectDirectory: string, datastoreID: string) {
+  return findOpener(projectDirectory, datastoreID)?.refreshPricePolicy?.()
 }
