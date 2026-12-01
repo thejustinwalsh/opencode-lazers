@@ -1,4 +1,5 @@
 import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
+import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
@@ -492,6 +493,7 @@ export default Plugin.define({
       yield* sectionEffect("setup:LocalInference", () =>
         registerLocalInference(ctx, undefined, core.inferenceBroker).pipe(Effect.orDie),
       )
+      yield* sectionEffect("setup:DecideTool", () => registerDecisionTool(ctx, decisionModels))
       yield* sectionEffect("setup:TaskReview", () =>
         registerConfiguredTaskReview(ctx, decisionModels),
       )

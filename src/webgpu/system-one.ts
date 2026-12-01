@@ -26,22 +26,31 @@ const question = z.discriminatedUnion("type", [
     criteria: z.array(content).min(2).max(10),
   }),
 ])
+const decisionFields = {
+  state: content.describe("Relevant facts or a short excerpt shared by all questions."),
+  questions: z
+    .record(z.string().min(1).max(100), question)
+    .refine(
+      (value) => Object.keys(value).length >= 1 && Object.keys(value).length <= 16,
+      "Use 1–16 questions",
+    )
+    .describe("Independent questions keyed by the observation each one should return."),
+}
+
+const withinEnvelope = (value: unknown) =>
+  JSON.stringify(value).length <= SYSTEM_ONE_TRANSPORT_MAX_CHARS
+const envelopeError = `System One serialized transport envelope exceeds ${SYSTEM_ONE_TRANSPORT_MAX_CHARS} characters`
+
+export const DecisionToolInput = z
+  .strictObject(decisionFields)
+  .refine(withinEnvelope, envelopeError)
 export const SystemOneRequest = z
   .strictObject({
+    ...decisionFields,
     model: z.string().optional(),
-    state: content,
-    questions: z
-      .record(z.string().min(1).max(100), question)
-      .refine(
-        (value) => Object.keys(value).length >= 1 && Object.keys(value).length <= 16,
-        "Use 1–16 questions",
-      ),
     timeoutMs: z.int().min(1_000).max(120_000).default(60_000),
   })
-  .refine(
-    (value) => JSON.stringify(value).length <= SYSTEM_ONE_TRANSPORT_MAX_CHARS,
-    `System One serialized transport envelope exceeds ${SYSTEM_ONE_TRANSPORT_MAX_CHARS} characters`,
-  )
+  .refine(withinEnvelope, envelopeError)
 export type SystemOneInput = z.input<typeof SystemOneRequest>
 export type SystemOneQuestion = z.infer<typeof question>
 const probability = z.number().min(0).max(1)
