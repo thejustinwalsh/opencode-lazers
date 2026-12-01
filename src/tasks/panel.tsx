@@ -421,6 +421,7 @@ function TaskPanel(
     return value &&
       value.session === props.session.id &&
       value.server === props.session.server.id &&
+      value.client === props.session.server.client &&
       value.directory === props.session.directory &&
       !scope.loading
       ? value
@@ -482,6 +483,7 @@ function TaskPanel(
       detailScroll: selectedID === prefs().selectedID ? prefs().detailScroll : 0,
     }),
   )
+  let connectionSignal: AbortSignal | undefined
   onCleanup(() => {
     state.close()
     feedback.reset("")
@@ -508,6 +510,7 @@ function TaskPanel(
       const rpc = () => props.session.server.client.rpc(Tasks)
       const location = { directory: value.project }
       const streams = new AbortController()
+      connectionSignal = streams.signal
       const transport = rpcStreamsTransport(
         () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
         streams.signal,
@@ -583,6 +586,7 @@ function TaskPanel(
       onCleanup(() => {
         state.close()
         streams.abort()
+        if (connectionSignal === streams.signal) connectionSignal = undefined
         setList(undefined)
         setFacts(undefined)
       })
@@ -655,26 +659,38 @@ function TaskPanel(
     return own?.taskID === selectedID ? own : listRows().find((row) => row.taskID === selectedID)
   }
   const openPrerequisitePlan = async (planID: string) => {
+    const signal = connectionSignal
+    if (!signal || signal.aborted) return
     const first = await firstTaskOfPlan(planID)
-    if (first) chooseTask(first)
+    if (first && !signal.aborted && connectionSignal === signal) chooseTask(first)
   }
   /** The first step of a plan: a one-shot read of its tasks in plan order. */
   const firstTaskOfPlan = (planID: string) =>
     new Promise<string | undefined>((resolve) => {
       const value = current()
-      if (!value) return resolve(undefined)
+      const connection = connectionSignal
+      if (!value || !connection || connection.aborted) return resolve(undefined)
+      const scope = prefs().scope
       createRoot((dispose) => {
+        const signal = AbortSignal.any([connection, AbortSignal.timeout(10_000)])
+        const finish = (taskID?: string) => {
+          signal.removeEventListener("abort", aborted)
+          dispose()
+          resolve(taskID)
+        }
+        const aborted = () => finish()
+        signal.addEventListener("abort", aborted, { once: true })
         const stream = createStream(
           rpcStreamsTransport(
-            () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
-            AbortSignal.timeout(10_000),
+            () => value.client.rpc(Streams) as unknown as StreamsRpc,
+            signal,
             { location: { directory: value.project } },
           ),
           taskScheduleRef,
           () => ({
             filter: {
               project: value.project,
-              scope: { kind: prefs().scope, sessionID: value.session },
+              scope: { kind: scope, sessionID: value.session },
               planID,
               state: "all" as const,
               includeRetired: true,
@@ -686,8 +702,7 @@ function TaskPanel(
         createEffect(() => {
           if (!stream.loaded() && !stream.error()) return
           const [first] = stream.items()
-          resolve(first ? String(first.task_id) : undefined)
-          dispose()
+          finish(first ? String(first.task_id) : undefined)
         })
       })
     })
