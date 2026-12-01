@@ -28,6 +28,7 @@ let mountAgents: typeof import("./agents-entry.tsx").mountAgents
 let mountTrajectory: typeof import("./trajectory-entry.ts").mountTrajectory
 let mountAttempts: typeof import("./attempts-entry.tsx").mountAttempts
 let mountSelectedProject: typeof import("./selected-entry.tsx").mountSelectedProject
+let mountProjectPicker: typeof import("./selected-entry.tsx").mountProjectPicker
 beforeAll(async () => {
   for (const name of globals) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
@@ -125,8 +126,9 @@ beforeAll(async () => {
       rolldownOptions: { output: { codeSplitting: false } },
     },
   })
-  mountSelectedProject = (await import(pathToFileURL(`${outDir}/selected.js`).href))
-    .mountSelectedProject
+  const selected = await import(pathToFileURL(`${outDir}/selected.js`).href)
+  mountSelectedProject = selected.mountSelectedProject
+  mountProjectPicker = selected.mountProjectPicker
 })
 
 test("agent supplement retains a conflicted draft for retry and clear", async () => {
@@ -384,6 +386,23 @@ test("an unfinished attempt index does not claim that no history exists", async 
   expect(root.textContent).toContain("Indexing earlier attempts")
   expect(root.textContent).not.toContain("No recorded attempts")
   ui.dispose()
+})
+
+test("project picker exposes CSS-safe values and preserves the exact server and session key", () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const ui = mountProjectPicker(root as never)
+  try {
+    const picker = root.querySelector("select")!
+    const values = [...picker.options].map((option) => option.value)
+    expect(values).toEqual(["local%0Ases_shared", "remote%22server%0Ases_shared"])
+    picker.value = values[1]!
+    picker.dispatchEvent(new dom.Event("change", { bubbles: true }))
+    expect(ui.selected()).toBe('remote"server\nses_shared')
+  } finally {
+    ui.dispose()
+    root.remove()
+  }
 })
 
 test("selected setup summary uses canonical project and dated historical proof", async () => {

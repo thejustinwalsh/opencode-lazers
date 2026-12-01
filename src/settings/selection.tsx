@@ -20,12 +20,14 @@ export function setupSettingsSelection(ctx: Ctx) {
           <Show when={ctx.sessions.list().length}>
             <Ui.Select
               label="Settings project session"
-              value={session()?.key ?? ""}
+              placeholder="Select a session"
+              value={encodeURIComponent(session()?.key ?? "") || undefined}
               options={ctx.sessions.list().map((item) => ({
-                value: item.key,
+                // OpenCode's Select uses the option value in a CSS selector.
+                value: encodeURIComponent(item.key),
                 label: `${item.server.id} · ${item.location?.directory ?? "location unavailable"}`,
               }))}
-              onChange={setKey}
+              onChange={(value) => setKey(decodeURIComponent(value))}
             />
           </Show>
         </Ui.SettingsRow>

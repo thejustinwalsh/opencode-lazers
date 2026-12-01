@@ -1,7 +1,47 @@
+import { createComponent, type JSX } from "solid-js"
 import { render } from "solid-js/web"
+import { PluginContext } from "../../node_modules/@opencode/plugin/dist/gui/internal.js"
 import { SelectedProject } from "../../src/settings/selected-project.tsx"
+import { setupSettingsSelection } from "../../src/settings/selection.tsx"
 import { projectSetupColumns } from "../../src/streams/sources/projects-ref.ts"
 import { frameSize, writeFrame } from "../../src/streams/frame.ts"
+
+export function mountProjectPicker(root: HTMLElement) {
+  const sessions = ["local", 'remote"server'].map((id) => ({
+    key: `${id}\nses_shared`,
+    server: { id },
+  }))
+  const ctx = {
+    sessions: { list: () => sessions, current: () => undefined },
+    ui: {
+      SettingsSection: (props: { children: JSX.Element }) => <section>{props.children}</section>,
+      SettingsRow: (props: { children: JSX.Element }) => <div>{props.children}</div>,
+      Select: (props: {
+        options: { value: string; label: string }[]
+        onChange(value: string): void
+      }) => (
+        <select onChange={(event) => props.onChange(event.currentTarget.value)}>
+          {props.options.map((option) => (
+            <option value={option.value}>{option.label}</option>
+          ))}
+        </select>
+      ),
+    },
+  }
+  let picker!: ReturnType<typeof setupSettingsSelection>
+  const dispose = render(
+    () =>
+      createComponent(PluginContext.Provider, {
+        value: ctx as never,
+        get children() {
+          picker = setupSettingsSelection(ctx as never)
+          return <picker.Selector />
+        },
+      }),
+    root,
+  )
+  return { dispose, selected: () => picker.session()?.key }
+}
 
 export function mountSelectedProject(root: HTMLElement, summary: Record<string, unknown>) {
   let seq = 0
