@@ -146,13 +146,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
       { comparisonID: comparison.identity.comparisonID },
       signal,
     )
-    const fact = findings.find((row) => row.location.source.path === complexityFile)!
+    const fact = findings.find(
+      (row) =>
+        row.provider === "tree-sitter-typescript" && row.rule === "typescript.export-removed",
+    )!
     expect(fact).toBeDefined()
     const clone = findings.find((row) => row.provider === "jscpd")!
     const related = clone.related.find(({ source }) => source.path === existingCopy)!
     const findingSession = new ReviewSession(transport, comparison, signal)
     await findingSession.load()
-    await findingSession.ensureSource(complexityFile)
+    await findingSession.ensureSource(fact.location.source.path)
     findingSession.setFindings(findings)
     expect(findingSession.file(existingCopy)).toBeUndefined()
     expect(
@@ -194,7 +197,7 @@ describe("registered reading experience in Pierre shadow roots", () => {
     items.push(
       ...findingSession
         .currentItems()
-        .filter((item) => [complexityFile, existingCopy].includes(item.id)),
+        .filter((item) => [fact.location.source.path, existingCopy].includes(item.id)),
     )
     let selectedFinding: string | undefined
 
@@ -245,11 +248,19 @@ describe("registered reading experience in Pierre shadow roots", () => {
       const rendered = view.getRenderedItems()
       expect(rendered.map((item) => item.id)).toEqual(items.map((item) => item.id))
       const findingButton = rendered
-        .find((item) => item.id === complexityFile)
+        .find((item) => item.id === fact.location.source.path)
         ?.element?.querySelector<HTMLButtonElement>("button.lz-review-section-button")
-      expect(findingButton?.textContent).toContain("cccc · complexity.increased")
+      expect(findingButton?.textContent).toContain(
+        "tree-sitter-typescript · typescript.export-removed",
+      )
       findingButton?.click()
       expect(selectedFinding).toBe(fact.id)
+      expect(fact.location.source).toMatchObject({
+        comparisonID: comparison.identity.comparisonID,
+        side: "base",
+        path: "src/index.ts",
+      })
+      expect(fact.location.range?.startLine).toBeGreaterThan(0)
       const context = rendered.find((item) => item.id === existingCopy)?.element?.shadowRoot
       expect(
         context?.querySelector('[data-line][data-line-type="context"]')?.textContent,
@@ -262,6 +273,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
       const created = rendered.find((item) => item.id === "src/created.ts")!.element.shadowRoot!
       const deleted = rendered.find((item) => item.id === "src/deleted.ts")!.element.shadowRoot!
       const lineFallback = rendered.find((item) => item.id === fallbackPath)!.element
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (
+          structural
+            .querySelector("[data-line] span")
+            ?.getAttribute("style")
+            ?.includes("var(--syntax-")
+        )
+          break
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
       expect(structural.querySelectorAll("[data-diff-span]").length).toBeGreaterThan(0)
       expect(structural.querySelectorAll('[data-line-type="context"]').length).toBeGreaterThan(0)
       expect(created.querySelectorAll("[data-diff-span]")).toHaveLength(0)

@@ -20,7 +20,10 @@ export const existingCopy = "src/copy-a.ts"
 export const addedCopy = "src/copy-c.ts"
 export const complexityFile = "src/shipping.ts"
 
-export async function createShippedFindingFixture(resources: CodeReviewFixtureResources) {
+export async function createShippedFindingFixture(
+  resources: CodeReviewFixtureResources,
+  options: { overflowChanged?: boolean; wideInventory?: boolean } = {},
+) {
   const fixture = makeCodeReviewFixture(resources)
   const root = fixture.projectDirectory
   const put = (path: string, source: string) => writeFileSync(join(root, path), source)
@@ -41,6 +44,26 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
   put(existingCopy, clone)
   put("src/copy-b.ts", clone)
   put("src/config.ts", "export const region = 'eu'\n")
+  put(
+    "package.json",
+    JSON.stringify({ name: "@fixture/review", exports: { ".": "./src/index.ts" } }),
+  )
+  put(
+    "src/index.ts",
+    [
+      "export const legacy = 1",
+      "export function stable(value: number): number { return value }",
+      "",
+    ].join("\n"),
+  )
+  put("src/index.test.ts", "test('stable export', () => { expect(true).toBe(true) })\n")
+  put("src/shipping.test.ts", "test('shipping', () => { expect(shipping(1)).toBe(1) })\n")
+  for (let index = 0; index < (options.wideInventory ? 1_030 : 55); index++)
+    put(
+      `src/unchanged-${String(index).padStart(2, "0")}.ts`,
+      `export const value${index} = ${index}\n`,
+    )
+  put("src/z-late.ts", "export function shipping(value: number): number { return value }\n")
   const inlineMarker = "// gitleaks:allow\n"
   const unchanged = "const stable = 1\nconst alsoStable = 2\nconst stillStable = 3\n"
   put("src/inline.ts", `${inlineMarker}const obsolete = 0\n${unchanged}`)
@@ -50,6 +73,7 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
   put(
     complexityFile,
     [
+      "/** Shipping value number returns value. */",
       prefix.trimEnd(),
       ...Array.from(
         { length: 24 },
@@ -60,9 +84,29 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
       "",
     ].join("\n"),
   )
+  put(
+    "src/index.ts",
+    [
+      "export const current = 1",
+      "export function stable(value: string): string { return value }",
+      "",
+    ].join("\n"),
+  )
+  put("src/shipping.test.ts", "test('shipping', () => { expect(shipping(1)).toBeTruthy() })\n")
+  put(
+    "src/z-late.ts",
+    "/** Shipping value number returns value. */\nexport function shipping(value: number): number { return value }\n",
+  )
+  put("src/index.test.ts", "test('stable export', () => { expect(true).toBe(true) })\n")
   put(addedCopy, clone)
   put("src/config.ts", `export const region = 'eu'\nexport const key = '${secretCanary}'\n`)
   put("src/inline.ts", `${inlineMarker}${unchanged}${inlineMarker}`)
+  if (options.overflowChanged)
+    for (let index = 0; index < 51; index++)
+      put(
+        `src/overflow-${String(index).padStart(2, "0")}.ts`,
+        `export const added${index} = ${index}\n`,
+      )
   git(root, "add", ".")
   git(root, "commit", "-m", "findings head")
   const head = git(root, "rev-parse", "HEAD")

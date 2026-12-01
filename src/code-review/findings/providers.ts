@@ -16,6 +16,13 @@ import {
   analyzeTypeScriptSurfaceComparison,
   TYPESCRIPT_SURFACE_TOOL,
 } from "../providers/typescript/index.ts"
+import { analyzeTestCommentFacts } from "../providers/test-comment/provider.ts"
+import {
+  TEST_COMMENT_TOOL,
+  TEST_COMMENT_PROVIDER_VERSION,
+  type TestCommentSourceIdentity,
+  type TestCommentSourcePair,
+} from "../providers/test-comment/contract.ts"
 
 type Draft = Omit<ReviewFinding, "provider" | "version" | "id">
 export type FindingBatch = {
@@ -282,22 +289,36 @@ const typescriptSurface: FindingProvider = {
   version: TYPESCRIPT_SURFACE_TOOL.version,
   async read(inventory, signal) {
     const { comparisonID, baseRevision, headRevision } = inventory.comparison.identity
+    const read = inventory.reader()
     const paths = {
       base: inventory.paths("base", false),
       head: inventory.paths("head", false),
     }
+    const validIdentity = (id: string, side: "base" | "head", revision: string) =>
+      id === comparisonID &&
+      Boolean(revision) &&
+      (side === "base" ? revision === baseRevision : revision === headRevision)
     const result = await analyzeTypeScriptSurfaceComparison(
       {
         readComparison: async () =>
           baseRevision && headRevision ? { comparisonID, baseRevision, headRevision } : undefined,
         readInventory: async (id, side) => ({
-          comparisonID: id,
+          comparisonID: validIdentity(id, side, side === "base" ? baseRevision! : headRevision!)
+            ? id
+            : "",
           side,
           revision: side === "base" ? baseRevision! : headRevision!,
-          complete: paths[side].complete,
+          complete:
+            paths[side].complete &&
+            paths[side].paths.every((path) => {
+              const file = inventory.file(side, path)
+              return Boolean(
+                file && (file.kind === "absent" || (file.objectID && file.kind !== "binary")),
+              )
+            }),
           files: paths[side].paths.flatMap((path) => {
             const file = inventory.file(side, path)
-            if (!file?.objectID || file.kind === "binary") return []
+            if (!file?.objectID || file.kind === "absent") return []
             return [
               {
                 path,
@@ -310,7 +331,9 @@ const typescriptSurface: FindingProvider = {
           }),
         }),
         readText: async (id, side, path, readSignal) => {
-          const source = await inventory.reader()(side, path, readSignal)
+          const revision = side === "base" ? baseRevision! : headRevision!
+          if (!validIdentity(id, side, revision)) return undefined
+          const source = await read(side, path, readSignal)
           return source.status === "present"
             ? {
                 comparisonID: id,
@@ -326,35 +349,213 @@ const typescriptSurface: FindingProvider = {
     )
     if (result.status === "unavailable")
       return { state: "unavailable", reason: "analysis-unavailable" }
+    let incompletePins = false
     return {
       state: result.status,
       reason: result.status === "partial" ? "incomplete-coverage" : undefined,
       findings: result.exports.flatMap((fact): Draft[] => {
+        const endLine = (range: typeof fact.pin.range) =>
+          range ? Math.max(range.startLine, range.endLine - Number(range.endCol === 0)) : undefined
         const primary = inventory.location(
           fact.pin.side,
           fact.pin.path,
           fact.pin.range?.startLine,
-          fact.pin.range?.endLine,
+          endLine(fact.pin.range),
         )
-        const related = fact.related.flatMap(
-          (pin) =>
-            inventory.location(pin.side, pin.path, pin.range?.startLine, pin.range?.endLine) ?? [],
+        const related = fact.related.map((pin) =>
+          inventory.location(pin.side, pin.path, pin.range?.startLine, endLine(pin.range)),
         )
-        if (!primary) return []
+        if (!primary || related.some((location) => !location)) {
+          incompletePins = true
+          return []
+        }
         return [
           {
-            rule:
-              fact.change === "declaration-shape-changed"
-                ? "typescript.declaration-shape-changed"
-                : `typescript.${fact.change}`,
+            rule: `typescript.${fact.change}`,
             severity: "warning",
-            provenance: "heuristic",
-            summary: `${fact.change}: ${fact.name ?? fact.entry}`,
+            provenance: fact.provenance === "tree-sitter" ? "syntax" : "heuristic",
+            summary:
+              fact.change === "declaration-shape-changed"
+                ? "Exported declaration syntax changed."
+                : fact.change === "export-added"
+                  ? "An exported declaration was added."
+                  : fact.change === "export-removed"
+                    ? "An exported declaration was removed."
+                    : fact.change === "entry-added"
+                      ? "A package entry was added."
+                      : "A package entry was removed.",
             location: primary,
-            related,
+            related: related.filter((location): location is NonNullable<typeof location> =>
+              Boolean(location),
+            ),
           },
         ]
       }),
+      ...(incompletePins ? { state: "partial" as const, reason: "incomplete-coverage" } : {}),
+    }
+  },
+}
+
+const testComment: FindingProvider = {
+  provider: TEST_COMMENT_TOOL,
+  version: `${TEST_COMMENT_TOOL}@${TEST_COMMENT_PROVIDER_VERSION}`,
+  async read(inventory, signal) {
+    const { comparisonID } = inventory.comparison.identity
+    const changedBase = inventory.paths("base", true)
+    const changedHead = inventory.paths("head", true)
+    const changedPaths = [...new Set([...changedBase.paths, ...changedHead.paths])].sort()
+    const testPath = (path: string) =>
+      /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) || /(?:^|\/)(?:test|tests|__tests__)\//.test(path)
+    const sourcePath = (path: string) => /\.(?:[cm]?[jt]sx?)$/.test(path) && !testPath(path)
+    const changedSources = changedPaths.filter(sourcePath)
+    const changedTests = changedPaths.filter(testPath)
+    const exists = (side: "base" | "head", path: string) => {
+      const file = inventory.file(side, path)
+      return Boolean(file?.objectID && file.kind !== "absent")
+    }
+    const identity = (side: "base" | "head", path: string): TestCommentSourceIdentity | null => {
+      if (!exists(side, path)) return null
+      try {
+        return inventory.resolver.sourceIdentity(
+          inventory.comparison,
+          side,
+          path,
+        ) as TestCommentSourceIdentity
+      } catch {
+        return null
+      }
+    }
+    const pairFor = (path: string): TestCommentSourcePair => ({
+      base: identity("base", path),
+      head: identity("head", path),
+    })
+    const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+    const sourceStem = (path: string) => path.replace(/\.[cm]?[jt]sx?$/, "")
+    const testCounterparts = (path: string) => {
+      const stem = sourceStem(path)
+      const dirs = [
+        stem,
+        stem.replace(/(^|\/)src\//, "$1test/"),
+        stem.replace(/(^|\/)src\//, "$1tests/"),
+      ]
+      return [
+        ...new Set(
+          dirs.flatMap((basePath) =>
+            [".test", ".spec"].flatMap((suffix) =>
+              extensions.map((extension) => `${basePath}${suffix}${extension}`),
+            ),
+          ),
+        ),
+      ]
+    }
+    const sourceCounterparts = (path: string) => {
+      const stem = sourceStem(path).replace(/\.(?:test|spec)$/, "")
+      const dirs = [stem, stem.replace(/(^|\/)(?:test|tests|__tests__)\//, "$1src/")]
+      return [
+        ...new Set(
+          dirs.flatMap((basePath) => extensions.map((extension) => `${basePath}${extension}`)),
+        ),
+      ]
+    }
+    const counterpart = (paths: readonly string[]) => {
+      const matches = [...new Set(paths)].filter(
+        (path) => exists("base", path) || exists("head", path),
+      )
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    const pairSpecs = new Map<string, { source: string; test: string }>()
+    for (const source of changedSources) {
+      const test = counterpart(testCounterparts(source))
+      if (test) pairSpecs.set(`${source}\n${test}`, { source, test })
+    }
+    for (const test of changedTests) {
+      const source = counterpart(sourceCounterparts(test))
+      if (source) pairSpecs.set(`${source}\n${test}`, { source, test })
+    }
+    const orderedSpecs = [...pairSpecs.values()].sort((left, right) =>
+      `${left.source}\n${left.test}`.localeCompare(`${right.source}\n${right.test}`),
+    )
+    const candidateFiles = [
+      ...new Set([...changedSources, ...changedTests, ...orderedSpecs.map(({ source }) => source)]),
+    ].sort()
+    const files = candidateFiles.slice(0, 50).map(pairFor)
+    const pairedTests = orderedSpecs.slice(0, 50).map(({ source, test }) => ({
+      source: pairFor(source),
+      test: pairFor(test),
+    }))
+    if (!files.length && !pairedTests.length)
+      return { state: "unavailable", reason: "no-unambiguous-pairs" }
+    const read = inventory.reader()
+    const result = await analyzeTestCommentFacts(
+      { comparisonID, files, pairedTests },
+      {
+        async read(request, readSignal) {
+          if (request.source.comparisonID !== comparisonID) throw new Error("comparison mismatch")
+          const source = await read(request.source.side, request.source.path, readSignal)
+          if (source.status !== "present") throw new Error("captured source unavailable")
+          return {
+            source: request.source,
+            range: {
+              startLine: 1,
+              endLine: Math.max(1, source.content.split(/\r\n|\r|\n/).length),
+            },
+            text: source.content,
+            complete: true,
+          }
+        },
+      },
+      signal,
+    )
+    const findings: Draft[] = []
+    let invalidPin = false
+    for (const fact of result.facts) {
+      const location = inventory.location(
+        fact.subject.side,
+        fact.subject.path,
+        fact.subject.range.startLine,
+        fact.subject.range.endLine,
+      )
+      const related = fact.related.map((pin) =>
+        inventory.location(pin.side, pin.path, pin.range.startLine, pin.range.endLine),
+      )
+      if (!location || related.some((pin) => !pin)) {
+        invalidPin = true
+        continue
+      }
+      const rule =
+        fact.kind === "paired-test"
+          ? `test.${fact.rule}`
+          : fact.kind === "weakened-assertion"
+            ? `test.${fact.rule}`
+            : `comment.${fact.rule}`
+      findings.push({
+        rule,
+        severity:
+          fact.kind === "paired-test" && fact.data.status === "unchanged" ? "info" : "warning",
+        provenance: "heuristic",
+        summary:
+          fact.kind === "paired-test"
+            ? "A conventional test/source pair was observed."
+            : fact.kind === "weakened-assertion"
+              ? "A test assertion became less strict."
+              : "A changed comment observation was detected.",
+        location,
+        related: related.filter((pin): pin is NonNullable<typeof pin> => Boolean(pin)),
+      })
+    }
+    const omittedChangedFiles = candidateFiles.length > 50
+    const omittedChangedPairs = orderedSpecs.length > 50
+    const partial =
+      result.coverage.status !== "complete" ||
+      invalidPin ||
+      !changedBase.complete ||
+      !changedHead.complete ||
+      omittedChangedFiles ||
+      omittedChangedPairs
+    return {
+      state: partial ? "partial" : "complete",
+      reason: partial ? "incomplete-coverage" : undefined,
+      findings,
     }
   },
 }
@@ -364,4 +565,5 @@ export const shippedFindingProviders: readonly FindingProvider[] = [
   jscpd,
   gitleaks,
   typescriptSurface,
+  testComment,
 ]

@@ -7,6 +7,7 @@ import {
 } from "../../../src/code-review/analysis/test-fixture.ts"
 import { CodeReviewComparisonSchema } from "../../../src/code-review/contract.ts"
 import { ReviewFindingsPageSchema } from "../../../src/code-review/findings/contract.ts"
+import { FindingInventory } from "../../../src/code-review/findings/inventory.ts"
 import {
   ReviewFindingsReader,
   reviewFindingsReader,
@@ -71,14 +72,80 @@ test("actual shipped WASM findings share pinned paging with Architect, without c
     severity: "warning",
     location: { source: { path: addedCopy } },
   })
+  const finding = (provider: string, rule: string) =>
+    rows.find((row) => row.provider === provider && row.rule === rule)
+  expect(finding("tree-sitter-typescript", "typescript.export-added")).toMatchObject({
+    provenance: "syntax",
+    location: { source: { side: "head", path: "src/index.ts" } },
+  })
+  expect(finding("tree-sitter-typescript", "typescript.export-removed")).toMatchObject({
+    provenance: "syntax",
+    location: { source: { side: "base", path: "src/index.ts" } },
+  })
+  expect(
+    finding("tree-sitter-typescript", "typescript.declaration-shape-changed")?.version,
+  ).toMatch(/^typescript-surface@2;/)
+  expect(finding("lazers-test-comment", "test.strict-assertion-loosened")).toMatchObject({
+    provenance: "heuristic",
+  })
+  expect(
+    rows.find(
+      (row) =>
+        row.provider === "lazers-test-comment" &&
+        row.rule === "comment.doc-restates-signature" &&
+        row.location.source.path === "src/z-late.ts",
+    ),
+  ).toMatchObject({
+    provenance: "heuristic",
+  })
+  expect(finding("lazers-test-comment", "test.paired-test-untouched")).toMatchObject({
+    provenance: "heuristic",
+  })
   expect(JSON.stringify(rows)).not.toContain(secretCanary)
   expect(JSON.stringify(rows)).not.toContain("export const key")
+  expect(JSON.stringify(rows)).not.toContain("Shipping value number")
+  expect(JSON.stringify(rows)).not.toContain("value: number")
+  for (const finding of rows)
+    for (const location of [finding.location].concat(
+      Array.isArray(finding.related) ? finding.related : [],
+    ))
+      expect(
+        fixture.resolver.store.file(comparisonID, location.source.side, location.source.path),
+      ).toBeDefined()
   await expect(read({ cursor: `${first.nextCursor!.slice(0, -1)}x` })).rejects.toThrow(
     "Findings page expired",
   )
   await expect(read({ cursor: first.nextCursor!, provider: "fallow" })).rejects.toThrow(
     "Findings page expired",
   )
+  const foreignID = "c".repeat(64)
+  const foreign = CodeReviewComparisonSchema.parse({
+    ...comparison,
+    identity: {
+      ...comparison.identity,
+      mode: "plan",
+      attemptID: null,
+      comparisonID: foreignID,
+    },
+  })
+  const pinnedPaths = (["base", "head"] as const).flatMap((side) => {
+    const revision = side === "base" ? base : head
+    const paths = new Set(
+      git(fixture.projectDirectory, "ls-tree", "-r", "--name-only", revision).split("\n"),
+    )
+    return [...paths].flatMap((path) => {
+      const file = fixture.resolver.store.file(comparisonID, side, path)
+      return file ? [file] : []
+    })
+  })
+  fixture.resolver.store.persist(foreign, pinnedPaths, [])
+  await expect(
+    call("findings", {
+      comparisonID: foreignID,
+      cursor: first.nextCursor!,
+      limit: 1,
+    }),
+  ).rejects.toThrow("Findings page expired")
   await expect(call("findings", { comparisonID, sessionID: "ses-foreign" })).rejects.toThrow(
     "scope is unavailable",
   )
@@ -176,10 +243,107 @@ test("provider isolation distinguishes busy, empty, failed, and aborted work", a
   expect(JSON.stringify(result)).not.toContain(secretCanary)
 })
 
+test("an aborted captured pinned read publishes no page and leaves the next comparison readable", async () => {
+  const { fixture, comparison, base, head } = await createShippedFindingFixture(resources)
+  const foreignID = "d".repeat(64)
+  const foreign = CodeReviewComparisonSchema.parse({
+    ...comparison,
+    identity: {
+      ...comparison.identity,
+      mode: "plan",
+      attemptID: null,
+      comparisonID: foreignID,
+    },
+  })
+  const files = (["base", "head"] as const).flatMap((side) => {
+    const revision = side === "base" ? base : head
+    return git(fixture.projectDirectory, "ls-tree", "-r", "--name-only", revision)
+      .split("\n")
+      .flatMap((path) => {
+        const file = fixture.resolver.store.file(comparison.identity.comparisonID, side, path)
+        return file ? [file] : []
+      })
+  })
+  fixture.resolver.store.persist(foreign, files, [])
+  const barrier = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  let block = true
+  const reader = new ReviewFindingsReader(fixture.resolver, [
+    {
+      provider: "pinned-test",
+      version: "1",
+      async read(inventory, signal) {
+        const source = await inventory.reader()("head", "src/index.ts", signal)
+        if (source.status !== "present") return { state: "unavailable" as const }
+        if (block) {
+          entered.resolve()
+          await barrier.promise
+          block = false
+        }
+        const location = inventory.location("head", "src/index.ts", 1, 1)
+        return location
+          ? {
+              state: "complete" as const,
+              findings: [
+                {
+                  rule: "test.pinned-read",
+                  severity: "info" as const,
+                  provenance: "syntax" as const,
+                  summary: "Captured source was read.",
+                  location,
+                  related: [],
+                },
+              ],
+            }
+          : { state: "unavailable" as const }
+      },
+    },
+  ])
+  const cancellation = new AbortController()
+  const cancelled = reader.read(
+    { comparisonID: comparison.identity.comparisonID },
+    cancellation.signal,
+  )
+  await entered.promise
+  cancellation.abort()
+  barrier.resolve()
+  await expect(cancelled).rejects.toThrow()
+  const next = await reader.read({ comparisonID: foreignID }, new AbortController().signal)
+  expect(next.findings).toMatchObject([
+    { provider: "pinned-test", location: { source: { comparisonID: foreignID } } },
+  ])
+})
+
+test("test/comment prioritizes late changed files and reports cap overflow", async () => {
+  const { fixture, comparison, read } = await createShippedFindingFixture(resources, {
+    wideInventory: true,
+  })
+  const inventory = new FindingInventory(fixture.resolver, comparison)
+  expect(inventory.paths("head", false).paths).not.toContain("src/z-late.ts")
+  expect(inventory.paths("head", true).paths).toContain("src/z-late.ts")
+  const page = await read({ provider: "lazers-test-comment" })
+  expect(page.providers).toMatchObject([{ state: "complete" }])
+  expect(
+    page.findings.find(
+      (finding) =>
+        finding.rule === "comment.doc-restates-signature" &&
+        finding.location.source.path === "src/z-late.ts",
+    ),
+  ).toMatchObject({ provenance: "heuristic" })
+  const overflow = await createShippedFindingFixture(resources, { overflowChanged: true })
+  expect(
+    await reviewFindingsReader(overflow.fixture.resolver).read(
+      { comparisonID: overflow.comparison.identity.comparisonID, provider: "lazers-test-comment" },
+      new AbortController().signal,
+    ),
+  ).toMatchObject({ providers: [{ state: "partial" }] })
+  expect(comparison.identity.comparisonID).not.toBe(overflow.comparison.identity.comparisonID)
+})
+
 test("the Changes host stream authorizes and reads the same findings page as Architect", async () => {
   const { fixture, comparison, architect } = await createShippedFindingFixture(resources)
   const comparisonID = comparison.identity.comparisonID
-  const filter = { sessionID: "ses-findings", comparisonID, provider: "cccc" }
+  const filter = { sessionID: "ses-findings", comparisonID, provider: "tree-sitter-typescript" }
   const filterFor = (sessionID: string) =>
     codeReviewFindingsSource.authorize!(
       { ...filter, sessionID },
@@ -202,9 +366,55 @@ test("the Changes host stream authorizes and reads the same findings page as Arc
     await stream.ready()
     const [row] = stream.items
     const page = ReviewFindingsPageSchema.parse(row?.page)
-    expect(page.findings.length).toBeGreaterThan(0)
-    expect((await architect({ comparisonID, provider: "cccc" })).output).toEqual(page)
+    expect(page.findings.map(({ rule }) => rule)).toEqual(
+      expect.arrayContaining([
+        "typescript.export-added",
+        "typescript.export-removed",
+        "typescript.declaration-shape-changed",
+      ]),
+    )
+    expect((await architect({ comparisonID, provider: "tree-sitter-typescript" })).output).toEqual(
+      page,
+    )
   } finally {
     stream.close()
+  }
+  const commentFilter = await codeReviewFindingsSource.authorize!(
+    { ...filter, provider: "lazers-test-comment" },
+    {
+      projectID: "project",
+      projectDirectory: fixture.projectDirectory,
+      projectIds: (id) => [id],
+      assertRead: async () => {},
+    },
+  )
+  const commentStream = openHostStream(codeReviewFindingsSource, {
+    filter: commentFilter,
+    window: 1,
+    runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
+  })
+  try {
+    await commentStream.ready()
+    const [row] = commentStream.items
+    const page = ReviewFindingsPageSchema.parse(row?.page)
+    expect(page.findings.map(({ rule }) => rule)).toEqual(
+      expect.arrayContaining(["test.strict-assertion-loosened", "comment.doc-restates-signature"]),
+    )
+    const lateComment = page.findings.find(
+      ({ rule, location }) =>
+        rule === "comment.doc-restates-signature" && location.source.path === "src/z-late.ts",
+    )
+    expect(lateComment).toMatchObject({
+      location: { source: { side: "head", path: "src/z-late.ts" } },
+    })
+    const architectPage = ReviewFindingsPageSchema.parse(
+      (await architect({ comparisonID, provider: "lazers-test-comment" })).output,
+    )
+    expect(architectPage).toEqual(page)
+    expect(architectPage.findings.find(({ id }) => id === lateComment?.id)).toEqual(lateComment)
+    expect(JSON.stringify(page)).not.toContain("Shipping value number")
+    expect(JSON.stringify(architectPage)).not.toContain("value: number")
+  } finally {
+    commentStream.close()
   }
 })

@@ -6,6 +6,10 @@ test("the shipped findings registry publishes only implemented pinned semantic l
     "cccc",
     "gitleaks",
     "jscpd",
+    "lazers-test-comment",
     "tree-sitter-typescript",
   ])
+  expect(shippedFindingProviders.map(({ provider }) => provider).join(" ")).not.toMatch(
+    /compiler|caller|type-resolution/i,
+  )
 })
