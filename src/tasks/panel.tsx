@@ -681,11 +681,9 @@ function TaskPanel(
         const aborted = () => finish()
         signal.addEventListener("abort", aborted, { once: true })
         const stream = createStream(
-          rpcStreamsTransport(
-            () => value.client.rpc(Streams) as unknown as StreamsRpc,
-            signal,
-            { location: { directory: value.project } },
-          ),
+          rpcStreamsTransport(() => value.client.rpc(Streams) as unknown as StreamsRpc, signal, {
+            location: { directory: value.project },
+          }),
           taskScheduleRef,
           () => ({
             filter: {
