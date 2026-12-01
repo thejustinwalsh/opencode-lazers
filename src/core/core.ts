@@ -12,6 +12,9 @@ import { startTranscriptMetaFold } from "../transcript-meta/fold.ts"
 import { workerTaskEffort } from "../trajectory/effort-worker-client.ts"
 import { bindHostRuntime } from "../streams/host-source.ts"
 import type { TrajectoryHostRuntime } from "../streams/sources/trajectory-host.ts"
+import { CodeReviewResolver } from "../code-review/comparisons/resolver.ts"
+import { reviewFindingsReader } from "../code-review/findings/read.ts"
+import type { FindingsHostRuntime } from "../code-review/findings/stream.ts"
 import { nativeHostSessionSource } from "../host-sessions/native.ts"
 import {
   ensureProjectOverviewSchema,
@@ -377,7 +380,10 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     read: (run) => repository.read(run),
     effortDetail: effortCompute.detail,
     touchEffort: (taskID) => taskEffort.fold.touch(taskID),
-  } satisfies TrajectoryHostRuntime)
+    reviewFindings: reviewFindingsReader(
+      new CodeReviewResolver(repository, runnerStore, projectID),
+    ),
+  } satisfies TrajectoryHostRuntime & FindingsHostRuntime)
   const usageCache = new UsageCache()
   const inferenceBroker = new InferenceBroker()
 

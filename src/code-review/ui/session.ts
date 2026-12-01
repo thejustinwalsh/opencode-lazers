@@ -23,6 +23,8 @@ import type { ReviewItem } from "./renderer/code-view.tsx"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import { loadFileSections, type LoadedSections } from "./sections/loading.ts"
 import { sectionAnnotations } from "./sections/annotations.ts"
+import { findingAnnotations } from "./findings/annotations.ts"
+import type { ReviewFinding } from "../findings/contract.ts"
 
 export type FileView =
   | { phase: "waiting" }
@@ -327,6 +329,42 @@ export class ReviewSession {
   }
 
   private readonly built = new Map<string, ReviewItem>()
+  private findingsByPath = new Map<string, ReviewFinding[]>()
+
+  setFindings(findings: readonly ReviewFinding[]) {
+    if (this.signal.aborted) return
+    const grouped = new Map<string, ReviewFinding[]>()
+    for (const finding of findings) {
+      const source = finding.location.source
+      if (source.comparisonID !== this.comparison.identity.comparisonID) continue
+      const path = source.path
+      const group = grouped.get(path) ?? []
+      group.push(finding)
+      grouped.set(path, group)
+    }
+    const previous = this.findingsByPath
+    const changed = new Set([...previous.keys(), ...grouped.keys()])
+    this.findingsByPath = grouped
+    for (const path of changed) {
+      const item = this.built.get(path)
+      if (!item) continue
+      const before = previous.get(path) ?? []
+      const after = grouped.get(path) ?? []
+      if (before.length === after.length && before.every((fact, i) => fact.id === after[i]?.id))
+        continue
+      const updated = this.annotateFindings({ ...item, version: this.nextVersion(path) })
+      this.built.set(path, updated)
+      this.onItem?.(updated)
+    }
+  }
+
+  private annotateFindings(item: ReviewItem): ReviewItem {
+    const sections = (item.annotations ?? []).filter(({ metadata }) => !("finding" in metadata))
+    return {
+      ...item,
+      annotations: [...sections, ...findingAnnotations(this.findingsByPath.get(item.id) ?? [])],
+    }
+  }
 
   /** Latest per-file projections when a renderer mounts after earlier in-place updates. */
   currentItems(): readonly ReviewItem[] {
@@ -581,11 +619,8 @@ export class ReviewSession {
       sections,
     })
     this.texts.set(path, texts)
-    const item = createSectionAnnotatedItem(
-      path,
-      projection.fileDiff,
-      sections,
-      this.nextVersion(path),
+    const item = this.annotateFindings(
+      createSectionAnnotatedItem(path, projection.fileDiff, sections, this.nextVersion(path)),
     )
     this.built.set(path, item)
     batch(() => {
