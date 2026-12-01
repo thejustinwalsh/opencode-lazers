@@ -452,6 +452,7 @@ function fixture(
     },
     async useProjectID(projectID: string) {
       await f.runtime.stop()
+      f.store.releaseLease(f.runtime.owner)
       for (const session of sessions.values()) session.projectID = projectID
       f.runtime = new TaskRuntime(f.store, host, projectID, undefined, runtimeOptions())
       guardAdoptionWrites(f.runtime)
