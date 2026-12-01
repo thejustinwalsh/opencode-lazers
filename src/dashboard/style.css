@@ -1,8 +1,7 @@
 /* OpenCode 2.4.2, pinned fc31a485: Ui.Dialog wraps children in this
    container/content/header/body/scrollable structure. Match only direct slots
    and keep enough specificity to override the native nested rules. */
-[data-component="dialog-v2"]:has(.lazers-dashboard, .lazers-dashboard-window)
-  > [data-slot="dialog-container"] {
+[data-component="dialog-v2"]:has(.lazers-dashboard-dialog) > [data-slot="dialog-container"] {
   --dialog-height: calc(100vh - 32px);
   width: calc(100vw - 32px);
 

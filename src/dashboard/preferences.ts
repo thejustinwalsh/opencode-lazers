@@ -1,15 +1,15 @@
 import { Store, type Persisted } from "@opencode/plugin/gui"
 import { Schema } from "effect"
-import { automataStores, type AutomataView } from "../automata/panel-stores.ts"
-import { modelsInitialPreference, modelsStores } from "../models/panel-shared.ts"
+import { AutomataViewSchema, type AutomataView } from "../automata/panel-stores.ts"
+import { modelsInitialPreference, ModelsPreferenceSchema } from "../models/panel-shared.ts"
 import { dashboardRadarView, RadarViewSchema } from "../radar/view-preferences.ts"
 
 const View = Schema.Struct({
   split: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 25, maximum: 75 }))),
   tab: Schema.optionalKey(Schema.Literals(["tasks", "automata", "models"])),
   radar: Schema.optionalKey(RadarViewSchema),
-  automata: Schema.optionalKey(automataStores.automataView.schema.fields.projects.value),
-  models: Schema.optionalKey(modelsStores.modelsView.schema.fields.projects.value),
+  automata: Schema.optionalKey(AutomataViewSchema),
+  models: Schema.optionalKey(ModelsPreferenceSchema),
   owner: Schema.optionalKey(Schema.String),
 })
 

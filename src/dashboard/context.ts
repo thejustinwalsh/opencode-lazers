@@ -105,7 +105,7 @@ export type DashboardContext = {
   }
 }
 
-export function dashboardStreams(
+function dashboardStreams(
   client: OpenCodeClient,
   target: OperatorTarget,
   signal: AbortSignal,
@@ -144,6 +144,19 @@ function targetForDirectory(
   )
   if (!project) throw new Error("That row is outside the registered Dashboard scope.")
   return { kind: "project", key: project.key, directory }
+}
+
+function loadedCheckout(project: OperatorProject, directory?: string) {
+  if (directory !== undefined) {
+    if (!project.checkouts.some((checkout) => checkout.directory === directory && checkout.loaded))
+      throw new Error("That project checkout is not loaded.")
+    return directory
+  }
+  const loaded = project.checkouts.filter((checkout) => checkout.loaded)
+  if (loaded.length === 1) return loaded[0]!.directory
+  throw new Error(
+    loaded.length > 1 ? "Select one loaded checkout." : "That project has no loaded checkout.",
+  )
 }
 
 export function createDashboardContext(input: {
@@ -258,18 +271,7 @@ export function createDashboardContext(input: {
         const signal = callerSignal ? AbortSignal.any([input.signal, callerSignal]) : input.signal
         const current = await scope(target, client, signal)
         assertCurrent(client, endpoint)
-        const project = owner(current, target)
-        const loaded = project.checkouts.filter((checkout) => checkout.loaded)
-        const directory =
-          target.directory ?? (loaded.length === 1 ? loaded[0]?.directory : undefined)
-        if (!directory)
-          throw new Error(
-            loaded.length > 1
-              ? "Select one loaded checkout."
-              : "That project has no loaded checkout.",
-          )
-        const selected = project.checkouts.find((checkout) => checkout.directory === directory)
-        if (!selected?.loaded) throw new Error("That project checkout is not loaded.")
+        const directory = loadedCheckout(owner(current, target), target.directory)
         return operation(client, {
           signal,
           location: { directory },

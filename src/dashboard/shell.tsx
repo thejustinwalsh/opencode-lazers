@@ -90,7 +90,7 @@ export function DashboardShell(props: ShellProps) {
   }
   const error = () => observation.error()
   return (
-    <div class="lazers-dashboard-window">
+    <div class="lazers-dashboard-window lazers-dashboard-dialog">
       <div class="lazers-dashboard-toolbar">
         <label>
           Server{" "}

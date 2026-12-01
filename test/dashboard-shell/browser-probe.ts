@@ -18,14 +18,9 @@ const result = await build({
     write: false,
     minify: false,
     lib: {
-      entry: fileURLToPath(
-        new URL(
-          process.argv.includes("--live")
-            ? "../dashboard-ui/browser-entry.tsx"
-            : "./render-entry.tsx",
-          import.meta.url,
-        ),
-      ),
+      entry: process.argv.includes("--live")
+        ? fileURLToPath(new URL("../dashboard-ui/browser-entry.tsx", import.meta.url))
+        : fileURLToPath(new URL("./render-entry.tsx", import.meta.url)),
       name: "Probe",
       formats: ["iife"],
     },
