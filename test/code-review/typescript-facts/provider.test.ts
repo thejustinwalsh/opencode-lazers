@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test"
 import {
-  analyzeTypeScriptReviewComparison,
   analyzeTypeScriptSurfaceComparison,
-  TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
-  TYPESCRIPT_REVIEW_TOOL,
   TYPESCRIPT_SURFACE_TOOL,
   type TypeScriptSurfaceReader,
+  type TypeScriptSurfaceInventory,
   type TypeScriptSurfaceSide,
 } from "../../../src/code-review/providers/typescript/index.ts"
 
@@ -29,11 +27,7 @@ function reader(
     async readInventory(id, side) {
       const files = Object.keys(sides[side]).map((path) => ({
         path,
-        kind: path.endsWith("package.json")
-          ? ("package" as const)
-          : path.endsWith("tsconfig.json")
-            ? ("config" as const)
-            : ("source" as const),
+        kind: path.endsWith("package.json") ? ("package" as const) : ("source" as const),
       }))
       return {
         comparisonID: id,
@@ -65,250 +59,6 @@ const packageBase = JSON.stringify({
     ".": "./src/index.ts",
     "./legacy": "./src/legacy.ts",
   },
-})
-
-const semanticConfig = JSON.stringify({
-  compilerOptions: {
-    strict: true,
-    module: "ESNext",
-    moduleResolution: "Bundler",
-  },
-  include: ["src/**/*.ts"],
-})
-
-function semanticManifest(exports: Record<string, string>) {
-  return JSON.stringify({ name: "@fixture/semantic", exports })
-}
-
-test("hosted TypeScript service pins API signatures, resolved callers, and new errors", async () => {
-  const base = {
-    "packages/demo/package.json": semanticManifest({ ".": "./src/index.ts" }),
-    "packages/demo/tsconfig.json": semanticConfig,
-    "packages/demo/src/index.ts":
-      "export function total(value: number, fee: number): number { return value + fee }\n",
-    "packages/demo/src/cart.ts":
-      'import { total } from "@fixture/semantic";\nexport function cartTotal(value: number): number { return total(value, 1) }\n',
-    "packages/demo/src/invoice.ts":
-      'import { total } from "@fixture/semantic";\nexport const invoiceTotal = (value: number): number => total(value, 1)\n',
-  }
-  const head = {
-    ...base,
-    "packages/demo/src/index.ts":
-      "export function total(value: number, fee: number, taxable: boolean): number { return value + fee + Number(taxable) }\n",
-    "packages/demo/src/cart.ts":
-      'import { total } from "@fixture/semantic";\nexport function cartTotal(value: number): number { return total(value, 1, false) }\n',
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(base, head))
-
-  expect(result.tool).toEqual(TYPESCRIPT_REVIEW_TOOL)
-  expect(TYPESCRIPT_LANGUAGE_SERVICE_VERSION).toBe("5.9.3")
-  expect(result.status).toBe("complete")
-  expect(result.surface).toContainEqual(
-    expect.objectContaining({
-      change: "signature-changed",
-      name: "total",
-      rule: "language-service-signature",
-      pin: expect.objectContaining({
-        side: "head",
-        path: "packages/demo/src/index.ts",
-        range: expect.objectContaining({ startLine: 1 }),
-      }),
-      related: expect.arrayContaining([
-        expect.objectContaining({
-          side: "base",
-          path: "packages/demo/src/index.ts",
-        }),
-        expect.objectContaining({
-          side: "head",
-          path: "packages/demo/package.json",
-        }),
-      ]),
-    }),
-  )
-  expect(result.callers).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        change: "caller-changed",
-        provenance: "language-service",
-        pin: expect.objectContaining({ side: "head", path: "packages/demo/src/cart.ts" }),
-      }),
-      expect.objectContaining({
-        change: "caller-unchanged",
-        provenance: "language-service",
-        pin: expect.objectContaining({ side: "head", path: "packages/demo/src/invoice.ts" }),
-      }),
-    ]),
-  )
-  expect(result.diagnostics).toContainEqual(
-    expect.objectContaining({
-      change: "type-error-introduced",
-      compilerCode: 2554,
-      pin: expect.objectContaining({
-        side: "head",
-        path: "packages/demo/src/invoice.ts",
-      }),
-      symbol: "invoiceTotal",
-    }),
-  )
-})
-
-test("removed package subpaths remain pinned and stale imports are heuristic callers", async () => {
-  const base = {
-    "packages/demo/package.json": semanticManifest({
-      ".": "./src/index.ts",
-      "./legacy": "./src/legacy.ts",
-    }),
-    "packages/demo/tsconfig.json": semanticConfig,
-    "packages/demo/src/index.ts": "export function stable(): void {}\n",
-    "packages/demo/src/legacy.ts": "export function legacy(): string { return 'old' }\n",
-    "packages/demo/src/client-a.ts":
-      'import { legacy } from "@fixture/semantic/legacy";\nexport function clientA(): string { return legacy() }\n',
-    "packages/demo/src/client-b.ts":
-      'import { legacy } from "@fixture/semantic/legacy";\nexport function clientB(): string { return legacy() }\n',
-  }
-  const head = {
-    ...base,
-    "packages/demo/package.json": semanticManifest({ ".": "./src/index.ts" }),
-    "packages/demo/src/client-a.ts":
-      'import { legacy } from "@fixture/semantic/legacy";\nexport function clientA(): string { return String(legacy()) }\n',
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(base, head))
-
-  expect(result.surface).toContainEqual(
-    expect.objectContaining({
-      change: "entry-removed",
-      entry: "./legacy",
-      pin: expect.objectContaining({
-        side: "base",
-        path: "packages/demo/package.json",
-      }),
-    }),
-  )
-  expect(result.surface).toContainEqual(
-    expect.objectContaining({
-      change: "export-removed",
-      entry: "./legacy",
-      name: "legacy",
-      pin: expect.objectContaining({
-        side: "base",
-        path: "packages/demo/src/legacy.ts",
-      }),
-    }),
-  )
-  expect(result.callers).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        change: "caller-changed",
-        provenance: "import-name",
-        pin: expect.objectContaining({
-          path: "packages/demo/src/client-a.ts",
-          side: "head",
-        }),
-      }),
-      expect.objectContaining({
-        change: "caller-unchanged",
-        provenance: "import-name",
-        pin: expect.objectContaining({
-          path: "packages/demo/src/client-b.ts",
-          side: "head",
-        }),
-      }),
-    ]),
-  )
-  expect(result.callers.some((fact) => fact.provenance === "language-service")).toBe(false)
-  expect(result.diagnostics).toEqual([])
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({
-      code: "dependencies-unavailable",
-      side: "head",
-    }),
-  )
-})
-
-test("missing configuration is a coverage gap and does not compare presumed compiler output", async () => {
-  const files = {
-    "packages/demo/package.json": semanticManifest({ ".": "./src/index.ts" }),
-    "packages/demo/src/index.ts": "export function stable(): number { return 1 }\n",
-    "packages/demo/src/client.ts": "export const value: string = 1\n",
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(files, files))
-
-  expect(result.status).toBe("partial")
-  expect(result.diagnostics).toEqual([])
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({ code: "configuration-unavailable", side: "base" }),
-  )
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({ code: "configuration-unavailable", side: "head" }),
-  )
-})
-
-test("multiple captured TypeScript configurations are reported as ambiguous", async () => {
-  const files = {
-    "packages/demo/package.json": semanticManifest({ ".": "./src/index.ts" }),
-    "packages/demo/tsconfig.json": semanticConfig,
-    "packages/demo/extra/tsconfig.json": semanticConfig,
-    "packages/demo/src/index.ts": "export function stable(): number { return 1 }\n",
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(files, files))
-
-  expect(result.status).toBe("unavailable")
-  expect(result.surface).toEqual([])
-  expect(result.diagnostics).toEqual([])
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({ code: "configuration-ambiguous", side: "base" }),
-  )
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({ code: "configuration-ambiguous", side: "head" }),
-  )
-})
-
-test("pre-existing diagnostics shifted within an unchanged symbol are not introduced again", async () => {
-  const manifest = semanticManifest({ ".": "./src/index.ts" })
-  const config = semanticConfig
-  const base = {
-    "packages/demo/package.json": manifest,
-    "packages/demo/tsconfig.json": config,
-    "packages/demo/src/index.ts":
-      "export function report(): number { const value: number = 'wrong'; return value }\n",
-  }
-  const head = {
-    ...base,
-    "packages/demo/src/index.ts":
-      "// line moved without changing the error\nexport function report(): number { const value: number = 'wrong'; return value }\n",
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(base, head))
-
-  expect(result.diagnostics).toEqual([])
-})
-
-test("ambiguous same-name imports are not upgraded to resolved caller facts", async () => {
-  const base = {
-    "packages/demo/package.json": semanticManifest({ ".": "./src/index.ts" }),
-    "packages/demo/tsconfig.json": semanticConfig,
-    "packages/demo/src/index.ts": "export function total(value: number): number { return value }\n",
-    "packages/demo/src/other.ts": "export function total(value: number): number { return value }\n",
-    "packages/demo/src/ambiguous.ts": [
-      'import { total } from "./index.ts"',
-      'import { total } from "./other.ts"',
-      "export function use(value: number): number { return total(value) }",
-      "",
-    ].join("\n"),
-  }
-  const head = {
-    ...base,
-    "packages/demo/src/index.ts":
-      "export function total(value: number, extra: number): number { return value + extra }\n",
-  }
-  const result = await analyzeTypeScriptReviewComparison(reader(base, head))
-
-  expect(
-    result.callers.some(
-      (fact) =>
-        fact.pin.path === "packages/demo/src/ambiguous.ts" &&
-        fact.provenance === "language-service",
-    ),
-  ).toBe(false)
 })
 
 test("Tree-sitter facts pin syntax-shape changes, named re-exports and removed package entries", async () => {
@@ -489,6 +239,33 @@ test("incomplete input does not turn an omitted package entry into an API remova
   )
 })
 
+test("malformed inventory records produce an input gap rather than API removals", async () => {
+  const files = {
+    "packages/demo/package.json": packageBase,
+    "packages/demo/src/index.ts": "export function stable(): void {}\n",
+  }
+  const capture = reader(files, files)
+  const result = await analyzeTypeScriptSurfaceComparison({
+    ...capture,
+    async readInventory(id, side, signal) {
+      const inventory = await capture.readInventory(id, side, signal)
+      if (side === "base") return { ...inventory, omittedFiles: -1 } as TypeScriptSurfaceInventory
+      return {
+        ...inventory,
+        files: [{ path: 7, kind: "source" }],
+      } as unknown as TypeScriptSurfaceInventory
+    },
+  })
+
+  expect(result.exports).toEqual([])
+  expect(result.coverage.gaps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ code: "input-mismatch", side: "base" }),
+      expect.objectContaining({ code: "input-mismatch", side: "head" }),
+    ]),
+  )
+})
+
 test("unresolved entry source reports coverage instead of removing all its exports", async () => {
   const base = {
     "packages/demo/package.json": packageBase,
@@ -628,29 +405,5 @@ test("reader receives explicit comparison side and revision pins", async () => {
       ["comparison-typescript-syntax", "base", "packages/demo/package.json"],
       ["comparison-typescript-syntax", "head", "packages/demo/src/index.ts"],
     ]),
-  )
-})
-
-test("an inventory with a mismatched revision cannot contribute pinned facts", async () => {
-  const files = {
-    "packages/demo/package.json": JSON.stringify({
-      name: "@fixture/demo",
-      exports: { ".": "./src/index.ts" },
-    }),
-    "packages/demo/src/index.ts": "export function stable(): void {}\n",
-  }
-  const capture = reader(files, files)
-  const result = await analyzeTypeScriptSurfaceComparison({
-    ...capture,
-    async readInventory(id, side, signal) {
-      const inventory = await capture.readInventory(id, side, signal)
-      return side === "base" ? { ...inventory, revision: "stale" } : inventory
-    },
-  })
-
-  expect(result.status).toBe("unavailable")
-  expect(result.exports).toEqual([])
-  expect(result.coverage.gaps).toContainEqual(
-    expect.objectContaining({ code: "input-mismatch", side: "base" }),
   )
 })

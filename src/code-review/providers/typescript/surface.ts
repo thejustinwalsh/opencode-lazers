@@ -73,26 +73,37 @@ function shapeFor(fact: PublicDeclaration["fact"]): string | undefined {
   return undefined
 }
 
-function declarationName(symbol: PublicDeclaration["fact"]["symbol"]): string {
-  return symbol.signature?.trimStart().startsWith("export default ") ? "default" : symbol.name
-}
-
-function combineShape(found: PublicDeclaration, shapeHash: string | undefined): void {
-  if (!shapeHash) return
-  found.shapeHash = found.shapeHash ? [found.shapeHash, shapeHash].sort().join("\0") : shapeHash
-}
-
 function publicDeclaration(
   fact: PublicDeclaration["fact"],
-  name: string,
-  shapeHash: string | undefined,
-): PublicDeclaration {
+  lines: readonly string[],
+): PublicDeclaration | undefined {
+  const symbol = fact.symbol
+  if (!isExported(lines, symbol)) return undefined
+  if (symbol.kind === "export" && symbol.name.startsWith("* from ")) return undefined
+  if (symbol.parent !== null) return undefined
+  const name = symbol.signature?.trimStart().startsWith("export default ") ? "default" : symbol.name
+  const shapeHash = shapeFor(fact)
   return {
     name,
-    kind: fact.symbol.kind,
+    kind: symbol.kind,
     fact,
     ...(shapeHash ? { shapeHash } : {}),
   }
+}
+
+function mergeDeclaration(
+  declarations: Map<string, PublicDeclaration>,
+  declaration: PublicDeclaration,
+): void {
+  const found = declarations.get(declaration.name)
+  if (!found) {
+    declarations.set(declaration.name, declaration)
+    return
+  }
+  if (!declaration.shapeHash) return
+  found.shapeHash = found.shapeHash
+    ? [found.shapeHash, declaration.shapeHash].sort().join("\0")
+    : declaration.shapeHash
 }
 
 function declarationsOf(
@@ -102,27 +113,10 @@ function declarationsOf(
   const declarations = new Map<string, PublicDeclaration>()
   const lines = source.split(/\r?\n/)
   for (const fact of facts) {
-    const symbol = fact.symbol
-    if (!isPublicFact(lines, fact)) continue
-    const name = declarationName(symbol)
-    const found = declarations.get(name)
-    const shapeHash = shapeFor(fact)
-    if (found) {
-      combineShape(found, shapeHash)
-      continue
-    }
-    declarations.set(name, publicDeclaration(fact, name, shapeHash))
+    const declaration = publicDeclaration(fact, lines)
+    if (declaration) mergeDeclaration(declarations, declaration)
   }
   return declarations
-}
-
-function isPublicFact(lines: readonly string[], fact: PublicDeclaration["fact"]): boolean {
-  const symbol = fact.symbol
-  return (
-    isExported(lines, symbol) &&
-    !(symbol.kind === "export" && symbol.name.startsWith("* from ")) &&
-    symbol.parent === null
-  )
 }
 
 function declarationPin(
@@ -229,149 +223,6 @@ async function parseEntry(
   }
 }
 
-function comparableEntryPair(
-  before: ParsedTypeScriptEntry | undefined,
-  after: ParsedTypeScriptEntry | undefined,
-): boolean {
-  return (
-    (before === undefined || before.targetPath !== undefined) &&
-    (after === undefined || after.targetPath !== undefined) &&
-    !(before && after && before.packageName !== after.packageName)
-  )
-}
-
-interface ParsedEntryPair {
-  old: Awaited<ReturnType<typeof parseEntry>>
-  current: Awaited<ReturnType<typeof parseEntry>>
-}
-
-async function parseEntryPair(
-  input: TypeScriptSurfaceInput,
-  before: ParsedTypeScriptEntry | undefined,
-  after: ParsedTypeScriptEntry | undefined,
-  gaps: TypeScriptSurfaceGap[],
-  signal: AbortSignal,
-): Promise<ParsedEntryPair | undefined> {
-  const old = before ? await parseEntry(input, "base", input.base, before, signal) : undefined
-  const current = after ? await parseEntry(input, "head", input.head, after, signal) : undefined
-  if (before && !old) {
-    gaps.push({
-      code: "syntax-unavailable",
-      side: "base",
-      path: before.targetPath,
-      entry: before.subpath,
-    })
-    return undefined
-  }
-  if (after && !current) {
-    gaps.push({
-      code: "syntax-unavailable",
-      side: "head",
-      path: after.targetPath,
-      entry: after.subpath,
-    })
-    return undefined
-  }
-  return { old, current }
-}
-
-function addEntryParserGaps(
-  before: ParsedTypeScriptEntry | undefined,
-  after: ParsedTypeScriptEntry | undefined,
-  old: ParsedEntryPair["old"],
-  current: ParsedEntryPair["current"],
-  gaps: TypeScriptSurfaceGap[],
-): void {
-  if (before && old) addStarExportGaps("base", before, old.facts, gaps)
-  if (after && current) addStarExportGaps("head", after, current.facts, gaps)
-  for (const [side, entry, parsed] of [
-    ["base", before, old],
-    ["head", after, current],
-  ] as const) {
-    if (!entry || !parsed) continue
-    if ([...parsed.declarations.values()].some((declaration) => declaration.kind === "export"))
-      gaps.push({
-        code: "signature-not-represented",
-        side,
-        path: entry.targetPath,
-        entry: entry.subpath,
-      })
-  }
-}
-
-function addAddedOrRemovedEntryFacts(
-  input: TypeScriptSurfaceInput,
-  before: ParsedTypeScriptEntry | undefined,
-  after: ParsedTypeScriptEntry | undefined,
-  old: ParsedEntryPair["old"],
-  current: ParsedEntryPair["current"],
-  facts: TypeScriptSurfaceFact[],
-): boolean {
-  if (!before && after && current) {
-    facts.push(entryFact(after, "entry-added"))
-    for (const declaration of current.declarations.values())
-      facts.push(exportFact(input, after, "head", "export-added", declaration))
-    return true
-  }
-  if (before && !after && old) {
-    facts.push(entryFact(before, "entry-removed"))
-    for (const declaration of old.declarations.values())
-      facts.push(exportFact(input, before, "base", "export-removed", declaration))
-    return true
-  }
-  return false
-}
-
-function compareDeclarations(
-  input: TypeScriptSurfaceInput,
-  before: ParsedTypeScriptEntry,
-  after: ParsedTypeScriptEntry,
-  old: NonNullable<ParsedEntryPair["old"]>,
-  current: NonNullable<ParsedEntryPair["current"]>,
-  facts: TypeScriptSurfaceFact[],
-  gaps: TypeScriptSurfaceGap[],
-): void {
-  for (const [name, declaration] of old.declarations) {
-    const next = current.declarations.get(name)
-    if (!next) {
-      facts.push(exportFact(input, before, "base", "export-removed", declaration))
-      continue
-    }
-    if (declaration.kind !== next.kind) {
-      facts.push(exportFact(input, before, "base", "export-removed", declaration))
-      facts.push(exportFact(input, after, "head", "export-added", next))
-      continue
-    }
-    compareDeclarationShape(input, before, after, declaration, next, facts, gaps)
-  }
-  for (const [name, declaration] of current.declarations)
-    if (!old.declarations.has(name))
-      facts.push(exportFact(input, after, "head", "export-added", declaration))
-}
-
-function compareDeclarationShape(
-  input: TypeScriptSurfaceInput,
-  beforeEntry: ParsedTypeScriptEntry,
-  afterEntry: ParsedTypeScriptEntry,
-  before: PublicDeclaration,
-  after: PublicDeclaration,
-  facts: TypeScriptSurfaceFact[],
-  gaps: TypeScriptSurfaceGap[],
-): void {
-  if (before.shapeHash && after.shapeHash) {
-    if (before.shapeHash !== after.shapeHash)
-      facts.push(shapeFact(input, beforeEntry, afterEntry, before, after))
-    return
-  }
-  if (before.fact.symbol.textHash === after.fact.symbol.textHash) return
-  gaps.push({
-    code: "signature-not-represented",
-    side: "head",
-    path: afterEntry.targetPath,
-    entry: afterEntry.subpath,
-  })
-}
-
 function addStarExportGaps(
   side: TypeScriptSurfaceSide,
   entry: ParsedTypeScriptEntry,
@@ -393,6 +244,191 @@ function entryMap(side: TypeScriptPackageSide): Map<string, ParsedTypeScriptEntr
   return new Map(typeScriptPackageEntries(side).map((entry) => [entryKey(entry), entry]))
 }
 
+interface ParsedEntryPair {
+  old: Awaited<ReturnType<typeof parseEntry>>
+  current: Awaited<ReturnType<typeof parseEntry>>
+}
+
+function entriesComparable(
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+): boolean {
+  if (!before && !after) return false
+  if (before && !before.targetPath) return false
+  if (after && !after.targetPath) return false
+  return !(before && after && before.packageName !== after.packageName)
+}
+
+async function parseEntryPair(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  gaps: TypeScriptSurfaceGap[],
+  signal: AbortSignal,
+): Promise<ParsedEntryPair | undefined> {
+  const old = before ? await parseEntry(input, "base", input.base, before, signal) : undefined
+  const current = after ? await parseEntry(input, "head", input.head, after, signal) : undefined
+  if (entryParsingSucceeded(before, after, old, current)) return { old, current }
+  recordSyntaxFailure(before, after, old, gaps)
+  return undefined
+}
+
+function entryParsingSucceeded(
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  old: ParsedEntryPair["old"],
+  current: ParsedEntryPair["current"],
+): boolean {
+  return (!before || old !== undefined) && (!after || current !== undefined)
+}
+
+function recordSyntaxFailure(
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  old: ParsedEntryPair["old"],
+  gaps: TypeScriptSurfaceGap[],
+): void {
+  const failedBase = !old
+  const failed = failedBase ? before : after
+  gaps.push({
+    code: "syntax-unavailable",
+    side: failedBase ? "base" : "head",
+    path: failed?.targetPath,
+    entry: failed?.subpath,
+  })
+}
+
+function addEntryAnalysisGaps(
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  parsed: ParsedEntryPair,
+  gaps: TypeScriptSurfaceGap[],
+): void {
+  if (before && parsed.old) addStarExportGaps("base", before, parsed.old.facts, gaps)
+  if (after && parsed.current) addStarExportGaps("head", after, parsed.current.facts, gaps)
+  for (const [side, entry, source] of [
+    ["base", before, parsed.old],
+    ["head", after, parsed.current],
+  ] as const) {
+    if (!entry || !source) continue
+    if ([...source.declarations.values()].some((declaration) => declaration.kind === "export"))
+      gaps.push({
+        code: "signature-not-represented",
+        side,
+        path: entry.targetPath,
+        entry: entry.subpath,
+      })
+  }
+}
+
+function addEntryExports(
+  input: TypeScriptSurfaceInput,
+  entry: ParsedTypeScriptEntry,
+  side: TypeScriptSurfaceSide,
+  parsed: NonNullable<ParsedEntryPair["old"]>,
+  change: "export-added" | "export-removed",
+  facts: TypeScriptSurfaceFact[],
+): void {
+  for (const declaration of parsed.declarations.values())
+    facts.push(exportFact(input, entry, side, change, declaration))
+}
+
+function compareEntryTransition(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  parsed: ParsedEntryPair,
+  facts: TypeScriptSurfaceFact[],
+): boolean | undefined {
+  if (addEntryTransition(input, before, after, parsed, facts)) return true
+  if (removeEntryTransition(input, before, after, parsed, facts)) return true
+  if (before && after && parsed.old && parsed.current) return undefined
+  return false
+}
+
+function addEntryTransition(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  parsed: ParsedEntryPair,
+  facts: TypeScriptSurfaceFact[],
+): boolean {
+  if (before || !after || !parsed.current) return false
+  facts.push(entryFact(after, "entry-added"))
+  addEntryExports(input, after, "head", parsed.current, "export-added", facts)
+  return true
+}
+
+function removeEntryTransition(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry | undefined,
+  after: ParsedTypeScriptEntry | undefined,
+  parsed: ParsedEntryPair,
+  facts: TypeScriptSurfaceFact[],
+): boolean {
+  if (!before || after || !parsed.old) return false
+  facts.push(entryFact(before, "entry-removed"))
+  addEntryExports(input, before, "base", parsed.old, "export-removed", facts)
+  return true
+}
+
+function compareExistingDeclaration(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry,
+  after: ParsedTypeScriptEntry,
+  declaration: PublicDeclaration,
+  next: PublicDeclaration | undefined,
+  facts: TypeScriptSurfaceFact[],
+  gaps: TypeScriptSurfaceGap[],
+): void {
+  if (!next) {
+    facts.push(exportFact(input, before, "base", "export-removed", declaration))
+    return
+  }
+  if (declaration.kind !== next.kind) {
+    facts.push(exportFact(input, before, "base", "export-removed", declaration))
+    facts.push(exportFact(input, after, "head", "export-added", next))
+    return
+  }
+  if (declaration.shapeHash && next.shapeHash) {
+    if (declaration.shapeHash !== next.shapeHash)
+      facts.push(shapeFact(input, before, after, declaration, next))
+    return
+  }
+  if (!declaration.shapeHash && declaration.fact.symbol.textHash !== next.fact.symbol.textHash)
+    gaps.push({
+      code: "signature-not-represented",
+      side: "head",
+      path: after.targetPath,
+      entry: after.subpath,
+    })
+}
+
+function compareExistingDeclarations(
+  input: TypeScriptSurfaceInput,
+  before: ParsedTypeScriptEntry,
+  after: ParsedTypeScriptEntry,
+  old: NonNullable<ParsedEntryPair["old"]>,
+  current: NonNullable<ParsedEntryPair["current"]>,
+  facts: TypeScriptSurfaceFact[],
+  gaps: TypeScriptSurfaceGap[],
+): void {
+  for (const [name, declaration] of old.declarations)
+    compareExistingDeclaration(
+      input,
+      before,
+      after,
+      declaration,
+      current.declarations.get(name),
+      facts,
+      gaps,
+    )
+  for (const [name, declaration] of current.declarations) {
+    if (!old.declarations.has(name))
+      facts.push(exportFact(input, after, "head", "export-added", declaration))
+  }
+}
+
 async function compareEntry(
   input: TypeScriptSurfaceInput,
   before: ParsedTypeScriptEntry | undefined,
@@ -401,14 +437,13 @@ async function compareEntry(
   gaps: TypeScriptSurfaceGap[],
   signal: AbortSignal,
 ): Promise<boolean> {
-  if (!comparableEntryPair(before, after)) return false
+  if (!entriesComparable(before, after)) return false
   const parsed = await parseEntryPair(input, before, after, gaps, signal)
   if (!parsed) return false
-  addEntryParserGaps(before, after, parsed.old, parsed.current, gaps)
-  if (addAddedOrRemovedEntryFacts(input, before, after, parsed.old, parsed.current, facts))
-    return true
-  if (!before || !after || !parsed.old || !parsed.current) return false
-  compareDeclarations(input, before, after, parsed.old, parsed.current, facts, gaps)
+  addEntryAnalysisGaps(before, after, parsed, gaps)
+  const transition = compareEntryTransition(input, before, after, parsed, facts)
+  if (transition !== undefined) return transition
+  compareExistingDeclarations(input, before!, after!, parsed.old!, parsed.current!, facts, gaps)
   return true
 }
 
@@ -416,46 +451,38 @@ function emptyCoverage(side: TypeScriptSurfaceSideCoverage): TypeScriptSurfaceSi
   return { ...side, parsedEntries: 0 }
 }
 
-async function analyzeEntries(
+interface EntryComparison {
+  facts: TypeScriptSurfaceFact[]
+  gaps: TypeScriptSurfaceGap[]
+  baseParsed: number
+  headParsed: number
+}
+
+async function compareEntries(
   input: TypeScriptSurfaceInput,
-  before: Map<string, ParsedTypeScriptEntry>,
-  after: Map<string, ParsedTypeScriptEntry>,
-  facts: TypeScriptSurfaceFact[],
-  gaps: TypeScriptSurfaceGap[],
+  basePackages: TypeScriptPackageSide,
+  headPackages: TypeScriptPackageSide,
   signal: AbortSignal,
-): Promise<{ baseParsed: number; headParsed: number }> {
-  let baseParsed = 0
-  let headParsed = 0
+): Promise<EntryComparison> {
+  const before = entryMap(basePackages)
+  const after = entryMap(headPackages)
   const keys = new Set([...before.keys(), ...after.keys()])
+  const result: EntryComparison = { facts: [], gaps: [], baseParsed: 0, headParsed: 0 }
   for (const key of [...keys].sort()) {
     signal.throwIfAborted()
     const didAnalyze = await compareEntry(
       input,
       before.get(key),
       after.get(key),
-      facts,
-      gaps,
+      result.facts,
+      result.gaps,
       signal,
     )
     if (!didAnalyze) continue
-    if (before.has(key)) baseParsed += 1
-    if (after.has(key)) headParsed += 1
+    if (before.has(key)) result.baseParsed += 1
+    if (after.has(key)) result.headParsed += 1
   }
-  return { baseParsed, headParsed }
-}
-
-function coverageFor(
-  initialCoverage: {
-    base: TypeScriptSurfaceSideCoverage
-    head: TypeScriptSurfaceSideCoverage
-  },
-  baseParsed: number,
-  headParsed: number,
-): { base: TypeScriptSurfaceSideCoverage; head: TypeScriptSurfaceSideCoverage } {
-  return {
-    base: emptyCoverage({ ...initialCoverage.base, parsedEntries: baseParsed }),
-    head: emptyCoverage({ ...initialCoverage.head, parsedEntries: headParsed }),
-  }
+  return result
 }
 
 export async function compareTypeScriptSurface(
@@ -467,29 +494,22 @@ export async function compareTypeScriptSurface(
   initialGaps: readonly TypeScriptSurfaceGap[],
   signal: AbortSignal,
 ): Promise<TypeScriptSurfaceResult> {
-  const gaps = [...initialGaps]
-  const facts: TypeScriptSurfaceFact[] = []
   const basePackages = readTypeScriptPackageSide(input, "base")
   const headPackages = readTypeScriptPackageSide(input, "head")
-  gaps.push(...basePackages.gaps, ...headPackages.gaps)
-  let parsed = { baseParsed: 0, headParsed: 0 }
+  const gaps = [...initialGaps, ...basePackages.gaps, ...headPackages.gaps]
+  let comparison: EntryComparison = { facts: [], gaps: [], baseParsed: 0, headParsed: 0 }
   if (input.base.complete && input.head.complete) {
-    parsed = await analyzeEntries(
-      input,
-      entryMap(basePackages),
-      entryMap(headPackages),
-      facts,
-      gaps,
-      signal,
-    )
+    comparison = await compareEntries(input, basePackages, headPackages, signal)
   }
-  const { base, head } = coverageFor(initialCoverage, parsed.baseParsed, parsed.headParsed)
+  gaps.push(...comparison.gaps)
+  const base = emptyCoverage({ ...initialCoverage.base, parsedEntries: comparison.baseParsed })
+  const head = emptyCoverage({ ...initialCoverage.head, parsedEntries: comparison.headParsed })
   return {
     comparisonID: input.comparison.comparisonID,
     tool: TYPESCRIPT_SURFACE_TOOL,
     status:
       gaps.length > 0
-        ? parsed.baseParsed + parsed.headParsed > 0
+        ? comparison.baseParsed + comparison.headParsed > 0
           ? "partial"
           : "unavailable"
         : "complete",
@@ -504,6 +524,6 @@ export async function compareTypeScriptSurface(
       head,
       gaps,
     },
-    exports: facts,
+    exports: comparison.facts,
   }
 }

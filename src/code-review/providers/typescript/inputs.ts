@@ -42,6 +42,18 @@ function validComparison(value: unknown): value is TypeScriptSurfaceComparison {
   )
 }
 
+function validInventoryFile(value: unknown): boolean {
+  return (
+    record(value) &&
+    typeof value.path === "string" &&
+    (value.kind === "source" || value.kind === "package")
+  )
+}
+
+function validOmittedFiles(value: unknown): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0)
+}
+
 function validInventory(value: unknown): value is TypeScriptSurfaceInventory {
   return (
     record(value) &&
@@ -52,20 +64,6 @@ function validInventory(value: unknown): value is TypeScriptSurfaceInventory {
     validOmittedFiles(value.omittedFiles) &&
     Array.isArray(value.files) &&
     value.files.every(validInventoryFile)
-  )
-}
-
-function validOmittedFiles(value: unknown): boolean {
-  return (
-    value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
-  )
-}
-
-function validInventoryFile(value: unknown): boolean {
-  return (
-    record(value) &&
-    typeof value.path === "string" &&
-    (value.kind === "source" || value.kind === "package" || value.kind === "config")
   )
 }
 
@@ -86,9 +84,19 @@ export interface CollectedTypeScriptSurfaceInput {
   gaps: TypeScriptSurfaceGap[]
 }
 
+type CollectedSide = {
+  input?: TypeScriptSurfaceInput["base"]
+  coverage: TypeScriptSurfaceSideCoverage
+  gaps: TypeScriptSurfaceGap[]
+  totalBytes: number
+}
+
+type ComparisonRead =
+  { comparison: TypeScriptSurfaceComparison } | { failure: CollectedTypeScriptSurfaceInput }
+
 function unavailableInput(
   comparisonID: string,
-  code: "comparison-unavailable" | "input-mismatch",
+  code: TypeScriptSurfaceGap["code"],
 ): CollectedTypeScriptSurfaceInput {
   return {
     comparisonID,
@@ -101,17 +109,18 @@ function unavailableInput(
 async function readComparison(
   reader: TypeScriptSurfaceReader,
   signal: AbortSignal,
-): Promise<TypeScriptSurfaceComparison | CollectedTypeScriptSurfaceInput> {
+): Promise<ComparisonRead> {
   let comparison: unknown
   try {
     comparison = await reader.readComparison(signal)
   } catch (error) {
     if (signal.aborted) throw error
-    return unavailableInput("unavailable", "comparison-unavailable")
+    return { failure: unavailableInput("unavailable", "comparison-unavailable") }
   }
-  if (!comparison) return unavailableInput("unavailable", "comparison-unavailable")
-  if (!validComparison(comparison)) return unavailableInput("invalid", "input-mismatch")
-  return comparison
+  if (!comparison) return { failure: unavailableInput("unavailable", "comparison-unavailable") }
+  if (!validComparison(comparison))
+    return { failure: unavailableInput("invalid", "input-mismatch") }
+  return { comparison }
 }
 
 async function readInventory(
@@ -128,188 +137,216 @@ async function readInventory(
   }
 }
 
-function relevantFiles(inventory: TypeScriptSurfaceInventory): TypeScriptSurfaceInventory["files"] {
-  return inventory.files.filter(
+async function readInventories(
+  reader: TypeScriptSurfaceReader,
+  comparison: TypeScriptSurfaceComparison,
+  signal: AbortSignal,
+): Promise<[unknown, unknown]> {
+  return Promise.all([
+    readInventory(reader, comparison, "base", signal),
+    readInventory(reader, comparison, "head", signal),
+  ])
+}
+
+function inventoryIsComplete(
+  inventory: TypeScriptSurfaceInventory,
+  side: TypeScriptSurfaceSide,
+  gaps: TypeScriptSurfaceGap[],
+): boolean {
+  const omittedFiles = inventory.omittedFiles ?? 0
+  if (!inventory.complete) gaps.push({ code: "inventory-incomplete", side })
+  if (omittedFiles > 0) gaps.push({ code: "inventory-incomplete", side })
+  return inventory.complete && omittedFiles === 0
+}
+
+/* Keep the identity gap before completeness gaps, matching captured-input order. */
+function inventoryMismatch(
+  inventory: TypeScriptSurfaceInventory,
+  comparison: TypeScriptSurfaceComparison,
+  side: TypeScriptSurfaceSide,
+): boolean {
+  const expectedRevision = side === "base" ? comparison.baseRevision : comparison.headRevision
+  return (
+    inventory.comparisonID !== comparison.comparisonID ||
+    inventory.side !== side ||
+    inventory.revision !== expectedRevision
+  )
+}
+
+function inventoryState(
+  inventory: TypeScriptSurfaceInventory,
+  comparison: TypeScriptSurfaceComparison,
+  side: TypeScriptSurfaceSide,
+): { complete: boolean; gaps: TypeScriptSurfaceGap[] } {
+  const gaps: TypeScriptSurfaceGap[] = []
+  const matches = !inventoryMismatch(inventory, comparison, side)
+  if (!matches) gaps.push({ code: "input-mismatch", side })
+  const complete = inventoryIsComplete(inventory, side, gaps)
+  return { complete: matches && complete, gaps }
+}
+
+function relevantFiles(
+  inventory: TypeScriptSurfaceInventory,
+  side: TypeScriptSurfaceSide,
+  limits: TypeScriptSurfaceLimits,
+): { files: TypeScriptSurfaceInventory["files"]; complete: boolean; gaps: TypeScriptSurfaceGap[] } {
+  const relevant = inventory.files.filter(
     (file) =>
       file.kind === "package" ||
-      file.kind === "config" ||
       file.path === "package.json" ||
       file.path.endsWith("/package.json") ||
       (file.kind === "source" && sourcePath(file.path)),
   )
+  const exceeded = relevant.length > limits.maxFilesPerSide
+  return {
+    files: relevant.slice(0, limits.maxFilesPerSide),
+    complete: !exceeded,
+    gaps: exceeded ? [{ code: "input-limit", side }] : [],
+  }
 }
 
-interface CapturedFileResult {
-  file?: TypeScriptSurfaceInputFile
-  omitted?: TypeScriptSurfaceInventory["files"][number]
-  gap?: TypeScriptSurfaceGap
-  bytes: number
-}
-
-function inventoryComplete(
-  inventory: TypeScriptSurfaceInventory,
+async function readCapturedText(
+  reader: TypeScriptSurfaceReader,
   comparison: TypeScriptSurfaceComparison,
   side: TypeScriptSurfaceSide,
-  gaps: TypeScriptSurfaceGap[],
-): boolean {
-  const matches =
-    inventory.comparisonID === comparison.comparisonID &&
-    inventory.side === side &&
-    inventory.revision === (side === "base" ? comparison.baseRevision : comparison.headRevision)
-  const omitted = (inventory.omittedFiles ?? 0) > 0
-  if (!matches) gaps.push({ code: "input-mismatch", side })
-  if (!inventory.complete || omitted) gaps.push({ code: "inventory-incomplete", side })
-  return matches && inventory.complete && !omitted
+  path: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  try {
+    return await reader.readText(comparison.comparisonID, side, path, signal)
+  } catch (error) {
+    if (signal.aborted) throw error
+    return undefined
+  }
 }
 
-async function readCapturedFile(
+function capturedTextMatches(
+  value: unknown,
+  comparison: TypeScriptSurfaceComparison,
+  inventory: TypeScriptSurfaceInventory,
+  side: TypeScriptSurfaceSide,
+  path: string,
+): value is { text: string } {
+  if (!record(value)) return false
+  return (
+    value.comparisonID === comparison.comparisonID &&
+    value.side === side &&
+    value.revision === inventory.revision &&
+    value.path === path &&
+    typeof value.text === "string"
+  )
+}
+
+async function captureFiles(
   reader: TypeScriptSurfaceReader,
   comparison: TypeScriptSurfaceComparison,
   inventory: TypeScriptSurfaceInventory,
   side: TypeScriptSurfaceSide,
-  item: TypeScriptSurfaceInventory["files"][number],
-  seen: Set<string>,
-  totalBytes: number,
+  selected: TypeScriptSurfaceInventory["files"],
+  initiallyComplete: boolean,
+  initialBytes: number,
   limits: TypeScriptSurfaceLimits,
   signal: AbortSignal,
-): Promise<CapturedFileResult> {
-  signal.throwIfAborted()
-  if (!safePath(item.path) || seen.has(item.path))
-    return {
-      omitted: item,
-      gap: { code: "input-mismatch", side, path: item.path },
-      bytes: totalBytes,
+): Promise<{
+  files: TypeScriptSurfaceInputFile[]
+  omittedFiles: TypeScriptSurfaceInventory["files"][number][]
+  complete: boolean
+  totalBytes: number
+  gaps: TypeScriptSurfaceGap[]
+}> {
+  const files: TypeScriptSurfaceInputFile[] = []
+  const omittedFiles: TypeScriptSurfaceInventory["files"][number][] = []
+  const gaps: TypeScriptSurfaceGap[] = []
+  const seen = new Set<string>()
+  let complete = initiallyComplete
+  let totalBytes = initialBytes
+
+  for (const item of selected) {
+    signal.throwIfAborted()
+    if (!safePath(item.path) || seen.has(item.path)) {
+      gaps.push({ code: "input-mismatch", side, path: item.path })
+      complete = false
+      omittedFiles.push(item)
+      continue
     }
-  seen.add(item.path)
-  let captured
-  try {
-    captured = await reader.readText(comparison.comparisonID, side, item.path, signal)
-  } catch (error) {
-    if (signal.aborted) throw error
-    captured = undefined
-  }
-  if (
-    !captured ||
-    captured.comparisonID !== comparison.comparisonID ||
-    captured.side !== side ||
-    captured.revision !== inventory.revision ||
-    captured.path !== item.path ||
-    typeof captured.text !== "string"
-  )
-    return {
-      omitted: item,
-      gap: {
+    seen.add(item.path)
+    const captured = await readCapturedText(reader, comparison, side, item.path, signal)
+    if (!capturedTextMatches(captured, comparison, inventory, side, item.path)) {
+      gaps.push({
         code: captured ? "input-mismatch" : "input-unavailable",
         side,
         path: item.path,
-      },
-      bytes: totalBytes,
+      })
+      complete = false
+      omittedFiles.push(item)
+      continue
     }
-  const bytes = new TextEncoder().encode(captured.text).byteLength
-  if (bytes > limits.maxFileBytes || totalBytes + bytes > limits.maxTotalBytes)
-    return {
-      omitted: item,
-      gap: { code: "input-limit", side, path: item.path },
-      bytes: totalBytes,
+    const bytes = new TextEncoder().encode(captured.text).byteLength
+    if (bytes > limits.maxFileBytes || totalBytes + bytes > limits.maxTotalBytes) {
+      gaps.push({ code: "input-limit", side, path: item.path })
+      complete = false
+      omittedFiles.push(item)
+      continue
     }
-  return { file: { ...item, text: captured.text }, bytes: totalBytes + bytes }
+    totalBytes += bytes
+    files.push({ ...item, text: captured.text })
+  }
+  return { files, omittedFiles, complete, totalBytes, gaps }
 }
 
-interface CapturedSideFiles {
-  files: TypeScriptSurfaceInputFile[]
-  omittedFiles: TypeScriptSurfaceInput["base"]["omittedFiles"][number][]
-  complete: boolean
-  totalBytes: number
+function unavailableSide(
+  side: TypeScriptSurfaceSide,
+  code: "input-unavailable" | "input-mismatch",
+): CollectedSide {
+  return {
+    coverage: initialCoverage(),
+    gaps: [{ code, side }],
+    totalBytes: 0,
+  }
 }
 
-async function captureSideFiles(
+async function collectSide(
   reader: TypeScriptSurfaceReader,
   comparison: TypeScriptSurfaceComparison,
-  inventory: TypeScriptSurfaceInventory,
   side: TypeScriptSurfaceSide,
+  rawInventory: unknown,
+  initialBytes: number,
   limits: TypeScriptSurfaceLimits,
-  gaps: TypeScriptSurfaceGap[],
-  totalBytes: number,
   signal: AbortSignal,
-  initialComplete: boolean,
-): Promise<CapturedSideFiles> {
-  const relevant = relevantFiles(inventory)
-  let complete = initialComplete
-  if (relevant.length > limits.maxFilesPerSide) {
-    gaps.push({ code: "input-limit", side })
-    complete = false
-  }
-  const result: CapturedSideFiles = {
-    files: [],
-    omittedFiles: [],
-    complete,
-    totalBytes,
-  }
-  const seen = new Set<string>()
-  for (const item of relevant.slice(0, limits.maxFilesPerSide)) {
-    const captured = await readCapturedFile(
-      reader,
-      comparison,
-      inventory,
-      side,
-      item,
-      seen,
-      result.totalBytes,
-      limits,
-      signal,
-    )
-    result.totalBytes = captured.bytes
-    if (captured.gap) {
-      gaps.push(captured.gap)
-      result.complete = false
-    }
-    if (captured.omitted) result.omittedFiles.push(captured.omitted)
-    if (captured.file) result.files.push(captured.file)
-  }
-  return result
-}
+): Promise<CollectedSide> {
+  if (!rawInventory) return unavailableSide(side, "input-unavailable")
+  if (!validInventory(rawInventory)) return unavailableSide(side, "input-mismatch")
 
-async function collectSideFiles(
-  reader: TypeScriptSurfaceReader,
-  comparison: TypeScriptSurfaceComparison,
-  inventory: TypeScriptSurfaceInventory,
-  side: TypeScriptSurfaceSide,
-  limits: TypeScriptSurfaceLimits,
-  gaps: TypeScriptSurfaceGap[],
-  totalBytes: number,
-  signal: AbortSignal,
-): Promise<{
-  sideInput: TypeScriptSurfaceInput["base"]
-  coverage: TypeScriptSurfaceSideCoverage
-  totalBytes: number
-}> {
-  const complete = inventoryComplete(inventory, comparison, side, gaps)
-  const captured = await captureSideFiles(
+  const state = inventoryState(rawInventory, comparison, side)
+  const relevant = relevantFiles(rawInventory, side, limits)
+  const captured = await captureFiles(
     reader,
     comparison,
-    inventory,
+    rawInventory,
     side,
+    relevant.files,
+    state.complete && relevant.complete,
+    initialBytes,
     limits,
-    gaps,
-    totalBytes,
     signal,
-    complete,
   )
+  const gaps = [...state.gaps, ...relevant.gaps, ...captured.gaps]
   return {
-    sideInput: {
+    input: {
       side,
-      revision: inventory.revision,
+      revision: rawInventory.revision,
       files: captured.files,
       complete: captured.complete,
-      inventoryFiles: inventory.files.length,
+      inventoryFiles: rawInventory.files.length,
       omittedFiles: captured.omittedFiles,
     },
     coverage: {
-      inventoryFiles: inventory.files.length,
+      inventoryFiles: rawInventory.files.length,
       suppliedFiles: captured.files.length,
       complete: captured.complete,
       parsedEntries: 0,
     },
+    gaps,
     totalBytes: captured.totalBytes,
   }
 }
@@ -319,63 +356,28 @@ export async function collectTypeScriptSurfaceInput(
   limits: TypeScriptSurfaceLimits,
   signal: AbortSignal,
 ): Promise<CollectedTypeScriptSurfaceInput> {
-  const comparison = await readComparison(reader, signal)
-  if ("gaps" in comparison) return comparison
+  const read = await readComparison(reader, signal)
+  if ("failure" in read) return read.failure
 
-  const inventories = await Promise.all(
-    (["base", "head"] as const).map((side) => readInventory(reader, comparison, side, signal)),
+  const inventories = await readInventories(reader, read.comparison, signal)
+  const base = await collectSide(reader, read.comparison, "base", inventories[0], 0, limits, signal)
+  const head = await collectSide(
+    reader,
+    read.comparison,
+    "head",
+    inventories[1],
+    base.totalBytes,
+    limits,
+    signal,
   )
-  const validatedInventories = inventories.map((inventory) =>
-    validInventory(inventory) ? inventory : undefined,
-  )
-  const gaps: TypeScriptSurfaceGap[] = []
-  const coverage = new Map<TypeScriptSurfaceSide, TypeScriptSurfaceSideCoverage>()
-  const sides: TypeScriptSurfaceInput["base"][] = []
-  let totalBytes = 0
-
-  for (const side of ["base", "head"] as const) {
-    signal.throwIfAborted()
-    const inventory = inventories[side === "base" ? 0 : 1]
-    if (!inventory) {
-      gaps.push({ code: "input-unavailable", side })
-      coverage.set(side, initialCoverage())
-      continue
-    }
-    if (!validInventory(inventory)) {
-      gaps.push({ code: "input-mismatch", side })
-      coverage.set(side, initialCoverage())
-      continue
-    }
-    const collected = await collectSideFiles(
-      reader,
-      comparison,
-      inventory,
-      side,
-      limits,
-      gaps,
-      totalBytes,
-      signal,
-    )
-    totalBytes = collected.totalBytes
-    coverage.set(side, collected.coverage)
-    sides.push(collected.sideInput)
-  }
-
-  const base = sides.find((side) => side.side === "base")
-  const head = sides.find((side) => side.side === "head")
-  if (!base || !head) {
-    return {
-      comparisonID: comparison.comparisonID,
-      base: coverage.get("base") ?? initialCoverage(validatedInventories[0]),
-      head: coverage.get("head") ?? initialCoverage(validatedInventories[1]),
-      gaps,
-    }
-  }
-  return {
-    comparisonID: comparison.comparisonID,
-    base: coverage.get("base") ?? initialCoverage(validatedInventories[0]),
-    head: coverage.get("head") ?? initialCoverage(validatedInventories[1]),
+  const gaps = [...base.gaps, ...head.gaps]
+  const collected: CollectedTypeScriptSurfaceInput = {
+    comparisonID: read.comparison.comparisonID,
+    base: base.coverage,
+    head: head.coverage,
     gaps,
-    input: { comparison, base, head },
   }
+  if (base.input && head.input)
+    collected.input = { comparison: read.comparison, base: base.input, head: head.input }
+  return collected
 }

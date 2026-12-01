@@ -35,10 +35,6 @@
       "types": "./src/code-review/providers/typescript/index.ts",
       "default": "./dist/code-review-typescript-surface.js"
     },
-    "./code-review/typescript": {
-      "types": "./src/code-review/providers/typescript/index.ts",
-      "default": "./dist/code-review-typescript.js"
-    },
     "./code-review/symbols": {
       "types": "./src/code-review/symbols/index.ts",
       "default": "./dist/code-review-symbols.js"
@@ -103,7 +99,6 @@
     "runntime": "./vendor/runntime/runntime-0.2.0-e3a5791.tgz",
     "shell-quote": "1.12.0",
     "typegpu": "0.12.5",
-    "typescript-ls": "npm:typescript@5.9.3",
     "web-tree-sitter": "0.27.1",
     "xstate": "5.33.3",
     "zod": "4.6.7"

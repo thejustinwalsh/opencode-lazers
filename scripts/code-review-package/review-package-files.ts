@@ -1,9 +1,6 @@
 import { access } from "node:fs/promises"
 import { join } from "node:path"
-import {
-  TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
-  TYPESCRIPT_SURFACE_VERSION,
-} from "../../src/code-review/providers/typescript/types.ts"
+import { TYPESCRIPT_SURFACE_VERSION } from "../../src/code-review/providers/typescript/types.ts"
 
 export const reviewProducers = [
   {
@@ -45,13 +42,6 @@ export const reviewProducers = [
       "dist/tree-sitter-tsx.wasm",
       "dist/tree-sitter-javascript.wasm",
     ],
-  },
-  {
-    specifier: "opencode-lazers/code-review/typescript",
-    version: TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
-    api: "dist/code-review-typescript.js",
-    workers: ["dist/code-review-typescript-worker.js"],
-    assets: [],
   },
   {
     specifier: "opencode-lazers/code-review/symbols",

@@ -43,7 +43,7 @@ export interface TypeScriptSurfaceComparison {
 
 export interface TypeScriptSurfaceInventoryFile {
   path: string
-  kind: "source" | "package" | "config"
+  kind: "source" | "package"
 }
 
 export interface TypeScriptSurfaceInventory {
@@ -84,11 +84,6 @@ export type TypeScriptSurfaceGapCode =
   | "input-unavailable"
   | "input-mismatch"
   | "input-limit"
-  | "configuration-unavailable"
-  | "configuration-invalid"
-  | "configuration-ambiguous"
-  | "dependencies-unavailable"
-  | "language-service-unavailable"
   | "manifest-invalid"
   | "entry-unresolved"
   | "syntax-unavailable"
@@ -151,67 +146,6 @@ export const DEFAULT_TYPESCRIPT_SURFACE_LIMITS: TypeScriptSurfaceLimits = {
   maxFilesPerSide: 2_000,
   maxFileBytes: 2 * 1024 * 1024,
   maxTotalBytes: 16 * 1024 * 1024,
-}
-
-export const TYPESCRIPT_LANGUAGE_SERVICE_VERSION = "5.9.3"
-export const TYPESCRIPT_REVIEW_TOOL = {
-  name: "typescript-language-service",
-  version: TYPESCRIPT_LANGUAGE_SERVICE_VERSION,
-} as const
-
-export interface TypeScriptApiFact {
-  change: "entry-added" | "entry-removed" | "export-added" | "export-removed" | "signature-changed"
-  rule: "package-entry" | "language-service-export" | "language-service-signature"
-  provenance: "package-manifest" | "typescript-language-service"
-  packageName: string
-  entry: string
-  name?: string
-  declarationKind?: string
-  signatureHash?: { base: string; head: string }
-  pin: TypeScriptSurfacePin
-  related: readonly TypeScriptSurfacePin[]
-}
-
-export interface TypeScriptCallerFact {
-  change: "caller-changed" | "caller-unchanged"
-  provenance: "language-service" | "import-name"
-  packageName: string
-  entry: string
-  name: string
-  pin: TypeScriptSurfacePin
-  related: readonly TypeScriptSurfacePin[]
-}
-
-export interface TypeScriptDiagnosticFact {
-  change: "type-error-introduced"
-  compilerCode: number
-  category: "error"
-  message: string
-  symbol?: string
-  pin: TypeScriptSurfacePin
-  related: readonly TypeScriptSurfacePin[]
-}
-
-export interface TypeScriptReviewResult {
-  comparisonID: string
-  tool: typeof TYPESCRIPT_REVIEW_TOOL
-  status: "complete" | "partial" | "unavailable"
-  surface: readonly TypeScriptApiFact[]
-  callers: readonly TypeScriptCallerFact[]
-  diagnostics: readonly TypeScriptDiagnosticFact[]
-  coverage: {
-    parser: string
-    languageService: string
-    base: TypeScriptSurfaceSideCoverage & {
-      configured: boolean
-      analyzed: boolean
-    }
-    head: TypeScriptSurfaceSideCoverage & {
-      configured: boolean
-      analyzed: boolean
-    }
-    gaps: readonly TypeScriptSurfaceGap[]
-  }
 }
 
 export interface TypeScriptSurfaceOptions {
