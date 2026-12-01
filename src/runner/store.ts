@@ -1650,7 +1650,7 @@ export class RunnerStore {
       db
         .query<{ owner: string }, [string]>(
           `SELECT DISTINCT owner FROM runner_plans
-           WHERE project_directory=? AND state NOT IN ('accepted','incorporated','cancelled')
+           WHERE project_directory=? AND state NOT IN ('integrated','incorporated','cancelled')
            ORDER BY owner LIMIT 256`,
         )
         .all(this.repository.projectDirectory)
@@ -3524,32 +3524,34 @@ export class RunnerStore {
   outboxForDelivery(projectDirectory = this.repository.projectDirectory): OutboxRow[] {
     return [...this.pendingOutbox(projectDirectory)]
   }
-  /** Task IDs previously delivered to an Architect, limited to live plan work. */
+  /** Task IDs previously delivered to an Architect, including integrated work. */
   architectStreamTaskIDs(sessionID: string): string[] {
     const rows = this.read((db) =>
       db
         .query<{ payload: string }, [string, string]>(
           `SELECT o.payload FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
            WHERE p.project_directory=? AND o.session_id=?
-             AND o.state IN ('pending','delivered')
-             AND p.state NOT IN ('accepted','incorporated','cancelled')
+             AND o.state='delivered'
+             AND p.state NOT IN ('incorporated','cancelled')
            ORDER BY o.rowid DESC LIMIT 100`,
         )
         .all(this.repository.projectDirectory, sessionID),
     )
     return [...new Set(rows.flatMap(outcomeTaskIDs))]
   }
-  /** Native Architect recipients that still have task-scoped notices for live plans. */
-  architectStreamSessionIDs(): string[] {
+  /** Architect recipients for plans containing the incoming stream or its prerequisites. */
+  architectStreamSessionIDs(taskIDs: readonly string[]): string[] {
     return this.read((db) =>
       db
-        .query<{ session_id: string }, [string]>(
-          `SELECT DISTINCT o.session_id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
+        .query<{ session_id: string }, [string, string]>(
+          `SELECT o.session_id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
            WHERE p.project_directory=? AND o.state IN ('pending','delivered')
-             AND p.state NOT IN ('accepted','incorporated','cancelled')
-           ORDER BY o.session_id LIMIT 256`,
+             AND p.state NOT IN ('incorporated','cancelled')
+             AND EXISTS (SELECT 1 FROM runner_nodes n WHERE n.plan_id=p.id
+               AND n.task_id IN (SELECT value FROM json_each(?)))
+           GROUP BY o.session_id ORDER BY max(o.rowid) DESC LIMIT 256`,
         )
-        .all(this.repository.projectDirectory)
+        .all(this.repository.projectDirectory, JSON.stringify(taskIDs))
         .map(({ session_id }) => session_id),
     )
   }
