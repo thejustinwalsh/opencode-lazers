@@ -148,6 +148,10 @@ test("authorized callers read native catalog advice; only orchestration requires
   expect(planCommandDescription).toContain("verify-retained")
   expect(planCommandDescription).toContain("without an implementation turn")
   expect(planCommandDescription).toContain("startup settlement")
+  expect(planCommandDescription).toContain("candidateWorkspace")
+  expect(planCommandDescription).toContain("same-repository native isolated checkout")
+  expect(planCommandDescription).toContain("fresh task/combined checks")
+  expect(planCommandDescription).toContain("preserve candidate and plan home")
   expect(planCommandDescription.length).toBeLessThan(600)
   await expect(
     Effect.runPromise(continuity.execute(checkpoint, callContext("lazers-implementor"))),

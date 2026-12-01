@@ -16,9 +16,10 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   misjudged. Then `cancel` the old task and record `lz-dispose-task` so the
   superseded work leaves the bundle and the queue.
 - Any live Architect may command these plans; your command adopts the plan.
-- For each failed task, correct the cause and resume the retained work, or replace
-  it and update its dependencies. Ask through the native question tool when a
-  product decision or unavailable access blocks both paths.
+- For each failed task, investigate the failed check and correct its cause where
+  possible. Ask through the native question tool only if investigation leaves an
+  unresolved product choice or unavailable access blocking correction; otherwise
+  resume the retained work or replace it and update dependencies.
 - For an explicitly reviewed descendant, `adopt-descendant` may bind
   `candidateWorkspace` to its exact registered native checkout. Fresh task and
   combined checks run in owned temporary worktrees; the caller's candidate and a
