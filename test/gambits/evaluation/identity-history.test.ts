@@ -5,10 +5,7 @@ import { ownedTaskReviews } from "../../../src/gambits/evaluation/accounting-rev
 import { RetentionService } from "../../../src/retention/service.ts"
 import { asLegacyHistory } from "../../../src/runner/identity.fixture.ts"
 import { forgetKeysReady } from "../../../src/runner/identity-read.ts"
-import {
-  reviseReview,
-  stageReview,
-} from "../../../src/runner/integration-review/store.ts"
+import { reviseReview, stageReview } from "../../../src/runner/integration-review/store.ts"
 import { INTEGRATION_REVIEW_EVENT } from "../../../src/runner/integration-review/schema.ts"
 
 function captureQueries<T>(work: () => T) {
@@ -115,9 +112,7 @@ test("owned review rounds retain plan, review, order, session and input identity
   })
 
   const read = () =>
-    captureQueries(() =>
-      f.repository.read((db) => ownedTaskReviews(db, attempt.task_id, f.root)),
-    )
+    captureQueries(() => f.repository.read((db) => ownedTaskReviews(db, attempt.task_id, f.root)))
   const shape = (result: ReturnType<typeof read>["result"]) => ({
     missing: result.missing,
     sessions: result.sessions.map(({ parent: owner, operation }) => ({
@@ -137,7 +132,9 @@ test("owned review rounds retain plan, review, order, session and input identity
   )!
   expect(roundsQuery).toContain("WHERE plan_id=? AND event=?")
   expect(roundsQuery).toContain("json_extract(payload,'$.reviewID')=?")
-  expect(roundsQuery).toContain("json_extract(payload,'$.event') IN ('started','resumed','worktree-ready')")
+  expect(roundsQuery).toContain(
+    "json_extract(payload,'$.event') IN ('started','resumed','worktree-ready')",
+  )
   expect(roundsQuery).toContain("ORDER BY id LIMIT 65")
   expect(shape(legacy.result)).toEqual({
     missing: false,
@@ -177,9 +174,7 @@ test("owned review rounds retain plan, review, order, session and input identity
   const keyedRoundsQuery = keyed.queries.find((sql) =>
     sql.startsWith("SELECT payload FROM runner_transitions"),
   )!
-  expect(keyedRoundsQuery).toContain(
-    "plan_n=(SELECT n FROM lazers_plan_keys WHERE plan_id=?)",
-  )
+  expect(keyedRoundsQuery).toContain("plan_n=(SELECT n FROM lazers_plan_keys WHERE plan_id=?)")
   expect(keyedRoundsQuery).toContain("AND event=?")
   expect(keyedRoundsQuery).toContain("json_extract(payload,'$.reviewID')=?")
   expect(keyedRoundsQuery).toContain("ORDER BY id LIMIT 65")

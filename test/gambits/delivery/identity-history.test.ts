@@ -93,11 +93,39 @@ test("delivery evidence correction and check pages retain their filters with int
           createdAt,
         )
 
-    addEvidence("wrong-time", attempt.plan_id, attempt.task_id, "verification", receipt.at - 1, receipt.at)
-    addEvidence("wrong-task", attempt.plan_id, "foreign-task", "verification", receipt.at, receipt.at)
-    addEvidence("wrong-plan", foreign.plan_id, attempt.task_id, "verification", receipt.at, receipt.at)
+    addEvidence(
+      "wrong-time",
+      attempt.plan_id,
+      attempt.task_id,
+      "verification",
+      receipt.at - 1,
+      receipt.at,
+    )
+    addEvidence(
+      "wrong-task",
+      attempt.plan_id,
+      "foreign-task",
+      "verification",
+      receipt.at,
+      receipt.at,
+    )
+    addEvidence(
+      "wrong-plan",
+      foreign.plan_id,
+      attempt.task_id,
+      "verification",
+      receipt.at,
+      receipt.at,
+    )
     addEvidence("wrong-kind", attempt.plan_id, attempt.task_id, "failure", receipt.at, receipt.at)
-    addEvidence("started-before-receipt", attempt.plan_id, attempt.task_id, "verification", receipt.at, receipt.at - 1)
+    addEvidence(
+      "started-before-receipt",
+      attempt.plan_id,
+      attempt.task_id,
+      "verification",
+      receipt.at,
+      receipt.at - 1,
+    )
     for (let index = 0; index < 52; index++)
       addEvidence(
         `check-${index}`,
@@ -137,9 +165,7 @@ test("delivery evidence correction and check pages retain their filters with int
   const keyedCorrectionQuery = keyed.queries.find((sql) =>
     sql.startsWith("SELECT id,event,created_at FROM runner_transitions"),
   )!
-  expect(keyedCorrectionQuery).toContain(
-    "plan_n=(SELECT n FROM lazers_plan_keys WHERE plan_id=?)",
-  )
+  expect(keyedCorrectionQuery).toContain("plan_n=(SELECT n FROM lazers_plan_keys WHERE plan_id=?)")
   expect(keyedCorrectionQuery).toContain("AND task_id=? AND created_at>=?")
   expect(keyedCorrectionQuery).toContain("ORDER BY id LIMIT 50")
   expect(keyed.result).toEqual(legacy.result)
