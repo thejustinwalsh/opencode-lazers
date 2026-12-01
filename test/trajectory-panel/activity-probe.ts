@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { createRoot } from "solid-js"
 import { createTrajectoryModel } from "../../src/trajectory-panel/panel-state.ts"
 import { taskScheduleRef, taskCurrentActivityRef } from "../../src/streams/sources/tasks-ref.ts"
@@ -21,6 +22,7 @@ const refs = [
   trajectoryTranscriptRef,
 ]
 type Open = Parameters<StreamsTransport["open"]>[0]
+type Frame = Awaited<ReturnType<StreamsTransport["open"]>>
 const streams = new Map<string, Open>()
 const listeners = new Set<(event: ChangedEvent) => void>()
 let seq = 0
@@ -32,54 +34,73 @@ let busy = true
 let outcome: string | null = null
 let workspace = "/work"
 let held = false
+const secondAttempt = { id: "c1", planID: "p", number: 1, sessionID: "s-t2" }
+const secondHost = {
+  attemptID: secondAttempt.id,
+  sessionID: secondAttempt.sessionID,
+  agent: "lazers-implementor",
+}
+const taskOf = (input: Open) => {
+  const filter = input.filter as { taskID?: string; tasks?: string[] }
+  return filter.taskID ?? filter.tasks?.[0]
+}
+
+function rowsFor(input: Open): Record<string, unknown>[] {
+  const taskID = taskOf(input)
+  const current = taskID === "t2" ? secondAttempt : attempt
+  switch (input.source) {
+    case "tasks.schedule":
+      if (!taskID) return [{ task_id: "t1" }, { task_id: "t2" }]
+      return [
+        {
+          task_id: taskID,
+          status: "running",
+          node_state: "running",
+          plan_state: taskID === "t1" && held ? "blocked" : "running",
+          plan_id: current.planID,
+        },
+      ]
+    case "trajectory.attempts":
+      return [current, ...(taskID === "t1" ? history : [])]
+        .toSorted((a, b) => a.number - b.number || a.id.localeCompare(b.id))
+        .map((entry) => ({
+          id: entry.id,
+          plan_id: entry.planID,
+          number: entry.number,
+          state: entry === current ? "running" : "failed",
+          session_id: entry.sessionID,
+          started_at: entry === current ? 2 : 1,
+          takeover: entry.sessionID.startsWith("lazers-takeover:"),
+        }))
+    case "tasks.currentActivity": {
+      const actor = taskID === "t2" ? secondHost : host
+      return [
+        {
+          task_id: taskID,
+          node_state: "running",
+          attempt_id: actor.attemptID,
+          attempt_session_id: actor.sessionID,
+          attempt_workspace: "/work",
+          takeover: actor.agent === "architect",
+          host_agent: actor.agent,
+          host_attempt_id: actor.attemptID,
+          host_directory: taskID === "t2" ? "/work" : workspace,
+          busy: taskID === "t2" ? false : busy,
+          outcome: taskID === "t2" ? "succeeded" : outcome,
+        },
+      ]
+    }
+    default:
+      return []
+  }
+}
+
 const frame = (input: Open) => {
   const columns = streamColumns(
     refs.find((ref) => ref.name === input.source)! as never,
     input.window,
   )
-  const filter = input.filter as { taskID?: string; tasks?: string[] }
-  const id = filter.taskID ?? filter.tasks?.[0] ?? "t1"
-  const records: Record<string, unknown>[] =
-    input.source === "tasks.schedule"
-      ? filter.taskID
-        ? [
-            {
-              task_id: id,
-              status: "running",
-              node_state: "running",
-              plan_state: held ? "blocked" : "running",
-              plan_id: attempt.planID,
-            },
-          ]
-        : [{ task_id: "t1" }, { task_id: "t2" }]
-      : input.source === "trajectory.attempts"
-        ? (id === "t1" ? [attempt, ...history] : []).map((entry) => ({
-            id: entry.id,
-            plan_id: entry.planID,
-            number: entry.number,
-            state: entry === attempt ? "running" : "failed",
-            session_id: entry.sessionID,
-            started_at: entry === attempt ? 2 : 1,
-            takeover: entry.sessionID.startsWith("lazers-takeover:"),
-          }))
-        : input.source === "tasks.currentActivity" && id === "t1"
-          ? [
-              {
-                task_id: id,
-                node_state: "running",
-                attempt_id: host.attemptID,
-                attempt_session_id: host.sessionID,
-                attempt_workspace: "/work",
-                takeover: host.agent === "architect",
-                host_agent: host.agent,
-                host_attempt_id: host.attemptID,
-                host_directory: workspace,
-                busy,
-                outcome,
-              },
-            ]
-          : []
-  const cells = records.map((row) => Object.keys(columns).map((key) => row[key] ?? null))
+  const cells = rowsFor(input).map((row) => Object.keys(columns).map((key) => row[key] ?? null))
   const bytes = new Uint8Array(frameSize(columns, cells))
   writeFrame(
     bytes.buffer,
@@ -90,16 +111,54 @@ const frame = (input: Open) => {
   )
   return { seq, data: btoa(String.fromCharCode(...bytes)) }
 }
+
+// The fake transport and Solid projection use only promises after a frame is delivered.
+// Drain that turn before inspecting the report, not the transient activity reset.
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+type Method = "open" | "read"
+const barriers = new Map<string, (snapshot: Frame) => Promise<Frame>>()
+function deferActivity(method: Method, taskID: string) {
+  const key = `${method}:${taskID}`
+  assert(!barriers.has(key))
+  let captured: Frame | undefined
+  const release = Promise.withResolvers<void>()
+  barriers.set(key, async (snapshot) => {
+    captured = snapshot
+    await release.promise
+    return snapshot
+  })
+  return {
+    assertCaptured() {
+      assert(captured, `no frame captured for ${key}`)
+    },
+    async deliver() {
+      assert(captured, `no frame to deliver for ${key}`)
+      release.resolve()
+      await settle()
+    },
+  }
+}
+
+function response(method: Method, input: Open) {
+  // Take the sequence and encode the snapshot before blocking delivery.
+  const snapshot = frame(input)
+  if (input.source !== "tasks.currentActivity") return snapshot
+  const key = `${method}:${taskOf(input)}`
+  const barrier = barriers.get(key)
+  barriers.delete(key)
+  return barrier ? barrier(snapshot) : snapshot
+}
+
 const transport: StreamsTransport = {
   async open(input) {
     streams.set(input.stream, input)
-    return frame(input)
+    return response("open", input)
   },
   async read(id) {
     const input = streams.get(id)!
     if (activityReadFailed && input.source === "tasks.currentActivity")
       throw new Error("activity read failed")
-    return frame(input)
+    return response("read", input)
   },
   async slide(id) {
     return frame(streams.get(id)!)
@@ -120,8 +179,12 @@ const transport: StreamsTransport = {
     }
   },
 }
-const refresh = () => {
-  for (const id of streams.keys()) for (const fn of listeners) fn({ stream: id, seq: ++seq })
+const refresh = async () => {
+  for (const id of streams.keys()) {
+    const event = { stream: id, seq: ++seq }
+    for (const fn of listeners) fn(event)
+  }
+  await settle()
 }
 const { model, dispose } = createRoot((dispose) => ({
   dispose,
@@ -135,70 +198,102 @@ const { model, dispose } = createRoot((dispose) => ({
     preferences: { taskID: "t1", selection: null },
   }),
 }))
-const wait = async (label: string, taskID = "t1", activityAttempt?: string) => {
-  for (let i = 0; i < 200; i++) {
-    const report = model.data().report
-    if (
-      report?.task.id === taskID &&
-      report.activity?.attemptID === activityAttempt &&
-      reportTaskView(report).label === label
-    )
-      return
-    await Bun.sleep(5)
-  }
+function check(label: string, taskID: string, attemptID: string, sessionID?: string) {
   const report = model.data().report
-  throw new Error(
-    `expected ${taskID}/${activityAttempt}: ${label}, got ${report?.task.id}/${report?.activity?.attemptID}: ${report && reportTaskView(report).label}`,
+  assert(report)
+  assert.equal(report.task.id, taskID)
+  assert(
+    report.attempts.some((entry) => entry.id === attemptID),
+    `missing attempt ${attemptID}`,
   )
+  assert.equal(reportTaskView(report).label, label)
+  if (sessionID === undefined) assert.equal(report.activity, undefined)
+  else {
+    assert.equal(report.activity?.taskID, taskID)
+    assert.equal(report.activity?.attemptID, attemptID)
+    assert.equal(report.activity?.workerSessionID, sessionID)
+  }
 }
-await wait("Running", "t1", "a1")
+await settle()
+check("Running", "t1", "a1", "s1")
 busy = false
-refresh()
-await wait("Idle", "t1", "a1")
+await refresh()
+check("Idle", "t1", "a1", "s1")
 outcome = "succeeded"
-refresh()
-await wait("Checks pending", "t1", "a1")
+await refresh()
+check("Checks pending", "t1", "a1", "s1")
 workspace = "/other"
-refresh()
-await wait("Assigned", "t1", "a1")
+await refresh()
+check("Assigned", "t1", "a1", "s1")
 workspace = "/work"
 busy = true
 outcome = null
 held = true
-refresh()
-await wait("Waiting", "t1", "a1")
+await refresh()
+check("Waiting", "t1", "a1", "s1")
+
+// Keep the session equal to isolate the attempt check, then keep the attempt equal
+// to isolate the session check. All frames have finished projecting at each assertion.
 held = false
-attempt = { ...attempt, id: "a2", number: 2, sessionID: "s2" }
-refresh()
-await wait("Assigned")
+attempt = { ...attempt, id: "a2", number: 2 }
+const staleAttempt = deferActivity("read", "t1")
+await refresh()
+await staleAttempt.deliver()
+check("Assigned", "t1", "a2")
 host = { ...host, attemptID: "a2" }
-refresh()
-await wait("Assigned")
+await refresh()
+check("Running", "t1", "a2", "s1")
 host = { ...host, sessionID: "s2" }
-refresh()
-await wait("Running", "t1", "a2")
+await refresh()
+check("Assigned", "t1", "a2")
+attempt = { ...attempt, sessionID: "s2" }
+await refresh()
+check("Running", "t1", "a2", "s2")
 activityReadFailed = true
-refresh()
-await wait("Assigned")
+await refresh()
+check("Assigned", "t1", "a2")
 activityReadFailed = false
-refresh()
-await wait("Running", "t1", "a2")
+await refresh()
+check("Running", "t1", "a2", "s2")
 history = [attempt]
 attempt = { id: "b1", planID: "new-plan", number: 1, sessionID: "s3" }
 host = { attemptID: "b1", sessionID: "s3", agent: "lazers-implementor" }
-refresh()
-await wait("Running", "t1", "b1")
+await refresh()
+check("Running", "t1", "b1", "s3")
 attempt = {
   id: "b2",
   planID: "new-plan",
   number: 2,
   sessionID: "lazers-takeover:fixture",
 }
-host = { attemptID: "b2", sessionID: "ses_current_architect", agent: "architect" }
-refresh()
-await wait("Running", "t1", "b2")
+host = { attemptID: "b2", sessionID: "ses_owner1", agent: "architect" }
+await refresh()
+check("Running", "t1", "b2", "ses_owner1")
+
+const oldOwner = deferActivity("read", "t1")
+await refresh()
+oldOwner.assertCaptured()
+host = { ...host, sessionID: "ses_owner2" }
+busy = false
+await refresh()
+check("Idle", "t1", "b2", "ses_owner2")
+await oldOwner.deliver()
+check("Idle", "t1", "b2", "ses_owner2")
+
+busy = true
+const oldTask = deferActivity("read", "t1")
+await refresh()
+oldTask.assertCaptured()
+check("Idle", "t1", "b2", "ses_owner2")
+const newTask = deferActivity("open", "t2")
 model.selectTask("t2")
-await wait("Assigned", "t2")
+await settle()
+newTask.assertCaptured()
+check("Assigned", "t2", "c1")
+await oldTask.deliver()
+check("Assigned", "t2", "c1")
+await newTask.deliver()
+check("Checks pending", "t2", "c1", "s-t2")
 dispose()
-await Bun.sleep(10)
+await settle()
 if (streams.size || listeners.size) throw new Error("streams not disposed")
