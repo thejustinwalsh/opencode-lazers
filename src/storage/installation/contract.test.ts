@@ -181,7 +181,7 @@ test("Review's pre-release tables join startup installation without losing pinne
         .all(),
     ),
   ).toEqual([
-    { module: "code-review", generation: 3 },
+    { module: "code-review", generation: 4 },
     { module: "code-review-discussions", generation: 1 },
     { module: "code-review-symbols", generation: 1 },
   ])

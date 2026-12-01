@@ -15,12 +15,14 @@ export interface ParsedTypeScriptPackage {
 }
 
 export interface TypeScriptPackageSide {
-  side: TypeScriptSurfaceSide
-  revision: string
+  inventoryComplete: boolean
+  manifestCatalogComplete: boolean
   packages: Map<string, ParsedTypeScriptPackage>
   packagesByName: Map<string, ParsedTypeScriptPackage>
   gaps: TypeScriptSurfaceGap[]
 }
+
+type TargetInventory = { paths: ReadonlySet<string>; complete: boolean }
 
 function dirname(path: string): string {
   const separator = path.lastIndexOf("/")
@@ -64,11 +66,12 @@ function joinPackagePath(root: string, target: string): string | undefined {
 function resolvedTarget(
   root: string,
   target: string,
-  availableFiles: ReadonlySet<string>,
+  inventory: TargetInventory,
 ): string | undefined {
   const path = joinPackagePath(root, target)
   if (!path) return undefined
-  if (availableFiles.has(path)) return path
+  if (inventory.paths.has(path)) return path
+  if (!inventory.complete) return undefined
   if (path.slice(path.lastIndexOf("/") + 1).includes(".")) return undefined
   for (const extension of [
     ".ts",
@@ -82,7 +85,7 @@ function resolvedTarget(
     "/index.js",
   ]) {
     const candidate = `${path}${extension}`
-    if (availableFiles.has(candidate)) return candidate
+    if (inventory.paths.has(candidate)) return candidate
   }
   return undefined
 }
@@ -207,7 +210,7 @@ function addManifestEntry(
   text: string,
   packageName: string,
   root: string,
-  sourceFiles: ReadonlySet<string>,
+  sources: TargetInventory,
   pinOffset: number | undefined,
   subpath: string,
   value: unknown,
@@ -216,18 +219,17 @@ function addManifestEntry(
   const pin = pinFor(input, side, manifestPath, text, pinOffset)
   // Patterns require precedence and target substitution. Keep the literal key as
   // a coverage gap rather than guessing concrete subpaths from the inventory.
-  const targetPath = subpath.includes("*")
-    ? undefined
-    : candidateTargets(value)
-        .map((target) => resolvedTarget(root, target, sourceFiles))
-        .find((target) => target !== undefined)
+  const candidates = subpath.includes("*") ? [] : candidateTargets(value)
+  const targetPath = (sources.complete ? candidates : candidates.slice(0, 1))
+    .map((target) => resolvedTarget(root, target, sources))
+    .find((target) => target !== undefined)
   entries.set(subpath, { packageName, manifestPath, subpath, targetPath, pin })
 }
 
 function buildManifestEntries(
   input: TypeScriptSurfaceInput,
   side: TypeScriptSurfaceSide,
-  sideInput: TypeScriptSurfaceSideInput,
+  sources: TargetInventory,
   manifestPath: string,
   text: string,
   packageName: string,
@@ -235,9 +237,6 @@ function buildManifestEntries(
   candidates: Map<string, unknown>,
   manifestPinKey: string,
 ): Map<string, ParsedTypeScriptEntry> {
-  const sourceFiles = new Set(
-    sideInput.files.filter((file) => file.kind === "source").map((file) => file.path),
-  )
   const entries = new Map<string, ParsedTypeScriptEntry>()
   const offsets = manifestKeyOffsets(text)
   for (const [subpath, value] of candidates)
@@ -249,7 +248,7 @@ function buildManifestEntries(
       text,
       packageName,
       root,
-      sourceFiles,
+      sources,
       offsets.subpaths.get(subpath) ?? offsets.root.get(manifestPinKey),
       subpath,
       value,
@@ -260,7 +259,7 @@ function buildManifestEntries(
 function parseManifest(
   input: TypeScriptSurfaceInput,
   side: TypeScriptSurfaceSide,
-  sideInput: TypeScriptSurfaceSideInput,
+  sources: TargetInventory,
   manifestPath: string,
   text: string,
 ): ParsedTypeScriptPackage | undefined {
@@ -273,7 +272,7 @@ function parseManifest(
   const entries = buildManifestEntries(
     input,
     side,
-    sideInput,
+    sources,
     manifestPath,
     text,
     manifest.name,
@@ -338,12 +337,22 @@ export function readTypeScriptPackageSide(
   side: TypeScriptSurfaceSide,
 ): TypeScriptPackageSide {
   const sideInput = input[side]
+  // A captured but unreadable path is still the chosen target. Do not fall
+  // through to another entry and mistake its declarations for the original.
+  const sources: TargetInventory = {
+    paths: new Set(
+      [...sideInput.files, ...sideInput.omittedFiles]
+        .filter((file) => file.kind === "source")
+        .map((file) => file.path),
+    ),
+    complete: sideInput.inventoryComplete,
+  }
   const packages = new Map<string, ParsedTypeScriptPackage>()
   const gaps: TypeScriptSurfaceGap[] = []
   const duplicateNames = new Set<string>()
   for (const file of sideInput.files) {
     if (!isManifestFile(file)) continue
-    const parsed = parseManifest(input, side, sideInput, file.path, file.text)
+    const parsed = parseManifest(input, side, sources, file.path, file.text)
     if (!parsed) {
       gaps.push({ code: "manifest-invalid", side, path: file.path })
       continue
@@ -357,8 +366,10 @@ export function readTypeScriptPackageSide(
   if (packages.size === 0 && sideInput.files.every((file) => file.kind !== "package"))
     gaps.push({ code: "entry-unresolved", side })
   return {
-    side,
-    revision: sideInput.revision,
+    inventoryComplete: sideInput.inventoryComplete,
+    manifestCatalogComplete:
+      sideInput.inventoryComplete &&
+      !gaps.some(({ code }) => code === "manifest-invalid" || code === "input-unavailable"),
     packages,
     packagesByName: new Map([...packages.values()].map((pkg) => [pkg.name, pkg])),
     gaps,

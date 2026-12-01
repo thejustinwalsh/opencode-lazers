@@ -240,14 +240,12 @@ async function captureFiles(
   inventory: TypeScriptSurfaceInventory,
   side: TypeScriptSurfaceSide,
   selected: TypeScriptSurfaceInventory["files"],
-  initiallyComplete: boolean,
   initialBytes: number,
   limits: TypeScriptSurfaceLimits,
   signal: AbortSignal,
 ): Promise<{
   files: TypeScriptSurfaceInputFile[]
   omittedFiles: TypeScriptSurfaceInventory["files"][number][]
-  complete: boolean
   totalBytes: number
   gaps: TypeScriptSurfaceGap[]
 }> {
@@ -255,14 +253,12 @@ async function captureFiles(
   const omittedFiles: TypeScriptSurfaceInventory["files"][number][] = []
   const gaps: TypeScriptSurfaceGap[] = []
   const seen = new Set<string>()
-  let complete = initiallyComplete
   let totalBytes = initialBytes
 
   for (const item of selected) {
     signal.throwIfAborted()
     if (!safePath(item.path) || seen.has(item.path)) {
       gaps.push({ code: "input-mismatch", side, path: item.path })
-      complete = false
       omittedFiles.push(item)
       continue
     }
@@ -274,21 +270,19 @@ async function captureFiles(
         side,
         path: item.path,
       })
-      complete = false
       omittedFiles.push(item)
       continue
     }
     const bytes = new TextEncoder().encode(captured.text).byteLength
     if (bytes > limits.maxFileBytes || totalBytes + bytes > limits.maxTotalBytes) {
       gaps.push({ code: "input-limit", side, path: item.path })
-      complete = false
       omittedFiles.push(item)
       continue
     }
     totalBytes += bytes
     files.push({ ...item, text: captured.text })
   }
-  return { files, omittedFiles, complete, totalBytes, gaps }
+  return { files, omittedFiles, totalBytes, gaps }
 }
 
 function unavailableSide(
@@ -324,25 +318,27 @@ async function collectSide(
     rawInventory,
     side,
     relevant.files,
-    state.complete && relevant.complete,
     initialBytes,
     limits,
     signal,
   )
   const gaps = [...state.gaps, ...relevant.gaps, ...captured.gaps]
+  const inventoryComplete =
+    state.complete &&
+    relevant.complete &&
+    !captured.gaps.some(({ code }) => code === "input-mismatch")
   return {
     input: {
       side,
       revision: rawInventory.revision,
       files: captured.files,
-      complete: captured.complete,
-      inventoryFiles: rawInventory.files.length,
+      inventoryComplete,
       omittedFiles: captured.omittedFiles,
     },
     coverage: {
       inventoryFiles: rawInventory.files.length,
       suppliedFiles: captured.files.length,
-      complete: captured.complete,
+      complete: inventoryComplete && captured.omittedFiles.length === 0,
       parsedEntries: 0,
     },
     gaps,

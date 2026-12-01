@@ -1,21 +1,29 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Window } from "happy-dom"
 import { rmSync } from "node:fs"
+import { readFile, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { build } from "vite"
+import solid from "vite-plugin-solid"
+import {
+  CodeReview,
+  CodeReviewSectionPageSchema,
+  type CodeReviewSectionPage,
+} from "../../../src/code-review/contract.ts"
 import type { CodeReviewFixtureResources } from "../../../src/code-review/analysis/test-fixture.ts"
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
 import type { ReviewAnnotation } from "../../../src/code-review/ui/findings/annotations.ts"
-import { findingAnnotationButton } from "../../../src/code-review/ui/findings/annotation-button.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
-import { complexityFile, createShippedFindingFixture, existingCopy } from "../findings/fixture.ts"
+import { createShippedFindingFixture } from "../findings/fixture.ts"
 import {
   setupNativeConsumers,
   type NativeConsumerResources,
 } from "../consumer-integration/native-consumers.ts"
 import { bindHostRuntime } from "../../../src/streams/host-source.ts"
 import { reviewFindingsReader } from "../../../src/code-review/findings/read.ts"
-import { applyReviewTarget } from "../../../src/code-review/ui/loading/navigation.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
 const consumers: NativeConsumerResources = { pools: [], streamServices: [] }
@@ -133,71 +141,6 @@ async function waitForRenderedItems(
 describe("registered reading experience in Pierre shadow roots", () => {
   test("renders structural marks, context and fallbacks under inherited host tokens", async () => {
     const { session, fallbackPath, items } = await buildRenderedItems(resources)
-    const shipped = await createShippedFindingFixture(resources)
-    const { fixture, comparison } = shipped
-    unbind.push(
-      bindHostRuntime(fixture.projectDirectory, {
-        reviewFindings: reviewFindingsReader(fixture.resolver),
-      }),
-    )
-    const { transport } = setupNativeConsumers(fixture, consumers)
-    const signal = new AbortController().signal
-    const { findings } = await transport.findings!(
-      { comparisonID: comparison.identity.comparisonID },
-      signal,
-    )
-    const fact = findings.find((row) => row.location.source.path === complexityFile)!
-    expect(fact).toBeDefined()
-    const clone = findings.find((row) => row.provider === "jscpd")!
-    const related = clone.related.find(({ source }) => source.path === existingCopy)!
-    const findingSession = new ReviewSession(transport, comparison, signal)
-    await findingSession.load()
-    await findingSession.ensureSource(complexityFile)
-    findingSession.setFindings(findings)
-    expect(findingSession.file(existingCopy)).toBeUndefined()
-    expect(
-      await findingSession.revealFindingSource(
-        { ...related.source, revision: "0".repeat(40) },
-        signal,
-      ),
-    ).toBe(false)
-    expect(await findingSession.revealFindingSource(related.source, signal)).toBe(true)
-    let navigation: unknown
-    await applyReviewTarget({
-      session: findingSession,
-      handle: {
-        select: () => {},
-        scrollTo: (target) => {
-          navigation = target
-        },
-      },
-      target: {
-        requestID: "related-source",
-        comparisonID: comparison.identity.comparisonID,
-        path: related.source.path,
-        side: related.source.side,
-        ...related.range,
-      },
-      signal,
-      isCurrent: () => true,
-      clearTarget: () => {},
-      notify: (reason) => {
-        throw new Error(reason)
-      },
-      select: () => {},
-    })
-    expect(navigation).toMatchObject({
-      id: existingCopy,
-      type: "range",
-      range: { side: "additions", start: related.range!.startLine },
-    })
-    items.push(
-      ...findingSession
-        .currentItems()
-        .filter((item) => [complexityFile, existingCopy].includes(item.id)),
-    )
-    let selectedFinding: string | undefined
-
     const dom = new Window({ url: "https://review.localhost" })
     const restoreDOM = installDOM(dom)
     setHostPalette(dom, "default")
@@ -220,12 +163,6 @@ describe("registered reading experience in Pierre shadow roots", () => {
       overscrollSize: 5000,
       enableLineSelection: true,
       unsafeCSS: theme.reviewShadowCSS(mode),
-      renderAnnotation: ({ metadata }) =>
-        "finding" in metadata
-          ? findingAnnotationButton(metadata.finding, () => {
-              selectedFinding = metadata.finding.id
-            })
-          : undefined,
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       itemMetrics: { lineHeight: 18, diffHeaderHeight: 32, hunkSeparatorHeight: 22, spacing: 0 },
     })
@@ -244,16 +181,6 @@ describe("registered reading experience in Pierre shadow roots", () => {
 
       const rendered = view.getRenderedItems()
       expect(rendered.map((item) => item.id)).toEqual(items.map((item) => item.id))
-      const findingButton = rendered
-        .find((item) => item.id === complexityFile)
-        ?.element?.querySelector<HTMLButtonElement>("button.lz-review-section-button")
-      expect(findingButton?.textContent).toContain("cccc · complexity.increased")
-      findingButton?.click()
-      expect(selectedFinding).toBe(fact.id)
-      const context = rendered.find((item) => item.id === existingCopy)?.element?.shadowRoot
-      expect(
-        context?.querySelector('[data-line][data-line-type="context"]')?.textContent,
-      ).toContain("export function measure")
       for (const item of rendered)
         item.element.toggleAttribute(theme.FALLBACK_ATTRIBUTE, item.id === fallbackPath)
 
@@ -262,6 +189,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
       const created = rendered.find((item) => item.id === "src/created.ts")!.element.shadowRoot!
       const deleted = rendered.find((item) => item.id === "src/deleted.ts")!.element.shadowRoot!
       const lineFallback = rendered.find((item) => item.id === fallbackPath)!.element
+      for (let attempt = 0; attempt < 200; attempt++) {
+        if (
+          structural
+            .querySelector("[data-line] span")
+            ?.getAttribute("style")
+            ?.includes("var(--syntax-")
+        )
+          break
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      }
       expect(structural.querySelectorAll("[data-diff-span]").length).toBeGreaterThan(0)
       expect(structural.querySelectorAll('[data-line-type="context"]').length).toBeGreaterThan(0)
       expect(created.querySelectorAll("[data-diff-span]")).toHaveLength(0)
@@ -308,4 +245,162 @@ describe("registered reading experience in Pierre shadow roots", () => {
       restoreDOM()
     }
   })
+})
+
+async function waitFor<T>(description: string, value: () => T | undefined) {
+  for (let attempt = 0; attempt < 1_500; attempt++) {
+    const current = value()
+    if (current) return current
+    await Bun.sleep(10)
+  }
+  throw new Error(`Did not observe ${description}`)
+}
+
+function delayIndexSections(client: ReturnType<typeof setupNativeConsumers>["client"]) {
+  const release = Promise.withResolvers<void>()
+  let withheld:
+    { page: CodeReviewSectionPage; sections: CodeReviewSectionPage["sections"] } | undefined
+  return {
+    withheld: () => withheld,
+    release: () => release.resolve(),
+    client: {
+      rpc(contract: unknown) {
+        const methods = client.rpc(contract)
+        if ((contract as { id: string }).id !== CodeReview.id) return methods
+        return new Proxy(methods as Record<string, (request: unknown) => Promise<unknown>>, {
+          get(target, method: string) {
+            const call = target[method]
+            if (method !== "sections") return call
+            return async (request: { path: string }) => {
+              if (request.path !== "src/index.ts") return call!(request)
+              const page = CodeReviewSectionPageSchema.parse(await call!(request))
+              const sections = page.sections.filter((section) => section.baseRange?.startLine !== 1)
+              withheld = { page, sections }
+              await release.promise
+              return { ...page, sections }
+            }
+          },
+        })
+      },
+    },
+  }
+}
+
+test("a rendered base finding stays selected when late sections omit its line", async () => {
+  const { fixture } = await createShippedFindingFixture(resources)
+  const { client, withheld, release } = delayIndexSections(
+    setupNativeConsumers(fixture, consumers).client,
+  )
+  unbind.push(
+    bindHostRuntime(fixture.projectDirectory, {
+      reviewFindings: reviewFindingsReader(fixture.resolver),
+    }),
+  )
+  const root = fileURLToPath(new URL("../../..", import.meta.url))
+  const outDir = join(root, "node_modules/.cache/registered-findings-panel")
+  const dom = new Window({ url: "https://review.localhost" })
+  Object.assign(dom, { structuredClone })
+  let dispose: (() => void) | undefined
+  try {
+    await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: [solid()],
+      resolve: { conditions: ["browser", "development", "module"] },
+      build: {
+        outDir,
+        minify: false,
+        lib: {
+          entry: fileURLToPath(new URL("./findings-panel-entry.tsx", import.meta.url)),
+          name: "FindingsFixture",
+          formats: ["iife"],
+          fileName: "findings",
+        },
+      },
+    })
+    dom.eval(await readFile(join(outDir, "findings.iife.js"), "utf8"))
+    const host = dom as unknown as {
+      mountFindings(input: {
+        client: typeof client
+        projectDirectory: string
+        taskID: string
+        attemptID: string
+      }): () => void
+    }
+    dispose = host.mountFindings({
+      client,
+      projectDirectory: fixture.projectDirectory,
+      taskID: fixture.taskID,
+      attemptID: fixture.secondAttemptID,
+    })
+    const disclosure = await waitFor(
+      "Findings disclosure",
+      () =>
+        dom.document.querySelector<InstanceType<typeof dom.HTMLButtonElement>>(
+          ".lz-review-findings > button",
+        ) ?? undefined,
+    )
+    disclosure.click()
+    const removal = await waitFor("export removal finding", () =>
+      [...dom.document.querySelectorAll('[aria-label="Advisory review findings"] details')].find(
+        (entry) => entry.querySelector("summary")?.textContent?.includes("declaration was removed"),
+      ),
+    )
+    expect(dom.document.querySelector(".lz-review-selection-title")).toBeNull()
+    removal.querySelector("summary")!.click()
+    const action = removal.querySelector("button")!
+    expect(action.textContent).toBe("base · src/index.ts:1")
+    action.click()
+    const selected = await waitFor("base selection in Changes", () => {
+      const notice = [...dom.document.querySelectorAll(".lz-review-notice")].find((entry) =>
+        entry.textContent.includes("No location was applied"),
+      )
+      if (notice) throw new Error(notice.textContent)
+      return dom.document.querySelector(".lz-review-selection-title")
+    })
+    expect(selected.textContent).toBe("index.ts · line 1 · before")
+    const indexItems = () =>
+      dom.document.querySelectorAll('[data-lz-review-source-path="src/index.ts"]')
+    const selectedLine = () =>
+      [...indexItems()]
+        .map((item) =>
+          item.shadowRoot?.querySelector(
+            '[data-line="1"][data-selected-line][data-line-type="change-deletion"]',
+          ),
+        )
+        .find((row) => row != null)
+    const line = await waitFor("selected Pierre deletion", selectedLine)
+    expect(line.textContent).toContain("export const legacy = 1")
+    const { page, sections } = await waitFor("withheld index sections", withheld)
+    expect(page).toMatchObject({ state: "ready", nextCursor: null })
+    expect(sections.length).toBeGreaterThan(0)
+    expect(sections.length).toBeLessThan(page.sections.length)
+    // The jump is instant, but Pierre's pending-target bookkeeping needs three stable frames.
+    for (let frame = 0; frame < 8; frame++)
+      await new Promise<void>((resolve) => dom.requestAnimationFrame(() => resolve()))
+    expect([...indexItems()].some((item) => item.querySelector("[data-lz-full-file]"))).toBe(false)
+    release()
+    const modeButton = () =>
+      [...indexItems()]
+        .map((item) =>
+          item.querySelector<InstanceType<typeof dom.HTMLButtonElement>>(
+            "button[data-lz-full-file]",
+          ),
+        )
+        .find((button) => button != null)
+    const mode = await waitFor("late section projection", modeButton)
+    expect(selectedLine()?.textContent ?? "").toContain("export const legacy = 1")
+    expect(mode.textContent).toBe("Show sections")
+    expect(selected.isConnected).toBe(true)
+    expect(removal.isConnected).toBe(true)
+    mode.click()
+    expect(modeButton()?.textContent).toBe("Show full file")
+    expect(selectedLine()).toBeUndefined()
+  } finally {
+    release()
+    dispose?.()
+    dom.happyDOM.abort()
+    await rm(outDir, { recursive: true, force: true })
+  }
 })

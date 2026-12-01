@@ -232,7 +232,7 @@ test("incomplete input does not turn an omitted package entry into an API remova
     reader(base, head, { complete: { head: false } }),
   )
 
-  expect(result.status).toBe("unavailable")
+  expect(result.status).toBe("partial")
   expect(result.exports).toEqual([])
   expect(result.coverage.gaps).toContainEqual(
     expect.objectContaining({ code: "inventory-incomplete", side: "head" }),
@@ -292,6 +292,25 @@ test("unresolved entry source reports coverage instead of removing all its expor
       entry: "./legacy",
     }),
   )
+})
+
+test("an unreadable chosen target does not fall through to another source", async () => {
+  const files = {
+    "package.json": JSON.stringify({ name: "fixture", exports: "./index" }),
+    "index.ts": "export const actual = 1;\n",
+    "index.js": "export const fallback = 1;\n",
+  }
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(files, files, { missing: ["head:index.ts"] }),
+  )
+  expect(result.status).toBe("unavailable")
+  expect(result.exports).toEqual([])
+  expect(result.coverage.gaps).toContainEqual({
+    code: "syntax-unavailable",
+    path: "index.ts",
+    side: "head",
+    entry: ".",
+  })
 })
 
 test("star re-exports remain explicit coverage gaps rather than guessed export names", async () => {

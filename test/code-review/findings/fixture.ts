@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs"
+import { renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect } from "effect"
 import {
@@ -20,7 +20,15 @@ export const existingCopy = "src/copy-a.ts"
 export const addedCopy = "src/copy-c.ts"
 export const complexityFile = "src/shipping.ts"
 
-export async function createShippedFindingFixture(resources: CodeReviewFixtureResources) {
+export async function createShippedFindingFixture(
+  resources: CodeReviewFixtureResources,
+  options: {
+    overflowChanged?: boolean
+    wideInventory?: boolean
+    moves?: boolean
+    compactSurface?: boolean
+  } = {},
+) {
   const fixture = makeCodeReviewFixture(resources)
   const root = fixture.projectDirectory
   const put = (path: string, source: string) => writeFileSync(join(root, path), source)
@@ -41,15 +49,61 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
   put(existingCopy, clone)
   put("src/copy-b.ts", clone)
   put("src/config.ts", "export const region = 'eu'\n")
+  writeFileSync(join(root, "preview.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]))
+  put(
+    "package.json",
+    JSON.stringify({ name: "@fixture/review", exports: { ".": "./src/index.ts" } }),
+  )
+  put(
+    "src/index.ts",
+    [
+      "export const legacy = 1",
+      "export function stable(value: number): number { return value }",
+      "",
+    ].join("\n"),
+  )
+  put("src/index.test.ts", "test('stable export', () => { expect(true).toBe(true) })\n")
+  put("src/shipping.test.ts", "test('shipping', () => { expect(shipping(1)).toBe(1) })\n")
+  for (let index = 0; index < (options.wideInventory ? 1_030 : 55); index++)
+    put(
+      `src/unchanged-${String(index).padStart(2, "0")}.ts`,
+      `export const value${index} = ${index}\n`,
+    )
+  put("src/z-late.ts", "export function shipping(value: number): number { return value }\n")
+  if (options.compactSurface) {
+    for (let index = 0; index < 1_030; index++)
+      put(`src/a-doc-${String(index).padStart(4, "0")}.txt`, "unrelated\n")
+    put("src/optional.ts", "export const optional = 1\n")
+  }
+  if (options.moves) {
+    put(
+      "src/moved.ts",
+      "/** Shipping value number returns value. */\nexport function shipping(value: number): number { return value + 1 }\n",
+    )
+    put("src/moved.test.ts", "test('moved', () => { expect(shipping(2)).toBe(2) })\n")
+    put("src/another.ts", "export const another = 12\n")
+    put("src/another.test.ts", "test('another', () => { expect(another).toBe(12) })\n")
+    put("src/ambiguous.ts", "export const ambiguous = 1\n")
+    put("src/ambiguous.test.ts", "test('ambiguous', () => { expect(ambiguous).toBe(1) })\n")
+    put("src/ambiguous.spec.ts", "test('other possibility', () => { expect(true).toBe(true) })\n")
+  }
   const inlineMarker = "// gitleaks:allow\n"
   const unchanged = "const stable = 1\nconst alsoStable = 2\nconst stillStable = 3\n"
   put("src/inline.ts", `${inlineMarker}const obsolete = 0\n${unchanged}`)
   git(root, "add", ".")
   git(root, "commit", "-m", "findings baseline")
   const base = git(root, "rev-parse", "HEAD")
+  if (options.moves) {
+    renameSync(join(root, "src/moved.ts"), join(root, "src/relocated.ts"))
+    renameSync(join(root, "src/moved.test.ts"), join(root, "src/relocated.test.ts"))
+    renameSync(join(root, "src/another.ts"), join(root, "src/rebased-path.ts"))
+    put("src/ambiguous.ts", "export const ambiguous = 2\n")
+    put("src/ambiguous.test.ts", "test('ambiguous', () => { expect(ambiguous).toBe(2) })\n")
+  }
   put(
     complexityFile,
     [
+      "/** Shipping value number returns value. */",
       prefix.trimEnd(),
       ...Array.from(
         { length: 24 },
@@ -60,9 +114,44 @@ export async function createShippedFindingFixture(resources: CodeReviewFixtureRe
       "",
     ].join("\n"),
   )
+  put(
+    "src/index.ts",
+    [
+      "export const current = 1",
+      "export function stable(value: string): string { return value }",
+      ...(options.compactSurface
+        ? ["export const PrivateDeclarationAlpha = 1; export const PrivateDeclarationBeta = 2;"]
+        : []),
+      "",
+    ].join("\n"),
+  )
+  if (options.compactSurface)
+    put(
+      "package.json",
+      JSON.stringify({
+        name: "@fixture/review",
+        exports: {
+          ".": "./src/index.ts",
+          "./private-subpath-alpha": "./src/optional.ts",
+          "./private-subpath-beta": "./src/optional.ts",
+        },
+      }),
+    )
+  put("src/shipping.test.ts", "test('shipping', () => { expect(shipping(1)).toBeTruthy() })\n")
+  put(
+    "src/z-late.ts",
+    "/** Shipping value number returns value. */\nexport function shipping(value: number): number { return value }\n",
+  )
+  put("src/index.test.ts", "test('stable export', () => { expect(true).toBe(true) })\n")
   put(addedCopy, clone)
   put("src/config.ts", `export const region = 'eu'\nexport const key = '${secretCanary}'\n`)
   put("src/inline.ts", `${inlineMarker}${unchanged}${inlineMarker}`)
+  if (options.overflowChanged)
+    for (let index = 0; index < 51; index++)
+      put(
+        `src/overflow-${String(index).padStart(2, "0")}.ts`,
+        `export const added${index} = ${index}\n`,
+      )
   git(root, "add", ".")
   git(root, "commit", "-m", "findings head")
   const head = git(root, "rev-parse", "HEAD")
