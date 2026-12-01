@@ -435,7 +435,7 @@ export async function runRetainedSetupProcess(input: {
 }
 
 /** A profile install entry, run in the same owned process group as the Bun default. */
-async function runProfileInstall(input: {
+export async function runProfileInstall(input: {
   candidateWorkspace: string
   environment: Record<string, string>
   signal: AbortSignal
