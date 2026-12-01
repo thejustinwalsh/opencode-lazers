@@ -239,6 +239,41 @@ test("a cleanup-blocked plan pause does not stop an independent plan from dispat
   expect(await f.host.worktrees()).toContain(workspace)
 })
 
+test("cleanup-blocked pause refuses resume conditions that it cannot reconcile", async () => {
+  const { f, planID } = await cleanupBlockedFixture()
+  const task = f.createTask("prerequisite", "prerequisite.txt")
+  const prerequisite = f.store.submit(
+    f.inputFor([task], { requestID: "cleanup-pause-prerequisite" }),
+    "owner",
+  )
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "conditional-cleanup-pause",
+        planID,
+        action: "pause",
+        resumeAfterPlans: [prerequisite.planID],
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("Pause without resumeAfterPlans and unpause manually")
+  expect(f.store.dispatchPause(planID)).toBeUndefined()
+})
+
+test("paused cleanup still removes a contained worktree when the worker becomes idle", async () => {
+  const { f, planID, worker, workspace } = await cleanupBlockedFixture()
+  await f.runtime.command(
+    { requestID: "pause-before-worker-idle", planID, action: "pause" },
+    "owner",
+  )
+  expect(await f.host.worktrees()).toContain(workspace)
+  worker.busy = false
+  setRuntimeClock(f.runtime, { at: Date.now() + 6_000 })
+  await f.runtime.tick()
+  expect(f.store.plan(planID)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).not.toContain(workspace)
+})
+
 test("dispatch pause survives restart and automatically clears only after recorded integration", async () => {
   const f = fixture({ delayed: true, commit: true, taskFiles: [{ name: "a", path: "a.txt" }] })
   const dependency = f.receipt.planID
