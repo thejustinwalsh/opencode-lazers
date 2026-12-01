@@ -89,6 +89,7 @@ export type TypeScriptSurfaceGapCode =
   | "syntax-unavailable"
   | "star-reexport-unresolved"
   | "signature-not-represented"
+  | "export-syntax-unrepresented"
 
 export interface TypeScriptSurfaceGap {
   code: TypeScriptSurfaceGapCode
@@ -183,4 +184,5 @@ export interface ParsedTypeScriptEntry {
 export interface ParsedTypeScriptSource {
   state: "parsed" | "syntax-error" | "no-grammar" | "unavailable"
   facts: InternalSymbolFact[]
+  exportSyntaxIncomplete?: true
 }

@@ -28,6 +28,7 @@ export function runSymbolWorker(
           state: response.data.state,
           facts: response.data.facts,
           ...(response.data.lexicalSpans ? { lexicalSpans: response.data.lexicalSpans } : {}),
+          ...(response.data.exportSyntaxIncomplete ? { exportSyntaxIncomplete: true } : {}),
         }
       : undefined
   })

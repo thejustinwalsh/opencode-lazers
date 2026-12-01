@@ -53,7 +53,7 @@ async function parseSource(
       signal,
     )
     signal.throwIfAborted()
-    return { state: result.state, facts: result.facts }
+    return result
   } catch {
     signal.throwIfAborted()
     return { state: "unavailable", facts: [] }
@@ -187,6 +187,7 @@ async function parseEntry(
   side: TypeScriptSurfaceSide,
   sideInput: TypeScriptSurfaceSideInput,
   entry: ParsedTypeScriptEntry,
+  gaps: TypeScriptSurfaceGap[],
   signal: AbortSignal,
 ): Promise<
   | {
@@ -202,6 +203,8 @@ async function parseEntry(
   const id = digest(`${input.comparison.comparisonID}\0${side}\0${path}\0${file.text}`)
   const parsed = await parseSource(path, file.text, id, signal)
   if (parsed.state !== "parsed") return undefined
+  if (parsed.exportSyntaxIncomplete)
+    gaps.push({ code: "export-syntax-unrepresented", side, path, entry: entry.subpath })
   return {
     facts: parsed.facts,
     declarations: declarationsOf(parsed.facts),
@@ -251,8 +254,10 @@ async function parseEntryPair(
   gaps: TypeScriptSurfaceGap[],
   signal: AbortSignal,
 ): Promise<ParsedEntryPair | undefined> {
-  const old = before ? await parseEntry(input, "base", input.base, before, signal) : undefined
-  const current = after ? await parseEntry(input, "head", input.head, after, signal) : undefined
+  const old = before ? await parseEntry(input, "base", input.base, before, gaps, signal) : undefined
+  const current = after
+    ? await parseEntry(input, "head", input.head, after, gaps, signal)
+    : undefined
   if (before && !old) recordSyntaxFailure(before, "base", gaps)
   if (after && !current) recordSyntaxFailure(after, "head", gaps)
   return (!before || old) && (!after || current) ? { old, current } : undefined

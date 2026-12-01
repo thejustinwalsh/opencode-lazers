@@ -410,6 +410,23 @@ test("reader receives explicit comparison side and revision pins", async () => {
 
 const simpleManifest = JSON.stringify({ name: "fixture", exports: "./index.ts" })
 
+test("unsupported export binding syntax does not silently claim full coverage", async () => {
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(
+      {
+        "package.json": simpleManifest,
+        "index.ts": "export const a = 1, b = 2, { item } = { item: 1 };",
+      },
+      { "package.json": simpleManifest, "index.ts": "export const a = 1, b = 2;" },
+    ),
+  )
+  expect(result.status).toBe("partial")
+  expect(result.exports).toEqual([])
+  expect(result.coverage.gaps).toEqual([
+    { code: "export-syntax-unrepresented", side: "base", path: "index.ts", entry: "." },
+  ])
+})
+
 test("changing declaration kind does not remove and re-add the same export name", async () => {
   const result = await analyzeTypeScriptSurfaceComparison(
     reader(

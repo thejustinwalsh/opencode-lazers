@@ -43,6 +43,7 @@ export const SymbolWorkerResponseSchema = z.discriminatedUnion("ok", [
     state: z.enum(["parsed", "syntax-error"]),
     facts: z.array(InternalSymbolFactSchema).max(10_000),
     lexicalSpans: z.array(LexicalSpanSchema).optional(),
+    exportSyntaxIncomplete: z.literal(true).optional(),
   }),
   z.strictObject({
     ok: z.literal(false),
