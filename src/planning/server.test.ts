@@ -37,6 +37,8 @@ function fixture(features: unknown) {
                   : {
                       type: "score",
                       name: q.name,
+                      score: 1,
+                      confidence: 0.8,
                       probabilities: [
                         { value: 0, label: "one", probability: 0.1 },
                         { value: 1, label: "few", probability: 0.8 },
@@ -86,14 +88,15 @@ test("Settings choose the external model and the slicer", async () => {
   const { repository, service, sent } = fixture(defaultFeatures(true))
   setGlobalSetting(repository, "decisionModel", {
     kind: "external",
-    providerID: "openrouter",
-    modelID: "m",
+    providerID: "opencode-go",
+    modelID: "jev-1.14",
   })
   setGlobalSetting(repository, "decisionSlicer", "whole")
   service.start(ask)
   const note = await service.noteFor("s1", "m1")
   expect(note).toContain("Size guess: a few tasks")
   expect(sent.length).toBeGreaterThan(0)
+  expect(sent[0]).toMatchObject({ model: { providerID: "opencode-go", id: "jev-1.14" } })
   const row = repository.read((db) =>
     db
       .query<{ decider: string; strategy: string }, []>(

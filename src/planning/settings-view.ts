@@ -5,7 +5,7 @@ type DecisionModel = z.infer<typeof DecisionModelSchema>
 type Slicer = z.infer<typeof DecisionSlicerSchema>
 
 /** One small control each: a select. Anything wider goes in the row's description. */
-export const MODEL_CHOICES: readonly { value: DecisionModel["kind"]; label: string }[] = [
+const MODEL_CHOICES: readonly { value: DecisionModel["kind"]; label: string }[] = [
   { value: "local", label: "Local (D1)" },
   { value: "external", label: "External model" },
   { value: "architect", label: "Architect decides" },
@@ -46,20 +46,4 @@ export function planningSettingsView(input: {
     slicer: { value: slicer.value, label: slicer.label },
     autoDispatch: input.planningAutoDispatch ?? true,
   }
-}
-
-/**
- * What a choice of decision model would store. An external model needs a provider and a model:
- * without them the old value stays and the message shows beside the field.
- */
-export function chooseDecisionModel(
-  kind: DecisionModel["kind"],
-  external: { providerID: string; modelID: string },
-): { ok: true; value: DecisionModel } | { ok: false; message: string } {
-  if (kind !== "external") return { ok: true, value: { kind } }
-  const providerID = external.providerID.trim()
-  const modelID = external.modelID.trim()
-  if (!providerID || !modelID)
-    return { ok: false, message: "Name a provider and a model to use an external decision model." }
-  return { ok: true, value: { kind: "external", providerID, modelID } }
 }

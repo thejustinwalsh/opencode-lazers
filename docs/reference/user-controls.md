@@ -54,6 +54,8 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 
 Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
 
+Under **Projects → Decision model**, choose **Local (D1)**, a decision model from OpenCode’s enabled provider catalog, or **Architect decides**. This setting applies to the planning advice for new Architect requests. An external model receives the request text through its provider.
+
 ### Local inference
 
 Local inference starts off. Turn on **Run local models on this device** to use local features, then select the ones you need:
