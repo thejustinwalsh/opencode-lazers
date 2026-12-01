@@ -95,6 +95,9 @@ export function fixture(
       options.taskChecks ?? [{ id: "task-check", command: authoredTaskCommand }]
     ).map((check) => ({
       ...check,
+      ...(options.taskChecks && mode === "failed-task"
+        ? { command: `test "$(cat result.txt)" = good && ${check.command}` }
+        : {}),
       timeoutMs: 60_000,
       ...options.taskTiming,
     }))
