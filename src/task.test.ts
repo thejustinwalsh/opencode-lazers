@@ -56,7 +56,8 @@ describe("task proposals", () => {
       properties: { skills: { description?: string } }
     }
     expect(requirements.required).not.toContain("policyReference")
-    expect(requirements.properties.skills.description).toContain("Suggest a skill when it helps")
+    expect(requirements.required).toContain("skills")
+    expect(requirements.properties.skills.description).toContain("one-line reason")
     expect(requirements.properties.skills.description).toContain("suggestions are optional")
     const { policyReference: _legacyPolicy, ...withoutPolicy } = validProposal().requirements
     const proposalWithoutPolicy = TaskProposalSchema.parse({
@@ -74,7 +75,7 @@ describe("task proposals", () => {
     expect(
       TaskProposalSchema.parse({
         ...validProposal(),
-        requirements: { ...validProposal().requirements, skills: [] },
+        requirements: { ...withoutPolicy, skills: [] },
       }).requirements.skills,
     ).toEqual([])
     expect(

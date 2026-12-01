@@ -375,19 +375,26 @@ export async function run(mode: "pinned" | "target" | "windowed") {
           "Show recorded verification timing precisely" &&
         container.querySelectorAll(".lazers-trajectory-check-marker").length > 0,
     )
-    // Only the Trajectory and Tasks sources are read: no snapshot, no captured history.
-    const sources = new Set(calls.map((call) => call.source))
-    expect([...sources].sort()).toEqual(
-      [
-        TASK_SOURCES.schedule,
-        TASK_SOURCES.currentActivity,
-        TRAJECTORY_SOURCES.attempts,
-        TRAJECTORY_SOURCES.effort,
-        TRAJECTORY_SOURCES.events,
-        TRAJECTORY_SOURCES.transcript,
-      ].sort(),
-    )
-    expect(calls.find((call) => call.source === TASK_SOURCES.currentActivity)?.window).toBe(2)
+    const expectBoundedSources = () => {
+      // Include every open through the last interaction: no snapshot, no captured history.
+      const sources = new Set(calls.map((call) => call.source))
+      expect([...sources].sort()).toEqual(
+        [
+          TASK_SOURCES.schedule,
+          TASK_SOURCES.currentActivity,
+          TRAJECTORY_SOURCES.attempts,
+          TRAJECTORY_SOURCES.effort,
+          TRAJECTORY_SOURCES.events,
+          TRAJECTORY_SOURCES.transcript,
+        ].sort(),
+      )
+      const windows = (source: string) =>
+        calls.filter((call) => call.source === source).map((call) => call.window)
+      expect(new Set(windows(TASK_SOURCES.currentActivity))).toEqual(new Set([2]))
+      expect(new Set(windows(TRAJECTORY_SOURCES.effort))).toEqual(new Set([1]))
+      // The timeline window is the rows in view plus slop.
+      expect(Math.max(...windows(TRAJECTORY_SOURCES.events))).toBe(120)
+    }
     if (mode === "windowed") {
       // 300 calls: the timeline window holds the latest rows, not all of them.
       const marks = () =>
@@ -406,17 +413,9 @@ export async function run(mode: "pinned" | "target" | "windowed") {
           .querySelector<HTMLButtonElement>('.lazers-trajectory-zoom [aria-label="Zoom in"]')!
           .click()
       await until(() => marks().has(earliest))
+      expectBoundedSources()
       return
     }
-    // The timeline window is the rows in view plus slop; the effort and the header are one row.
-    expect(calls.find((call) => call.source === TRAJECTORY_SOURCES.effort)?.window).toBe(1)
-    expect(
-      Math.max(
-        ...calls
-          .filter((call) => call.source === TRAJECTORY_SOURCES.events)
-          .map((call) => call.window),
-      ),
-    ).toBe(120)
     expect(container.querySelector(".lazers-trajectory-line1")?.textContent).toContain("LZ-7")
 
     // Marks come from the timeline rows: both attempts, the failed check, the tool calls.
@@ -488,6 +487,7 @@ export async function run(mode: "pinned" | "target" | "windowed") {
       await new Promise<void>((resolve) => setTimeout(resolve, 5))
     }
     await until(() => toolMarks() === 4)
+    expectBoundedSources()
   } finally {
     mounts.forEach((mount) => mount.dispose())
     disposeSetup?.()
