@@ -415,6 +415,16 @@ test("identical check modules retain the same environment identity across reload
         JSON.stringify(fileURLToPath(new URL("./test-hang-guard.ts", import.meta.url))),
       )
       .replace(
+        '"./test-progress/bun-command.ts"',
+        JSON.stringify(fileURLToPath(new URL("./test-progress/bun-command.ts", import.meta.url))),
+      )
+      .replace(
+        '"./test-progress/failure-output.ts"',
+        JSON.stringify(
+          fileURLToPath(new URL("./test-progress/failure-output.ts", import.meta.url)),
+        ),
+      )
+      .replace(
         '"./scope.ts"',
         JSON.stringify(fileURLToPath(new URL("./scope.ts", import.meta.url))),
       )

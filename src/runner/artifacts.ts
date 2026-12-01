@@ -18,6 +18,8 @@ import { checkEnvironment, checkSucceeded } from "./checks.ts"
 import { recognizedVerificationPhases } from "./quality-failure.ts"
 import type { CheckRunProfile } from "../projects/profile-runtime.ts"
 import { withTestHangGuard } from "./test-hang-guard.ts"
+import { shellParts } from "./test-progress/bun-command.ts"
+import { bunFailureOutput } from "./test-progress/failure-output.ts"
 import type { VerificationDeadlineReceipt } from "./verification-timeout.ts"
 import { protectedPaths, type ScopeGuard } from "./scope.ts"
 import type { TaskProposal } from "../task.ts"
@@ -677,7 +679,11 @@ export function verificationEnvironmentIdentity(profile?: ProfileIdentity): stri
     ...(profile ? { profile } : {}),
   })
 }
-async function bounded(stream: ReadableStream<Uint8Array>, limit = 32768, onProgress?: () => void) {
+async function bounded(
+  stream: ReadableStream<Uint8Array>,
+  limit = 32768,
+  onProgress?: (chunk: Uint8Array) => void,
+) {
   const reader = stream.getReader()
   const headLimit = Math.min(8192, limit)
   const tailLimit = limit - headLimit
@@ -689,7 +695,7 @@ async function bounded(stream: ReadableStream<Uint8Array>, limit = 32768, onProg
   while (true) {
     const part = await reader.read()
     if (part.done) break
-    if (part.value.byteLength > 0) onProgress?.()
+    if (part.value.byteLength > 0) onProgress?.(part.value)
     bytes += part.value.byteLength
     let value = part.value
     const headRoom = headLimit - headBytes
@@ -865,6 +871,9 @@ export async function runCheck(
     throw new Error("Verification inactivity allowance cannot exceed its hard backstop")
   let stopCause: RunnerCheckReceipt["stopCause"] = null
   const effectiveCommand = withTestHangGuard(check.command)
+  const bunFailures = shellParts(effectiveCommand).some((part) => /^\s*bun test(?:\s|$)/.test(part))
+    ? bunFailureOutput(32768)
+    : undefined
   const child = Bun.spawn(["/bin/sh", "-c", effectiveCommand], {
     cwd: directory,
     stdout: "pipe",
@@ -956,12 +965,15 @@ export async function runCheck(
   try {
     const [stdout, initialStderr, initialExitCode] = await Promise.all([
       bounded(child.stdout, 32768, onProgress),
-      bounded(child.stderr, 32768, onProgress),
+      bounded(child.stderr, 32768, (chunk) => {
+        onProgress()
+        bunFailures?.append(chunk)
+      }),
       child.exited,
     ])
     if (hardTimer !== undefined) clearTimeout(hardTimer)
     if (inactivityTimer !== undefined) clearTimeout(inactivityTimer)
-    const stderr = initialStderr
+    const stderr = bunFailures?.finish(initialStderr) ?? initialStderr
     const exitCode = initialExitCode
     let processCleanup: RunnerCheckReceipt["processCleanup"]
     if (windowsTreeAdapter) {

@@ -262,13 +262,16 @@ export class ArchitectOwnership {
           ? value.split(",").filter(Boolean)
           : []
     const candidateIDs = new Set([
+      owner.id,
       ...this.store.activePlanOwners(),
-      ...this.store.architectStreamSessionIDs(),
+      ...this.store.architectStreamSessionIDs([
+        ...stream.taskIDs,
+        ...(stream.dependentTaskIDs ?? []),
+      ]),
     ])
-    candidateIDs.add(owner.id)
-    const live = await Promise.all(
+    const observed = await Promise.allSettled(
       [...candidateIDs].map(async (sessionID) => {
-        const session = await this.host.session(sessionID)
+        const session = sessionID === owner.id ? owner : await this.host.session(sessionID)
         if (!session || session.archived || session.agent !== "architect") return undefined
         const taskIDs = metadataIDs(session.metadata?.lazersStreamTaskIDs)
         const dependentTaskIDs = metadataIDs(session.metadata?.lazersStreamDependentTaskIDs)
@@ -290,8 +293,8 @@ export class ArchitectOwnership {
       }),
     )
     return routeArchitectStream(
-      live.filter(
-        (candidate): candidate is NonNullable<typeof candidate> => candidate !== undefined,
+      observed.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : [],
       ),
       {
         projectID: this.projectID,

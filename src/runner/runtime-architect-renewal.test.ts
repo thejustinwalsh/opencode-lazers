@@ -205,9 +205,39 @@ test("production stream routing preserves independent Architect affinity within 
     taskIDs: [taskID],
     deliveryID,
   })
+  f.store.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_plans
+      (id,project_directory,owner,revision,version,state,body,model,reason,artifact)
+      SELECT 'unrelated-closed-plan',project_directory,'unrelated-closed-architect',
+             revision,version,'integrated',body,model,reason,artifact
+      FROM runner_plans WHERE id=?`,
+    ).run(plan.id)
+    db.query(
+      `INSERT INTO runner_outbox
+      (id,plan_id,session_id,message_id,payload,state,resume)
+      VALUES('unrelated-notice','unrelated-closed-plan','unrelated-closed-architect',
+             'unrelated-message','{}','delivered',1)`,
+    ).run()
+  })
+  const session = f.host.session
+  const observed: string[] = []
+  f.host.session = async (...args) => {
+    observed.push(args[0])
+    return session(...args)
+  }
   expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
     "architect-a",
   )
+  expect(observed).not.toContain("unrelated-closed-architect")
+  f.host.session = async (...args) => {
+    if (args[0] === "architect-b") throw new Error("Transport: ECONNRESET")
+    return session(...args)
+  }
+  expect((await ownership.architectRouteForPlan(plan, owner, stream(taskA))).sessionID).toBe(
+    "architect-a",
+  )
+  f.host.session = session
   expect((await ownership.architectRouteForPlan(plan, owner, stream(taskB))).sessionID).toBe(
     "owner",
   )
