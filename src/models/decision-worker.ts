@@ -1,5 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads"
-import { createModelDecisionReader } from "./decision-read.ts"
+import { createModelDecisionReader, pooledDecisionViewParts } from "./decision-read.ts"
+import { defaultModelPriceSourcePolicy } from "./price-source-settings.ts"
+import { storedModelPriceSourcePolicy } from "./price-source-projection.ts"
 import { observationRevisionStamp } from "../core/stamp-gate.ts"
 import { acquireSharedConnection } from "../storage.ts"
 import { WarmGate } from "./warm-pass.ts"
@@ -40,12 +42,12 @@ const priceWaiters = new Map<
 >()
 let priceSeq = 0
 
-/** One price-input request per call: identity and state reads of the same call share it. */
-const inputsBySignal = new WeakMap<AbortSignal, Promise<PriceInputs>>()
+/** Identity and state reads share inputs only within the same call and project. */
+const inputsBySignal = new WeakMap<AbortSignal, Map<string, Promise<PriceInputs>>>()
 
-const requestInputs = (signal?: AbortSignal) => {
+const requestInputs = (projectDirectory: string, signal?: AbortSignal) => {
   signal?.throwIfAborted()
-  const cached = signal ? inputsBySignal.get(signal) : undefined
+  const cached = signal ? inputsBySignal.get(signal)?.get(projectDirectory) : undefined
   if (cached) return cached
   const requestID = ++priceSeq
   const pending = new Promise<PriceInputs>((resolve, reject) => {
@@ -62,9 +64,14 @@ const requestInputs = (signal?: AbortSignal) => {
       type: "price",
       requestID,
       callID: signal ? (callBySignal.get(signal) ?? -1) : -1,
+      projectDirectory,
     })
   })
-  if (signal) inputsBySignal.set(signal, pending)
+  if (signal) {
+    let projects = inputsBySignal.get(signal)
+    if (!projects) inputsBySignal.set(signal, (projects = new Map()))
+    projects.set(projectDirectory, pending)
+  }
   return pending
 }
 
@@ -83,11 +90,11 @@ const readerFor = (projectDirectory: string) => {
         projectDirectory,
         openLedger: () => openReadOnlyObservationLedger(path, projectDirectory),
         async readPriceState(routes, signal) {
-          const inputs = await requestInputs(signal)
+          const inputs = await requestInputs(projectDirectory, signal)
           return readDecisionPriceState({ path, projectDirectory, inputs, routes, signal })
         },
         async readPriceIdentity(signal) {
-          const inputs = await requestInputs(signal)
+          const inputs = await requestInputs(projectDirectory, signal)
           return readPriceIdentity({ path, projectDirectory, inputs, signal })
         },
       }),
@@ -197,12 +204,48 @@ const view = async (
   call: DecisionViewCall,
   signal: AbortSignal,
 ): Promise<DecisionViewResult> => {
-  const parts = await entry.reader.viewParts(
-    { scope: { projectDirectory }, filters: call.filters },
-    signal,
-  )
+  const request = { scope: { projectDirectory }, filters: call.filters }
+  const parts = call.projects
+    ? await pooledDecisionViewParts({
+        request,
+        projects: call.projects,
+        readCapture: (project) => {
+          const ledger = openReadOnlyObservationLedger(path, project)
+          try {
+            return ledger.readDecision(signal, { digests: true })
+          } finally {
+            ledger.close()
+          }
+        },
+        readPrice: async (project, routes) => {
+          // A registered but unloaded checkout contributes stored usage, not invented prices.
+          const inputs = await requestInputs(project, signal).catch(() => {
+            signal.throwIfAborted()
+            const policy = storedModelPriceSourcePolicy(readonlyDatabase(), project)
+            return policy ? { policy, openrouter: "unknown" as const } : undefined
+          })
+          return inputs
+            ? readDecisionPriceState({ path, projectDirectory: project, inputs, routes, signal })
+            : undefined
+        },
+        unpriced: {
+          settings: {
+            policy: defaultModelPriceSourcePolicy(),
+            access: { openrouter: "unknown", opencode: "unknown", "models-dev": "configured" },
+          },
+          index: {
+            indexID: "pooled-no-uniform-price",
+            retrievedAt: new Date(0).toISOString(),
+            pins: [],
+          },
+          freshness: "unknown",
+          note: "Pooled observations use each contributing checkout's price policy.",
+        },
+        signal,
+      })
+    : await entry.reader.viewParts(request, signal)
   const set = candidateSetFor(projectDirectory)
-  const inputs = await requestInputs(signal)
+  const inputs = await requestInputs(projectDirectory, signal)
   const stamps = readSourceStamps(readonlyDatabase(), projectDirectory)
   const identity = decisionViewIdentity({
     parts,
@@ -247,7 +290,10 @@ const run = async (id: number, projectDirectory: string, method: string, input: 
       const call = input as DecisionViewCall
       const value = await view(entry, projectDirectory, call, controller.signal)
       // A view's snapshot is kept warm like an overview's.
-      noteRead(entry, "overview", { scope: { projectDirectory }, filters: call.filters })
+      noteRead(entry, call.projects ? "view" : "overview", {
+        scope: { projectDirectory },
+        filters: call.filters,
+      })
       send({ type: "result", id, value })
       return
     }

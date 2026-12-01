@@ -5,6 +5,8 @@
  * closures only, on globalThis because every plugin copy has its own module scope.
  */
 type Opener = {
+  /** A pooled operator lease can only be opened by a producer of this datastore. */
+  datastoreID?: string
   open(request: unknown): number
   release(viewID: number): void
   /** Read the agents' host routes again and store what changed (asynchronous, never awaited). */
@@ -12,7 +14,7 @@ type Opener = {
 }
 const key = Symbol.for("lazers.models.decisionViewOpeners.v1")
 const host = globalThis as typeof globalThis & { [key]?: Map<string, Opener[]> }
-const openers = () => (host[key] ??= new Map())
+const openers = (): Map<string, Opener[]> => (host[key] ??= new Map())
 
 /** Register `open` for a project; the newest live registration answers. Returns the release. */
 export function registerDecisionViewOpener(projectDirectory: string, open: Opener) {
@@ -30,21 +32,40 @@ export function registerDecisionViewOpener(projectDirectory: string, open: Opene
  * The stored view of `request` in this project, created when missing and its read recorded: a
  * point write on the main thread. The opener validates the request and starts its build.
  */
-export function openDecisionViewFor(projectDirectory: string, request: unknown): number {
-  const opener = openers().get(projectDirectory)?.at(-1)
+function findOpener(projectDirectory: string, datastoreID?: string) {
+  const list = openers().get(projectDirectory)
+  return datastoreID === undefined
+    ? list?.at(-1)
+    : list?.findLast((opener) => opener.datastoreID === datastoreID)
+}
+
+export function openDecisionViewFor(
+  projectDirectory: string,
+  request: unknown,
+  datastoreID?: string,
+): number {
+  const opener = findOpener(projectDirectory, datastoreID)
   if (!opener) throw new Error("Models scope is unavailable")
   return opener.open(request)
 }
 
 /** A stream that `openDecisionViewFor` admitted no longer holds the view. */
-export function releaseDecisionViewFor(projectDirectory: string, viewID: number) {
-  openers().get(projectDirectory)?.at(-1)?.release(viewID)
+export function releaseDecisionViewFor(
+  projectDirectory: string,
+  viewID: number,
+  datastoreID?: string,
+) {
+  findOpener(projectDirectory, datastoreID)?.release(viewID)
 }
 
 /**
  * An assignments stream opened: the host's agent routes are read again in the background, as the
  * replaced `settings` read did on every open, and a changed route reaches the stream as a write.
  */
-export function refreshHostAgentsFor(projectDirectory: string, agentID?: string) {
-  openers().get(projectDirectory)?.at(-1)?.refreshHostAgents?.(agentID)
+export function refreshHostAgentsFor(
+  projectDirectory: string,
+  agentID?: string,
+  datastoreID?: string,
+) {
+  findOpener(projectDirectory, datastoreID)?.refreshHostAgents?.(agentID)
 }

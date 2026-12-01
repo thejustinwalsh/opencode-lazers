@@ -1,4 +1,11 @@
-import { setupModelsPanel } from "../../../src/models/comparison-panel.tsx"
+import { DashboardModelsPanel, setupModelsPanel } from "../../../src/models/comparison-panel.tsx"
+import { createDashboardContext } from "../../../src/dashboard/context.ts"
+import type { OpenCodeClient } from "@opencode/client/promise"
+import { createSignal, onCleanup } from "solid-js"
+import { render } from "solid-js/web"
+import { createUi } from "../../../website/demo/src/ui.tsx"
+import type { ModelsContext } from "../../../src/models/panel-shared.ts"
+import type { OperatorTarget } from "../../../src/projects/operator-contract.ts"
 import { modelsInitialPreference, type ModelsPreference } from "../../../src/models/panel-shared.ts"
 import { Models } from "../../../src/models/contract.ts"
 import { Streams } from "../../../src/streams/contract.ts"
@@ -40,6 +47,7 @@ export type OpenRecord = {
   source: string
   filter: Record<string, unknown>
   window: number
+  target?: OperatorTarget
 }
 type Handlers = Record<string, (input: never) => unknown>
 
@@ -238,6 +246,7 @@ export function harness(
     partial?: string[]
     /** Answers the opens of these sources only after `answer()`: a slow stream. */
     lateSources?: string[]
+    dashboard?: boolean
   } = {},
 ) {
   let data = options.data ?? story.initial
@@ -275,21 +284,34 @@ export function harness(
     heldFrames++
     return backfillingFrame(open.source, reply.seq)
   }
+  const open = (input: OpenRecord & { stream: string }) => {
+    const record = {
+      stream: input.stream,
+      source: input.source,
+      filter: structuredClone(input.filter),
+      window: input.window,
+      target: input.target,
+    }
+    known.set(input.stream, record)
+    opens.push(record)
+    const reply = () => masked(input.stream, inner.open!(input as never))
+    if (!late.has(input.source)) return reply()
+    return new Promise((resolve) => lateAnswers.push(() => resolve(reply())))
+  }
+  const operator = { kind: "project" as const, key: "models-fixture", directory: PROJECT.canonical }
   const streams: Handlers = {
     ...inner,
-    open: ((input: OpenRecord & { stream: string }) => {
-      const record = {
-        stream: input.stream,
-        source: input.source,
-        filter: structuredClone(input.filter),
-        window: input.window,
-      }
-      known.set(input.stream, record)
-      opens.push(record)
-      const reply = () => masked(input.stream, inner.open!(input as never))
-      if (!late.has(input.source)) return reply()
-      return new Promise((resolve) => lateAnswers.push(() => resolve(reply())))
-    }) as never,
+    open: open as never,
+    openOperator: open as never,
+    operatorScope: (() => ({
+      target: operator,
+      directories: [PROJECT.canonical],
+      coverage: {
+        projects: [
+          { key: operator.key, checkouts: [{ directory: PROJECT.canonical, loaded: true }] },
+        ],
+      },
+    })) as never,
     slide: ((input: { stream: string }) =>
       masked(input.stream, inner.slide!(input as never))) as never,
     seek: ((input: { stream: string }) =>
@@ -361,7 +383,54 @@ export function harness(
       },
     },
   }
-  const mounted = mountPanel(adapter, root, () => data)
+  const [active, setActive] = createSignal(true)
+  const mounted = options.dashboard
+    ? {
+        dispose: render(() => {
+          const controller = new AbortController()
+          onCleanup(() => controller.abort())
+          const client = {
+            rpc: (contract: { id: string }) =>
+              Object.fromEntries(
+                Object.entries(table[contract.id]!).map(([method, fn]) => [
+                  method,
+                  async (input: never) => fn(input),
+                ]),
+              ),
+          } as unknown as OpenCodeClient
+          const [prefs, setPrefs] = createSignal({
+            ...modelsInitialPreference,
+            ...options.preferences,
+          })
+          const dashboard = createDashboardContext({
+            client: () => client,
+            signal: controller.signal,
+            preferences: {} as never,
+          })
+          const ctx = { ui: createUi(), layout: {}, dialogs: {} } as unknown as Pick<
+            ModelsContext,
+            "ui" | "layout" | "dialogs"
+          >
+          return (
+            <DashboardModelsPanel
+              ctx={ctx}
+              dashboard={dashboard}
+              client={() => client}
+              active={active}
+              connected={() => true}
+              target={() => ({ kind: "all" })}
+              settingsOwner={() => ({ operator, projectID: PROJECT.id })}
+              prefs={prefs}
+              save={(patch) => setPrefs((previous) => ({ ...previous, ...patch }))}
+              openTrajectory={(target) =>
+                trajectories.push({ session: null, target: structuredClone(target) })
+              }
+            />
+          )
+        }, root),
+        changed: () => {},
+      }
+    : mountPanel(adapter, root, () => data)
   // The host hands its event emitter over on the first change; prime it before any stream opens.
   mounted.changed(data)
   return {
@@ -370,6 +439,8 @@ export function harness(
     sourceCalls,
     trajectories,
     agentSettings,
+    setActive,
+    openCount: () => known.size,
     /** How many frames were answered as backfilling. */
     heldFrames: () => heldFrames,
     /** The newest open of a source whose filter matches. */

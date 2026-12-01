@@ -139,6 +139,37 @@ const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 150))
 const click = (element: Element) =>
   void element.dispatchEvent(new MouseEvent("click", { bubbles: true }))
 
+test("Dashboard mounts full Models without a session and scopes reads and source refresh", async () => {
+  const { host, root } = mount({ dashboard: true })
+  const assignments = () => root.querySelector<HTMLButtonElement>("#lazers-models-assignments-tab")
+  await until(() => Boolean(assignments()), "shared Models tabs")
+  await until(() => Boolean(host.lastOpen("models.view")), "pooled view opened")
+  expect(host.lastOpen("models.view")).toMatchObject({
+    target: { kind: "all" },
+    filter: { pooled: true },
+  })
+  expect(host.lastOpen("models.assignments")?.target).toMatchObject({
+    kind: "project",
+    key: "models-fixture",
+  })
+  expect(host.lastOpen("models.assignments")?.filter.sessionID).toBeUndefined()
+  await until(
+    () => host.sourceCalls.some((call) => call.method === "refreshSources"),
+    "sessionless refresh",
+  )
+  expect(host.sourceCalls[0]?.input).toMatchObject({
+    operator: { kind: "project", key: "models-fixture" },
+  })
+  expect(host.sourceCalls[0]?.input.sessionID).toBeUndefined()
+  click(assignments()!)
+  await until(() => assignments()?.getAttribute("aria-selected") === "true", "shared Assignments")
+  host.setActive(false)
+  await until(() => host.openCount() === 0, "inactive Models closed every stream")
+  host.setActive(true)
+  await until(() => host.openCount() > 0, "Models reopened streams")
+  expect(assignments()?.getAttribute("aria-selected")).toBe("true")
+})
+
 test("agent assignment preference selects the exact native agent and returns its identity", async () => {
   const { host, root } = mount({
     preferences: { tab: "assignments", assignmentAgentID: "auditor" },

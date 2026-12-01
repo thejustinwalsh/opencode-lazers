@@ -50,6 +50,7 @@ const WATCHED = new Set([
   "model_evidence_refreshes",
   "model_endpoint_pricing_refreshes",
   "model_mappings",
+  "model_price_source_policy",
 ])
 
 type ViewWorker = {
@@ -232,7 +233,11 @@ export class DecisionViews {
       const result = await withReadDeadline(
         abort.signal,
         async (signal) => {
-          const routed = await this.routed(entry.project, entry.request.taskID, signal)
+          const routed = await this.routed(
+            entry.project,
+            entry.request.projects ? null : entry.request.taskID,
+            signal,
+          )
           signal.throwIfAborted()
           return this.worker.view(
             entry.project,

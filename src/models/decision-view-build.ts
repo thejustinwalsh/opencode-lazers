@@ -47,6 +47,8 @@ export type DecisionViewRequest = {
   basis: string | null
   /** The task whose layer routes count as routed, as the panel's settings read; null: none. */
   taskID: string | null
+  /** Server-derived registered checkout membership; never accepted from a stream filter. */
+  projects?: string[]
 }
 
 /** A view request as a stream sends it; validated on the main thread before a view is opened. */
@@ -54,6 +56,10 @@ export const DecisionViewRequestSchema = z.strictObject({
   filters: ModelDecisionReadInputSchema.shape.filters,
   basis: z.string().min(1).max(200).nullable().default(null),
   taskID: z.uuid().nullable().default(null),
+})
+
+export const StoredDecisionViewRequestSchema = DecisionViewRequestSchema.extend({
+  projects: z.array(z.string().min(1)).optional(),
 })
 
 /** What the worker needs beyond the request: host-owned routes, and the identity already stored. */

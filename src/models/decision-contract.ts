@@ -4,6 +4,7 @@ import { TaskReferenceSchema } from "../task.ts"
 import { ModelPricePinSourceSchema, ModelPriceSourcePolicySchema } from "./price-source-settings.ts"
 import { KnownUsageMarketSchema } from "./market-range.ts"
 import { ModelDecisionReferenceEstimateSchema } from "./reference-estimate.ts"
+import { CurrentPriceIndexSchema } from "./valuation-schema.ts"
 
 /** Versioned, producer-owned read contract for the Models decision view. */
 export const MODELS_DECISION_CONTRACT_VERSION = 2
@@ -180,6 +181,18 @@ export const ModelDecisionContextSchema = z
     scope: ModelDecisionScopeSchema,
     filters: ModelDecisionFiltersSchema,
     priceSourcePolicy: ModelPriceSourcePolicySchema,
+    /** A pooled view carries the policy and price pins of each contributing checkout. */
+    projectPricing: z
+      .array(
+        z.strictObject({
+          projectDirectory: z.string().min(1),
+          policy: ModelPriceSourcePolicySchema.nullable(),
+          index: CurrentPriceIndexSchema.nullable(),
+          freshness: z.enum(["current", "stale", "unknown"]),
+          observations: z.enum(["captured", "unavailable"]),
+        }),
+      )
+      .optional(),
     availability: z.enum(["ready", "partial", "backend-not-ready"]),
     freshness: z.enum(["current", "stale", "unknown"]),
     unavailableReason: z.string().max(2000).nullable(),
@@ -564,6 +577,7 @@ export type ModelDecisionEstimate = z.infer<typeof ModelDecisionEstimateSchema>
 
 const ModelDecisionContributorSchema = z.strictObject({
   taskID: z.uuid(),
+  projectDirectory: z.string().min(1).optional(),
   taskReference: TaskReferenceSchema,
   attemptID: z.uuid().nullable(),
   sessionID: z.string().min(1).max(200),

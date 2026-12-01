@@ -49,6 +49,7 @@ async function scoped<
     view?: unknown
     operatorRead?: unknown
     operatorViewKey?: string
+    operatorDatastoreID?: string
   },
 >(input: F, context: StreamContext, action: string): Promise<F> {
   const directories = operatorDirectories(context)
@@ -65,6 +66,7 @@ async function scoped<
     viewIDs: _clientViews,
     operatorRead: _clientOperatorRead,
     operatorViewKey: _clientOperatorViewKey,
+    operatorDatastoreID: _clientOperatorDatastoreID,
     ...rest
   } = input
   return {
@@ -147,7 +149,17 @@ async function viewScoped<F extends ModelViewFilter>(
 ): Promise<F> {
   const view = DecisionViewRequestSchema.parse(input.view)
   const checked = await scoped(input, context, action)
-  if (context.operatorScope) return { ...checked, view, operatorViewKey: decisionViewKey(view) }
+  if (context.operatorScope) {
+    if (input.pooled !== true) return { ...checked, view, operatorViewKey: decisionViewKey(view) }
+    const projects = [...new Set(context.operatorScope.directories)].sort()
+    const operatorDatastoreID = context.operatorScope.coverage.datastore.id
+    const viewID = openDecisionViewFor(
+      context.projectDirectory,
+      { ...view, projects },
+      operatorDatastoreID,
+    )
+    return { ...checked, view, viewID, operatorDatastoreID }
+  }
   const viewID = openDecisionViewFor(context.projectDirectory, view)
   return { ...checked, viewID }
 }
@@ -155,7 +167,7 @@ async function viewScoped<F extends ModelViewFilter>(
 /** The stream that held the view closed or expired: the view may stop refreshing. */
 const viewReleased = (input: ModelViewFilter) => {
   if (input.viewID !== undefined) {
-    releaseDecisionViewFor(input.projectDirectory, input.viewID)
+    releaseDecisionViewFor(input.projectDirectory, input.viewID, input.operatorDatastoreID)
   }
 }
 
@@ -319,6 +331,12 @@ export const modelAssignmentsSource = defineSource({
       throw new Error("Invalid native agent ID")
     const checked = await scoped(input, context, "lz-get-model-settings")
     if (!context.operatorScope) refreshHostAgentsFor(context.projectDirectory, checked.agentID)
+    else if (checked.projectDirectories?.length === 1)
+      refreshHostAgentsFor(
+        checked.projectDirectories[0]!,
+        checked.agentID,
+        context.operatorScope.coverage.datastore.id,
+      )
     return checked
   },
   filter(input: ModelAssignmentsFilter) {

@@ -1,7 +1,9 @@
 import { actsForProject, readSession } from "../projects/read-access.ts"
+import { resolveOperatorScope } from "../projects/operator-access.ts"
+import { canonicalPath } from "../projects/scope.ts"
 import { routedModels } from "./catalog-inputs.ts"
 import { registerDecisionViewOpener } from "./decision-view-registry.ts"
-import { DecisionViewRequestSchema } from "./decision-view-build.ts"
+import { StoredDecisionViewRequestSchema } from "./decision-view-build.ts"
 import { timedRpc } from "../diagnostics/stall-probe.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
@@ -307,6 +309,32 @@ export function registerModelsServer(
   const path = repository.path
   const projectDirectory = repository.projectDirectory
   const projectID = ctx.location.project.id
+  const authorizeCaller = async (
+    request: ReturnType<typeof ModelPriceSourceSettingsRPCInputSchema.parse>,
+    action: string,
+    resource: string,
+    signal: AbortSignal,
+    options?: Parameters<typeof authorizeModels>[6],
+  ) => {
+    if ("sessionID" in request) {
+      await authorizeModels(ctx, request.sessionID, projectID, action, [resource], signal, options)
+      return
+    }
+    signal.throwIfAborted()
+    const { directories, coverage } = withService((service) =>
+      resolveOperatorScope(service.repository, request.operator),
+    )
+    const directory = canonicalPath(projectDirectory)
+    if (
+      !directories.some((path) => canonicalPath(path) === directory) ||
+      !coverage.projects.some((project) =>
+        project.checkouts.some(
+          (checkout) => checkout.canonicalDirectory === directory && checkout.loaded,
+        ),
+      )
+    )
+      throw new Error("The selected Models project checkout is not served by this location.")
+  }
   const priceSourceSettings = createPriceSourceSettingsStore(ctx, projectDirectory)
   const withService = <T>(run: (service: ModelSettingsService) => T): T => {
     const connection = new TaskRepository(path, projectDirectory)
@@ -367,8 +395,8 @@ export function registerModelsServer(
     )
 
   /**
-   * Price sources are global, so every project's decision read prices with whichever location
-   * answers. Only the OpenCode-owned inputs are read here; the decision worker reads all
+   * Each location supplies its project's policy. Only the OpenCode-owned inputs are read here;
+   * the decision worker reads all
    * evidence from SQLite itself, so no catalog or snapshot body is rebuilt or cloned per request.
    */
   const readPriceInputs = async (signal?: AbortSignal): Promise<PriceInputs> => {
@@ -440,7 +468,7 @@ export function registerModelsServer(
     })
     yield* Effect.addFinalizer(() => Effect.sync(() => pricePolicyProjection.stop()))
     // One decision worker per database per process, shared by every location's registration.
-    const lease = acquireDecisionWorker({ path, readPriceInputs })
+    const lease = acquireDecisionWorker({ path, projectDirectory, readPriceInputs })
     yield* Effect.addFinalizer(() => Effect.sync(() => lease.release()))
     // The comparison candidates (schema installed by the project core): built in the decision
     // worker, written here a page at a time.
@@ -451,7 +479,11 @@ export function registerModelsServer(
       routedModels(await readSettings(taskID ?? undefined, signal ?? new AbortController().signal)),
     )
     const releaseOpener = registerDecisionViewOpener(projectDirectory, {
-      open: (request) => lease.openView(projectDirectory, DecisionViewRequestSchema.parse(request)),
+      datastoreID: withService(
+        (service) => resolveOperatorScope(service.repository).coverage.datastore.id,
+      ),
+      open: (request) =>
+        lease.openView(projectDirectory, StoredDecisionViewRequestSchema.parse(request)),
       release: (viewID) => lease.releaseView(viewID),
       refreshHostAgents: (agentID) => {
         void refreshHostAgents()
@@ -511,15 +543,9 @@ export function registerModelsServer(
         const resource = request.target.scope === "task" ? request.target.taskID : projectDirectory
         const authorized = Effect.tryPromise({
           try: (signal) =>
-            authorizeModels(
-              ctx,
-              request.sessionID,
-              projectID,
-              "lz-configure-models",
-              [resource],
-              signal,
-              { allowArchivedWrite: true },
-            ),
+            authorizeCaller(request, "lz-configure-models", resource, signal, {
+              allowArchivedWrite: true,
+            }),
           catch: failure,
         }).pipe(
           Effect.catch((error) =>
@@ -566,14 +592,7 @@ export function registerModelsServer(
         Effect.tryPromise({
           try: async (signal) => {
             const request = ModelPriceSourceSettingsRPCInputSchema.parse(input)
-            await authorizeModels(
-              ctx,
-              request.sessionID,
-              projectID,
-              "lz-get-model-settings",
-              [projectDirectory],
-              signal,
-            )
+            await authorizeCaller(request, "lz-get-model-settings", projectDirectory, signal)
             signal.throwIfAborted()
             const [policy, openrouter] = await Promise.all([
               priceSourceSettings.read(signal),
@@ -614,15 +633,9 @@ export function registerModelsServer(
         }
         const authorized = Effect.tryPromise({
           try: (signal) =>
-            authorizeModels(
-              ctx,
-              request.sessionID,
-              projectID,
-              "lz-configure-models",
-              [projectDirectory],
-              signal,
-              { allowArchivedWrite: true },
-            ),
+            authorizeCaller(request, "lz-configure-models", projectDirectory, signal, {
+              allowArchivedWrite: true,
+            }),
           catch: failure,
         }).pipe(
           Effect.catch((error) =>
@@ -659,15 +672,9 @@ export function registerModelsServer(
             // in the background and once at a time; a forced refresh (the header button) waits.
             // The panel's open (not forced) reads, so an archived session may send it.
             const force = request.force === true
-            await authorizeModels(
-              ctx,
-              request.sessionID,
-              projectID,
-              "lz-refresh-model-evidence",
-              [projectDirectory],
-              signal,
-              { reading: !force },
-            )
+            await authorizeCaller(request, "lz-refresh-model-evidence", projectDirectory, signal, {
+              reading: !force,
+            })
             signal.throwIfAborted()
             await refreshDue(force)
             return ModelEvidenceOutputSchema.parse(

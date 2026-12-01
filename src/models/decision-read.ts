@@ -941,6 +941,7 @@ function makeContributors(input: {
             : "empirical-history"
       contributors.push({
         taskID: task.taskID,
+        ...(task.projectDirectory ? { projectDirectory: task.projectDirectory } : {}),
         taskReference: reference,
         attemptID: attemptID && /^[0-9a-f-]{36}$/i.test(attemptID) ? attemptID : null,
         sessionID: session.sessionID,
@@ -981,7 +982,7 @@ type Cohort = {
 function classifyTasks(
   baseTasks: ObservationLedgerDecisionTask[],
   selectedTasks: ObservationLedgerDecisionTask[],
-  capture: ObservationLedgerDecisionCapture,
+  capture: Pick<ObservationLedgerDecisionCapture, "sources">,
 ) {
   const classifiedTaskCount = baseTasks.filter(
     (task) => task.classification.status === "available" && task.classification.kind !== null,
@@ -1195,7 +1196,7 @@ type CohortContext = {
   sessionsByTask: Map<string, SessionData[]>
   selectedTaskByID: Map<string, ObservationLedgerDecisionTask>
   selectedTasks: ObservationLedgerDecisionTask[]
-  valuationRequest: Parameters<typeof taskValuationPerCallUsage>[0]
+  valuationRequest?: Parameters<typeof taskValuationPerCallUsage>[0]
 }
 
 function cohortRow(ctx: CohortContext, key: string, cohort: Cohort): ModelDecisionRow {
@@ -1243,7 +1244,8 @@ function cohortRow(ctx: CohortContext, key: string, cohort: Cohort): ModelDecisi
   }
 }
 
-function cohortKnownUsageMarket(ctx: CohortContext, cohort: Cohort): KnownUsageMarket {
+function cohortKnownUsageMarket(ctx: CohortContext, cohort: Cohort): KnownUsageMarket | undefined {
+  if (!ctx.valuationRequest) return undefined
   const { priceState } = ctx
   const knownUsageSessions = knownUsageSessionsForTasks(cohort.taskIDs, ctx.sessionsByTask)
   if (!priceState.sources)
@@ -1382,6 +1384,46 @@ function buildSnapshotData(
     sourceRevision: capture.sourceRevision,
   })
 
+  return assembleSnapshot({
+    context,
+    baseCaptureRevision: capture.sourceRevision,
+    routes,
+    priceIdentity,
+    inputFingerprint,
+    bySession,
+    sessionsByTask,
+    selectedTaskByID,
+    selectedTasks,
+    priceState,
+    valuationRequest,
+    signal,
+  })
+}
+
+function assembleSnapshot(
+  input: {
+    context: ModelDecisionContext
+    baseCaptureRevision: number | null
+    routes: CurrentPriceApplicability[]
+    priceIdentity: string
+    inputFingerprint: string
+    bySession: Map<string, SessionData>
+    signal?: AbortSignal
+  } & Omit<CohortContext, "pinsByRoute">,
+): DecisionSnapshot {
+  const {
+    context,
+    routes,
+    priceIdentity,
+    inputFingerprint,
+    bySession,
+    sessionsByTask,
+    selectedTaskByID,
+    selectedTasks,
+    priceState,
+    valuationRequest,
+    signal,
+  } = input
   const cohorts = buildCohorts(selectedTasks, bySession, sessionsByTask, selectedTaskByID, signal)
   const pinsByRoute = new Map(
     priceState.index.pins.flatMap((pin) => {
@@ -1405,7 +1447,8 @@ function buildSnapshotData(
   for (const [key, cohort] of cohorts) {
     signal?.throwIfAborted()
     rows.push(cohortRow(ctx, key, cohort))
-    knownUsageMarkets.set(key, cohortKnownUsageMarket(ctx, cohort))
+    const market = cohortKnownUsageMarket(ctx, cohort)
+    if (market) knownUsageMarkets.set(key, market)
     const acceptedHistories = [...cohort.acceptedTaskIDs].flatMap((taskID) => {
       const task = selectedTaskByID.get(taskID)
       if (!task) return []
@@ -1429,7 +1472,7 @@ function buildSnapshotData(
   )
   return {
     context,
-    sourceRevision: capture.sourceRevision,
+    sourceRevision: input.baseCaptureRevision,
     routes,
     priceIdentity,
     inputFingerprint,
@@ -1441,6 +1484,153 @@ function buildSnapshotData(
     medianAcceptedDurationMs,
     knownUsageMarkets,
   }
+}
+
+/** Build one cohort from raw checkout observations. Each checkout's usage is priced before pooling. */
+export async function pooledDecisionViewParts(input: {
+  request: ModelDecisionReadInput
+  projects: readonly string[]
+  readCapture(project: string): ObservationLedgerDecisionRead
+  readPrice(
+    project: string,
+    routes: CurrentPriceApplicability[],
+  ): Promise<ModelDecisionPriceState | undefined>
+  /** No group-level quote is assigned a contributor's policy. */
+  unpriced: ModelDecisionPriceState
+  signal?: AbortSignal
+}): Promise<DecisionViewParts> {
+  const { request, signal, unpriced } = input
+  const projectPricing: NonNullable<ModelDecisionContext["projectPricing"]> = []
+  const revisions: unknown[] = []
+  const sources: ObservationLedgerDecisionCapture["sources"] = []
+  let capturedCount = 0
+  let captureIncomplete = false
+  const selectedTasks: ObservationLedgerDecisionTask[] = []
+  const baseTasks: ObservationLedgerDecisionTask[] = []
+  const bySession = new Map<string, SessionData>()
+  for (const projectDirectory of input.projects) {
+    signal?.throwIfAborted()
+    const capture = input.readCapture(projectDirectory)
+    if (capture.status !== "captured") {
+      projectPricing.push({
+        projectDirectory,
+        policy: null,
+        index: null,
+        freshness: "unknown",
+        observations: "unavailable",
+      })
+      revisions.push([projectDirectory, capture.status, capture.sourceRevision, capture.reason])
+      continue
+    }
+    capturedCount++
+    sources.push(...capture.sources)
+    captureIncomplete ||= capture.notes.length > 0
+    const filtered = filteredTasks(capture, request)
+    const selected = filtered.selectedTasks.map((task) => ({ ...task, projectDirectory }))
+    baseTasks.push(...filtered.baseTasks)
+    selectedTasks.push(...selected)
+    const valuationRequest = {
+      attempts: selected.flatMap((task) => task.attempts.map((attempt) => attempt.accounting)),
+      progressFacts: capture.progressDigests ?? capture.progressFacts,
+      progressTruncated: false,
+      truncatedContextSessionIDs: [],
+    }
+    const effort = projectTaskEffortUsage(valuationRequest)
+    const routes = collectRoutes(capture, selected, effort.usage.sessions)
+    if (routes.length > 4_000)
+      throw new Error("Decision route coverage exceeds the 4000 exact-route pricing bound")
+    const price = await input.readPrice(projectDirectory, routes)
+    signal?.throwIfAborted()
+    projectPricing.push({
+      projectDirectory,
+      policy: price?.settings.policy ?? null,
+      index: price?.index ?? null,
+      freshness: price?.freshness ?? "unknown",
+      observations: "captured",
+    })
+    revisions.push([
+      projectDirectory,
+      capture.sourceRevision,
+      capture.sourceFingerprint,
+      price ? priceStateIdentity(price) : null,
+    ])
+    const valuation = projectTaskValuation({
+      ...valuationRequest,
+      effort,
+      currentIndex: (price ?? unpriced).index,
+    })
+    for (const [id, session] of buildSessionData(capture, valuation, selected)) {
+      const previous = bySession.get(id)
+      if (!previous) {
+        bySession.set(id, session)
+        continue
+      }
+      // One native session cannot be sold twice or attributed to two checkouts.
+      bySession.set(id, {
+        ...previous,
+        attemptIDs: [...new Set([...previous.attemptIDs, ...session.attemptIDs])],
+        attempts: [...previous.attempts, ...session.attempts],
+        attemptsByTask: new Map([...previous.attemptsByTask, ...session.attemptsByTask]),
+        taskIDs: [...new Set([...previous.taskIDs, ...session.taskIDs])],
+        selectedTaskIDs: [...new Set([...previous.selectedTaskIDs, ...session.selectedTaskIDs])],
+        route: previous.routeKey === session.routeKey ? previous.route : null,
+        routeKey: previous.routeKey === session.routeKey ? previous.routeKey : null,
+        tokens: null,
+        tokensComplete: false,
+        marketUSD: null,
+        marketComplete: false,
+        nativeUSD: null,
+        nativeComplete: false,
+        shared: true,
+      })
+    }
+  }
+  const { classification, status } = classifyTasks(baseTasks, selectedTasks, { sources })
+  const priceIdentity = fingerprint(revisions)
+  const context = contextFor({
+    projectDirectory: request.scope.projectDirectory,
+    filters: request.filters,
+    snapshotID: `models-decision-v2:${randomUUID()}`,
+    producedAt: new Date().toISOString(),
+    classification,
+    availability:
+      capturedCount === 0
+        ? "backend-not-ready"
+        : status !== "complete" ||
+            captureIncomplete ||
+            projectPricing.some((project) => project.observations === "unavailable") ||
+            selectedTasks.some(
+              (task) =>
+                task.acceptance.accepted &&
+                task.acceptance.evidence.some((evidence) => !evidence.attemptID),
+            ) ||
+            [...bySession.values()].some((session) => !session.routeKey || !session.marketComplete)
+          ? "partial"
+          : "ready",
+    freshness: projectPricing.some((project) => project.freshness === "stale")
+      ? "stale"
+      : projectPricing.length && projectPricing.every((project) => project.freshness === "current")
+        ? "current"
+        : "unknown",
+    unavailableReason:
+      capturedCount > 0 ? null : "No registered checkout has recorded decision observations.",
+    priceState: unpriced,
+  })
+  context.projectPricing = projectPricing
+  const snapshot = assembleSnapshot({
+    context,
+    baseCaptureRevision: null,
+    routes: [],
+    priceIdentity,
+    inputFingerprint: fingerprint({ projects: input.projects, filters: request.filters }),
+    bySession,
+    sessionsByTask: taskSessions(selectedTasks, bySession),
+    selectedTaskByID: new Map(selectedTasks.map((task) => [task.taskID, task])),
+    selectedTasks,
+    priceState: unpriced,
+    signal,
+  })
+  return partsOf(snapshot)
 }
 
 function filteredTasks(capture: ObservationLedgerDecisionCapture, input: ModelDecisionReadInput) {
@@ -1682,6 +1872,19 @@ function inspectionFacts(snapshot: DecisionSnapshot, row: DecisionSnapshot["rows
 
 export type DecisionInspectionFacts = ReturnType<typeof inspectionFacts>
 
+function partsOf(snapshot: DecisionSnapshot): DecisionViewParts {
+  return {
+    overview: snapshotOverview(snapshot),
+    sourceRevision: snapshot.sourceRevision,
+    priceIdentity: snapshot.priceIdentity,
+    contributors: snapshot.rows.map((row) => ({
+      configurationID: row.configuration.configurationID,
+      contributors: contributorsInOrder(snapshot, routeID(row.configuration.route)!),
+    })),
+    inspections: snapshot.rows.map((row) => inspectionFacts(snapshot, row)),
+  }
+}
+
 export type ModelDecisionWarmOutcome = "current" | "refreshed"
 
 export function createModelDecisionReader(
@@ -1872,17 +2075,7 @@ export function createModelDecisionReader(
         throw new Error("Model decision scope is unavailable")
       const snapshot = await freshForInput(parsed, signal)
       signal?.throwIfAborted()
-      return {
-        overview: snapshotOverview(snapshot),
-        sourceRevision: snapshot.sourceRevision,
-        priceIdentity: snapshot.priceIdentity,
-        // Every configuration's contributors, whole.
-        contributors: snapshot.rows.map((row) => ({
-          configurationID: row.configuration.configurationID,
-          contributors: contributorsInOrder(snapshot, routeID(row.configuration.route)!),
-        })),
-        inspections: snapshot.rows.map((row) => inspectionFacts(snapshot, row)),
-      }
+      return partsOf(snapshot)
     },
     async overview(input, options) {
       const parsed = ModelDecisionReadInputSchema.parse(input)

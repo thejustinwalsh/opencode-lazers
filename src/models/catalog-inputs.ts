@@ -92,6 +92,22 @@ export function observedCosts(
   const references = new Map(
     (overview.graph.referenceEstimates ?? []).map((item) => [item.configurationID, item]),
   )
+  const pooledMarkets = new Map<string, ObservedMarket>()
+  for (const project of overview.context.projectPricing ?? [])
+    for (const pin of project.index?.pins ?? []) {
+      if (!pin.route || pin.resolution.route !== "resolved") continue
+      const key = JSON.stringify([pin.route.providerID, pin.route.modelID, pin.route.variant])
+      const previous = pooledMarkets.get(key)
+      const source = pin.provenance.source === "native-catalog" ? "opencode" : "openrouter"
+      const retrievedAt = pin.provenance.retrievedAt
+      pooledMarkets.set(key, {
+        source: previous && previous.source !== source ? "mixed" : source,
+        retrievedAt:
+          previous?.retrievedAt && previous.retrievedAt < retrievedAt
+            ? previous.retrievedAt
+            : retrievedAt,
+      })
+    }
   const costs = new Map<string, ConfigurationCost>()
   for (const configurationID of new Set([...points.keys(), ...references.keys()])) {
     const reference = references.get(configurationID)
@@ -105,7 +121,9 @@ export function observedCosts(
         point: points.get(configurationID) ?? null,
         reference: reference?.estimate ?? null,
         tokensPerAcceptedTask: reference?.tokensPerAcceptedTask ?? null,
-        market,
+        market:
+          pooledMarkets.get(JSON.stringify([route.providerID, route.modelID, route.variant])) ??
+          market,
       }),
     )
   }

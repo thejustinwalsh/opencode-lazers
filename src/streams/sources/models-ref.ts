@@ -73,8 +73,11 @@ type DecisionViewSelection = {
 }
 type ViewScoped = Scoped & { view: DecisionViewSelection; viewID?: number }
 type ViewScopedInternal = ViewScoped & {
+  /** Operator clients can request a single decision view built from the authorized project set. */
+  pooled?: boolean
   /** Server-derived request identity. Operator reads never open or hold a DecisionViews lease. */
   operatorViewKey?: string
+  operatorDatastoreID?: string
 }
 export type ModelViewFilter = ViewScopedInternal
 export type ModelCatalogFilter = ViewScopedInternal

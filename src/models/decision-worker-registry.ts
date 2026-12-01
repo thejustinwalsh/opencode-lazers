@@ -15,8 +15,7 @@ import { CandidateBuilds } from "./candidate-builds.ts"
  * The decision worker of a database, one per process and code generation. OpenCode loads about
  * forty plugin copies into one process, each with its own module scope, so the registry lives on
  * globalThis (like core/registry.ts) and holds plain data and closures only. Every location
- * registers a price-input provider; the worker asks the newest live one, because the saved price
- * sources and OpenRouter access are global, not per location. The last release closes the thread.
+ * registers a price-input provider for its project. The last release closes the thread.
  */
 /** A late read after release keeps its worker this long without further calls. */
 const REVIVE_IDLE_MS = 30_000
@@ -26,7 +25,10 @@ const registryKey = Symbol.for("lazers.models.decisionWorker.v1")
 type Entry = {
   key: string
   worker: ThreadedDecisionWorker
-  providers: Array<ThreadedDecisionWorkerOptions["readPriceInputs"]>
+  providers: Array<{
+    projectDirectory: string
+    read: ThreadedDecisionWorkerOptions["readPriceInputs"]
+  }>
   refs: number
   /** Folds the decision projections on the write connection; the worker only reads them. */
   owner: DecisionProjectionOwner
@@ -65,7 +67,9 @@ export type DecisionWorkerLease = {
   release(): void
 }
 
-export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): DecisionWorkerLease {
+export function acquireDecisionWorker(
+  options: ThreadedDecisionWorkerOptions & { projectDirectory: string },
+): DecisionWorkerLease {
   const entries = registry().entries
   const key = `${moduleGeneration()}\u0000${options.path}\u0000${options.workerURL?.href ?? ""}`
   let entry = entries.get(key)
@@ -74,11 +78,13 @@ export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): D
     const routed: Entry["routed"] = new Map()
     const worker = createThreadedDecisionWorker({
       ...options,
-      async readPriceInputs(signal) {
+      async readPriceInputs(signal, projectDirectory) {
         let failure: unknown
         for (let index = providers.length - 1; index >= 0; index--) {
+          const provider = providers[index]!
+          if (provider.projectDirectory !== projectDirectory) continue
           try {
-            return await providers[index]!(signal)
+            return await provider.read(signal, projectDirectory)
           } catch (error) {
             signal?.throwIfAborted()
             failure = error
@@ -115,7 +121,11 @@ export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): D
   }
   const current = entry
   current.refs++
-  current.providers.push(options.readPriceInputs)
+  const priceProvider = {
+    projectDirectory: options.projectDirectory,
+    read: options.readPriceInputs,
+  }
+  current.providers.push(priceProvider)
   let released = false
   const provided: Array<[string, RoutedProvider]> = []
   let revived: DecisionWorkerLease | undefined
@@ -171,7 +181,7 @@ export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): D
     release() {
       if (released) return
       released = true
-      const at = current.providers.indexOf(options.readPriceInputs)
+      const at = current.providers.indexOf(priceProvider)
       if (at >= 0) current.providers.splice(at, 1)
       for (const [project, provider] of provided) {
         const list = current.routed.get(project) ?? []

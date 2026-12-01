@@ -1,4 +1,3 @@
-import { resolvePanelProject } from "../panel-project.ts"
 import { Streams } from "../streams/contract.ts"
 import { pricesLabel } from "./prices-label.ts"
 import {
@@ -22,9 +21,8 @@ import {
 } from "../streams/sources/models-ref.ts"
 import { trajectoryEffortRef } from "../trajectory-panel/streams.ts"
 import { summaryOf } from "../tasks/summary-row.ts"
-import { createKeyed, createLatest, usePanel } from "@opencode/plugin/gui"
+import { createKeyed } from "@opencode/plugin/gui"
 import { createPanelStatus } from "../panel-status.tsx"
-import type { PanelProps } from "@opencode/plugin/gui"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import type { Accessor, JSX } from "solid-js"
 import { Models } from "./contract.ts"
@@ -90,15 +88,11 @@ import {
   selectedModelFacts,
 } from "./comparison-presentation.ts"
 import { READ_DEADLINE_MS, withReadDeadline } from "./read-deadline.ts"
-import {
-  marketSummarySource,
-  modelPersonaLabels,
-  modelTaskKindLabels,
-  modelsInitialPreference as initial,
-} from "./panel-shared.ts"
+import { marketSummarySource, modelPersonaLabels, modelTaskKindLabels } from "./panel-shared.ts"
 import type { ModelsContext, Tab } from "./panel-shared.ts"
+import type { ModelsBinding, ModelsConnection } from "./models-binding.ts"
 
-type ModelsProps = PanelProps & { ctx: ModelsContext; openTrajectory: TaskTrajectoryOpener }
+type ModelsProps = { ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">; binding: ModelsBinding }
 
 /** A found inspection, as the pane draws it: the stored facts plus the contributor streams. */
 export type ModelInspection = Extract<ModelDecisionInspect, { status: "found" }>
@@ -147,7 +141,9 @@ function catalogOptionsOf(rows: readonly Record<string, unknown>[]): ModelCatalo
 export function createModelsController(props: ModelsProps) {
   const ctx = props.ctx
   const Ui = ctx.ui
-  const frame = usePanel()
+  const binding = props.binding
+  const { current, prefs, save } = binding
+  const [connection, setConnection] = createSignal<ModelsConnection>()
   const [data, setData] = createSignal<ModelComparisonPanelData>(
     new ModelComparisonPanelState(() => {}).data,
   )
@@ -181,60 +177,6 @@ export function createModelsController(props: ModelsProps) {
     inspector?: HTMLDivElement
   } = {}
 
-  const locationRequest = createMemo(
-    () => {
-      if (!frame.visible() || !props.session.location || !props.session.directory) return undefined
-      return {
-        lookup: Symbol("models-location"),
-        client: props.session.server.client,
-        server: props.session.server.id,
-        session: props.session.id,
-        directory: props.session.directory,
-      }
-    },
-    undefined,
-    {
-      equals: (previous, next) =>
-        previous?.client === next?.client &&
-        previous?.server === next?.server &&
-        previous?.session === next?.session &&
-        previous?.directory === next?.directory,
-    },
-  )
-  const source = createLatest(locationRequest, async (value, signal) => {
-    return {
-      ...value,
-      ...(await resolvePanelProject(value.client, value.directory, signal, value.session)),
-    }
-  })
-  const current = () => {
-    const request = locationRequest()
-    if (!request) return undefined
-    const value = source.latest
-    return value &&
-      value.lookup === request.lookup &&
-      value.server === props.session.server.id &&
-      value.session === props.session.id &&
-      value.directory === props.session.directory
-      ? value
-      : undefined
-  }
-  const prefs = () => {
-    const value = current()
-    return value
-      ? (ctx.stores.modelsView(props.session).value?.projects[value.project] ?? initial)
-      : initial
-  }
-  const save = (change: Partial<typeof initial>) => {
-    const value = current()
-    if (!value) return
-    ctx.stores.modelsView(props.session).update((draft) => {
-      draft.projects[value.project] = {
-        ...(draft.projects[value.project] ?? initial),
-        ...change,
-      }
-    })
-  }
   const state = new ModelComparisonPanelState(setData, (selection) =>
     save({
       selectedTaskID: selection.selectedTaskID,
@@ -250,6 +192,7 @@ export function createModelsController(props: ModelsProps) {
           value.project,
           value.session,
           value.directory,
+          value.comparisonTarget ?? null,
         ])
       : ""
   const expectedKey = () => keyOf(current())
@@ -304,294 +247,199 @@ export function createModelsController(props: ModelsProps) {
   const routeProvider = createMemo(() => assignmentRoute().providerID)
   const routeModel = createMemo(() => assignmentRoute().id)
 
-  createKeyed(
-    () => {
-      const value = current()
-      if (!value || !ctx.stores.modelsView(props.session).ready()) return undefined
-      return { value, key: expectedKey() }
-    },
-    ({ value, key }) => {
-      const view = untrack(prefs)
-      const filters: ModelDecisionFilters = {
-        persona: view.persona,
-        taskKind: view.taskKind ?? null,
-        period: { from: null, to: null },
-      }
-      const models = value.client.rpc(Models)
-      const location = { location: { directory: value.project } }
-      const abort = new AbortController()
-      onCleanup(() => abort.abort())
-      const streams = rpcStreamsTransport(
-        () => value.client.rpc(Streams) as unknown as StreamsRpc,
-        abort.signal,
-        { location: { directory: value.project } },
-      )
-      const scope = { projectDirectory: value.project, sessionID: value.session }
-      const policyStream = createStream(streams, modelPricePolicyRef, () => {
-        pricePolicyRetry()
-        return { filter: scope, order: "project", window: 1 }
-      })
-      setPricePolicyStreamProject(value.project)
-      setPricePolicyStream(policyStream)
-      onCleanup(() => {
-        if (pricePolicyStream() !== policyStream) return
-        setPricePolicyStream(undefined)
-        setPricePolicyStreamProject(undefined)
-      })
-      const transport: ModelComparisonTransport = {
-        refreshSources: (parent, force) =>
-          withReadDeadline(
-            parent,
-            (signal) =>
-              models.refreshSources(
-                { sessionID: value.session, ...(force ? { force: true } : {}) },
-                { ...location, signal },
-              ),
-            2 * READ_DEADLINE_MS,
-          ),
-        // The authoritative readback after a mapping write: one window of the assignments.
-        settings: (taskID, parent, requestedAgent) =>
-          withReadDeadline(parent, async () => {
-            const agentID = requestedAgent ?? prefs().assignmentAgentID ?? undefined
-            const rows = await readWindow(streams, modelAssignmentsRef, {
-              filter: {
-                ...scope,
-                taskID: taskID ?? null,
-                ...(agentID ? { agentID } : {}),
-              },
-              order: "subject",
-              window: MODEL_ASSIGNMENTS_WINDOW,
-            })
-            return assignmentSettingsOf(
-              rows as unknown as AssignmentLayerRow[],
-              value.project,
-              taskID ?? null,
-              agentID,
-            )
-          }),
-        configure: (update, signal) =>
-          models.configure({ sessionID: value.session, ...update }, { ...location, signal }),
-        queryTasks: (parent) =>
-          withReadDeadline(parent, async (signal) => {
-            // The newest tasks of the project, read as one stream window.
-            const rows = await readWindow(
-              rpcStreamsTransport(
-                () => value.client.rpc(Streams) as unknown as StreamsRpc,
-                signal,
-                { location: { directory: value.project } },
-              ),
-              taskScheduleRef,
-              {
-                filter: {
-                  project: value.project,
-                  scope: { kind: "project", sessionID: value.session },
-                  state: "all",
-                  includeRetired: true,
-                },
-                order: "recent",
-                window: 100,
-              },
-            )
-            return { projectDirectory: value.project, tasks: rows.map((row) => summaryOf(row)) }
-          }),
-        // The selected task's detail: the `tasks.detail` window and its whole child streams.
-        getTask: (taskID, signal) =>
-          readTaskDetail(
-            (source, options) =>
-              readWindow(
-                rpcStreamsTransport(
-                  () => value.client.rpc(Streams) as unknown as StreamsRpc,
-                  signal,
-                  { location: { directory: value.project } },
-                ),
-                source,
-                options,
-              ),
-            {
-              project: value.project,
-              scope: { kind: "project", sessionID: value.session },
-              taskID,
-            },
-            { payloads: "all" },
-          ),
-        // The composed effort of the task: the `trajectory.effort` row at window 1.
-        trajectoryStatus: async (taskID, signal) => {
-          const [row] = await readWindow(
-            rpcStreamsTransport(() => value.client.rpc(Streams) as unknown as StreamsRpc, signal, {
-              location: { directory: value.project },
-            }),
-            trajectoryEffortRef,
-            {
-              filter: {
-                projectDirectory: value.project,
-                scope: { kind: "project", sessionID: value.session },
-                taskID,
-              },
-              order: "effort",
-              window: 1,
-            },
-          )
-          // No row yet: the fold has not computed it, and the comparison says its basis is unavailable.
-          return {
-            projectID: value.projectID,
-            scope: { kind: "project" },
-            report: { task: { id: taskID }, effort: row?.effort },
-          }
-        },
-        online: () => props.session.server.connected,
-      }
-      state.connect(
-        key,
-        value.projectID,
-        value.project,
-        transport,
-        {
-          selectedTaskID: view.selectedTaskID,
-          selectedCandidateID: view.selectedCandidateID,
-          selectedConfigurationID: view.selectedConfigurationID ?? null,
-        },
-        filters,
-      )
-      onCleanup(() => state.close())
+  const connect = () =>
+    createKeyed(
+      () => {
+        const value = current()
+        if (!value || !binding.ready()) return undefined
+        return { value, key: expectedKey() }
+      },
+      ({ value, key }) => {
+        const view = untrack(prefs)
+        const filters: ModelDecisionFilters = {
+          persona: view.persona,
+          taskKind: view.taskKind ?? null,
+          period: { from: null, to: null },
+        }
+        const abort = new AbortController()
+        onCleanup(() => abort.abort())
+        const opened = binding.open(value, abort.signal)
+        const { streams, comparisonStreams = streams, scope, transport } = opened
+        setConnection(opened)
+        onCleanup(() => {
+          if (connection() === opened) setConnection(undefined)
+        })
+        const policyStream = createStream(streams, modelPricePolicyRef, () => {
+          pricePolicyRetry()
+          return { filter: scope, order: "project", window: 1 }
+        })
+        setPricePolicyStreamProject(value.project)
+        setPricePolicyStream(policyStream)
+        onCleanup(() => {
+          if (pricePolicyStream() !== policyStream) return
+          setPricePolicyStream(undefined)
+          setPricePolicyStreamProject(undefined)
+        })
+        state.connect(
+          key,
+          value.projectID,
+          value.project,
+          transport,
+          {
+            selectedTaskID: view.selectedTaskID,
+            selectedCandidateID: view.selectedCandidateID,
+            selectedConfigurationID: view.selectedConfigurationID ?? null,
+          },
+          filters,
+        )
+        onCleanup(() => state.close())
 
-      const selection = createMemo(
-        () => ({ filters: data().decisionFilters, basis: pickedBasis(), taskID: selectedTaskID() }),
-        undefined,
-        { equals: (left, right) => JSON.stringify(left) === JSON.stringify(right) },
-      )
-      const viewFilter = () => ({ ...scope, view: selection() })
-      const viewStream = createStream(streams, modelViewRef, () => ({
-        filter: viewFilter(),
-        order: "key",
-        window: 1,
-      }))
-      const stored = (column: "point_count" | "entry_count" | "benchmark_count") =>
-        createMemo(() => Math.max(1, Number(viewStream.items()[0]?.[column] ?? 0)))
-      const pointCount = stored("point_count")
-      const entryCount = stored("entry_count")
-      const benchmarkCount = stored("benchmark_count")
-      const points = createStream(streams, modelPointsRef, () => ({
-        filter: viewFilter(),
-        order: "chart",
-        window: pointCount(),
-      }))
-      const catalog = createStream(streams, modelCatalogRef, () => ({
-        filter: viewFilter(),
-        order: "rank",
-        window: entryCount(),
-      }))
-      // The Benchmark rows are read only while that view is shown.
-      const benchmark = createMemo(
-        on(benchmarkShown, (shown) =>
-          shown
-            ? createStream(streams, modelBenchmarkRef, () => ({
-                filter: viewFilter(),
-                order: "chart",
-                window: benchmarkCount(),
-              }))
-            : undefined,
-        ),
-      )
-      // The selected configuration's contributors: the selected task's first, then the rest.
-      const contributors = createMemo(
-        on([selectedConfigurationID, selectedTaskID], ([configurationID, taskID]) => {
-          if (!configurationID) return undefined
-          setContributorWindow(CONTRIBUTOR_WINDOW)
-          const top = taskID
-            ? createStream(streams, modelContributorsRef, () => ({
-                filter: { ...viewFilter(), configurationID, taskID },
-                order: "inspection",
-                window: SELECTED_TASK_CONTRIBUTORS,
-              }))
-            : undefined
-          const rest = createStream(streams, modelContributorsRef, () => ({
-            filter: {
-              ...viewFilter(),
-              configurationID,
-              ...(taskID ? { exceptTaskID: taskID } : {}),
-            },
-            order: "inspection",
-            window: contributorWindow(),
-          }))
-          return { top, rest }
-        }),
-      )
-      const assignments = createStream(streams, modelAssignmentsRef, () => ({
-        filter: {
+        const selection = createMemo(
+          () => ({
+            filters: data().decisionFilters,
+            basis: pickedBasis(),
+            taskID: selectedTaskID(),
+          }),
+          undefined,
+          { equals: (left, right) => JSON.stringify(left) === JSON.stringify(right) },
+        )
+        const viewFilter = () => ({
           ...scope,
-          taskID: selectedTaskID(),
-          ...(prefs().assignmentAgentID ? { agentID: prefs().assignmentAgentID! } : {}),
-        },
-        order: "subject",
-        window: MODEL_ASSIGNMENTS_WINDOW,
-      }))
-      createEffect(() => {
-        const error = assignments.error()
-        if (error) return state.settingsFailed(error.message)
-        if (!assignments.loaded()) return
-        state.applySettings(
-          assignmentSettingsOf(
-            assignments.items() as unknown as AssignmentLayerRow[],
-            value.project,
-            untrack(selectedTaskID),
-            untrack(() => prefs().assignmentAgentID ?? undefined),
+          ...(value.comparisonTarget ? { pooled: true } : {}),
+          view: selection(),
+        })
+        const viewStream = createStream(comparisonStreams, modelViewRef, () => ({
+          filter: viewFilter(),
+          order: "key",
+          window: 1,
+        }))
+        const stored = (column: "point_count" | "entry_count" | "benchmark_count") =>
+          createMemo(() => Math.max(1, Number(viewStream.items()[0]?.[column] ?? 0)))
+        const pointCount = stored("point_count")
+        const entryCount = stored("entry_count")
+        const benchmarkCount = stored("benchmark_count")
+        const points = createStream(comparisonStreams, modelPointsRef, () => ({
+          filter: viewFilter(),
+          order: "chart",
+          window: pointCount(),
+        }))
+        const catalog = createStream(comparisonStreams, modelCatalogRef, () => ({
+          filter: viewFilter(),
+          order: "rank",
+          window: entryCount(),
+        }))
+        // The Benchmark rows are read only while that view is shown.
+        const benchmark = createMemo(
+          on(benchmarkShown, (shown) =>
+            shown
+              ? createStream(comparisonStreams, modelBenchmarkRef, () => ({
+                  filter: viewFilter(),
+                  order: "chart",
+                  window: benchmarkCount(),
+                }))
+              : undefined,
           ),
         )
-      })
-      // Whether the picker has anything to offer: one enabled candidate, or none. Retry opens it anew.
-      const pickerProbe = createMemo(
-        on(catalogAttempt, () =>
-          createStream(streams, modelCandidatesRef, () => ({
-            filter: { ...scope, enabled: true },
-            order: "catalog",
-            window: 1,
-          })),
-        ),
-      )
-      // The efforts of the model the editor's route names.
-      const [variantWindow, setVariantWindow] = createSignal(MODEL_VARIANT_WINDOW)
-      const variants = createMemo(
-        on([routeProvider, routeModel], ([providerID, modelID]) => {
-          if (!providerID || !modelID) return undefined
-          setVariantWindow(MODEL_VARIANT_WINDOW)
-          const stream = createStream(streams, modelCandidatesRef, () => ({
-            filter: { ...scope, providerID, modelID },
-            order: "catalog",
-            window: variantWindow(),
-          }))
-          createEffect(() => {
-            if (stream.loaded() && stream.after() !== 0) setVariantWindow((size) => size * 2)
-          })
-          return stream
-        }),
-      )
-      const readOptions = async () => {
-        for (let window = PICKER_FIRST_WINDOW; ; window *= 2) {
-          const rows = await readWindow(streams, modelCandidatesRef, {
-            filter: { ...scope, enabled: true },
-            order: "catalog",
-            window,
-          })
-          if (rows.length < window) return catalogOptionsOf(rows)
+        // The selected configuration's contributors: the selected task's first, then the rest.
+        const contributors = createMemo(
+          on([selectedConfigurationID, selectedTaskID], ([configurationID, taskID]) => {
+            if (!configurationID) return undefined
+            setContributorWindow(CONTRIBUTOR_WINDOW)
+            const top = taskID
+              ? createStream(comparisonStreams, modelContributorsRef, () => ({
+                  filter: { ...viewFilter(), configurationID, taskID },
+                  order: "inspection",
+                  window: SELECTED_TASK_CONTRIBUTORS,
+                }))
+              : undefined
+            const rest = createStream(comparisonStreams, modelContributorsRef, () => ({
+              filter: {
+                ...viewFilter(),
+                configurationID,
+                ...(taskID ? { exceptTaskID: taskID } : {}),
+              },
+              order: "inspection",
+              window: contributorWindow(),
+            }))
+            return { top, rest }
+          }),
+        )
+        const assignments = createStream(streams, modelAssignmentsRef, () => ({
+          filter: {
+            ...scope,
+            taskID: selectedTaskID(),
+            ...(prefs().assignmentAgentID ? { agentID: prefs().assignmentAgentID! } : {}),
+          },
+          order: "subject",
+          window: MODEL_ASSIGNMENTS_WINDOW,
+        }))
+        createEffect(() => {
+          const error = assignments.error()
+          if (error) return state.settingsFailed(error.message)
+          if (!assignments.loaded()) return
+          state.applySettings(
+            assignmentSettingsOf(
+              assignments.items() as unknown as AssignmentLayerRow[],
+              value.project,
+              untrack(selectedTaskID),
+              untrack(() => prefs().assignmentAgentID ?? undefined),
+            ),
+          )
+        })
+        // Whether the picker has anything to offer: one enabled candidate, or none. Retry opens it anew.
+        const pickerProbe = createMemo(
+          on(catalogAttempt, () =>
+            createStream(streams, modelCandidatesRef, () => ({
+              filter: { ...scope, enabled: true },
+              order: "catalog",
+              window: 1,
+            })),
+          ),
+        )
+        // The efforts of the model the editor's route names.
+        const [variantWindow, setVariantWindow] = createSignal(MODEL_VARIANT_WINDOW)
+        const variants = createMemo(
+          on([routeProvider, routeModel], ([providerID, modelID]) => {
+            if (!providerID || !modelID) return undefined
+            setVariantWindow(MODEL_VARIANT_WINDOW)
+            const stream = createStream(streams, modelCandidatesRef, () => ({
+              filter: { ...scope, providerID, modelID },
+              order: "catalog",
+              window: variantWindow(),
+            }))
+            createEffect(() => {
+              if (stream.loaded() && stream.after() !== 0) setVariantWindow((size) => size * 2)
+            })
+            return stream
+          }),
+        )
+        const readOptions = async () => {
+          for (let window = PICKER_FIRST_WINDOW; ; window *= 2) {
+            const rows = await readWindow(streams, modelCandidatesRef, {
+              filter: { ...scope, enabled: true },
+              order: "catalog",
+              window,
+            })
+            if (rows.length < window) return catalogOptionsOf(rows)
+          }
         }
-      }
-      setLive({
-        view: viewStream as Live["view"],
-        points,
-        catalog,
-        benchmark,
-        contributors,
-        pickerProbe,
-        variants,
-        readOptions,
-      })
-      onCleanup(() => setLive(undefined))
-    },
-    {
-      equals: (left, right) => left.key === right.key && left.value.client === right.value.client,
-      otherwise: () => state.close(),
-    },
-  )
+        setLive({
+          view: viewStream as Live["view"],
+          points,
+          catalog,
+          benchmark,
+          contributors,
+          pickerProbe,
+          variants,
+          readOptions,
+        })
+        onCleanup(() => setLive(undefined))
+      },
+      {
+        equals: (left, right) => left.key === right.key && left.value.client === right.value.client,
+        otherwise: () => state.close(),
+      },
+    )
 
   // -- What the streams hold, in the shapes the views draw ---------------------------------------
   const viewRow = () => live()?.view.items()[0]
@@ -679,7 +527,7 @@ export function createModelsController(props: ModelsProps) {
   const viewError = () => live()?.view.error()?.message ?? live()?.points.error()?.message ?? ""
   const viewStatus = (): ModelDecisionStatus => {
     const context = decisionContext()
-    if (context) return statusOfContext(context, props.session.server.connected)
+    if (context) return statusOfContext(context, binding.connected())
     return viewError() ? "error" : "loading"
   }
   /** The selected configuration's row, when the view holds it. */
@@ -896,19 +744,26 @@ export function createModelsController(props: ModelsProps) {
     return parsed.success ? parsed.data : undefined
   }
   const retryPriceSourcePolicy = () => setPricePolicyRetry((attempt) => attempt + 1)
+  const priceClients = new WeakMap<object, number>()
+  let priceClientSequence = 0
+  const priceSettingsKey = () => {
+    const source = current()
+    if (!source?.comparisonTarget) return source?.project
+    let client = priceClients.get(source.client)
+    if (client === undefined) priceClients.set(source.client, (client = ++priceClientSequence))
+    return JSON.stringify([source.project, client])
+  }
   const priceSourceState = createPriceSourceOrderState({
     read: () => ({ policy: pricePolicy(), error: priceSourceError() }),
-    projectKey: () => current()?.project,
+    projectKey: priceSettingsKey,
     refresh: retryPriceSourcePolicy,
     configure: (expectedRevision, sources) => {
-      const value = current()
-      if (!value) throw new Error("The project is no longer available")
-      return value.client.rpc(Models).configurePriceSources(
-        { sessionID: value.session, expectedRevision, sources },
-        {
-          location: { directory: value.project },
-          signal: AbortSignal.timeout(READ_DEADLINE_MS),
-        },
+      const currentConnection = connection()
+      if (!currentConnection) throw new Error("The project is no longer available")
+      return currentConnection.configurePriceSources(
+        expectedRevision,
+        sources,
+        AbortSignal.timeout(READ_DEADLINE_MS),
       )
     },
   })
@@ -1010,7 +865,7 @@ export function createModelsController(props: ModelsProps) {
       ),
       Date.now(),
     )
-  const disconnected = () => !props.session.server.connected
+  const disconnected = () => !binding.connected()
   const refreshAll = () => {
     retryPriceSourcePolicy()
     void state.refresh()
@@ -1363,6 +1218,7 @@ export function createModelsController(props: ModelsProps) {
     )
   }
   let lastAssignmentDraftKey = ""
+  let lastAssignmentDraftClient: NonNullable<ReturnType<typeof current>>["client"] | undefined
   createEffect(
     on(
       () => prefs().assignmentAgentID,
@@ -1380,8 +1236,11 @@ export function createModelsController(props: ModelsProps) {
     const scope = assignmentScope()
     const setting = assignmentSettings()
     const prefill = assignmentPrefill()
+    const source = current()
     if (!panel?.settings || !persona || !setting) {
-      lastAssignmentDraftKey = ""
+      // A hidden Dashboard tab closes its leases without abandoning its unsaved draft.
+      if (!source?.comparisonTarget || source.client !== lastAssignmentDraftClient)
+        lastAssignmentDraftKey = ""
       return
     }
     const layer = setting.layers[scope]
@@ -1395,8 +1254,9 @@ export function createModelsController(props: ModelsProps) {
       layer?.revision,
       carried?.version,
     ])
-    if (key === lastAssignmentDraftKey) return
+    if (key === lastAssignmentDraftKey && source?.client === lastAssignmentDraftClient) return
     lastAssignmentDraftKey = key
+    lastAssignmentDraftClient = source?.client
     setAssignmentRoute(
       carried?.route ?? {
         providerID: layer?.route?.providerID ?? "",
@@ -1641,18 +1501,18 @@ export function createModelsController(props: ModelsProps) {
       projectID: task.task.provenance.projectID,
       projectDirectory: value.project,
     }
-    props.openTrajectory(props.session, target)
+    binding.openTrajectory(target)
   }
   const openContributorTrajectory = (
     contributor: ModelInspection["contributorPage"]["contributors"][number],
   ) => {
     const value = current()
     if (!value) return
-    props.openTrajectory(props.session, {
+    binding.openTrajectory({
       taskID: contributor.taskID,
       reference: contributor.taskReference,
       projectID: value.projectID,
-      projectDirectory: value.project,
+      projectDirectory: contributor.projectDirectory ?? value.project,
     })
   }
 
@@ -1663,6 +1523,7 @@ export function createModelsController(props: ModelsProps) {
     ["Cache read", "cacheRead"],
     ["Cache write", "cacheWrite"],
   ] as const
+  connect()
   return {
     Ui,
     assignDisabled,
