@@ -204,6 +204,7 @@ export type TrajectoryModel = {
  * ```
  * tasks.schedule  (list)     task choices, when no task is pinned     doubles to read all
  * tasks.schedule  (1)        the task header, plan state, concern     window 1
+ * tasks.currentActivity      validated host state for the task        window 2 (hot columns only)
  * trajectory.attempts        every attempt of the task                doubles to read all
  * trajectory.events (check)  every check result of the task           doubles to read all
  * trajectory.events          the timeline: 60 rows + 30 each side     follows the viewport
@@ -288,7 +289,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const [activity, setActivity] = createSignal<CurrentTaskActivity>()
     createEffect(() => {
       const rows = activityStream.items().map(rowOf)
-      const ready = activityStream.loaded() && activityStream.fresh()
+      const ready = activityStream.loaded() && activityStream.fresh() && !activityStream.error()
       setActivity(undefined)
       if (!ready) return
       let current = true
@@ -446,10 +447,14 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     activity: CurrentTaskActivity | undefined,
   ) {
     if (!attempts.loaded() || attempts.after() !== 0 || !activity) return undefined
-    const latest = attemptList.at(-1)
+    // Attempt numbers restart in each plan. Bind to the schedule's placement, not to
+    // the last number in the task's cross-plan history.
+    const latest = attemptList.findLast((attempt) => attempt.planID === row.plan_id)
     return activity.taskID === String(row.task_id) &&
       activity.attemptID === latest?.id &&
-      activity.workerSessionID === latest?.sessionID
+      // A takeover row has a synthetic session ID. The current-activity source resolves
+      // its owner from this attempt's plan and validates the Architect's host state.
+      (latest.takeover || activity.workerSessionID === latest.sessionID)
       ? activity
       : undefined
   }

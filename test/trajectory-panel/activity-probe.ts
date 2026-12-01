@@ -9,7 +9,7 @@ import {
 } from "../../src/trajectory-panel/streams.ts"
 import { streamColumns } from "../../src/streams/source.ts"
 import { frameSize, writeFrame } from "../../src/streams/frame.ts"
-import type { StreamsTransport } from "../../src/streams/gui.ts"
+import type { ChangedEvent, StreamsTransport } from "../../src/streams/gui.ts"
 import { reportTaskView } from "../../src/trajectory-panel/attempt-state.ts"
 
 const refs = [
@@ -22,9 +22,12 @@ const refs = [
 ]
 type Open = Parameters<StreamsTransport["open"]>[0]
 const streams = new Map<string, Open>()
-const listeners = new Set<(event: { stream: string; seq: number }) => void>()
+const listeners = new Set<(event: ChangedEvent) => void>()
 let seq = 0
-let attempt = "a1"
+let attempt = { id: "a1", planID: "p", number: 1, sessionID: "s1" }
+let host = { attemptID: "a1", sessionID: "s1", agent: "lazers-implementor" }
+let history: (typeof attempt)[] = []
+let activityReadFailed = false
 let busy = true
 let outcome: string | null = null
 let workspace = "/work"
@@ -45,31 +48,31 @@ const frame = (input: Open) => {
               status: "running",
               node_state: "running",
               plan_state: held ? "blocked" : "running",
-              plan_id: "p",
+              plan_id: attempt.planID,
             },
           ]
         : [{ task_id: "t1" }, { task_id: "t2" }]
       : input.source === "trajectory.attempts"
-        ? [
-            {
-              id: attempt,
-              plan_id: "p",
-              number: 1,
-              state: "running",
-              session_id: "s1",
-              started_at: 1,
-            },
-          ]
-        : input.source === "tasks.currentActivity"
+        ? (id === "t1" ? [attempt, ...history] : []).map((entry) => ({
+            id: entry.id,
+            plan_id: entry.planID,
+            number: entry.number,
+            state: entry === attempt ? "running" : "failed",
+            session_id: entry.sessionID,
+            started_at: entry === attempt ? 2 : 1,
+            takeover: entry.sessionID.startsWith("lazers-takeover:"),
+          }))
+        : input.source === "tasks.currentActivity" && id === "t1"
           ? [
               {
                 task_id: id,
                 node_state: "running",
-                attempt_id: attempt,
-                attempt_session_id: "s1",
+                attempt_id: host.attemptID,
+                attempt_session_id: host.sessionID,
                 attempt_workspace: "/work",
-                host_agent: "lazers-implementor",
-                host_attempt_id: attempt,
+                takeover: host.agent === "architect",
+                host_agent: host.agent,
+                host_attempt_id: host.attemptID,
                 host_directory: workspace,
                 busy,
                 outcome,
@@ -93,7 +96,10 @@ const transport: StreamsTransport = {
     return frame(input)
   },
   async read(id) {
-    return frame(streams.get(id)!)
+    const input = streams.get(id)!
+    if (activityReadFailed && input.source === "tasks.currentActivity")
+      throw new Error("activity read failed")
+    return frame(input)
   },
   async slide(id) {
     return frame(streams.get(id)!)
@@ -108,9 +114,9 @@ const transport: StreamsTransport = {
     return { alive: true }
   },
   onChanged(fn) {
-    listeners.add(fn as never)
+    listeners.add(fn)
     return () => {
-      listeners.delete(fn as never)
+      listeners.delete(fn)
     }
   },
 }
@@ -129,38 +135,70 @@ const { model, dispose } = createRoot((dispose) => ({
     preferences: { taskID: "t1", selection: null },
   }),
 }))
-const wait = async (label: string) => {
+const wait = async (label: string, taskID = "t1", activityAttempt?: string) => {
   for (let i = 0; i < 200; i++) {
     const report = model.data().report
-    if (report && reportTaskView(report).label === label) return
+    if (
+      report?.task.id === taskID &&
+      report.activity?.attemptID === activityAttempt &&
+      reportTaskView(report).label === label
+    )
+      return
     await Bun.sleep(5)
   }
+  const report = model.data().report
   throw new Error(
-    `expected ${label}, got ${model.data().report && reportTaskView(model.data().report!).label}`,
+    `expected ${taskID}/${activityAttempt}: ${label}, got ${report?.task.id}/${report?.activity?.attemptID}: ${report && reportTaskView(report).label}`,
   )
 }
-await wait("Running")
+await wait("Running", "t1", "a1")
 busy = false
 refresh()
-await wait("Idle")
+await wait("Idle", "t1", "a1")
 outcome = "succeeded"
 refresh()
-await wait("Checks pending")
+await wait("Checks pending", "t1", "a1")
 workspace = "/other"
 refresh()
-await wait("Assigned")
+await wait("Assigned", "t1", "a1")
 workspace = "/work"
 busy = true
 outcome = null
 held = true
 refresh()
-await wait("Waiting")
+await wait("Waiting", "t1", "a1")
 held = false
-attempt = "a2"
+attempt = { ...attempt, id: "a2", number: 2, sessionID: "s2" }
 refresh()
-await wait("Running")
+await wait("Assigned")
+host = { ...host, attemptID: "a2" }
+refresh()
+await wait("Assigned")
+host = { ...host, sessionID: "s2" }
+refresh()
+await wait("Running", "t1", "a2")
+activityReadFailed = true
+refresh()
+await wait("Assigned")
+activityReadFailed = false
+refresh()
+await wait("Running", "t1", "a2")
+history = [attempt]
+attempt = { id: "b1", planID: "new-plan", number: 1, sessionID: "s3" }
+host = { attemptID: "b1", sessionID: "s3", agent: "lazers-implementor" }
+refresh()
+await wait("Running", "t1", "b1")
+attempt = {
+  id: "b2",
+  planID: "new-plan",
+  number: 2,
+  sessionID: "lazers-takeover:fixture",
+}
+host = { attemptID: "b2", sessionID: "ses_current_architect", agent: "architect" }
+refresh()
+await wait("Running", "t1", "b2")
 model.selectTask("t2")
-await wait("Running")
+await wait("Assigned", "t2")
 dispose()
 await Bun.sleep(10)
 if (streams.size || listeners.size) throw new Error("streams not disposed")
