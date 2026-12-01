@@ -305,10 +305,10 @@ test("adoption continues after a task check changes ignored installed dependenci
       },
       {
         id: "consume-output",
-        command: `cd website && node -e 'if (require("ignored-output") !== "ready") process.exit(1)'`,
+        command: `cd website && bun -e 'if (require("ignored-output") !== "ready") process.exit(1)'`,
       },
     ],
-    combinedCommand: `cd website && node -e 'if (require("nested-fixture") !== "resolved") process.exit(1)'`,
+    combinedCommand: `cd website && bun -e 'if (require("nested-fixture") !== "resolved") process.exit(1)'`,
     retainedDependencyInstaller: async (input) => {
       installs.push(input.candidateWorkspace)
       await runProfileInstall(input)
@@ -366,7 +366,7 @@ test("a missing dependency is reported by the authored check without reinstall o
       },
       {
         id: "dependency-required",
-        command: `cd website && node -e 'require("nested-fixture")'`,
+        command: `cd website && bun -e 'require("nested-fixture")'`,
       },
     ],
     retainedDependencyInstaller: async (input) => {
