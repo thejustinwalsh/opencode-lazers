@@ -110,6 +110,7 @@ function dashboardStreams(
   target: OperatorTarget,
   signal: AbortSignal,
   directory?: string,
+  canClose?: () => boolean,
 ) {
   const rpc = client.rpc(Streams)
   return rpcStreamsTransport(
@@ -122,7 +123,7 @@ function dashboardStreams(
         ) => rpc.openOperator({ ...request, target }, options),
       }) as unknown as StreamsRpc,
     signal,
-    directory ? { location: { directory } } : {},
+    { ...(directory ? { location: { directory } } : {}), canClose },
   )
 }
 
@@ -164,6 +165,7 @@ export function createDashboardContext(input: {
   signal: AbortSignal
   preferences?: DashboardPreferences
   observationDirectory?: () => string | undefined
+  canClose?: () => boolean
 }): DashboardContext {
   const rpc = (client: OpenCodeClient) => client.rpc(Streams) as unknown as DashboardStreamsRpc
   const preferences = input.preferences ?? {
@@ -196,7 +198,7 @@ export function createDashboardContext(input: {
     target: OperatorTarget,
     client: OpenCodeClient,
     directory: string | undefined,
-  ) => dashboardStreams(client, target, input.signal, directory)
+  ) => dashboardStreams(client, target, input.signal, directory, input.canClose)
   const read = async <F, C extends Columns>(
     target: OperatorTarget,
     source: SourceRef<F, C>,
@@ -247,6 +249,7 @@ export function createDashboardContext(input: {
           target,
           AbortSignal.any([input.signal, signal]),
           input.observationDirectory?.(),
+          input.canClose,
         ),
       stream,
       read,

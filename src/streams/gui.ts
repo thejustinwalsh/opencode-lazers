@@ -324,6 +324,8 @@ export function rpcStreamsTransport(
     location?: { directory: string }
     /** Asked before a stream opens; a location that is not loaded must not be booted by a read. */
     ready?: () => Promise<boolean>
+    /** A retired endpoint has already released its leases; do not reopen it to close them. */
+    canClose?: () => boolean
   } = {},
 ): StreamsTransport {
   const call = (extra: { signal: AbortSignal } = { signal }): CallOptions =>
@@ -413,6 +415,7 @@ export function rpcStreamsTransport(
     close: async (stream) => {
       streams.get(stream)?.controller.abort()
       streams.delete(stream)
+      if (options.canClose?.() === false) return
       await rpc().close({ stream }, call({ signal: AbortSignal.timeout(5_000) }))
     },
     onChanged(listener) {

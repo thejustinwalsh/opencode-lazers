@@ -92,8 +92,13 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
   const seen = new Set<string>()
   const negotiation: string[] = []
   const starts: Array<{ location?: { directory: string }; input: unknown }> = []
+  let observationDirectory = directory
+  const callsAfterShutdown: string[] = []
+  let observationRetired = false
   const assertEndpoint = (options: { location?: { directory: string } }) => {
-    expect(options.location?.directory).toBe(directory)
+    if (observationRetired && options.location?.directory === directory)
+      callsAfterShutdown.push(directory)
+    expect(options.location?.directory).toBe(observationDirectory)
   }
   ensureHostSessionStateSchema(repository)
   const service = createStreamsService({
@@ -117,7 +122,10 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       options: Options,
     ) => {
       negotiation.push(options.location?.directory ?? "default")
-      if (options.location?.directory !== directory) throw new Error("Not a LAZERS endpoint")
+      if (observationRetired && options.location?.directory === directory)
+        callsAfterShutdown.push(directory)
+      if (options.location?.directory !== observationDirectory)
+        throw new Error("Not a LAZERS endpoint")
       return service.operatorScope(input.target)
     },
     openOperator: (
@@ -407,6 +415,18 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       "all-project tab choice restored",
       () => named("Models")?.getAttribute("aria-pressed") === "true",
     )
+    await until("active leases on the endpoint to retire", () => actual.size > 0)
+    // Shutdown closes its service; the native inventory can still briefly contain the path.
+    for (const stream of actual.keys()) service.close({ stream })
+    actual.clear()
+    observationRetired = true
+    observationDirectory = taskOwner.projectDirectory
+    launcher.locationShutdown(directory)
+    await until(
+      "Dashboard moved its streams to the other loaded endpoint",
+      () => actual.size > 0 && negotiation.at(-1) === observationDirectory,
+    )
+    expect(callsAfterShutdown).toEqual([])
     launcher.close()
     await until("second close retires all leases", () => actual.size === 0)
   } finally {

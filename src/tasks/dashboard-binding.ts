@@ -3,8 +3,7 @@ import { createMemo, createSignal, type Accessor } from "solid-js"
 import { unwrap } from "solid-js/store"
 import type { DashboardContext } from "../dashboard/context.ts"
 import type { OperatorScope } from "../projects/operator-access.ts"
-import { Streams } from "../streams/contract.ts"
-import { readWindow, rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
+import { readWindow } from "../streams/gui.ts"
 import { Tasks, type TaskStartSource, type TaskStartSourceRequired } from "./contract.ts"
 import { taskChanges } from "./events.ts"
 import { initialTaskView, type TaskContext } from "./panel.tsx"
@@ -120,20 +119,8 @@ export function createDashboardTasksBinding(input: {
         if (binding.key() !== key || !input.visible())
           throw new Error("The Dashboard connection changed")
       }
-      const rpc = value.client.rpc(Streams)
       const transport = (lifetime: AbortSignal) =>
-        rpcStreamsTransport(
-          () =>
-            ({
-              ...rpc,
-              open: (
-                request: Parameters<StreamsRpc["open"]>[0],
-                options: Parameters<StreamsRpc["open"]>[1],
-              ) => rpc.openOperator({ ...request, target: value.scope.target }, options),
-            }) as unknown as StreamsRpc,
-          lifetime,
-          value.observationDirectory ? { location: { directory: value.observationDirectory } } : {},
-        )
+        input.dashboard.sources.transport(value.scope.target, lifetime)
       const streams = transport(signal)
       return {
         key,

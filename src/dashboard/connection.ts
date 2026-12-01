@@ -27,32 +27,56 @@ export function observeDashboard(
   const [revision, setRevision] = createSignal(0)
   const [endpoint, setEndpoint] = createSignal<DashboardEndpoint>()
   const [scope, setScope] = createSignal<OperatorScope>()
-  const [error, setError] = createSignal<unknown>()
+  const [discoveryError, setDiscoveryError] = createSignal<unknown>()
+  const [scopeError, setScopeError] = createSignal<unknown>()
+  let previous: { client: OpenCodeClient; server: string; closed: Set<string> } | undefined
   createEffect(() => {
     const connection = client()
-    const serverID = server()?.id
+    const ref = server()
     revision()
     setEndpoint(undefined)
-    setError(undefined)
-    if (!connection || !serverID) return
+    setDiscoveryError(undefined)
+    if (!connection || !ref) return
+    if (previous?.client !== connection || previous.server !== ref.id)
+      previous = { client: connection, server: ref.id, closed: new Set() }
+    const { closed } = previous
     const lifetime = new AbortController()
-    onCleanup(() => lifetime.abort())
+    let activeDirectory: string | undefined
+    const off = ref.data.on("location.shutdown", ({ location }) => {
+      if (
+        lifetime.signal.aborted ||
+        !location ||
+        location.workspaceID !== undefined ||
+        location.directory !== activeDirectory
+      )
+        return
+      closed.add(location.directory)
+      lifetime.abort()
+      setRevision((value) => value + 1)
+    })
+    onCleanup(() => {
+      off()
+      lifetime.abort()
+    })
     void (async () => {
       const locations = await connection.debug.location.list({ signal: lifetime.signal })
       let last: unknown
       for (const directory of new Set(locations.map((location) => location.directory))) {
         lifetime.signal.throwIfAborted()
+        if (closed.has(directory)) continue
+        activeDirectory = directory
         const dashboard = createDashboardContext({
           client: () => connection,
           signal: lifetime.signal,
           observationDirectory: () => directory,
+          canClose: () => !closed.has(directory),
         })
         try {
           const registry = await dashboard.scope(all)
           lifetime.signal.throwIfAborted()
           setEndpoint({
             directory,
-            server: serverID,
+            server: ref.id,
             client: connection,
             signal: lifetime.signal,
             dashboard,
@@ -65,14 +89,14 @@ export function observeDashboard(
       }
       throw new Error("No loaded LAZERS endpoint is available on this server.", { cause: last })
     })().catch((cause) => {
-      if (!lifetime.signal.aborted) setError(cause)
+      if (!lifetime.signal.aborted) setDiscoveryError(cause)
     })
   })
   createEffect(() => {
     const selected = endpoint()
     const choice = target()
     setScope(undefined)
-    setError(undefined)
+    setScopeError(undefined)
     if (!selected) return
     if (choice.kind === "all") {
       setScope(selected.registry)
@@ -87,9 +111,18 @@ export function observeDashboard(
         if (current) setScope(value)
       },
       (cause) => {
-        if (current) setError(cause)
+        if (current) setScopeError(cause)
       },
     )
   })
-  return { endpoint, scope, client, error, refresh: () => setRevision((value) => value + 1) }
+  return {
+    endpoint,
+    scope,
+    client,
+    error: () => discoveryError() ?? scopeError(),
+    refresh: () => {
+      previous = undefined
+      setRevision((value) => value + 1)
+    },
+  }
 }

@@ -24,6 +24,7 @@ export function mount(input: {
     const dashboard = createDashboardContext({
       client,
       signal: abort.signal,
+      observationDirectory: () => input.observationDirectory,
       preferences: {
         split: 0.5,
         selected: "",

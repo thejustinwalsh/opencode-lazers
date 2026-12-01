@@ -35,6 +35,7 @@ export function mountLauncher(
       disposeDialog?.()
       disposeDialog = undefined
     }
+    const locationListeners = new Set<(event: { location: { directory: string } }) => void>()
     const server = {
       id: "sidecar",
       name: "Local OpenCode",
@@ -43,6 +44,12 @@ export function mountLauncher(
       connected: true,
       local: true,
       client,
+      data: {
+        on: (type: string, handler: (event: { location: { directory: string } }) => void) => {
+          if (type === "location.shutdown") locationListeners.add(handler)
+          return () => locationListeners.delete(handler)
+        },
+      },
     }
     const [opened, setOpened] = createSignal<{
       id: string
@@ -108,6 +115,9 @@ export function mountLauncher(
     return {
       close,
       invocations,
+      locationShutdown: (directory: string) => {
+        for (const listener of [...locationListeners]) listener({ location: { directory } })
+      },
       dashboardState: () => JSON.stringify(dashboardView.snapshot()),
       taskState: () => JSON.stringify(dashboardTaskView.snapshot()),
       dispose: () => {
