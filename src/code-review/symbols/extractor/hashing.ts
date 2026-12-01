@@ -21,12 +21,73 @@ function ignoredNode(node: Node, excluded: ReadonlySet<number>): boolean {
 
 const PUNCTUATION_TYPES = new Set([";"])
 const QUOTE_TYPES = new Set(["'", '"'])
+const OPTIONAL_TRAILING_COMMA_PARENTS = new Set([
+  "argument_list",
+  "arguments",
+  "array",
+  "array_pattern",
+  "dictionary",
+  "export_clause",
+  "formal_parameters",
+  "list",
+  "named_imports",
+  "object",
+  "object_pattern",
+  "object_type",
+  "parameters",
+  "type_arguments",
+  "type_parameters",
+])
+const CLOSING_DELIMITERS = new Set([")", "]", "}", ">"])
+const ARRAY_COMMA_PARENTS = new Set(["array", "array_pattern"])
 
 function pythonStringStartShape(node: Node): string {
   const prefix = /^([rubf]*)(?:"{1,3}|'{1,3})$/i.exec(node.text)?.[1]
   return prefix === undefined
     ? `${node.type}:${JSON.stringify(node.text)}`
     : `${node.type}:${prefix.toLowerCase()}quote`
+}
+
+function nextSyntaxSibling(node: Node): Node | null {
+  let sibling = node.nextSibling
+  while (sibling && isComment(sibling)) sibling = sibling.nextSibling
+  return sibling
+}
+
+function previousSyntaxSibling(node: Node): Node | null {
+  let sibling = node.previousSibling
+  while (sibling && isComment(sibling)) sibling = sibling.previousSibling
+  return sibling
+}
+
+function optionalCommaList(parent: Node, foldQuotes: boolean): boolean {
+  return (
+    OPTIONAL_TRAILING_COMMA_PARENTS.has(parent.type) || (parent.type === "tuple_type" && foldQuotes)
+  )
+}
+
+function closesDelimitedList(node: Node): boolean {
+  const closing = nextSyntaxSibling(node)
+  return closing !== null && CLOSING_DELIMITERS.has(closing.type)
+}
+
+function arrayElision(node: Node, parent: Node): boolean {
+  if (!ARRAY_COMMA_PARENTS.has(parent.type)) return false
+  const previous = previousSyntaxSibling(node)
+  return previous === null || previous.type === "," || previous.type === "["
+}
+
+function safeTrailingComma(node: Node, parent: Node, foldQuotes: boolean): boolean {
+  return (
+    optionalCommaList(parent, foldQuotes) &&
+    closesDelimitedList(node) &&
+    !arrayElision(node, parent)
+  )
+}
+
+function optionalTrailingComma(node: Node, foldQuotes: boolean): boolean {
+  const parent = node.parent
+  return node.type === "," && parent !== null && safeTrailingComma(node, parent, foldQuotes)
 }
 
 function leafShape(node: Node, foldQuotes: boolean): string {
@@ -50,12 +111,17 @@ function childShape(
   return `(${node.type} ${children.join(" ")})`
 }
 
+function ignoredShapeNode(node: Node, excluded: ReadonlySet<number>, foldQuotes: boolean): boolean {
+  return ignoredNode(node, excluded) || optionalTrailingComma(node, foldQuotes)
+}
+
 function specialNodeShape(
   node: Node,
   excluded: ReadonlySet<number>,
   replaceName: Node | undefined,
+  foldQuotes: boolean,
 ): string | undefined {
-  if (ignoredNode(node, excluded)) return ""
+  if (ignoredShapeNode(node, excluded, foldQuotes)) return ""
   if (replaceName?.id === node.id) return "name:placeholder"
   return undefined
 }
@@ -66,7 +132,7 @@ function subtreeShape(
   replaceName?: Node,
   foldQuotes = false,
 ): string {
-  const special = specialNodeShape(node, excluded, replaceName)
+  const special = specialNodeShape(node, excluded, replaceName, foldQuotes)
   if (special !== undefined) return special
   return node.childCount === 0
     ? leafShape(node, foldQuotes)

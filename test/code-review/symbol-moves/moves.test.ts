@@ -240,6 +240,47 @@ test("registered sections keep array elisions distinct across paths", async () =
   ).toBe(false)
 })
 
+test("optional trailing commas preserve formatting moves and local formatting sections", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const base = "export function carry(x: number) { return [x] }\n"
+  const formatted = "export function carry(x: number,) { return [x,] }\n"
+  commitMoveComparison(
+    fixture,
+    {
+      "src/old-carry.ts": base,
+      "src/local.ts": base.replace("carry", "local"),
+    },
+    {
+      "src/new-carry.ts": formatted,
+      "src/local.ts": formatted.replace("carry", "local"),
+    },
+  )
+  const { sections } = await registeredSections(fixture)
+
+  expect((await sections("src/new-carry.ts")).sections).toContainEqual(
+    expect.objectContaining({
+      kind: "symbol",
+      name: "carry",
+      change: "moved",
+      basePath: "src/old-carry.ts",
+      headPath: "src/new-carry.ts",
+      identical: false,
+    }),
+  )
+  const localSections = await sections("src/local.ts")
+  expect(localSections.sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "local", change: "format" }),
+  )
+  expect(
+    localSections.sections.some(
+      (section) =>
+        section.kind === "symbol" &&
+        section.name === "local" &&
+        (section.change === "sig" || section.change === "body"),
+    ),
+  ).toBe(false)
+})
+
 test("unparseable cross-file inputs retain local sections and explicit mapped moves", async () => {
   const fixture = makeCodeReviewFixture(resources)
   const source = "export function carry() { return 1 }\n"
