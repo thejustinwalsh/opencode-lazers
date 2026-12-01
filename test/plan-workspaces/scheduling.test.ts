@@ -45,7 +45,7 @@ test("runtime selection and Tasks blockers isolate unrelated plan homes", () => 
     planMode: "isolated" as const,
     workspaceKey: "/repo/feature-a",
     scope: ["src/shared.ts"],
-    ownAttemptID: "a-retained",
+    ownAttempt: { attemptID: "a-retained", startedAt: 0 },
     reservations: [
       {
         taskID: "active-a",

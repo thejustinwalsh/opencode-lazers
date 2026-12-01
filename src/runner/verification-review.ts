@@ -7,7 +7,6 @@ import { type TaskProposal } from "../task.ts"
 import {
   artifactExists,
   checkFailureHolds,
-  gitAsync,
   reviewedScopeBase,
   verificationEnvironmentIdentity,
   writeCheckReceipt,
@@ -53,6 +52,8 @@ import type { AuditorReport } from "./auditor-report.ts"
 import type { PlanFallowContext, RetainedRepairRecord } from "./runtime-helpers.ts"
 import { auditIsOff } from "../projects/profile-runtime.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
+import { verificationReviewHead } from "./verification-target.ts"
 
 /** What `VerificationReview` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationReviewDeps = {
@@ -167,6 +168,8 @@ export class VerificationReview {
     const verificationCurrent = this.verificationCurrentGuard(plan, attempt, repairID)
     if (!verificationCurrent()) return
     if (this.verificationAwaitsTaskContinuation(plan, attempt, proposal)) return
+    const holdBasisError = (error: unknown) =>
+      this.holdReviewBasisError(plan, verificationCurrent, error)
     const preparation = await this.prepareVerificationCandidate(plan, attempt, proposal, fence)
     if (preparation === "pending" || preparation === "held") return
     let artifact = await this.commitVerificationCandidate(
@@ -179,7 +182,8 @@ export class VerificationReview {
       verificationCurrent,
     )
     if (!artifact) return
-    const scope = await this.reviewScope(plan, attempt, artifact)
+    const scope = await this.reviewScope(plan, attempt, artifact).catch(holdBasisError)
+    if (scope === null) return
     this.recordAttemptArtifact(plan, attempt, artifact.commit, fence)
     await this.stampIdentity(true)
     try {
@@ -205,8 +209,8 @@ export class VerificationReview {
     const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
     if (this.verificationReasons(attempt, failures, review, scope).length) {
-      const late = await this.captureFailedWorkspace(plan, attempt, artifact)
-      if (!verificationCurrent()) return
+      const late = await this.captureFailedWorkspace(plan, attempt, artifact).catch(holdBasisError)
+      if (late === null || !verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
         if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
         this.decideVerification(plan, attempt, failures, review, scope)
@@ -235,6 +239,24 @@ export class VerificationReview {
       scope,
     )
   }
+
+  /** Null stops verification; an undefined late capture still allows the failure decision. */
+  private holdReviewBasisError(
+    plan: PlanRow,
+    verificationCurrent: () => boolean,
+    error: unknown,
+  ): null {
+    if (!(error instanceof VerificationReviewBasisError)) throw error
+    if (verificationCurrent())
+      this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
+        "reconcile",
+        "resume",
+        "audit",
+        "cancel",
+      ])
+    return null
+  }
+
   /**
    * One decision for the authored checks and the Fallow review. Returns true when the attempt was
    * settled (repair or fail). Errors alone repair while a repair attempt remains; warnings ride
@@ -322,16 +344,10 @@ export class VerificationReview {
     const chain = this.taskChainBase(attempt)
     if (chain === attempt.base_commit) return artifact.scopeBase
     try {
-      const home = this.store.planGitDirectory(attempt.plan_id)
-      return await reviewedScopeBase(
-        attempt.workspace,
-        chain,
-        artifact.commit,
-        !this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace)
-          ? await gitAsync(home, ["rev-parse", "HEAD"])
-          : undefined,
-      )
-    } catch {
+      const reviewedHead = await verificationReviewHead(this.core, attempt.plan_id, attempt)
+      return await reviewedScopeBase(attempt.workspace, chain, artifact.commit, reviewedHead)
+    } catch (error) {
+      if (error instanceof VerificationReviewBasisError) throw error
       return chain
     }
   }

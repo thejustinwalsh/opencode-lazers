@@ -432,6 +432,12 @@ test("identical check modules retain the same environment identity across reload
         '"./verification-timeout.ts"',
         JSON.stringify(fileURLToPath(new URL("./verification-timeout.ts", import.meta.url))),
       )
+      .replace(
+        '"./verification-review-basis-error.ts"',
+        JSON.stringify(
+          fileURLToPath(new URL("./verification-review-basis-error.ts", import.meta.url)),
+        ),
+      )
     const paths = [join(directory, "first.ts"), join(directory, "second.ts")]
     for (const path of paths) writeFileSync(path, source)
     const first = (await import(pathToFileURL(paths[0]!).href)) as typeof import("./artifacts.ts")
