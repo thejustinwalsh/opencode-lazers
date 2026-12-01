@@ -12,8 +12,20 @@ import { isConfidentialSourcePath } from "../comparisons/git.ts"
 import { fingerprint } from "../../identity.ts"
 import { redactReviewText } from "../discussions/privacy.ts"
 import { capturedDuplicationConfig } from "./duplication-config.ts"
+import {
+  analyzeTypeScriptSurfaceComparison,
+  TYPESCRIPT_SURFACE_TOOL,
+} from "../providers/typescript/index.ts"
+import { analyzeTestCommentFacts } from "../providers/test-comment/provider.ts"
+import {
+  TEST_COMMENT_TOOL,
+  TEST_COMMENT_PROVIDER_VERSION,
+} from "../providers/test-comment/contract.ts"
+import { selectTestCommentCandidates } from "./test-comment-candidates.ts"
 
-type Draft = Omit<ReviewFinding, "provider" | "version" | "id">
+type Draft = Omit<ReviewFinding, "provider" | "version" | "id"> & {
+  discriminator?: readonly (string | number | null)[]
+}
 export type FindingBatch = {
   state: FindingProviderState["state"]
   reason?: string
@@ -25,9 +37,16 @@ export type FindingProvider = {
   read(inventory: FindingInventory, signal: AbortSignal): Promise<FindingBatch> | FindingBatch
 }
 
-export function findingOf(provider: FindingProvider, draft: Draft): ReviewFinding {
+export function findingOf(
+  provider: FindingProvider,
+  { discriminator, ...draft }: Draft,
+): ReviewFinding {
   const fact = { provider: provider.provider, version: provider.version, ...draft }
-  return { ...fact, id: fingerprint(fact) }
+  return { ...fact, id: fingerprint(discriminator ? [fact, discriminator] : fact) }
+}
+
+function inclusiveEndLine(range: { startLine: number; endLine: number; endCol: number }) {
+  return Math.max(range.startLine, range.endLine - Number(range.endCol === 0))
 }
 
 const cccc: FindingProvider = {
@@ -273,4 +292,183 @@ const gitleaks: FindingProvider = {
   },
 }
 
-export const shippedFindingProviders: readonly FindingProvider[] = [cccc, jscpd, gitleaks]
+const typescriptSurface: FindingProvider = {
+  provider: TYPESCRIPT_SURFACE_TOOL.name,
+  version: TYPESCRIPT_SURFACE_TOOL.version,
+  async read(inventory, signal) {
+    const { comparisonID, baseRevision, headRevision } = inventory.comparison.identity
+    const read = inventory.reader()
+    const validIdentity = (id: string, side: "base" | "head", revision: string) =>
+      id === comparisonID &&
+      Boolean(revision) &&
+      (side === "base" ? revision === baseRevision : revision === headRevision)
+    const result = await analyzeTypeScriptSurfaceComparison(
+      {
+        readComparison: async () =>
+          baseRevision && headRevision ? { comparisonID, baseRevision, headRevision } : undefined,
+        readInventory: async (id, side) => ({
+          comparisonID: validIdentity(id, side, side === "base" ? baseRevision! : headRevision!)
+            ? id
+            : "",
+          side,
+          revision: side === "base" ? baseRevision! : headRevision!,
+          ...inventory.typeScriptPaths(side),
+        }),
+        readText: async (id, side, path, readSignal) => {
+          const revision = side === "base" ? baseRevision! : headRevision!
+          if (!validIdentity(id, side, revision)) return undefined
+          const source = await read(side, path, readSignal)
+          return source.status === "present"
+            ? {
+                comparisonID: id,
+                side,
+                revision: side === "base" ? baseRevision! : headRevision!,
+                path,
+                text: source.content,
+              }
+            : undefined
+        },
+      },
+      { signal },
+    )
+    if (result.status === "unavailable")
+      return { state: "unavailable", reason: "analysis-unavailable" }
+    let incompletePins = false
+    return {
+      state: result.status,
+      reason: result.status === "partial" ? "incomplete-coverage" : undefined,
+      findings: result.exports.flatMap((fact): Draft[] => {
+        const endLine = (range: typeof fact.pin.range) =>
+          range ? inclusiveEndLine(range) : undefined
+        const primary = inventory.location(
+          fact.pin.side,
+          fact.pin.path,
+          fact.pin.range?.startLine,
+          endLine(fact.pin.range),
+        )
+        const related = fact.related.map((pin) =>
+          inventory.location(pin.side, pin.path, pin.range?.startLine, endLine(pin.range)),
+        )
+        if (!primary || related.some((location) => !location)) {
+          incompletePins = true
+          return []
+        }
+        return [
+          {
+            discriminator: [fact.packageName, fact.entry, fact.name ?? null],
+            rule: `typescript.${fact.change}`,
+            severity: "warning",
+            provenance: fact.provenance === "tree-sitter" ? "syntax" : "heuristic",
+            summary:
+              fact.change === "declaration-shape-changed"
+                ? "Exported declaration syntax changed."
+                : fact.change === "export-added"
+                  ? "An exported declaration was added."
+                  : fact.change === "export-removed"
+                    ? "An exported declaration was removed."
+                    : fact.change === "entry-added"
+                      ? "A package entry was added."
+                      : "A package entry was removed.",
+            location: primary,
+            related: related.filter((location): location is NonNullable<typeof location> =>
+              Boolean(location),
+            ),
+          },
+        ]
+      }),
+      ...(incompletePins ? { state: "partial" as const, reason: "incomplete-coverage" } : {}),
+    }
+  },
+}
+
+async function readTestCommentFacts(
+  inventory: FindingInventory,
+  selection: ReturnType<typeof selectTestCommentCandidates>,
+  signal: AbortSignal,
+): Promise<FindingBatch> {
+  const { comparisonID } = inventory.comparison.identity
+  if (!selection.files.length && !selection.pairedTests.length)
+    return { state: "unavailable" as const, reason: "no-unambiguous-pairs" }
+  const read = inventory.reader()
+  const result = await analyzeTestCommentFacts(
+    { comparisonID, files: selection.files, pairedTests: selection.pairedTests },
+    {
+      async read(request, readSignal) {
+        if (request.source.comparisonID !== comparisonID) throw new Error("comparison mismatch")
+        const source = await read(request.source.side, request.source.path, readSignal)
+        if (source.status !== "present") throw new Error("captured source unavailable")
+        return {
+          source: request.source,
+          range: {
+            startLine: 1,
+            endLine: Math.max(1, source.content.split(/\r\n|\r|\n/).length),
+          },
+          text: source.content,
+          complete: true,
+        }
+      },
+    },
+    signal,
+  )
+  const projected = projectTestCommentFindings(inventory, result.facts)
+  const partial =
+    result.coverage.status !== "complete" || projected.invalidPin || selection.incomplete
+  return {
+    state: partial ? "partial" : "complete",
+    reason: partial ? "incomplete-coverage" : undefined,
+    findings: projected.findings,
+  }
+}
+
+function projectTestCommentFindings(
+  inventory: FindingInventory,
+  facts: Awaited<ReturnType<typeof analyzeTestCommentFacts>>["facts"],
+) {
+  const findings: Draft[] = []
+  let invalidPin = false
+  const locate = ({ side, path, range }: (typeof facts)[number]["subject"]) => {
+    if (range.startLine === range.endLine && range.startCol === range.endCol)
+      return inventory.location(side, path)
+    return inventory.location(side, path, range.startLine, inclusiveEndLine(range))
+  }
+  for (const fact of facts) {
+    const location = locate(fact.subject)
+    const related = fact.related.map(locate)
+    if (!location || related.some((pin) => !pin)) {
+      invalidPin = true
+      continue
+    }
+    findings.push({
+      rule: fact.kind === "comment-observation" ? `comment.${fact.rule}` : `test.${fact.rule}`,
+      severity:
+        fact.kind === "paired-test" && fact.data.status === "unchanged" ? "info" : "warning",
+      provenance: "heuristic",
+      summary:
+        fact.kind === "paired-test"
+          ? "A conventional test/source pair was observed."
+          : fact.kind === "weakened-assertion"
+            ? "A test assertion became less strict."
+            : "A changed comment observation was detected.",
+      location,
+      related: related.filter((pin): pin is NonNullable<typeof pin> => Boolean(pin)),
+    })
+  }
+  return { findings, invalidPin }
+}
+
+const testComment: FindingProvider = {
+  provider: TEST_COMMENT_TOOL,
+  version: `${TEST_COMMENT_TOOL}@${TEST_COMMENT_PROVIDER_VERSION}`,
+  async read(inventory, signal) {
+    const selection = selectTestCommentCandidates(inventory)
+    return readTestCommentFacts(inventory, selection, signal)
+  },
+}
+
+export const shippedFindingProviders: readonly FindingProvider[] = [
+  cccc,
+  jscpd,
+  gitleaks,
+  typescriptSurface,
+  testComment,
+]

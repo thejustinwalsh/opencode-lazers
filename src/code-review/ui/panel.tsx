@@ -212,6 +212,7 @@ export function ReviewPanel(
 
   // Narrow memos: saving the reader's scroll position must not refetch the task or comparison.
   const taskID = createMemo(() => view().taskID)
+  const selectedIntegrationID = createMemo(() => view().integrationID)
   const chosen = createMemo(() => view().request, undefined, {
     equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   })
@@ -268,7 +269,7 @@ export function ReviewPanel(
       return t &&
         input &&
         (input.mode !== "task" || input.comparisonID !== undefined) &&
-        !view().integrationID
+        !selectedIntegrationID()
         ? { t, input, key: JSON.stringify(input), retry: retries() }
         : undefined
     },
@@ -365,7 +366,7 @@ export function ReviewPanel(
     () => {
       const t = transport()
       const id = taskID()
-      const integrationID = view().integrationID
+      const integrationID = selectedIntegrationID()
       return t?.integrations && id && integrationID
         ? { t, id, integrationID, key: `${id}\u0000${integrationID}` }
         : undefined

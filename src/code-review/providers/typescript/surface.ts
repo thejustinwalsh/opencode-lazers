@@ -435,8 +435,10 @@ function canEstablishAbsence(
   entry: ParsedTypeScriptEntry,
   opposite: TypeScriptPackageSide,
 ): boolean {
+  if (!opposite.inventoryComplete) return false
   const pkg = opposite.packagesByName.get(entry.packageName)
-  if (!pkg) return !opposite.gaps.some((gap) => gap.code === "manifest-invalid")
+  if (pkg?.manifestPath !== entry.manifestPath && !opposite.manifestCatalogComplete) return false
+  if (!pkg) return true
   // Without resolving patterns, absence of a matching literal key is not
   // evidence that this subpath is absent.
   for (const key of pkg.entries.keys()) {
@@ -457,14 +459,23 @@ async function compareEntries(
 ): Promise<EntryComparison> {
   const before = entryMap(basePackages)
   const after = entryMap(headPackages)
+  const catalogsComplete =
+    basePackages.manifestCatalogComplete && headPackages.manifestCatalogComplete
   const keys = new Set([...before.keys(), ...after.keys()])
   const result: EntryComparison = { facts: [], gaps: [], baseParsed: 0, headParsed: 0 }
   for (const key of [...keys].sort()) {
     signal.throwIfAborted()
     const old = before.get(key)
     const current = after.get(key)
-    if (old && !current && !canEstablishAbsence(old, headPackages)) continue
-    if (current && !old && !canEstablishAbsence(current, basePackages)) continue
+    // Same-manifest entries are direct witnesses. Matching by name across paths
+    // instead needs both catalogs, and a one-sided entry needs evidence of absence.
+    const witnessed =
+      old && current
+        ? old.manifestPath === current.manifestPath || catalogsComplete
+        : old
+          ? canEstablishAbsence(old, headPackages)
+          : current && canEstablishAbsence(current, basePackages)
+    if (!witnessed) continue
     const didAnalyze = await compareEntry(input, old, current, result.facts, result.gaps, signal)
     if (!didAnalyze) continue
     if (old) result.baseParsed += 1
@@ -485,10 +496,7 @@ export async function compareTypeScriptSurface(
   const basePackages = readTypeScriptPackageSide(input, "base")
   const headPackages = readTypeScriptPackageSide(input, "head")
   const gaps = [...initialGaps, ...basePackages.gaps, ...headPackages.gaps]
-  let comparison: EntryComparison = { facts: [], gaps: [], baseParsed: 0, headParsed: 0 }
-  if (input.base.complete && input.head.complete) {
-    comparison = await compareEntries(input, basePackages, headPackages, signal)
-  }
+  const comparison = await compareEntries(input, basePackages, headPackages, signal)
   gaps.push(...comparison.gaps)
   signal.throwIfAborted()
   const base = { ...initialCoverage.base, parsedEntries: comparison.baseParsed }

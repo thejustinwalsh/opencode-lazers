@@ -228,7 +228,7 @@ export const schemaModules = {
     tables: ["runner_integration_reviews"],
   },
   "code-review": {
-    generation: 3,
+    generation: 4,
     source: "src/code-review/comparisons/store.ts",
     tables: [
       "code_review_comparisons",

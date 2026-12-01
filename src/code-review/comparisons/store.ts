@@ -64,6 +64,9 @@ export function installCodeReviewSchema(db: Database): void {
       );
       CREATE INDEX IF NOT EXISTS code_review_files_side_path
         ON code_review_files(project_directory,comparison_id,side,path);
+      CREATE INDEX IF NOT EXISTS code_review_files_side_object
+        ON code_review_files(project_directory,comparison_id,side,object_id,path)
+        WHERE object_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS code_review_blobs (
         project_directory TEXT NOT NULL,
         blob_id TEXT NOT NULL,
