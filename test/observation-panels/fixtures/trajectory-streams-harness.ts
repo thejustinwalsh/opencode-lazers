@@ -317,6 +317,7 @@ export async function run(mode: "pinned" | "target" | "windowed") {
       ui: createTestUI(),
       appearance: { mode: () => "dark", font: () => "monospace" },
       add: (token: unknown, value: unknown) => registrations.push({ token, value }),
+      provide: () => {},
       sessions: { current: () => session, list: () => [session] },
       layout: { open: () => {} },
       // As the host serves them: no declared session stores; they open through public storage.
