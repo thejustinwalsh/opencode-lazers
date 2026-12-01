@@ -32,11 +32,19 @@ afterEach(() => {
 test("actual shipped WASM findings share pinned paging with Architect, without credential text", async () => {
   const { fixture, comparison, base, head, read, call, architect } =
     await createShippedFindingFixture(resources)
+  expect(
+    fixture.resolver.store.file(comparison.identity.comparisonID, "head", "preview.png"),
+  ).toMatchObject({ kind: "binary" })
   recordFallow(fixture, { base, head, legacy: true })
   writeFileSync(join(fixture.projectDirectory, "src/config.ts"), "// no secret in the worktree\n")
   const { comparisonID } = comparison.identity
   const first = await read({ limit: 1 })
   const rows = [...first.findings]
+  expect(
+    first.providers.find(({ provider }) => provider === "tree-sitter-typescript"),
+  ).toMatchObject({
+    state: "complete",
+  })
   expect(first.nextCursor).toBeString()
   // The same cursor can cross from the registered panel read to Architect.
   const architectPage = await architect({ comparisonID, cursor: first.nextCursor!, limit: 1 })
@@ -150,6 +158,53 @@ test("actual shipped WASM findings share pinned paging with Architect, without c
     "scope is unavailable",
   )
   await expect(call("findings", { comparisonID, side: "staged" })).rejects.toThrow()
+})
+
+test("unreadable captured TypeScript input stays incomplete across Changes and Architect", async () => {
+  const { fixture, comparison, call, architect } = await createShippedFindingFixture(resources)
+  const comparisonID = comparison.identity.comparisonID
+  const captured = fixture.resolver.store.file(comparisonID, "head", "src/index.ts")
+  expect(captured?.objectID).toBeString()
+  fixture.repository.atomic((db) =>
+    db
+      .query(
+        `UPDATE code_review_files SET object_id=?
+         WHERE project_directory=? AND comparison_id=? AND side='head' AND path='src/index.ts'`,
+      )
+      .run(`sha256:${"f".repeat(64)}`, fixture.projectDirectory, comparisonID),
+  )
+  const output = ReviewFindingsPageSchema.parse(
+    await call("findings", { comparisonID, provider: "tree-sitter-typescript" }),
+  )
+  expect(output.providers).toMatchObject([
+    { state: expect.stringMatching(/^(?:partial|unavailable)$/) },
+  ])
+  expect(output.findings).toEqual([])
+  const architectOutput = ReviewFindingsPageSchema.parse(
+    (await architect({ comparisonID, provider: "tree-sitter-typescript" })).output,
+  )
+  expect(architectOutput).toEqual(output)
+  const filter = await codeReviewFindingsSource.authorize!(
+    { sessionID: "ses-findings", comparisonID, provider: "tree-sitter-typescript" },
+    {
+      projectID: "project",
+      projectDirectory: fixture.projectDirectory,
+      projectIds: (id) => [id],
+      assertRead: async () => {},
+    },
+  )
+  const stream = openHostStream(codeReviewFindingsSource, {
+    filter,
+    window: 1,
+    runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
+  })
+  try {
+    await stream.ready()
+    const [row] = stream.items
+    expect(ReviewFindingsPageSchema.parse(row?.page)).toEqual(output)
+  } finally {
+    stream.close()
+  }
 })
 
 test("Fallow cannot borrow a nearby receipt, and plan evidence keeps nonexclusive attribution", async () => {
@@ -268,6 +323,16 @@ test("an aborted captured pinned read publishes no page and leaves the next comp
   const barrier = Promise.withResolvers<void>()
   const entered = Promise.withResolvers<void>()
   let block = true
+  const readCaptured = fixture.resolver.structuralSourceText.bind(fixture.resolver)
+  fixture.resolver.structuralSourceText = async (source, signal) => {
+    const text = await readCaptured(source, signal)
+    if (block) {
+      entered.resolve()
+      await barrier.promise
+      block = false
+    }
+    return text
+  }
   const reader = new ReviewFindingsReader(fixture.resolver, [
     {
       provider: "pinned-test",
@@ -275,25 +340,20 @@ test("an aborted captured pinned read publishes no page and leaves the next comp
       async read(inventory, signal) {
         const source = await inventory.reader()("head", "src/index.ts", signal)
         if (source.status !== "present") return { state: "unavailable" as const }
-        if (block) {
-          entered.resolve()
-          await barrier.promise
-          block = false
-        }
+        signal.throwIfAborted()
         const location = inventory.location("head", "src/index.ts", 1, 1)
         return location
           ? {
               state: "complete" as const,
-              findings: [
-                {
-                  rule: "test.pinned-read",
-                  severity: "info" as const,
-                  provenance: "syntax" as const,
-                  summary: "Captured source was read.",
-                  location,
-                  related: [],
-                },
-              ],
+              findings: Array.from({ length: 5 }, (_, index) => ({
+                rule: "test.pinned-read",
+                ...(index ? { rule: `test.pinned-read-${index}` } : {}),
+                severity: "info" as const,
+                provenance: "syntax" as const,
+                summary: `Captured source was read (${index}).`,
+                location,
+                related: [],
+              })),
             }
           : { state: "unavailable" as const }
       },
@@ -308,10 +368,24 @@ test("an aborted captured pinned read publishes no page and leaves the next comp
   cancellation.abort()
   barrier.resolve()
   await expect(cancelled).rejects.toThrow()
-  const next = await reader.read({ comparisonID: foreignID }, new AbortController().signal)
-  expect(next.findings).toMatchObject([
-    { provider: "pinned-test", location: { source: { comparisonID: foreignID } } },
-  ])
+  expect(Reflect.get(reader, "snapshots")).toHaveProperty("size", 0)
+  const next = await reader.read(
+    { comparisonID: foreignID, limit: 1 },
+    new AbortController().signal,
+  )
+  expect(next.findings).toHaveLength(1)
+  expect(next.nextCursor).toBeString()
+  const retained = [next.findings[0]!]
+  for (let cursor = next.nextCursor; cursor;) {
+    const page = await reader.read(
+      { comparisonID: foreignID, cursor, limit: 1 },
+      new AbortController().signal,
+    )
+    retained.push(...page.findings)
+    cursor = page.nextCursor
+  }
+  expect(retained).toHaveLength(5)
+  expect(retained.every(({ location }) => location.source.comparisonID === foreignID)).toBe(true)
 })
 
 test("test/comment prioritizes late changed files and reports cap overflow", async () => {
@@ -379,11 +453,17 @@ test("the Changes host stream authorizes and reads the same findings page as Arc
   } finally {
     stream.close()
   }
+  const wide = await createShippedFindingFixture(resources, { wideInventory: true })
+  const wideComparisonID = wide.comparison.identity.comparisonID
   const commentFilter = await codeReviewFindingsSource.authorize!(
-    { ...filter, provider: "lazers-test-comment" },
+    {
+      ...filter,
+      comparisonID: wideComparisonID,
+      provider: "lazers-test-comment",
+    },
     {
       projectID: "project",
-      projectDirectory: fixture.projectDirectory,
+      projectDirectory: wide.fixture.projectDirectory,
       projectIds: (id) => [id],
       assertRead: async () => {},
     },
@@ -391,7 +471,7 @@ test("the Changes host stream authorizes and reads the same findings page as Arc
   const commentStream = openHostStream(codeReviewFindingsSource, {
     filter: commentFilter,
     window: 1,
-    runtime: { reviewFindings: reviewFindingsReader(fixture.resolver) },
+    runtime: { reviewFindings: reviewFindingsReader(wide.fixture.resolver) },
   })
   try {
     await commentStream.ready()
@@ -408,7 +488,12 @@ test("the Changes host stream authorizes and reads the same findings page as Arc
       location: { source: { side: "head", path: "src/z-late.ts" } },
     })
     const architectPage = ReviewFindingsPageSchema.parse(
-      (await architect({ comparisonID, provider: "lazers-test-comment" })).output,
+      (
+        await wide.architect({
+          comparisonID: wideComparisonID,
+          provider: "lazers-test-comment",
+        })
+      ).output,
     )
     expect(architectPage).toEqual(page)
     expect(architectPage.findings.find(({ id }) => id === lateComment?.id)).toEqual(lateComment)

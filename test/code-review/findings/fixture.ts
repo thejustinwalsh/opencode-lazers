@@ -44,6 +44,7 @@ export async function createShippedFindingFixture(
   put(existingCopy, clone)
   put("src/copy-b.ts", clone)
   put("src/config.ts", "export const region = 'eu'\n")
+  writeFileSync(join(root, "preview.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff]))
   put(
     "package.json",
     JSON.stringify({ name: "@fixture/review", exports: { ".": "./src/index.ts" } }),
