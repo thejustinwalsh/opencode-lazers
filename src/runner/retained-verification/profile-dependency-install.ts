@@ -56,3 +56,22 @@ export async function installProfileDependencies(input: {
   input.onDependencyInstallRemoved?.(input.candidateDependencies)
   input.assertNotCancelled()
 }
+
+/** Run only already-proven profile installs in an owned runner checkout. */
+export async function runProvenProfileInstalls(input: {
+  profile: RetainedCheckProfile
+  candidateWorkspace: string
+  environment: Record<string, string>
+  signal: AbortSignal
+  install: RetainedDependencyInstaller
+}): Promise<void> {
+  for (const entry of input.profile.installs) {
+    if (entry.source === "none") continue
+    await input.install({
+      candidateWorkspace: input.candidateWorkspace,
+      environment: input.environment,
+      signal: input.signal,
+      command: entry.source === "profile" ? ["/bin/sh", "-c", entry.command] : entry.argv,
+    })
+  }
+}

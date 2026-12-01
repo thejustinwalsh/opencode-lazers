@@ -103,6 +103,26 @@ export function retainedProfileInput(
   }
 }
 
+/** Adoption checks share one pinned project profile across both owned workspaces. */
+export function adoptionProfileInput(
+  repository: Pick<TaskRepository, "read" | "atomic">,
+  projectDirectory: string,
+  workspace: string,
+  adoptionID: string,
+): { profile?: RetainedCheckProfile; revisionID: number } {
+  const scope = `retained:adoption:${adoptionID}`
+  const input = retainedProfileInput(
+    repository,
+    projectDirectory,
+    workspace,
+    `adoption:${adoptionID}`,
+  )
+  return {
+    ...input,
+    revisionID: input.profile?.revisionID ?? pinnedProfileRevision(repository, scope) ?? 0,
+  }
+}
+
 /** Whether the project's active profile turns the Fallow audit off (no profile: it does not). */
 export function auditIsOff(
   repository: Pick<TaskRepository, "read">,

@@ -12,6 +12,10 @@ import { fingerprint } from "../identity.ts"
 import { FINGERPRINT_V2_PREFIX } from "./identity-store.ts"
 import type { TaskProposal } from "../task.ts"
 import type { CheckRunProfile } from "../projects/profile-runtime.ts"
+import { checkEnvironment } from "./checks.ts"
+import { runProfileInstall } from "./retained-verification/isolation.ts"
+import type { RetainedCheckProfile } from "./retained-verification/isolation.ts"
+import { runProvenProfileInstalls } from "./retained-verification/profile-dependency-install.ts"
 import {
   artifactUnchanged,
   checkResourcesSettled,
@@ -49,7 +53,11 @@ export class AdoptionExecution {
       adoptionArtifactScopeViolations: AdoptionPreparation["adoptionArtifactScopeViolations"]
       adoptionWorkerIdle: AdoptionPreparation["adoptionWorkerIdle"]
       checkActivity: CheckActivities["checkActivity"]
-      checkProfile: () => CheckRunProfile | undefined
+      checkProfile: (revisionID?: number) => CheckRunProfile | undefined
+      adoptionProfile: (
+        adoptionID: string,
+        workspace: string,
+      ) => { profile?: RetainedCheckProfile; revisionID: number }
       conflictingActiveAttempt: AdoptionPreparation["conflictingActiveAttempt"]
       currentAdoptionInputFingerprint: AdoptionPreparation["currentAdoptionInputFingerprint"]
       dataDirectory: TaskRuntime["dataDirectory"]
@@ -62,6 +70,9 @@ export class AdoptionExecution {
       projectID: TaskRuntime["projectID"]
       receipt: RuntimeJournal["receipt"]
       reconcileEffect: EffectReconciliation["reconcileEffect"]
+      retainedDependencyInstaller?: (
+        input: Parameters<typeof runProfileInstall>[0],
+      ) => Promise<void>
       reviewedAdoptionBaseline: AdoptionPreparation["reviewedAdoptionBaseline"]
       startCheckActivity: CheckActivities["startCheckActivity"]
       store: TaskRuntime["store"]
@@ -498,6 +509,8 @@ export class AdoptionExecution {
     workspace: string,
     artifact: string,
     fence: number,
+    pinnedProfile?: RetainedCheckProfile,
+    pinnedProfileRevisionID?: number,
   ): Promise<RunnerCheckReceipt[] | undefined> {
     const receipts: RunnerCheckReceipt[] = []
     for (const check of checks) {
@@ -509,9 +522,10 @@ export class AdoptionExecution {
       const row = this.runtime.store
         .adoptionChecks(adoption.id, phase)
         .find((item) => item.check_id === check.id)
-      const profile = this.runtime.checkProfile()
-      const environmentIdentity =
-        row?.environment_identity ?? verificationEnvironmentIdentity(profile?.identity)
+      const profile = this.runtime.checkProfile(
+        pinnedProfileRevisionID ?? pinnedProfile?.revisionID,
+      )
+      const environmentIdentity = verificationEnvironmentIdentity(profile?.identity)
       const inputFingerprint = `${FINGERPRINT_V2_PREFIX}${fingerprint({
         adoptionID: adoption.id,
         adoptionInputFingerprint: adoption.input_fingerprint,
@@ -544,6 +558,7 @@ export class AdoptionExecution {
         const current =
           row.workspace === workspace &&
           row.artifact === artifact &&
+          row.environment_identity === environmentIdentity &&
           this.adoptionCheckInputMatches(adoption, phase, check, row, workspace, artifact) &&
           row.receipt_path === receiptPath
         let previous: RunnerCheckReceipt | undefined
@@ -668,6 +683,92 @@ export class AdoptionExecution {
     return receipts
   }
 
+  private async prepareAdoptionProfile(
+    plan: PlanRow,
+    adoption: AdoptionRow,
+    phase: "task" | "combined",
+    workspace: string,
+    fence: number,
+  ) {
+    const { profile, revisionID } = this.runtime.adoptionProfile(adoption.id, workspace)
+    if (!profile?.installs.length) return { profile, revisionID }
+    const payload = {
+      adoptionID: adoption.id,
+      phase,
+      workspace,
+      profileRevisionID: profile.revisionID,
+    }
+    const prior = this.runtime.store.effects(plan.id).find((effect) => {
+      if (effect.kind !== "verify:adoption-profile-setup") return false
+      try {
+        return JSON.stringify(JSON.parse(effect.payload)) === JSON.stringify(payload)
+      } catch {
+        return false
+      }
+    })
+    if (prior?.state === "completed") return { profile, revisionID }
+    if (prior && ["intended", "uncertain", "held"].includes(prior.state)) {
+      await this.runtime.reconcileEffect(prior, fence)
+      return undefined
+    }
+    const effect = this.runtime.effect(
+      plan.id,
+      adoption.task_id,
+      null,
+      "verify:adoption-profile-setup",
+      payload,
+      fence,
+    )
+    try {
+      const environment = checkEnvironment(
+        {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          BUN_INSTALL: process.env.BUN_INSTALL,
+          LANG: process.env.LANG,
+          LC_ALL: process.env.LC_ALL,
+          TZ: process.env.TZ,
+          CI: process.env.CI,
+          ...Object.fromEntries(
+            profile.profile.env.flatMap((name) =>
+              process.env[name] === undefined ? [] : [[name, process.env[name]!]],
+            ),
+          ),
+        },
+        profile.profile.toolchains,
+      )
+      await runProvenProfileInstalls({
+        profile,
+        candidateWorkspace: workspace,
+        environment,
+        signal: new AbortController().signal,
+        install: this.runtime.retainedDependencyInstaller ?? runProfileInstall,
+      })
+      if (!this.adoptionIsLive(adoption.id)) return undefined
+      this.runtime.receipt(effect, { ...payload, installed: true }, fence)
+      return { profile, revisionID }
+    } catch (error) {
+      this.runtime.store.fenced(this.runtime.owner, fence, (db) =>
+        db
+          .query(
+            "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=? AND state IN ('intended','uncertain','held')",
+          )
+          .run(
+            JSON.stringify({ ...payload, error: errorText(error), installed: false }),
+            effect.id,
+          ),
+      )
+      this.holdAdoption(
+        plan,
+        adoption.id,
+        `Adoption profile setup failed (${phase}): ${errorText(error)}`,
+        "held",
+        fence,
+      )
+      return undefined
+    }
+  }
+
   async advanceAdoption(plan: PlanRow, initial: AdoptionRow, fence: number) {
     let adoption = this.runtime.store.adoption(initial.id)
     if (!adoption || !this.adoptionIsLive(adoption.id)) return
@@ -687,6 +788,14 @@ export class AdoptionExecution {
       fence,
     )
     if (!taskWorkspace || !this.adoptionIsLive(adoption.id)) return
+    const taskSetup = await this.prepareAdoptionProfile(
+      plan,
+      adoption,
+      "task",
+      taskWorkspace,
+      fence,
+    )
+    if (!taskSetup || !this.adoptionIsLive(adoption.id)) return
     this.runtime.store.setAdoptionState(adoption.id, "task-checks", null, {
       owner: this.runtime.owner,
       value: fence,
@@ -700,6 +809,8 @@ export class AdoptionExecution {
       taskWorkspace,
       adoption.descendant_commit,
       fence,
+      taskSetup.profile,
+      taskSetup.revisionID,
     )
     if (!taskReceipts || !this.adoptionIsLive(adoption.id)) return
     if (!(await artifactUnchanged(taskWorkspace, adoption.descendant_commit))) {
@@ -735,6 +846,14 @@ export class AdoptionExecution {
       fence,
     )
     if (!combinedWorkspace || !this.adoptionIsLive(adoption.id)) return
+    const combinedSetup = await this.prepareAdoptionProfile(
+      plan,
+      adoption,
+      "combined",
+      combinedWorkspace,
+      fence,
+    )
+    if (!combinedSetup || !this.adoptionIsLive(adoption.id)) return
     this.runtime.store.setAdoptionState(adoption.id, "combined-checks", null, {
       owner: this.runtime.owner,
       value: fence,
@@ -748,6 +867,8 @@ export class AdoptionExecution {
       combinedWorkspace,
       adoption.combined_artifact,
       fence,
+      combinedSetup.profile,
+      combinedSetup.revisionID,
     )
     if (!combinedReceipts || !this.adoptionIsLive(adoption.id)) return
     if (!(await artifactUnchanged(combinedWorkspace, adoption.combined_artifact))) {

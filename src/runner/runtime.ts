@@ -22,7 +22,7 @@ import { CleanupAudit } from "./cleanup-audit.ts"
 import { AttemptAdvance } from "./attempt-advance.ts"
 import { Cancellation } from "./cancellation.ts"
 import { activeProfile, profileRevisionByID } from "../projects/profile-store.ts"
-import { checkRunProfile } from "../projects/profile-runtime.ts"
+import { adoptionProfileInput, checkRunProfile } from "../projects/profile-runtime.ts"
 import { CheckActivities } from "./check-activities.ts"
 import { VerificationCandidate } from "./verification-candidate.ts"
 import { EffectReconciliation } from "./effect-reconciliation.ts"
@@ -666,7 +666,9 @@ export class TaskRuntime {
         this.adoptionPreparation.adoptionArtifactScopeViolations(...args),
       adoptionWorkerIdle: (...args) => this.adoptionPreparation.adoptionWorkerIdle(...args),
       checkActivity: (...args) => this.checkActivities.checkActivity(...args),
-      checkProfile: () => this.activeCheckProfile(),
+      checkProfile: (revisionID) => this.activeCheckProfile(revisionID),
+      adoptionProfile: (adoptionID, workspace) =>
+        adoptionProfileInput(this.store.repository, this.directory, workspace, adoptionID),
       conflictingActiveAttempt: (...args) =>
         this.adoptionPreparation.conflictingActiveAttempt(...args),
       currentAdoptionInputFingerprint: (...args) =>
@@ -681,6 +683,7 @@ export class TaskRuntime {
       projectID: this.projectID,
       receipt: (...args) => this.journal.receipt(...args),
       reconcileEffect: (...args) => this.effectReconciliation.reconcileEffect(...args),
+      retainedDependencyInstaller: this.retainedDependencyInstaller,
       reviewedAdoptionBaseline: (...args) =>
         this.adoptionPreparation.reviewedAdoptionBaseline(...args),
       startCheckActivity: (...args) => this.checkActivities.startCheckActivity(...args),
