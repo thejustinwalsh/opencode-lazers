@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type { Database } from "bun:sqlite"
 import { isAncestorAsync } from "../integration/git.ts"
 import type { ManagedTargetIntegration } from "../integration/target.ts"
@@ -51,6 +52,7 @@ export async function prepareReviewLanding(input: {
   store: RunnerStore
   plan: PlanRow
   command: CommandInput
+  projectID?: string
   directory: string
   head: string
   before: string | undefined
@@ -75,7 +77,7 @@ export async function prepareReviewLanding(input: {
     .filter((review) => review.artifact === artifact)
   let problem: string | undefined
   for (const review of reviews) {
-    const sources = landingSources(store, review, taskIDs, command)
+    const sources = landingSources(store, review, taskIDs, command, input.projectID)
     const found = await reviewProblem(review, input.directory, input.head, input.before)
     if (!found) return { reviewID: review.id, version: review.version, sources }
     problem ??= `Review ${review.id}: ${found}`
@@ -91,6 +93,7 @@ function landingSources(
   review: IntegrationReviewRecord,
   taskIDs: readonly string[],
   command: CommandInput,
+  projectID?: string,
 ): AcceptedIntegrationSource[] {
   // Without an explicit selection, the reviewed attempt lands while it still holds the artifact.
   const selected = new Map(
@@ -102,17 +105,31 @@ function landingSources(
     selected.set(choice.taskID, choice.attemptID)
   const sources = integrationTaskSources(store, taskIDs, selected)
   return taskIDs.map((taskID) =>
-    acceptedIntegrationSource(store, sources.get(taskID), taskID, selected.get(taskID)),
+    acceptedIntegrationSource(
+      store,
+      sources.get(taskID),
+      taskID,
+      selected.get(taskID),
+      projectID,
+    ),
   )
 }
 
-const identity = (
-  participants: Pick<IntegrationReviewParticipant, "taskID" | "attemptID" | "artifact">[],
-) =>
-  participants
-    .map(({ taskID, attemptID, artifact }) => `${taskID} ${attemptID} ${artifact}`)
-    .toSorted()
-    .join("\n")
+function participantIdentity(
+  participants: Pick<
+    IntegrationReviewParticipant,
+    "taskID" | "attemptID" | "artifact" | "adoptionQualification"
+  >[],
+) {
+  return participants
+    .map(({ taskID, attemptID, artifact, adoptionQualification }) => ({
+      taskID,
+      attemptID,
+      artifact,
+      ...(adoptionQualification ? { adoptionQualification } : {}),
+    }))
+    .toSorted((left, right) => left.taskID.localeCompare(right.taskID))
+}
 
 /** In the landing transaction: the same review, for exactly the attempts that land. */
 export function requireIntegrationReviewIn(
@@ -123,6 +140,7 @@ export function requireIntegrationReviewIn(
     command: CommandInput
     landing: ReviewLanding | undefined
     managed?: ManagedTargetIntegration
+    projectID?: string
   },
 ): IntegrationReviewRecord {
   const { store, plan, command, landing } = input
@@ -134,7 +152,7 @@ export function requireIntegrationReviewIn(
   if (!review || review.version !== landing.version)
     throw new Error("The Auditor review changed while it was being proven; retry")
   const { taskIDs } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
-  const sources = landingSources(store, review, taskIDs, command)
+  const sources = landingSources(store, review, taskIDs, command, input.projectID)
   if (
     sources.length !== landing.sources.length ||
     sources.some((source, index) => !sameIntegrationSource(source, landing.sources[index]!))
@@ -143,7 +161,12 @@ export function requireIntegrationReviewIn(
   const participants = input.managed
     ? input.managed.records.map((record) => record.source)
     : sources
-  if (identity(participants) !== identity(review.participants))
+  if (
+    !isDeepStrictEqual(
+      participantIdentity(participants),
+      participantIdentity(review.participants),
+    )
+  )
     throw new Error(
       `Auditor review ${review.id} covered different attempts than this landing; stage the current candidate`,
     )

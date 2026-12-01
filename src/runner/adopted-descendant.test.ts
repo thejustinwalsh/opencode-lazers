@@ -17,7 +17,7 @@ import { dirname, join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
 import { fingerprint } from "../identity.ts"
-import type { HostSession, RunnerHost } from "./host.ts"
+import type { HostSession, RunnerHost, WorkerInstruction } from "./host.ts"
 import type { OutcomeInboxEntry } from "./inbox.ts"
 import { TaskRuntime } from "./runtime.ts"
 import { RunnerStore } from "./store.ts"
@@ -25,7 +25,11 @@ import { git, verificationEnvironmentIdentity } from "./artifacts.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
 import { proofForArtifact } from "./integration-proof.ts"
 import { recordIntegration } from "./integration/record.ts"
+import { acceptedIntegrationSource } from "./integration/accepted-source.ts"
+import { integrationTaskSources } from "./integration/task-sources.ts"
 import { prepareReviewLanding } from "./integration-review/gate.ts"
+import { registerProject, sameProject } from "../project-key.ts"
+import { RetainedVerificationSchema } from "./retained-verification/schema.ts"
 
 type Mode = "failed-task" | "blocked-combined"
 type TestFixture = ReturnType<typeof fixture>
@@ -157,6 +161,47 @@ function fixture(
     messages: [],
   }
   sessions.set(ownerSession.id, ownerSession)
+  const rejectAdoptionInstructionUpdate = (): never => {
+    adoptionWrites.instructions++
+    events.push("adoption-instruction-write")
+    throw new Error("Descendant adoption must not update worker instructions")
+  }
+  const instructionEffectMatches = (input: WorkerInstruction, payload: string) => {
+    const value = JSON.parse(payload) as { key?: string; text?: string }
+    return value.key === input.key && value.text === input.text
+  }
+  const requireInstructionEffect = (input: WorkerInstruction) => {
+    const effect = store
+      .effects(submitted.planID)
+      .findLast(
+        (item) =>
+          item.kind === "scope-instruction" &&
+          instructionEffectMatches(input, item.payload),
+      )
+    expect(effect?.state).toMatch(/intended|uncertain/)
+  }
+  const instructionTargetIsOwned = (
+    target: HostSession | undefined,
+    input: WorkerInstruction,
+  ) =>
+    Boolean(
+      target &&
+        !target.archived &&
+        target.projectID === input.projectID &&
+        target.directory === input.directory &&
+        target.metadata?.lazersAttemptID === input.attemptID,
+    )
+  const requireInstructionTarget = (input: WorkerInstruction) => {
+    if (!instructionTargetIsOwned(sessions.get(input.sessionID), input))
+      throw new Error("Scope instruction target is not the owned worker attempt")
+  }
+  const saveInstruction = (input: WorkerInstruction) => {
+    const sessionInstructions = instructions.get(input.sessionID) ?? new Map<string, string>()
+    if (sessionInstructions.get(input.key) === input.text) return
+    sessionInstructions.set(input.key, input.text)
+    instructions.set(input.sessionID, sessionInstructions)
+    events.push(`instruction:${input.key}`)
+  }
   const host: RunnerHost = {
     workerModel: async () => ({ providerID: "fixture", id: "worker" }),
     worktree: async ({ directory, base: commit }) => {
@@ -276,35 +321,11 @@ function fixture(
       session.turn = { inputID: input.id, state: "completed" }
     },
     updateInstruction: async (input) => {
-      if (adoptionStarted) {
-        adoptionWrites.instructions++
-        events.push("adoption-instruction-write")
-        throw new Error("Descendant adoption must not update worker instructions")
-      }
+      if (adoptionStarted) rejectAdoptionInstructionUpdate()
       instructionWrites.push({ sessionID: input.sessionID, key: input.key, text: input.text })
-      const effect = store
-        .effects(submitted.planID)
-        .findLast(
-          (item) =>
-            item.kind === "scope-instruction" &&
-            JSON.parse(item.payload).key === input.key &&
-            JSON.parse(item.payload).text === input.text,
-        )
-      expect(effect?.state).toMatch(/intended|uncertain/)
-      const target = sessions.get(input.sessionID)
-      if (
-        !target ||
-        target.archived ||
-        target.projectID !== input.projectID ||
-        target.directory !== input.directory ||
-        target.metadata?.lazersAttemptID !== input.attemptID
-      )
-        throw new Error("Scope instruction target is not the owned worker attempt")
-      const sessionInstructions = instructions.get(input.sessionID) ?? new Map<string, string>()
-      if (sessionInstructions.get(input.key) === input.text) return
-      sessionInstructions.set(input.key, input.text)
-      instructions.set(input.sessionID, sessionInstructions)
-      events.push(`instruction:${input.key}`)
+      requireInstructionEffect(input)
+      requireInstructionTarget(input)
+      saveInstruction(input)
     },
     notify: async (input) => {
       events.push(`notify:${input.id}`)
@@ -431,6 +452,12 @@ function fixture(
     },
     setWorkerSessionHook(calls: number, action: () => void) {
       workerSessionHook = { remaining: calls, action }
+    },
+    async useProjectID(projectID: string) {
+      await f.runtime.stop()
+      for (const session of sessions.values()) session.projectID = projectID
+      f.runtime = new TaskRuntime(f.store, host, projectID, undefined, runtimeOptions())
+      guardAdoptionWrites(f.runtime)
     },
     async reopen(verificationTimeoutDefaults = options.verificationTimeoutDefaults) {
       await f.runtime.stop()
@@ -686,6 +713,63 @@ function adoptionCommand(
   }
 }
 
+function recordRetainedQualification(
+  f: TestFixture,
+  attempt: NonNullable<ReturnType<RunnerStore["attempt"]>>,
+  artifact: string,
+  state: "accepted" | "failed",
+  createdAt = Date.now(),
+) {
+  const plan = f.store.plan(f.planID)!
+  const operation = RetainedVerificationSchema.parse({
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    projectID: f.task.provenance.projectID,
+    projectDirectory: f.root,
+    planID: f.planID,
+    planRevision: plan.revision,
+    owner: "owner",
+    taskID: f.task.id,
+    taskRevision: f.task.revision,
+    attemptID: attempt.id,
+    originalSessionID: attempt.session_id,
+    originalMessageID: attempt.message_id,
+    originalWorkspace: attempt.workspace,
+    artifact,
+    external: {
+      previousArtifact: attempt.artifact!,
+      pause: { reason: "Retained source precedence", untilPlans: [] },
+      changes: [],
+    },
+    taskWorkspace: null,
+    taskWorkspaceState: null,
+    environmentIdentity: "fixture",
+    reason: "Exercise current qualification precedence",
+    state,
+    failureReason: state === "failed" ? "Check failed" : null,
+    cleanupState: "complete",
+    createdAt,
+    updatedAt: createdAt,
+  })
+  f.store.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_retained_verifications(
+           id,project_directory,plan_id,task_id,state,payload,cleanup_pending
+         ) VALUES(?,?,?,?,?,?,0)`,
+      )
+      .run(
+        operation.id,
+        operation.projectDirectory,
+        operation.planID,
+        operation.taskID,
+        operation.state,
+        JSON.stringify(operation),
+      ),
+  )
+  return operation
+}
+
 function reserveActiveWriter(f: TestFixture, writeScope: string[], label: string) {
   const taskID = crypto.randomUUID()
   const proposal = validProposal()
@@ -746,6 +830,7 @@ async function integratePlan(f: TestFixture) {
     planID: f.planID,
     artifact: plan.artifact!,
     targetBranch: "main",
+    projectID: f.runtime.projectID,
   })
   for (const node of f.store.nodes(f.planID).filter((item) => item.state === "accepted"))
     expect(
@@ -767,6 +852,7 @@ async function integratePlan(f: TestFixture) {
     "owner",
   )
   await drive(f.runtime, 4)
+  return review
 }
 
 test("failed/READY task adopts only after fresh checks, including receipt recovery", async () => {
@@ -840,8 +926,17 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
   expect(f.events.filter((event) => /^(create|prompt):/.test(event)).length).toBe(countsBefore)
   expect(trackedHistory(f)).toEqual(oldHistory)
   expectOutboxPreserved(f, oldOutcomes)
-  await integratePlan(f)
+  const review = await integratePlan(f)
   expect(f.store.plan(f.planID)?.state).toBe("integrated")
+  expect(
+    review.participants.find((participant) => participant.taskID === f.task.id)
+      ?.adoptionQualification,
+  ).toMatchObject({
+    adoptionID: adoption.id,
+    originalAttemptID: attempt.id,
+    originalAttemptState: "failed",
+    descendantCommit: candidate,
+  })
   expect(f.instructionWrites).toHaveLength(instructionWritesBeforeAdoption)
   expect(f.adoptionWrites).toEqual({ sessions: 0, prompts: 0, instructions: 0 })
   const landed = f.store.latestTransition<{
@@ -870,6 +965,95 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
       combinedCheckFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     },
   ])
+})
+
+test("adopted source fingerprints use the current project ID across registered aliases", async () => {
+  const f = fixture("failed-task")
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const currentProjectID = `current-${crypto.randomUUID()}`
+  await registerProject(f.repository, {
+    directory: f.root,
+    opencodeProjectID: "project",
+  })
+  await registerProject(f.repository, {
+    directory: f.root,
+    opencodeProjectID: currentProjectID,
+  })
+  expect(sameProject("project", currentProjectID)).toBe(true)
+  await f.useProjectID(currentProjectID)
+
+  const requested = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, requested.adoptionID, "accepted")
+  const review = await integratePlan(f)
+
+  expect(
+    review.participants.find((participant) => participant.taskID === f.task.id)
+      ?.adoptionQualification,
+  ).toMatchObject({ adoptionID: requested.adoptionID, descendantCommit: candidate })
+  expect(f.store.plan(f.planID)?.state).toBe("integrated")
+})
+
+test("the newest retained qualification takes precedence over adoption history", async () => {
+  const f = fixture("failed-task")
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const requested = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, requested.adoptionID, "accepted")
+
+  const adoption = f.store.adoption(requested.adoptionID)!
+  const taskCheck = f.store.adoptionChecks(adoption.id, "task")[0]!
+  f.store.atomic((db) =>
+    db
+      .query(
+        `UPDATE runner_adoption_checks SET input_fingerprint=?
+         WHERE adoption_id=? AND phase='task' AND check_id=?`,
+      )
+      .run("stale-adoption-check-input", adoption.id, taskCheck.check_id),
+  )
+  const retained = recordRetainedQualification(
+    f,
+    attempt,
+    candidate,
+    "accepted",
+    Math.max(Date.now(), adoption.created_at + 1),
+  )
+  const source = integrationTaskSources(f.store, [f.task.id], new Map()).get(f.task.id)!
+  const qualified = acceptedIntegrationSource(
+    f.store,
+    source,
+    f.task.id,
+    undefined,
+    f.runtime.projectID,
+  )
+  expect(qualified.qualification?.operationID).toBe(retained.id)
+  expect(qualified.adoptionQualification).toBeUndefined()
+
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_adoption_checks SET input_fingerprint=? WHERE adoption_id=?")
+      .run(taskCheck.input_fingerprint, adoption.id),
+  )
+  const failedRetained = RetainedVerificationSchema.parse({
+    ...retained,
+    state: "failed",
+    failureReason: "The newest retained check failed",
+    updatedAt: Date.now(),
+  })
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_retained_verifications SET state=?,payload=? WHERE id=?")
+      .run("failed", JSON.stringify(failedRetained), retained.id),
+  )
+  expect(() =>
+    acceptedIntegrationSource(f.store, source, f.task.id, undefined, f.runtime.projectID),
+  ).toThrow("no current accepted retained qualification or descendant adoption")
 })
 
 test("adoption evidence is rechecked at review staging and transactionally at landing", async () => {
@@ -919,6 +1103,19 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     targetBranch: "main",
     reason: "Land the reviewed adopted candidate",
   }
+  updateTaskCheck("receipt", JSON.stringify(failed))
+  await expect(
+    prepareReviewLanding({
+      store: f.store,
+      plan,
+      command,
+      projectID: f.runtime.projectID,
+      directory: f.root,
+      head: candidate,
+      before: undefined,
+    }),
+  ).rejects.toThrow("no current accepted descendant adoption qualification")
+  updateTaskCheck("receipt", receipt)
   const proof = await proofForArtifact((read) => f.repository.read(read), f.root, {
     artifact: plan.artifact!,
     target: candidate,
@@ -927,6 +1124,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     store: f.store,
     plan,
     command,
+    projectID: f.runtime.projectID,
     directory: f.root,
     head: candidate,
     before: undefined,

@@ -9,6 +9,12 @@ import {
 } from "./adopted-source.ts"
 import type { IntegrationTaskSource } from "./task-sources.ts"
 
+type LatestQualification = {
+  id: string
+  state: string
+  operation: RetainedVerification
+}
+
 /** A retained candidate is not an attempt result. Its original native binding stays historical. */
 export type AcceptedIntegrationSource = {
   planID: string
@@ -30,7 +36,10 @@ export type AcceptedIntegrationSource = {
   adoptionQualification?: AdoptionIntegrationQualification
 }
 
-function latestQualification(store: RunnerStore, node: NodeRow) {
+function latestQualification(
+  store: RunnerStore,
+  node: NodeRow,
+): LatestQualification | undefined {
   // Read only the current call for this task. A failed, cancelled or different call cannot
   // lend an older acceptance to the candidate. Cleanup does not revoke qualification.
   const row = store.repository.read((db) => {
@@ -48,9 +57,7 @@ function latestQualification(store: RunnerStore, node: NodeRow) {
   })
   if (!row) return undefined
   const operation = RetainedVerificationSchema.parse(JSON.parse(row.payload))
-  return row.id === operation.id && row.state === "accepted" && operation.state === "accepted"
-    ? operation
-    : undefined
+  return { id: row.id, state: row.state, operation }
 }
 
 function qualificationTaskCurrent(
@@ -118,12 +125,18 @@ function qualificationAttemptCurrent(
   )
 }
 
-function qualifiedSource(store: RunnerStore, source: IntegrationTaskSource) {
+function qualifiedSource(
+  store: RunnerStore,
+  source: IntegrationTaskSource,
+  latest: LatestQualification,
+) {
   const { node } = source
-  const operation = latestQualification(store, node)
-  const attempt = operation ? store.attempt(operation.attemptID) : undefined
+  const { operation } = latest
+  const attempt = store.attempt(operation.attemptID)
   if (
-    !operation ||
+    latest.id !== operation.id ||
+    latest.state !== "accepted" ||
+    operation.state !== "accepted" ||
     !attempt ||
     !qualificationTaskCurrent(store, node, operation) ||
     !qualificationAttemptCurrent(store, node, operation, attempt)
@@ -151,32 +164,45 @@ function qualifiedSource(store: RunnerStore, source: IntegrationTaskSource) {
   } satisfies AcceptedIntegrationSource
 }
 
-/** Shared by review staging, managed preparation and the transaction's source recheck. */
-export function acceptedIntegrationSource(
-  store: RunnerStore,
-  source: IntegrationTaskSource | undefined,
+function directAttemptSource(
+  source: IntegrationTaskSource,
   taskID: string,
-  selectedAttemptID?: string,
-): AcceptedIntegrationSource {
-  if (source?.node.state !== "accepted" || !source.node.artifact)
-    throw new Error(`Only accepted task artifacts can be recorded as integrated: ${taskID}`)
+): AcceptedIntegrationSource | undefined {
   const attempt = source.attempts[0]
-  if (source.attempts.length === 1 && attempt?.state === "accepted")
-    return {
-      planID: source.node.plan_id,
-      taskID,
-      artifact: source.node.artifact,
-      attemptID: attempt.id,
-      baseCommit: attempt.base_commit,
-      workspace: attempt.workspace,
-    }
-  const adopted = adoptedIntegrationSource(store, source, selectedAttemptID)
-  if (adopted)
-    return {
-      planID: source.node.plan_id,
-      taskID,
-      ...adopted,
-    }
+  if (source.attempts.length !== 1 || attempt?.state !== "accepted") return undefined
+  return {
+    planID: source.node.plan_id,
+    taskID,
+    artifact: source.node.artifact!,
+    attemptID: attempt.id,
+    baseCommit: attempt.base_commit,
+    workspace: attempt.workspace,
+  }
+}
+
+function retainedQualifiedSource(
+  store: RunnerStore,
+  source: IntegrationTaskSource,
+  taskID: string,
+  selectedAttemptID: string | undefined,
+  retained: LatestQualification,
+): AcceptedIntegrationSource {
+  if (source.attempts.length > 1)
+    throw new Error(
+      `Accepted task ${taskID} has multiple matching attempts; specify integrationAttempts`,
+    )
+  const qualified = qualifiedSource(store, source, retained)
+  if (selectedAttemptID && selectedAttemptID !== qualified.attemptID)
+    throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
+  return qualified
+}
+
+function sourceWithoutQualification(
+  source: IntegrationTaskSource,
+  taskID: string,
+  selectedAttemptID: string | undefined,
+): AcceptedIntegrationSource {
+  const attempt = source.attempts[0]
   if (source.attempts.length > 1)
     throw new Error(
       `Accepted task ${taskID} has multiple matching attempts; specify integrationAttempts`,
@@ -184,19 +210,51 @@ export function acceptedIntegrationSource(
   if (attempt?.state !== "accepted") {
     if (!attempt && selectedAttemptID)
       throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
-    const qualified = qualifiedSource(store, source)
-    if (selectedAttemptID && selectedAttemptID !== qualified.attemptID)
-      throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)
-    return qualified
+    throw new Error(
+      `Accepted task ${taskID} has no current accepted retained qualification or descendant adoption`,
+    )
   }
   return {
     planID: source.node.plan_id,
     taskID,
-    artifact: source.node.artifact,
+    artifact: source.node.artifact!,
     attemptID: attempt.id,
     baseCommit: attempt.base_commit,
     workspace: attempt.workspace,
   }
+}
+
+/** Shared by review staging, managed preparation and the transaction's source recheck. */
+export function acceptedIntegrationSource(
+  store: RunnerStore,
+  source: IntegrationTaskSource | undefined,
+  taskID: string,
+  selectedAttemptID?: string,
+  projectID?: string,
+): AcceptedIntegrationSource {
+  if (source?.node.state !== "accepted" || !source.node.artifact)
+    throw new Error(`Only accepted task artifacts can be recorded as integrated: ${taskID}`)
+  const direct = directAttemptSource(source, taskID)
+  if (direct) return direct
+
+  const retained = latestQualification(store, source.node)
+  const adopted = adoptedIntegrationSource(
+    store,
+    source,
+    selectedAttemptID,
+    projectID,
+    retained?.operation.createdAt,
+  )
+  if (adopted)
+    return {
+      planID: source.node.plan_id,
+      taskID,
+      ...adopted,
+    }
+
+  if (retained)
+    return retainedQualifiedSource(store, source, taskID, selectedAttemptID, retained)
+  return sourceWithoutQualification(source, taskID, selectedAttemptID)
 }
 
 /** Resource cleanup is deliberately absent from this identity. */

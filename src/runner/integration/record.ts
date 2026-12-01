@@ -179,6 +179,7 @@ function assertManagedSourcesCurrent(input: IntegrationInput, managed: ManagedTa
       sources.get(record.taskID),
       record.taskID,
       selected.get(record.taskID),
+      input.projectID,
     )
     if (!sameIntegrationSource(record.source, current))
       throw new Error(
@@ -290,6 +291,7 @@ function landReview(input: IntegrationInput, reason: string): LandedReview {
     plan,
     command,
     landing: input.review,
+    projectID: input.projectID,
     ...(input.managed ? { managed: input.managed } : {}),
   })
   return landIntegrationReviewIn(db, store, review, plan.owner, reason)
@@ -365,18 +367,39 @@ function planIntegrationHead(
   }
 }
 
-function recordPlanIntegration(input: IntegrationInput) {
-  const { store, db, plan, command } = input
+function assertPlanIntegrable(input: IntegrationInput): void {
+  const { plan, command } = input
   if (!["accepted", "cleanup-blocked"].includes(plan.state) || !plan.artifact)
     throw new Error("Only an accepted result can be integrated")
   if (command.artifact !== plan.artifact || !command.targetBranch || !command.reason)
     throw new Error("Record the accepted artifact, reviewed targetBranch and reason")
-  const registeredTarget = input.projectID
-    ? new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(command.targetBranch)
-    : undefined
-  const { head, target } = planIntegrationHead(input, registeredTarget)
-  const review = recordedPlanLanding(input) ?? landReview(input, command.reason)
-  const adoptedSources = adoptionQualifications(input.review)
+}
+
+function registeredTarget(input: IntegrationInput) {
+  if (!input.projectID) return undefined
+  return new CodeReviewIntegrationTargetStore(input.store.repository).targetByBranch(
+    input.command.targetBranch!,
+  )
+}
+
+function planLandingReview(input: IntegrationInput) {
+  return recordedPlanLanding(input) ?? landReview(input, input.command.reason!)
+}
+
+function planIntegrationFacts(input: IntegrationInput) {
+  assertPlanIntegrable(input)
+  const { head, target } = planIntegrationHead(input, registeredTarget(input))
+  return {
+    head,
+    target,
+    review: planLandingReview(input),
+    adoptedSources: adoptionQualifications(input.review),
+  }
+}
+
+function recordPlanIntegration(input: IntegrationInput) {
+  const { store, db, plan, command } = input
+  const { head, target, review, adoptedSources } = planIntegrationFacts(input)
   store.record(plan.id, null, "INTEGRATION_RECORDED", {
     artifact: plan.artifact,
     branch: command.targetBranch,

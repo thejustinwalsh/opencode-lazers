@@ -1,9 +1,23 @@
 import { z } from "zod"
 import { ModelPolicy } from "../schema.ts"
+import type { AdoptionIntegrationQualification } from "../integration/adopted-source.ts"
 
 const Commit = z.string().regex(/^[a-f0-9]{40,64}$/i)
 const CheckID = z.string().min(1)
 const Text = z.string().trim().min(1)
+const AdoptionQualificationSchema = z.object({
+  adoptionID: z.uuid(),
+  inputFingerprint: z.string().regex(/^(?:v2:)?[a-f0-9]{64}$/),
+  planRevision: z.int().positive(),
+  taskRevision: z.int().positive(),
+  originalAttemptID: z.uuid(),
+  originalAttemptState: z.string().min(1),
+  originalArtifact: Commit,
+  descendantCommit: Commit,
+  combinedArtifact: Commit,
+  taskCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  combinedCheckFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+}) satisfies z.ZodType<AdoptionIntegrationQualification>
 
 export const IntegrationReviewCheckSchema = z.object({
   id: CheckID,
@@ -19,6 +33,7 @@ export const IntegrationReviewParticipantSchema = z.object({
   attemptID: z.uuid().nullable(),
   artifact: Commit,
   baseCommit: Commit.nullable(),
+  adoptionQualification: AdoptionQualificationSchema.optional(),
 })
 export type IntegrationReviewParticipant = z.infer<typeof IntegrationReviewParticipantSchema>
 
