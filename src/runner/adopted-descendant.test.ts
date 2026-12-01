@@ -23,6 +23,9 @@ import { TaskRuntime } from "./runtime.ts"
 import { RunnerStore } from "./store.ts"
 import { git, verificationEnvironmentIdentity } from "./artifacts.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
+import { proofForArtifact } from "./integration-proof.ts"
+import { recordIntegration } from "./integration/record.ts"
+import { prepareReviewLanding } from "./integration-review/gate.ts"
 
 type Mode = "failed-task" | "blocked-combined"
 type TestFixture = ReturnType<typeof fixture>
@@ -126,7 +129,11 @@ function fixture(
   const events: string[] = []
   const sessions = new Map<string, HostSession>()
   const sessionReads: { id: string; messages: boolean }[] = []
+  const instructionWrites: { sessionID: string; key: string; text: string }[] = []
+  const instructions = new Map<string, Map<string, string>>()
   const inbox = new Map<string, OutcomeInboxEntry[]>()
+  let adoptionStarted = false
+  const adoptionWrites = { sessions: 0, prompts: 0, instructions: 0 }
   let loseNextWorktreeResponse = false
   let observationGate:
     | { promise: Promise<HostSession | null>; resolve: (session: HostSession | null) => void }
@@ -214,6 +221,11 @@ function fixture(
       )
     },
     create: async (input) => {
+      if (adoptionStarted) {
+        adoptionWrites.sessions++
+        events.push("adoption-session-write")
+        throw new Error("Descendant adoption must not create a worker session")
+      }
       events.push(`create:${input.id}`)
       sessions.set(input.id, {
         id: input.id,
@@ -239,6 +251,11 @@ function fixture(
       throw new Error("Adoption must not create an Architect session")
     },
     prompt: async (input) => {
+      if (adoptionStarted) {
+        adoptionWrites.prompts++
+        events.push("adoption-prompt-write")
+        throw new Error("Descendant adoption must not prompt a worker")
+      }
       events.push(`prompt:${input.id}`)
       const session = sessions.get(input.sessionID)!
       writeFileSync(join(input.directory, "result.txt"), `${initialValue}\n`)
@@ -258,8 +275,36 @@ function fixture(
       session.outcome = "succeeded"
       session.turn = { inputID: input.id, state: "completed" }
     },
-    updateInstruction: async () => {
-      throw new Error("Adoption must not update worker instructions")
+    updateInstruction: async (input) => {
+      if (adoptionStarted) {
+        adoptionWrites.instructions++
+        events.push("adoption-instruction-write")
+        throw new Error("Descendant adoption must not update worker instructions")
+      }
+      instructionWrites.push({ sessionID: input.sessionID, key: input.key, text: input.text })
+      const effect = store
+        .effects(submitted.planID)
+        .findLast(
+          (item) =>
+            item.kind === "scope-instruction" &&
+            JSON.parse(item.payload).key === input.key &&
+            JSON.parse(item.payload).text === input.text,
+        )
+      expect(effect?.state).toMatch(/intended|uncertain/)
+      const target = sessions.get(input.sessionID)
+      if (
+        !target ||
+        target.archived ||
+        target.projectID !== input.projectID ||
+        target.directory !== input.directory ||
+        target.metadata?.lazersAttemptID !== input.attemptID
+      )
+        throw new Error("Scope instruction target is not the owned worker attempt")
+      const sessionInstructions = instructions.get(input.sessionID) ?? new Map<string, string>()
+      if (sessionInstructions.get(input.key) === input.text) return
+      sessionInstructions.set(input.key, input.text)
+      instructions.set(input.sessionID, sessionInstructions)
+      events.push(`instruction:${input.key}`)
     },
     notify: async (input) => {
       events.push(`notify:${input.id}`)
@@ -316,6 +361,27 @@ function fixture(
     ...(options.manualTicks ? { requestTick: () => Promise.resolve() } : {}),
     ...(verificationTimeoutDefaults ? { verificationTimeoutDefaults } : {}),
   })
+  const guardAdoptionWrites = (runtime: TaskRuntime) => {
+    const command = runtime.command.bind(runtime)
+    runtime.command = async (input, caller) => {
+      if (
+        typeof input === "object" &&
+        input !== null &&
+        "action" in input &&
+        input.action === "adopt-descendant"
+      )
+        adoptionStarted = true
+      return command(input, caller)
+    }
+  }
+  const runtime = new TaskRuntime(
+    withFallowConfig(store),
+    host,
+    "project",
+    undefined,
+    runtimeOptions(),
+  )
+  guardAdoptionWrites(runtime)
   const f = {
     root,
     data,
@@ -338,10 +404,14 @@ function fixture(
     events,
     sessions,
     sessionReads,
+    instructionWrites,
+    get adoptionWrites() {
+      return { ...adoptionWrites }
+    },
     host,
     planID: submitted.planID,
     planInput,
-    runtime: new TaskRuntime(withFallowConfig(store), host, "project", undefined, runtimeOptions()),
+    runtime,
     get loseNextWorktreeResponse() {
       return loseNextWorktreeResponse
     },
@@ -375,6 +445,7 @@ function fixture(
         undefined,
         runtimeOptions(verificationTimeoutDefaults),
       )
+      guardAdoptionWrites(f.runtime)
     },
   }
   cleanups.push(async () => {
@@ -538,6 +609,11 @@ async function strand(f: TestFixture) {
   const attempt = f.store.attempts(f.planID)[0]!
   expect(f.store.plan(f.planID)?.state).toBe("blocked")
   expect(node.state).toBe(expectedNodeState)
+  expect(
+    f.instructionWrites.some(({ text }) =>
+      text.includes('Authorized cumulative write scope: ["result.txt"]'),
+    ),
+  ).toBe(true)
   expect(attempt.artifact).toBe(node.artifact)
   return { node, attempt }
 }
@@ -666,11 +742,19 @@ function reserveActiveWriter(f: TestFixture, writeScope: string[], label: string
 
 async function integratePlan(f: TestFixture) {
   const plan = f.store.plan(f.planID)!
-  await recordCompletedReview(f.store, {
+  const review = await recordCompletedReview(f.store, {
     planID: f.planID,
     artifact: plan.artifact!,
     targetBranch: "main",
   })
+  for (const node of f.store.nodes(f.planID).filter((item) => item.state === "accepted"))
+    expect(
+      review.participants.find((participant) => participant.taskID === node.task_id),
+    ).toMatchObject({
+      artifact: node.artifact,
+      attemptID: null,
+      baseCommit: null,
+    })
   await f.runtime.command(
     {
       requestID: "integrate-adopted-plan",
@@ -696,6 +780,7 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
   f.loseNextWorktreeResponse = true
   const command = adoptionCommand(f, attempt.id, node.artifact!, candidate)
   const readsBeforeAdoption = f.sessionReads.length
+  const instructionWritesBeforeAdoption = f.instructionWrites.length
   const requested = (await f.runtime.command(command, "owner")) as { adoptionID: string }
   expect(
     f.sessionReads
@@ -731,6 +816,8 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
   )
   expect(f.store.attempts(f.planID)).toHaveLength(1)
   expect(f.events.filter((event) => /^(create|prompt):/.test(event)).length).toBe(countsBefore)
+  expect(f.instructionWrites).toHaveLength(instructionWritesBeforeAdoption)
+  expect(f.adoptionWrites).toEqual({ sessions: 0, prompts: 0, instructions: 0 })
   expect(trackedHistory(f)).toEqual(oldHistory)
   expectOutboxPreserved(f, oldOutcomes)
   const completedTaskChecks = readFileSync(f.taskLog, "utf8").length
@@ -755,6 +842,118 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
   expectOutboxPreserved(f, oldOutcomes)
   await integratePlan(f)
   expect(f.store.plan(f.planID)?.state).toBe("integrated")
+  expect(f.instructionWrites).toHaveLength(instructionWritesBeforeAdoption)
+  expect(f.adoptionWrites).toEqual({ sessions: 0, prompts: 0, instructions: 0 })
+  const landed = f.store.latestTransition<{
+    adoptionQualifications?: Array<{
+      taskID: string
+      adoptionID: string
+      originalAttemptID: string
+      originalAttemptState: string
+      originalArtifact: string
+      descendantCommit: string
+      combinedArtifact: string
+      taskCheckFingerprint: string
+      combinedCheckFingerprint: string
+    }>
+  }>(f.planID, null, "INTEGRATION_RECORDED")
+  expect(landed?.adoptionQualifications).toMatchObject([
+    {
+      taskID: f.task.id,
+      adoptionID: adoption.id,
+      originalAttemptID: attempt.id,
+      originalAttemptState: "failed",
+      originalArtifact: node.artifact,
+      descendantCommit: candidate,
+      combinedArtifact: candidate,
+      taskCheckFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      combinedCheckFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    },
+  ])
+})
+
+test("adoption evidence is rechecked at review staging and transactionally at landing", async () => {
+  const f = fixture("failed-task")
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const requested = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, requested.adoptionID, "accepted")
+
+  const adoption = f.store.adoption(requested.adoptionID)!
+  const taskCheck = f.store.adoptionChecks(adoption.id, "task")[0]!
+  const receipt = taskCheck.receipt!
+  const failed = { ...JSON.parse(receipt), exitCode: 1 }
+  const updateTaskCheck = (field: "receipt" | "input_fingerprint", value: string) =>
+    f.store.atomic((db) =>
+      db
+        .query(
+          `UPDATE runner_adoption_checks SET ${field}=?
+           WHERE adoption_id=? AND phase='task' AND check_id=?`,
+        )
+        .run(value, adoption.id, taskCheck.check_id),
+    )
+  updateTaskCheck("receipt", JSON.stringify(failed))
+  await expect(
+    recordCompletedReview(f.store, {
+      planID: f.planID,
+      artifact: f.store.plan(f.planID)!.artifact!,
+      targetBranch: "main",
+    }),
+  ).rejects.toThrow("no current accepted descendant adoption qualification")
+
+  updateTaskCheck("receipt", receipt)
+  const plan = f.store.plan(f.planID)!
+  const review = await recordCompletedReview(f.store, {
+    planID: f.planID,
+    artifact: plan.artifact!,
+    targetBranch: "main",
+  })
+  const command = {
+    requestID: "land-after-adoption-source-change",
+    action: "integrated" as const,
+    planID: f.planID,
+    artifact: plan.artifact!,
+    targetBranch: "main",
+    reason: "Land the reviewed adopted candidate",
+  }
+  const proof = await proofForArtifact((read) => f.repository.read(read), f.root, {
+    artifact: plan.artifact!,
+    target: candidate,
+  })
+  const landing = await prepareReviewLanding({
+    store: f.store,
+    plan,
+    command,
+    directory: f.root,
+    head: candidate,
+    before: undefined,
+  })
+  expect("problem" in landing).toBe(false)
+  updateTaskCheck("input_fingerprint", "stale-adoption-check-input")
+
+  expect(() =>
+    f.store.atomic((db) =>
+      recordIntegration(
+        f.store,
+        db,
+        plan,
+        command,
+        "main",
+        candidate,
+        candidate,
+        proof,
+        undefined,
+        f.runtime.projectID,
+        landing,
+      ),
+    ),
+  ).toThrow("no current accepted descendant adoption qualification")
+  expect(f.store.plan(f.planID)).toMatchObject({ state: "accepted", artifact: candidate })
+  expect(f.store.latestTransition(f.planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
+  expect(review.state).toBe("reported")
 })
 
 test("pre-LZ207 adoption fingerprints reuse checks through reopen and cleanup without replay", async () => {

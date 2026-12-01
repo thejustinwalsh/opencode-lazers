@@ -33,6 +33,15 @@ type IntegrationInput = {
   review?: ReviewLanding
 }
 
+function adoptionQualifications(landing: ReviewLanding | undefined) {
+  if (!landing || "problem" in landing) return []
+  return landing.sources.flatMap((source) =>
+    source.adoptionQualification
+      ? [{ taskID: source.taskID, ...source.adoptionQualification }]
+      : [],
+  )
+}
+
 /**
  * The change must be contained in the reviewed branch, proven before the
  * transaction by `proveIntegration` (ancestry, change-id note, patch-id or
@@ -79,12 +88,14 @@ function legacyTaskIntegration(
   reason: string,
   head: string,
   review: LandedReview,
+  adoptionQualification: ManagedIntegrationRecord["source"]["adoptionQualification"],
 ) {
   input.store.record(input.plan.id, node.task_id, "TASK_INTEGRATION_RECORDED", {
     artifact: node.artifact,
     branch,
     head,
     reason,
+    ...(adoptionQualification ? { adoptionQualification } : {}),
     ...review,
   })
   input.db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(input.plan.id)
@@ -140,6 +151,9 @@ function recordManagedIntegrationEvent(
     integrationID: record.id,
     attemptID: record.source.attemptID,
     ...(record.source.qualification ? { retainedQualification: record.source.qualification } : {}),
+    ...(record.source.adoptionQualification
+      ? { adoptionQualification: record.source.adoptionQualification }
+      : {}),
     targetID: target.id,
     targetBeforeRevision: managed.targetBeforeRevision,
     targetAfterRevision: managed.targetAfterRevision,
@@ -309,7 +323,12 @@ function recordTaskIntegration(input: IntegrationInput) {
     : reviewedBranchHead(input.currentBranch, input.currentHead, branch, node.artifact, input.proof)
   const review = landReview(input, reason)
   if (managed) return recordManagedTaskIntegration(input, branch, reason, head, managed, review)
-  return legacyTaskIntegration(input, node, branch, reason, head, review)
+  const landing = input.review
+  const adoptionQualification =
+    landing && !("problem" in landing)
+      ? landing.sources.find((source) => source.taskID === node.task_id)?.adoptionQualification
+      : undefined
+  return legacyTaskIntegration(input, node, branch, reason, head, review, adoptionQualification)
 }
 
 function planIntegrationHead(
@@ -357,11 +376,13 @@ function recordPlanIntegration(input: IntegrationInput) {
     : undefined
   const { head, target } = planIntegrationHead(input, registeredTarget)
   const review = recordedPlanLanding(input) ?? landReview(input, command.reason)
+  const adoptedSources = adoptionQualifications(input.review)
   store.record(plan.id, null, "INTEGRATION_RECORDED", {
     artifact: plan.artifact,
     branch: command.targetBranch,
     head,
     reason: command.reason,
+    ...(adoptedSources.length ? { adoptionQualifications: adoptedSources } : {}),
     ...review,
     ...(target ? { targetID: target.id } : {}),
   })

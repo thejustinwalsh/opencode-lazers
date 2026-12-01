@@ -3,6 +3,10 @@ import { sameProject } from "../../project-key.ts"
 import { RetainedVerificationSchema } from "../retained-verification/schema.ts"
 import type { RetainedVerification } from "../retained-verification/schema.ts"
 import type { AttemptRow, NodeRow, RunnerStore } from "../store.ts"
+import {
+  adoptedIntegrationSource,
+  type AdoptionIntegrationQualification,
+} from "./adopted-source.ts"
 import type { IntegrationTaskSource } from "./task-sources.ts"
 
 /** A retained candidate is not an attempt result. Its original native binding stays historical. */
@@ -23,6 +27,7 @@ export type AcceptedIntegrationSource = {
     originalMessageID: string
     originalWorkspace: string
   }
+  adoptionQualification?: AdoptionIntegrationQualification
 }
 
 function latestQualification(store: RunnerStore, node: NodeRow) {
@@ -123,7 +128,9 @@ function qualifiedSource(store: RunnerStore, source: IntegrationTaskSource) {
     !qualificationTaskCurrent(store, node, operation) ||
     !qualificationAttemptCurrent(store, node, operation, attempt)
   )
-    throw new Error(`Accepted task ${node.task_id} has no current accepted retained qualification`)
+    throw new Error(
+      `Accepted task ${node.task_id} has no current accepted retained qualification or descendant adoption`,
+    )
   return {
     planID: node.plan_id,
     taskID: node.task_id,
@@ -153,11 +160,27 @@ export function acceptedIntegrationSource(
 ): AcceptedIntegrationSource {
   if (source?.node.state !== "accepted" || !source.node.artifact)
     throw new Error(`Only accepted task artifacts can be recorded as integrated: ${taskID}`)
+  const attempt = source.attempts[0]
+  if (source.attempts.length === 1 && attempt?.state === "accepted")
+    return {
+      planID: source.node.plan_id,
+      taskID,
+      artifact: source.node.artifact,
+      attemptID: attempt.id,
+      baseCommit: attempt.base_commit,
+      workspace: attempt.workspace,
+    }
+  const adopted = adoptedIntegrationSource(store, source, selectedAttemptID)
+  if (adopted)
+    return {
+      planID: source.node.plan_id,
+      taskID,
+      ...adopted,
+    }
   if (source.attempts.length > 1)
     throw new Error(
       `Accepted task ${taskID} has multiple matching attempts; specify integrationAttempts`,
     )
-  const attempt = source.attempts[0]
   if (attempt?.state !== "accepted") {
     if (!attempt && selectedAttemptID)
       throw new Error(`The selected attempt of ${taskID} does not hold its accepted artifact`)

@@ -16,7 +16,7 @@ import { FINGERPRINT_V2_PREFIX, isFingerprintV2 } from "./identity-store.ts"
 import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
-import type { PlanRow, AttemptRow, AdoptionRow } from "./store.ts"
+import type { PlanRow, AttemptRow, AdoptionRow, RunnerStore } from "./store.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
@@ -30,6 +30,38 @@ type IntegrationBaselineRow = { id: number; artifact: unknown; head: unknown }
 export type AdoptionPreparationDeps = {
   backgroundBlockReason: WorkerObservation["backgroundBlockReason"]
   validArchitect: ArchitectOwnership["validArchitect"]
+}
+
+/** Recompute persisted adoption input identity wherever accepted adoption evidence is consumed. */
+export function currentAdoptionInputFingerprint(
+  store: RunnerStore,
+  projectID: string,
+  plan: PlanRow,
+  adoption: AdoptionRow,
+): string {
+  return adoptionInputFingerprint(
+    store,
+    projectID,
+    {
+      plan,
+      originalPlanVersion: adoption.plan_version,
+      taskID: adoption.task_id,
+      taskRevision: adoption.task_revision,
+      attemptID: adoption.attempt_id,
+      nodeState: adoption.node_state,
+      attemptState: adoption.attempt_state,
+      oldArtifact: adoption.old_artifact,
+      descendantCommit: adoption.descendant_commit,
+      targetBranch: adoption.target_branch,
+      landingHead: adoption.landing_head,
+      reviewedBaseline: adoption.reviewed_baseline,
+      candidateTree: adoption.candidate_tree,
+      combinedArtifact: adoption.combined_artifact,
+      reason: adoption.reason,
+      environmentIdentity: adoption.environment_identity,
+    },
+    isFingerprintV2(adoption.input_fingerprint) ? "v2" : "v1",
+  )
 }
 
 /**
@@ -72,69 +104,10 @@ export class AdoptionPreparation {
    * were written with.
    */
   adoptionInputFingerprint(input: AdoptionFingerprintInput, version: "v1" | "v2" = "v2") {
-    const task = this.store.repository.get(input.taskID)
-    if (!task) throw new Error("Adoption task is missing")
-    const base = {
-      projectID: this.projectID,
-      planID: input.plan.id,
-      planRevision: input.plan.revision,
-      planVersion: input.originalPlanVersion,
-      taskID: input.taskID,
-      taskRevision: input.taskRevision,
-      taskProposal: task.proposal,
-      attemptID: input.attemptID,
-      nodeState: input.nodeState,
-      attemptState: input.attemptState,
-      targetBranch: input.targetBranch,
-      candidateTree: input.candidateTree,
-      effectiveWriteScope: this.store.effectiveWriteScope(input.taskID),
-      reason: input.reason,
-      environmentIdentity: input.environmentIdentity,
-    }
-    if (version === "v1")
-      return fingerprint({
-        ...base,
-        planBody: input.plan.body,
-        oldArtifact: input.oldArtifact,
-        descendantCommit: input.descendantCommit,
-        landingHead: input.landingHead,
-        reviewedBaseline: input.reviewedBaseline,
-        combinedArtifact: input.combinedArtifact,
-      })
-    const ref = (sha: string) => this.store.treeRef(sha)
-    return `${FINGERPRINT_V2_PREFIX}${fingerprint({
-      ...base,
-      planBody: this.store.planBodyIdentity(input.plan.body),
-      oldArtifact: ref(input.oldArtifact),
-      descendantCommit: ref(input.descendantCommit),
-      landingHead: ref(input.landingHead),
-      reviewedBaseline: input.reviewedBaseline ? ref(input.reviewedBaseline) : "",
-      combinedArtifact: ref(input.combinedArtifact),
-    })}`
+    return adoptionInputFingerprint(this.store, this.projectID, input, version)
   }
   currentAdoptionInputFingerprint(plan: PlanRow, adoption: AdoptionRow) {
-    // Recompute with the version the row was stored with.
-    return this.adoptionInputFingerprint(
-      {
-        plan,
-        originalPlanVersion: adoption.plan_version,
-        taskID: adoption.task_id,
-        taskRevision: adoption.task_revision,
-        attemptID: adoption.attempt_id,
-        nodeState: adoption.node_state,
-        attemptState: adoption.attempt_state,
-        oldArtifact: adoption.old_artifact,
-        descendantCommit: adoption.descendant_commit,
-        targetBranch: adoption.target_branch,
-        landingHead: adoption.landing_head,
-        reviewedBaseline: adoption.reviewed_baseline,
-        candidateTree: adoption.candidate_tree,
-        combinedArtifact: adoption.combined_artifact,
-        reason: adoption.reason,
-        environmentIdentity: adoption.environment_identity,
-      },
-      isFingerprintV2(adoption.input_fingerprint) ? "v2" : "v1",
-    )
+    return currentAdoptionInputFingerprint(this.store, this.projectID, plan, adoption)
   }
   conflictingActiveAttempt(taskID: string): AttemptRow | undefined {
     const scope = this.store.effectiveReservationScope(taskID)
@@ -456,4 +429,51 @@ type AdoptionFingerprintInput = {
   combinedArtifact: string
   reason: string
   environmentIdentity: string
+}
+
+function adoptionInputFingerprint(
+  store: RunnerStore,
+  projectID: string,
+  input: AdoptionFingerprintInput,
+  version: "v1" | "v2",
+) {
+  const task = store.repository.get(input.taskID)
+  if (!task) throw new Error("Adoption task is missing")
+  const base = {
+    projectID,
+    planID: input.plan.id,
+    planRevision: input.plan.revision,
+    planVersion: input.originalPlanVersion,
+    taskID: input.taskID,
+    taskRevision: input.taskRevision,
+    taskProposal: task.proposal,
+    attemptID: input.attemptID,
+    nodeState: input.nodeState,
+    attemptState: input.attemptState,
+    targetBranch: input.targetBranch,
+    candidateTree: input.candidateTree,
+    effectiveWriteScope: store.effectiveWriteScope(input.taskID),
+    reason: input.reason,
+    environmentIdentity: input.environmentIdentity,
+  }
+  if (version === "v1")
+    return fingerprint({
+      ...base,
+      planBody: input.plan.body,
+      oldArtifact: input.oldArtifact,
+      descendantCommit: input.descendantCommit,
+      landingHead: input.landingHead,
+      reviewedBaseline: input.reviewedBaseline,
+      combinedArtifact: input.combinedArtifact,
+    })
+  const ref = (sha: string) => store.treeRef(sha)
+  return `${FINGERPRINT_V2_PREFIX}${fingerprint({
+    ...base,
+    planBody: store.planBodyIdentity(input.plan.body),
+    oldArtifact: ref(input.oldArtifact),
+    descendantCommit: ref(input.descendantCommit),
+    landingHead: ref(input.landingHead),
+    reviewedBaseline: input.reviewedBaseline ? ref(input.reviewedBaseline) : "",
+    combinedArtifact: ref(input.combinedArtifact),
+  })}`
 }
