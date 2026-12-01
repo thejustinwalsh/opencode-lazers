@@ -13,10 +13,15 @@ import { makeCodeReviewReference } from "./links.ts"
 import { CodeReviewDiscussionStore } from "./store.ts"
 import { assertSameGoalCorrection } from "./correction-link.ts"
 import { reviewTaskContext } from "./task-context.ts"
+import { ReviewFindingsSelectionSchema } from "../findings/contract.ts"
+import { reviewFindingsReader } from "../findings/read.ts"
 
 type ReadReviewContext = Pick<Plugin.Context, "tool" | "permission" | "session" | "rpc">
 
-const inputSchema = z.strictObject({ threadID: z.string().uuid() })
+const inputSchema = z.union([
+  z.strictObject({ threadID: z.string().uuid() }),
+  ReviewFindingsSelectionSchema,
+])
 
 const toolError = (error: unknown) => new Tool.Error({ message: safeReviewError(error).message })
 
@@ -53,11 +58,12 @@ export function registerReadReviewTool(
   const discussions = new CodeReviewDiscussionStore(repository)
   const integrations = new CodeReviewIntegrationStore(repository)
   const resolver = new CodeReviewResolver(repository, runner, projectID)
+  const findings = reviewFindingsReader(resolver)
   return ctx.tool.transform((editor) => {
     editor.add({
       name: "lz-read-review",
       description:
-        "Read a pinned Review discussion, redacted task context, and issued navigation reference. Architect-only and read-only; it does not change task state or create work.",
+        "Read a pinned Review discussion by threadID, or the same advisory findings as Changes by comparisonID with optional provider, limit and cursor. Architect-only and read-only.",
       input: inputSchema,
       output: z.unknown(),
       options: { codemode: true, pinned: true, permission: "lz-read-review" },
@@ -85,6 +91,10 @@ export function registerReadReviewTool(
                     repository.projectDirectory,
                     signal,
                   )
+                  if ("comparisonID" in request) {
+                    const output = await findings.read(request, signal)
+                    return { content: JSON.stringify(output), output }
+                  }
                   const thread = discussions.thread(request.threadID)
                   if (!thread) throw new Error("Review thread is unavailable")
                   const task = reviewTaskContext(repository, thread.taskID)

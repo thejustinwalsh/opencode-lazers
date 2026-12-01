@@ -5,8 +5,13 @@ import type { CodeReviewFixtureResources } from "../../../src/code-review/analys
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
-import type { ReviewSectionAnnotation } from "../../../src/code-review/ui/sections/annotations.ts"
+import {
+  findingAnnotations,
+  type ReviewAnnotation,
+} from "../../../src/code-review/ui/findings/annotations.ts"
+import { findingAnnotationButton } from "../../../src/code-review/ui/findings/annotation-button.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
+import { complexityFile, createShippedFindingFixture } from "../findings/fixture.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
 
@@ -119,6 +124,28 @@ async function waitForRenderedItems(
 describe("registered reading experience in Pierre shadow roots", () => {
   test("renders structural marks, context and fallbacks under inherited host tokens", async () => {
     const { session, fallbackPath, items } = await buildRenderedItems(resources)
+    const shipped = await createShippedFindingFixture(resources)
+    const { findings } = await shipped.read({ provider: "cccc" })
+    const fact = findings.find((row) => row.location.source.path === complexityFile)!
+    expect(fact).toBeDefined()
+    const { resolver } = shipped.fixture
+    const signal = new AbortController().signal
+    const [base, head] = await Promise.all(
+      (["base", "head"] as const).map((side) =>
+        resolver.structuralSourceText(
+          resolver.sourceIdentity(shipped.comparison, side, complexityFile),
+          signal,
+        ),
+      ),
+    )
+    items.push({
+      id: complexityFile,
+      type: "diff",
+      version: 1,
+      fileDiff: toLineDiff(complexityFile, undefined, { base: base!, head: head! }),
+      annotations: findingAnnotations([fact]),
+    })
+    let selectedFinding: string | undefined
 
     const dom = new Window({ url: "https://review.localhost" })
     const restoreDOM = installDOM(dom)
@@ -126,7 +153,9 @@ describe("registered reading experience in Pierre shadow roots", () => {
     const theme = await import("../../../src/code-review/ui/renderer/theme.ts")
     theme.registerHostSyntaxTheme()
     const { CodeView } = await import("@pierre/diffs")
-    const options = (mode: "light" | "dark") => ({
+    const options = (
+      mode: "light" | "dark",
+    ): import("@pierre/diffs").CodeViewOptions<ReviewAnnotation, undefined> => ({
       theme: { dark: theme.HOST_SYNTAX_THEME, light: theme.HOST_SYNTAX_THEME },
       themeType: mode,
       preferredHighlighter: "shiki-js" as const,
@@ -140,10 +169,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
       overscrollSize: 5000,
       enableLineSelection: true,
       unsafeCSS: theme.reviewShadowCSS(mode),
+      renderAnnotation: ({ metadata }) =>
+        "finding" in metadata
+          ? findingAnnotationButton(metadata.finding, () => {
+              selectedFinding = metadata.finding.id
+            })
+          : undefined,
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       itemMetrics: { lineHeight: 18, diffHeaderHeight: 32, hunkSeparatorHeight: 22, spacing: 0 },
     })
-    const view = new CodeView<ReviewSectionAnnotation, undefined>(options("dark"))
+    const view = new CodeView<ReviewAnnotation, undefined>(options("dark"))
     const host = dom.document.createElement("div")
     host.style.height = "700px"
     for (const [name, value] of Object.entries(theme.bridgeStyle("dark", "monospace")))
@@ -158,6 +193,12 @@ describe("registered reading experience in Pierre shadow roots", () => {
 
       const rendered = view.getRenderedItems()
       expect(rendered.map((item) => item.id)).toEqual(items.map((item) => item.id))
+      const findingButton = rendered
+        .find((item) => item.id === complexityFile)
+        ?.element?.querySelector<HTMLButtonElement>("button.lz-review-section-button")
+      expect(findingButton?.textContent).toContain("cccc · complexity.increased")
+      findingButton?.click()
+      expect(selectedFinding).toBe(fact.id)
       for (const item of rendered)
         item.element.toggleAttribute(theme.FALLBACK_ATTRIBUTE, item.id === fallbackPath)
 

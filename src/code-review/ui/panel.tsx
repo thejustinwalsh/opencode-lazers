@@ -40,6 +40,8 @@ import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
+import { createFindings, FindingsPanel } from "./findings/panel.tsx"
+import type { FindingLocation } from "../findings/contract.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { ScopeLine } from "./integrations/scope-line.tsx"
 import { planScopeComparison } from "./integrations/scope-selection.ts"
@@ -800,6 +802,20 @@ export function ReviewPanel(
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
 
+  const findings = createFindings(session, transport)
+  const jumpToFinding = ({ source, range }: FindingLocation) => {
+    if (source.comparisonID !== session()?.comparison.identity.comparisonID) return
+    save({
+      target: {
+        requestID: crypto.randomUUID(),
+        path: source.path,
+        side: source.side,
+        comparisonID: source.comparisonID,
+        pinned: true,
+        ...(range ?? {}),
+      },
+    })
+  }
   const hasContent = () => Boolean(session()?.files().length)
   const statusError = () => {
     const errors = [
@@ -1278,6 +1294,9 @@ export function ReviewPanel(
                           onToggle={() => save({ files: !(view().files ?? false) })}
                           onPick={jumpTo}
                         />
+                        <Show when={transport()?.findings}>
+                          <FindingsPanel findings={findings} jump={jumpToFinding} />
+                        </Show>
                         <div class="lz-review-code" onPointerUp={onPointerUp}>
                           <ReviewCodeView
                             class="lz-review-scroller"
@@ -1293,6 +1312,7 @@ export function ReviewPanel(
                             pool={highlightState().pool}
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
+                            onFindingSelect={findings.select}
                             onSectionSelect={(section) => {
                               beginNavigation()
                               if (untrack(() => view().target)) save({ target: null })
