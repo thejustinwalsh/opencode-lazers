@@ -15,7 +15,11 @@ export const AUTOMATA_SOURCES = {
   files: "automata.locationFiles",
 } as const
 
-type Scoped = { sessionID: string; projectDirectory?: string }
+type Scoped = {
+  sessionID?: string
+  projectDirectory?: string
+  projectDirectories?: readonly string[]
+}
 export type AutomataListFilter = Scoped & { archived?: boolean; id?: string }
 export type AutomataRunsFilter = Scoped & { automataID: string; runID?: string }
 export type AutomataLinksFilter = Scoped & { runID: string }
@@ -32,6 +36,7 @@ export type AutomataRevisionsFilter = Scoped & { artifactID: string; revision?: 
 /** One row per Automata with its newest run; the detail row adds the current configuration. */
 export const automataListColumns = {
   id: "text",
+  project_directory: "text",
   name: "text",
   kind: "text",
   state: "text",
@@ -53,6 +58,7 @@ export const automataDetailCold = {
 export const automataRunColumns = {
   seq: "int",
   id: "text",
+  project_directory: "text",
   trigger: "text",
   state: "text",
   due_at: "int",
@@ -86,6 +92,7 @@ export const automataRunCold = {
 
 export const automataLinkColumns = {
   seq: "int",
+  project_directory: "text",
   kind: "text",
   target_id: "text",
   label: "text",
@@ -99,6 +106,7 @@ export const automataLinkColumns = {
 export const automataArtifactColumns = {
   seq: "int",
   id: "text",
+  project_directory: "text",
   name: "text",
   media_type: "text",
   revision: "int",
@@ -111,6 +119,7 @@ export const automataArtifactColumns = {
 
 export const automataRevisionColumns = {
   seq: "int",
+  project_directory: "text",
   revision: "int",
   run_id: "text",
   note: "text",
@@ -120,9 +129,19 @@ export const automataRevisionColumns = {
 } as const satisfies Columns
 
 /** One stored piece of a revision's bytes, as hexadecimal text. */
-export const automataContentColumns = { ord: "int", hex: "text" } as const satisfies Columns
+export const automataContentColumns = {
+  ord: "int",
+  project_directory: "text",
+  artifact_id: "text",
+  revision: "int",
+  hex: "text",
+} as const satisfies Columns
 
-export const automataFileColumns = { seq: "int", path: "text" } as const satisfies Columns
+export const automataFileColumns = {
+  seq: "int",
+  project_directory: "text",
+  path: "text",
+} as const satisfies Columns
 
 export const automataRefs = {
   list: sourceRef<AutomataListFilter, typeof automataListColumns>({

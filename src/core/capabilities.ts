@@ -41,6 +41,11 @@ export class CapabilityHub<C extends object> {
     return this.providers.length
   }
 
+  /** Exact canonical OpenCode locations currently able to serve native calls. */
+  providerDirectories() {
+    return this.providers.map((provider) => provider.directory)
+  }
+
   register(directory: string, ctx: C) {
     const provider: Provider<C> = { id: Symbol(directory), directory: canonical(directory), ctx }
     this.providers.push(provider)

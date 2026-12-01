@@ -16,13 +16,16 @@ export const RADAR_SESSIONS_SOURCE = "radar.sessions"
  */
 export type RadarSessionsFilter = {
   projectDirectory: string
-  scope: RadarScope
+  scope?: RadarScope
+  /** Server-controlled cross-project scope, added only by the operator authorizer. */
+  projectDirectories?: readonly string[]
   sessionID?: string
   includeArchived?: boolean
 }
 
 export const radarSessionColumns = {
   id: "int",
+  project_directory: "text",
   session_id: "text",
   /** `architect` (agent architect), `worker` (a runner attempt's session) or `unmanaged`. */
   role: "text",

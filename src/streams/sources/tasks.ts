@@ -1,7 +1,7 @@
 import { bucketsForSelection } from "../../tasks/schedule/key.ts"
 import { LINEAGE_KEY_SQL } from "../../tasks/schedule/lineage.ts"
 import type { Bucket } from "../../tasks/schedule/schema.ts"
-import { defineSource, type StreamContext } from "../source.ts"
+import { defineSource, operatorDirectories, type StreamContext } from "../source.ts"
 import {
   TASK_SOURCES,
   taskActivityColumns,
@@ -54,7 +54,14 @@ import {
  * service's directory, and forces the session link in a session view.
  */
 
-async function scopeOf(filter: { scope?: TaskScope }, context: StreamContext): Promise<TaskScope> {
+type TaskReadScope = TaskScope | { kind: "operator"; projectDirectories: readonly string[] }
+
+async function scopeOf(
+  filter: { scope?: TaskScope },
+  context: StreamContext,
+): Promise<TaskReadScope> {
+  const projectDirectories = operatorDirectories(context)
+  if (projectDirectories) return { kind: "operator", projectDirectories }
   const scope = filter.scope
   if (!scope || (scope.kind !== "session" && scope.kind !== "project") || !scope.sessionID)
     throw new Error("A tasks read names its scope")
@@ -67,15 +74,28 @@ async function scopeOf(filter: { scope?: TaskScope }, context: StreamContext): P
  * project and, in a session view, is linked to the session. A task outside the scope lists nothing,
  * and `authorize` reads no row.
  */
-function taskInScope(column: string, input: { project?: string; session?: string }) {
+type ProjectFilter = { project?: string; projectDirectories?: readonly string[] }
+
+function projectFilter(column: string, input: ProjectFilter) {
+  if (input.projectDirectories === undefined)
+    return { clause: `${column} = ?`, params: [input.project ?? null] }
+  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
+  return {
+    clause: `${column} IN (${placeholders(input.projectDirectories)})`,
+    params: [...input.projectDirectories],
+  }
+}
+
+function taskInScope(column: string, input: ProjectFilter & { session?: string }) {
+  const project = projectFilter("t.project_directory", input)
   const linked =
     input.session !== undefined
       ? ` AND EXISTS (SELECT 1 FROM task_schedule_sessions s WHERE s.task_id=t.task_id AND s.lineage_key=${LINEAGE_KEY_SQL})`
       : ""
   return {
-    clause: `EXISTS (SELECT 1 FROM task_schedule t WHERE t.task_id=${column} AND t.project_directory=?${linked})`,
+    clause: `EXISTS (SELECT 1 FROM task_schedule t WHERE t.task_id=${column} AND ${project.clause}${linked})`,
     params: [
-      input.project ?? null,
+      ...project.params,
       ...(input.session !== undefined ? [input.session, input.session] : []),
     ],
   }
@@ -86,18 +106,31 @@ async function scopedChild(
   input: TaskChildFilter,
   context: StreamContext,
   named: string | undefined,
-) {
+): Promise<TaskChildFilter> {
   const scope = await scopeOf(input, context)
   if (!named) throw new Error("A tasks read names its task")
-  const { session: _caller, ...rest } = input as TaskChildFilter & { session?: string }
+  const {
+    session: _caller,
+    projectDirectories: _clientPaths,
+    project: _clientProject,
+    ...rest
+  } = input as TaskChildFilter & { session?: string }
   return {
     ...rest,
     project: context.projectDirectory,
-    ...(scope.kind === "session" ? { session: scope.sessionID } : {}),
+    ...(scope.kind === "operator"
+      ? { projectDirectories: scope.projectDirectories }
+      : scope.kind === "session"
+        ? { session: scope.sessionID }
+        : {}),
   }
 }
 
 const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(",")
+const tableProjectFilter = (column: string, input: ProjectFilter) => {
+  const scoped = projectFilter(column, input)
+  return { where: scoped.clause, params: scoped.params }
+}
 
 export const taskScheduleSource = defineSource({
   name: TASK_SOURCES.schedule,
@@ -113,31 +146,44 @@ export const taskScheduleSource = defineSource({
     // The old `sort: "schedule"`: one stored key holds all seven terms.
     schedule: [
       { column: "sort_key", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
     ],
     // The tasks of one plan, in plan order (the first step first).
     plan: [
       { column: "ordinal", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
     ],
     // The old `sort: "recent"`: newest first.
     recent: [
       { column: "seq", direction: "desc" },
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
     ],
   },
-  async authorize(input: TaskScheduleFilter, context) {
+  async authorize(input: TaskScheduleFilter, context): Promise<TaskScheduleFilter> {
     const scope = await scopeOf(input, context)
-    const { session: _caller, ...rest } = input
+    const {
+      session: _caller,
+      project: _clientProject,
+      projectDirectories: _clientPaths,
+      ...rest
+    } = input
     return {
       ...rest,
       project: context.projectDirectory,
-      ...(scope.kind === "session" ? { session: scope.sessionID } : {}),
+      ...(scope.kind === "operator"
+        ? { projectDirectories: scope.projectDirectories }
+        : scope.kind === "session"
+          ? { session: scope.sessionID }
+          : {}),
     }
   },
   filter(input: TaskScheduleFilter) {
-    const clauses = ["task_schedule.project_directory = ?"]
-    const params: (string | number | null)[] = [input.project]
+    const path = projectFilter("task_schedule.project_directory", input)
+    const clauses = [path.clause]
+    const params: (string | number | null)[] = [...path.params]
     if (input.taskID !== undefined) {
       clauses.push("task_schedule.task_id = ?")
       params.push(input.taskID)
@@ -181,6 +227,7 @@ export const taskScheduleSource = defineSource({
 export const taskDependenciesSource = defineSource({
   name: TASK_SOURCES.dependencies,
   table: `(SELECT e.parent_task_id AS parent_task_id, e.ord AS ord, e.child_task_id AS child_task_id,
+      p.project_directory AS project_directory,
       e.kind AS kind, e.child_reference AS child_reference, e.child_title AS child_title,
       e.child_state AS child_state, e.waiting AS waiting, e.child_plan_id AS child_plan_id,
       p.reference AS parent_reference, p.title AS parent_title,
@@ -199,6 +246,7 @@ export const taskDependenciesSource = defineSource({
   key: ["parent_task_id", "ord"],
   orders: {
     ord: [
+      { column: "project_directory", direction: "asc" },
       { column: "parent_task_id", direction: "asc" },
       { column: "ord", direction: "asc" },
     ],
@@ -235,21 +283,32 @@ export const taskPlansSource = defineSource({
     schedule: [
       { column: "priority_key", direction: "asc" },
       { column: "seq", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "plan_id", direction: "asc" },
     ],
   },
   async authorize(input: TaskPlansFilter, context) {
     const scope = await scopeOf(input, context)
-    const { session: _caller, ...rest } = input
+    const {
+      session: _caller,
+      project: _clientProject,
+      projectDirectories: _clientPaths,
+      ...rest
+    } = input
     return {
       ...rest,
       project: context.projectDirectory,
-      ...(scope.kind === "session" ? { session: scope.sessionID } : {}),
+      ...(scope.kind === "operator"
+        ? { projectDirectories: scope.projectDirectories }
+        : scope.kind === "session"
+          ? { session: scope.sessionID }
+          : {}),
     }
   },
   filter(input: TaskPlansFilter) {
-    const clauses = ["task_schedule_plans.project_directory = ?"]
-    const params: (string | number | null)[] = [input.project]
+    const project = projectFilter("task_schedule_plans.project_directory", input)
+    const clauses = [project.clause]
+    const params: (string | number | null)[] = [...project.params]
     if (input.planID !== undefined) {
       clauses.push("task_schedule_plans.plan_id = ?")
       params.push(input.planID)
@@ -278,13 +337,15 @@ export const taskPlansSource = defineSource({
 /** The reservations holding one queued task back, with the blocker's reference. */
 defineSource({
   name: TASK_SOURCES.blockers,
-  table: `(SELECT b.task_id AS task_id, b.blocker_task_id AS blocker_task_id,
-      t.reference AS reference, t.title AS title
-    FROM task_schedule_blockers b LEFT JOIN task_schedule t ON t.task_id=b.blocker_task_id) AS task_schedule_blockers`,
+  table: `(SELECT b.task_id AS task_id, p.project_directory AS project_directory,
+      b.blocker_task_id AS blocker_task_id, t.reference AS reference, t.title AS title
+    FROM task_schedule_blockers b LEFT JOIN task_schedule t ON t.task_id=b.blocker_task_id
+      LEFT JOIN task_schedule p ON p.task_id=b.task_id) AS task_schedule_blockers`,
   tables: ["task_schedule_blockers", "task_schedule"],
   key: ["task_id", "blocker_task_id"],
   orders: {
     blocker: [
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
       { column: "blocker_task_id", direction: "asc" },
     ],
@@ -303,10 +364,15 @@ defineSource({
 /** The prerequisite plans one task still waits on. */
 export const taskWaitsSource = defineSource({
   name: TASK_SOURCES.waits,
-  table: "task_schedule_waits",
+  table: `(SELECT w.task_id AS task_id, w.ord AS ord, w.plan_id AS plan_id,
+      w.title AS title, w.state AS state, w.version AS version, w.reason AS reason,
+      t.project_directory AS project_directory
+    FROM task_schedule_waits w JOIN task_schedule t ON t.task_id=w.task_id) AS task_schedule_waits`,
+  tables: ["task_schedule_waits", "task_schedule"],
   key: ["task_id", "ord"],
   orders: {
     ord: [
+      { column: "project_directory", direction: "asc" },
       { column: "task_id", direction: "asc" },
       { column: "ord", direction: "asc" },
     ],
@@ -335,13 +401,15 @@ export const taskBucketCountsSource = defineSource({
   },
   async authorize(input: TaskCountsFilter, context) {
     const scope = await scopeOf(input, context)
-    if (scope.kind !== "project") throw new Error("Session views read the session counts")
-    return { ...input, project: context.projectDirectory }
+    if (scope.kind === "session") throw new Error("Session views read the session counts")
+    const { project: _clientProject, projectDirectories: _clientPaths, ...rest } = input
+    return {
+      ...rest,
+      project: context.projectDirectory,
+      ...(scope.kind === "operator" ? { projectDirectories: scope.projectDirectories } : {}),
+    }
   },
-  filter: (input: TaskCountsFilter) => ({
-    where: "project_directory = ?",
-    params: [input.project],
-  }),
+  filter: (input: TaskCountsFilter) => tableProjectFilter("project_directory", input),
   columns: taskBucketCountColumns,
 })
 
@@ -378,27 +446,42 @@ defineSource({
   key: ["project_directory"],
   orders: { project: [{ column: "project_directory", direction: "asc" }] },
   async authorize(input: TaskIndexFilter, context) {
-    await scopeOf(input, context)
-    return { ...input, project: context.projectDirectory }
+    const scope = await scopeOf(input, context)
+    const { project: _clientProject, projectDirectories: _clientPaths, ...rest } = input
+    return {
+      ...rest,
+      project: context.projectDirectory,
+      ...(scope.kind === "operator" ? { projectDirectories: scope.projectDirectories } : {}),
+    }
   },
-  filter: (input: TaskIndexFilter) => ({
-    where: "project_directory = ?",
-    params: [input.project],
-  }),
+  filter: (input: TaskIndexFilter) => tableProjectFilter("project_directory", input),
   columns: taskIndexColumns,
 })
 
 /** A session view forces the session link; the project is always the service's. */
-async function scopedTo<T extends { scope?: TaskScope; session?: string; project?: string }>(
-  input: T,
-  context: StreamContext,
-): Promise<T> {
+async function scopedTo<
+  T extends {
+    scope?: TaskScope
+    session?: string
+    project?: string
+    projectDirectories?: readonly string[]
+  },
+>(input: T, context: StreamContext): Promise<T> {
   const scope = await scopeOf(input, context)
-  const { session: _caller, ...rest } = input
+  const {
+    session: _caller,
+    project: _clientProject,
+    projectDirectories: _clientPaths,
+    ...rest
+  } = input
   return {
     ...rest,
     project: context.projectDirectory,
-    ...(scope.kind === "session" ? { session: scope.sessionID } : {}),
+    ...(scope.kind === "operator"
+      ? { projectDirectories: scope.projectDirectories }
+      : scope.kind === "session"
+        ? { session: scope.sessionID }
+        : {}),
   } as T
 }
 
@@ -426,11 +509,17 @@ defineSource({
     "task_schedule_lineage",
   ],
   key: ["task_id"],
-  orders: { task: [{ column: "task_id", direction: "asc" }] },
+  orders: {
+    task: [
+      { column: "project_directory", direction: "asc" },
+      { column: "task_id", direction: "asc" },
+    ],
+  },
   authorize: (input: TaskDetailFilter, context) => scopedTo(input, context),
   filter(input: TaskDetailFilter) {
-    const clauses = ["task_detail.project_directory = ?"]
-    const params: (string | number | null)[] = [input.project ?? null]
+    const project = projectFilter("task_detail.project_directory", input)
+    const clauses = [project.clause]
+    const params: (string | number | null)[] = [...project.params]
     if (input.task === undefined && input.reference === undefined)
       throw new Error("A task detail read names its task")
     if (input.task !== undefined) {
@@ -460,7 +549,8 @@ defineSource({
 /** The attempts of a task in its plan, oldest first (`RunnerStore.attempts` order). */
 defineSource({
   name: TASK_SOURCES.attempts,
-  table: `(SELECT a.id AS id, a.plan_id AS plan_id, a.task_id AS task_id, a.number AS number,
+  table: `(SELECT a.id AS id, a.project_directory AS project_directory,
+      a.plan_id AS plan_id, a.task_id AS task_id, a.number AS number,
       a.state AS state, a.started_at AS started_at, a.artifact AS artifact,
       a.token_count AS token_count, a.tool_count AS tool_count, a.session_id AS session_id,
       CASE WHEN json_valid(a.policy) THEN json_extract(a.policy,'$.takeover') IS NOT NULL ELSE 0 END AS takeover,
@@ -473,6 +563,7 @@ defineSource({
     started: [
       { column: "started_at", direction: "asc" },
       { column: "number", direction: "asc" },
+      { column: "project_directory", direction: "asc" },
       { column: "id", direction: "asc" },
     ],
   },
@@ -495,16 +586,17 @@ const activityTable = `(SELECT e.id AS id, e.project_directory AS project_direct
 
 function activityFilter(input: TaskActivityFilter) {
   const scoped = taskInScope("task_activity.task_id", input)
+  const project = projectFilter("task_activity.project_directory", input)
   // `+plan_id`: the task's own index (`task_events_task`) bounds the read to its rows; the plan
   // index would read every event of the plan.
   const clauses = [
-    "task_activity.project_directory = ?",
+    project.clause,
     "task_activity.task_id = ?",
     "+task_activity.plan_id = ?",
     scoped.clause,
   ]
   const params: (string | number | null)[] = [
-    input.project ?? null,
+    ...project.params,
     input.task!,
     input.plan ?? null,
     ...scoped.params,
@@ -516,7 +608,10 @@ function activityFilter(input: TaskActivityFilter) {
   return { where: clauses.join(" AND "), params }
 }
 const activityOrders = {
-  transition: [{ column: "transition_id", direction: "asc" }],
+  transition: [
+    { column: "project_directory", direction: "asc" },
+    { column: "transition_id", direction: "asc" },
+  ],
 } as const
 
 /**
@@ -565,14 +660,20 @@ defineSource({
   ],
   key: ["seq"],
   orders: {
-    calls: [{ column: "seq", direction: "asc" }],
-    recent: [{ column: "seq", direction: "desc" }],
+    calls: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "asc" },
+    ],
+    recent: [
+      { column: "project_directory", direction: "asc" },
+      { column: "seq", direction: "desc" },
+    ],
   },
   authorize: (input: TaskAttemptCallsFilter, context) => scopedChild(input, context, input.task),
   filter(input: TaskAttemptCallsFilter) {
     const scoped = taskInScope("a.task_id", input)
     const clauses = [
-      "runner_progress_display.project_directory = ?",
+      projectFilter("runner_progress_display.project_directory", input).clause,
       "runner_progress_display.attempt_id = ?",
       "runner_progress_display.session_id = ?",
       `EXISTS (SELECT 1 FROM runner_attempts a WHERE a.id=runner_progress_display.attempt_id AND a.task_id=? AND ${scoped.clause})`,
@@ -586,7 +687,7 @@ defineSource({
     return {
       where: clauses.join(" AND "),
       params: [
-        input.project ?? null,
+        ...projectFilter("runner_progress_display.project_directory", input).params,
         input.attempt ?? null,
         input.sessionID ?? null,
         input.task ?? null,
@@ -630,15 +731,18 @@ defineSource({
     "task_schedule_lineage",
   ],
   key: ["task_id"],
-  orders: { task: [{ column: "task_id", direction: "asc" }] },
+  orders: {
+    task: [
+      { column: "project_directory", direction: "asc" },
+      { column: "task_id", direction: "asc" },
+    ],
+  },
   authorize: (input: TaskCurrentActivityFilter, context) => scopedTo(input, context),
   filter(input: TaskCurrentActivityFilter) {
     // `+project_directory`: the rows come by task id (unique), never by a scan of the project.
-    const clauses = [
-      "+task_current.project_directory = ?",
-      `task_current.task_id IN (${placeholders(input.tasks)})`,
-    ]
-    const params: (string | number | null)[] = [input.project ?? null, ...input.tasks]
+    const project = projectFilter("+task_current.project_directory", input)
+    const clauses = [project.clause, `task_current.task_id IN (${placeholders(input.tasks)})`]
+    const params: (string | number | null)[] = [...project.params, ...input.tasks]
     if (input.session !== undefined) {
       clauses.push(
         `EXISTS (SELECT 1 FROM task_schedule_sessions s WHERE s.task_id=task_current.task_id AND s.lineage_key=${LINEAGE_KEY_SQL})`,

@@ -18,7 +18,11 @@ export const MODELS_SOURCES = {
 } as const
 
 /** Every Models filter: the project is set by the service, whatever the caller sends. */
-type Scoped = { projectDirectory: string; sessionID: string }
+type Scoped = {
+  projectDirectory: string
+  sessionID?: string
+  projectDirectories?: readonly string[]
+}
 
 /** A project's comparison candidates; the picker reads `enabled: true`. */
 export type ModelCandidatesFilter = Scoped & {
@@ -29,6 +33,7 @@ export type ModelCandidatesFilter = Scoped & {
 
 const candidateColumns = {
   id: "int",
+  project_directory: "text",
   candidate_id: "text",
   provider_id: "text",
   model_id: "text",
@@ -67,23 +72,31 @@ type DecisionViewSelection = {
   taskID?: string | null
 }
 type ViewScoped = Scoped & { view: DecisionViewSelection; viewID?: number }
-export type ModelViewFilter = ViewScoped
-export type ModelCatalogFilter = ViewScoped
-export type ModelPointsFilter = ViewScoped
+type OperatorViews = { projectDirectory: string; viewID: number }
+type ViewScopedInternal = ViewScoped & {
+  /** Existing stored views selected without opening or computing a Models cohort. */
+  viewIDs?: readonly OperatorViews[]
+  /** Operator reads do not hold a DecisionViews lease because they never opened the view. */
+  operatorRead?: boolean
+}
+export type ModelViewFilter = ViewScopedInternal
+export type ModelCatalogFilter = ViewScopedInternal
+export type ModelPointsFilter = ViewScopedInternal
 /**
  * `taskID` reads only that task's contributors, `exceptTaskID` all others: the pane shows the
  * selected task's first, then the rest, each in the inspection's order.
  */
-export type ModelContributorsFilter = ViewScoped & {
+export type ModelContributorsFilter = ViewScopedInternal & {
   configurationID: string
   taskID?: string
   exceptTaskID?: string
 }
-export type ModelBenchmarkFilter = ViewScoped
+export type ModelBenchmarkFilter = ViewScopedInternal
 
 /** The view's state: `backfilling` until its first build is written (shown as building), then `ready`. */
 export const modelViewColumns = {
   id: "int",
+  project_directory: "text",
   state: "text",
   entry_count: "int",
   point_count: "int",
@@ -107,6 +120,8 @@ export const modelViewDetail = {
 /** A ranked catalog row; `price_source` is the source of the price taken, null when unpriced. */
 export const modelCatalogColumns = {
   id: "int",
+  project_directory: "text",
+  view_id: "int",
   rank: "int",
   entry_key: "text",
   label: "text",
@@ -131,6 +146,8 @@ export const modelCatalogColumns = {
  */
 export const modelPointColumns = {
   id: "int",
+  project_directory: "text",
+  view_id: "int",
   ord: "int",
   reference_ord: "int",
   configuration_id: "text",
@@ -152,6 +169,8 @@ export const modelPointColumns = {
 /** A Benchmark chart row: `point` (scored and priced) or `gap` (left off, with its reason). */
 export const modelBenchmarkColumns = {
   id: "int",
+  project_directory: "text",
+  view_id: "int",
   ord: "int",
   kind: "text",
   label: "text",
@@ -163,6 +182,8 @@ export const modelBenchmarkColumns = {
 /** A configuration's contributors in the inspection's order (no task selected). */
 export const modelContributorColumns = {
   id: "int",
+  project_directory: "text",
+  view_id: "int",
   ord: "int",
   task_id: "text",
   detail: "json",
@@ -174,6 +195,7 @@ export type ModelAssignmentsFilter = Scoped & { taskID?: string | null; agentID?
 /** One layer row (`model_assignment_view`): a mapping record, or an agent's host fact. */
 export const modelAssignmentColumns = {
   id: "int",
+  project_directory: "text",
   layer: "text",
   task_id: "text",
   subject: "text",

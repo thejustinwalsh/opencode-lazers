@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
+import { OperatorScopeSchema, OperatorTargetSchema } from "../projects/operator-contract.ts"
 
 /**
  * One RPC namespace for every stream source. Plugin RPC is JSON over HTTP (`rpc.call` carries
@@ -56,6 +57,27 @@ export const Streams = Rpc.define({
       output: StreamFrame,
       errors: { stream_failed: z.strictObject({ stream: Id }) },
     },
+    /** Explicit server-client operator path; the server resolves the target against its registry. */
+    openOperator: {
+      input: z.strictObject({
+        stream: Id,
+        source: z.string().min(1).max(200),
+        filter: z.unknown(),
+        order: z.string().min(1).max(200),
+        window: z.int().min(1),
+        target: OperatorTargetSchema,
+        anchor: StreamAnchor.optional(),
+      }),
+      output: StreamFrame,
+      errors: { stream_failed: z.strictObject({ stream: Id }) },
+    },
+    operatorScope: {
+      input: z.strictObject({ target: OperatorTargetSchema.optional() }),
+      output: OperatorScopeSchema,
+      errors: {
+        operator_scope_failed: z.strictObject({ reason: z.string() }),
+      },
+    },
     slide: {
       input: z.strictObject({ stream: Id, delta: z.int() }),
       output: StreamFrame,
@@ -69,7 +91,7 @@ export const Streams = Rpc.define({
     read: {
       input: z.strictObject({ stream: Id }),
       output: StreamFrame,
-      errors: { unknown_stream: UnknownStream },
+      errors: { unknown_stream: UnknownStream, stream_failed: UnknownStream },
     },
     touch: {
       input: z.strictObject({ stream: Id }),

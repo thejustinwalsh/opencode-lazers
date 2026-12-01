@@ -21,16 +21,23 @@ export const RADAR_FLOW_SOURCES = {
 } as const
 
 /** One session's steps. A session view reads its own session and that session's children. */
-export type RadarStepsFilter = { projectDirectory: string; scope: RadarScope; sessionID: string }
+export type RadarStepsFilter = {
+  projectDirectory: string
+  projectDirectories?: readonly string[]
+  scope?: RadarScope
+  sessionID: string
+}
 /** The read state of these sessions; a session view reads its own and its children's. */
 export type RadarTranscriptsFilter = {
   projectDirectory: string
-  scope: RadarScope
+  projectDirectories?: readonly string[]
+  scope?: RadarScope
   sessionIDs: string[]
 }
 
 export const radarStepColumns = {
   id: "int",
+  project_directory: "text",
   session_id: "text",
   message_id: "text",
   /** The message's position in the whole transcript: the order key. */
@@ -55,6 +62,7 @@ export const radarStepColumns = {
 
 export const radarTranscriptColumns = {
   id: "int",
+  project_directory: "text",
   session_id: "text",
   /** `not-read` until a pass reaches the end of the transcript, then `available`. */
   read_state: "text",
