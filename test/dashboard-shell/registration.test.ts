@@ -3,7 +3,7 @@ import { build } from "vite"
 import solid from "vite-plugin-solid"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Window } from "happy-dom"
-import { previewFlow } from "../../src/dashboard/preview.ts"
+import { previewFlow } from "./preview.ts"
 import { writeFrame } from "../../src/streams/frame.ts"
 import type { StreamFrame } from "../../src/streams/contract.ts"
 

@@ -32,7 +32,7 @@ export function DashboardSplitLayout(props: {
   onCleanup(endDrag)
 
   return (
-    <div class="lazers-dashboard">
+    <div class="lazers-dashboard lazers-dashboard-dialog">
       <div
         class="lazers-dashboard-split"
         ref={(element) => {

@@ -1,9 +1,7 @@
 import { Show, createMemo, on, onCleanup } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { createDashboardContext, type DashboardContext } from "../dashboard/context.ts"
+import type { DashboardContext } from "../dashboard/context.ts"
 import type { OperatorScope, OperatorTarget } from "../projects/operator-contract.ts"
-import { Streams } from "../streams/contract.ts"
-import { rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import type { LinkTarget } from "./navigation.ts"
 import { AutomataBody } from "./panel.tsx"
 import type { AutomataUi, Connection } from "./panel-shared.tsx"
@@ -33,22 +31,6 @@ type Options = {
   createTarget(): ProjectTarget | undefined
   openSession(sessionID: string, directory: string | undefined, signal: AbortSignal): void
   openLink(target: LinkTarget, signal: AbortSignal): void
-}
-
-function transport(client: Source["client"], target: OperatorTarget, signal: AbortSignal) {
-  const rpc = client.rpc(Streams)
-  return rpcStreamsTransport(
-    () => ({
-      open: (input, options) => rpc.openOperator({ ...input, target }, options),
-      slide: rpc.slide,
-      seek: rpc.seek,
-      read: rpc.read,
-      touch: rpc.touch,
-      close: rpc.close,
-      events: rpc.events as unknown as StreamsRpc["events"],
-    }),
-    signal,
-  )
 }
 
 /** The same Automata body, with explicit project scope, activity and Dashboard navigation. */
@@ -98,7 +80,7 @@ function DashboardAutomataBody(props: { options: Options; source: Source }) {
       get transport() {
         const signal = activity()
         if (opened?.signal !== signal)
-          opened = { signal, transport: transport(source.client, target, signal) }
+          opened = { signal, transport: options.dashboard.sources.transport(target, signal) }
         return opened.transport
       },
       active: options.active,
@@ -107,18 +89,17 @@ function DashboardAutomataBody(props: { options: Options; source: Source }) {
         ? async (run) => {
             const signal = activity()
             signal.throwIfAborted()
-            const dashboard = createDashboardContext({
-              client: () => unwrap(options.client()),
+            return options.dashboard.navigation.withOwner(
+              owner,
+              async (client, at) => {
+                if (client !== source.client)
+                  throw new Error("The Automata server connection changed.")
+                const result = await run(client, { operator: owner }, at)
+                signal.throwIfAborted()
+                return result
+              },
               signal,
-              preferences: options.dashboard.preferences.value(),
-            })
-            return dashboard.navigation.withOwner(owner, async (client, at) => {
-              if (client !== source.client)
-                throw new Error("The Automata server connection changed.")
-              const result = await run(client, { operator: owner }, at)
-              signal.throwIfAborted()
-              return result
-            })
+            )
           }
         : undefined,
     }

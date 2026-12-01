@@ -6,15 +6,15 @@ registration and content. The dialog host is a stub. This checks Chromium layout
 and Dashboard wiring, not regular OpenCode Desktop, native focus management or
 the active GUI bundle.
 
-`after-*.png` captures the reviewed layout. `reconstructed-before-*.png` uses
+`after-*.png` captures the earlier asymmetric layout. `reconstructed-before-*.png` uses
 the complete Dashboard CSS from `11c3e4ed` and the previous header copy in the
 same fixture, not a recording of the baseline Desktop. The 360×400 capture shows
 the starting scroll position; the probe also scrolls to Tasks, reveals and
 checks the inspector and its toggle, then scrolls back to Radar. Close remains
 reachable. The 1280×800 probe narrows and then shortens the same open dialog.
 The fixture includes a visible 64px header-shaped reservation, not the actual
-Desktop chrome. Dashboard starts at 80px, with 16px side and bottom margins;
-the probe checks clearance and fill at each viewport and during resize.
+Desktop chrome. Dashboard overlays it with equal 16px margins; the probe checks
+the four insets and fill at each viewport and during resize.
 The 800×400 probe checks mirrored pane placement and arrow keys in RTL, then
 shortens the wide dialog to 240px to check that the inspector remains reachable
 through user-scrollable regions.

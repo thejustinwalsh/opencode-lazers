@@ -10,12 +10,17 @@ const result = await build({
   plugins: [solid()],
   logLevel: "error",
   resolve: { conditions: ["module", "browser", "development|production"] },
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    __LAZERS_RADAR_WORKER_SOURCE__: '""',
+  },
   build: {
     write: false,
     minify: false,
     lib: {
-      entry: fileURLToPath(new URL("./render-entry.tsx", import.meta.url)),
+      entry: process.argv.includes("--live")
+        ? fileURLToPath(new URL("../dashboard-ui/browser-entry.tsx", import.meta.url))
+        : fileURLToPath(new URL("./render-entry.tsx", import.meta.url)),
       name: "Probe",
       formats: ["iife"],
     },
