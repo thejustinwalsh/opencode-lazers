@@ -72,12 +72,9 @@ type DecisionViewSelection = {
   taskID?: string | null
 }
 type ViewScoped = Scoped & { view: DecisionViewSelection; viewID?: number }
-type OperatorViews = { projectDirectory: string; viewID: number }
 type ViewScopedInternal = ViewScoped & {
-  /** Existing stored views selected without opening or computing a Models cohort. */
-  viewIDs?: readonly OperatorViews[]
-  /** Operator reads do not hold a DecisionViews lease because they never opened the view. */
-  operatorRead?: boolean
+  /** Server-derived request identity. Operator reads never open or hold a DecisionViews lease. */
+  operatorViewKey?: string
 }
 export type ModelViewFilter = ViewScopedInternal
 export type ModelCatalogFilter = ViewScopedInternal

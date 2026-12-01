@@ -1,5 +1,6 @@
 import { Contract } from "@opencode/plugin/gui"
 import type { OpenCodeClient } from "@opencode/client/promise"
+import { createMemo } from "solid-js"
 import type { FlowSelection } from "../radar/flow-model.ts"
 import type { OperatorProject, OperatorScope, OperatorTarget } from "../projects/operator-access.ts"
 import { Streams, type StreamAnchorInput, type StreamFrame } from "../streams/contract.ts"
@@ -88,6 +89,11 @@ export type DashboardContext = {
     ): OperatorTarget & {
       kind: "project"
     }
+    /** A link may be stored under a run in one project and navigate to another. */
+    targetForLink(
+      scope: OperatorScope,
+      row: Record<string, unknown>,
+    ): OperatorTarget & { kind: "project" }
     /** Route an existing server operation to a loaded checkout; unloaded targets are never booted. */
     withOwner<T>(
       target: OperatorTarget & { kind: "project" },
@@ -103,7 +109,13 @@ export function dashboardTargetForRow(
   scope: OperatorScope,
   row: Record<string, unknown>,
 ): OperatorTarget & { kind: "project" } {
-  const directory = row.project_directory
+  return targetForDirectory(scope, row.project_directory)
+}
+
+function targetForDirectory(
+  scope: OperatorScope,
+  directory: unknown,
+): OperatorTarget & { kind: "project" } {
   if (typeof directory !== "string" || !scope.directories.includes(directory))
     throw new Error("That row is outside the registered Dashboard scope.")
   const project = scope.coverage.projects.find((candidate) =>
@@ -118,27 +130,46 @@ export function createDashboardContext(input: {
   signal: AbortSignal
   preferences: DashboardPreferences
 }): DashboardContext {
-  const rpc = () => input.client().rpc(Streams) as unknown as DashboardStreamsRpc
-  const scope = async (target: OperatorTarget = { kind: "all" }) =>
-    rpc().operatorScope({ target }, { signal: input.signal })
-  const transport = (target: OperatorTarget) =>
-    rpcStreamsTransport(() => {
-      const server = rpc()
-      return {
+  const rpc = (client: OpenCodeClient) => client.rpc(Streams) as unknown as DashboardStreamsRpc
+  const assertCurrent = (client: OpenCodeClient) => {
+    if (input.client() !== client) throw new Error("The server connection changed.")
+    input.signal.throwIfAborted()
+  }
+  const scope = async (target: OperatorTarget = { kind: "all" }, client = input.client()) => {
+    const current = await rpc(client).operatorScope({ target }, { signal: input.signal })
+    assertCurrent(client)
+    return current
+  }
+  const transport = (target: OperatorTarget, client: OpenCodeClient) => {
+    const server = rpc(client)
+    return rpcStreamsTransport(
+      () => ({
         ...server,
         open: (request, options) => server.openOperator({ ...request, target }, options),
-      } as StreamsRpc
-    }, input.signal)
-  const read = <F, C extends Columns>(
+      }),
+      input.signal,
+    )
+  }
+  const read = async <F, C extends Columns>(
     target: OperatorTarget,
     source: SourceRef<F, C>,
     options: GuiStreamOptions<F>,
-  ) => readWindow(transport(target), source, options)
+  ) => {
+    const client = input.client()
+    const rows = await readWindow(transport(target, client), source, options)
+    assertCurrent(client)
+    return rows
+  }
   const stream = <F, C extends Columns>(
     target: OperatorTarget,
     source: SourceRef<F, C>,
     options: () => GuiStreamOptions<F>,
-  ) => createStream(transport(target), source, options)
+  ) =>
+    createStream(
+      createMemo(() => transport(target, input.client())),
+      source,
+      options,
+    )
   const activityOptions = (task: string, plan: string, window = 40) => ({
     filter: { task, plan },
     order: "transition",
@@ -160,7 +191,7 @@ export function createDashboardContext(input: {
   }
 
   return {
-    scope,
+    scope: (target) => scope(target),
     sources: {
       stream,
       read,
@@ -177,15 +208,12 @@ export function createDashboardContext(input: {
     },
     navigation: {
       targetForRow,
+      targetForLink: (scope, row) => targetForDirectory(scope, row.owner_directory),
       owner,
       withOwner: async (target, operation) => {
         const client = input.client()
-        const current = await (client.rpc(Streams) as unknown as DashboardStreamsRpc).operatorScope(
-          { target },
-          { signal: input.signal },
-        )
-        if (input.client() !== client)
-          throw new Error("The server connection changed while resolving this project.")
+        const current = await scope(target, client)
+        assertCurrent(client)
         const project = owner(current, target)
         const loaded = project.checkouts.filter((checkout) => checkout.loaded)
         const directory =
@@ -198,7 +226,6 @@ export function createDashboardContext(input: {
           )
         const selected = project.checkouts.find((checkout) => checkout.directory === directory)
         if (!selected?.loaded) throw new Error("That project checkout is not loaded.")
-        input.signal.throwIfAborted()
         return operation(client, {
           signal: input.signal,
           location: { directory },

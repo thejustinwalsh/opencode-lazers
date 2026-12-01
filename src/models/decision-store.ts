@@ -106,7 +106,7 @@ export function ensureDecisionViewSchema(shared: SharedConnection) {
 }
 
 /** The stable key of a request: the filters, basis and task, in one order. */
-const decisionViewKey = (request: DecisionViewRequest) =>
+export const decisionViewKey = (request: DecisionViewRequest) =>
   JSON.stringify([
     request.filters.persona,
     request.filters.taskKind,

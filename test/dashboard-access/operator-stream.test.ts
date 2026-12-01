@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDashboardContext, dashboardTargetForRow } from "../../src/dashboard/context.ts"
+import { openDecisionView } from "../../src/models/decision-store.ts"
 import {
   modelBenchmarkSource,
   modelCatalogSource,
@@ -25,6 +26,7 @@ import type { SQLQueryBindings } from "bun:sqlite"
 import { findSource, streamColumns, type StreamContext } from "../../src/streams/source.ts"
 import { taskScheduleSource } from "../../src/streams/sources/tasks.ts"
 import { taskScheduleRef } from "../../src/streams/sources/tasks-ref.ts"
+import { radarJournalSource } from "../../src/streams/sources/radar.ts"
 import {
   acquireCore,
   loadedProjectDirectories,
@@ -381,6 +383,188 @@ test("Dashboard owner commands reject a server replacement during scope resoluti
   expect(commands).toBe(0)
 })
 
+test("Dashboard discards a delayed source result and releases its lease on the original connection", async () => {
+  const { service } = makeService()
+  const closedOn: string[] = []
+  let releaseOpen!: () => void
+  const delayed = new Promise<void>((resolve) => {
+    releaseOpen = resolve
+  })
+  const clientA = {
+    rpc: () => ({
+      openOperator: async (input: Parameters<typeof service.openOperator>[0]) => {
+        const frame = await service.openOperator(input, { kind: "all" })
+        await delayed
+        return frame
+      },
+      close: (input: { stream: string }) => {
+        closedOn.push("original")
+        return service.close(input)
+      },
+    }),
+  }
+  const clientB = {
+    rpc: () => ({ close: () => closedOn.push("replacement") }),
+  }
+  let activeClient: object = clientA
+  const binding = createDashboardContext({
+    client: () => activeClient as never,
+    signal: new AbortController().signal,
+    preferences: { split: 55, selected: "", detailOpen: false, detailSize: 0.4, flow: null },
+  })
+  const read = binding.sources.read({ kind: "all" }, taskScheduleRef, {
+    filter: { project: "" },
+    order: "schedule",
+    window: 1,
+  })
+  activeClient = clientB
+  releaseOpen()
+  try {
+    await expect(read).rejects.toThrow("server connection changed")
+    expect(closedOn).toEqual(["original"])
+    expect(service.size).toBe(0)
+  } finally {
+    service.dispose()
+  }
+})
+
+test("Dashboard discards scope resolved by a replaced connection", async () => {
+  let complete!: (scope: ReturnType<typeof resolveOperatorScope>) => void
+  const delayed = new Promise<ReturnType<typeof resolveOperatorScope>>((resolve) => {
+    complete = resolve
+  })
+  let client = { rpc: () => ({ operatorScope: () => delayed }) }
+  const binding = createDashboardContext({
+    client: () => client as never,
+    signal: new AbortController().signal,
+    preferences: { split: 55, selected: "", detailOpen: false, detailSize: 0.4, flow: null },
+  })
+  const scope = binding.scope()
+  client = {
+    rpc: () => ({ operatorScope: () => Promise.resolve(resolveOperatorScope(repository)) }),
+  }
+  complete(resolveOperatorScope(repository))
+  await expect(scope).rejects.toThrow("server connection changed")
+  await expect(binding.scope()).resolves.toMatchObject({ target: { kind: "all" } })
+})
+
+test("operator Radar journal starts at the newest change across projects", async () => {
+  db.exec(`CREATE TABLE recovery_progress_facts(
+    change_id INTEGER PRIMARY KEY, project_directory TEXT, session_id TEXT, attempt_id TEXT,
+    source_seq INTEGER, source_kind TEXT, change_kind TEXT, status TEXT, source_at INTEGER)`)
+  const insert = db.query(
+    "INSERT INTO recovery_progress_facts(change_id,project_directory) VALUES(?,?)",
+  )
+  for (let id = 1; id <= 41; id++) insert.run(id, directoryFor("alpha"))
+  insert.run(42, directoryFor("beta"))
+  insert.run(43, "/not-registered")
+  const { service } = makeService()
+  try {
+    const frame = await service.openOperator(
+      {
+        stream: "journal",
+        source: radarJournalSource.name,
+        filter: {},
+        order: "recent",
+        window: 40,
+      },
+      { kind: "all" },
+    )
+    const { rows, header } = decode(frame, 40, radarJournalSource)
+    expect(rows.map((row) => row.change_id)).toEqual(Array.from({ length: 40 }, (_, i) => 42 - i))
+    expect(header.after).toBe("more")
+  } finally {
+    service.dispose()
+  }
+})
+
+test("Dashboard routes an Automata link by target owner, not its stored run project", async () => {
+  const scope = resolveOperatorScope(repository)
+  const binding = createDashboardContext({
+    client: () => ({}) as never,
+    signal: new AbortController().signal,
+    preferences: { split: 55, selected: "", detailOpen: false, detailSize: 0.4, flow: null },
+  })
+  const row = { project_directory: directoryFor("alpha"), owner_directory: directoryFor("beta") }
+  expect(binding.navigation.targetForRow(scope, row).key).toBe("alpha")
+  expect(binding.navigation.targetForLink(scope, row)).toEqual({
+    kind: "project",
+    key: "beta",
+    directory: row.owner_directory,
+  })
+  expect(() =>
+    binding.navigation.targetForLink(scope, { ...row, owner_directory: "/not-registered" }),
+  ).toThrow("outside the registered Dashboard scope")
+})
+
+test("operator Models windows pick up matching views materialized after open", async () => {
+  const { service } = makeService()
+  const request = {
+    filters: { persona: null, taskKind: null, period: { from: null, to: null } },
+    basis: null,
+    taskID: null,
+  }
+  const stream = "late-model-view"
+  const catalog = "late-model-catalog"
+  const catalogNames = Object.entries(modelCatalogSource.columns).filter(
+    ([name]) => name !== "project_directory",
+  )
+  db.exec(`CREATE TABLE model_catalog_entries(
+    ${catalogNames.map(([name, kind]) => `${name} ${sqliteType(kind)}`).join(",")}
+  )`)
+  try {
+    const frame = await service.openOperator(
+      {
+        stream,
+        source: modelViewSource.name,
+        filter: { view: request },
+        order: "key",
+        window: 1,
+      },
+      { kind: "all" },
+    )
+    expect(decode(frame, 1, modelViewSource).rows).toHaveLength(0)
+    const catalogFrame = await service.openOperator(
+      {
+        stream: catalog,
+        source: modelCatalogSource.name,
+        filter: { view: request },
+        order: "rank",
+        window: 1,
+      },
+      { kind: "all" },
+    )
+    expect(decode(catalogFrame, 1, modelCatalogSource).rows).toHaveLength(0)
+    const view = openDecisionView(db, directoryFor("beta"), request, 10)
+    const insertEntry = db.query("INSERT INTO model_catalog_entries(view_id,id,rank) VALUES(?,?,1)")
+    insertEntry.run(view.id, 2)
+    pool.revision(1, ["model_decision_views"])
+    const next = await service.seek({ stream, anchor: "head" })
+    expect(decode(next, 1, modelViewSource).rows.map((row) => row.project_directory)).toEqual([
+      directoryFor("beta"),
+    ])
+    const entry = await service.seek({ stream: catalog, anchor: "head" })
+    expect(decode(entry, 1, modelCatalogSource).rows.map((row) => row.project_directory)).toEqual([
+      directoryFor("beta"),
+    ])
+
+    db.query("DELETE FROM model_catalog_entries WHERE view_id=?").run(view.id)
+    db.query("DELETE FROM model_decision_views WHERE id=?").run(view.id)
+    const other = openDecisionView(db, directoryFor("beta"), { ...request, basis: "aa" }, 11)
+    expect(other.id).toBe(view.id)
+    insertEntry.run(other.id, 3)
+    pool.revision(2, ["model_decision_views"])
+    expect(
+      decode(await service.seek({ stream, anchor: "head" }), 1, modelViewSource).rows,
+    ).toHaveLength(0)
+    expect(
+      decode(await service.seek({ stream: catalog, anchor: "head" }), 1, modelCatalogSource).rows,
+    ).toHaveLength(0)
+  } finally {
+    service.dispose()
+  }
+})
+
 test("operator Models reads only matching stored views, including unloaded registered checkouts", async () => {
   const request = {
     filters: { persona: null, taskKind: null, period: { from: null, to: null } },
@@ -404,7 +588,7 @@ test("operator Models reads only matching stored views, including unloaded regis
     read: (run) => repository.read(run),
     operatorScope: resolveOperatorScope(repository, { kind: "all" }, () => []),
   })
-  expect(authorized.viewIDs).toEqual([{ projectDirectory: directoryFor("alpha"), viewID: 1 }])
+  expect(authorized.operatorViewKey).toBe(filterKey)
   const { service } = makeService()
   const frame = await service.openOperator(
     {
@@ -474,21 +658,21 @@ test("operator Models view filters reject missing requests and discard forged in
         view: request,
         viewID: 999,
         viewIDs: [{ projectDirectory: "/not-registered", viewID: 999 }],
-        operatorRead: false,
+        operatorViewKey: "forged",
       } as never,
       context,
     )) as {
       projectDirectory: string
       projectDirectories?: readonly string[]
       viewID?: number
-      viewIDs?: readonly { projectDirectory: string; viewID: number }[]
-      operatorRead?: boolean
+      viewIDs?: unknown
+      operatorViewKey?: string
     }
     expect(authorized.projectDirectory).toBe("/serving")
     expect(authorized.projectDirectories).toEqual(context.operatorScope?.directories)
     expect(authorized.viewID).toBeUndefined()
-    expect(authorized.viewIDs).toEqual([{ projectDirectory: directoryFor("alpha"), viewID: 1 }])
-    expect(authorized.operatorRead).toBe(true)
+    expect(authorized.viewIDs).toBeUndefined()
+    expect(authorized.operatorViewKey).toBe(filterKey)
     const filtered = source.filter(authorized as never)
     expect(filtered.params).toContain(directoryFor("alpha"))
     expect(filtered.params).not.toContain("/not-registered")

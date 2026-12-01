@@ -73,7 +73,7 @@ const newStreamID = () =>
  * cleanup, and reopens by itself if the server lost the stream (a restart, a lapsed lease).
  */
 export function createStream<F, C extends Columns>(
-  transport: StreamsTransport,
+  connectionTransport: StreamsTransport | Accessor<StreamsTransport>,
   source: SourceRef<F, C>,
   options: () => GuiStreamOptions<F>,
 ): GuiStream<C> {
@@ -84,6 +84,7 @@ export function createStream<F, C extends Columns>(
   const [error, setError] = createSignal<Error | undefined>(undefined)
   const [loaded, setLoaded] = createSignal(false)
   const [fresh, setFresh] = createSignal(false)
+  let previousTransport: StreamsTransport | undefined
   let controls: { slide(delta: number): void; seek(anchor: StreamAnchorInput): void } | undefined
   onCleanup(() => {
     batch(() => {
@@ -98,8 +99,20 @@ export function createStream<F, C extends Columns>(
   })
 
   createEffect(() => {
+    const transport =
+      typeof connectionTransport === "function" ? connectionTransport() : connectionTransport
     const opts = options()
     setLoaded(false)
+    if (previousTransport && previousTransport !== transport) {
+      batch(() => {
+        setItems([])
+        setBefore(0)
+        setAfter(0)
+        setRevision(0)
+        setError(undefined)
+      })
+    }
+    previousTransport = transport
     const columns = streamColumns(source, opts.window)
     type Opening = {
       stream: string

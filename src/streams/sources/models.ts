@@ -7,7 +7,7 @@ import {
   releaseDecisionViewFor,
 } from "../../models/decision-view-registry.ts"
 import { DecisionViewRequestSchema } from "../../models/decision-view-build.ts"
-import type { DecisionViewRequest } from "../../models/decision-view-build.ts"
+import { decisionViewKey } from "../../models/decision-store.ts"
 import {
   MODELS_SOURCES,
   modelCandidateColumns,
@@ -39,99 +39,56 @@ import { projectFilter } from "./project-filter.ts"
  * this project and the RPC's own permission (`context.assertAction`), and the project is the
  * service's own directory, whatever the caller sent.
  */
-type OperatorView = { projectDirectory: string; viewID: number }
-
-function operatorViews(
-  directories: readonly string[],
-  request: DecisionViewRequest,
-  context: StreamContext,
-) {
-  if (!context.read) throw new Error("Models scope is unavailable")
-  const filterKey = JSON.stringify([
-    request.filters.persona,
-    request.filters.taskKind,
-    request.filters.period.from,
-    request.filters.period.to,
-    request.basis,
-    request.taskID,
-  ])
-  if (directories.length === 0) return []
-  const placeholders = directories.map(() => "?").join(",")
-  return context.read((db) =>
-    db
-      .query<OperatorView, [...string[], string, string, number]>(
-        `SELECT project_directory AS projectDirectory, id AS viewID FROM model_decision_views
-         WHERE project_directory IN (${placeholders}) AND filter_key=? AND request=?
-          ORDER BY project_directory,id LIMIT ?`,
-      )
-      // The unique (project_directory, filter_key) index allows at most one matching row per
-      // registered checkout, so this bound retains every selected project's stored view.
-      .all(...directories, filterKey, JSON.stringify(request), directories.length),
-  )
-}
-
 async function scoped<
   F extends {
     sessionID?: string
     projectDirectory: string
     projectDirectories?: readonly string[]
     viewID?: number
-    viewIDs?: readonly OperatorView[]
+    viewIDs?: unknown
     view?: unknown
-    operatorRead?: boolean
+    operatorRead?: unknown
+    operatorViewKey?: string
   },
 >(input: F, context: StreamContext, action: string): Promise<F> {
   const directories = operatorDirectories(context)
-  if (directories) {
-    const view = input.view === undefined ? undefined : DecisionViewRequestSchema.parse(input.view)
-    const viewIDs = view === undefined ? undefined : operatorViews(directories, view, context)
-    const {
-      sessionID: _clientSession,
-      projectDirectory: _clientDirectory,
-      projectDirectories: _clientDirectories,
-      view: _clientView,
-      viewID: _clientViewID,
-      viewIDs: _clientViews,
-      operatorRead: _clientOperatorRead,
-      ...rest
-    } = input
-    return {
-      ...rest,
-      ...(view ? { view } : {}),
-      projectDirectory: context.projectDirectory,
-      projectDirectories: directories,
-      operatorRead: true,
-      ...(viewIDs === undefined ? {} : { viewIDs }),
-    } as unknown as F
+  if (!directories) {
+    if (!input.sessionID || !context.assertAction) throw new Error("Models scope is unavailable")
+    await context.assertAction(input.sessionID, action)
   }
-  if (!input.sessionID) throw new Error("Models scope is unavailable")
-  if (!context.assertAction) throw new Error("Models scope is unavailable")
-  await context.assertAction(input.sessionID, action)
   const {
+    sessionID: _clientSession,
     projectDirectory: _clientDirectory,
     projectDirectories: _clientDirectories,
     view: _clientView,
     viewID: _clientViewID,
     viewIDs: _clientViews,
     operatorRead: _clientOperatorRead,
+    operatorViewKey: _clientOperatorViewKey,
     ...rest
   } = input
-  return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
+  return {
+    ...rest,
+    projectDirectory: context.projectDirectory,
+    ...(directories ? { projectDirectories: directories } : {}),
+  } as unknown as F
 }
 
-function viewsFilter(
-  input: { viewID?: number; viewIDs?: readonly OperatorView[] },
-  viewColumn: string,
-  projectColumn: string,
-) {
-  if (input.viewIDs === undefined) {
-    if (input.viewID === undefined) throw new Error("Models view is unavailable")
-    return { where: `${viewColumn} = ?`, params: [input.viewID] }
-  }
-  if (input.viewIDs.length === 0) return { where: "0", params: [] }
+function operatorViewFilter(input: ModelViewFilter, key: string) {
+  const project = projectFilter(input, "model_decision_views.project_directory")
   return {
-    where: `(${input.viewIDs.map(() => `(${projectColumn}=? AND ${viewColumn}=?)`).join(" OR ")})`,
-    params: input.viewIDs.flatMap((view) => [view.projectDirectory, view.viewID]),
+    where: `${project.clause} AND model_decision_views.filter_key = ?`,
+    params: [...project.params, key],
+  }
+}
+
+function viewsFilter(input: ModelViewFilter, viewColumn: string) {
+  if (input.operatorViewKey === undefined)
+    return { where: `${viewColumn} = ?`, params: [viewID(input)] }
+  const view = operatorViewFilter(input, input.operatorViewKey)
+  return {
+    where: `${viewColumn} IN (SELECT id FROM model_decision_views WHERE ${view.where})`,
+    params: view.params,
   }
 }
 
@@ -189,18 +146,15 @@ async function viewScoped<F extends ModelViewFilter>(
   action: string,
 ): Promise<F> {
   const view = DecisionViewRequestSchema.parse(input.view)
-  const checked = await scoped({ ...input, view }, context, action)
-  if (context.operatorScope) return checked
+  const checked = await scoped(input, context, action)
+  if (context.operatorScope) return { ...checked, view, operatorViewKey: decisionViewKey(view) }
   const viewID = openDecisionViewFor(context.projectDirectory, view)
   return { ...checked, viewID }
 }
 
 /** The stream that held the view closed or expired: the view may stop refreshing. */
 const viewReleased = (input: ModelViewFilter) => {
-  if (input.operatorRead) return
-  if (input.viewIDs !== undefined) {
-    for (const view of input.viewIDs) releaseDecisionViewFor(view.projectDirectory, view.viewID)
-  } else if (input.viewID !== undefined) {
+  if (input.viewID !== undefined) {
     releaseDecisionViewFor(input.projectDirectory, input.viewID)
   }
 }
@@ -226,13 +180,7 @@ export const modelViewSource = defineSource({
   },
   release: viewReleased,
   filter(input: ModelViewFilter) {
-    if (input.viewIDs !== undefined) {
-      if (!input.viewIDs.length) return { where: "0", params: [] }
-      return {
-        where: `(${input.viewIDs.map(() => "(project_directory=? AND id=?)").join(" OR ")})`,
-        params: input.viewIDs.flatMap((view) => [view.projectDirectory, view.viewID]),
-      }
-    }
+    if (input.operatorViewKey !== undefined) return operatorViewFilter(input, input.operatorViewKey)
     return { where: "model_decision_views.id = ?", params: [viewID(input)] }
   },
   columns: modelViewColumns,
@@ -259,11 +207,7 @@ export const modelCatalogSource = defineSource({
   },
   release: viewReleased,
   filter(input: ModelCatalogFilter) {
-    return viewsFilter(
-      input,
-      "model_catalog_entries.view_id",
-      "model_catalog_entries.project_directory",
-    )
+    return viewsFilter(input, "model_catalog_entries.view_id")
   },
   columns: modelCatalogColumns,
 })
@@ -288,11 +232,7 @@ export const modelPointsSource = defineSource({
   },
   release: viewReleased,
   filter(input: ModelPointsFilter) {
-    return viewsFilter(
-      input,
-      "model_decision_points.view_id",
-      "model_decision_points.project_directory",
-    )
+    return viewsFilter(input, "model_decision_points.view_id")
   },
   columns: modelPointColumns,
 })
@@ -317,11 +257,7 @@ export const modelBenchmarkSource = defineSource({
   },
   release: viewReleased,
   filter(input: ModelBenchmarkFilter) {
-    return viewsFilter(
-      input,
-      "model_benchmark_points.view_id",
-      "model_benchmark_points.project_directory",
-    )
+    return viewsFilter(input, "model_benchmark_points.view_id")
   },
   columns: modelBenchmarkColumns,
 })
@@ -345,11 +281,7 @@ export const modelContributorsSource = defineSource({
   },
   release: viewReleased,
   filter(input: ModelContributorsFilter) {
-    const view = viewsFilter(
-      input,
-      "model_decision_contributors.view_id",
-      "model_decision_contributors.project_directory",
-    )
+    const view = viewsFilter(input, "model_decision_contributors.view_id")
     const clauses = [view.where, "model_decision_contributors.configuration_id = ?"]
     const params: (string | number)[] = [...view.params, input.configurationID]
     if (input.taskID !== undefined) {

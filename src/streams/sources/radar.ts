@@ -248,12 +248,8 @@ export const radarJournalSource = defineSource({
   name: RADAR_SOURCES.journal,
   table: "recovery_progress_facts",
   key: ["change_id"],
-  orders: {
-    recent: [
-      { column: "project_directory", direction: "asc" },
-      { column: "change_id", direction: "desc" },
-    ],
-  },
+  // change_id is a datastore-wide primary key, so ties cannot occur.
+  orders: { recent: [{ column: "change_id", direction: "desc" }] },
   authorize: (input: RadarJournalFilter, context) => scoped(input, context),
   filter(input: RadarJournalFilter) {
     const path = projectFilter(input)
