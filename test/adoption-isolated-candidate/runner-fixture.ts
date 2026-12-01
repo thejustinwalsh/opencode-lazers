@@ -31,6 +31,7 @@ export function fixture(
     taskTiming?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     taskCommand?: string
+    taskChecks?: { id: string; command: string }[]
     combinedCommand?: string
     combinedCheckID?: string
     committedFiles?: Record<string, string>
@@ -90,19 +91,18 @@ export function fixture(
     proposal.objective = "Verify an adopted committed descendant"
     proposal.writeScope = ["result.txt"]
     proposal.protectedScope = ["unauthorized-worker.txt"]
-    proposal.verification = [
-      {
-        id: "task-check",
-        command: authoredTaskCommand,
-        timeoutMs: 60_000,
-        ...options.taskTiming,
-      },
-    ]
+    proposal.verification = (
+      options.taskChecks ?? [{ id: "task-check", command: authoredTaskCommand }]
+    ).map((check) => ({
+      ...check,
+      timeoutMs: 60_000,
+      ...options.taskTiming,
+    }))
     proposal.acceptance = [
       {
         id: "task-result",
         assertion: "The task result satisfies its fresh check",
-        evidence: [{ kind: "verification", verificationID: "task-check" }],
+        evidence: [{ kind: "verification", verificationID: proposal.verification[0]!.id }],
       },
     ]
     if (sharedAssertionID) proposal.acceptance[0]!.id = sharedAssertionID

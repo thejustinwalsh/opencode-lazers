@@ -297,9 +297,18 @@ test("adoption continues after a task check changes ignored installed dependenci
   const f = adoptionFixture("failed-task", undefined, {
     manualTicks: true,
     committedFiles: nestedFiles,
-    taskCommand:
-      'test "$(cat result.txt)" = good && bun run website/check.cjs && rm -rf website/node_modules/nested-fixture',
-    combinedCommand: "bun run website/check.cjs",
+    taskChecks: [
+      {
+        id: "populate-output",
+        command:
+          'mkdir -p website/node_modules/ignored-output && printf "module.exports = \\"ready\\"\\n" > website/node_modules/ignored-output/index.js',
+      },
+      {
+        id: "consume-output",
+        command: `cd website && node -e 'if (require("ignored-output") !== "ready") process.exit(1)'`,
+      },
+    ],
+    combinedCommand: `cd website && node -e 'if (require("nested-fixture") !== "resolved") process.exit(1)'`,
     retainedDependencyInstaller: async (input) => {
       installs.push(input.candidateWorkspace)
       await runProfileInstall(input)
@@ -322,10 +331,12 @@ test("adoption continues after a task check changes ignored installed dependenci
       f.store.adoptionChecks(adoption.adoptionID, phase as "task" | "combined"),
     )
     expect(checks.map((check) => [check.check_id, JSON.parse(check.receipt!).exitCode])).toEqual([
-      ["task-check", 0],
+      ["populate-output", 0],
+      ["consume-output", 0],
       ["combined-check", 0],
     ])
     expect(checks.map((check) => check.workspace)).toEqual([
+      row.task_workspace,
       row.task_workspace,
       row.combined_workspace,
     ])
@@ -338,6 +349,56 @@ test("adoption continues after a task check changes ignored installed dependenci
       row.combined_workspace,
     ])
     expect(installs).toEqual([row.task_workspace, row.combined_workspace])
+  } finally {
+    await f.runtime.stop()
+  }
+})
+
+test("a missing dependency is reported by the authored check without reinstall or setup hold", async () => {
+  const installs: string[] = []
+  const f = adoptionFixture("failed-task", undefined, {
+    manualTicks: true,
+    committedFiles: nestedFiles,
+    taskChecks: [
+      {
+        id: "remove-dependency",
+        command: "rm -rf website/node_modules/nested-fixture",
+      },
+      {
+        id: "dependency-required",
+        command: `cd website && node -e 'require("nested-fixture")'`,
+      },
+    ],
+    retainedDependencyInstaller: async (input) => {
+      installs.push(input.candidateWorkspace)
+      await runProfileInstall(input)
+    },
+  })
+  try {
+    const { node, attempt } = await strand(f)
+    const candidate = await isolatedCandidate(f, node.artifact!)
+    await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+    const adoption = (await f.runtime.command(
+      {
+        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+        candidateWorkspace: candidate.directory,
+      },
+      "owner",
+    )) as { adoptionID: string }
+    await waitForAdoptionCondition(f, adoption.adoptionID, "both authored checks recorded", () => {
+      const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
+      return checks.length === 2 && checks[1]?.state === "failed"
+    })
+    const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
+    expect(checks.map((check) => [check.check_id, check.state])).toEqual([
+      ["remove-dependency", "completed"],
+      ["dependency-required", "failed"],
+    ])
+    expect(JSON.parse(checks[1]!.receipt!).exitCode).not.toBe(0)
+    expect(installs).toEqual([f.store.adoption(adoption.adoptionID)!.task_workspace])
+    expect(
+      f.store.effects(f.planID).filter((effect) => effect.kind === "adoption-profile-setup"),
+    ).toHaveLength(1)
   } finally {
     await f.runtime.stop()
   }
@@ -397,7 +458,8 @@ test("reopen keeps the pinned profile and completed task receipt when combined s
           JSON.parse(effect.payload).workspace === taskWorkspace,
       )!
     const previousBuildPayload = JSON.parse(taskSetup.payload)
-    delete previousBuildPayload.phase
+    expect(previousBuildPayload).not.toHaveProperty("phase")
+    expect(previousBuildPayload.artifact).toBe(candidate.commit)
     f.store.atomic((db) =>
       db
         .query("UPDATE runner_effects SET payload=? WHERE id=?")
