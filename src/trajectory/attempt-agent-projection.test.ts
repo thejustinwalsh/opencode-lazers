@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { installAttemptAgentSchema } from "./attempt-agent-schema.ts"
 import { attemptAgentProjection } from "./attempt-agent-projection.ts"
 import { trajectoryAgentAttemptsSource } from "../streams/sources/trajectory-agent-attempts.ts"
@@ -15,6 +15,22 @@ import { loadLazersCore } from "../core/load.ts"
 import { schemaModules } from "../database-schema.ts"
 import { projectionStatus } from "../projections/lifecycle.ts"
 import { attemptWorkerAgent } from "../runner/worker-agent.ts"
+import { coreStartupFixture } from "../../test/core-startup/fixture.ts"
+
+let startup: ReturnType<typeof coreStartupFixture>
+
+beforeEach(() => {
+  startup = coreStartupFixture()
+})
+
+afterEach(async () => {
+  try {
+    await Bun.sleep(50)
+    startup.assertNoStartupDiagnostics()
+  } finally {
+    startup.restore()
+  }
+})
 
 test("backfill and live triggers preserve frozen and qualified legacy identity", async () => {
   const db = new Database(":memory:")
@@ -169,10 +185,7 @@ test("core startup installs and backfills existing attempts, then releases the p
         db.query("SELECT name FROM sqlite_schema WHERE name='trajectory_attempt_agent'").get(),
       ),
     ).toBeNull()
-    core = await loadLazersCore(
-      { app: { version: "test" }, location: { directory, project: { id: "project" } } } as never,
-      info,
-    )
+    core = await loadLazersCore(startup.context(directory, "project"), info)
     expect(
       repository.read((db) =>
         db
@@ -188,6 +201,19 @@ test("core startup installs and backfills existing attempts, then releases the p
       db.query("SELECT id,agent_id FROM trajectory_attempt_agent ORDER BY id").all(),
     )
     expect(rows).toHaveLength(fixture.attempts.length)
+    const readsDeadline = Date.now() + 5_000
+    while (
+      (startup.calls.sessionList === 0 ||
+        startup.calls.inboxList === 0 ||
+        startup.calls.messageList === 0 ||
+        startup.calls.pricePolicyRead === 0) &&
+      Date.now() < readsDeadline
+    )
+      await Bun.sleep(10)
+    expect(startup.calls.sessionList).toBeGreaterThan(0)
+    expect(startup.calls.inboxList).toBeGreaterThan(0)
+    expect(startup.calls.messageList).toBeGreaterThan(0)
+    expect(startup.calls.pricePolicyRead).toBeGreaterThan(0)
     const witness = startProjection(repository.path, directory, attemptAgentProjection)
     witness.release()
     await core.release()
