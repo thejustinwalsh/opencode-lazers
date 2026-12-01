@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js"
 import type {
   CodeReviewAnchorLocation,
   CodeReviewThread,
@@ -57,7 +57,7 @@ export function DiscussionList(props: {
     setThreadHasMore(false)
     setThreadLoading(false)
     setThreadReader(reader)
-    if (reader) void readThreads(reader, controller.signal, true)
+    if (reader) untrack(() => void readThreads(reader, controller.signal, true))
     onCleanup(() => {
       controller.abort()
       if (threadSignal === controller.signal) threadSignal = undefined
@@ -82,7 +82,7 @@ export function DiscussionList(props: {
     setCommentsHasMore(false)
     setCommentsLoading(false)
     setCommentReader(reader)
-    if (reader) void readComments(reader, controller.signal)
+    if (reader) untrack(() => void readComments(reader, controller.signal))
     onCleanup(() => {
       controller.abort()
       if (commentSignal === controller.signal) commentSignal = undefined

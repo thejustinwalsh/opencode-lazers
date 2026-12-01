@@ -17,9 +17,9 @@ import {
 import type { ReaderPool } from "../../../src/streams/pool.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
 
-test("mounted discussion requests one older page while a request is in flight", async () => {
+async function mount(entry: string) {
   const root = fileURLToPath(new URL("../../..", import.meta.url))
-  const outDir = join(root, "node_modules/.cache/symbol-reading-comments")
+  const outDir = join(root, `node_modules/.cache/symbol-reading-${entry}`)
   await build({
     configFile: false,
     root,
@@ -31,7 +31,7 @@ test("mounted discussion requests one older page while a request is in flight", 
       outDir,
       minify: false,
       lib: {
-        entry: fileURLToPath(new URL("./comments-entry.tsx", import.meta.url)),
+        entry: fileURLToPath(new URL(`./${entry}-entry.tsx`, import.meta.url)),
         name: "CommentsFixture",
         formats: ["iife"],
         fileName: "comments",
@@ -39,16 +39,108 @@ test("mounted discussion requests one older page while a request is in flight", 
     },
   })
   const dom = new Window({ url: "https://review.localhost" })
+  dom.eval(await readFile(join(outDir, "comments.iife.js"), "utf8"))
+  return {
+    dom,
+    close: async () => {
+      dom.happyDOM.abort()
+      await rm(outDir, { recursive: true, force: true })
+    },
+  }
+}
+
+test("mounted discussion requests one older page while a request is in flight", async () => {
+  const { dom, close } = await mount("comments")
+  const reply = (
+    dom as unknown as {
+      __replyFixture: {
+        read(): string[]
+        post(): void
+        page(): void
+        releaseOlder(): void
+        close(): void
+        errors: string[]
+      }
+    }
+  ).__replyFixture
   try {
-    dom.eval(await readFile(join(outDir, "comments.iife.js"), "utf8"))
     expect((dom as unknown as { __commentsResult: unknown }).__commentsResult).toEqual({
       calls: 1,
       label: "Discussion comments, newest first",
       hasOlderButton: false,
     })
+    await dom.happyDOM.whenAsyncComplete()
+    expect(reply.read()).toEqual(["newer"])
+    reply.page()
+    reply.post()
+    await dom.happyDOM.whenAsyncComplete()
+    expect(reply.read()).toEqual(["posted reply", "newer"])
+    reply.releaseOlder()
+    await dom.happyDOM.whenAsyncComplete()
+    expect(reply.errors).toEqual([])
+    expect(reply.read()).toEqual(["posted reply", "newer", "older"])
   } finally {
-    dom.happyDOM.abort()
-    await rm(outDir, { recursive: true, force: true })
+    reply.close()
+    await close()
+  }
+})
+
+test("mounted Pierre sections preserve real coordinates, disclosure and exact read marks", async () => {
+  const { dom, close } = await mount("pierre")
+  const fixture = (
+    dom as unknown as {
+      __sectionFixture: {
+        state(): {
+          move?: string
+          body?: string
+          outside?: string
+          mark?: string
+          movedLine: boolean
+          changedLine: boolean
+          outsideLine: boolean
+        }
+        dispose(): void
+        toggle(name: string): void
+        before(): void
+        markBody(): void
+        changePin(): void
+        selectMoved(): void
+        layout(): void
+      }
+    }
+  ).__sectionFixture
+  try {
+    for (let i = 0; i < 150 && !fixture.state().outsideLine; i++) await Bun.sleep(10)
+    expect(fixture.state()).toMatchObject({
+      move: "false",
+      body: "true",
+      outside: "true",
+      mark: "false",
+      movedLine: false,
+      changedLine: true,
+      outsideLine: true,
+    })
+    fixture.before()
+    expect(fixture.state()).toMatchObject({
+      selected: { path: "src/old.ts", side: "base", line: 21 },
+    })
+    fixture.toggle("moved · relocated")
+    for (let i = 0; i < 150 && !fixture.state().movedLine; i++) await Bun.sleep(10)
+    expect(fixture.state()).toMatchObject({ move: "true", movedLine: true })
+    fixture.selectMoved()
+    fixture.layout()
+    expect(fixture.state()).toMatchObject({
+      selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
+    })
+    fixture.markBody()
+    expect(fixture.state()).toMatchObject({ body: "false", mark: "true" })
+    fixture.toggle("body · body")
+    expect(fixture.state()).toMatchObject({ body: "true", mark: "true" })
+    fixture.changePin()
+    expect(fixture.state()).toMatchObject({ body: "true", mark: "false", move: "false" })
+  } finally {
+    fixture.dispose()
+    await close()
   }
 })
 
