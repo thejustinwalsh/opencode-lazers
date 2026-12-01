@@ -7,7 +7,6 @@ import { type TaskProposal } from "../task.ts"
 import {
   artifactExists,
   checkFailureHolds,
-  gitAsync,
   reviewedScopeBase,
   verificationEnvironmentIdentity,
   writeCheckReceipt,
@@ -53,6 +52,8 @@ import type { AuditorReport } from "./auditor-report.ts"
 import type { PlanFallowContext, RetainedRepairRecord } from "./runtime-helpers.ts"
 import { auditIsOff } from "../projects/profile-runtime.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
+import { verificationReviewHead } from "./verification-target.ts"
 
 /** What `VerificationReview` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationReviewDeps = {
@@ -179,7 +180,19 @@ export class VerificationReview {
       verificationCurrent,
     )
     if (!artifact) return
-    const scope = await this.reviewScope(plan, attempt, artifact)
+    let scope: ScopeReport
+    try {
+      scope = await this.reviewScope(plan, attempt, artifact)
+    } catch (error) {
+      if (!(error instanceof VerificationReviewBasisError)) throw error
+      this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
+        "reconcile",
+        "resume",
+        "audit",
+        "cancel",
+      ])
+      return
+    }
     this.recordAttemptArtifact(plan, attempt, artifact.commit, fence)
     await this.stampIdentity(true)
     try {
@@ -205,7 +218,20 @@ export class VerificationReview {
     const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
     if (this.verificationReasons(attempt, failures, review, scope).length) {
-      const late = await this.captureFailedWorkspace(plan, attempt, artifact)
+      let late: string | undefined
+      try {
+        late = await this.captureFailedWorkspace(plan, attempt, artifact)
+      } catch (error) {
+        if (!(error instanceof VerificationReviewBasisError)) throw error
+        if (!verificationCurrent()) return
+        this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
+          "reconcile",
+          "resume",
+          "audit",
+          "cancel",
+        ])
+        return
+      }
       if (!verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
         if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
@@ -322,16 +348,10 @@ export class VerificationReview {
     const chain = this.taskChainBase(attempt)
     if (chain === attempt.base_commit) return artifact.scopeBase
     try {
-      const home = this.store.planGitDirectory(attempt.plan_id)
-      return await reviewedScopeBase(
-        attempt.workspace,
-        chain,
-        artifact.commit,
-        !this.store.isPlanHomeWorkspace(attempt.plan_id, attempt.workspace)
-          ? await gitAsync(home, ["rev-parse", "HEAD"])
-          : undefined,
-      )
-    } catch {
+      const reviewedHead = await verificationReviewHead(this.core, attempt.plan_id, attempt)
+      return await reviewedScopeBase(attempt.workspace, chain, artifact.commit, reviewedHead)
+    } catch (error) {
+      if (error instanceof VerificationReviewBasisError) throw error
       return chain
     }
   }
