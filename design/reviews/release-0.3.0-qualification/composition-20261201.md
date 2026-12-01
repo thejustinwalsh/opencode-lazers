@@ -43,6 +43,12 @@ check required an existing attempt and the exact count of two followed settled
 reopening. This is reported scratch evidence, not a committed candidate result.
 LZ-343 owns the focused assertion correction; no scheduler change is required.
 
+LZ-343 has since integrated through native review
+`c8259b61-bd00-47e0-8965-ea0e346a0c0c`. Final commit `98a312259` adds a
+capacity-controlled queued-sibling case; its focused checks passed 3 tests and
+the complete file passed 26. The final test covers both response-loss variants
+and the unrelated-hold control without changing scheduler behavior.
+
 ## Reported live observations
 
 Release coordination reported these completed observations on 2026-12-01:
@@ -52,10 +58,16 @@ Release coordination reported these completed observations on 2026-12-01:
 - Both current Chrome geometry checks outside the shell sandbox.
 - Existing clean-install packaging smoke on main.
 
+The subsequent release walkthrough also confirmed Settings usage-ring
+persistence and LZ-298's **Open changes → Plan** displaying a base and head.
+Release coordination reports that audio qualification already passed; no new
+audio execution was requested for this continuation.
+
 These observations establish the reported cases, not the loaded identity or
-behavior of this final composed archive. They do not establish completed
-dictation, TTS, final-prose playback, private-copy preservation, or every retained
-panel workflow.
+behavior of this final composed archive. The audio result is attributed to the
+existing walkthrough, not to a new playback or invented transcript. These
+observations do not establish private-copy preservation or every retained panel
+workflow.
 
 ## Runtime qualification and release boundaries
 
@@ -64,6 +76,15 @@ candidate checkout. Existing home-based adoption requires the recorded home to
 be clean; the shared home contains user drafts. The extension must preserve those
 drafts, the original attempt, candidate-change fencing, fresh task and combined
 checks, and native managed review before landing.
+
+LZ-342 has integrated into `qualification/lz322-composed-20261201` through native
+review `9731836e-ebc8-48b8-bfe9-20ea44af2e69`. The reviewed final commit is
+`2d13a2978`: 49 adoption tests, 56 integration tests, and quality checks passed.
+Those integration checks include the repaired cancellation fixture, which now
+drives ordinary plan settlement before requiring the exact terminal state.
+The original failure also reproduced on the unchanged pre-feature baseline;
+it was not waived as inherited. Registered native checkout paths remain
+authoritative, including older returned locations.
 
 Final qualification will use the existing release packer against the exact
 composed head. Previous archives and receipts remain preserved; no overwrite,

@@ -15,6 +15,8 @@
 - Installed-package upgrade, rollback/retry and Fallow mutation smoke qualification.
 - Sessionless Dashboard with live Radar, Tasks, Automata, Models, and navigation
   to existing detail views.
+- Isolated native-checkout descendant qualification that preserves retained
+  worker attempts and drafts in the shared checkout.
 
 ### Release status
 
