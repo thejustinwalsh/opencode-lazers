@@ -370,9 +370,13 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await click("Run again")
   await until(() => f.runs(id).length === 3, "the retry")
   expect(f.runs(id)[0]).toMatchObject({ trigger: "retry", retry_of: second.id })
+  const retry = f.runs(id)[0]!
   await f.engine.tick()
+  const due = f.store.get(id)!.next_due_at!
+  expect(f.store.claimDue(due)[0]?.state).toBe("skipped")
+  await until(() => shown().includes("Skipped"), "the skipped occurrence")
   await click("Stop")
-  await until(() => f.runs(id)[0]!.state === "cancelled", "the stopped run")
+  await until(() => f.store.run(retry.id)?.state === "cancelled", "the stopped run")
   await until(() => shown().includes("Stopped"), "the stopped row")
 }, 60_000)
 

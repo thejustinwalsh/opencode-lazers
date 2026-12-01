@@ -226,7 +226,7 @@ function AutomataBody(props: {
   const setState = (id: string, state: "active" | "paused" | "archived") =>
     command(() => rpc().setState({ ...caller, id, state }, at))
   const stop = async (id: string) => {
-    const [run] = liveRun.items()
+    const run = currentRun()
     if (run && selectedID() === id && isLiveRun(String(run.state)))
       await command(() => rpc().stop({ ...caller, runID: String(run.id) }, at))
   }
