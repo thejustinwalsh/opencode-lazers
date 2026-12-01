@@ -1,4 +1,3 @@
-import { resolvePanelProject } from "../panel-project.ts"
 import { Streams } from "../streams/contract.ts"
 import { pricesLabel } from "./prices-label.ts"
 import {
@@ -22,7 +21,7 @@ import {
 } from "../streams/sources/models-ref.ts"
 import { trajectoryEffortRef } from "../trajectory-panel/streams.ts"
 import { summaryOf } from "../tasks/summary-row.ts"
-import { createKeyed, createLatest, usePanel } from "@opencode/plugin/gui"
+import { createKeyed } from "@opencode/plugin/gui"
 import { createPanelStatus } from "../panel-status.tsx"
 import type { PanelProps } from "@opencode/plugin/gui"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
@@ -94,9 +93,9 @@ import {
   marketSummarySource,
   modelPersonaLabels,
   modelTaskKindLabels,
-  modelsInitialPreference as initial,
 } from "./panel-shared.ts"
 import type { ModelsContext, Tab } from "./panel-shared.ts"
+import { createModelsSessionBinding } from "./models-session-binding.ts"
 
 type ModelsProps = PanelProps & { ctx: ModelsContext; openTrajectory: TaskTrajectoryOpener }
 
@@ -147,7 +146,7 @@ function catalogOptionsOf(rows: readonly Record<string, unknown>[]): ModelCatalo
 export function createModelsController(props: ModelsProps) {
   const ctx = props.ctx
   const Ui = ctx.ui
-  const frame = usePanel()
+  const { current, prefs, save } = createModelsSessionBinding(props)
   const [data, setData] = createSignal<ModelComparisonPanelData>(
     new ModelComparisonPanelState(() => {}).data,
   )
@@ -181,60 +180,6 @@ export function createModelsController(props: ModelsProps) {
     inspector?: HTMLDivElement
   } = {}
 
-  const locationRequest = createMemo(
-    () => {
-      if (!frame.visible() || !props.session.location || !props.session.directory) return undefined
-      return {
-        lookup: Symbol("models-location"),
-        client: props.session.server.client,
-        server: props.session.server.id,
-        session: props.session.id,
-        directory: props.session.directory,
-      }
-    },
-    undefined,
-    {
-      equals: (previous, next) =>
-        previous?.client === next?.client &&
-        previous?.server === next?.server &&
-        previous?.session === next?.session &&
-        previous?.directory === next?.directory,
-    },
-  )
-  const source = createLatest(locationRequest, async (value, signal) => {
-    return {
-      ...value,
-      ...(await resolvePanelProject(value.client, value.directory, signal, value.session)),
-    }
-  })
-  const current = () => {
-    const request = locationRequest()
-    if (!request) return undefined
-    const value = source.latest
-    return value &&
-      value.lookup === request.lookup &&
-      value.server === props.session.server.id &&
-      value.session === props.session.id &&
-      value.directory === props.session.directory
-      ? value
-      : undefined
-  }
-  const prefs = () => {
-    const value = current()
-    return value
-      ? (ctx.stores.modelsView(props.session).value?.projects[value.project] ?? initial)
-      : initial
-  }
-  const save = (change: Partial<typeof initial>) => {
-    const value = current()
-    if (!value) return
-    ctx.stores.modelsView(props.session).update((draft) => {
-      draft.projects[value.project] = {
-        ...(draft.projects[value.project] ?? initial),
-        ...change,
-      }
-    })
-  }
   const state = new ModelComparisonPanelState(setData, (selection) =>
     save({
       selectedTaskID: selection.selectedTaskID,
