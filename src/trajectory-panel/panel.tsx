@@ -1094,7 +1094,10 @@ function PanelView(
       ? { glyph: view.icon, tone: view.tone, label: view.label }
       : taskStatePresentation(taskStatus(), report()?.task.integrated)
   }
-  const isLatestAttempt = (attempt: { id: string }) => report()?.attempts.at(-1)?.id === attempt.id
+  const isLatestAttempt = (attempt: { id: string }) => {
+    const line = report()
+    return (line?.activity?.attemptID ?? line?.attempts.at(-1)?.id) === attempt.id
+  }
   const lastActivityOf = (attempt: { id: string }) => lastWorkerActivity(loadedEvents(), attempt.id)
   /** Time a recorded-running attempt stops at when its task is not working. */
   const heldFor = (attempt: TrajectoryAttempt) =>

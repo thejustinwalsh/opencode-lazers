@@ -14,7 +14,9 @@ import { safeText, privacyStats } from "../trajectory/privacy.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
 import type { Columns } from "../streams/frame.ts"
 import type { TrajectoryScope } from "../streams/sources/trajectory-ref.ts"
-import { taskScheduleRef } from "../streams/sources/tasks-ref.ts"
+import { taskCurrentActivityRef, taskScheduleRef } from "../streams/sources/tasks-ref.ts"
+import { readCurrentActivity } from "../tasks/detail-read.ts"
+import type { CurrentTaskActivity } from "../tasks/contract.ts"
 import {
   trajectoryAttemptsRef,
   trajectoryEffortRef,
@@ -202,6 +204,7 @@ export type TrajectoryModel = {
  * ```
  * tasks.schedule  (list)     task choices, when no task is pinned     doubles to read all
  * tasks.schedule  (1)        the task header, plan state, concern     window 1
+ * tasks.currentActivity      validated host state for the task        window 2 (hot columns only)
  * trajectory.attempts        every attempt of the task                doubles to read all
  * trajectory.events (check)  every check result of the task           doubles to read all
  * trajectory.events          the timeline: 60 rows + 30 each side     follows the viewport
@@ -278,6 +281,25 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       order: "schedule",
       window: 1,
     }))
+    const activityStream = createStream(transport, taskCurrentActivityRef, () => ({
+      filter: { project: input.project, scope, tasks: [id] },
+      order: "task",
+      window: 2,
+    }))
+    const [activity, setActivity] = createSignal<CurrentTaskActivity>()
+    createEffect(() => {
+      const rows = activityStream.items().map(rowOf)
+      const ready = activityStream.loaded() && activityStream.fresh() && !activityStream.error()
+      setActivity(undefined)
+      if (!ready) return
+      let current = true
+      onCleanup(() => {
+        current = false
+      })
+      void readCurrentActivity(async () => rows, { taskIDs: [id] }).then((result) => {
+        if (current) setActivity(result.activities[0])
+      })
+    })
     const attempts = wholeStream(
       transport,
       trajectoryAttemptsRef,
@@ -359,38 +381,46 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       })),
     )
     follow(timeline)
-    return { schedule, attempts, checks, timeline, effort, transcript, detail, sessionOf }
+    return {
+      schedule,
+      attempts,
+      checks,
+      timeline,
+      effort,
+      transcript,
+      detail,
+      sessionOf,
+      activity,
+      activityStream,
+    }
   })
   type Bundle = NonNullable<ReturnType<typeof bundle>>
 
-  function buildReport(
-    attempts: GuiStream<(typeof trajectoryAttemptsRef)["columns"]>,
+  function reportChecks(
     checks: GuiStream<(typeof trajectoryEventsRef)["columns"]>,
-    schedule: GuiStream<(typeof taskScheduleRef)["columns"]>,
-    effort: GuiStream<(typeof trajectoryEffortRef)["columns"]> | undefined,
     detail: GuiStream<(typeof trajectoryEventsRef)["columns"]> | undefined,
   ) {
-    const row = schedule.items()[0] ? rowOf(schedule.items()[0]) : undefined
-    if (!row) return {}
-    const concern = concernFromSchedule(row)
-    const attemptRows = attempts.items().map(rowOf)
-    const attemptList: TrajectoryAttempt[] = attemptRows.map((item, index) =>
-      attemptFromRow(item, index === attemptRows.length - 1 ? concern : undefined),
-    )
     const detailed = detail?.items()[0] ? rowOf(detail.items()[0]) : undefined
-    const checkList = checks.items().map((item) => {
+    return checks.items().map((item) => {
       const check = checkFromRow(rowOf(item))
       return detailed && detailed.ref === check.ref
         ? { ...check, ...checkFromDetail(detailed.detail) }
         : check
     })
+  }
+
+  function reportPlans(
+    row: Record<string, unknown>,
+    attemptList: TrajectoryAttempt[],
+    checkList: ReturnType<typeof reportChecks>,
+  ) {
     const planID = String(row.plan_id ?? "")
     const planIDs = new Set<string>([
       ...(planID ? [planID] : []),
       ...attemptList.map((attempt) => attempt.planID),
       ...checkList.map((check) => check.planID).filter(Boolean),
     ])
-    const plans = [...planIDs].map((id) => ({
+    return [...planIDs].map((id) => ({
       id,
       ...(id === planID
         ? {
@@ -401,14 +431,55 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
         : {}),
       checks: checkList.filter((check) => check.scope === "plan" && check.planID === id),
     }))
+  }
+
+  function reportEffort(effort: GuiStream<(typeof trajectoryEffortRef)["columns"]> | undefined) {
+    const stored = effort?.items()[0]
+    if (!stored) return undefined
+    const result = reportEffortSchema.safeParse(rowOf(stored).effort)
+    return result.success ? result.data : undefined
+  }
+
+  function reportActivity(
+    attempts: GuiStream<(typeof trajectoryAttemptsRef)["columns"]>,
+    attemptList: TrajectoryAttempt[],
+    row: Record<string, unknown>,
+    activity: CurrentTaskActivity | undefined,
+  ) {
+    if (!attempts.loaded() || attempts.after() !== 0 || !activity) return undefined
+    // Attempt numbers restart in each plan. Bind to the schedule's placement, not to
+    // the last number in the task's cross-plan history.
+    const latest = attemptList.findLast((attempt) => attempt.planID === row.plan_id)
+    return activity.taskID === String(row.task_id) &&
+      activity.attemptID === latest?.id &&
+      // A takeover row has a synthetic session ID. The current-activity source resolves
+      // its owner from this attempt's plan and validates the Architect's host state.
+      (latest.takeover || activity.workerSessionID === latest.sessionID)
+      ? activity
+      : undefined
+  }
+
+  function buildReport(
+    attempts: GuiStream<(typeof trajectoryAttemptsRef)["columns"]>,
+    checks: GuiStream<(typeof trajectoryEventsRef)["columns"]>,
+    schedule: GuiStream<(typeof taskScheduleRef)["columns"]>,
+    effort: GuiStream<(typeof trajectoryEffortRef)["columns"]> | undefined,
+    detail: GuiStream<(typeof trajectoryEventsRef)["columns"]> | undefined,
+    activity: CurrentTaskActivity | undefined,
+  ) {
+    const row = schedule.items()[0] ? rowOf(schedule.items()[0]) : undefined
+    if (!row) return {}
+    const concern = concernFromSchedule(row)
+    const attemptRows = attempts.items().map(rowOf)
+    const attemptList: TrajectoryAttempt[] = attemptRows.map((item, index) =>
+      attemptFromRow(item, index === attemptRows.length - 1 ? concern : undefined),
+    )
+    const checkList = reportChecks(checks, detail)
+    const plans = reportPlans(row, attemptList, checkList)
     for (const attempt of attemptList)
       attempt.checks = checkList.filter((check) => check.attemptID === attempt.id)
-    const parsedEffort = (() => {
-      const stored = effort?.items()[0]
-      if (!stored) return undefined
-      const result = reportEffortSchema.safeParse(rowOf(stored).effort)
-      return result.success ? result.data : undefined
-    })()
+    const parsedEffort = reportEffort(effort)
+    const currentActivity = reportActivity(attempts, attemptList, row, activity)
     const report: TrajectoryReport = {
       task: {
         id: String(row.task_id),
@@ -422,11 +493,26 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
       },
       plans,
       attempts: attemptList,
+      ...(currentActivity ? { activity: currentActivity } : {}),
       effort:
         parsedEffort ??
         emptyEffort(attemptList.reduce((total, attempt) => total + attempt.toolCount.value, 0)),
     }
     return { report, checkList, attemptList }
+  }
+
+  function streamErrors(value: Bundle | undefined) {
+    return [
+      choices.error(),
+      value?.schedule.error(),
+      value?.attempts.error(),
+      value?.checks.error(),
+      value?.timeline.error(),
+      value?.effort.error(),
+      value?.activityStream.error(),
+      value?.transcript()?.error(),
+      value?.detail()?.error(),
+    ].filter((error): error is Error => error !== undefined)
   }
 
   /** Merge the current windows and selected detail once, preserving arrival order on time ties. */
@@ -463,7 +549,14 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const value: Bundle | undefined = bundle()
     const row = value?.schedule.items()[0]
     const built = value
-      ? buildReport(value.attempts, value.checks, value.schedule, value.effort, value.detail())
+      ? buildReport(
+          value.attempts,
+          value.checks,
+          value.schedule,
+          value.effort,
+          value.detail(),
+          value.activity(),
+        )
       : {}
     const report = built.report
     const attemptList = built.attemptList ?? []
@@ -472,16 +565,7 @@ export function createTrajectoryModel(input: TrajectoryModelInput): TrajectoryMo
     const selected = selection()
     const ordered = windowEvents(value, id ?? "", attemptList, selected)
     const count = (side: number | "more") => (typeof side === "number" ? side : 0)
-    const errors = [
-      choices.error(),
-      value?.schedule.error(),
-      value?.attempts.error(),
-      value?.checks.error(),
-      value?.timeline.error(),
-      value?.effort.error(),
-      transcript?.error(),
-      value?.detail()?.error(),
-    ].filter((error): error is Error => error !== undefined)
+    const errors = streamErrors(value)
     const error = failure() || missingTargetAttempt() || messageOf(errors[0])
     const revision = [
       value?.schedule.revision(),

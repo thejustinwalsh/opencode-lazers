@@ -93,6 +93,7 @@ test("every runner transition has a display name", async () => {
       "OUTCOME_HOST_DELIVERED",
       "ARCHITECT_RENEWAL_NATIVE_INPUT_OBSERVED",
       "WORKER_STARTED",
+      "WORKER_PLACEMENT_OBSERVED",
       "TAKEOVER_HANDOFF_RECEIVED",
       "CANDIDATE_CAPTURED",
     ]),

@@ -252,7 +252,9 @@ export type RecordedCheck = z.infer<typeof RecordedCheckSchema>
 
 /** The effort the stream's detail carries, parsed so the view reads only what it knows. */
 export const reportEffortSchema = Report.shape.effort
-export type TrajectoryReport = z.infer<typeof Report>
+export type TrajectoryReport = z.infer<typeof Report> & {
+  activity?: import("../tasks/contract.ts").CurrentTaskActivity
+}
 export type TrajectoryAttempt = TrajectoryReport["attempts"][number]
 export type TrajectoryCheck = z.infer<typeof Check>
 export type TrajectoryEvent = z.infer<typeof Event>
