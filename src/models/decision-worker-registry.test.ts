@@ -3,6 +3,7 @@ import { makeLedgerFixture } from "../../test/models-observation-ledger/fixtures
 import { ModelDecisionReadInputSchema } from "./decision-contract.ts"
 import { createModelDecisionReader } from "./decision-read.ts"
 import { acquireDecisionWorker, decisionWorkerSnapshot } from "./decision-worker-registry.ts"
+import { DecisionProjectionOwner } from "./decision-projection.ts"
 import { openReadOnlyObservationLedger } from "./observation-ledger-read.ts"
 import { defaultModelPriceSourcePolicy } from "./price-source-settings.ts"
 import { readDecisionPriceState, readPriceIdentity } from "./price-state.ts"
@@ -25,13 +26,14 @@ function inputFor(projectDirectory: string) {
 }
 
 /** A native catalog large enough that rebuilding or cloning it per request would show. */
-function seedCatalog(path: string, projectDirectory: string, records: number) {
+function seedCatalog(path: string, projectDirectory: string, records: number, observed = false) {
   const store = new ModelEvidenceStore(path, projectDirectory)
   try {
     const generations = store.beginRefresh(["native-catalog"])
+    const snapshotID = crypto.randomUUID()
     store.saveSnapshot(
       ModelEvidenceSnapshotSchema.parse({
-        snapshotID: crypto.randomUUID(),
+        snapshotID,
         projectDirectory,
         source: "native-catalog",
         generation: generations["native-catalog"],
@@ -44,14 +46,14 @@ function seedCatalog(path: string, projectDirectory: string, records: number) {
         query: MODEL_EVIDENCE_QUERIES["native-catalog"],
         records: Array.from({ length: records }, (_, index) => ({
           kind: "native-model",
-          providerID: "openai",
-          id: `catalog-model-${index}`,
+          providerID: observed ? "openrouter" : "openai",
+          id: observed ? "observed-model" : `catalog-model-${index}`,
           name: `Catalog model ${index} with a descriptive display name`,
           enabled: true,
           type: "language",
           contextTokens: 128_000,
           capabilities: { tools: true, input: ["text"], output: ["text"] },
-          variants: ["high", "max"],
+          variants: observed ? ["medium"] : ["high", "max"],
           prices: {
             unit: "USD per million tokens",
             tiers: [
@@ -61,6 +63,7 @@ function seedCatalog(path: string, projectDirectory: string, records: number) {
         })),
       }),
     )
+    return snapshotID
   } finally {
     store.close()
   }
@@ -116,7 +119,12 @@ test("every plugin copy shares one decision worker per database and the last rel
 test("decision reads use the requested project's live price provider", async () => {
   const fixture = makeLedgerFixture()
   const otherProject = `${fixture.projectDirectory}-other`
+  const snapshotID = seedCatalog(fixture.path, fixture.projectDirectory, 1, true)
+  const projection = new DecisionProjectionOwner(fixture.path)
+  await projection.foldWhenMoved(fixture.projectDirectory)
+  projection.close()
   const calls: string[] = []
+  const firstInputs = inputs()
   const otherInputs = inputs()
   otherInputs.policy = { ...otherInputs.policy, revision: 7, sources: ["opencode", "openrouter"] }
   const first = acquireDecisionWorker({
@@ -124,7 +132,7 @@ test("decision reads use the requested project's live price provider", async () 
     projectDirectory: fixture.projectDirectory,
     readPriceInputs: async () => {
       calls.push("first")
-      return inputs()
+      return firstInputs
     },
   })
   const second = acquireDecisionWorker({
@@ -141,7 +149,14 @@ test("decision reads use the requested project's live price provider", async () 
     const secondResult = await second.reader(otherProject).overview(inputFor(otherProject))
     expect(calls).toEqual(["first", "second"])
     expect(firstResult.context.priceSourcePolicy).toEqual(inputs().policy)
+    expect(firstResult.context.priceIndex.pins).toContainEqual(
+      expect.objectContaining({ source: "opencode", snapshotID }),
+    )
     expect(secondResult.context.priceSourcePolicy).toEqual(otherInputs.policy)
+    firstInputs.policy = { ...firstInputs.policy, revision: 1, sources: ["openrouter"] }
+    const unpriced = await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
+    expect(unpriced.context.priceSourcePolicy).toEqual(firstInputs.policy)
+    expect(unpriced.context.priceIndex.pins).toEqual([])
     otherInputs.policy = { ...otherInputs.policy, revision: 8, sources: ["openrouter"] }
     const repriced = await second.reader(otherProject).overview(inputFor(otherProject))
     expect(repriced.context.priceSourcePolicy).toEqual(otherInputs.policy)
