@@ -13,6 +13,8 @@
 - Project setup, agent supplements and assignments, hierarchical delegated-agent
   capacity, and updated Settings, Tasks, Radar and Trajectory controls.
 - Installed-package upgrade, rollback/retry and Fallow mutation smoke qualification.
+- Sessionless Dashboard with live Radar, Tasks, Automata, Models, and navigation
+  to existing detail views.
 
 ### Release status
 

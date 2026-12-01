@@ -17,6 +17,11 @@ fixture checks, the repaired SSR harness, the causal Automata repair and its
 deterministic regressions, and preservation of colliding archive output. Broad qualification is
 still failed; no live observation is inferred from those checks.
 
+The [composed candidate record](composition-20261201.md) separates the later
+33-failure run and successful installed package from composed-head checks. It
+also records release coordination's Desktop and Chrome observations, the pending
+focused startup assertion correction, and isolated-adoption qualification work.
+
 ## Installed archive, 2026-11-30
 
 Command:
