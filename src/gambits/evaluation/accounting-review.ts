@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { planIs } from "../../runner/identity-read.ts"
 import { INTEGRATION_REVIEW_EVENT } from "../../runner/integration-review/schema.ts"
 import { ModelPolicy } from "../../runner/schema.ts"
 import type { OwnedOperation } from "../../managed-usage/owned-operation.ts"
@@ -46,7 +47,7 @@ function roundStarted(detail: Record<string, unknown>): Round | null {
 function recordedRounds(db: Database, review: Review) {
   const events = db
     .query<{ payload: string }, [string, string, string]>(
-      `SELECT payload FROM runner_transitions WHERE plan_id=? AND event=?
+      `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND event=?
        AND json_extract(payload,'$.reviewID')=?
        AND json_extract(payload,'$.event') IN ('started','resumed','worktree-ready')
      ORDER BY id LIMIT 65`,

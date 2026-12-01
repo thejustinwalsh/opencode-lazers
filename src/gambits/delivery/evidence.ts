@@ -1,5 +1,6 @@
 import type { RunnerCheckReceipt } from "../../runner/artifacts.ts"
 import { checkSucceeded } from "../../runner/checks.ts"
+import { planIs } from "../../runner/identity-read.ts"
 import type { TaskRepository } from "../../storage.ts"
 import { privacyStats, safeText } from "../../trajectory/privacy.ts"
 import type { DeliveryReceipt } from "./contract.ts"
@@ -114,9 +115,9 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
   const corrections = repository.read((db) =>
     db
       .query<{ id: number; event: string; created_at: number }, [string, string, number]>(
-        `SELECT id,event,created_at FROM runner_transitions WHERE plan_id=? AND task_id=? AND created_at>=?
-     AND event IN ('REPAIR','RETAINED_REPAIR_REQUESTED','ATTEMPT_RESUMED','RETRY_REQUESTED','TAKEOVER_REQUESTED')
-     ORDER BY id LIMIT 50`,
+        `SELECT id,event,created_at FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND created_at>=?
+      AND event IN ('REPAIR','RETAINED_REPAIR_REQUESTED','ATTEMPT_RESUMED','RETRY_REQUESTED','TAKEOVER_REQUESTED')
+      ORDER BY id LIMIT 50`,
       )
       .all(receipt.planID, receipt.taskID, receipt.at),
   )
