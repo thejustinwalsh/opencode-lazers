@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git } from "../../src/runner/artifacts.ts"
@@ -42,21 +43,24 @@ test.each([
       if (args[2] === "CANDIDATE_CAPTURED" && payload.round === 1) {
         snapshot = payload.candidate!.commit
         previousHead = payload.previousHead!
-        if (boundary === "before Git") {
-          interrupted = true
-          throw new Error("Simulated loss after durable capture")
-        }
         armed = true
       }
       return result
     })
     const publishing = spyOn(f.store, "fenced").mockImplementation((...args) => {
-      if (armed) {
+      if (armed && boundary === "after Git") {
         armed = false
         interrupted = true
         throw new Error("Simulated loss after Git update before SQLite")
       }
-      return fenced(...args)
+      const result = fenced(...args)
+      if (armed && boundary === "before Git") {
+        // record() is nested inside this transaction: only its return is durable.
+        armed = false
+        interrupted = true
+        throw new Error("Simulated loss after durable capture")
+      }
+      return result
     })
     try {
       await runPlan(f)
@@ -72,6 +76,25 @@ test.each([
     }
     expect(interrupted).toBe(true)
     const attempt = f.store.attempts(f.receipt.planID)[0]!
+    // A separate connection must see the committed capture before runtime reopen.
+    const observer = new Database(f.repository.path, { readonly: true })
+    try {
+      const captures = observer
+        .query<{ payload: string }, [string]>(
+          `SELECT payload FROM runner_transitions WHERE event='CANDIDATE_CAPTURED'
+         AND json_extract(payload,'$.attemptID')=? AND json_extract(payload,'$.round')=1`,
+        )
+        .all(attempt.id)
+      expect(captures).toHaveLength(1)
+      expect(JSON.parse(captures[0]!.payload)).toMatchObject({
+        candidate: { commit: snapshot },
+        previousHead,
+        messageID: attempt.message_id,
+        round: 1,
+      })
+    } finally {
+      observer.close()
+    }
     expect(attempt.artifact).not.toBe(snapshot)
     expect(git(attempt.workspace, ["rev-parse", "HEAD"])).toBe(
       boundary === "after Git" ? snapshot : previousHead,

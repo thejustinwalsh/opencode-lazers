@@ -8,6 +8,8 @@ Continuation in checkout `af23b448-e46f-4fb3-994c-809ce2d21c07`:
 [verification repairs and local responsive recheck](repair-20261201.md).
 Quality and website dependency/type failures were repaired. The earlier assembled
 suite still has unresolved producer failures; qualification remains incomplete.
+The [retained fixture repair](fixture-repair-20261201.md) records subsequent
+Architect-authorized bootstrap, recovery, lifetime and native-fixture corrections.
 
 ## Installed archive, 2026-11-30
 
