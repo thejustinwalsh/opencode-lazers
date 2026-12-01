@@ -206,6 +206,8 @@ test("changed comments identify restated docs and commented code, not prose, str
     "// return oldValue();",
     "// Explains why the guard protects remote callers.",
     'const marker = "// const fake = 1;"',
+    "/** Fetches cached profiles before using the remote fallback. */",
+    "export function loadProfile(id: string): Profile { return fetch(id) }",
     "",
   ].join("\n")
   const result = await analyzeTestCommentFacts(
