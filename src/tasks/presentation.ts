@@ -63,7 +63,7 @@ const reasonMap: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     /verification .*(exited with code|failed)|checks? failed/i,
-    "A verification check failed. Open Architect to retry or amend the task.",
+    "A verification check failed. Architect handles recovery.",
   ],
   [
     /no native worker route/i,
@@ -99,8 +99,8 @@ const GENERIC: Readonly<Record<string, string>> = {
   waiting: "This task is on hold. It continues when the runtime clears the hold.",
   blocked: "This task is on hold. It continues when the runtime clears the hold.",
   paused: "Starting new work on this task is paused. It resumes when the pause is lifted.",
-  failed: "The last attempt failed. Open Architect to choose the next step.",
-  exhausted: "The last attempt failed. Open Architect to choose the next step.",
+  failed: "The last attempt failed. Architect handles recovery.",
+  exhausted: "The last attempt failed. Architect handles recovery.",
 }
 const GENERIC_DEFAULT = "The runtime recorded a note on this task. Details has the full text."
 

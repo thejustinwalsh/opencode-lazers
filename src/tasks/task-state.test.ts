@@ -64,9 +64,9 @@ test("the callout sentence is the translated real reason, with what to do", () =
   const failed = taskStateView(row({ status: "failed" }))
   expect(
     taskExplanation(failed, { hold: [], failure: "Verification quality exited with code 1" }),
-  ).toBe("A verification check failed. Open Architect to retry or amend the task.")
+  ).toBe("A verification check failed. Architect handles recovery.")
   expect(taskExplanation(failed, { hold: [], failure: null })).toBe(
-    "The last attempt failed. Open Architect to choose the next step.",
+    "The last attempt failed. Architect handles recovery.",
   )
   const needs = taskStateView(row(), { ...quietActivity, pendingPermissions: 1 })
   expect(

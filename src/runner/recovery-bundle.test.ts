@@ -102,6 +102,26 @@ test("an undecided scope divergence is a recoverable hold that recommends the sc
   expect(item.recommendation.action).toBe("amend-scope")
 })
 
+test("a failed task wakes Architect while its plan is still making progress", async () => {
+  const f = fixture()
+  const { planID, taskID } = f.plan({
+    state: "running",
+    node: "failed",
+    nodeReason: "Verification behavior exited with code 1",
+  })
+  f.touch(planID, 0, "WORKER_STARTED")
+  const scheduler = f.reconciler("scheduler")
+  const bundle = await scheduler.bundles.reconcile(scheduler.fence)
+  expect(bundle?.items).toMatchObject([{ kind: "failed-task", planID, taskID }])
+  await scheduler.delivery.deliver(scheduler.fence)
+  expect(f.sent).toHaveLength(1)
+  expect(f.sent[0]).toMatchObject({ sessionID: "architect-1" })
+  expect(f.sent[0]!.text).toContain("1 failed task(s) need recovery or replanning")
+  expect(f.sent[0]!.text).toContain("Verification behavior exited with code 1")
+  f.touch(planID)
+  expect(await scheduler.bundles.reconcile(scheduler.fence)).toBeUndefined()
+})
+
 test("a hold that is only re-observed stays stale; an Architect action makes it fresh", async () => {
   const f = fixture()
   const { planID } = f.plan({ state: "blocked", reason: "Dispatch failed" })

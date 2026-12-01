@@ -677,17 +677,16 @@ export class RecoveryBundles {
     let landing: Promise<string | null> | undefined
     const head = () => (landing ??= this.git(directory, ["rev-parse", "HEAD"]).catch(() => null))
     const items: RecoveryItem[] = [...(await this.concernItems(head))]
-    const heads = store.planHeads([...new Set([...STUCK_PLAN_STATES, ...OPEN_PLAN_STATES])])
+    const heads = store.recoveryPlanHeads([...new Set([...STUCK_PLAN_STATES, ...OPEN_PLAN_STATES])])
     for (const entry of heads) {
       const idle = this.idleSince(entry.id)
-      if (idle < RECOVERY_STALE_MS) continue
-      // The body is loaded only for a plan that is stale enough to be an item.
+      const stale = idle >= RECOVERY_STALE_MS
+      if (!stale && !entry.failed_task) continue
       const plan = store.plan(entry.id)
       if (!plan) continue
       const nodes = store.nodes(plan.id)
       const attempts = store.attempts(plan.id)
       const latest = (taskID: string) => attempts.filter((a) => a.task_id === taskID).at(-1)
-      const planLive = await this.live(attempts)
       const ageMs = Math.min(idle, Number.MAX_SAFE_INTEGER)
 
       const planKinds: Record<string, RecoveryKind> = {
@@ -706,7 +705,7 @@ export class RecoveryBundles {
           const failed =
             node.state === "failed" ||
             node.state === "exhausted" ||
-            (node.state === "blocked" && attempt?.state === "failed")
+            (stale && node.state === "blocked" && attempt?.state === "failed")
           if (!failed) continue
           const task = store.repository.get(node.task_id)
           if (!task || store.repository.taskDisposition(node.task_id)) continue
@@ -732,7 +731,13 @@ export class RecoveryBundles {
             ...(reference ? { reference } : {}),
           })
           taskItems.push({
-            key: fingerprint({ planID: plan.id, taskID: node.task_id, state: node.state, reason }),
+            key: fingerprint({
+              planID: plan.id,
+              taskID: node.task_id,
+              state: node.state,
+              reason,
+              ...(attempt ? { inputID: attempt.message_id } : {}),
+            }),
             kind: "failed-task",
             planID: plan.id,
             taskID: node.task_id,
@@ -760,7 +765,7 @@ export class RecoveryBundles {
       let planItem: RecoveryItem | undefined
       const reason = plan.reason ?? null
       const family = reason ? holdFamily(reason)?.name : undefined
-      if (planKind && !planLive && family !== "native-input") {
+      if (stale && planKind && family !== "native-input" && !(await this.live(attempts))) {
         const reuse = await this.reuse(plan, undefined, undefined, head)
         const actions = this.legalActions(
           plan,
@@ -1124,8 +1129,11 @@ export function recoveryBundleText(serialized: string): string {
   const bundle = RecoveryBundle.parse(JSON.parse(serialized))
   const told = new Set(bundle.told)
   const running = bundle.items.filter((item) => item.kind === "worker-concern")
-  const waiting = bundle.items.filter((item) => item.kind !== "worker-concern")
-  const full = [...running, ...waiting].filter((item) => !told.has(item.key))
+  const failed = bundle.items.filter((item) => item.kind === "failed-task")
+  const waiting = bundle.items.filter(
+    (item) => item.kind !== "worker-concern" && item.kind !== "failed-task",
+  )
+  const full = [...failed, ...running, ...waiting].filter((item) => !told.has(item.key))
   const listed = full.slice(0, RECOVERY_TEXT_ITEMS)
   const named = [...full.slice(listed.length), ...bundle.items.filter((i) => told.has(i.key))]
   const ref = (item: RecoveryItem) => item.reference ?? `plan ${item.planID.slice(0, 8)}`
@@ -1146,7 +1154,7 @@ export function recoveryBundleText(serialized: string): string {
       `worker ${item.reuse.worker}`,
     ].join("; ")
     return [
-      `${index + 1}. ${ref(item)} ${JSON.stringify(item.title)} - ${item.stateLabel} (${item.kind}${item.holdFamily ? `, ${item.holdFamily}` : ""}), ${item.kind === "worker-concern" ? `worker ${item.reuse.worker}` : `idle ${ago(item.ageMs)}`}; plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}`,
+      `${index + 1}. ${ref(item)} ${JSON.stringify(item.title)} - ${item.stateLabel} (${item.kind}${item.holdFamily ? `, ${item.holdFamily}` : ""})${item.kind === "worker-concern" ? `, worker ${item.reuse.worker}` : item.kind === "failed-task" ? "" : `, idle ${ago(item.ageMs)}`}; plan ${item.planID}${item.taskID ? ` task ${item.taskID}` : ""}`,
       ...(item.concern
         ? [
             `   Concern ${item.concern.ruleID} ${item.concern.concernID} version ${item.concern.version}: ${item.concern.line}`,
@@ -1167,6 +1175,7 @@ export function recoveryBundleText(serialized: string): string {
   })
   return [
     `LAZERS recovery bundle: ${[
+      ...(failed.length ? [`${failed.length} failed task(s) need recovery or replanning`] : []),
       ...(running.length
         ? [
             `${running.length} task(s) not finished need an assessment; their workers were not stopped`,
@@ -1179,7 +1188,7 @@ export function recoveryBundleText(serialized: string): string {
         : []),
     ].join("; ")}.`,
     ...(marker ? [marker] : []),
-    ...(waiting.length ? [runbook("recovery-bundle")] : []),
+    ...(waiting.length || failed.length ? [runbook("recovery-bundle")] : []),
     ...(running.length ? [runbook("worker-concerns"), runbook("recovery-controls")] : []),
     ...(bundle.replaces ? ["This bundle replaces the earlier one; ignore the earlier list."] : []),
     "",

@@ -1686,6 +1686,15 @@ export class RunnerStore {
   planHeads(states: readonly string[]): Generator<{ id: string; state: PlanLifecycleState }> {
     return this.planPages<{ id: string; state: PlanLifecycleState }>("id,state", states)
   }
+  recoveryPlanHeads(states: readonly string[]) {
+    return this.planPages<{ id: string; state: PlanLifecycleState; failed_task: number }>(
+      `id,state,EXISTS (
+         SELECT 1 FROM runner_nodes n WHERE n.plan_id=runner_plans.id
+         AND n.state IN ('failed','exhausted')
+       ) AS failed_task`,
+      states,
+    )
+  }
   /** The first plan id in display order, without its body. */
   anchorPlanID(): string | null {
     return (
