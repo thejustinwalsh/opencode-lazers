@@ -453,7 +453,7 @@ export const CommandInput = z
       .max(4096)
       .optional()
       .describe(
-        "adopt-descendant only: exact isolated native checkout under the canonical project worktree parent. Omit to keep legacy adoption bound to the plan home.",
+        "adopt-descendant only: absolute path to a registered native checkout of this repository, separate from the project, plan home, and worker checkout. Omit to keep legacy adoption bound to the plan home.",
       ),
     adoptionID: z.uuid().optional(),
     targetBranch: z

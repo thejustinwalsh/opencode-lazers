@@ -32,3 +32,25 @@
 
 The shell `PATH` omitted Bun, so checks used the installed executable at
 `/Users/tjw/.bun/bin/bun`.
+
+## Staged integration review — round 1
+
+Reviewed `a9326ddd3dda22105eefa1fe05fee960af613ba0..11f4bd657c4525e19e0500a5233b5754cf43e8d8`
+against `qualification/lz322-composed-20261201`, not `main`. These receipts were
+collected on the composition with the `candidateWorkspace` description corrected.
+The initial failures above remain part of the record. Bun 1.4.4-canary.1 was
+available via `export PATH="$HOME/.bun/bin:$PATH"`; dependencies were already
+installed in the review worktree.
+
+- `bun run verify && git diff --check` — passed; the same command is declared
+  for the task and composition, so it ran once as the combined check.
+- `bun test --timeout 120000 ./src/runner/adopted-descendant.test.ts ./test/adoption-isolated-candidate/`
+  — 49 passed, 0 failed.
+- `bun test --timeout 120000 ./test/integration-review/ ./src/runner/transition-reads.test.ts ./src/runner/retained-reverify.test.ts`
+  — 56 passed, 0 failed, including the retained cancellation/reopen regression.
+- `bun test --timeout 120000 ./src/runner/schema.test.ts` — 15 passed, 0 failed.
+
+The native inventory supplies the candidate path; no parent path is inferred.
+Publication re-observes the saved checkout binding. Managed review carries
+the published workspace, branch, descendant, tree, and index as participant
+identity without requiring that the historical checkout still exist.
