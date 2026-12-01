@@ -13,6 +13,8 @@ import { automataOperations } from "../../src/automata/operations.ts"
 import { automataRoot } from "../../src/automata/location.ts"
 import { registerAutomataRpc } from "../../src/automata/rpc.ts"
 import { TaskRepository } from "../../src/storage.ts"
+import { submitTask } from "../../src/submission.ts"
+import { keyedProposal } from "../proposal.ts"
 import { registerProject } from "../../src/project-key.ts"
 import { acquireCore } from "../../src/core/registry.ts"
 import { resolveOperatorScope } from "../../src/projects/operator-access.ts"
@@ -124,10 +126,15 @@ test("the real sessionless Automata surface routes writes and suspends without l
     }
     const alphaID = await f.create({ name: "Alpha watch" })
     const betaID = crypto.randomUUID()
+    const runDirectory = join(beta, "run-folder")
+    await mkdir(runDirectory)
     stores.get(beta)!.save({
       id: betaID,
       expectedRevision: 0,
-      config: config({ name: "Beta watch" }),
+      config: config({
+        name: "Beta watch",
+        location: { kind: "directory", directory: runDirectory },
+      }),
       now: f.clock.now,
       projectID: beta,
     })
@@ -138,6 +145,14 @@ test("the real sessionless Automata surface routes writes and suspends without l
         return Effect.runPromise(perProject.get(location.directory)![method]!(input as never))
       }
     const betaTarget = { kind: "project" as const, key: handles[1]!.key, directory: beta }
+    const task = submitTask(repository, keyedProposal(), () => ({
+      projectID: beta,
+      projectDirectory: beta,
+      workspaceDirectory: beta,
+      sessionID: "beta-architect",
+      startingRevision: { kind: "unborn" },
+    }))
+    if (task.status !== "submitted") throw new Error("Beta task submission failed")
     const sameStore = automataOperations({
       store: stores.get(beta)!,
       engine: betaEngine,
@@ -181,9 +196,13 @@ test("the real sessionless Automata surface routes writes and suspends without l
     const scope = resolveOperatorScope(f.repository)
     let holdLookup = false
     let lookupSignal: AbortSignal | undefined
+    let releaseTaskRead: (() => void) | undefined
+    let holdTaskRead = false
+    const openedSessions: [string, string | undefined][] = []
     mounted = fixture.mountDashboardAutomata(root, {
       scope,
       createDirectory: beta,
+      openSession: (id, directory) => openedSessions.push([id, directory]),
       rpc: {
         "lazers.streams": {
           ...service,
@@ -203,6 +222,10 @@ test("the real sessionless Automata surface routes writes and suspends without l
             request: Parameters<typeof service.openOperator>[0] & { target: OperatorTarget },
           ) => {
             reads.push({ source: request.source, target: request.target })
+            if (holdTaskRead && request.source === "tasks.detail")
+              await new Promise<void>((resolve) => {
+                releaseTaskRead = resolve
+              })
             open.add(request.stream)
             return service.openOperator(request, request.target)
           },
@@ -299,23 +322,31 @@ test("the real sessionless Automata surface routes writes and suspends without l
     await until(() => open.size > 0 && root.textContent?.includes("Beta only, revision two"))
 
     await betaEngine.tick()
-    await until(() => find("Stop"))
+    const runRow = () => root.querySelector<HTMLButtonElement>(".lz-automata-run")
+    await until(() => find("Stop") && runRow()?.textContent?.includes("Running"))
+    runRow()!.click()
+    await until(() => find("Open session"))
+    find("Open session")!.click()
+    expect(openedSessions).toEqual([[run.session_id, runDirectory]])
     find("Stop")!.click()
     await until(() => betaStore.run(run.id)?.state === "cancelled")
+    expect(f.host.calls).toContain(`interrupt ${run.session_id}`)
     expect(commands.find((value) => value.method === "stop")).toMatchObject({
       directory: beta,
       input: { operator: betaTarget, runID: run.id },
     })
-    const action = async (label: string) => {
-      await until(() => find("Beta watch actions"))
-      find("Beta watch actions")!.click()
+    const action = async (label: string, name = "Beta watch") => {
+      await until(() => find(`${name} actions`))
+      find(`${name} actions`)!.click()
       await until(() => find(label))
       find(label)!.click()
     }
     await action("Pause")
-    await until(() => betaStore.get(betaID)?.state === "paused")
+    const displayedState = () =>
+      root.querySelector(".lz-automata-bar .lz-automata-weak")?.textContent
+    await until(() => betaStore.get(betaID)?.state === "paused" && displayedState() === "Paused")
     await action("Resume")
-    await until(() => betaStore.get(betaID)?.state === "active")
+    await until(() => betaStore.get(betaID)?.state === "active" && displayedState() !== "Paused")
     await action("Archive")
     await until(() => !betaRow())
     find("Automata options")!.click()
@@ -325,6 +356,20 @@ test("the real sessionless Automata surface routes writes and suspends without l
     await action("Restore, paused")
     await until(() => betaStore.get(betaID)?.state === "paused")
     expect(commands.filter((value) => value.method === "setState")).toHaveLength(4)
+
+    const type = (label: string, value: string) => {
+      const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        `[aria-label="${label}"]`,
+      )!
+      field.value = value
+      field.dispatchEvent(new dom.Event("input", { bubbles: true }) as unknown as Event)
+    }
+    const submit = (label: string) =>
+      find(label)!
+        .closest("form")!
+        .dispatchEvent(
+          new dom.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event,
+        )
 
     find("New Automata")!.click()
     const prompt = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')!
@@ -338,17 +383,9 @@ test("the real sessionless Automata surface routes writes and suspends without l
       "Keep this unfinished draft",
     )
     expect(mounted.preferences().selectedID).toBe(betaID)
-    const name = root.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
-    name.value = "An explicit Beta create"
-    name.dispatchEvent(new dom.Event("input", { bubbles: true }) as unknown as Event)
-    const submit = () =>
-      find("Create")!
-        .closest("form")!
-        .dispatchEvent(
-          new dom.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event,
-        )
+    type("Name", "An explicit Beta create")
     holdLookup = true
-    submit()
+    submit("Create")
     await until(() => lookupSignal)
     mounted.setActive(false)
     await until(() => lookupSignal?.aborted)
@@ -356,12 +393,57 @@ test("the real sessionless Automata surface routes writes and suspends without l
     holdLookup = false
     mounted.setActive(true)
     await until(() => open.size > 0 && !find("Create")?.disabled)
-    submit()
+    type("Task reference", task.reference)
+    holdTaskRead = true
+    submit("Create")
+    await until(() => releaseTaskRead)
+    type("Task reference", "LZ-12345")
+    type("Prompt", "This was typed after submit")
+    releaseTaskRead!()
     await until(() => commands.some((value) => value.method === "save"))
     expect(commands.find((value) => value.method === "save")).toMatchObject({
       directory: beta,
-      input: { operator: betaTarget, expectedRevision: 0 },
+      input: {
+        operator: betaTarget,
+        expectedRevision: 0,
+        config: { taskID: task.taskID, prompt: "Keep this unfinished draft" },
+      },
     })
+    expect(reads).toContainEqual({ source: "tasks.detail", target: betaTarget })
+    const createdID = String(commands.find((value) => value.method === "save")!.input.id)
+    await action("Edit", "An explicit Beta create")
+    type("Prompt", "My concurrent edit")
+    mounted.setActive(false)
+    await until(() => open.size === 0)
+    betaStore.save({
+      id: createdID,
+      expectedRevision: 1,
+      config: { ...betaStore.config(createdID, 1), prompt: "The other edit" },
+      now: f.clock.now + 1,
+      projectID: beta,
+    })
+    mounted.setActive(true)
+    await until(() => open.size > 0)
+    submit("Save")
+    await until(() => root.textContent?.includes("This Automata was changed elsewhere."))
+    expect(commands.at(-1)).toMatchObject({
+      method: "save",
+      input: { id: createdID, expectedRevision: 1 },
+    })
+    expect(betaStore.config(createdID, 2).prompt).toBe("The other edit")
+    expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')?.value).toBe(
+      "My concurrent edit",
+    )
+    holdLookup = true
+    lookupSignal = undefined
+    const savesBeforeSwap = commands.filter((value) => value.method === "save").length
+    submit("Save")
+    await until(() => lookupSignal)
+    mounted.replaceClient()
+    await until(() => lookupSignal?.aborted)
+    holdLookup = false
+    await until(() => find("An explicit Beta create actions"))
+    expect(commands.filter((value) => value.method === "save")).toHaveLength(savesBeforeSwap)
   } finally {
     mounted?.dispose()
     service.dispose()

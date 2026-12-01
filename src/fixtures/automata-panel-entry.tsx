@@ -19,6 +19,7 @@ export function mountDashboardAutomata(
     scope: OperatorScope
     rpc: Handlers
     createDirectory?: string
+    openSession?: (sessionID: string, directory: string | undefined) => void
     openLink?: (target: LinkTarget) => void
   },
 ) {
@@ -59,29 +60,31 @@ export function mountDashboardAutomata(
       },
     }),
   }
-  const client = {
-    rpc: (contract: { id: string }) => ({
-      ...Object.fromEntries(
-        Object.entries(input.rpc[contract.id]!).map(([method, handler]) => [
-          method,
-          async (request: never, options: never) =>
-            (handler as (input: never, opts: never) => unknown)(request, options),
-        ]),
-      ),
-      events,
-    }),
-  } as unknown as Connection["client"]
+  const makeClient = () =>
+    ({
+      rpc: (contract: { id: string }) => ({
+        ...Object.fromEntries(
+          Object.entries(input.rpc[contract.id]!).map(([method, handler]) => [
+            method,
+            async (request: never, options: never) =>
+              (handler as (input: never, opts: never) => unknown)(request, options),
+          ]),
+        ),
+        events,
+      }),
+    }) as unknown as Connection["client"]
+  const [client, setClient] = createSignal(makeClient())
   const ctx = {
     ui: createUi(),
     dialogs: { confirm: async () => true },
-    servers: { get: () => ({ client, local: false }) },
+    servers: { get: () => ({ client: client(), local: false }) },
     system: { copy: async () => {} },
   } as unknown as AutomataUi
   const dispose = render(() => {
     const abort = new AbortController()
     onCleanup(() => abort.abort())
     const dashboard = createDashboardContext({
-      client: () => client,
+      client,
       signal: abort.signal,
       preferences: {} as never,
     })
@@ -93,7 +96,7 @@ export function mountDashboardAutomata(
       <DashboardAutomataPanel
         ctx={ctx}
         dashboard={dashboard}
-        client={() => client}
+        client={client}
         server={() => "fixture"}
         target={() => ({ kind: "all" })}
         scope={scope}
@@ -104,7 +107,7 @@ export function mountDashboardAutomata(
         createTarget={() =>
           create && directory ? { kind: "project", key: create.key, directory } : undefined
         }
-        openSession={() => {}}
+        openSession={(id, directory) => input.openSession?.(id, directory)}
         openLink={(target) => input.openLink?.(target)}
       />
     )
@@ -113,6 +116,7 @@ export function mountDashboardAutomata(
     dispose,
     setActive,
     setScope,
+    replaceClient: () => setClient(makeClient()),
     preferences,
     streamChanged: (stream: string, seq: number) => {
       for (const notify of listeners) notify({ stream, seq })

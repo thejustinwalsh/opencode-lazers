@@ -389,8 +389,10 @@ test("artifact action failures are visible and an absent server binding fails cl
       ["copy", "Copy path", "copy probe"],
     ] as const) {
       failAction = action
+      const previousMaterializations = materializations
       await click("Open in")
       await click(label)
+      await until(() => materializations > previousMaterializations, `${action} RPC`)
       await until(() => shown().includes(message), `${action} failure`)
     }
     failAction = undefined

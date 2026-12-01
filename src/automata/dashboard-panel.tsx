@@ -52,7 +52,6 @@ function transport(client: Source["client"], target: OperatorTarget, signal: Abo
 }
 
 /** The same Automata body, with explicit project scope, activity and Dashboard navigation. */
-// fallow-ignore-next-line unused-export -- consumed by LZ333
 export function DashboardAutomataPanel(props: Options) {
   const source = createMemo(
     (): Source => ({

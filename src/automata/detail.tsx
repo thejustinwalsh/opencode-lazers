@@ -102,7 +102,10 @@ function RunCallout(props: {
             <Ui.Button
               size="small"
               onClick={() =>
-                props.commands.openSession(text(props.run.session_id), text(props.run.directory))
+                props.commands.openSession(
+                  text(props.run.session_id),
+                  text(props.run.directory) || undefined,
+                )
               }
             >
               Open session
@@ -212,20 +215,25 @@ function RunDetail(props: {
       <div class="lz-automata-inline">
         <Show when={text(run().state) !== "skipped"}>
           <For each={sessions.keys()}>
-            {(key, index) => (
-              <Ui.Button
-                size="small"
-                icon="square-arrow-top-right"
-                onClick={() =>
-                  props.commands.openSession(
-                    text(sessions.row(key).target_id),
-                    text(sessions.row(key).owner_directory),
-                  )
-                }
-              >
-                {index() === 0 ? "Open session" : "Open continued session"}
-              </Ui.Button>
-            )}
+            {(key) => {
+              const sessionID = () => text(sessions.row(key).target_id)
+              const original = () => sessionID() === text(run().session_id)
+              return (
+                <Ui.Button
+                  size="small"
+                  icon="square-arrow-top-right"
+                  onClick={() =>
+                    // The link's project owns the run; it need not contain the native session.
+                    props.commands.openSession(
+                      sessionID(),
+                      original() ? text(run().directory) || undefined : undefined,
+                    )
+                  }
+                >
+                  {original() ? "Open session" : "Open continued session"}
+                </Ui.Button>
+              )
+            }}
           </For>
         </Show>
         <Show
@@ -412,14 +420,18 @@ function ArtifactView(props: {
     revision: shown,
     media,
   })
-  const withBytes = (use: (content: Blob) => void) =>
+  const withBytes = (use: (content: Blob) => void) => {
+    const signal = props.connection.signal?.()
     void read().then(
       (content) => {
         if (content) use(content)
       },
-      (error: unknown) =>
-        props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`),
+      (error: unknown) => {
+        if (!signal?.aborted)
+          props.onFailure(`Couldn't read ${text(props.artifact.name)}: ${String(error)}`)
+      },
     )
+  }
   return (
     <div class="lz-automata-artifact">
       <div class="lz-automata-inline">

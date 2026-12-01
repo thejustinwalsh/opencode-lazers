@@ -414,7 +414,7 @@ export function AutomataBody(props: {
                     onSelect: () =>
                       openSession(
                         String(run.session_id),
-                        String(run.directory ?? row.projectDirectory),
+                        run.directory == null ? undefined : String(run.directory),
                       ),
                   },
                 ]

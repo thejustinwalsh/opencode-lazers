@@ -26,23 +26,59 @@ const DAY_NAMES = [
 ] as const
 
 type Choice = { providerID: string; id: string; name: string; variants: string[] }
+type EditBase = {
+  id: string
+  revision: number
+  config: AutomataConfig
+  taskReference: string | null
+}
+
+/** Resolve a submitted reference through the owner's Tasks stream, not the visible session. */
+async function taskOf(connection: Connection, reference: string): Promise<string | null> {
+  const { session } = connection
+  const [row] = await readWindow(connection.transport, taskDetailRef, {
+    filter: {
+      ...(session ? { scope: { kind: "project" as const, sessionID: session } } : {}),
+      reference,
+    },
+    order: "task",
+    window: 1,
+  })
+  return row ? String(row.task_id) : null
+}
+
+async function resolveDraft(
+  draft: AutomataDraft,
+  editing: EditBase | undefined,
+  connection: Connection,
+): Promise<ReturnType<typeof draftConfig>> {
+  const reference = draft.task.trim()
+  if (!reference) return draftConfig(draft, null)
+  const taskID =
+    reference === editing?.taskReference
+      ? editing.config.taskID
+      : await taskOf(connection, reference.toUpperCase())
+  return taskID
+    ? draftConfig(draft, taskID)
+    : { issue: { field: "task", message: `No task ${reference} in this project.` } }
+}
 
 export function AutomataEditor(props: {
   ctx: AutomataUi
   connection: Connection
   /** Absent for a new one. */
-  editing?: { id: string; revision: number; config: AutomataConfig; taskReference: string | null }
+  editing?: EditBase
   onClose(saved?: string): void
 }) {
   const { ctx } = props
   const Ui = ctx.ui
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  // The id is the request's identity: a save whose response was lost is the same Automata.
-  const id = props.editing?.id ?? crypto.randomUUID()
+  // Keep the CAS base of the config the user started editing, not a later stream revision.
+  const editing = props.editing
+  // A create whose response was lost is still the same Automata.
+  const id = editing?.id ?? crypto.randomUUID()
   const [draft, setDraft] = createSignal<AutomataDraft>(
-    props.editing
-      ? draftOf(props.editing.config, props.editing.taskReference)
-      : emptyDraft(Date.now(), viewerZone),
+    editing ? draftOf(editing.config, editing.taskReference) : emptyDraft(Date.now(), viewerZone),
   )
   const [issue, setIssue] = createSignal<DraftIssue>()
   const [failure, setFailure] = createSignal("")
@@ -53,8 +89,7 @@ export function AutomataEditor(props: {
     disposed = true
   })
   const isActive = () => !disposed && props.connection.active?.() !== false
-  const currentOperation = () => {
-    const connection = props.connection
+  const currentOperation = (connection = props.connection) => {
     const signal = connection.signal?.()
     return () => isActive() && !signal?.aborted && props.connection === connection
   }
@@ -145,51 +180,26 @@ export function AutomataEditor(props: {
     })
   }
 
-  /** The task a reference names, through the Tasks panel's own stream. */
-  const taskOf = async (reference: string): Promise<string | null> => {
-    const { session } = props.connection
-    const [row] = await readWindow(props.connection.transport, taskDetailRef, {
-      filter: {
-        ...(session ? { scope: { kind: "project" as const, sessionID: session } } : {}),
-        reference,
-      },
-      order: "task",
-      window: 1,
-    })
-    return row ? String(row.task_id) : null
-  }
-
   const save = async () => {
     if (busy() || !isActive()) return
-    const active = currentOperation()
+    const connection = props.connection
+    const active = currentOperation(connection)
+    const snapshot = draft()
     setBusy(true)
     setFailure("")
     try {
-      const reference = draft().task.trim()
-      let taskID: string | null = null
-      if (reference) {
-        taskID =
-          reference === props.editing?.taskReference
-            ? props.editing.config.taskID
-            : await taskOf(reference.toUpperCase())
-        if (!active()) return
-        if (!taskID) {
-          setIssue({ field: "task", message: `No task ${reference} in this project.` })
-          return
-        }
-      }
-      const made = draftConfig(draft(), taskID)
+      const made = await resolveDraft(snapshot, editing, connection)
+      if (!active()) return
       if ("issue" in made) {
         setIssue(made.issue)
         return
       }
-      if (!active()) return
-      const saved = await automataCommand(props.connection, (client, caller, options) =>
+      const saved = await automataCommand(connection, (client, caller, options) =>
         client.rpc(AutomataRpc).save(
           {
             ...caller,
             id,
-            expectedRevision: props.editing?.revision ?? 0,
+            expectedRevision: editing?.revision ?? 0,
             config: made.config,
           },
           options,
@@ -209,7 +219,7 @@ export function AutomataEditor(props: {
   return (
     <form
       class="lz-automata-editor"
-      aria-label={props.editing ? `Edit ${props.editing.config.name}` : "New Automata"}
+      aria-label={editing ? `Edit ${editing.config.name}` : "New Automata"}
       onSubmit={(event) => {
         event.preventDefault()
         void save()
@@ -419,7 +429,7 @@ export function AutomataEditor(props: {
           Cancel
         </Ui.Button>
         <Ui.Button size="small" variant="contrast" type="submit" busy={busy()}>
-          {props.editing ? "Save" : "Create"}
+          {editing ? "Save" : "Create"}
         </Ui.Button>
       </div>
     </form>
