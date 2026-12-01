@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type {
   CodeReviewAnchorLocation,
   CodeReviewThread,
@@ -69,7 +69,7 @@ export function DiscussionList(props: {
     const id = selectedThreadID()
     return id ? threads().find((thread) => thread.id === id) : undefined
   }
-  const selectedThreadID = () => props.selectedThreadID ?? threads()[0]?.id
+  const selectedThreadID = createMemo(() => props.selectedThreadID ?? threads()[0]?.id)
 
   createEffect(() => {
     const transport = props.transport
@@ -164,7 +164,7 @@ export function DiscussionList(props: {
         return merged
       })
       setThreadHasMore(page.hasMore)
-      if (!props.selectedThreadID && parsed[0]) props.onSelectThread(parsed[0].id)
+      if (replace && !props.selectedThreadID && parsed[0]) props.onSelectThread(parsed[0].id)
     } catch (error) {
       if (!signal.aborted) props.notify(`Could not load review discussions: ${messageOf(error)}`)
     } finally {

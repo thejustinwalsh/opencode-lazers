@@ -661,9 +661,11 @@ export class ReviewSession {
     loadingMetadata = false,
   ) {
     const file = this.file(path)
+    const headPath = file?.headInventory.path || path
+    const basePath = file?.baseInventory.path || path
     const projection = readyFileProjection({
-      headPath: file?.headInventory.path || path,
-      basePath: file?.baseInventory.path || path,
+      headPath,
+      basePath,
       texts,
       matching,
       sections,
@@ -671,7 +673,11 @@ export class ReviewSession {
     })
     this.texts.set(path, texts)
     const item = this.annotateFindings({
-      ...createSectionAnnotatedItem(path, projection.fileDiff, sections, this.nextVersion(path)),
+      id: path,
+      type: "diff",
+      fileDiff: projection.fileDiff,
+      annotations: sectionAnnotations(sections?.sections ?? [], { path, headPath, basePath }),
+      version: this.nextVersion(path),
       ...projection.sectionItems,
     })
     this.built.set(path, item)
@@ -734,21 +740,6 @@ function sectionsFor(
     return slices.length ? { slices } : undefined
   } catch {
     return undefined
-  }
-}
-
-function createSectionAnnotatedItem(
-  path: string,
-  fileDiff: FileDiffMetadata,
-  sections: LoadedSections | undefined,
-  version: number,
-): ReviewItem {
-  return {
-    id: path,
-    type: "diff",
-    fileDiff,
-    annotations: sectionAnnotations(sections?.sections ?? [], path),
-    version,
   }
 }
 

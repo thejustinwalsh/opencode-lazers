@@ -24,24 +24,20 @@ export type ReviewSectionAnnotation = {
 /** Project producer facts onto their true base/deletion and head/addition line ranges. */
 export function sectionAnnotations(
   sections: readonly CodeReviewSection[],
-  itemID: string,
+  file: { path: string; basePath: string; headPath: string },
 ): DiffLineAnnotation<ReviewSectionAnnotation>[] {
   const annotations: DiffLineAnnotation<ReviewSectionAnnotation>[] = []
   for (const section of sections) {
-    if (section.baseRange && section.basePath)
+    for (const side of ["base", "head"] as const) {
+      const metadata = sectionAnnotation(section, file.path, side)
+      if (!metadata || metadata.sourcePath !== file[`${side}Path`]) continue
       annotations.push({
-        side: "deletions",
-        lineNumber: section.baseRange.startLine,
+        side: side === "base" ? "deletions" : "additions",
+        lineNumber: metadata.range.startLine,
         estimatedHeight: 24,
-        metadata: annotation(section, itemID, "base", section.basePath, section.baseRange),
+        metadata,
       })
-    if (section.headRange && section.headPath)
-      annotations.push({
-        side: "additions",
-        lineNumber: section.headRange.startLine,
-        estimatedHeight: 24,
-        metadata: annotation(section, itemID, "head", section.headPath, section.headRange),
-      })
+    }
   }
   return annotations.sort(
     (left, right) =>
@@ -51,13 +47,14 @@ export function sectionAnnotations(
   )
 }
 
-function annotation(
+export function sectionAnnotation(
   section: CodeReviewSection,
   itemID: string,
   side: ReviewSectionAnnotation["side"],
-  sourcePath: string,
-  range: SectionRange,
-): ReviewSectionAnnotation {
+): ReviewSectionAnnotation | undefined {
+  const sourcePath = side === "base" ? section.basePath : section.headPath
+  const range = side === "base" ? section.baseRange : section.headRange
+  if (!sourcePath || !range) return undefined
   return {
     sectionID: section.id,
     itemID,

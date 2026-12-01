@@ -1,9 +1,9 @@
 import { createSignal } from "solid-js"
 import { render } from "solid-js/web"
-import { SelectedDiscussion } from "../../../src/code-review/ui/discussions/selected-discussion.tsx"
-import type { CodeReviewThread } from "../../../src/code-review/discussions/contract.ts"
-import { DiscussionList } from "../../../src/code-review/ui/components/discussion-list.tsx"
-import type { ReviewDiscussionsTransport } from "../../../src/code-review/ui/discussions/transport.ts"
+import { SelectedDiscussion } from "../../../../src/code-review/ui/discussions/selected-discussion.tsx"
+import type { CodeReviewThread } from "../../../../src/code-review/discussions/contract.ts"
+import { DiscussionList } from "../../../../src/code-review/ui/components/discussion-list.tsx"
+import type { ReviewDiscussionsTransport } from "../../../../src/code-review/ui/discussions/transport.ts"
 
 const thread = {
   id: "thread",
@@ -116,6 +116,7 @@ Object.assign(window, {
     errors,
     close,
     releaseOlder,
+    readCount: () => reads,
     page: () => replyRoot.querySelector(".lz-review-comments")?.dispatchEvent(new Event("scroll")),
     post: () => {
       const textarea = replyRoot.querySelector("textarea")!

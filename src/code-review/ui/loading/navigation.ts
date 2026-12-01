@@ -33,6 +33,8 @@ type PreparedNavigation = {
   side: "base" | "head"
   startLine?: number
   endLine?: number
+  startChar?: number
+  endChar?: number
 }
 
 function prepareNavigation(
@@ -47,6 +49,8 @@ function prepareNavigation(
     side: located.source.side === "base" ? "base" : "head",
     ...(target.startLine ? { startLine: target.startLine } : {}),
     ...(target.endLine ? { endLine: target.endLine } : {}),
+    ...(target.startChar !== undefined ? { startChar: target.startChar } : {}),
+    ...(target.endChar !== undefined ? { endChar: target.endChar } : {}),
   }
 }
 
@@ -65,54 +69,25 @@ function locateNavigationSource(input: Parameters<typeof applyReviewTarget>[0]) 
     input.clearTarget()
     return undefined
   }
-  const file = findNavigationFile(session.files(), path, target.side)
-  if (!file || file.status === "unavailable")
-    return rejectNavigation(input, "This path is not present in the selected comparison.")
-  const side = navigationSide(file, path, target.side)
-  const source = selectedSource(file, side)
-  const sourcePath = sourcePathForSide(file, side)
-  if (!source || sourcePath !== path)
-    return rejectNavigation(input, "This source side is not present in the selected comparison.")
-  return { itemID: file.path, source }
-}
-
-function findNavigationFile(
-  files: readonly NavigationFile[],
-  path: string,
-  side: ReviewNavigation["side"],
-) {
-  return files.find((file) => navigationFileMatches(file, path, side))
-}
-
-function navigationFileMatches(file: NavigationFile, path: string, side: ReviewNavigation["side"]) {
-  if (side === "base") return (file.baseInventory.path || file.path) === path
-  if (side) return (file.headInventory.path || file.path) === path
-  return (
-    file.path === path ||
-    (file.baseInventory.path || file.path) === path ||
-    (file.headInventory.path || file.path) === path
+  // An absent inventory side also falls back to the item path. It cannot win
+  // over a real side (e.g. a base-only deletion or a moved declaration).
+  const sides: ("base" | "head")[] = target.side
+    ? [target.side === "base" ? "base" : "head"]
+    : ["head", "base"]
+  const files = session.files()
+  for (const side of sides) {
+    const file = files.find((entry) => matchesSource(entry, path, side))
+    if (file) return { itemID: file.path, source: file[side]! }
+  }
+  return rejectNavigation(
+    input,
+    "This path or source side is not present in the selected comparison.",
   )
 }
 
-function navigationSide(
-  file: NavigationFile,
-  path: string,
-  side: ReviewNavigation["side"],
-): ReviewNavigation["side"] {
-  return side ?? ((file.headInventory.path || file.path) === path ? "head" : "base")
-}
-
-function sourcePathForSide(file: NavigationFile, side: ReviewNavigation["side"]) {
-  return side === "base"
-    ? file.baseInventory.path || file.path
-    : file.headInventory.path || file.path
-}
-
-function selectedSource(
-  file: NonNullable<ReturnType<ReviewSession["file"]>>,
-  side: ReviewNavigation["side"],
-) {
-  return side === "base" ? file.base : side ? file.head : (file.head ?? file.base)
+function matchesSource(file: NavigationFile, path: string, side: "base" | "head") {
+  const inventory = side === "base" ? file.baseInventory : file.headInventory
+  return file.status !== "unavailable" && file[side] && (inventory.path || file.path) === path
 }
 
 function rejectNavigation(
@@ -147,9 +122,10 @@ function applyNavigation(
     input.clearTarget()
     return
   }
+  const endLine = location.endLine ?? location.startLine
   const range = {
     start: location.startLine,
-    end: location.endLine ?? location.startLine,
+    end: endLine - Number(location.endChar === 0 && endLine > location.startLine),
     side: location.side === "base" ? "deletions" : "additions",
   } as const
   input.handle.select({ id: location.itemID, range })
@@ -158,7 +134,9 @@ function applyNavigation(
     path: location.itemID,
     side: location.side,
     startLine: range.start,
-    endLine: range.end,
+    endLine,
+    ...(location.startChar !== undefined ? { startChar: location.startChar } : {}),
+    ...(location.endChar !== undefined ? { endChar: location.endChar } : {}),
   })
   input.clearTarget()
 }

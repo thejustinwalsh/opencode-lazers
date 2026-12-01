@@ -98,12 +98,7 @@ function cropRows(
   return rows
 }
 
-export function sectionItems(
-  diff: StructuralDiff,
-  file: FileDiffMetadata,
-  loaded: LoadedSections,
-): SectionItem[] {
-  if (loaded.state !== "ready" || loaded.sections.length > 500) return []
+function sectionAlignment(diff: StructuralDiff) {
   const positions: [Map<number, number>, Map<number, number>] = [new Map(), new Map()]
   diff.alignedLines.forEach(([base, head], i) => {
     if (base !== null) positions[0].set(base, i)
@@ -116,54 +111,79 @@ export function sectionItems(
       if (row.base) baseChanged.add(row.base.line)
       if (row.head) headChanged.add(row.head.line)
     }
+  return { positions, baseChanged, headChanged }
+}
+
+export function sectionItems(
+  diff: StructuralDiff,
+  file: FileDiffMetadata,
+  loaded: LoadedSections,
+): SectionItem[] {
+  if (loaded.state !== "ready" || loaded.sections.length > 500) return []
+  const alignment = sectionAlignment(diff)
+  const basePath = diff.previousPath ?? diff.path
   const items: SectionItem[] = []
   let totalLines = 0
   for (const section of loaded.sections) {
-    const base = span(
-      section.baseRange,
-      section.basePath === (diff.previousPath ?? diff.path),
-      file.deletionLines.length,
-    )
+    const base = span(section.baseRange, section.basePath === basePath, file.deletionLines.length)
     const head = span(section.headRange, section.headPath === diff.path, file.additionLines.length)
     if (!base && !head) continue
-    const rows = cropRows(diff.alignedLines, positions, base, head)
+    const rows = cropRows(diff.alignedLines, alignment.positions, base, head)
+    if (!rows.length) continue
     totalLines += rows.length
     if (totalLines > 40_000) return []
-    const old = cropSide(base, baseChanged, file.intraLineRanges?.deletions ?? {})
-    const next = cropSide(head, headChanged, file.intraLineRanges?.additions ?? {})
-    if (!rows.length) continue
-    const built = createStructuralDiff(
-      { name: diff.previousPath ?? diff.path, contents: crop(file.deletionLines, base) },
-      { name: diff.path, contents: crop(file.additionLines, head) },
-      {
-        rows,
-        changedDeletionLines: old.lines,
-        changedAdditionLines: next.lines,
-        intraLineRanges: { deletions: old.ranges, additions: next.ranges },
-        contextLines: rows.length,
-      },
-    )
-    const hunks = built.hunks.length ? built.hunks : [contextHunk(rows.length)]
-    const id = `section:${diff.path}:${section.id}`
+    // A renderer item id must not alias an inventory path (Git paths cannot contain NUL).
+    const id = `section\0${diff.path}\0${section.id}`
     items.push({
       id,
       pin: `${loaded.sourceID}:${loaded.sectionsID}:${section.id}`,
       section,
       base,
       head,
-      fileDiff: {
-        ...built,
-        cacheKey: `${loaded.sectionsID}:${id}`,
-        isPartial: true,
-        splitLineCount: built.hunks.length ? built.splitLineCount : rows.length,
-        unifiedLineCount: built.hunks.length ? built.unifiedLineCount : rows.length,
-        hunks: hunks.map((hunk) => ({
-          ...hunk,
-          additionStart: hunk.additionStart + (head ? head.start - 1 : 0),
-          deletionStart: hunk.deletionStart + (base ? base.start - 1 : 0),
-        })),
-      },
+      fileDiff: cropDiff(file, rows, alignment, base, head, `${loaded.sectionsID}:${id}`),
     })
   }
   return items
+}
+
+function cropDiff(
+  file: FileDiffMetadata,
+  rows: StructuralRow[],
+  { baseChanged, headChanged }: ReturnType<typeof sectionAlignment>,
+  base: LineSpan | undefined,
+  head: LineSpan | undefined,
+  cacheKey: string,
+): FileDiffMetadata {
+  const old = cropSide(base, baseChanged, file.intraLineRanges?.deletions ?? {})
+  const next = cropSide(head, headChanged, file.intraLineRanges?.additions ?? {})
+  const built = createStructuralDiff(
+    { name: file.prevName ?? file.name, contents: crop(file.deletionLines, base) },
+    { name: file.name, contents: crop(file.additionLines, head) },
+    {
+      rows,
+      changedDeletionLines: old.lines,
+      changedAdditionLines: next.lines,
+      intraLineRanges: { deletions: old.ranges, additions: next.ranges },
+      contextLines: rows.length,
+    },
+  )
+  const hasChanges = built.hunks.length > 0
+  const hunks = hasChanges ? built.hunks : [contextHunk(rows.length)]
+  return {
+    ...built,
+    // Pierre infers base ownership from change-deletion in unified mode.
+    // Treating a cropped base-only row as context would select head source.
+    neutralLines: built.neutralLines?.additions
+      ? { additions: built.neutralLines.additions }
+      : undefined,
+    cacheKey,
+    isPartial: true,
+    splitLineCount: hasChanges ? built.splitLineCount : rows.length,
+    unifiedLineCount: hasChanges ? built.unifiedLineCount : rows.length,
+    hunks: hunks.map((hunk) => ({
+      ...hunk,
+      additionStart: hunk.additionStart + (head ? head.start - 1 : 0),
+      deletionStart: hunk.deletionStart + (base ? base.start - 1 : 0),
+    })),
+  }
 }

@@ -1,14 +1,16 @@
-import { createSignal } from "solid-js"
+import { createMemo, createSignal } from "solid-js"
 import { render } from "solid-js/web"
 import {
   ReviewCodeView,
   type ReviewCodeViewHandle,
-} from "../../../src/code-review/ui/renderer/code-view.tsx"
-import { sectionItems } from "../../../src/code-review/ui/renderer/section-items.ts"
-import { toPierreDiff } from "../../../src/code-review/ui/renderer/structural.ts"
-import { registerHostSyntaxTheme } from "../../../src/code-review/ui/renderer/theme.ts"
-import type { CodeReviewSection } from "../../../src/code-review/contract.ts"
-import type { StructuralDiff } from "../../../src/code-review/structural/contract.ts"
+} from "../../../../src/code-review/ui/renderer/code-view.tsx"
+import { sectionItems } from "../../../../src/code-review/ui/renderer/section-items.ts"
+import { toPierreDiff } from "../../../../src/code-review/ui/renderer/structural.ts"
+import { registerHostSyntaxTheme } from "../../../../src/code-review/ui/renderer/theme.ts"
+import type { CodeReviewSection } from "../../../../src/code-review/contract.ts"
+import type { StructuralDiff } from "../../../../src/code-review/structural/contract.ts"
+import type { ReviewFinding } from "../../../../src/code-review/findings/contract.ts"
+import { findingAnnotations } from "../../../../src/code-review/ui/findings/annotations.ts"
 
 const path = "src/a.ts"
 const base = ["// intro", "", "const existing = 1", "", "const body = 1", "", "// before"].join(
@@ -55,7 +57,7 @@ const facts: CodeReviewSection[] = [
     identical: false,
     basePath: path,
     headPath: path,
-    baseRange: line(5),
+    baseRange: { ...line(5), startLine: 4 },
     headRange: line(5),
     baseSymbol: null,
     headSymbol: null,
@@ -80,7 +82,7 @@ const [wrap, setWrap] = createSignal(false)
 const read = new Set<string>()
 let handle: ReviewCodeViewHandle | undefined
 let selected: { path: string; side: string; line: number } | undefined
-const items = () => [
+const items = createMemo(() => [
   {
     id: path,
     type: "diff" as const,
@@ -93,7 +95,7 @@ const items = () => [
       sections: facts,
     }),
   },
-]
+])
 const root = document.createElement("div")
 document.body.append(root)
 registerHostSyntaxTheme()
@@ -136,12 +138,12 @@ const button = (text: string) =>
     (candidate) => candidate.textContent === text,
   )
 const section = (text: string) => button(text)?.parentElement
-const hasRow = (number: number, text: string) => {
+const findRow = (number: number, text: string) => {
   for (const element of root.querySelectorAll("*"))
     for (const row of element.shadowRoot?.querySelectorAll(`[data-line="${number}"]`) ?? [])
-      if (row.textContent?.includes(text)) return true
-  return false
+      if (row.textContent?.includes(text)) return row
 }
+const hasRow = (number: number, text: string) => Boolean(findRow(number, text))
 Object.assign(window, {
   __sectionFixture: {
     dispose,
@@ -153,8 +155,11 @@ Object.assign(window, {
       movedLine: hasRow(3, "const relocated"),
       changedLine: hasRow(5, "const body = 2"),
       outsideLine: hasRow(7, "// after"),
+      baseContextSide: findRow(4, "")?.getAttribute("data-line-type"),
       selected,
       selection: handle?.selection(),
+      navigationPending: handle?.navigationPending(),
+      finding: Boolean(button("cccc · test-rule")),
     }),
     toggle: (text: string) => button(text)?.click(),
     before: () =>
@@ -165,6 +170,15 @@ Object.assign(window, {
       section("body · body")?.querySelector<HTMLButtonElement>("[aria-pressed]")?.click(),
     changePin: () => setSource("pin-b"),
     selectMoved: () => handle?.select({ id: path, range: { start: 3, end: 3, side: "additions" } }),
+    arriveFinding: () => {
+      const finding = {
+        provider: "cccc",
+        rule: "test-rule",
+        summary: "A finding arrived",
+        location: { source: { side: "head" }, range: line(5) },
+      } as ReviewFinding
+      handle?.updateItem({ ...items()[0]!, version: 2, annotations: findingAnnotations([finding]) })
+    },
     layout: () => {
       setSplit(true)
       setWrap(true)

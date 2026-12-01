@@ -19,7 +19,7 @@ import type { ReviewSectionAnnotation } from "../sections/annotations.ts"
 import type { ReviewAnnotation } from "../findings/annotations.ts"
 import type { ReviewFinding } from "../../findings/contract.ts"
 import { findingAnnotationButton } from "../findings/annotation-button.ts"
-import { sectionAnnotationLabel } from "../sections/annotations.ts"
+import { sectionAnnotation, sectionAnnotationLabel } from "../sections/annotations.ts"
 import type { SectionItem } from "./section-items.ts"
 
 export type ReviewItem = CodeViewDiffItem<ReviewAnnotation> & { slices?: readonly SectionItem[] }
@@ -201,13 +201,22 @@ export function ReviewCodeView(props: {
     view.render(true)
   }
 
-  function destination(path: string, side: string | undefined, start: number, end = start) {
+  function sliceAt(path: string, side: string | undefined, start: number, end = start) {
     const file = currentItems.get(path)
-    if (!file?.slices?.length || fullFiles.has(path)) return path
-    const slice = file.slices.find((candidate) => {
+    if (fullFiles.has(path)) return undefined
+    let best: { slice: SectionItem; length: number } | undefined
+    for (const candidate of file?.slices ?? []) {
       const range = side === "deletions" ? candidate.base : candidate.head
-      return range && range.start <= Math.min(start, end) && range.end >= Math.max(start, end)
-    })
+      if (!range || range.start > Math.min(start, end) || range.end < Math.max(start, end)) continue
+      const length = range.end - range.start
+      if (!best || length < best.length) best = { slice: candidate, length }
+    }
+    return best?.slice
+  }
+
+  function destination(path: string, side: string | undefined, start: number, end = start) {
+    if (!currentItems.get(path)?.slices?.length || fullFiles.has(path)) return path
+    const slice = sliceAt(path, side, start, end)
     if (!slice) {
       fullFiles.add(path)
       rebuild()
@@ -246,63 +255,81 @@ export function ReviewCodeView(props: {
     }
   }
 
-  function updateLayout(edit: () => void, showSectionsFor?: string) {
-    const anchor = captureAnchor()
-    const row = host && view && visibleLine(host, view.getRenderedItems())
-    const line = row && { ...row, itemID: pathFor(row.itemID) }
-    const selection = canonicalSelection(anchor?.selection ?? null)
-    const pending =
-      pendingTarget && "id" in pendingTarget
-        ? { ...pendingTarget, id: pathFor(pendingTarget.id) }
-        : pendingTarget
+  function updateLayout(edit: () => void) {
+    const line = host && view && visibleLine(host, view.getRenderedItems())
+    const linePath = line && pathFor(line.itemID)
+    const original = view?.getSelectedLines()
+    const selection = canonicalSelection(original ?? null)
+    const pending = pendingTarget
+    const targetPath = pending && "id" in pending ? pathFor(pending.id) : undefined
     edit()
     rebuild()
-    if (pending) return navigateTo(pending)
-    if (selection && anchor?.selection && projected.has(anchor.selection.id))
-      view?.setSelectedLines(anchor.selection)
-    else if (selection && selection.id !== showSectionsFor) selectAt(selection)
-    if (showSectionsFor && line?.itemID === showSectionsFor) {
-      scrollTo({ type: "item", id: showSectionsFor, align: "start" })
+    restoreProjectedSelection(original, selection)
+    if (pending) return restorePendingTarget(pending, targetPath)
+    // Pierre preserves a still-visible item/line itself. Translate only when
+    // the original row no longer exists in this projection.
+    if (line && linePath && !openItem(line.itemID) && projected.has(linePath))
+      restoreLine(line, linePath)
+  }
+
+  function restorePendingTarget(target: CodeViewScrollTarget, path: string | undefined) {
+    if (!("id" in target) || !path) return
+    if (!projected.has(path)) {
+      pendingTarget = undefined
+      props.onNavigationSettled?.()
+    } else if (!projected.has(target.id) || (target.type !== "item" && !openItem(target.id))) {
+      navigateTo({ ...target, id: path })
+    }
+  }
+
+  function restoreProjectedSelection(
+    original: CodeViewLineSelection | null | undefined,
+    canonical: CodeViewLineSelection | null,
+  ) {
+    if (!original || !canonical) return
+    if (!projected.has(original.id)) selectAt(canonical)
+    else if (original.id === canonical.id && !openItem(original.id)) {
+      const { start, end, side, endSide } = canonical.range
+      const slice = (!endSide || endSide === side) && sliceAt(canonical.id, side, start, end)
+      if (slice) view?.setSelectedLines({ ...canonical, id: slice.id })
+    }
+  }
+
+  function openItem(id: string) {
+    const item = projected.get(id)
+    return item && !item.collapsed
+  }
+
+  function restoreLine(line: VisibleLine, path: string) {
+    // An internal layout change isn't a source jump. Don't expand another
+    // section or silently switch to full-file mode to restore an omitted row.
+    const nextID =
+      line.itemID !== path && projected.has(line.itemID)
+        ? line.itemID
+        : openItem(path)
+          ? path
+          : sliceAt(path, line.side, line.line)?.id
+    if (!nextID || !openItem(nextID)) {
+      view?.scrollTo({
+        type: "item",
+        id: projected.has(line.itemID) ? line.itemID : path,
+        align: "start",
+      })
       return
     }
-    if (anchor?.itemID && projected.has(anchor.itemID) && projected.get(anchor.itemID)?.collapsed)
-      scrollTo({ type: "item", id: anchor.itemID, align: "start" })
-    else if (line)
-      navigateTo({
-        type: "line",
-        id: line.itemID,
-        lineNumber: line.line,
-        side: line.side,
-        align: "start",
-        offset: line.offset - FILE_HEADER_HEIGHT,
-      })
-    else if (anchor)
-      restoreAnchor({ ...anchor, selection: view?.getSelectedLines() ?? null }, [
-        ...projected.values(),
-      ])
+    view?.scrollTo({
+      type: "line",
+      id: nextID,
+      lineNumber: line.line,
+      side: line.side,
+      align: "start",
+      offset: line.offset - FILE_HEADER_HEIGHT,
+    })
   }
 
   function sectionHeader(id: string) {
     const entry = slices.get(id)
-    if (!entry) {
-      const element = headerFor(id)
-      element.querySelector("[data-lz-full-file]")?.remove()
-      if (currentItems.get(id)?.slices?.length) {
-        const full = fullFiles.has(id)
-        const button = control(full ? "Show sections" : "Show full file", () =>
-          updateLayout(
-            () => {
-              if (full) fullFiles.delete(id)
-              else fullFiles.add(id)
-            },
-            full ? id : undefined,
-          ),
-        )
-        button.dataset.lzFullFile = "true"
-        ;(element.querySelector(".lz-review-file-header") ?? element).append(button)
-      }
-      return element
-    }
+    if (!entry) return fileHeader(id)
     const { slice, path } = entry
     const fact = slice.section
     const title = fact.kind === "symbol" ? `${fact.change} · ${fact.name}` : "Outside declarations"
@@ -314,42 +341,46 @@ export function ReviewCodeView(props: {
     const toggle = control(title, () => updateLayout(() => expanded.set(slice.pin, !closed)))
     toggle.setAttribute("aria-expanded", String(!closed))
     header.append(toggle)
-    if (props.onSectionRead) {
-      const read = props.sectionRead?.(slice.pin) ?? false
-      const mark = control(read ? "Mark unread" : "Mark read", () =>
-        updateLayout(() => {
-          props.onSectionRead?.(slice.pin, !read)
-          expanded.set(slice.pin, !read)
-        }),
-      )
-      mark.setAttribute("aria-pressed", String(read))
-      header.append(mark)
-    }
+    if (props.onSectionRead) header.append(readButton(slice))
     for (const side of ["base", "head"] as const) {
-      const sourcePath = side === "base" ? fact.basePath : fact.headPath
-      const range = side === "base" ? fact.baseRange : fact.headRange
-      if (!sourcePath || !range) continue
+      const annotation = sectionAnnotation(fact, path, side)
+      if (!annotation) continue
       const button = control(side === "base" ? "Before" : "After", () =>
-        props.onSectionSelect?.({
-          sectionID: fact.id,
-          itemID: path,
-          sectionKind: fact.kind,
-          name: title,
-          side,
-          sourcePath,
-          range,
-          basePath: fact.basePath,
-          headPath: fact.headPath,
-          baseRange: fact.baseRange,
-          headRange: fact.headRange,
-          additions: fact.additions,
-          deletions: fact.deletions,
-        }),
+        props.onSectionSelect?.(annotation),
       )
-      button.title = `${sourcePath}:${range.startLine}`
+      button.title = sectionAnnotationLabel(annotation)
       header.append(button)
     }
     return header
+  }
+
+  function fileHeader(id: string) {
+    const element = headerFor(id)
+    element.querySelector("[data-lz-full-file]")?.remove()
+    if (currentItems.get(id)?.slices?.length) {
+      const full = fullFiles.has(id)
+      const button = control(full ? "Show sections" : "Show full file", () =>
+        updateLayout(() => {
+          if (full) fullFiles.delete(id)
+          else fullFiles.add(id)
+        }),
+      )
+      button.dataset.lzFullFile = "true"
+      ;(element.querySelector(".lz-review-file-header") ?? element).append(button)
+    }
+    return element
+  }
+
+  function readButton(slice: SectionItem) {
+    const read = props.sectionRead?.(slice.pin) ?? false
+    const mark = control(read ? "Mark unread" : "Mark read", () =>
+      updateLayout(() => {
+        props.onSectionRead?.(slice.pin, !read)
+        expanded.set(slice.pin, !read)
+      }),
+    )
+    mark.setAttribute("aria-pressed", String(read))
+    return mark
   }
 
   const headerFor = (id: string) => {
@@ -536,6 +567,12 @@ export function ReviewCodeView(props: {
       updateItem: (item) => {
         if (!view) return
         const prior = currentItems.get(item.id)
+        if (prior?.slices && prior.slices === item.slices) {
+          // Only annotations changed; Pierre can keep its exact item/line anchor.
+          currentItems.set(item.id, item)
+          rebuild()
+          return
+        }
         if (prior?.slices?.length || item.slices?.length) {
           updateLayout(() => currentItems.set(item.id, item))
           return

@@ -39,7 +39,8 @@ test("section annotations keep each side's path and exact source range", () => {
       deletions: 2,
     },
   ]
-  const annotations = sectionAnnotations(sections, "src/new.ts")
+  const file = { path: "src/new.ts", basePath: "src/old.ts", headPath: "src/new.ts" }
+  const annotations = sectionAnnotations(sections, file)
   expect(annotations).toHaveLength(4)
   expect(
     annotations.map(({ side, lineNumber, metadata }) => [side, lineNumber, metadata.sourcePath]),
@@ -53,4 +54,8 @@ test("section annotations keep each side's path and exact source range", () => {
   expect(annotations[0]?.metadata.baseRange).toEqual(range(8, 12))
   expect(annotations[0]?.metadata.headRange).toEqual(range(3, 7))
   expect(sectionAnnotationLabel(annotations[0]!.metadata)).toContain("src/new.ts:3–7")
+
+  const crossFile = sectionAnnotations(sections, { ...file, basePath: "src/unrelated.ts" })
+  expect(crossFile.map(({ side }) => side)).toEqual(["additions", "additions"])
+  expect(crossFile[0]?.metadata.basePath).toBe("src/old.ts") // still available as the Before link
 })

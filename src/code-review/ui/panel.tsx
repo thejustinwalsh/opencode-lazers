@@ -1339,6 +1339,8 @@ export function ReviewPanel(
                                   side: section.side,
                                   startLine: section.range.startLine,
                                   endLine: section.range.endLine,
+                                  startChar: section.range.startCol,
+                                  endChar: section.range.endCol,
                                 },
                               })
                             }}

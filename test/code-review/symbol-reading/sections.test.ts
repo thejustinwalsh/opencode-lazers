@@ -17,7 +17,7 @@ import {
 import type { ReaderPool } from "../../../src/streams/pool.ts"
 import type { StreamsService } from "../../../src/streams/rpc.ts"
 
-async function mount(entry: string) {
+async function mount(entry: "comments" | "pierre") {
   const root = fileURLToPath(new URL("../../..", import.meta.url))
   const outDir = join(root, `node_modules/.cache/symbol-reading-${entry}`)
   await build({
@@ -31,7 +31,7 @@ async function mount(entry: string) {
       outDir,
       minify: false,
       lib: {
-        entry: fileURLToPath(new URL(`./${entry}-entry.tsx`, import.meta.url)),
+        entry: fileURLToPath(new URL(`./${entry}/dom-entry.tsx`, import.meta.url)),
         name: "CommentsFixture",
         formats: ["iife"],
         fileName: "comments",
@@ -57,6 +57,7 @@ test("mounted discussion requests one older page while a request is in flight", 
         read(): string[]
         post(): void
         page(): void
+        readCount(): number
         releaseOlder(): void
         close(): void
         errors: string[]
@@ -72,6 +73,8 @@ test("mounted discussion requests one older page while a request is in flight", 
     await dom.happyDOM.whenAsyncComplete()
     expect(reply.read()).toEqual(["newer"])
     reply.page()
+    reply.page()
+    expect(reply.readCount()).toBe(2)
     reply.post()
     await dom.happyDOM.whenAsyncComplete()
     expect(reply.read()).toEqual(["posted reply", "newer"])
@@ -106,6 +109,7 @@ test("mounted Pierre sections preserve real coordinates, disclosure and exact re
         changePin(): void
         selectMoved(): void
         layout(): void
+        arriveFinding(): void
       }
     }
   ).__sectionFixture
@@ -119,6 +123,7 @@ test("mounted Pierre sections preserve real coordinates, disclosure and exact re
       movedLine: false,
       changedLine: true,
       outsideLine: true,
+      baseContextSide: "change-deletion",
     })
     fixture.before()
     expect(fixture.state()).toMatchObject({
@@ -130,6 +135,12 @@ test("mounted Pierre sections preserve real coordinates, disclosure and exact re
     fixture.selectMoved()
     fixture.layout()
     expect(fixture.state()).toMatchObject({
+      selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
+    })
+    fixture.arriveFinding()
+    expect(fixture.state()).toMatchObject({
+      finding: true,
+      navigationPending: false,
       selection: { id: "src/a.ts", range: { start: 3, end: 3, side: "additions" } },
     })
     fixture.markBody()
