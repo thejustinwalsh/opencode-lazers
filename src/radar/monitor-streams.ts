@@ -1,5 +1,6 @@
 import { createMemo, createRoot, mapArray, untrack, type Accessor } from "solid-js"
 import type { Columns } from "../streams/frame.ts"
+import type { StreamAnchorInput } from "../streams/contract.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
 import { liveHistoryRef, radarHistoryRef } from "../streams/sources/live-history-ref.ts"
 import { radarFlowRefs } from "../streams/sources/radar-flow-ref.ts"
@@ -53,16 +54,33 @@ type InventoryPage = {
   visible: number
   before: number | "more"
   after: number | "more"
-  slide: (delta: number) => void
+  move: (direction: "previous" | "next") => void
 }
 
-function inventoryPage<C extends Columns>(stream: GuiStream<C>): InventoryPage {
-  return {
+function inventoryPage<C extends Columns>(stream: GuiStream<C>) {
+  // A short tail slides fewer than a full page. Keep only the preceding page's anchor,
+  // so Previous restores that page instead of overshooting it by the overlap.
+  let previousPage: StreamAnchorInput | undefined
+  const move: InventoryPage["move"] = (direction) => {
+    if (direction === "next" && stream.after()) {
+      const id = asRow(stream.items()[0]).id
+      previousPage =
+        stream.before() === 0
+          ? "head"
+          : { key: [typeof id === "string" ? id : Number(id)], place: "start" }
+      stream.slide(SESSIONS_WINDOW)
+    } else if (direction === "previous" && stream.before()) {
+      if (stream.after() === 0 && previousPage) stream.seek(previousPage)
+      else stream.slide(-SESSIONS_WINDOW)
+      previousPage = undefined
+    }
+  }
+  return (): InventoryPage => ({
     visible: stream.items().length,
     before: stream.before(),
     after: stream.after(),
-    slide: stream.slide,
-  }
+    move,
+  })
 }
 
 export type MonitorSource = {
@@ -123,6 +141,8 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     order: "recent",
     window: SESSIONS_WINDOW,
   }))
+  const sessionsPage = inventoryPage(sessions)
+  const assignmentsPage = inventoryPage(assignments)
   const scheduler = createStream(source.transport, radarRefs.scheduler, () => ({
     filter: base,
     order: "key",
@@ -324,8 +344,8 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
       connection,
       selectedSessionID: null,
       inventory: {
-        sessions: inventoryPage(sessions),
-        assignments: inventoryPage(assignments),
+        sessions: sessionsPage(),
+        assignments: assignmentsPage(),
       },
     }
   })

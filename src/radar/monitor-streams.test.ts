@@ -1,4 +1,17 @@
 import { expect, test } from "bun:test"
+import { monitorActivity } from "./monitor-activity.ts"
+
+test("an exact older history count makes activity coverage partial", () => {
+  const transcript = {
+    items: () => [],
+    loaded: () => true,
+    error: () => undefined,
+    before: () => 0,
+    after: () => 0,
+  }
+  const history = { ...transcript, after: () => 3 }
+  expect(monitorActivity(transcript, [], [transcript, history]).truncatedStreams).toBe(1)
+})
 
 // The scenario runs in its own process (`monitor-streams.fixture.ts`): it replaces "solid-js" with
 // the browser build, which must not leak into other test files.

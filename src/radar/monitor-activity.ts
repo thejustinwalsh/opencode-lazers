@@ -36,9 +36,7 @@ export function monitorActivity(
     phasesLoading,
     phasesUnavailable,
     pendingStreams: open.filter((stream) => !stream.loaded()).length,
-    truncatedStreams: open.filter(
-      (stream) => stream.before() === "more" || stream.after() === "more",
-    ).length,
+    truncatedStreams: open.filter((stream) => stream.before() !== 0 || stream.after() !== 0).length,
     activityReadFailed: open.some((stream) => stream.error() !== undefined),
   }
 }

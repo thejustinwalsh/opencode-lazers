@@ -154,6 +154,17 @@ test("sessionless Radar mounts all views and pages real operator inventory withi
       "second assignment page only",
       () => rows().includes("worker-44") && !rows().includes("worker-84"),
     )
+    const middleAssignmentRows = rows().filter((id) => id?.startsWith("worker-"))
+    button("Next assignments")!.click()
+    await until("short assignment tail", () => rows().includes("worker-0"))
+    button("Previous assignments")!.click()
+    await until(
+      "short tail returns to the same assignment page",
+      () =>
+        JSON.stringify(rows().filter((id) => id?.startsWith("worker-"))) ===
+        JSON.stringify(middleAssignmentRows),
+      () => ({ pages: pages(), workers: rows().filter((id) => id?.startsWith("worker-")) }),
+    )
     expect(rows()).toContain("architect-84")
     expect(button("Previous sessions")?.disabled).toBe(true)
     button("Next sessions")!.click()

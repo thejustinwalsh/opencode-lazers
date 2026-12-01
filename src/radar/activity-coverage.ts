@@ -1,16 +1,19 @@
 import type { LiveRows, RadarLive } from "./live-view.ts"
+import { radarSessionRef } from "./session-identity.ts"
 
 const ACTIVE_ASSIGNMENT_STATES = new Set(["preparing", "running", "verifying"])
 
 /** Coverage of the bounded stored rows assembled by Monitor. */
 export function activityCoverage(rows: LiveRows): NonNullable<RadarLive["activityCoverage"]> {
+  const key = (row: LiveRows["sessions"][number]) =>
+    radarSessionRef(row, rows.qualifySessions === true).key
   const sessionIDs = new Set(
-    rows.sessions.map((row) => row.session_id).filter((id): id is string => typeof id === "string"),
+    rows.sessions.filter((row) => typeof row.session_id === "string").map(key),
   )
   const assignmentIDs = new Set<string>()
   for (const row of rows.assignments) {
     if (typeof row.state !== "string" || !ACTIVE_ASSIGNMENT_STATES.has(row.state)) continue
-    if (typeof row.session_id === "string") assignmentIDs.add(row.session_id)
+    if (typeof row.session_id === "string") assignmentIDs.add(key(row))
   }
   const missingSessions = [...assignmentIDs].filter((id) => !sessionIDs.has(id)).length
   const unreadTranscripts = rows.phasesLoading.size

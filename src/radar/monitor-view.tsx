@@ -819,14 +819,14 @@ export function RadarMonitorView(props: Props) {
   }
   const partialInventory = createMemo(() => {
     const inventory = props.data().inventory
-    return Boolean(
-      props.operator &&
-      inventory &&
-      Object.values(inventory).some((page) => page.before || page.after),
-    )
+    return Boolean(inventory && Object.values(inventory).some((page) => page.before || page.after))
   })
-  const flowQuiet = () => (partialInventory() ? "No flow on these pages" : "Nothing is flowing")
-  const paneEmpty = () => (props.view === "flow" ? flowQuiet() : "No session selected")
+  const flowQuiet = createMemo(() => {
+    const data = live()
+    return data ? quietSentences(data) : undefined
+  })
+  const paneEmpty = () =>
+    props.view === "flow" ? (flowQuiet()?.heading ?? "Reading activity") : "No session selected"
   /** One line saying what is selected; it is also the collapsed pane. */
   /**
    * What the pane header shows, as a primitive: the header and actions are rebuilt only when this
@@ -1001,7 +1001,7 @@ export function RadarMonitorView(props: Props) {
                               type="button"
                               aria-label={`Previous ${name}`}
                               disabled={!page().before}
-                              onClick={() => page().slide(-40)}
+                              onClick={() => page().move("previous")}
                             >
                               Previous
                             </button>
@@ -1009,7 +1009,7 @@ export function RadarMonitorView(props: Props) {
                               type="button"
                               aria-label={`Next ${name}`}
                               disabled={!page().after}
-                              onClick={() => page().slide(40)}
+                              onClick={() => page().move("next")}
                             >
                               Next
                             </button>
@@ -1097,18 +1097,13 @@ export function RadarMonitorView(props: Props) {
                           when={flowModel() && !flowModel()!.quiet}
                           fallback={
                             <div class="lazers-radar-idle">
-                              <h3>
-                                {partialInventory()
-                                  ? flowQuiet()
-                                  : quietSentences(response()).heading}
-                              </h3>
-                              <p>
-                                {partialInventory()
-                                  ? "More sessions or assignments are outside these pages."
-                                  : quietSentences(response()).line}
-                              </p>
-                              <Show when={quietSentences(response()).state}>
-                                <p>{quietSentences(response()).state}</p>
+                              <h3>{flowQuiet()?.heading}</h3>
+                              <p>{flowQuiet()?.line}</p>
+                              <Show when={partialInventory()}>
+                                <p>More sessions or assignments are outside these pages.</p>
+                              </Show>
+                              <Show when={flowQuiet()?.state}>
+                                <p>{flowQuiet()?.state}</p>
                               </Show>
                               <Show when={props.onOpenTasks}>
                                 <button

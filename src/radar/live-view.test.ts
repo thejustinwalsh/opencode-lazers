@@ -172,6 +172,25 @@ test("missing assignments are reported as incomplete without fabricating session
   expect(finished.activityCoverage?.missingSessions).toBe(0)
 })
 
+test("a session from another checkout cannot cover a missing operator assignment", () => {
+  const assignment = (recorded.streams.assignments as StreamRow[])[0]!
+  const live = assembleLive({
+    scope: { kind: "all" },
+    qualifySessions: true,
+    projectDirectory: "/first",
+    now: NOW,
+    includeUnmanagedSessions: true,
+    sessions: [{ session_id: assignment.session_id, project_directory: "/second" }],
+    assignments: [{ ...assignment, project_directory: "/first" }],
+    calls: new Map(),
+    nativeCalls: new Map(),
+    steps: new Map(),
+    phasesLoading: new Set(),
+  })
+  expect(live.sessions[0]?.assignment).toBeNull()
+  expect(live.activityCoverage).toMatchObject({ complete: false, missingSessions: 1 })
+})
+
 /**
  * The same fixture's `shown` section: stream rows of an Architect, an unmanaged session and a
  * session still being read, now that every shown session's steps are stored.
