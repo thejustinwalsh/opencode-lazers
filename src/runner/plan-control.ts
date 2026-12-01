@@ -24,7 +24,12 @@ export function changeDispatchPause(
 ) {
   if (!validArchitect || ownerSession?.id !== plan.owner)
     throw new Error("Pause controls require the current Architect")
-  if (terminalPlanStates.has(plan.state) || ["cancelling", "cleaning"].includes(plan.state))
+  const canPauseCleanupBlocked =
+    plan.state === "cleanup-blocked" && (command.action === "pause" || command.action === "unpause")
+  if (
+    (terminalPlanStates.has(plan.state) && !canPauseCleanupBlocked) ||
+    ["cancelling", "cleaning"].includes(plan.state)
+  )
     throw new Error("Plan has ended")
   const untilPlans = command.resumeAfterPlans ?? []
   if (command.action === "pause") store.validatePlanDependencies(untilPlans, plan.id)

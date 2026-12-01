@@ -22,8 +22,8 @@ const PLAN_COMMANDS: Readonly<
     event: "cancelling",
     from: ["draft", "running", "blocked", "accepted", "cancelling", "cleaning"],
   },
-  pause: { from: ["draft", "running", "blocked"] },
-  unpause: { from: ["draft", "running", "blocked"] },
+  pause: { from: ["draft", "running", "blocked", "cleanup-blocked"] },
+  unpause: { from: ["draft", "running", "blocked", "cleanup-blocked"] },
   audit: { from: "any" },
   reconcile: {
     from: [
@@ -92,8 +92,11 @@ export function availablePlanCommands(state: string): PlanAction[] {
 /** A specific, actionable rejection for an action the current state does not accept. */
 export function planCommandProblem(
   state: string,
-  command: Pick<CommandInput, "action" | "taskID">,
+  command: Pick<CommandInput, "action" | "taskID" | "resumeAfterPlans">,
 ): string | undefined {
+  // Cleanup-blocked plans do not run the dispatch step that resolves resume conditions.
+  if (state === "cleanup-blocked" && command.action === "pause" && command.resumeAfterPlans?.length)
+    return "Pause without resumeAfterPlans and unpause manually while cleanup is blocked."
   if (legal(state, command.action, command)) return undefined
   const available = availablePlanCommands(state)
   return `Plan is ${state}; ${command.action} is not available. Available: ${

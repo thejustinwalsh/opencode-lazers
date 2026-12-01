@@ -52,6 +52,8 @@ test("an unavailable action names the state and the actions that apply", () => {
     "Plan is integrated; retry is not available. Available: none.",
   )
   expect(availablePlanCommands("cleanup-blocked")).toContain("integrated")
+  expect(availablePlanCommands("cleanup-blocked")).toContain("pause")
+  expect(availablePlanCommands("cleanup-blocked")).toContain("unpause")
   expect(availablePlanCommands("cleanup-blocked")).not.toContain("cancel")
 })
 

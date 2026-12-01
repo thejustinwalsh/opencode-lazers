@@ -2,6 +2,7 @@ import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { expect, test } from "bun:test"
 import { git } from "./artifacts.ts"
 import {
+  cleanupBlockedFixture,
   drive,
   fastTakeover,
   fixture,
@@ -208,6 +209,44 @@ test("a project pause asks no owner", async () => {
   t.clock.at += CADENCE
   await t.f.runtime.tick()
   expect([...t.reviews("owner"), ...t.reviews("second")]).toEqual([])
+})
+
+test("pausing one owner's cleanup-blocked plan leaves another owner's review visible", async () => {
+  const { f, planID } = await cleanupBlockedFixture()
+  f.sessions.set("second", { ...structuredClone(f.sessions.get("owner")!), id: "second" })
+  const task = f.createTask("second-owner", "second-owner.txt")
+  const other = f.store.submit(
+    f.inputFor([task], { requestID: "second-owner-held-plan" }),
+    "second",
+  )
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_plans SET state='blocked',reason='Dispatch failed' WHERE id=?")
+      .run(other.planID),
+  )
+  const reviews = (owner: string) =>
+    f.notifications.filter(
+      (notice) => notice.sessionID === owner && notice.text.includes('"status":"queue-review"'),
+    )
+  const ownerReviewCount = reviews("owner").length
+
+  await f.runtime.command(
+    {
+      requestID: "pause-only-retained-owner",
+      planID,
+      action: "pause",
+      reason: "Keep this cleanup review quiet",
+    },
+    "owner",
+  )
+  await f.runtime.tick()
+
+  expect(f.store.plan(planID)?.state).toBe("cleanup-blocked")
+  expect(f.store.dispatchPause(planID)?.reason).toBe("Keep this cleanup review quiet")
+  expect(reviews("owner")).toHaveLength(ownerReviewCount)
+  expect(reviews("second")).toHaveLength(1)
+  expect(reviews("second")[0]?.text).toContain(other.planID)
+  expect(reviews("second")[0]?.text).not.toContain(planID)
 })
 
 test("another owner's unrelated worker does not hold a review; the worker a wait depends on does", async () => {
