@@ -43,17 +43,16 @@ function latestAdoption(
   store: RunnerStore,
   source: IntegrationTaskSource,
 ): AdoptionRow | undefined {
-  return store.repository.read(
-    (db) =>
-      db
-        .query<AdoptionRow, [string, string, string]>(
-          `SELECT a.* FROM runner_adoptions a JOIN runner_plans p ON p.id=a.plan_id
+  const latest = store.repository.read((db) =>
+    db
+      .query<{ id: string }, [string, string, string]>(
+        `SELECT a.id FROM runner_adoptions a JOIN runner_plans p ON p.id=a.plan_id
          WHERE p.project_directory=? AND a.plan_id=? AND a.task_id=?
          ORDER BY a.created_at DESC,a.rowid DESC LIMIT 1`,
-        )
-        .get(store.repository.projectDirectory, source.node.plan_id, source.node.task_id) ??
-      undefined,
+      )
+      .get(store.repository.projectDirectory, source.node.plan_id, source.node.task_id),
   )
+  return latest ? store.adoption(latest.id) : undefined
 }
 
 function validAttempt(
