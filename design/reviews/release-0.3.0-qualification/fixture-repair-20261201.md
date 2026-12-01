@@ -28,7 +28,7 @@ was changed.
 
 All commands ran in the assigned checkout with Bun
 `1.4.4-canary.1 (da867c60b)`, macOS arm64. No private data, live service,
-Desktop profile, inference provider or network listener was used. Native tests
+Desktop profile, external inference provider or network listener was used. Native tests
 use the existing in-process public `ServerFetch` and owned subprocess harness.
 
 | Exact command                                                                                                                                                                                                              | Actual result / conditions                                                                                                                                                                                                                                                                         |
@@ -41,6 +41,14 @@ use the existing in-process public `ServerFetch` and owned subprocess harness.
 | `bun test --timeout 120000 ./src/submission.test.ts ./src/tool-signature.test.ts ./test/plan-workspaces/scheduling.test.ts ./test/verification-recovery/publication.test.ts ./src/core/native-events/hub-lifetime.test.ts` | 40 passed, 1 failed, 816 assertions. Sole failure: managed-usage output UUID rendering, whose production repair belongs to reviewed LZ-319 `5b7d9a3441bdbcc6d8671d4564a113b1bc3f1243`, not yet composed here. No oracle was weakened. This run includes the independent durable-capture assertion. |
 | `bun test --timeout 120000 ./test/plan-workspaces/scheduling.test.ts ./src/tasks/schedule/self-reservation.test.ts ./src/tasks/schedule/schedule.test.ts`                                                                  | Pass: 21 tests, 108 assertions.                                                                                                                                                                                                                                                                    |
 | `git diff --check`                                                                                                                                                                                                         | Passed for the isolated pin commit.                                                                                                                                                                                                                                                                |
+
+Before committing `e59a21d0`, `bun check` passed (1,971 files) and
+`git diff --check` passed. Focused `bun fmt` fixed four edited files.
+The following focused lint command also passed, with no problems in seven files:
+
+```sh
+bun lint --fix test/retry-process.ts test/plan-workspaces/scheduling.test.ts test/verification-recovery/publication.test.ts src/core/native-events/hub-lifetime.test.ts test/native-provider-loop/native-server.fixture.ts test/native-provider-loop/native-provider-loop.test.ts test/native-provider-loop/native-scheduler-support.ts
+```
 
 Owned-child lifetime discriminator:
 
@@ -58,3 +66,7 @@ passes. A lossless, exact assembled-suite diagnostic follows the coherent fixtur
 commit; its metadata and full failure inventory must remain separate from the
 previous truncated receipts. Desktop/audio/private-copy qualification remains
 open for Architect's separate driver.
+
+That diagnostic has now completed: [full result and all 70 failure identities](assembled-e59a21d0.md).
+It failed with 5,010 passes, 6 skips, 70 failures and 2 errors. The currently
+authorized repairs passed; newly recovered failure paths need their owners.

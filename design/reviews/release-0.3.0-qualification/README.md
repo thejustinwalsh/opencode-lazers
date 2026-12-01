@@ -10,6 +10,8 @@ Quality and website dependency/type failures were repaired. The earlier assemble
 suite still has unresolved producer failures; qualification remains incomplete.
 The [retained fixture repair](fixture-repair-20261201.md) records subsequent
 Architect-authorized bootstrap, recovery, lifetime and native-fixture corrections.
+The subsequent [exact assembled diagnostic](assembled-e59a21d0.md) retains all
+70 remaining failure identities and both standalone errors without truncation.
 
 ## Installed archive, 2026-11-30
 
