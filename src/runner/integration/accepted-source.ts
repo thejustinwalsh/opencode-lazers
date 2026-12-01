@@ -36,10 +36,7 @@ export type AcceptedIntegrationSource = {
   adoptionQualification?: AdoptionIntegrationQualification
 }
 
-function latestQualification(
-  store: RunnerStore,
-  node: NodeRow,
-): LatestQualification | undefined {
+function latestQualification(store: RunnerStore, node: NodeRow): LatestQualification | undefined {
   // Read only the current call for this task. A failed, cancelled or different call cannot
   // lend an older acceptance to the candidate. Cleanup does not revoke qualification.
   const row = store.repository.read((db) => {
@@ -252,8 +249,7 @@ export function acceptedIntegrationSource(
       ...adopted,
     }
 
-  if (retained)
-    return retainedQualifiedSource(store, source, taskID, selectedAttemptID, retained)
+  if (retained) return retainedQualifiedSource(store, source, taskID, selectedAttemptID, retained)
   return sourceWithoutQualification(source, taskID, selectedAttemptID)
 }
 

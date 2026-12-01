@@ -105,13 +105,7 @@ function landingSources(
     selected.set(choice.taskID, choice.attemptID)
   const sources = integrationTaskSources(store, taskIDs, selected)
   return taskIDs.map((taskID) =>
-    acceptedIntegrationSource(
-      store,
-      sources.get(taskID),
-      taskID,
-      selected.get(taskID),
-      projectID,
-    ),
+    acceptedIntegrationSource(store, sources.get(taskID), taskID, selected.get(taskID), projectID),
   )
 }
 
@@ -162,10 +156,7 @@ export function requireIntegrationReviewIn(
     ? input.managed.records.map((record) => record.source)
     : sources
   if (
-    !isDeepStrictEqual(
-      participantIdentity(participants),
-      participantIdentity(review.participants),
-    )
+    !isDeepStrictEqual(participantIdentity(participants), participantIdentity(review.participants))
   )
     throw new Error(
       `Auditor review ${review.id} covered different attempts than this landing; stage the current candidate`,

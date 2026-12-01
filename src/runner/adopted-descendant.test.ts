@@ -175,21 +175,17 @@ function fixture(
       .effects(submitted.planID)
       .findLast(
         (item) =>
-          item.kind === "scope-instruction" &&
-          instructionEffectMatches(input, item.payload),
+          item.kind === "scope-instruction" && instructionEffectMatches(input, item.payload),
       )
     expect(effect?.state).toMatch(/intended|uncertain/)
   }
-  const instructionTargetIsOwned = (
-    target: HostSession | undefined,
-    input: WorkerInstruction,
-  ) =>
+  const instructionTargetIsOwned = (target: HostSession | undefined, input: WorkerInstruction) =>
     Boolean(
       target &&
-        !target.archived &&
-        target.projectID === input.projectID &&
-        target.directory === input.directory &&
-        target.metadata?.lazersAttemptID === input.attemptID,
+      !target.archived &&
+      target.projectID === input.projectID &&
+      target.directory === input.directory &&
+      target.metadata?.lazersAttemptID === input.attemptID,
     )
   const requireInstructionTarget = (input: WorkerInstruction) => {
     if (!instructionTargetIsOwned(sessions.get(input.sessionID), input))

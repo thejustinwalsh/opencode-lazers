@@ -113,12 +113,10 @@ function eventReceipts(
   recordedChecks: unknown,
   expectedLength: number,
 ): Map<string, unknown> | undefined {
-  if (!Array.isArray(recordedChecks) || recordedChecks.length !== expectedLength)
-    return undefined
+  if (!Array.isArray(recordedChecks) || recordedChecks.length !== expectedLength) return undefined
   const receipts = new Map<string, unknown>()
   for (const value of recordedChecks) {
-    if (!isRecord(value) || typeof value.id !== "string" || receipts.has(value.id))
-      return undefined
+    if (!isRecord(value) || typeof value.id !== "string" || receipts.has(value.id)) return undefined
     receipts.set(value.id, value)
   }
   return receipts
@@ -135,14 +133,14 @@ function validCheckRow(
 ): row is AdoptionCheckRow {
   return Boolean(
     row &&
-      row.adoption_id === adoption.id &&
-      row.phase === phase &&
-      row.state === "completed" &&
-      row.workspace === workspace &&
-      store.sameArtifact(row.artifact, artifact) &&
-      row.environment_identity &&
-      row.input_fingerprint &&
-      adoptionCheckInputMatches(store, adoption, row, phase, check, workspace, artifact),
+    row.adoption_id === adoption.id &&
+    row.phase === phase &&
+    row.state === "completed" &&
+    row.workspace === workspace &&
+    store.sameArtifact(row.artifact, artifact) &&
+    row.environment_identity &&
+    row.input_fingerprint &&
+    adoptionCheckInputMatches(store, adoption, row, phase, check, workspace, artifact),
   )
 }
 

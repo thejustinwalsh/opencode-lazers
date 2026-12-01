@@ -75,12 +75,12 @@ function attemptMatchesAdoption(
 ): attempt is AttemptRow {
   return Boolean(
     attempt &&
-      attempt.plan_id === adoption.plan_id &&
-      attempt.task_id === adoption.task_id &&
-      attempt.id === adoption.attempt_id &&
-      attempt.state === adoption.attempt_state &&
-      attempt.artifact === adoption.old_artifact &&
-      validOriginalAttemptState(adoption),
+    attempt.plan_id === adoption.plan_id &&
+    attempt.task_id === adoption.task_id &&
+    attempt.id === adoption.attempt_id &&
+    attempt.state === adoption.attempt_state &&
+    attempt.artifact === adoption.old_artifact &&
+    validOriginalAttemptState(adoption),
   )
 }
 
@@ -115,10 +115,7 @@ function candidateAdoptionMatches(
   return store.sameArtifact(adoption.descendant_commit, node.artifact)
 }
 
-function newerThanRetained(
-  adoption: AdoptionRow,
-  retainedCreatedAt: number | undefined,
-): boolean {
+function newerThanRetained(adoption: AdoptionRow, retainedCreatedAt: number | undefined): boolean {
   return retainedCreatedAt === undefined || adoption.created_at > retainedCreatedAt
 }
 
@@ -126,18 +123,13 @@ function adoptionStateAccepted(adoption: AdoptionRow): boolean {
   return adoption.state === "accepted" && adoption.hold_reason === null
 }
 
-function adoptionBindsTask(
-  adoption: AdoptionRow,
-  node: IntegrationTaskSource["node"],
-): boolean {
-  return Boolean(adoption.id) && adoption.plan_id === node.plan_id && adoption.task_id === node.task_id
+function adoptionBindsTask(adoption: AdoptionRow, node: IntegrationTaskSource["node"]): boolean {
+  return (
+    Boolean(adoption.id) && adoption.plan_id === node.plan_id && adoption.task_id === node.task_id
+  )
 }
 
-function acceptedAdoptionPlan(
-  store: RunnerStore,
-  adoption: AdoptionRow,
-  taskID: string,
-) {
+function acceptedAdoptionPlan(store: RunnerStore, adoption: AdoptionRow, taskID: string) {
   const plan = store.plan(adoption.plan_id)
   if (!plan) return invalidAdoption(taskID)
   if (!["accepted", "cleanup-blocked"].includes(plan.state)) return invalidAdoption(taskID)
@@ -146,11 +138,7 @@ function acceptedAdoptionPlan(
   return plan
 }
 
-function acceptedAdoptionTask(
-  store: RunnerStore,
-  adoption: AdoptionRow,
-  taskID: string,
-) {
+function acceptedAdoptionTask(store: RunnerStore, adoption: AdoptionRow, taskID: string) {
   const task = store.repository.get(adoption.task_id)
   if (!task) return invalidAdoption(taskID)
   if (task.revision !== adoption.task_revision) return invalidAdoption(taskID)
