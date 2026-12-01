@@ -159,6 +159,20 @@ exit 0
   )
 })
 
+test("npm cache readiness does not accept npm found only in a known home", () => {
+  const tools = fakeTools({})
+  const home = join(tools.bin, "home")
+  cleanups.push(tools.cleanup)
+  writeExecutable(join(home, ".local", "bin", "npm"), "#!/bin/sh\nexit 0")
+
+  withEnv({ PATH: tools.bin, HOME: home }, () => {
+    expect(toolchainAvailable("npm-cache")).toEqual({
+      available: false,
+      reason: "npm not found on PATH",
+    })
+  })
+})
+
 test("a missing toolchain warns loudly and reports unavailable", () => {
   const warn = spyOn(console, "warn").mockImplementation(() => {})
   try {

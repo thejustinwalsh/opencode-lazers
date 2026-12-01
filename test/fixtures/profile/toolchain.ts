@@ -31,13 +31,18 @@ function locate(name: "cargo" | "npm", env: Record<string, string | undefined> =
   return Bun.which(name, { PATH: [env.PATH ?? "", ...homes].join(delimiter) }) ?? undefined
 }
 
+function locateNpmOnPath(env: Record<string, string | undefined> = process.env) {
+  return Bun.which("npm", { PATH: env.PATH ?? "" }) ?? undefined
+}
+
 function toolPath(executable: string): string {
   return [dirname(executable), process.env.PATH].filter((path): path is string => Boolean(path)).join(delimiter)
 }
 
 function npmCacheAvailability(): Availability {
-  const npm = locate("npm")
-  if (!npm) return { available: false, reason: "npm not found on PATH or in its known homes" }
+  // The consuming fixtures execute bare `npm` commands, so a known-home-only hit is not enough.
+  const npm = locateNpmOnPath()
+  if (!npm) return { available: false, reason: "npm not found on PATH" }
   const copy = mkdtempSync(join(tmpdir(), "lazers-npm-probe-"))
   try {
     cpSync(join(here, "npm-eslint-vitest"), copy, {
@@ -58,7 +63,7 @@ function npmCacheAvailability(): Availability {
       return { available: false, reason: `npm cannot run here (${detail})` }
     }
     if (result.exitCode === 0) return { available: true, reason: "" }
-    const stderr = result.stderr.toString()
+    const stderr = result.stderr?.toString() ?? ""
     const detail = stderr.split("\n").find((line) => line.trim()) ?? `exit ${result.exitCode}`
     if (
       result.exitCode === 126 ||
