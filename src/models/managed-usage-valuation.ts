@@ -159,6 +159,8 @@ export type ManagedUsagePriceState = {
   index: CurrentPriceIndex
   freshness: "current" | "stale" | "unknown"
   settings?: ModelPriceSourceSettings
+  /** Route-independent identity of the policy and cached market evidence. */
+  marketBasis?: string
 }
 export type ManagedUsageIndexReader = (
   routes: readonly CurrentPriceApplicability[],
@@ -471,6 +473,7 @@ export async function valueMeasuredCalls(
     pins: pinCandidates(call, index),
     policy: state.settings?.policy ?? null,
     freshness: state.freshness,
+    marketBasis: state.marketBasis ?? state.index.indexID,
   }))
 }
 

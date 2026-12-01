@@ -22,7 +22,7 @@ selection authority are unchanged.
 
 ### Deterministic estimator: `gambit-benefit/beta-log-ratio-v2`
 
-V2 follows the explicit user clarification: automatically compare complete,
+The evaluator follows the explicit user clarification: automatically compare complete,
 exclusively attributable ordinary runs under recorded assumptions. It replaces
 V1's unavailable physical-bound premise, not the quality/non-inferiority rule.
 No bounded experiment, budget gate, paid experiment or extra provider access is
@@ -34,6 +34,11 @@ correction. Failed work is not a success. Unrelated cancellation is censored.
 Interventions/multiple simultaneous Gambits are confounded; rescue, legacy
 interleaving, absent controls, pending or censored units cannot support positive
 or ineffective conclusions. At least 20 terminal units per arm are required.
+V3 matches the task objective/scope and task/plan gates as well as route, start
+commit, workspace mode and checked source/manifest/lock identity. The exact
+worktree path proves attribution, not comparability. Competing eligibility is
+checked in both arms before considering which candidates were actually exposed.
+Post-promotion use is logged but does not become a randomized trial.
 
 ```text
 pt ~ Beta(1 + treatment successes, 1 + treatment failures)
@@ -92,6 +97,10 @@ report-only parent histories are qualified against saved child bindings and
 native `metadata.source=subagent/childID`: worker reports belong to that task;
 Builder reports enter shared overhead once. Ordinary user input, unrelated
 children, a missing report or pending native work makes that parent unresolved.
+Runner outcome notices can separately resume a different Architect. Count that
+recipient once only when the journal's carrier belongs exclusively to this task
+and the complete native history matches its exact notice binding. Pending,
+retargeted, mixed or otherwise unverifiable carriers remain unresolved.
 No timestamp boundary or partial shared-session allocation is inferred.
 
 For each arm and metric let `X` be full allocated net cost/active elapsed effort,
@@ -117,7 +126,7 @@ units per arm are required. An observed unit contributing over 10% of an arm's
 total, invalid/nonfinite moments, zero denominators and incomplete/mixed cohorts
 remain unresolved. No clipping, sample maximum used as a bound, or deletion of
 overruns is permitted. The legacy optional `upperBound` field is read-compatible
-but is not a V2 requirement.
+but is not a requirement of the log-ratio rule.
 
 Cost-only (otherwise effort-only) promotion also requires correctness
 non-inferiority. No-benefit retirement requires correctness equivalence and both
@@ -142,14 +151,17 @@ Asynchronous pricing occurs before the evaluation write transaction. The source
 projection retains exact native metadata, selected price pins and allocation
 identity; observations link those immutable versions. Repricing, late usage,
 new maintenance costs and observed-cohort growth append facts and evaluations.
-Mixed cohort versions or unread assignments cannot qualify economics while the
-100-receipt reconciliation cursor catches up.
+Mixed cached market epochs cannot qualify money; this does not erase measured
+effort. Mixed cohort versions or unread assignments cannot qualify economics while the
+100-receipt reconciliation cursor catches up. The upfront reservation checks
+that its supporting observation and price sources are still current, including
+between slices.
 
 ### Lifecycle and rewrites
 
 Promotion: candidate -> active. Harm/no benefit: candidate/active -> retired.
 Corrected/unresolved support retracts active eligibility to candidate through
-XState. Retirement never revives an older revision,
+XState when no other matched context still supports eligibility. Retirement never revives an older revision,
 rewrites an accepted task, retracts already delivered instructions or deletes
 evidence. New applicability/action revisions start as candidates with no inherited
 posterior. A Builder rewrite identical to the latest action/applicability returns
@@ -161,6 +173,7 @@ alongside the original exposure/native evidence. The changed-data key excludes
 Builder replies, review receipts and their allocated fees, so an unsuccessful unchanged rewrite cannot
 schedule itself indefinitely. Manual Review now remains an explicit paid action.
 Restart, missing parent, disabled route and failure preserve run receipts.
+A review deferred before native creation does not consume its data watermark.
 Ordinary work-source corrections and retirement still change the review key.
 
 ## Evidence and limits
@@ -175,14 +188,17 @@ missing parent and rejected native creation/capacity release.
 Effect SDK with isolated storage and scripted provider transport, no listener or
 paid inference. Its native session/inbox/message/job reads exercise original
 input admission, lost acknowledgement, unprompted restart, cancellation and
-the new rejected-creation/absence settlement. Seven child model requests also
-produce four Architect report requests: **eleven** scripted requests in total.
+the rejected-creation/absence settlement. Seven child model requests produce
+four native child-report requests; one explicit runner-shaped synthetic notice
+exercises Architect admission and measured result delivery: **twelve** scripted
+requests in total.
 The rejected creation dispatches no model request. This is native
 mechanical evidence, **not** measured production efficacy or provider availability.
 
 `production-economics.test.ts` feeds ordinary task/delivery/creation/check receipts
 and native-shaped messages through the actual metadata, Models, collector, SQL and
-eligibility path. It exercises cost-only/effort-only promotion, failed work,
+eligibility path. It exercises cost-only/effort-only promotion across distinct
+isolated workspace paths, failed work, independently routed outcome accounting,
 conserved initialization/review/retry allocation, late overhead retirement,
 missing prices, new observed amortization units and shared/auxiliary/failed-call
 gaps. It does not seed `observeIn` economics. Fixture assignment partitions are
@@ -190,7 +206,7 @@ deliberately selected test cases, not evidence of real efficacy.
 
 The pinned native probe also projects and values an actual owned Builder run's
 two scripted model steps (24 synthetic-quote USD, not a real price/bill), plus all
-four report generations (48 synthetic-quote USD). It verifies the producer fields and ownership mechanics,
+five report/notice generations (60 synthetic-quote USD). It verifies the producer fields and ownership mechanics,
 not a live savings experiment.
 
 Remaining limits: market inference USD is not a historical invoice or external
@@ -200,7 +216,10 @@ checks, and recorded inventory execution spans; it is not CPU time, human labor
 or task wall age. Missing spans stay unknown. Shared/reused input sessions, mixed
 Architect report histories, native
 provider error/retry histories, compaction, unmeasured auxiliary usage or
-unsupported child/tool work cannot supply complete economics. General live-session
+unsupported child/tool work cannot supply complete economics. A separate native
+integration review currently makes both metrics unresolved; a graph check whose
+duration cannot be assigned makes active effort unresolved without erasing known
+inference money. General live-session
 reenrollment remains unavailable; this feature does not bypass that host barrier.
 No production efficacy or savings are claimed. Ordinary dispatch remains independent.
 

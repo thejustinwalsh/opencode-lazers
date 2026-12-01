@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite"
 import type { GambitCandidate } from "../store.ts"
 import { DeliveryReceipt } from "./contract.ts"
 import { fingerprint } from "../../identity.ts"
+import { currentSupport } from "../evaluation/records.ts"
 
 function policyFor(db: Database, projectKey: string) {
   const row = db
@@ -208,6 +209,12 @@ export function reserveDelivery(
   candidateState: GambitCandidate["state"],
 ) {
   if (!currentCandidate(db, receipt, candidateState) || alreadyReserved(db, receipt)) return
+  if (
+    candidateState === "active" &&
+    receipt.trigger === "upfront" &&
+    !currentSupport(db, receipt.candidateID, receipt.projectKey)
+  )
+    return
   const policy = policyFor(db, receipt.projectKey)
   if (
     !policy.enabled ||

@@ -3,6 +3,7 @@ import type { ManagedUsageIndexReader } from "../../models/managed-usage-valuati
 import { valueOwnedOperation } from "../../models/operation-valuation.ts"
 import { readOwnedOperation } from "../../managed-usage/owned-operation.ts"
 import { saveSource, type SourceInput } from "./accounting-sources.ts"
+import { taskNoticeBindings } from "./accounting-notices.ts"
 
 async function saveReportSource(
   repository: TaskRepository,
@@ -13,6 +14,7 @@ async function saveReportSource(
   readIndex: ManagedUsageIndexReader,
   signal: AbortSignal,
   at: number,
+  outcomes?: string[],
 ) {
   const directory = repository.read(
     (db) =>
@@ -32,6 +34,7 @@ async function saveReportSource(
       settled: true,
       route: null,
       reportChildren: children,
+      ...(outcomes?.length ? { reportOutcomes: outcomes } : {}),
     },
     taskID,
     category: taskID ? "work" : "review",
@@ -99,6 +102,9 @@ export async function refreshWorkerReportSources(
   signal: AbortSignal,
   at: number,
 ) {
+  const { targets } = repository.read((db) =>
+    taskNoticeBindings(db, taskID, repository.projectDirectory),
+  )
   let after = ""
   for (;;) {
     const parents = repository.read((db) =>
@@ -132,9 +138,15 @@ export async function refreshWorkerReportSources(
         readIndex,
         signal,
         at,
+        [...(targets.get(parent.parent_id) ?? [])],
       )
+      targets.delete(parent.parent_id)
     }
-    if (parents.length < 100) return
+    if (parents.length < 100) break
     after = parents.at(-1)!.parent_id
   }
+  for (const [parent, outcomes] of targets)
+    await saveReportSource(repository, projectKey, parent, [], taskID, readIndex, signal, at, [
+      ...outcomes,
+    ])
 }

@@ -1,3 +1,5 @@
+import { fingerprint } from "../identity.ts"
+
 export type OutcomeOwnership = {
   lazersKind: "runner-outcome"
   lazersProjectID: string
@@ -51,6 +53,14 @@ export function parseOutcomeOwnership(value: unknown): OutcomeOwnership | undefi
   )
     return undefined
   return metadata as OutcomeOwnership
+}
+
+/** Bind projected metadata to the same fields the native outcome owner checks. */
+export function outcomeBinding(id: string, value: unknown): string | null {
+  const metadata = parseOutcomeOwnership(value)
+  return metadata?.lazersMessageID === id
+    ? fingerprint(ownershipKeys.map((key) => metadata[key]))
+    : null
 }
 
 function matchesOutcomeOwnership(actual: unknown, expected: OutcomeOwnership): boolean {

@@ -85,6 +85,23 @@ test("a failed evaluation transaction cannot partially retire or append evidence
   expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
 })
 
+test("an unrelated unresolved context and a later active use do not erase matched evidence", async () => {
+  const f = await fixture()
+  f.repository.atomic((db) => {
+    for (let i = 0; i < 80; i++) {
+      observeIn(db, observed(f.candidate.id, i, "with", "success"), 1)
+      observeIn(db, observed(f.candidate.id, i, "without", "failure"), 1)
+    }
+    expect(evaluateIn(db, f.candidate.id, "matched-context", 2)?.decision).toBe("improving")
+    const other = observed(f.candidate.id, 100, "with", "failure")
+    observeIn(db, { ...other, context: "different gates" }, 3)
+    expect(evaluateIn(db, f.candidate.id, "different gates", 4)?.decision).toBe("unresolved")
+    observeIn(db, { ...other, unitID: "active-use", design: "active-use", outcome: "pending" }, 5)
+    expect(evaluateIn(db, f.candidate.id, "matched-context", 6)?.decision).toBe("improving")
+  })
+  expect(f.gambits.candidate(f.candidate.id)?.state).toBe("active")
+})
+
 test("production receipt reconciliation is idempotent, pending/missing native outcome stays unresolved", async () => {
   const f = await fixture()
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })

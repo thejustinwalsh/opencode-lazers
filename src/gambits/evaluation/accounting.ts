@@ -3,6 +3,7 @@ import { fingerprint } from "../../identity.ts"
 import type { Database } from "bun:sqlite"
 import type { DeliveryReceipt } from "../delivery/contract.ts"
 import type { Metric, Observation } from "./contract.ts"
+import { unattributedWork } from "./unattributed-work.ts"
 
 type Totals = {
   count: number
@@ -26,6 +27,17 @@ function groupTotals(db: Database, receipt: DeliveryReceipt, category: string): 
 function knownTotal(group: Totals, metric: "money" | "effort", emptyAllowed: boolean) {
   if (!group.count) return emptyAllowed ? 0 : null
   return group[`${metric}Known`] === group.count ? group[metric] : null
+}
+
+function marketBasis(db: Database, receipt: DeliveryReceipt) {
+  return db
+    .query<{ n: number; basis: string | null }, [string, string]>(
+      `SELECT COUNT(DISTINCT json_extract(s.source_json,'$.source.prices[0].marketBasis')) AS n,
+        MIN(json_extract(s.source_json,'$.source.prices[0].marketBasis')) AS basis
+       FROM gambit_economic_current c JOIN gambit_economic_sources s ON s.sequence=c.sequence
+       WHERE c.project_key=? AND s.money IS NOT NULL AND (s.task_id=? OR s.task_id IS NULL)`,
+    )
+    .get(receipt.projectKey, receipt.taskID)!
 }
 
 function sourceKey(
@@ -78,8 +90,9 @@ function metricFor(
   receipt: DeliveryReceipt,
   outcome: Observation["outcome"],
   basis: string,
+  workUnattributed: boolean,
 ): Metric {
-  const work = knownTotal(groups.work, metric, false)
+  const work = workUnattributed ? null : knownTotal(groups.work, metric, false)
   const treatment = receipt.arm !== "without"
   const initialization = knownTotal(groups.initialization, metric, false)
   const review = knownTotal(groups.review, metric, true)
@@ -111,6 +124,7 @@ export function collectedEconomics(
   db: Database,
   receipt: DeliveryReceipt,
   outcome: Observation["outcome"],
+  projectDirectory: string,
 ) {
   const groups = {
     work: groupTotals(db, receipt, "work"),
@@ -119,6 +133,8 @@ export function collectedEconomics(
   }
   const allocation = cohort(db, receipt)
   const key = sourceKey(db, receipt)
+  const gaps = unattributedWork(db, receipt.taskID, projectDirectory, receipt.projectKey)
+  const market = marketBasis(db, receipt)
   const deliveryWatermark = db
     .query<{ n: number }, [string]>(
       "SELECT COALESCE(MAX(sequence),0) AS n FROM gambit_deliveries WHERE project_key=?",
@@ -131,10 +147,24 @@ export function collectedEconomics(
   })
   const assumptions =
     "Market inference USD and native/check active elapsed spans; exclusively owned single-input sessions; categorized call sums reconcile to terminal native totals; no unrecorded external inference. Delivery is included in worker usage. Builder research/revision are included once in init/review; all project Builder overhead is divided equally over observed exposed task units and equally among their exposed candidates. Future work receives no amortization."
-  const basis = JSON.stringify({ version: 2, sourceKey: key, allocation, assumptions })
+  const basis = JSON.stringify({
+    version: 3,
+    sourceKey: key,
+    allocation,
+    gaps: gaps.facts,
+    assumptions,
+  })
   return {
-    money: metricFor("money", groups, allocation, receipt, outcome, basis),
-    effort: metricFor("effort", groups, allocation, receipt, outcome, basis),
+    money: metricFor(
+      "money",
+      groups,
+      allocation,
+      receipt,
+      outcome,
+      basis,
+      gaps.paidWork || market.n > 1,
+    ),
+    effort: metricFor("effort", groups, allocation, receipt, outcome, basis, gaps.activeEffort),
     accounting: {
       projectKey: receipt.projectKey,
       taskID: receipt.taskID,
@@ -144,6 +174,8 @@ export function collectedEconomics(
       workSourceKey: sourceKey(db, receipt, "work"),
       assumptions,
       cohortKey,
+      deliveryWatermark,
+      marketBasis: market.basis,
     },
   }
 }

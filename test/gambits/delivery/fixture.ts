@@ -178,6 +178,7 @@ export async function fixture() {
     agent = "lazers-implementor",
     trialArm: "with" | "without" = "with",
     parentSession = "owner",
+    workspaceMode: "shared" | "isolated" = "shared",
   ) => {
     const attemptID = crypto.randomUUID()
     // Choose an input in the requested deterministic partition. This is delivery
@@ -219,6 +220,7 @@ export async function fixture() {
         requestID: `plan-${name}`,
         objective: "Delivery",
         baseCommit: "a".repeat(40),
+        workspaceMode,
         nodes: [{ taskID, revision: 1 }],
         dependencies: [],
         integrationOrder: [taskID],

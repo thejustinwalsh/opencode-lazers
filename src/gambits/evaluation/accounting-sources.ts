@@ -81,18 +81,23 @@ function checkSpans(db: Database, attemptID: string) {
   const spans: Array<{ startedAt: number | null; endedAt: number | null }> = []
   for (;;) {
     const rows = db
-      .query<{ rowid: number; body: string }, [string, number]>(
-        `SELECT rowid,body FROM runner_evidence WHERE attempt_id=? AND kind='verification'
-       AND rowid>? ORDER BY rowid LIMIT 100`,
+      .query<{ sequence: number; body: string | null }, [string, number]>(
+        `SELECT sequence,body FROM (
+          SELECT 2*rowid AS sequence,body FROM runner_evidence
+           WHERE attempt_id=?1 AND kind='verification'
+          UNION ALL
+          SELECT 2*rowid+1 AS sequence,json_extract(receipt,'$.check') AS body FROM runner_effects
+           WHERE attempt_id=?1 AND (kind='mechanical-fix' OR kind LIKE 'verify:%')
+        ) WHERE sequence>?2 ORDER BY sequence LIMIT 100`,
       )
       .all(attemptID, after)
     for (const row of rows) {
-      const check = JSON.parse(row.body) as RunnerCheckReceipt
-      spans.push(checkSpan(check))
+      const check = JSON.parse(row.body ?? "null") as RunnerCheckReceipt | null
+      spans.push(check ? checkSpan(check) : { startedAt: null, endedAt: null })
       if (spans.length > 10000) return [{ startedAt: null, endedAt: null }]
     }
     if (rows.length < 100) return spans
-    after = rows.at(-1)!.rowid
+    after = rows.at(-1)!.sequence
   }
 }
 
@@ -152,8 +157,10 @@ function workerInputs(db: Database, taskID: string, after: number) {
       [string, number]
     >(
       `SELECT a.rowid,a.id,a.session_id,a.message_id,a.state,a.policy,a.workspace,
-      EXISTS(SELECT 1 FROM runner_effects e WHERE e.attempt_id=a.id AND e.kind='session'
-       AND e.state='completed' AND json_extract(e.payload,'$.sessionID')=a.session_id) AS created
+      (EXISTS(SELECT 1 FROM runner_effects e WHERE e.attempt_id=a.id AND e.kind='session'
+       AND e.state='completed' AND json_extract(e.payload,'$.sessionID')=a.session_id)
+       AND NOT EXISTS(SELECT 1 FROM runner_attempts b WHERE b.session_id=a.session_id AND b.id<>a.id))
+       AS created
      FROM runner_attempts a WHERE a.task_id=? AND a.rowid>? ORDER BY a.rowid LIMIT 100`,
     )
     .all(taskID, after)

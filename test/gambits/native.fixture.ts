@@ -35,6 +35,7 @@ import { readOwnedOperation } from "../../src/managed-usage/owned-operation.ts"
 import { valueOwnedOperation } from "../../src/models/operation-valuation.ts"
 import { quoteIndex } from "./evaluation/prices.fixture.ts"
 import { hostPage } from "../../src/core/host-page.ts"
+import { outcomeBinding, type OutcomeOwnership } from "../../src/runner/inbox.ts"
 
 const root = mkdtempSync(join(tmpdir(), "gambit-native-"))
 for (const path of ["work", "config", "data", "cache"]) mkdirSync(join(root, path))
@@ -424,6 +425,29 @@ try {
   assert.equal(replacement.store.latestRun("probe")?.state, "completed")
   assert.equal(calls, 7)
   await Effect.runPromise(sdk.experimental.session.wait({ sessionID: parent.id }))
+  const noticeID = SessionMessage.ID.make(`msg_${crypto.randomUUID().replaceAll("-", "")}`)
+  const notice: OutcomeOwnership = {
+    lazersKind: "runner-outcome",
+    lazersProjectID: String(parent.projectID),
+    lazersProjectDirectory: directory,
+    lazersPlanID: "probe-plan",
+    lazersOutboxID: "probe-outbox",
+    lazersMessageID: String(noticeID),
+    lazersSessionID: String(parent.id),
+    lazersStatus: "task-accepted",
+    lazersVersion: 1,
+  }
+  await Effect.runPromise(
+    sdk.session.synthetic({
+      sessionID: parent.id,
+      id: noticeID,
+      text: "Recorded task outcome.",
+      metadata: notice,
+      resume: true,
+      delivery: "queue",
+    }),
+  )
+  await Effect.runPromise(sdk.experimental.session.wait({ sessionID: parent.id }))
   const parentRecord = await nativeHostSessionSource(ctx, { session: async () => null }).get(
     String(parent.id),
   )
@@ -461,6 +485,7 @@ try {
       settled: true,
       route: null,
       reportChildren: [id, run.sessionID, unprompted.sessionID],
+      reportOutcomes: [outcomeBinding(String(noticeID), notice)!],
     }),
   )
   assert.deepEqual(parentRead.issues, [])
@@ -524,6 +549,7 @@ try {
       rejectedCreationReleased: true,
       nativeOperationAccounting: true,
       nativeReportAccounting: true,
+      nativeOutcomeAccounting: true,
       totalScriptedRequests: calls + parentReports,
       parentReports,
     }),

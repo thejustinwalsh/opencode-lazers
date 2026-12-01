@@ -32,7 +32,7 @@ import { UsageCache } from "../budget/server.ts"
 import { ProjectIndex } from "../context/index.ts"
 import { nativeContextPermission } from "../context/tools.ts"
 import { configuredAccess, createPriceSourceSettingsStore } from "../models/server.ts"
-import { readDecisionPriceState } from "../models/price-state.ts"
+import { marketObservationBasis, readDecisionPriceState } from "../models/price-state.ts"
 import { projectKeyFor, registerProject } from "../project-key.ts"
 import { spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
@@ -308,7 +308,12 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
         routes,
         signal,
       })
-      return { index: state.index, settings: state.settings, freshness: state.freshness }
+      return {
+        index: state.index,
+        settings: state.settings,
+        freshness: state.freshness,
+        marketBasis: marketObservationBasis(state),
+      }
     },
     wake: () => scheduler?.request(),
   })

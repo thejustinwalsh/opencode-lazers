@@ -13,6 +13,10 @@ import type { AttemptRow } from "../../../src/runner/store.ts"
 import { deliveryPage, reserveDelivery } from "../../../src/gambits/delivery/records.ts"
 import { fingerprint } from "../../../src/identity.ts"
 import { quoteIndex } from "./prices.fixture.ts"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { addOutboxReceipt } from "../../../src/runner/store.ts"
+import type { OutcomeOwnership } from "../../../src/runner/inbox.ts"
 
 export function nativeMeasurements(
   repository: TaskRepository,
@@ -29,6 +33,8 @@ export function nativeMeasurements(
     failed?: boolean
     reportChildren?: string[]
     parentID?: string | null
+    directory?: string
+    outcomeNotice?: OutcomeOwnership
   },
 ) {
   const model = {
@@ -67,9 +73,25 @@ export function nativeMeasurements(
       },
     ],
   }
-  const page: unknown[] = options.reportChildren
-    ? options.reportChildren.flatMap((childID, i) => [
-        { id: `${inputID}-${i}`, type: "synthetic", metadata: { source: "subagent", childID } },
+  const reports = [
+    ...(options.reportChildren ?? []).map((childID, i) => ({
+      id: `${inputID}-${i}`,
+      type: "synthetic",
+      metadata: { source: "subagent", childID },
+    })),
+    ...(options.outcomeNotice
+      ? [
+          {
+            id: options.outcomeNotice.lazersMessageID,
+            type: "synthetic",
+            metadata: options.outcomeNotice,
+          },
+        ]
+      : []),
+  ]
+  const page: unknown[] = reports.length
+    ? reports.flatMap((report, i) => [
+        report,
         {
           ...step,
           id: `${sessionID}-assistant-${i}`,
@@ -83,7 +105,7 @@ export function nativeMeasurements(
   if (options.shared)
     page.push({ id: `${inputID}-shared`, type: "user", text: "not retained either" })
   page.push({ id: `${sessionID}-idle`, type: "idle" })
-  const count = options.reportChildren?.length ?? 1
+  const count = reports.length || 1
   repository.atomic((db) => {
     writeTranscriptPage(
       db,
@@ -97,13 +119,13 @@ export function nativeMeasurements(
       id: sessionID,
       projectID: "project",
       parentID: options.parentID === undefined ? "owner" : options.parentID,
-      agent: options.reportChildren
+      agent: reports.length
         ? "architect"
         : options.builder
           ? "gambit-builder"
           : "lazers-implementor",
       title: "Owned input",
-      directory: repository.projectDirectory,
+      directory: options.directory ?? repository.projectDirectory,
       archived: false,
       busy: false,
       outcome: options.failed ? "failed" : "succeeded",
@@ -117,6 +139,45 @@ export function nativeMeasurements(
       updatedAt: Date.now(),
     })
   })
+}
+
+export function workerOutcome(
+  repository: TaskRepository,
+  attempt: AttemptRow,
+  target: string,
+  delivered: boolean,
+) {
+  const metadata: OutcomeOwnership = {
+    lazersKind: "runner-outcome",
+    lazersProjectID: "project",
+    lazersProjectDirectory: repository.projectDirectory,
+    lazersPlanID: attempt.plan_id,
+    lazersOutboxID: `outcome-${attempt.id}`,
+    lazersMessageID: `notice-${attempt.id}`,
+    lazersSessionID: target,
+    lazersStatus: "task-accepted",
+    lazersVersion: 1,
+  }
+  repository.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata)
+       VALUES(?,?,?,?,'{}',?,1,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state`,
+    ).run(
+      metadata.lazersOutboxID,
+      attempt.plan_id,
+      target,
+      metadata.lazersMessageID,
+      delivered ? "delivered" : "pending",
+      JSON.stringify(metadata),
+    )
+    if (delivered)
+      addOutboxReceipt(db, metadata.lazersOutboxID, {
+        kind: "host-admitted",
+        sessionID: target,
+        coalescedOutboxIDs: [metadata.lazersOutboxID],
+      })
+  })
+  return metadata
 }
 
 function settleWorker(repository: TaskRepository, attempt: AttemptRow, failed: boolean) {
@@ -174,6 +235,7 @@ function finishTrial(
     input: mode === "cost" && treatment ? 10 + (index % 2) : 30 + (index % 2),
     duration: mode === "effort" && treatment ? 10 + (index % 2) : 40 + (index % 2),
     parentID: parent,
+    directory: attempt.workspace,
   })
   const failed = index === 0
   settleWorker(f.repository, attempt, failed)
@@ -220,6 +282,7 @@ export async function economicFixture(mode: EconomicMode = "cost") {
     "lazers-implementor",
     "with",
     "parent-template",
+    "isolated",
   )
   await f.fetch(template)
   const task = f.repository.get(template.task_id)!
@@ -246,6 +309,7 @@ export async function economicFixture(mode: EconomicMode = "cost") {
         requestID: name,
         objective: "Measured ordinary run",
         baseCommit: template.base_commit!,
+        workspaceMode: "isolated",
         nodes: [{ taskID, revision: 1 }],
         dependencies: [],
         integrationOrder: [taskID],
@@ -259,6 +323,8 @@ export async function economicFixture(mode: EconomicMode = "cost") {
     const id = crypto.randomUUID()
     const sessionID = `ses-${name}`
     const messageID = `msg-${name}`
+    const workspace = join(f.root, "worktrees", name)
+    mkdirSync(workspace, { recursive: true })
     return f.repository.atomic((db) => {
       db.query(
         `INSERT INTO runner_attempts
@@ -270,7 +336,7 @@ export async function economicFixture(mode: EconomicMode = "cost") {
         taskID,
         sessionID,
         messageID,
-        f.root,
+        workspace,
         template.base_commit,
         template.policy,
         Date.now(),
@@ -286,6 +352,7 @@ export async function economicFixture(mode: EconomicMode = "cost") {
           sessionID,
           messageID,
           assignedMessageID: messageID,
+          workspace,
           triggerKey: `trial:${taskID}`,
         },
         "candidate",

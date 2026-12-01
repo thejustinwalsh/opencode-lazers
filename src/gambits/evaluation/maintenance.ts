@@ -71,7 +71,9 @@ export function lastReviewKey(repository: TaskRepository, projectKey: string) {
         .query<{ key: string }, [string]>(
           `SELECT json_extract(i.input_json,'$.key') AS key FROM gambit_review_inputs i
      JOIN gambit_builder_runs r ON r.id=i.run_id
-     WHERE r.project_key=? ORDER BY r.rowid DESC LIMIT 1`,
+     WHERE r.project_key=? AND (r.purpose='initialize' OR EXISTS(
+       SELECT 1 FROM gambit_run_transitions t WHERE t.run_id=r.id AND t.to_state='creating'
+     )) ORDER BY r.rowid DESC LIMIT 1`,
         )
         .get(projectKey)?.key,
   )

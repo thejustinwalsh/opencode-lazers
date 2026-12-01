@@ -56,6 +56,10 @@ export function recordRegression(
         `SELECT e.body,d.created_at AS exposed_at FROM runner_evidence e JOIN gambit_deliveries d
        ON d.task_id=e.task_id AND json_extract(d.receipt_json,'$.planID')=e.plan_id
        JOIN gambit_candidates c ON c.id=d.candidate_id
+       JOIN runner_attempts exposed ON exposed.id=d.attempt_id
+       JOIN runner_attempts checked ON checked.id=e.attempt_id
+         AND checked.plan_id=exposed.plan_id AND checked.task_id=exposed.task_id
+         AND checked.number>=exposed.number
        WHERE e.id=? AND e.kind='verification' AND c.id=? AND c.project_key=?
        AND e.created_at>=d.created_at AND json_extract(d.receipt_json,'$.arm')!='without'
        LIMIT 1`,

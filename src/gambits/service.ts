@@ -471,8 +471,11 @@ export class GambitService {
 
   private async advance() {
     const projectKey = await this.projectKey()
-    // In-process slices are bounded; errors are advisory and never gate Builder
-    // settlement, capacity release, or ordinary runner dispatch.
+    // Settle native work and release shared capacity before awaiting advisory
+    // accounting reads. Accounting can block this tick's review, not dispatch.
+    const open = this.store.openRun(projectKey)
+    if (open) await this.advanceOpenRun(open)
+    if (this.disposed) return
     try {
       await reconcileEvaluation(
         this.deps.repository,
@@ -484,26 +487,25 @@ export class GambitService {
     } catch (error) {
       console.warn("Gambit evaluation reconciliation failed", safeError(error))
     }
-    const open = this.store.openRun(projectKey)
-    if (open) {
-      try {
-        if (open.state === "running" || open.state === "cancelling") await this.observeRun(open)
-        else await this.advanceRun(open)
-      } catch (error) {
-        const message = `Gambit Builder coordinator failed: ${safeError(error)}`
-        const current = this.store.run(open.id)!
-        // Admission or observation may have committed before its acknowledgement failed.
-        // Retain the recorded child/input and capacity until native facts settle that intent.
-        if (
-          ["creating", "running", "cancelling"].includes(current.state) &&
-          !(await builderEffectRejected(this.deps.host, current))
-        )
-          this.store.patchRun(open.id, { error: message })
-        else await this.failRun(current, message)
-      }
-      return
+    if (!open && !this.disposed) await this.startDueReview(projectKey)
+  }
+
+  private async advanceOpenRun(open: GambitRun) {
+    try {
+      if (open.state === "running" || open.state === "cancelling") await this.observeRun(open)
+      else await this.advanceRun(open)
+    } catch (error) {
+      const message = `Gambit Builder coordinator failed: ${safeError(error)}`
+      const current = this.store.run(open.id)!
+      // Admission or observation may have committed before its acknowledgement failed.
+      // Retain the recorded child/input and capacity until native facts settle that intent.
+      if (
+        ["creating", "running", "cancelling"].includes(current.state) &&
+        !(await builderEffectRejected(this.deps.host, current))
+      )
+        this.store.patchRun(open.id, { error: message })
+      else await this.failRun(current, message)
     }
-    await this.startDueReview(projectKey)
   }
 
   private async startDueReview(projectKey: string) {
@@ -906,20 +908,26 @@ export class GambitService {
     const inventory = this.store.inventory(run.inventoryID)
     if (!inventory) return this.failRun(run, "The completed run's inventory is unavailable.")
     const reply = await this.readBuilderReply(run, observation)
-    const saved = this.saveBuilderResults(run, inventory, reply)
-    const target = this.settlementTarget(run, outcome, saved)
-    const error = this.settlementError(run, outcome, target, saved.invalid)
     if (run.capacityRequestID)
       await this.deps.capacity.releaseNativeRequest(run.capacityRequestID).catch(() => false)
-    this.store.patchRun(run.id, { error })
-    this.store.moveRun(run.id, target, {
-      outcome,
-      savedSelections: saved.selections,
-      savedCandidates: saved.candidates,
-      invalid: saved.invalid,
-      inputTokens: reply?.inputTokens ?? null,
-      outputTokens: reply?.outputTokens ?? null,
-      cacheReadTokens: reply?.cacheReadTokens ?? null,
+    this.deps.repository.atomic(() => {
+      const current = this.store.run(run.id)!
+      if (current.state !== "running" && current.state !== "cancelling") return
+      const saved = this.saveBuilderResults(current, inventory, reply)
+      const finalOutcome = current.state === "cancelling" ? "interrupted" : outcome
+      const target = this.settlementTarget(current, finalOutcome, saved)
+      this.store.patchRun(run.id, {
+        error: this.settlementError(current, finalOutcome, target, saved.invalid),
+      })
+      this.store.moveRun(run.id, target, {
+        outcome: finalOutcome,
+        savedSelections: saved.selections,
+        savedCandidates: saved.candidates,
+        invalid: saved.invalid,
+        inputTokens: reply?.inputTokens ?? null,
+        outputTokens: reply?.outputTokens ?? null,
+        cacheReadTokens: reply?.cacheReadTokens ?? null,
+      })
     })
   }
 

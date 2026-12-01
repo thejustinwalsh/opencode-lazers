@@ -10,6 +10,7 @@ import { refreshBuilderSources, refreshWorkSources } from "./accounting-sources.
 import { refreshBuilderReportSources, refreshWorkerReportSources } from "./accounting-reports.ts"
 import { collectedEconomics } from "./accounting.ts"
 import { ensureTranscriptMetaSchema } from "../../transcript-meta/schema.ts"
+import { PlanInput } from "../../runner/schema.ts"
 
 type Evidence = ReturnType<typeof deliveryEvidence>
 
@@ -40,30 +41,56 @@ function outcomeOf(evidence: Evidence): Observation["outcome"] {
 }
 
 function taskContract(task: ReturnType<TaskRepository["get"]>) {
-  if (!task) return { acceptance: null, verification: null, constraints: null }
+  if (!task) return null
   return {
+    objective: task.proposal.objective,
     acceptance: task.proposal.acceptance,
     verification: task.proposal.verification,
     constraints: task.proposal.constraints,
+    assumptions: task.proposal.assumptions,
+    exclusions: task.proposal.exclusions,
+    writeScope: task.proposal.writeScope,
+    createScope: task.proposal.createScope ?? [],
+    protectedScope: task.proposal.protectedScope ?? [],
+    persona: task.proposal.persona ?? null,
   }
 }
 
-function observationContext(
-  receipt: DeliveryReceipt,
-  base: string | null | undefined,
-  task: ReturnType<TaskRepository["get"]>,
-) {
+function planContract(repository: TaskRepository, receipt: DeliveryReceipt) {
+  const row = repository.read((db) =>
+    db
+      .query<{ base: string | null; body: string; reused: number }, [string]>(
+        `SELECT a.base_commit AS base,p.body,EXISTS(
+          SELECT 1 FROM runner_attempts b WHERE b.task_id=a.task_id AND b.plan_id<>a.plan_id
+        ) AS reused FROM runner_attempts a JOIN runner_plans p ON p.id=a.plan_id WHERE a.id=?`,
+      )
+      .get(receipt.attemptID),
+  )
+  const plan = row && PlanInput.safeParse(JSON.parse(row.body)).data
+  if (!row?.base || !plan || row.reused) return null
+  return {
+    base: row.base,
+    workspaceMode: plan.workspaceMode,
+    acceptance: plan.acceptance,
+    verification: plan.verification,
+    agent: plan.workerAgent ?? "lazers-implementor",
+    persona: plan.nodes.find((node) => node.taskID === receipt.taskID)?.persona ?? null,
+  }
+}
+
+function observationContext(receipt: DeliveryReceipt, contracts: unknown) {
   return fingerprint({
     project: receipt.projectKey,
     candidate: receipt.candidateID,
-    workspace: receipt.workspace,
+    // The worktree path proves attribution, but an isolated task gets a new
+    // path by construction. Compare its starting/source identity, not its name.
     applicability: receipt.applicability,
     route: receipt.route,
     trigger: receipt.trigger,
-    base: base ?? null,
     sourceRevision: receipt.sourceRevision,
     sourceHash: receipt.sourceHash,
-    ...taskContract(task),
+    inventory: receipt.evaluationInventory ?? null,
+    contracts,
   })
 }
 
@@ -81,29 +108,25 @@ function observationDesign(
   contextKnown: boolean,
 ): Observation["design"] {
   if (receipt.trigger !== "upfront") return "rescue"
+  if (receipt.arm === "active") return "active-use"
   if (!contextKnown || evidence.evidenceClass === "confounded") return "confounded"
   return randomizedAssignment(receipt, evidence) ? "randomized-v2" : "observational"
 }
 
 function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): Observation {
   const evidence = deliveryEvidence(repository, receipt)
-  const task = repository.get(receipt.taskID)
-  const base = repository.read(
-    (db) =>
-      db
-        .query<{ base_commit: string | null }, [string]>(
-          "SELECT base_commit FROM runner_attempts WHERE id=?",
-        )
-        .get(receipt.attemptID)?.base_commit,
-  )
-  const context = observationContext(receipt, base, task)
+  const task = taskContract(repository.get(receipt.taskID))
+  const plan = planContract(repository, receipt)
+  const context = observationContext(receipt, { task, plan })
   const design = observationDesign(
     receipt,
     evidence,
-    Boolean(base && receipt.sourceRevision && task),
+    Boolean(plan && receipt.sourceRevision && receipt.evaluationInventory && task),
   )
   const outcome = outcomeOf(evidence)
-  const economics = repository.read((db) => collectedEconomics(db, receipt, outcome))
+  const economics = repository.read((db) =>
+    collectedEconomics(db, receipt, outcome, repository.projectDirectory),
+  )
   const nativeFacts = {
     candidateID: receipt.candidateID,
     // One task/revision is the experimental unit, never one repair/check/attempt.
@@ -183,11 +206,13 @@ export async function reconcileEvaluation(
         )
         .get(receipt.candidateID, receipt.taskID, receipt.taskRevision)
       if (first?.id !== receipt.id) continue
-      if (!observeIn(db, fact, at)) continue
+      const observation = observeIn(db, fact, at)
+      if (!observation) continue
       changed = true
       let contexts = touched.get(fact.candidateID)
       if (!contexts) touched.set(fact.candidateID, (contexts = new Set()))
       contexts.add(fact.context)
+      if (observation.previousContext) contexts.add(observation.previousContext)
     }
     for (const [candidate, contexts] of touched)
       for (const context of contexts) evaluateIn(db, candidate, context, at)

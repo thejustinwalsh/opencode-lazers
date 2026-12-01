@@ -72,6 +72,39 @@ test("regression attribution rejects interrupted, malformed and pre-exposure che
     expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
     expect(evaluationPage(f.repository, f.candidate.id)).toHaveLength(0)
   }
+  f.repository.atomic((db) => {
+    db.query("UPDATE runner_attempts SET number=2 WHERE id=?").run(attempt.id)
+    db.query(
+      `INSERT INTO runner_attempts
+       (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
+       VALUES('earlier-attempt',?,?,1,'earlier-session','earlier-input',?,?,?,'failed',?)`,
+    ).run(
+      attempt.plan_id,
+      attempt.task_id,
+      attempt.workspace,
+      attempt.base_commit,
+      attempt.policy,
+      exposure.at - 100,
+    )
+    db.query(
+      `INSERT INTO runner_evidence(id,plan_id,task_id,attempt_id,kind,artifact,body,created_at)
+       VALUES('earlier-check',?,?,'earlier-attempt','verification','artifact',?,?)`,
+    ).run(attempt.plan_id, attempt.task_id, JSON.stringify(check), exposure.at + 30)
+  })
+  expect(() =>
+    recordRegression(
+      f.repository,
+      {
+        projectKey: f.projectKey,
+        candidateID: f.candidate.id,
+        evidenceID: "earlier-check",
+        sessionID: "owner",
+        reason: "This belongs to the earlier attempt even though the check ran later.",
+      },
+      exposure.at + 40,
+    ),
+  ).toThrow("exposed work")
+  expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
   expect(
     f.repository.read(
       (db) =>

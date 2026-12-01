@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { fingerprint } from "../../identity.ts"
 import type { attemptModel } from "../../runner/attempt-model.ts"
 import type { AttemptRow } from "../../runner/store.ts"
 import type { PackageInventory } from "../inventory.ts"
@@ -75,6 +76,12 @@ export function prepareReceipt(
     currentInventoryHash: inventory.inventoryHash,
     sourceRevision: inventory.sourceRevision,
     sourceHash: inventory.sourceHash,
+    evaluationInventory: fingerprint({
+      manifest: inventory.manifestHash,
+      lock: inventory.lockHash,
+      definition: inventory.sourceDefinition,
+      origin: inventory.sourceOrigin,
+    }),
     target: entry.payload.guidance.pitfall,
     applicability: entry.payload.applicability,
     provenance: {

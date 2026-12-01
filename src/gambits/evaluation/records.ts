@@ -15,8 +15,8 @@ import { evaluateBenefit } from "./evaluate.ts"
 export function observeIn(db: Database, raw: Observation, at: number) {
   const fact = Observation.parse(raw)
   const previous = db
-    .query<{ source: string }, [string, string]>(
-      `SELECT f.source FROM gambit_observation_current c JOIN gambit_observation_facts f
+    .query<{ source: string; context: string }, [string, string]>(
+      `SELECT f.source,f.context FROM gambit_observation_current c JOIN gambit_observation_facts f
      ON f.sequence=c.sequence WHERE c.candidate_id=? AND c.unit_id=?`,
     )
     .get(fact.candidateID, fact.unitID)
@@ -55,7 +55,7 @@ export function observeIn(db: Database, raw: Observation, at: number) {
       JOIN gambit_economic_sources s ON s.sequence=c.sequence
       WHERE c.project_key=? AND (s.task_id=? OR s.task_id IS NULL)`,
     ).run(sequence.sequence, fact.accounting.projectKey, fact.accounting.taskID)
-  return true
+  return { previousContext: previous?.context }
 }
 
 function armsIn(db: Database, candidateID: string, context: string) {
@@ -81,8 +81,11 @@ function armsIn(db: Database, candidateID: string, context: string) {
       SUM(CASE WHEN json_extract(f.fact_json,'$.outcome')='success' THEN json_extract(f.fact_json,'$.effortTotal') ELSE 0 END) AS effortSuccessTotal
       ,COUNT(DISTINCT json_extract(f.fact_json,'$.accounting.cohortKey')) AS cohortVersions
       ,MIN(json_extract(f.fact_json,'$.accounting.cohortKey')) AS cohortKey
+      ,COUNT(DISTINCT json_extract(f.fact_json,'$.accounting.marketBasis')) AS marketVersions
+      ,MIN(json_extract(f.fact_json,'$.accounting.marketBasis')) AS marketBasis
      FROM gambit_observation_current c JOIN gambit_observation_facts f ON f.sequence=c.sequence
-     WHERE c.candidate_id=? AND f.context=? GROUP BY arm LIMIT 2`,
+     WHERE c.candidate_id=? AND f.context=?
+       AND json_extract(f.fact_json,'$.design')!='active-use' GROUP BY arm LIMIT 2`,
     )
     .all(candidateID, context)
   const arms = { with: emptyArm(), without: emptyArm() }
@@ -93,7 +96,10 @@ function armsIn(db: Database, candidateID: string, context: string) {
       arm.moneyKnown = 0
       arm.effortKnown = 0
     }
+    if (Number(row.marketVersions) > 1) arm.moneyKnown = 0
   }
+  if (new Set(rows.map((row) => row.marketBasis).filter(Boolean)).size > 1)
+    arms.with.moneyKnown = arms.without.moneyKnown = 0
   if (new Set(rows.map((row) => row.cohortKey)).size > 1) {
     arms.with.moneyKnown = arms.with.effortKnown = 0
     arms.without.moneyKnown = arms.without.effortKnown = 0
@@ -112,18 +118,63 @@ function armsIn(db: Database, candidateID: string, context: string) {
   return arms
 }
 
+/**
+ * Publication of a corrected native valuation may precede the cursor reaching
+ * every affected observation. Do not admit on yesterday's economic evidence in
+ * that window, including for revisions outside the current reconciliation page.
+ */
+export function currentSupport(
+  db: Database,
+  candidateID: string,
+  projectKey: string,
+  otherThan = "",
+) {
+  return db
+    .query(
+      `SELECT 1 FROM gambit_evaluations e WHERE e.candidate_id=? AND e.context<>? AND e.version=?
+       AND json_extract(e.summary_json,'$.decision') IN ('improving','cost-only','effort-only')
+       AND NOT EXISTS(SELECT 1 FROM gambit_evaluations n WHERE n.candidate_id=e.candidate_id
+         AND n.context=e.context AND n.sequence>e.sequence)
+       AND NOT EXISTS(
+         SELECT 1 FROM gambit_evaluation_sources l
+         JOIN gambit_observation_facts f ON f.sequence=l.observation_sequence
+         JOIN gambit_observation_current c ON c.candidate_id=f.candidate_id AND c.unit_id=f.unit_id
+         WHERE l.evaluation_sequence=e.sequence AND (
+           c.sequence<>f.sequence OR (
+             json_extract(e.summary_json,'$.decision')!='improving' AND (
+               json_extract(f.fact_json,'$.accounting.deliveryWatermark') IS NOT
+                 (SELECT MAX(sequence) FROM gambit_deliveries WHERE project_key=?)
+               OR EXISTS(
+                 SELECT 1 FROM gambit_economic_current ec
+                 JOIN gambit_economic_sources s ON s.sequence=ec.sequence
+                 WHERE ec.project_key=? AND (s.task_id IS NULL OR
+                   s.task_id=json_extract(f.fact_json,'$.accounting.taskID'))
+                 AND NOT EXISTS(SELECT 1 FROM gambit_observation_accounting a
+                   WHERE a.observation_sequence=f.sequence AND a.source_sequence=s.sequence)
+               )
+             )
+           )
+         )
+       ) LIMIT 1`,
+    )
+    .get(candidateID, otherThan, EVALUATOR, projectKey, projectKey)
+}
+
 /** Evaluation and delivery eligibility change share the owning repository transaction. */
 export function evaluateIn(db: Database, candidateID: string, context: string, at: number) {
   const candidate = db
-    .query<{ state: string }, [string]>("SELECT state FROM gambit_candidates WHERE id=?")
+    .query<{ state: string; project_key: string }, [string]>(
+      "SELECT state,project_key FROM gambit_candidates WHERE id=?",
+    )
     .get(candidateID)
   if (!candidate) throw new Error("Gambit candidate is missing")
   const observationWatermark = db
-    .query<{ watermark: number }, [string, string]>(
-      `SELECT COALESCE(MAX(f.sequence),0) AS watermark FROM gambit_observation_current c
-     JOIN gambit_observation_facts f ON f.sequence=c.sequence WHERE c.candidate_id=? AND f.context=?`,
+    .query<{ watermark: number; candidateWatermark: number }, [string, string]>(
+      `SELECT COALESCE(MAX(CASE WHEN f.context=? THEN f.sequence END),0) AS watermark,
+        COALESCE(MAX(f.sequence),0) AS candidateWatermark FROM gambit_observation_current c
+     JOIN gambit_observation_facts f ON f.sequence=c.sequence WHERE c.candidate_id=?`,
     )
-    .get(candidateID, context)!.watermark
+    .get(context, candidateID)!
   const regressions = db
     .query<{ evidence_id: string }, [string]>(
       "SELECT evidence_id FROM gambit_regressions WHERE candidate_id=? ORDER BY evidence_id LIMIT 100",
@@ -152,7 +203,8 @@ export function evaluateIn(db: Database, candidateID: string, context: string, a
   const target =
     summary.decision === "harmful" || summary.decision === "no-benefit"
       ? "retired"
-      : ["improving", "cost-only", "effort-only"].includes(summary.decision)
+      : ["improving", "cost-only", "effort-only"].includes(summary.decision) ||
+          currentSupport(db, candidateID, candidate.project_key, context)
         ? "active"
         : "candidate"
   // A late correction can retire an active revision; a retired revision never revives.
@@ -179,7 +231,7 @@ export function evaluateIn(db: Database, candidateID: string, context: string, a
   db.query(
     `INSERT INTO gambit_evaluation_sources(evaluation_sequence,observation_sequence)
     SELECT ?,f.sequence FROM gambit_observation_current c JOIN gambit_observation_facts f ON f.sequence=c.sequence
-    WHERE c.candidate_id=? AND f.context=?`,
+    WHERE c.candidate_id=? AND f.context=? AND json_extract(f.fact_json,'$.design')!='active-use'`,
   ).run(row.sequence, candidateID, context)
   if (next !== candidate.state)
     db.query("UPDATE gambit_candidates SET state=? WHERE id=?").run(next, candidateID)

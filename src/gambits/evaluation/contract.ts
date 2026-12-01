@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-export const EVALUATOR = "gambit-benefit/beta-log-ratio-v2"
+export const EVALUATOR = "gambit-benefit/beta-log-ratio-v3"
 export const POLICY = {
   qualityMargin: 0.05,
   nonInferiorityMargin: 0.05,
@@ -10,7 +10,7 @@ export const POLICY = {
   minimumEconomicPerArm: 30,
   economicInterval: "delta-method log cost-per-accepted ratio, two-sided 95% normal interval",
   economicAssumptions:
-    "Independent task/revision clusters; exchangeable matched-context ordinary runs; finite second moments; asymptotic normal ratio estimate, not a bounded or distribution-free guarantee.",
+    "Independent task/revision clusters conditional on the realized shared overhead allocation; exchangeable matched-context ordinary runs; finite second moments; asymptotic normal ratio estimate, not a bounded or distribution-free guarantee.",
   maximumUnitShare: 0.1,
   numericalTolerance: 1e-7,
 } as const
@@ -36,7 +36,7 @@ export const Observation = z.strictObject({
   context: z.string().min(1),
   source: z.string().min(1),
   arm: z.enum(["with", "without"]),
-  design: z.enum(["randomized-v2", "observational", "confounded", "rescue"]),
+  design: z.enum(["randomized-v2", "observational", "active-use", "confounded", "rescue"]),
   outcome: z.enum(["success", "failure", "pending", "censored"]),
   recurrence: z.boolean().nullable(),
   money: Metric.nullable(),
@@ -51,6 +51,8 @@ export const Observation = z.strictObject({
       sourceKey: z.string(),
       workSourceKey: z.string().optional(),
       cohortKey: z.string(),
+      deliveryWatermark: z.number().int().nonnegative().optional(),
+      marketBasis: z.string().nullable().optional(),
       assumptions: z.string(),
     })
     .optional(),

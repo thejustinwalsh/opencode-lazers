@@ -19,6 +19,7 @@ export type OwnedOperation = {
   // Complete history exclusively made of reports for these saved child bindings;
   // never a boundary within a shared/live session.
   reportChildren?: string[]
+  reportOutcomes?: string[]
 }
 
 type NativeTotals = {
@@ -71,7 +72,8 @@ function snapshotMatches(messages: TranscriptMeasurement[], native: NativeTotals
 }
 
 function historyIssues(messages: TranscriptMeasurement[], operation: OwnedOperation) {
-  if (operation.reportChildren) return reportHistoryIssues(messages, operation.reportChildren)
+  if (operation.reportChildren)
+    return reportHistoryIssues(messages, operation.reportChildren, operation.reportOutcomes ?? [])
   const inputs = messages.filter((message) => message.type === "user")
   const issues: string[] = []
   if (inputs.length !== 1 || inputs[0]?.id !== operation.inputID)
@@ -91,17 +93,32 @@ function historyIssues(messages: TranscriptMeasurement[], operation: OwnedOperat
   return issues
 }
 
-function reportHistoryIssues(messages: TranscriptMeasurement[], children: string[]) {
+function reportHistoryIssues(
+  messages: TranscriptMeasurement[],
+  children: string[],
+  outcomes: string[],
+) {
   const allowed = new Set(children)
   const reported = new Set(messages.map((message) => message.reportChildID).filter(Boolean))
+  const allowedOutcomes = new Set(outcomes)
+  const observedOutcomes = new Set(
+    messages.map((message) => message.outcomeBinding).filter(Boolean),
+  )
   const issues: string[] = []
-  if (!children.length || children.some((child) => !reported.has(child)))
+  if (
+    (!children.length && !outcomes.length) ||
+    children.some((child) => !reported.has(child)) ||
+    outcomes.some((notice) => !observedOutcomes.has(notice))
+  )
     issues.push("An owning child's native parent report is missing or pending.")
   if (
     messages.some(
       (message) =>
         !["assistant", "idle"].includes(message.type) &&
-        !(message.type === "synthetic" && allowed.has(message.reportChildID!)),
+        !(
+          message.type === "synthetic" &&
+          (allowed.has(message.reportChildID!) || allowedOutcomes.has(message.outcomeBinding!))
+        ),
     )
   )
     issues.push("Parent history is shared with unowned inputs or child reports.")

@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test"
-import { economicFixture, nativeMeasurements } from "./economics.fixture.ts"
+import { economicFixture, nativeMeasurements, workerOutcome } from "./economics.fixture.ts"
 import { quoteIndex } from "./prices.fixture.ts"
 import { evaluationPage } from "../../../src/gambits/evaluation/records.ts"
 import { reconcileEvaluation, reviewDataKey } from "../../../src/gambits/evaluation/collect.ts"
 import { callContext } from "../delivery/fixture.ts"
 import { Effect } from "effect"
+import { refreshBuilderSources } from "../../../src/gambits/evaluation/accounting-sources.ts"
 
 function latest(f: Awaited<ReturnType<typeof economicFixture>>) {
   const rows = f.repository.read((db) =>
@@ -36,6 +37,7 @@ test("ordinary owned native measurements flow through Models, collector, immutab
     economics: { money: { supportedImprovement: true } },
   })
   expect(f.gambits.candidate(f.candidate.id)?.state).toBe("active")
+  expect(new Set(f.attempts.map((attempt) => attempt.workspace)).size).toBe(160)
   const fact = f.repository.read((db) =>
     db
       .query<{ fact_json: string }, [string]>(
@@ -89,17 +91,43 @@ test("ordinary owned native measurements flow through Models, collector, immutab
   const before = evaluationPage(f.repository, f.candidate.id)
   await f.reconcile()
   expect(evaluationPage(f.repository, f.candidate.id)).toEqual(before)
+  for (let i = 0; i < 2; i++)
+    await reconcileEvaluation(f.repository, f.projectKey, Date.now(), async (routes, signal) => {
+      const state = await f.readIndex(routes, signal)
+      return routes[0]?.usage?.uncachedInput?.value === 30
+        ? { ...state, marketBasis: "different-market-epoch" }
+        : state
+    })
+  expect(latest(f)).toMatchObject({ decision: "unresolved", economics: { money: null } })
+  await f.reconcile()
+  expect(latest(f).decision).toBe("cost-only")
   // A newly missing published completion price is not a zero price; active
   // effort remains independently measured.
   const missingPrice = quoteIndex()
   for (const pin of missingPrice.pins) pin.rates.completion = null
   f.reprice(missingPrice)
+  await refreshBuilderSources(
+    f.repository,
+    f.projectKey,
+    f.readIndex,
+    new AbortController().signal,
+    Date.now(),
+  )
+  expect(f.gambits.candidate(f.candidate.id)?.state).toBe("active")
+  const stale = await f.taskAndAttempt("stale-active")
+  expect(String((await f.fetch(stale)).content)).not.toContain("Applicable Gambit (advisory)")
   await f.reconcile()
   expect(latest(f)).toMatchObject({ decision: "unresolved", economics: { money: null } })
   expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
   expect(evaluationPage(f.repository, f.candidate.id)[0]).toEqual(before[0]!)
   f.reprice(quoteIndex())
-  const late = await f.taskAndAttempt("late-pending", "lazers-implementor", "with")
+  const late = await f.taskAndAttempt(
+    "late-pending",
+    "lazers-implementor",
+    "with",
+    "owner",
+    "isolated",
+  )
   await f.fetch(late)
   await f.reconcile()
   expect(latest(f).decision).toBe("unresolved")
@@ -211,6 +239,49 @@ test("shared input, absent categories, auxiliary mismatches and failed-call gaps
     shared: true,
   })
   await f.reconcile()
+  expect(latest(f).decision).toBe("unresolved")
+  expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
+})
+
+test("separately routed native outcome spend is charged once, and pending or changed ownership stays unknown", async () => {
+  const f = await economicFixture("cost")
+  const attempt = f.attempts[2]!
+  const target = "different-report-only-architect"
+  workerOutcome(f.repository, attempt, target, false)
+  await f.reconcile()
+  expect(latest(f).decision).toBe("unresolved")
+
+  const outcomeNotice = workerOutcome(f.repository, attempt, target, true)
+  await f.reconcile()
+  expect(latest(f).decision).toBe("unresolved") // host admission is not model completion
+  const readMoney = () =>
+    f.repository.read(
+      (db) =>
+        db
+          .query<{ money: number | null }, [string]>(
+            `SELECT s.money FROM gambit_economic_current c JOIN gambit_economic_sources s
+         ON c.sequence=s.sequence WHERE c.operation_key=?`,
+          )
+          .get(`worker-reports:${attempt.task_id}:${target}`)?.money,
+    )
+  nativeMeasurements(f.repository, target, outcomeNotice.lazersMessageID, {
+    input: 2,
+    duration: 4,
+    outcomeNotice,
+    parentID: null,
+  })
+  await f.reconcile()
+  expect(readMoney()).toBe(6)
+  expect(latest(f).decision).toBe("cost-only")
+
+  nativeMeasurements(f.repository, target, outcomeNotice.lazersMessageID, {
+    input: 2,
+    duration: 4,
+    outcomeNotice: { ...outcomeNotice, lazersPlanID: "different-plan" },
+    parentID: null,
+  })
+  await f.reconcile()
+  expect(readMoney()).toBeNull()
   expect(latest(f).decision).toBe("unresolved")
   expect(f.gambits.candidate(f.candidate.id)?.state).toBe("candidate")
 })

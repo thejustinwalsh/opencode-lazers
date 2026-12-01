@@ -81,6 +81,7 @@ export const DeliveryReceipt = z.object({
   currentInventoryHash: z.string(),
   sourceRevision: z.string().nullable(),
   sourceHash: z.string(),
+  evaluationInventory: z.string().optional(),
   target: z.string(),
   applicability: DeliveryPayload.shape.applicability,
   provenance: DeliveryPayload.shape.provenance,

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { transcriptStep } from "./step.ts"
 import { MANAGED_USAGE_CATEGORIES, type ManagedUsageCategories } from "../managed-usage/contract.ts"
+import { outcomeBinding } from "../runner/inbox.ts"
 
 /** Privacy-safe accounting metadata, written by the existing transcript fold.
  * Non-assistant identity is needed to reject shared/reused input histories.
@@ -17,6 +18,7 @@ export type TranscriptMeasurement = {
   failed: boolean
   unownedWork: boolean
   reportChildID: string | null
+  outcomeBinding?: string | null
 }
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -75,12 +77,23 @@ function categoriesOf(raw: Record<string, unknown>): ManagedUsageCategories {
   ) as ManagedUsageCategories
 }
 
+function syntheticBindings(id: string, type: string, metadata: unknown) {
+  if (type !== "synthetic") return { reportChildID: null, outcomeBinding: null }
+  const { source, childID } = object(metadata)
+  return {
+    reportChildID:
+      source === "subagent" && typeof childID === "string" && childID.length <= 200
+        ? childID
+        : null,
+    outcomeBinding: outcomeBinding(id, metadata),
+  }
+}
+
 export function transcriptMeasurement(raw: unknown, ordinal: number): TranscriptMeasurement | null {
   const message = object(raw)
   if (typeof message.id !== "string" || typeof message.type !== "string") return null
   const step = transcriptStep(raw, ordinal)
   const content = Array.isArray(message.content) ? message.content.map(object) : []
-  const metadata = object(message.metadata)
   return {
     id: message.id,
     type: message.type,
@@ -92,16 +105,10 @@ export function transcriptMeasurement(raw: unknown, ordinal: number): Transcript
     categories: step ? categoriesOf(message) : null,
     startedAt: step?.createdAt ?? null,
     endedAt: step?.completedAt ?? null,
-    retry: step?.retryAttempt !== null && step?.retryAttempt !== undefined,
-    failed: step?.errorType !== null && step?.errorType !== undefined,
+    retry: Boolean(step && message.retry),
+    failed: Boolean(step?.errorType),
     unownedWork: content.some(unownedTool),
-    reportChildID:
-      message.type === "synthetic" &&
-      metadata.source === "subagent" &&
-      typeof metadata.childID === "string" &&
-      metadata.childID.length <= 200
-        ? metadata.childID
-        : null,
+    ...syntheticBindings(message.id, message.type, message.metadata),
   }
 }
 
