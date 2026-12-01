@@ -179,7 +179,13 @@ export function createDashboardContext(input: {
       targetForRow,
       owner,
       withOwner: async (target, operation) => {
-        const current = await scope(target)
+        const client = input.client()
+        const current = await (client.rpc(Streams) as unknown as DashboardStreamsRpc).operatorScope(
+          { target },
+          { signal: input.signal },
+        )
+        if (input.client() !== client)
+          throw new Error("The server connection changed while resolving this project.")
         const project = owner(current, target)
         const loaded = project.checkouts.filter((checkout) => checkout.loaded)
         const directory =
@@ -193,7 +199,7 @@ export function createDashboardContext(input: {
         const selected = project.checkouts.find((checkout) => checkout.directory === directory)
         if (!selected?.loaded) throw new Error("That project checkout is not loaded.")
         input.signal.throwIfAborted()
-        return operation(input.client(), {
+        return operation(client, {
           signal: input.signal,
           location: { directory },
         })

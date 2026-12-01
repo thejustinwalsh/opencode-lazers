@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createDashboardContext, dashboardTargetForRow } from "../../src/dashboard/context.ts"
-import { modelViewSource } from "../../src/streams/sources/models.ts"
+import {
+  modelBenchmarkSource,
+  modelCatalogSource,
+  modelContributorsSource,
+  modelPointsSource,
+  modelViewSource,
+} from "../../src/streams/sources/models.ts"
 import { radarSessionsSource } from "../../src/streams/sources/host-sessions.ts"
 import { radarFlowRefs, RADAR_FLOW_SOURCES } from "../../src/streams/sources/radar-flow-ref.ts"
 import { AUTOMATA_SOURCES, automataRefs } from "../../src/streams/sources/automata-ref.ts"
@@ -15,9 +21,16 @@ import { base64ToBytes } from "../../src/streams/gui.ts"
 import { readerPool, type ReaderPool } from "../../src/streams/pool.ts"
 import { createStreamsService } from "../../src/streams/rpc.ts"
 import type { Columns } from "../../src/streams/frame.ts"
+import type { SQLQueryBindings } from "bun:sqlite"
 import { findSource, streamColumns, type StreamContext } from "../../src/streams/source.ts"
 import { taskScheduleSource } from "../../src/streams/sources/tasks.ts"
 import { taskScheduleRef } from "../../src/streams/sources/tasks-ref.ts"
+import {
+  acquireCore,
+  loadedProjectDirectories,
+  loadedProjectProviderDirectories,
+  subscribeCoreRegistry,
+} from "../../src/core/registry.ts"
 
 const directoryFor = (key: string) => `/registered/${key}`
 let directory: string
@@ -30,26 +43,32 @@ const sqliteType = (kind: string) =>
 
 function insertTasks(projectDirectory: string, prefix: string, count: number, offset = 0) {
   const names = Object.keys(taskScheduleSource.columns)
-  const values = names.map((name) => {
-    if (name === "task_id") return ""
-    if (name === "project_directory") return projectDirectory
-    if (name === "sort_key") return String(offset).padStart(4, "0")
-    if (name === "reference") return `${prefix}-${String(offset).padStart(3, "0")}`
-    if (name === "title" || name === "objective") return `${prefix} task ${offset}`
-    if (name === "status") return "submitted"
-    if (name === "bucket") return "open"
-    if (name === "retired" || name === "stale" || name === "takeover") return 0
-    if (name === "seq" || name === "revision") return offset + 1
-    if (name === "created_at") return "2026-12-01T00:00:00.000Z"
-    if (name === "session_id") return `session-${prefix}`
-    if (name === "search_text") return `${prefix} task ${offset}`.toLowerCase()
-    if (name === "wait_plan_ids" || name === "blocker_task_ids") return "[]"
-    if (name === "dependency_count" || name === "blocker_count" || name === "wait_plans_count")
-      return 0
-    if (name === "dependency_waiting") return 0
-    if (name === "decision") return "none"
-    return null
-  })
+  const taskLabel = `${prefix} task ${offset}`
+  const valuesByName: Record<string, SQLQueryBindings> = {
+    task_id: "",
+    project_directory: projectDirectory,
+    sort_key: String(offset).padStart(4, "0"),
+    reference: `${prefix}-${String(offset).padStart(3, "0")}`,
+    title: taskLabel,
+    objective: taskLabel,
+    status: "submitted",
+    bucket: "open",
+    retired: 0,
+    stale: 0,
+    takeover: 0,
+    seq: offset + 1,
+    revision: offset + 1,
+    created_at: "2026-12-01T00:00:00.000Z",
+    session_id: `session-${prefix}`,
+    wait_plan_ids: "[]",
+    blocker_task_ids: "[]",
+    dependency_count: 0,
+    blocker_count: 0,
+    wait_plans_count: 0,
+    dependency_waiting: 0,
+    decision: "none",
+  }
+  const values = names.map((name) => valuesByName[name] ?? null)
   const insert = db.query(
     `INSERT INTO task_schedule(${[...names, "search_text"].join(",")})
      VALUES(${[...names, "search_text"].map(() => "?").join(",")})`,
@@ -156,7 +175,8 @@ beforeEach(() => {
       price_identity TEXT, snapshot_id TEXT, context TEXT, counts TEXT, summary TEXT,
       sources TEXT, benchmark TEXT, entry_count INTEGER NOT NULL DEFAULT 0,
       point_count INTEGER NOT NULL DEFAULT 0, benchmark_count INTEGER NOT NULL DEFAULT 0,
-      produced_at INTEGER, last_read_at INTEGER NOT NULL, last_error TEXT
+      produced_at INTEGER, last_read_at INTEGER NOT NULL, last_error TEXT,
+      UNIQUE(project_directory, filter_key)
     );
     CREATE TABLE host_session_state(
       id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -206,6 +226,11 @@ beforeEach(() => {
       "2026-01-01T00:00:00.000Z",
     )
     db.query("INSERT INTO lazers_project_paths(key,path) VALUES(?,?)").run(key, directoryFor(key))
+    if (key === "alpha")
+      db.query("INSERT INTO lazers_project_paths(key,path) VALUES(?,?)").run(
+        key,
+        directoryFor("alpha-wt"),
+      )
     insertTasks(directoryFor(key), code, 50)
   }
   db.query(
@@ -322,6 +347,40 @@ test("Dashboard source and owner bindings use registered scope and the loaded ro
   service.dispose()
 })
 
+test("Dashboard owner commands reject a server replacement during scope resolution", async () => {
+  let resolveScope!: (scope: ReturnType<typeof resolveOperatorScope>) => void
+  const pendingScope = new Promise<ReturnType<typeof resolveOperatorScope>>((resolve) => {
+    resolveScope = resolve
+  })
+  const clientA = {
+    rpc: () => ({ operatorScope: () => pendingScope }),
+  }
+  const clientB = {
+    rpc: () => ({ operatorScope: () => Promise.resolve({}) }),
+  }
+  let activeClient: object = clientA
+  const binding = createDashboardContext({
+    client: () => activeClient as never,
+    signal: new AbortController().signal,
+    preferences: { split: 55, selected: "", detailOpen: false, detailSize: 0.4, flow: null },
+  })
+  let commands = 0
+  const request = binding.navigation.withOwner(
+    { kind: "project", key: "alpha", directory: directoryFor("alpha") },
+    async () => {
+      commands++
+    },
+  )
+  activeClient = clientB
+  resolveScope(
+    resolveOperatorScope(repository, { kind: "project", key: "alpha" }, () => [
+      directoryFor("alpha"),
+    ]),
+  )
+  await expect(request).rejects.toThrow("server connection changed")
+  expect(commands).toBe(0)
+})
+
 test("operator Models reads only matching stored views, including unloaded registered checkouts", async () => {
   const request = {
     filters: { persona: null, taskKind: null, period: { from: null, to: null } },
@@ -370,6 +429,107 @@ test("operator Models reads only matching stored views, including unloaded regis
   ).toBe(10)
   service.close({ stream: "stored-models" })
   service.dispose()
+})
+
+test("operator Models view filters reject missing requests and discard forged internal selectors", async () => {
+  const request = {
+    filters: { persona: null, taskKind: null, period: { from: null, to: null } },
+    basis: null,
+    taskID: null,
+  }
+  const filterKey = JSON.stringify([null, null, null, null, null, null])
+  db.query(
+    `INSERT INTO model_decision_views
+     (id,project_directory,filter_key,request,state,last_read_at)
+     VALUES(?,?,?,?,?,?)`,
+  ).run(1, directoryFor("alpha"), filterKey, JSON.stringify(request), "ready", 10)
+  const context: StreamContext = {
+    projectID: "serving-project",
+    projectDirectory: "/serving",
+    projectIds: (id) => [id],
+    assertRead: async () => {
+      throw new Error("operator reads must not require a session")
+    },
+    read: (run) => repository.read(run),
+    operatorScope: resolveOperatorScope(repository, { kind: "all" }, () => []),
+  }
+  const sources = [
+    { source: modelViewSource, extra: {} },
+    { source: modelCatalogSource, extra: {} },
+    { source: modelPointsSource, extra: {} },
+    { source: modelContributorsSource, extra: { configurationID: "cfg" } },
+    { source: modelBenchmarkSource, extra: {} },
+  ] as const
+  for (const { source, extra } of sources) {
+    await expect(
+      source.authorize!({ ...extra, projectDirectory: "/untrusted" } as never, context),
+    ).rejects.toThrow()
+    await expect(
+      source.authorize!({ ...extra, projectDirectory: "/untrusted", view: {} } as never, context),
+    ).rejects.toThrow()
+    const authorized = (await source.authorize!(
+      {
+        ...extra,
+        projectDirectory: "/untrusted",
+        view: request,
+        viewID: 999,
+        viewIDs: [{ projectDirectory: "/not-registered", viewID: 999 }],
+        operatorRead: false,
+      } as never,
+      context,
+    )) as {
+      projectDirectory: string
+      projectDirectories?: readonly string[]
+      viewID?: number
+      viewIDs?: readonly { projectDirectory: string; viewID: number }[]
+      operatorRead?: boolean
+    }
+    expect(authorized.projectDirectory).toBe("/serving")
+    expect(authorized.projectDirectories).toEqual(context.operatorScope?.directories)
+    expect(authorized.viewID).toBeUndefined()
+    expect(authorized.viewIDs).toEqual([{ projectDirectory: directoryFor("alpha"), viewID: 1 }])
+    expect(authorized.operatorRead).toBe(true)
+    const filtered = source.filter(authorized as never)
+    expect(filtered.params).toContain(directoryFor("alpha"))
+    expect(filtered.params).not.toContain("/not-registered")
+    expect(filtered.params).not.toContain(999)
+  }
+})
+
+test("operator checkout liveness follows exact registered capability providers", async () => {
+  const acquire = (directory: string) =>
+    acquireCore({
+      key: `dashboard-provider:${repository.path}:${directoryFor("alpha")}`,
+      projectDirectory: directoryFor("alpha"),
+      databasePath: repository.path,
+      directory,
+      ctx: {},
+      create: () => ({ core: {}, dispose: () => {} }),
+    })
+  const checkouts = () =>
+    resolveOperatorScope(repository, { kind: "project", key: "alpha" }).coverage.projects[0]!
+      .checkouts
+  const root = acquire(directoryFor("alpha"))
+  let participant: ReturnType<typeof acquire> | undefined
+  let registryChanges = 0
+  const unsubscribe = subscribeCoreRegistry(() => registryChanges++)
+  try {
+    expect(checkouts().map((checkout) => checkout.loaded)).toEqual([true, false])
+    participant = acquire(directoryFor("alpha-wt"))
+    expect(checkouts().map((checkout) => checkout.loaded)).toEqual([true, true])
+    const beforeUnload = registryChanges
+    await root.release()
+    expect(registryChanges).toBeGreaterThan(beforeUnload)
+    expect(loadedProjectDirectories(repository.path)).toContain(directoryFor("alpha"))
+    expect(loadedProjectProviderDirectories(repository.path)).toEqual([directoryFor("alpha-wt")])
+    expect(checkouts().map((checkout) => checkout.loaded)).toEqual([false, true])
+  } finally {
+    unsubscribe()
+    await root.release()
+    await participant?.release()
+  }
+  expect(loadedProjectProviderDirectories(repository.path)).toEqual([])
+  expect(checkouts().map((checkout) => checkout.loaded)).toEqual([false, false])
 })
 
 test("operator Radar session rows are project-qualified and exclude unregistered locations", async () => {

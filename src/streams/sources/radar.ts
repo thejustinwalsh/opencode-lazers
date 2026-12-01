@@ -23,6 +23,7 @@ import {
   type RadarScope,
 } from "./radar-ref.ts"
 import { assertOwnOrChild } from "./radar-flow.ts"
+import { projectFilter } from "./project-filter.ts"
 
 /**
  * The Radar's sources, over stored rows only (`.agents/plans/panel-streams.md`, Panel 1): active
@@ -70,23 +71,6 @@ async function scoped<F extends { scope?: RadarScope; projectDirectory: string }
 function ownSession(input: { scope?: RadarScope; sessionID?: string }) {
   if (input.scope?.kind === "session" && input.sessionID !== input.scope.sessionID)
     throw new Error("Selected session is unavailable in this project scope")
-}
-
-const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(",")
-function projectFilter(
-  input: {
-    projectDirectory: string
-    projectDirectories?: readonly string[]
-  },
-  column = "project_directory",
-) {
-  if (input.projectDirectories === undefined)
-    return { clause: `${column} = ?`, params: [input.projectDirectory] }
-  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
-  return {
-    clause: `${column} IN (${placeholders(input.projectDirectories)})`,
-    params: [...input.projectDirectories],
-  }
 }
 
 const ACTIVE = "radar_attempts.state IN ('preparing','running','verifying')"

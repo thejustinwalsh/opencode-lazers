@@ -7,6 +7,7 @@ import {
   releaseDecisionViewFor,
 } from "../../models/decision-view-registry.ts"
 import { DecisionViewRequestSchema } from "../../models/decision-view-build.ts"
+import type { DecisionViewRequest } from "../../models/decision-view-build.ts"
 import {
   MODELS_SOURCES,
   modelCandidateColumns,
@@ -29,6 +30,7 @@ import {
   type ModelViewFilter,
 } from "./models-ref.ts"
 import { refreshModelPriceSourcePolicyFor } from "../../models/price-source-projection.ts"
+import { projectFilter } from "./project-filter.ts"
 
 /**
  * The Models sources, over stored rows only (`.agents/plans/panel-streams.md`, Panel 3).
@@ -39,9 +41,12 @@ import { refreshModelPriceSourcePolicyFor } from "../../models/price-source-proj
  */
 type OperatorView = { projectDirectory: string; viewID: number }
 
-function operatorViews(directories: readonly string[], view: unknown, context: StreamContext) {
+function operatorViews(
+  directories: readonly string[],
+  request: DecisionViewRequest,
+  context: StreamContext,
+) {
   if (!context.read) throw new Error("Models scope is unavailable")
-  const request = DecisionViewRequestSchema.parse(view)
   const filterKey = JSON.stringify([
     request.filters.persona,
     request.filters.taskKind,
@@ -54,12 +59,14 @@ function operatorViews(directories: readonly string[], view: unknown, context: S
   const placeholders = directories.map(() => "?").join(",")
   return context.read((db) =>
     db
-      .query<OperatorView, [...string[], string, string]>(
+      .query<OperatorView, [...string[], string, string, number]>(
         `SELECT project_directory AS projectDirectory, id AS viewID FROM model_decision_views
          WHERE project_directory IN (${placeholders}) AND filter_key=? AND request=?
-         ORDER BY project_directory,id`,
+          ORDER BY project_directory,id LIMIT ?`,
       )
-      .all(...directories, filterKey, JSON.stringify(request)),
+      // The unique (project_directory, filter_key) index allows at most one matching row per
+      // registered checkout, so this bound retains every selected project's stored view.
+      .all(...directories, filterKey, JSON.stringify(request), directories.length),
   )
 }
 
@@ -68,6 +75,7 @@ async function scoped<
     sessionID?: string
     projectDirectory: string
     projectDirectories?: readonly string[]
+    viewID?: number
     viewIDs?: readonly OperatorView[]
     view?: unknown
     operatorRead?: boolean
@@ -75,21 +83,25 @@ async function scoped<
 >(input: F, context: StreamContext, action: string): Promise<F> {
   const directories = operatorDirectories(context)
   if (directories) {
-    const viewIDs =
-      input.view === undefined ? undefined : operatorViews(directories, input.view, context)
+    const view = input.view === undefined ? undefined : DecisionViewRequestSchema.parse(input.view)
+    const viewIDs = view === undefined ? undefined : operatorViews(directories, view, context)
     const {
       sessionID: _clientSession,
       projectDirectory: _clientDirectory,
       projectDirectories: _clientDirectories,
+      view: _clientView,
+      viewID: _clientViewID,
       viewIDs: _clientViews,
+      operatorRead: _clientOperatorRead,
       ...rest
     } = input
     return {
       ...rest,
+      ...(view ? { view } : {}),
       projectDirectory: context.projectDirectory,
       projectDirectories: directories,
       operatorRead: true,
-      ...(viewIDs ? { viewIDs } : {}),
+      ...(viewIDs === undefined ? {} : { viewIDs }),
     } as unknown as F
   }
   if (!input.sessionID) throw new Error("Models scope is unavailable")
@@ -98,25 +110,13 @@ async function scoped<
   const {
     projectDirectory: _clientDirectory,
     projectDirectories: _clientDirectories,
+    view: _clientView,
+    viewID: _clientViewID,
     viewIDs: _clientViews,
     operatorRead: _clientOperatorRead,
     ...rest
   } = input
   return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
-}
-
-const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(",")
-function projectFilter(
-  input: { projectDirectory: string; projectDirectories?: readonly string[] },
-  column = "project_directory",
-) {
-  if (input.projectDirectories === undefined)
-    return { clause: `${column} = ?`, params: [input.projectDirectory] }
-  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
-  return {
-    clause: `${column} IN (${placeholders(input.projectDirectories)})`,
-    params: [...input.projectDirectories],
-  }
 }
 
 function viewsFilter(
@@ -188,9 +188,10 @@ async function viewScoped<F extends ModelViewFilter>(
   context: StreamContext,
   action: string,
 ): Promise<F> {
-  const checked = await scoped(input, context, action)
+  const view = DecisionViewRequestSchema.parse(input.view)
+  const checked = await scoped({ ...input, view }, context, action)
   if (context.operatorScope) return checked
-  const viewID = openDecisionViewFor(context.projectDirectory, input.view)
+  const viewID = openDecisionViewFor(context.projectDirectory, view)
   return { ...checked, viewID }
 }
 

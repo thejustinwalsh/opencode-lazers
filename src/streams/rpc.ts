@@ -202,116 +202,151 @@ export function createStreamsService(options: {
     },
   }
 
-  async function openWith(
-    input: {
-      stream: string
-      source: string
-      filter: unknown
-      order: string
-      window: number
-      anchor?: StreamAnchorInput
-    },
-    signal?: AbortSignal,
-    target?: OperatorTarget,
-  ) {
-    if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
-    signal?.throwIfAborted()
-    drop(input.stream)
-    const request = {}
-    opening.set(input.stream, request)
-    const isCurrent = () => !disposed && opening.get(input.stream) === request
+  type OpenInput = {
+    stream: string
+    source: string
+    filter: unknown
+    order: string
+    window: number
+    anchor?: StreamAnchorInput
+  }
+  type RegisteredSource =
+    NonNullable<ReturnType<typeof findSource>> | NonNullable<ReturnType<typeof findHostSource>>
+  type OpenAccess = {
+    context?: StreamContext
+    validateScope?: Entry["validate"]
+  }
+  type Admission = { filter: unknown; release?: () => void }
+
+  function errorMessage(error: unknown) {
+    return error instanceof Error ? error.message : String(error)
+  }
+
+  function failedOpen(stream: string, error: unknown) {
+    return new StreamFailedError(stream, errorMessage(error))
+  }
+
+  function forgetOpen(stream: string, request: object) {
+    if (opening.get(stream) === request) opening.delete(stream)
+  }
+
+  function sourceFor(input: OpenInput, request: object): RegisteredSource {
     const source = findSource(input.source) ?? findHostSource(input.source)
     if (!source) {
-      opening.delete(input.stream)
+      forgetOpen(input.stream, request)
       throw new StreamFailedError(input.stream, `Unknown source ${input.source}`)
     }
-    let requestContext = options.context
-    let validateScope: Entry["validate"]
-    if (target !== undefined) {
-      if (!options.resolveOperatorScope || !requestContext) {
-        opening.delete(input.stream)
-        throw new StreamFailedError(input.stream, "Operator access is unavailable")
-      }
-      if (
-        !/^(tasks|radar|automata|models)\./.test(input.source) ||
-        findHostSource(input.source) ||
-        !source.authorize
-      ) {
-        opening.delete(input.stream)
-        throw new StreamFailedError(
-          input.stream,
-          "Operator access requires a scoped stored Tasks, Radar, Automata or Models source.",
-        )
-      }
-      let scope: OperatorScope
-      try {
-        scope = options.resolveOperatorScope(target)
-      } catch (error) {
-        opening.delete(input.stream)
-        throw new StreamFailedError(
-          input.stream,
-          error instanceof Error ? error.message : String(error),
-        )
-      }
-      requestContext = { ...requestContext, operatorScope: scope }
-      validateScope = () => {
-        const current = options.resolveOperatorScope!(target)
-        return sameOperatorScope(scope, current)
-      }
+    return source
+  }
+
+  function operatorAccess(
+    input: OpenInput,
+    source: RegisteredSource,
+    target: OperatorTarget | undefined,
+    request: object,
+  ): OpenAccess {
+    const base = options.context
+    if (target === undefined) return { context: base }
+    if (!options.resolveOperatorScope || !base) {
+      forgetOpen(input.stream, request)
+      throw new StreamFailedError(input.stream, "Operator access is unavailable")
     }
+    if (
+      !/^(tasks|radar|automata|models)\./.test(input.source) ||
+      findHostSource(input.source) ||
+      !source.authorize
+    ) {
+      forgetOpen(input.stream, request)
+      throw new StreamFailedError(
+        input.stream,
+        "Operator access requires a scoped stored Tasks, Radar, Automata or Models source.",
+      )
+    }
+    let scope: OperatorScope
+    try {
+      scope = options.resolveOperatorScope(target)
+    } catch (error) {
+      forgetOpen(input.stream, request)
+      throw failedOpen(input.stream, error)
+    }
+    return {
+      context: { ...base, operatorScope: scope },
+      validateScope: () => sameOperatorScope(scope, options.resolveOperatorScope!(target)),
+    }
+  }
+
+  async function admit(
+    input: OpenInput,
+    source: RegisteredSource,
+    context: StreamContext | undefined,
+    isCurrent: () => boolean,
+    request: object,
+  ): Promise<Admission> {
     let filter = input.filter
     if (source.authorize) {
       try {
-        if (!requestContext) throw new Error("This service cannot authorize the source")
-        filter = await source.authorize(input.filter as never, requestContext)
+        if (!context) throw new Error("This service cannot authorize the source")
+        filter = await source.authorize(input.filter as never, context)
       } catch (error) {
-        if (opening.get(input.stream) === request) opening.delete(input.stream)
-        throw new StreamFailedError(
-          input.stream,
-          error instanceof Error ? error.message : String(error),
-        )
+        forgetOpen(input.stream, request)
+        throw failedOpen(input.stream, error)
       }
     }
-    const admitted = filter
     const release =
-      source.authorize && source.release ? () => source.release!(admitted as never) : undefined
+      source.authorize && source.release ? () => source.release!(filter as never) : undefined
     if (!isCurrent()) {
       release?.()
       throw new StreamFailedError(input.stream, "The stream open was replaced or disposed")
     }
-    let stream: Stream<Columns>
-    try {
-      if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
-      signal?.throwIfAborted()
-      const anchor = input.anchor ? { anchor: input.anchor as never } : {}
-      if ("kind" in source) {
-        if (requestContext?.operatorScope && requestContext.operatorScope.directories.length !== 1)
-          throw new Error("Select one registered checkout to read host-backed data.")
-        const hostDirectory =
-          requestContext?.operatorScope?.directories.length === 1
-            ? requestContext.operatorScope.directories[0]!
-            : requestContext?.projectDirectory
-        const runtime = hostRuntime(hostDirectory ?? "")
-        if (!runtime) throw new Error("The host is unavailable for this project")
-        stream = openHostStream(source, {
-          filter: filter as never,
-          window: input.window,
-          runtime: runtime as never,
-          ...anchor,
-        })
-      } else
-        stream = openStream(options.pool, source, {
-          filter: filter as never,
-          order: input.order,
-          window: input.window,
-          transport: "copy",
-          ...anchor,
-        })
-    } catch (error) {
-      if (opening.get(input.stream) === request) opening.delete(input.stream)
-      release?.()
-      throw error
+    return { filter, ...(release ? { release } : {}) }
+  }
+
+  function unguardedAdmission(input: OpenInput, isCurrent: () => boolean): Admission {
+    if (!isCurrent())
+      throw new StreamFailedError(input.stream, "The stream open was replaced or disposed")
+    return { filter: input.filter }
+  }
+
+  function createReader(
+    input: OpenInput,
+    source: RegisteredSource,
+    filter: unknown,
+    context: StreamContext | undefined,
+    signal: AbortSignal | undefined,
+  ): Stream<Columns> {
+    if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
+    signal?.throwIfAborted()
+    const anchor = input.anchor ? { anchor: input.anchor as never } : {}
+    if ("kind" in source) {
+      const scope = context?.operatorScope
+      if (scope && scope.directories.length !== 1)
+        throw new Error("Select one registered checkout to read host-backed data.")
+      const directory =
+        scope?.directories.length === 1 ? scope.directories[0]! : context?.projectDirectory
+      const runtime = hostRuntime(directory ?? "")
+      if (!runtime) throw new Error("The host is unavailable for this project")
+      return openHostStream(source, {
+        filter: filter as never,
+        window: input.window,
+        runtime: runtime as never,
+        ...anchor,
+      })
     }
+    return openStream(options.pool, source, {
+      filter: filter as never,
+      order: input.order,
+      window: input.window,
+      transport: "copy",
+      ...anchor,
+    })
+  }
+
+  function installEntry(
+    input: OpenInput,
+    stream: Stream<Columns>,
+    release: (() => void) | undefined,
+    validateScope: Entry["validate"],
+  ): Entry {
     const entry: Entry = {
       stream,
       seq: 0,
@@ -341,13 +376,23 @@ export function createStreamsService(options: {
         entry.seq++
         options.changed(input.stream, entry.seq)
       })
+    return entry
+  }
+
+  async function awaitInitialFrame(
+    input: OpenInput,
+    entry: Entry,
+    request: object,
+    isCurrent: () => boolean,
+    signal: AbortSignal | undefined,
+  ) {
     const abort = () => {
       if (streams.get(input.stream) === entry) drop(input.stream)
     }
     signal?.addEventListener("abort", abort, { once: true })
     try {
       if (signal?.aborted) abort()
-      await stream.ready()
+      await entry.stream.ready()
       if (!isCurrent())
         throw new StreamFailedError(input.stream, "The stream open was replaced or disposed")
       if (!validate(input.stream, entry))
@@ -357,15 +402,36 @@ export function createStreamsService(options: {
         )
     } catch (error) {
       if (streams.get(input.stream) === entry) drop(input.stream)
-      throw new StreamFailedError(
-        input.stream,
-        error instanceof Error ? error.message : String(error),
-      )
+      throw failedOpen(input.stream, error)
     } finally {
       signal?.removeEventListener("abort", abort)
       entry.busy--
-      if (opening.get(input.stream) === request) opening.delete(input.stream)
+      forgetOpen(input.stream, request)
     }
+  }
+
+  async function openWith(input: OpenInput, signal?: AbortSignal, target?: OperatorTarget) {
+    if (disposed) throw new StreamFailedError(input.stream, "The stream service is disposed")
+    signal?.throwIfAborted()
+    drop(input.stream)
+    const request = {}
+    opening.set(input.stream, request)
+    const isCurrent = () => !disposed && opening.get(input.stream) === request
+    const source = sourceFor(input, request)
+    const access = operatorAccess(input, source, target, request)
+    const admission = source.authorize
+      ? await admit(input, source, access.context, isCurrent, request)
+      : unguardedAdmission(input, isCurrent)
+    let stream: Stream<Columns>
+    try {
+      stream = createReader(input, source, admission.filter, access.context, signal)
+    } catch (error) {
+      forgetOpen(input.stream, request)
+      admission.release?.()
+      throw error
+    }
+    const entry = installEntry(input, stream, admission.release, access.validateScope)
+    await awaitInitialFrame(input, entry, request, isCurrent, signal)
     return frame(input.stream, entry)
   }
 }

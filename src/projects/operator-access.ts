@@ -1,12 +1,10 @@
 import type { TaskRepository } from "../storage.ts"
-import { loadedProjectDirectories } from "../core/registry.ts"
+import { loadedProjectProviderDirectories } from "../core/registry.ts"
 import { createHash } from "node:crypto"
 import { canonicalPath } from "./scope.ts"
 import { projects } from "./registry.ts"
 import type { OperatorScope, OperatorTarget } from "./operator-contract.ts"
 export {
-  OperatorScopeSchema,
-  OperatorTargetSchema,
   type OperatorProject,
   type OperatorScope,
   type OperatorTarget,
@@ -20,7 +18,7 @@ export {
 export function resolveOperatorScope(
   repository: Pick<TaskRepository, "path" | "read">,
   target: OperatorTarget = { kind: "all" },
-  loaded: () => Iterable<string> = () => loadedProjectDirectories(repository.path),
+  loaded: () => Iterable<string> = () => loadedProjectProviderDirectories(repository.path),
 ): OperatorScope {
   const registered = projects(repository)
   const selected =

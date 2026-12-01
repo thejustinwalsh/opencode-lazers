@@ -113,7 +113,10 @@ export function acquireCore<C, X extends object>(spec: CoreSpec<C, X>): CoreHand
     release: () =>
       (released ??= (async () => {
         unregister()
-        if (--current.refs > 0) return
+        if (--current.refs > 0) {
+          notify(current.databasePath)
+          return
+        }
         if (entries.get(current.key) === current) entries.delete(current.key)
         notify(current.databasePath)
         await current.dispose()
@@ -141,4 +144,20 @@ export function loadedProjectDirectories(databasePath?: string): string[] {
         (expectedDatabase === undefined || entry.databasePath === expectedDatabase),
     )
     .map((entry) => entry.projectDirectory)
+}
+
+/** Canonical live plugin locations, distinct from the project roots they share a core under. */
+export function loadedProjectProviderDirectories(databasePath?: string): string[] {
+  const expectedDatabase = databasePath === undefined ? undefined : canonical(databasePath)
+  return (
+    [...registry().entries.values()]
+      .filter(
+        (entry) =>
+          entry.hub.size > 0 &&
+          (expectedDatabase === undefined || entry.databasePath === expectedDatabase),
+      )
+      // A prior plugin generation may still own a live core until its last location unloads.
+      // Such hubs cannot certify exact providers, so omit them rather than claim their root is live.
+      .flatMap((entry) => entry.hub.providerDirectories?.() ?? [])
+  )
 }

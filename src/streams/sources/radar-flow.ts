@@ -7,6 +7,7 @@ import {
   type RadarTranscriptsFilter,
 } from "./radar-flow-ref.ts"
 import type { RadarScope } from "./radar-ref.ts"
+import { projectFilter } from "./project-filter.ts"
 
 /**
  * The Monitor's model phases over the stored transcript metadata (`src/transcript-meta/schema.ts`).
@@ -68,19 +69,6 @@ async function checked<
   assertOwnOrChild(context, scope, sessionIDs)
   const { projectDirectories: _clientDirectories, ...rest } = input
   return { ...rest, projectDirectory: context.projectDirectory } as unknown as F
-}
-
-function projectFilter(input: {
-  projectDirectory: string
-  projectDirectories?: readonly string[]
-}) {
-  if (input.projectDirectories === undefined)
-    return { clause: "project_directory = ?", params: [input.projectDirectory] }
-  if (input.projectDirectories.length === 0) return { clause: "0", params: [] }
-  return {
-    clause: `project_directory IN (${input.projectDirectories.map(() => "?").join(",")})`,
-    params: [...input.projectDirectories],
-  }
 }
 
 /** One session's steps, newest first, through `transcript_steps_order`. */
