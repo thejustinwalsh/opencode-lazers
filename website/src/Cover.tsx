@@ -448,19 +448,24 @@ export function Cover() {
   const source = useRef<HTMLParagraphElement>(null)
   const lines = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    const controller = new AbortController()
     let undo = () => {}
     let dead = false
-    enhanceLede({
-      box: box.current!,
-      source: source.current!,
-      lines: lines.current!,
-      catFrame: kit.rest.current!,
-    }).then(
+    enhanceLede(
+      {
+        box: box.current!,
+        source: source.current!,
+        lines: lines.current!,
+        catFrame: kit.rest.current!,
+      },
+      controller.signal,
+    ).then(
       (u) => (dead ? u() : (undo = u)),
       () => {},
     )
     return () => {
       dead = true
+      controller.abort()
       undo()
     }
   }, [])

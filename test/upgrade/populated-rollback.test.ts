@@ -73,7 +73,7 @@ test("late failure on populated published schema rolls back every row, then star
     expect(contents(rolledBack)).toEqual(before)
     rolledBack.close()
 
-    let markers: unknown
+    let markers: unknown[] = []
     for (let startup = 0; startup < 2; startup++) {
       const prepared = await prepareDatabase(info)
       try {

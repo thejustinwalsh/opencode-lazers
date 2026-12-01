@@ -4,6 +4,11 @@ Task LZ-322 (`e3e74daf-e554-4b98-81bd-f70c24654f06`), worker checkout
 `8457b8d2-04f9-4b64-833d-79e8d85c253e`, based on `aecbf1ecb`.
 No publication, tag, remote release, private-data import or Desktop reload occurred.
 
+Continuation in checkout `af23b448-e46f-4fb3-994c-809ce2d21c07`:
+[verification repairs and local responsive recheck](repair-20261201.md).
+Quality and website dependency/type failures were repaired. The earlier assembled
+suite still has unresolved producer failures; qualification remains incomplete.
+
 ## Installed archive, 2026-11-30
 
 Command:
@@ -73,17 +78,17 @@ Architect owns integration/activation and the driver owns the regular Desktop
 walkthrough. No final loaded service/GUI identity or observations were supplied
 to this worker. These cases are **not qualified**:
 
-| Case                                 | Remaining observation                                                                                                                                                                                                                                                  |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Private-copy upgrade preservation    | New owned copy of the unchanged consistent backup; installed startup/restart, full original-column SQL comparison, integrity/read checks and cleanup receipt. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) are historical, not this assembled candidate. |
-| Required native integration review   | Actual registered Auditor report, participating/combined checks, Architect judgment, source/target lineage and retained reads after eligible native cleanup. Schema tests are not native review.                                                                       |
-| Independent PR/trunk roots           | Two feature homes and trunk; correct target/scope, unrelated progress, review and cleanup/recovery.                                                                                                                                                                    |
-| Settings, Agents, Models, capacity   | Saved/current state, draft-safe navigation, exact native routes and live hierarchical capacity.                                                                                                                                                                        |
-| Changes                              | Real retained/landed content, Attempt/Newest scopes, source selection and native scrolling.                                                                                                                                                                            |
-| Tasks, Radar, Trajectory             | Current tasks, dependency/progress layout, retained history/transcript reads.                                                                                                                                                                                          |
-| Budget/audio layout                  | Actual loaded wide/narrow layout, controls and status.                                                                                                                                                                                                                 |
-| Dictation, TTS, final-prose playback | Run each to completion; record recognized text and what was heard, not only UI transitions.                                                                                                                                                                            |
-| Website                              | Responsive observation, install-link destinations and external native-scroll/source delivery reconciliation. Published install commands intentionally remain 0.2.1.                                                                                                    |
+| Case                                 | Remaining observation                                                                                                                                                                                                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Private-copy upgrade preservation    | New owned copy of the unchanged consistent backup; installed startup/restart, full original-column SQL comparison, integrity/read checks and cleanup receipt. Earlier [LZ-304 results](../0.3.0-upgrade-preservation.md) are historical, not this assembled candidate.                      |
+| Required native integration review   | Actual registered Auditor report, participating/combined checks, Architect judgment, source/target lineage and retained reads after eligible native cleanup. Schema tests are not native review.                                                                                            |
+| Independent PR/trunk roots           | Two feature homes and trunk; correct target/scope, unrelated progress, review and cleanup/recovery.                                                                                                                                                                                         |
+| Settings, Agents, Models, capacity   | Saved/current state, draft-safe navigation, exact native routes and live hierarchical capacity.                                                                                                                                                                                             |
+| Changes                              | Real retained/landed content, Attempt/Newest scopes, source selection and native scrolling.                                                                                                                                                                                                 |
+| Tasks, Radar, Trajectory             | Current tasks, dependency/progress layout, retained history/transcript reads.                                                                                                                                                                                                               |
+| Budget/audio layout                  | Actual loaded wide/narrow layout, controls and status.                                                                                                                                                                                                                                      |
+| Dictation, TTS, final-prose playback | Run each to completion; record recognized text and what was heard, not only UI transitions.                                                                                                                                                                                                 |
+| Website                              | Independent public-site observations and a repaired local no-reload responsive check are [recorded](repair-20261201.md). Public deployment of the repair, external destination availability and untested browser limits remain open. Published install commands intentionally remain 0.2.1. |
 
 Unsupported/unobserved hosts, platforms and GPU/audio environments remain outside
 this evidence. No original private backup or live data was accessed or replaced.

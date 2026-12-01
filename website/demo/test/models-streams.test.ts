@@ -99,7 +99,16 @@ test("the demo's assignment rows compose to the settings the panel shows", () =>
     modelAssignmentColumns,
   ).rows
   const settings = assignmentSettingsOf(rows as never, PROJECT.canonical, null)
-  expect(settings.personas).toHaveLength(7)
+  expect(settings.personas.map(({ persona }) => persona)).toEqual([
+    "ui",
+    "systems",
+    "small-refactoring",
+    "architect",
+    "lazers-implementor",
+    "auditor",
+    "lazers-planning",
+    "gambit-builder",
+  ])
   for (const saved of story.initial.assignments) {
     const persona = settings.personas.find((entry) => entry.persona === saved.subject)
     expect(persona?.layers[saved.scope]?.route).toEqual(saved.route)
