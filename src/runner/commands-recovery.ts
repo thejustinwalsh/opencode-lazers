@@ -18,6 +18,7 @@ import type { StartupSettlement } from "./startup-settlement.ts"
 import type { AttemptRow, EffectRow, PlanRow } from "./store.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { planIs } from "./identity-read.ts"
+import { resumingFailedTaskInRunningPlan } from "./plan-commands.ts"
 
 /** What `CommandsRecovery` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsRecoveryDeps = {
@@ -114,13 +115,16 @@ export class CommandsRecovery {
     if (continuingTerminalWorker) this.assertTerminalContinuation(ctx, plan, attempt)
     if (retry && node?.state === "cancelled" && !attempt)
       return this.commandRequeueUnstartedTask(db, ctx, plan, node, ownerSession)
-    // Resuming a sibling can leave a running plan with another task still failed.
-    const resumingFailedTaskInRunningPlan =
-      !retry && plan.state === "running" && node?.state === "failed" && attempt?.state === "failed"
+    const resumingAlongsideSiblings = resumingFailedTaskInRunningPlan(
+      command.action,
+      plan.state,
+      node?.state,
+      attempt?.state,
+    )
     if (
       (!["blocked", "cancelled", "failed"].includes(plan.state) &&
         !(
-          resumingFailedTaskInRunningPlan ||
+          resumingAlongsideSiblings ||
           (node?.state === "cancelled" &&
             ["cancelled", "failed", "exhausted"].includes(attempt?.state ?? "") &&
             ["running", "accepted"].includes(plan.state))
@@ -138,6 +142,7 @@ export class CommandsRecovery {
       this.store.effects(plan.id).some((effect) => ["intended", "uncertain"].includes(effect.state))
     )
       throw new Error("Reconcile uncertain effects first")
+    if (resumingAlongsideSiblings) this.assertSiblingResumeAssignment(ctx, plan, attempt)
 
     const settledStartupEffect = attempt ? this.settledStartupEffect(plan.id, attempt) : undefined
     if (settledStartupEffect)
@@ -159,6 +164,7 @@ export class CommandsRecovery {
     let selectedBaseline: string | null = null
     if (
       !continuingTerminalWorker &&
+      !resumingAlongsideSiblings &&
       (command.workspaceMode === "shared" ||
         (retry && sharedMode && command.baseCommit !== undefined))
     )
@@ -240,6 +246,19 @@ export class CommandsRecovery {
       status: retry ? "retrying" : "resuming",
       version: this.store.plan(plan.id)!.version,
     }
+  }
+  private assertSiblingResumeAssignment(ctx: CommandContext, plan: PlanRow, attempt: AttemptRow) {
+    const { command, caller, ownerSession } = ctx
+    if (!this.validArchitect(ownerSession) || ownerSession?.id !== caller || caller !== plan.owner)
+      throw new Error("Resume requires the current same-project Architect")
+    if (command.attemptID !== attempt.id)
+      throw new Error("Resume alongside siblings requires the exact latest attemptID")
+    const mode = this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) ? "shared" : "isolated"
+    if (
+      (command.workspaceMode !== undefined && command.workspaceMode !== mode) ||
+      (command.baseCommit !== undefined && command.baseCommit !== attempt.base_commit)
+    )
+      throw new Error("Resume preserves its workspace and baseline")
   }
   commandResumeCombinedVerification(db: Database, ctx: CommandContext, plan: PlanRow) {
     const { command, caller, baseVersion, ownerSession } = ctx

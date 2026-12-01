@@ -3,6 +3,21 @@ import type { CommandInput } from "./schema.ts"
 
 type PlanAction = CommandInput["action"]
 
+/** A sibling can return the plan to running while this task is still failed. */
+export function resumingFailedTaskInRunningPlan(
+  action: PlanAction,
+  planState: string,
+  taskState: string | undefined,
+  attemptState: string | undefined,
+) {
+  return (
+    action === "resume" &&
+    planState === "running" &&
+    taskState === "failed" &&
+    attemptState === "failed"
+  )
+}
+
 /**
  * Which plan states each Architect command may start from.
  *

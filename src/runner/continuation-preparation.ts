@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs"
 import { retainedContinuationRoute } from "./attempt-model.ts"
+import { workerHasBackgroundWork } from "./host.ts"
+import { resumingFailedTaskInRunningPlan } from "./plan-commands.ts"
 
 import type { HostSession } from "./host.ts"
 import { PlanInput } from "./schema.ts"
@@ -227,9 +229,42 @@ export class ContinuationPreparation {
     const interruptedVerification = Boolean(
       attempt?.state === "verifying" && this.interruptedChecksFor(old, attempt).length > 0,
     )
-    if (!attempt || interruptedVerification || !this.continuesTerminally(old, attempt))
+    if (!attempt || interruptedVerification)
       return { terminalContinuation: undefined, terminalRepairContinuation: undefined }
-    return this.prepareTerminalContinuation(old, command, caller, ownerSession, attempt)
+    if (this.continuesTerminally(old, attempt))
+      return this.prepareTerminalContinuation(old, command, caller, ownerSession, attempt)
+    if (
+      resumingFailedTaskInRunningPlan(
+        command.action,
+        old.state,
+        this.store.node(old.id, taskID)?.state,
+        attempt.state,
+      ) &&
+      command.attemptID === attempt.id
+    )
+      await this.assertIdleFailedWorker(attempt)
+    return { terminalContinuation: undefined, terminalRepairContinuation: undefined }
+  }
+  private async assertIdleFailedWorker(attempt: AttemptRow) {
+    const worker = await this.host.session(attempt.session_id, { messages: true })
+    if (
+      !worker ||
+      worker.id !== attempt.session_id ||
+      worker.projectID !== this.projectID ||
+      worker.metadata?.lazersAttemptID !== attempt.id ||
+      worker.directory !== attempt.workspace ||
+      worker.archived
+    )
+      throw new Error("Native worker session is not the owned attempt")
+    if (
+      worker.busy ||
+      worker.pendingInput ||
+      worker.observationUnstable ||
+      (worker.pendingPermissions ?? 0) > 0 ||
+      (worker.pendingForms ?? 0) > 0 ||
+      workerHasBackgroundWork(worker)
+    )
+      throw new Error("Native worker is not idle")
   }
   /** Whether the attempt's worker resumes through an exact terminal continuation. */
   private continuesTerminally(plan: PlanRow, attempt: AttemptRow) {

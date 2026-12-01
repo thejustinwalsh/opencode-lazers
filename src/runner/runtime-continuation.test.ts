@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { git } from "./artifacts.ts"
 import {
+  capacityLimit,
   drive,
   fixture,
   holdFailedAttempt,
@@ -133,19 +134,44 @@ test("a failed task resumes while its running sibling and dependency remain unch
     "owner",
   )
   expect(siblingResume).toMatchObject({ status: "resuming" })
+  await drive(f.runtime, 2)
   expect(f.store.plan(planID)?.state).toBe("running")
   const siblingBefore = f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)!
   const siblingNodeBefore = f.store.nodes(planID).find((node) => node.task_id === sibling.task_id)!
-  expect(["preparing", "running"]).toContain(siblingBefore.state)
+  expect(siblingBefore.state).toBe("running")
+  await capacityLimit(f, 1)
 
-  const command = {
+  const scopedResume = {
     requestID: "resume-failed-task-with-running-sibling",
     planID,
     action: "resume",
     taskID: original.task_id,
-    attemptID: original.id,
     reason: "Continue this failed attempt without stopping its sibling",
   }
+  const command = { ...scopedResume, attemptID: original.id }
+  const beforeResume = f.store.plan(planID)
+  for (const [name, activity] of Object.entries({
+    busy: { busy: true },
+    approval: { pendingPermissions: 1 },
+    background: { activeChildren: 1 },
+  })) {
+    f.sessions.set(worker.id, { ...worker, ...activity })
+    await expect(
+      f.runtime.command({ ...command, requestID: `reject-${name}` }, "owner"),
+    ).rejects.toThrow("Native worker is not idle")
+  }
+  f.sessions.set(worker.id, worker)
+  await expect(
+    f.runtime.command({ ...scopedResume, requestID: "reject-missing-attempt" }, "owner"),
+  ).rejects.toThrow("Resume alongside siblings requires the exact latest attemptID")
+  await expect(
+    f.runtime.command(
+      { ...command, requestID: "reject-workspace-change", workspaceMode: "shared" },
+      "owner",
+    ),
+  ).rejects.toThrow("Resume preserves its workspace and baseline")
+  expect(f.store.plan(planID)).toEqual(beforeResume)
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === original.id)).toEqual(failed)
   await expect(
     f.runtime.command(
       { ...command, requestID: "reject-wrong-attempt", attemptID: crypto.randomUUID() },
@@ -203,6 +229,23 @@ test("a failed task resumes while its running sibling and dependency remain unch
   expect(
     f.store.activity(planID, original.task_id).filter((event) => event.event === "ATTEMPT_RESUMED"),
   ).toHaveLength(1)
+
+  await f.runtime.tick()
+  expect(await f.runtime.delegatedAgentCapacity.settings()).toMatchObject({
+    limit: 1,
+    active: 1,
+    queued: 1,
+  })
+  const prompt = `prompt:${resumed.message_id}`
+  expect(f.events).not.toContain(prompt)
+  await capacityLimit(f, 2)
+  await drive(f.runtime, 2)
+  expect(f.events.filter((event) => event === prompt)).toHaveLength(1)
+  expect(f.store.attempt(original.id)?.state).toBe("running")
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)).toEqual(
+    siblingBefore,
+  )
+  expect(dependencies()).toEqual(dependenciesBefore)
 })
 
 test("an explicit resume continues one process-replaced interrupted attempt without inventing idle proof", async () => {
