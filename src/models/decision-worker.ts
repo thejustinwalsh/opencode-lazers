@@ -40,12 +40,12 @@ const priceWaiters = new Map<
 >()
 let priceSeq = 0
 
-/** One price-input request per call: identity and state reads of the same call share it. */
-const inputsBySignal = new WeakMap<AbortSignal, Promise<PriceInputs>>()
+/** Identity and state reads share inputs only within the same call and project. */
+const inputsBySignal = new WeakMap<AbortSignal, Map<string, Promise<PriceInputs>>>()
 
 const requestInputs = (projectDirectory: string, signal?: AbortSignal) => {
   signal?.throwIfAborted()
-  const cached = signal ? inputsBySignal.get(signal) : undefined
+  const cached = signal ? inputsBySignal.get(signal)?.get(projectDirectory) : undefined
   if (cached) return cached
   const requestID = ++priceSeq
   const pending = new Promise<PriceInputs>((resolve, reject) => {
@@ -65,7 +65,11 @@ const requestInputs = (projectDirectory: string, signal?: AbortSignal) => {
       projectDirectory,
     })
   })
-  if (signal) inputsBySignal.set(signal, pending)
+  if (signal) {
+    let projects = inputsBySignal.get(signal)
+    if (!projects) inputsBySignal.set(signal, (projects = new Map()))
+    projects.set(projectDirectory, pending)
+  }
   return pending
 }
 

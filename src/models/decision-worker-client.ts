@@ -14,7 +14,6 @@ export type ThreadedDecisionWorkerOptions = {
   path: string
   /** The OpenCode-owned price inputs; the worker reads all evidence itself. */
   readPriceInputs(signal?: AbortSignal, projectDirectory?: string): Promise<PriceInputs>
-  projectDirectory?: string
   workerURL?: URL
   /** How often the worker re-checks a recently read snapshot; tests shorten it. */
   warmIntervalMs?: number

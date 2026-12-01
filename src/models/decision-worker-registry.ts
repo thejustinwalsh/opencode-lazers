@@ -25,7 +25,7 @@ const registryKey = Symbol.for("lazers.models.decisionWorker.v1")
 type Entry = {
   key: string
   worker: ThreadedDecisionWorker
-  providers: Array<{ projectDirectory?: string; read: ThreadedDecisionWorkerOptions["readPriceInputs"] }>
+  providers: Array<{ projectDirectory: string; read: ThreadedDecisionWorkerOptions["readPriceInputs"] }>
   refs: number
   /** Folds the decision projections on the write connection; the worker only reads them. */
   owner: DecisionProjectionOwner
@@ -64,7 +64,9 @@ export type DecisionWorkerLease = {
   release(): void
 }
 
-export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): DecisionWorkerLease {
+export function acquireDecisionWorker(
+  options: ThreadedDecisionWorkerOptions & { projectDirectory: string },
+): DecisionWorkerLease {
   const entries = registry().entries
   const key = `${moduleGeneration()}\u0000${options.path}\u0000${options.workerURL?.href ?? ""}`
   let entry = entries.get(key)
@@ -77,7 +79,7 @@ export function acquireDecisionWorker(options: ThreadedDecisionWorkerOptions): D
         let failure: unknown
         for (let index = providers.length - 1; index >= 0; index--) {
           const provider = providers[index]!
-          if (provider.projectDirectory !== undefined && provider.projectDirectory !== projectDirectory) continue
+          if (provider.projectDirectory !== projectDirectory) continue
           try {
             return await provider.read(signal, projectDirectory)
           } catch (error) {

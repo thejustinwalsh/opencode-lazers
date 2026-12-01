@@ -73,10 +73,11 @@ test("every plugin copy shares one decision worker per database and the last rel
     const before = decisionWorkerSnapshot().length
     // Forty-four plugin copies register against one database; each brings its own provider.
     const leases = Array.from({ length: 44 }, () =>
-      acquireDecisionWorker({ path: fixture.path, readPriceInputs: async () => inputs() }),
+      acquireDecisionWorker({ path: fixture.path, projectDirectory: fixture.projectDirectory, readPriceInputs: async () => inputs() }),
     )
     const otherLease = acquireDecisionWorker({
       path: other.path,
+      projectDirectory: other.projectDirectory,
       readPriceInputs: async () => inputs(),
     })
     const live = decisionWorkerSnapshot()
@@ -116,6 +117,8 @@ test("decision reads use the requested project's live price provider", async () 
   const fixture = makeLedgerFixture()
   const otherProject = `${fixture.projectDirectory}-other`
   const calls: string[] = []
+  const otherInputs = inputs()
+  otherInputs.policy = { ...otherInputs.policy, revision: 7, sources: ["opencode", "openrouter"] }
   const first = acquireDecisionWorker({
     path: fixture.path,
     projectDirectory: fixture.projectDirectory,
@@ -129,14 +132,22 @@ test("decision reads use the requested project's live price provider", async () 
     projectDirectory: otherProject,
     readPriceInputs: async () => {
       calls.push("second")
-      return inputs()
+      return otherInputs
     },
   })
   try {
-    await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
+    const firstResult = await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
     expect(calls).toEqual(["first"])
-    await second.reader(otherProject).overview(inputFor(otherProject))
+    const secondResult = await second.reader(otherProject).overview(inputFor(otherProject))
     expect(calls).toEqual(["first", "second"])
+    expect(firstResult.context.priceSourcePolicy).toEqual(inputs().policy)
+    expect(secondResult.context.priceSourcePolicy).toEqual(otherInputs.policy)
+    otherInputs.policy = { ...otherInputs.policy, revision: 8, sources: ["openrouter"] }
+    const repriced = await second.reader(otherProject).overview(inputFor(otherProject))
+    expect(repriced.context.priceSourcePolicy).toEqual(otherInputs.policy)
+    second.release()
+    const failure = await first.reader(otherProject).overview(inputFor(otherProject)).catch((error) => error)
+    expect(String(failure)).toContain("No location can read price inputs")
   } finally {
     first.release()
     second.release()
@@ -151,6 +162,7 @@ test("a decision read sends price inputs, not evidence, to the worker and reads 
   const sizes: number[] = []
   const lease = acquireDecisionWorker({
     path: fixture.path,
+    projectDirectory: fixture.projectDirectory,
     readPriceInputs: async () => {
       const value = inputs()
       sizes.push(JSON.stringify(value).length)
