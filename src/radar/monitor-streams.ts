@@ -55,6 +55,15 @@ type InventoryPage = {
   slide: (delta: number) => void
 }
 
+function inventoryPage<C extends Columns>(stream: GuiStream<C>): InventoryPage {
+  return {
+    visible: stream.items().length,
+    before: stream.before(),
+    after: stream.after(),
+    slide: stream.slide,
+  }
+}
+
 export type MonitorSource = {
   key: string
   transport: StreamsTransport
@@ -262,18 +271,8 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
       connection,
       selectedSessionID: null,
       inventory: {
-        sessions: {
-          visible: sessions.items().length,
-          before: sessions.before(),
-          after: sessions.after(),
-          slide: sessions.slide,
-        },
-        assignments: {
-          visible: assignments.items().length,
-          before: assignments.before(),
-          after: assignments.after(),
-          slide: assignments.slide,
-        },
+        sessions: inventoryPage(sessions),
+        assignments: inventoryPage(assignments),
       },
     }
   })

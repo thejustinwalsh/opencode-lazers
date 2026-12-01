@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import type * as InventoryEntry from "./inventory-entry.tsx"
 
 test("Radar inventory controls navigate each source independently", async () => {
   const dom = new Window({ url: "http://localhost" })
@@ -53,7 +54,9 @@ test("Radar inventory controls navigate each source independently", async () => 
         rolldownOptions: { output: { codeSplitting: false } },
       },
     })
-    const entry = await import(pathToFileURL(join(directory, "entry.js")).href)
+    const entry = (await import(
+      pathToFileURL(join(directory, "entry.js")).href
+    )) as typeof InventoryEntry
     const container = dom.document.createElement("div") as unknown as HTMLElement
     dom.document.body.append(container as never)
     const slides: Array<[string, number]> = []
