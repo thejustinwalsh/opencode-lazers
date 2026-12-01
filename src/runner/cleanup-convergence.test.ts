@@ -358,7 +358,11 @@ test("cleanup discovery exceeds the display window while unchanged holds skip ex
         messages: [],
       })
     }
-    sessions.set("ses-cleanup-scale-owner", architectSession("ses-cleanup-scale-owner", root))
+    sessions.set("ses-cleanup-scale-owner", {
+      ...architectSession("ses-cleanup-scale-owner", root),
+      // The test exercises cold stream migration; native update time is not model activity.
+      activityAt: clock - 10 * 60_000,
+    })
     const host = {
       worktrees: async () => {
         inventoryReads++

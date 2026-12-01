@@ -289,6 +289,8 @@ test("a task past an hour of worker time is looked at once: one notice, one stat
   await runPlan(f)
   await f.runtime.tick()
   const worker = f.store.attempts(f.receipt.planID)[0]!
+  // A stale model request makes this a real cold-stream routing case; updatedAt is not warmth.
+  f.sessions.get("owner")!.activityAt = Date.now() - 10 * 60_000
   const age = (ms: number) =>
     f.store.atomic((db) =>
       db
@@ -642,6 +644,7 @@ test("takeover: a replaced owner is told once and continues without a hold", asy
 test("takeover: a plan reassigned while its first Architect is still live tells the new owner once", async () => {
   const { f, worker } = await takeoverFixture()
   await f.runtime.takeover({ attemptID: worker.id, reason: "Finish it" }, "owner")
+  f.sessions.get("owner")!.activityAt = Date.now() - 10 * 60_000
   f.sessions.set("owner-2", { ...structuredClone(f.sessions.get("owner")!), id: "owner-2" })
   const told = () => f.notifications.filter((n) => n.text.includes("takeover-continued"))
   await drive(f.runtime, 2)

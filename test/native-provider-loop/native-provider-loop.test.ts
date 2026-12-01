@@ -6,6 +6,7 @@ import { runOwnedTestProcess } from "../../src/audit/wasm/owned-test-process.ts"
 // These modules are loaded by owned child processes and OpenCode's plugin loader.
 import type {} from "./native-host.scenario.ts"
 import type {} from "./native-provider-failure.scenario.ts"
+import type {} from "./native-queue-review.scenario.ts"
 import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
@@ -17,6 +18,7 @@ const SCENARIOS = [
   ["native scheduler dispatch and retry", "native-scheduler.scenario.ts"],
   ["native terminal failure and independent dispatch", "native-provider-failure.scenario.ts"],
   ["native restart and interrupted-attempt recovery", "native-restart.scenario.ts"],
+  ["native queue review follows the current recipient", "native-queue-review.scenario.ts"],
 ] as const
 
 for (const [name, file] of SCENARIOS) {

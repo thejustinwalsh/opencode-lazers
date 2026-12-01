@@ -192,14 +192,34 @@ export class QueueReview {
       return
 
     if (prior?.state === "delivered") {
-      // A delivered review still waiting in the Architect's inbox is not asked again.
-      if (prior.session_id !== owner || !this.validArchitect(architect)) return
-      const observation = await this.outcomeDelivery.outcomeObservation(
-        prior,
-        owner,
-        this.outcomeDelivery.ownership(prior),
-      )
-      if (observation === "queued") return
+      // A review queued for this recipient is not asked again. A delivered review for a
+      // predecessor is not evidence that the replacement Architect has received it.
+      const recipientReview =
+        prior.session_id === owner
+          ? prior
+          : this.store.read((db) =>
+              db
+                .query<OutboxRow, [string, string, string]>(
+                  `SELECT o.*, o.rowid AS sequence,
+                          CAST(json_extract(o.payload,'$.version') AS INTEGER) AS version
+                     FROM runner_outbox o
+                    WHERE o.plan_id=? AND o.session_id=?
+                      AND json_extract(o.payload,'$.status')='queue-review'
+                      AND json_extract(o.payload,'$.waiting')=?
+                    ORDER BY o.rowid DESC LIMIT 1`,
+                )
+                .get(anchor.planID, owner, JSON.stringify(waiting)),
+            )
+      if (recipientReview?.state === "pending") return
+      if (recipientReview?.state === "delivered") {
+        if (!this.validArchitect(architect)) return
+        const observation = await this.outcomeDelivery.outcomeObservation(
+          recipientReview,
+          owner,
+          this.outcomeDelivery.ownership(recipientReview),
+        )
+        if (observation === "queued") return
+      }
     }
     this.store.fenced(this.owner, fence, () => {
       if (
