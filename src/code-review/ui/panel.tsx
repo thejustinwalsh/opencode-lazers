@@ -522,13 +522,8 @@ export function ReviewPanel(
     if (text) select(text)
   }
   const itemOf = (host: Element) => {
-    const container = handle()?.container()
-    if (!container) return undefined
-    for (const id of handle()?.renderedIDs() ?? []) {
-      const header = container.querySelector(`[data-lz-review-header="${CSS.escape(id)}"]`)
-      if (header && host.contains(header)) return id
-    }
-    return undefined
+    const path = host.getAttribute("data-lz-review-source-path")
+    return path && session()?.file(path) ? path : undefined
   }
   const select = (next: CodeSelection | undefined) => {
     traversal.reset()
@@ -1322,29 +1317,29 @@ export function ReviewPanel(
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
                             onFindingSelect={findings.select}
+                            sectionRead={(pin) =>
+                              view()
+                                .readSectionPins?.split("\n")
+                                .includes(`${s().comparison.identity.comparisonID}:${pin}`) ?? false
+                            }
+                            onSectionRead={(pin, read) => {
+                              const key = `${s().comparison.identity.comparisonID}:${pin}`
+                              const pins = (view().readSectionPins?.split("\n") ?? []).filter(
+                                (entry) => entry !== key,
+                              )
+                              if (read) pins.push(key)
+                              save({ readSectionPins: pins.slice(-500).join("\n") })
+                            }}
                             onSectionSelect={(section) => {
-                              beginNavigation()
-                              if (untrack(() => view().target)) save({ target: null })
-                              const currentHandle = handle()
-                              const sectionSide =
-                                section.side === "base" ? "deletions" : "additions"
-                              const range = {
-                                start: section.range.startLine,
-                                end: section.range.endLine,
-                                side: sectionSide,
-                              } as const
-                              currentHandle?.select({ id: section.itemID, range })
-                              currentHandle?.scrollTo({
-                                type: "range",
-                                id: section.itemID,
-                                range,
-                                align: "center",
-                              })
-                              select({
-                                path: section.itemID,
-                                side: section.side,
-                                startLine: section.range.startLine,
-                                endLine: section.range.endLine,
+                              save({
+                                target: {
+                                  requestID: crypto.randomUUID(),
+                                  comparisonID: s().comparison.identity.comparisonID,
+                                  path: section.sourcePath,
+                                  side: section.side,
+                                  startLine: section.range.startLine,
+                                  endLine: section.range.endLine,
+                                },
                               })
                             }}
                             onRendered={onRendered}

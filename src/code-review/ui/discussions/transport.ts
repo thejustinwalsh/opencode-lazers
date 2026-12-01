@@ -134,7 +134,7 @@ export function rpcDiscussionTransport(input: {
         streams(signal),
         codeReviewCommentsRef,
         { scope: { kind: "session", sessionID: input.sessionID }, threadID },
-        "created",
+        "newest",
         pageSize,
         AbortSignal.any([signal, input.signal]),
       )

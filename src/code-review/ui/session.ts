@@ -30,6 +30,8 @@ import type { ReviewItem } from "./renderer/code-view.tsx"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import { loadFileSections, type LoadedSections } from "./sections/loading.ts"
 import { sectionAnnotations } from "./sections/annotations.ts"
+import { sectionItems } from "./renderer/section-items.ts"
+import type { StructuralDiff } from "../structural/contract.ts"
 import { findingAnnotations } from "./findings/annotations.ts"
 import type { ReviewFinding } from "../findings/contract.ts"
 
@@ -668,9 +670,10 @@ export class ReviewSession {
       unchanged: file?.status === "unchanged",
     })
     this.texts.set(path, texts)
-    const item = this.annotateFindings(
-      createSectionAnnotatedItem(path, projection.fileDiff, sections, this.nextVersion(path)),
-    )
+    const item = this.annotateFindings({
+      ...createSectionAnnotatedItem(path, projection.fileDiff, sections, this.nextVersion(path)),
+      ...projection.sectionItems,
+    })
     this.built.set(path, item)
     batch(() => {
       setView(
@@ -703,10 +706,34 @@ export function readyFileProjection(input: {
           input.basePath !== input.headPath ? input.basePath : undefined,
           input.texts,
         )
+  const displaySections = structural ? sectionsFor(input.sections, engineDiff, fileDiff) : undefined
+  const views =
+    structural &&
+    input.sections?.state === "ready" &&
+    input.sections.sections.length &&
+    !displaySections
+      ? { ...input.sections, state: "fallback" as const }
+      : input.sections
   return {
     fileDiff,
     structural,
-    view: readyFileView(fileDiff, input.sections, engineDiff?.degraded, input.matching, structural),
+    sectionItems: displaySections,
+    view: readyFileView(fileDiff, views, engineDiff?.degraded, input.matching, structural),
+  }
+}
+
+function sectionsFor(
+  sections: LoadedSections | undefined,
+  diff: StructuralDiff,
+  file: FileDiffMetadata,
+) {
+  if (!sections) return undefined
+  // A slice is optional; never hide readable source on an inconsistent alignment.
+  try {
+    const slices = sectionItems(diff, file, sections)
+    return slices.length ? { slices } : undefined
+  } catch {
+    return undefined
   }
 }
 
