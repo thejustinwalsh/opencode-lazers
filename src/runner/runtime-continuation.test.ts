@@ -50,6 +50,161 @@ test("same-attempt correction delivers the Architect reason and its own failed c
   expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
 })
 
+test("a failed task resumes while its running sibling and dependency remain unchanged", async () => {
+  const f = fixture({
+    startOnly: true,
+    delayed: true,
+    independent: true,
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+      { name: "c", path: "c.txt" },
+    ],
+    checkCommand: "exit 7",
+  })
+  const submitted = f.store.submit(
+    f.inputFor(f.tasks, { requestID: "resume-with-running-sibling", dependencies: [[1, 2]] }),
+    "owner",
+  )
+  const planID = submitted.planID
+  await runPlan(f, planID)
+  for (let tick = 0; tick < 8; tick++) {
+    await f.runtime.tick()
+    const attempts = f.store.attempts(planID)
+    if (attempts.length === 2 && attempts.every((attempt) => attempt.state === "running")) break
+  }
+
+  const original = f.store.attempts(planID).find((attempt) => attempt.task_id === f.tasks[0]!.id)!
+  const sibling = f.store.attempts(planID).find((attempt) => attempt.task_id === f.tasks[1]!.id)!
+  expect(f.store.attempts(planID)).toHaveLength(2)
+  expect(original.state).toBe("running")
+  expect(sibling.state).toBe("running")
+  const worker = f.sessions.get(original.session_id)!
+  worker.tokens = 777
+  worker.tools = 23
+  worker.cost = 2.5
+  f.completeWorker(original.session_id)
+  f.completeWorker(sibling.session_id)
+  await drive(f.runtime, 8)
+
+  expect(f.store.plan(planID)?.state).toBe("blocked")
+  expect(f.store.nodes(planID).find((node) => node.task_id === original.task_id)?.state).toBe(
+    "failed",
+  )
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)?.state).toBe(
+    "failed",
+  )
+  const failed = f.store.attempts(planID).find((attempt) => attempt.id === original.id)!
+  expect(failed).toMatchObject({
+    state: "failed",
+    session_id: original.session_id,
+    workspace: original.workspace,
+    policy: original.policy,
+    token_count: 777,
+    tool_count: 23,
+    cost: 2.5,
+  })
+  const failedCheck = f.store
+    .effects(planID)
+    .find((effect) => effect.attempt_id === original.id && effect.kind === "verify:content")!
+  expect(JSON.parse(failedCheck.receipt!).check).toMatchObject({ exitCode: 7 })
+  const failedCheckReceipt = failedCheck.receipt
+  const dependentNodeBefore = f.store.nodes(planID).find((node) => node.task_id === f.tasks[2]!.id)!
+  const dependencies = () =>
+    f.store.read((db) =>
+      db
+        .query<{ prerequisite: string; successor: string }, [string]>(
+          "SELECT prerequisite,successor FROM runner_dependencies WHERE plan_id=? ORDER BY prerequisite,successor",
+        )
+        .all(planID),
+    )
+  const dependenciesBefore = dependencies()
+  expect(dependenciesBefore).toEqual([{ prerequisite: f.tasks[1]!.id, successor: f.tasks[2]!.id }])
+
+  const siblingResume = await f.runtime.command(
+    {
+      requestID: "resume-sibling-first",
+      planID,
+      action: "resume",
+      taskID: sibling.task_id,
+      attemptID: sibling.id,
+      reason: "Continue the sibling so the plan can keep progressing",
+    },
+    "owner",
+  )
+  expect(siblingResume).toMatchObject({ status: "resuming" })
+  expect(f.store.plan(planID)?.state).toBe("running")
+  const siblingBefore = f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)!
+  const siblingNodeBefore = f.store.nodes(planID).find((node) => node.task_id === sibling.task_id)!
+  expect(["preparing", "running"]).toContain(siblingBefore.state)
+
+  const command = {
+    requestID: "resume-failed-task-with-running-sibling",
+    planID,
+    action: "resume",
+    taskID: original.task_id,
+    attemptID: original.id,
+    reason: "Continue this failed attempt without stopping its sibling",
+  }
+  await expect(
+    f.runtime.command(
+      { ...command, requestID: "reject-wrong-attempt", attemptID: crypto.randomUUID() },
+      "owner",
+    ),
+  ).rejects.toThrow("Command attemptID does not match the exact latest task attempt")
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === original.id)?.state).toBe(
+    "failed",
+  )
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)).toEqual(
+    siblingBefore,
+  )
+  await expect(
+    f.runtime.command({ ...command, requestID: "reject-retry", action: "retry" }, "owner"),
+  ).rejects.toThrow("Only an exhausted or cancelled, stopped attempt can resume")
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === original.id)?.state).toBe(
+    "failed",
+  )
+
+  const workerCreationsBefore = f.events.filter((event) => event.startsWith("create:")).length
+  const receipt = await f.runtime.command(command, "owner")
+  expect(await f.runtime.command(command, "owner")).toEqual(receipt)
+  expect(receipt).toMatchObject({ status: "resuming" })
+
+  const resumed = f.store.attempts(planID).find((attempt) => attempt.id === original.id)!
+  expect(f.store.attempts(planID)).toHaveLength(2)
+  expect(resumed).toMatchObject({
+    state: "preparing",
+    session_id: original.session_id,
+    workspace: original.workspace,
+    base_commit: original.base_commit,
+    policy: original.policy,
+    token_count: 777,
+    tool_count: 23,
+    cost: 2.5,
+  })
+  expect(resumed.message_id).not.toBe(original.message_id)
+  expect(f.store.plan(planID)?.state).toBe("running")
+  expect(f.store.attempts(planID).find((attempt) => attempt.id === sibling.id)).toEqual(
+    siblingBefore,
+  )
+  expect(f.store.nodes(planID).find((node) => node.task_id === sibling.task_id)).toEqual(
+    siblingNodeBefore,
+  )
+  expect(f.store.nodes(planID).find((node) => node.task_id === f.tasks[2]!.id)).toEqual(
+    dependentNodeBefore,
+  )
+  expect(dependencies()).toEqual(dependenciesBefore)
+  expect(f.store.effects(planID).find((effect) => effect.id === failedCheck.id)?.receipt).toBe(
+    failedCheckReceipt,
+  )
+  expect(f.events.filter((event) => event.startsWith("create:"))).toHaveLength(
+    workerCreationsBefore,
+  )
+  expect(
+    f.store.activity(planID, original.task_id).filter((event) => event.event === "ATTEMPT_RESUMED"),
+  ).toHaveLength(1)
+})
+
 test("an explicit resume continues one process-replaced interrupted attempt without inventing idle proof", async () => {
   const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
   await runPlan(f)

@@ -114,12 +114,16 @@ export class CommandsRecovery {
     if (continuingTerminalWorker) this.assertTerminalContinuation(ctx, plan, attempt)
     if (retry && node?.state === "cancelled" && !attempt)
       return this.commandRequeueUnstartedTask(db, ctx, plan, node, ownerSession)
+    // Resuming a sibling can leave a running plan with another task still failed.
+    const resumingFailedTaskInRunningPlan =
+      !retry && plan.state === "running" && node?.state === "failed" && attempt?.state === "failed"
     if (
       (!["blocked", "cancelled", "failed"].includes(plan.state) &&
         !(
-          node?.state === "cancelled" &&
-          ["cancelled", "failed", "exhausted"].includes(attempt?.state ?? "") &&
-          ["running", "accepted"].includes(plan.state)
+          resumingFailedTaskInRunningPlan ||
+          (node?.state === "cancelled" &&
+            ["cancelled", "failed", "exhausted"].includes(attempt?.state ?? "") &&
+            ["running", "accepted"].includes(plan.state))
         )) ||
       !node ||
       !["exhausted", "cancelled", "running", "verifying", "failed", "blocked"].includes(
