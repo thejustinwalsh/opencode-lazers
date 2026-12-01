@@ -48,7 +48,7 @@ export function registerRunnerTools(
       {
         name: "lz-plan-command",
         description:
-          "Use a stable requestID. The plan state and refusals list available actions. Resume without taskID re-runs the combined check. Checks use task or project deadlines. For worker repair, put the diagnosis, work to preserve, full correction and expected outcome in reason. retained-repair recovers runtime-fenced retained repair; user cancellation is excluded. verify-retained checks a commit in a temporary worktree without an implementation turn, records the result, and handles startup settlement.",
+          "Use a stable requestID; the plan state decides available actions. Resume without taskID re-runs the combined check on the current candidate. adopt-descendant can bind candidateWorkspace to an exact same-repository native isolated checkout; it runs fresh task and combined checks without changing that checkout or the plan home. Omit it for legacy clean-home adoption. Checks have no deadline unless task or project sets one. For worker repair, put the diagnosis, work to preserve, full correction and expected outcome in reason. retained-repair recovers runtime-fenced retained repair; user cancellation is excluded. verify-retained verifies a commit in a temporary worktree without an implementation turn, records pass or fail, and handles startup settlement."
         schema: CommandInput,
         run: (input: unknown, sessionID: string) => runtime.command(input, sessionID),
       },

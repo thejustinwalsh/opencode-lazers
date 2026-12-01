@@ -239,6 +239,8 @@ export class CommandsRetained {
       landingHead: adoptionSeed.landingHead,
       reviewedBaseline: adoptionSeed.reviewedBaseline,
       candidateTree: adoptionSeed.candidateTree,
+      ...(adoptionSeed.candidateIndex ? { candidateIndex: adoptionSeed.candidateIndex } : {}),
+      candidateWorkspace: adoptionSeed.candidateWorkspace,
       inputFingerprint: adoptionSeed.inputFingerprint,
       environmentIdentity: adoptionSeed.environmentIdentity,
       reason: adoptionSeed.reason,
@@ -249,6 +251,13 @@ export class CommandsRetained {
       adoptionID: adoption.id,
       taskID: adoption.task_id,
       artifact: adoption.descendant_commit,
+      candidate: {
+        workspace: adoption.candidate_workspace || null,
+        branch: adoption.target_branch,
+        commit: adoption.descendant_commit,
+        tree: adoption.candidate_tree,
+        index: adoption.candidate_index || adoption.candidate_tree,
+      },
       combinedArtifact: adoption.combined_artifact,
       version: plan.version + 1,
     }
