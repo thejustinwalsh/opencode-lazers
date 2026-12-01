@@ -1,6 +1,8 @@
-import { defineSource } from "../source.ts"
+import { defineSource, operatorDirectories, type SourceDefinition } from "../source.ts"
+import { radarOwnerDirectories } from "../../radar/session-identity.ts"
 import {
   LIVE_HISTORY_SOURCE,
+  RADAR_HISTORY_SOURCE,
   liveHistoryColumns,
   type LiveHistoryFilter,
 } from "./live-history-ref.ts"
@@ -14,7 +16,7 @@ import {
  * Which attempt belongs to which session, and whether a revision moved, stay with the consumer
  * as point reads (the live read already carries the attempt of each session).
  */
-export const liveHistorySource = defineSource({
+const history: SourceDefinition<LiveHistoryFilter, typeof liveHistoryColumns> = {
   name: LIVE_HISTORY_SOURCE,
   table: "runner_progress_display",
   tables: ["runner_progress_display"],
@@ -27,30 +29,29 @@ export const liveHistorySource = defineSource({
    * What the caller sent for the directory and ids is overwritten.
    */
   async authorize(input, context) {
+    if (!input.scope?.sessionID) throw new Error("Live history requires a session scope")
     if (input.scope.kind === "session" && input.sessionID !== input.scope.sessionID)
       throw new Error("Selected session history is unavailable in this project scope")
     await context.assertRead(input.scope.sessionID)
+    const { projectDirectories: _untrustedPaths, ...request } = input
     return {
-      ...input,
+      ...request,
       projectDirectory: context.projectDirectory,
       projectIDs: context.projectIds(context.projectID),
     }
   },
   filter(input: LiveHistoryFilter) {
     // Fails closed: only `authorize` sets the project ids, so a filter without them is refused.
-    if (!input.projectIDs) throw new Error("The live history filter carries no project ids")
-    const clauses = [
-      "project_directory = ?",
-      "attempt_id = ?",
-      "session_id = ?",
-      "project_id IN (SELECT value FROM json_each(?))",
-    ]
-    const params: (string | number)[] = [
-      input.projectDirectory,
-      input.attemptID,
-      input.sessionID,
-      JSON.stringify(input.projectIDs),
-    ]
+    const clauses = ["attempt_id = ?", "session_id = ?"]
+    const params: (string | number)[] = [input.attemptID, input.sessionID]
+    if (input.projectDirectories) {
+      clauses.push("project_directory IN (SELECT value FROM json_each(?))")
+      params.push(JSON.stringify(input.projectDirectories))
+    } else {
+      if (!input.projectIDs) throw new Error("The live history filter carries no project ids")
+      clauses.push("project_directory = ?", "project_id IN (SELECT value FROM json_each(?))")
+      params.push(input.projectDirectory, JSON.stringify(input.projectIDs))
+    }
     if (input.toolsOnly) clauses.push("tool IS NOT NULL")
     if (input.beforeAt !== undefined) {
       clauses.push("at < ?")
@@ -60,4 +61,21 @@ export const liveHistorySource = defineSource({
   },
   columns: liveHistoryColumns,
   count: { exact: "scan" },
+}
+
+export const liveHistorySource = defineSource(history)
+
+// Same stored rows and filter, but no native session may admit this alternate source.
+defineSource({
+  ...history,
+  name: RADAR_HISTORY_SOURCE,
+  authorize(input, context) {
+    const directories = operatorDirectories(context)
+    if (!directories) throw new Error("Radar history requires a registered operator scope")
+    return {
+      ...input,
+      projectDirectory: context.projectDirectory,
+      projectDirectories: radarOwnerDirectories(directories, input.ownerDirectory),
+    }
+  },
 })

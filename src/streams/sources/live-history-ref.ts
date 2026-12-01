@@ -7,6 +7,7 @@ import { sourceRef, type SourceRef } from "../source.ts"
  * `live-history.ts` defines the source from the same columns, so they cannot drift apart.
  */
 export const LIVE_HISTORY_SOURCE = "observability.liveHistory"
+export const RADAR_HISTORY_SOURCE = "radar.history"
 
 export const liveHistoryColumns = {
   seq: "int",
@@ -34,9 +35,12 @@ export type LiveHistoryFilter = {
   attemptID: string
   sessionID: string
   /** The view the caller reads from; a session view reads only its own session. */
-  scope: { kind: "session" | "project" | "all"; sessionID: string }
+  scope?: { kind: "session" | "project" | "all"; sessionID: string }
   /** Set by the service from the project's known ids; whatever the caller sends is replaced. */
   projectIDs?: string[]
+  /** Authoritative project paths supplied only by the operator source. */
+  projectDirectories?: readonly string[]
+  ownerDirectory?: string
   /** Only rows that carry a tool: the calls. */
   toolsOnly?: boolean
   /** Only rows observed before this time (epoch ms). */
@@ -45,6 +49,11 @@ export type LiveHistoryFilter = {
 
 export const liveHistoryRef: SourceRef<LiveHistoryFilter, typeof liveHistoryColumns> = sourceRef({
   name: LIVE_HISTORY_SOURCE,
+  columns: liveHistoryColumns,
+})
+
+export const radarHistoryRef = sourceRef<LiveHistoryFilter, typeof liveHistoryColumns>({
+  name: RADAR_HISTORY_SOURCE,
   columns: liveHistoryColumns,
 })
 

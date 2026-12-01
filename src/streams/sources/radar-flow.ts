@@ -8,6 +8,7 @@ import {
 } from "./radar-flow-ref.ts"
 import type { RadarScope } from "./radar-ref.ts"
 import { projectFilter } from "./project-filter.ts"
+import { radarOwnerDirectories } from "../../radar/session-identity.ts"
 
 /**
  * The Monitor's model phases over the stored transcript metadata (`src/transcript-meta/schema.ts`).
@@ -46,6 +47,7 @@ async function checked<
     scope?: RadarScope
     projectDirectory: string
     projectDirectories?: readonly string[]
+    ownerDirectory?: string
   },
 >(input: F, context: StreamContext, sessionIDs: readonly string[]): Promise<F> {
   const directories = operatorDirectories(context)
@@ -59,7 +61,7 @@ async function checked<
     return {
       ...rest,
       projectDirectory: context.projectDirectory,
-      projectDirectories: directories,
+      projectDirectories: radarOwnerDirectories(directories, input.ownerDirectory),
     } as unknown as F
   }
   const scope = input.scope
@@ -108,6 +110,13 @@ defineSource({
     const ids = input.sessionIDs ?? []
     if (ids.length === 0) return { where: "0", params: [] }
     const project = projectFilter(input)
+    if (input.projectDirectories && input.owners) {
+      return {
+        where: `${project.clause} AND (project_directory, session_id) IN
+          (SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?))`,
+        params: [...project.params, JSON.stringify(input.owners)],
+      }
+    }
     return {
       where: `${project.clause} AND session_id IN (${ids.map(() => "?").join(",")})`,
       params: [...project.params, ...ids],

@@ -4,6 +4,7 @@ import { createStream, type StreamsTransport } from "../streams/gui.ts"
 import {
   liveHistoryItem,
   liveHistoryRef,
+  radarHistoryRef,
   type LiveHistoryItem,
 } from "../streams/sources/live-history-ref.ts"
 import { clockMinutes } from "./monitor-model.ts"
@@ -34,32 +35,42 @@ const SLOP_ROWS = 12
 const HISTORY_WINDOW = FIT_ROWS + 2 * SLOP_ROWS
 const COLUMNS = "64px minmax(0, 1fr) 64px"
 
-type HistoryTarget = { attemptID: string; sessionID: string; beforeAt?: number }
+type HistoryTarget = {
+  attemptID: string
+  sessionID: string
+  beforeAt?: number
+  ownerDirectory?: string
+}
 export type HistorySource = {
   transport: StreamsTransport
   projectDirectory: string
-  scope: { kind: "session" | "project" | "all"; sessionID: string }
+  scope?: { kind: "session" | "project" | "all"; sessionID: string }
 }
 
 /** The older calls of one attempt as a stream. Call inside the owner that should close it. */
 function createOlderCalls(source: HistorySource, target: Accessor<HistoryTarget>) {
-  const stream = createStream(source.transport, liveHistoryRef, () => {
-    const now = target()
-    return {
-      filter: {
-        projectDirectory: source.projectDirectory,
-        attemptID: now.attemptID,
-        sessionID: now.sessionID,
-        scope: source.scope,
-        toolsOnly: true,
-        ...(now.beforeAt !== undefined && Number.isFinite(now.beforeAt)
-          ? { beforeAt: now.beforeAt }
-          : {}),
-      },
-      order: "recent",
-      window: HISTORY_WINDOW,
-    }
-  })
+  const stream = createStream(
+    source.transport,
+    source.scope ? liveHistoryRef : radarHistoryRef,
+    () => {
+      const now = target()
+      return {
+        filter: {
+          projectDirectory: source.projectDirectory,
+          attemptID: now.attemptID,
+          sessionID: now.sessionID,
+          ownerDirectory: now.ownerDirectory,
+          scope: source.scope,
+          toolsOnly: true,
+          ...(now.beforeAt !== undefined && Number.isFinite(now.beforeAt)
+            ? { beforeAt: now.beforeAt }
+            : {}),
+        },
+        order: "recent",
+        window: HISTORY_WINDOW,
+      }
+    },
+  )
   // Rows keep their object while their fields are unchanged, so the list keeps their elements.
   const known = new Map<number, LiveHistoryItem>()
   const items = createMemo(() => {

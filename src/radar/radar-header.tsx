@@ -27,6 +27,7 @@ export function RadarHeader(props: {
   onView: (view: RadarViewChoice) => void
   scope: RadarScopeChoice
   onScope: (choice: RadarScopeChoice) => void
+  sessionScope?: boolean
   connection: ConnectionChip
   /**
    * Re-open what the view reads, for a view that can (the lifecycle). The Monitor's streams push
@@ -75,11 +76,13 @@ export function RadarHeader(props: {
           trigger="button"
           icon="chevron-down"
           placement="bottom-start"
-          items={(["session", "project", "project-all"] as const).map((choice) => ({
-            label: SCOPE_LABEL[choice],
-            icon: choice === props.scope ? ("check-small" as const) : undefined,
-            onSelect: () => props.onScope(choice),
-          }))}
+          items={(["session", "project", "project-all"] as const)
+            .filter((choice) => choice !== "session" || props.sessionScope !== false)
+            .map((choice) => ({
+              label: SCOPE_LABEL[choice],
+              icon: choice === props.scope ? ("check-small" as const) : undefined,
+              onSelect: () => props.onScope(choice),
+            }))}
         />
       </span>
       <Show when={menuItems().length > 0}>

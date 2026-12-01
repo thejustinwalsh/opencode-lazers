@@ -1,4 +1,5 @@
 import type { StreamRow } from "./live-view.ts"
+import { radarSessionRef } from "./session-identity.ts"
 
 type ActivityStream = {
   error(): Error | undefined
@@ -16,9 +17,12 @@ export function monitorActivity(
   transcripts: TranscriptStream,
   sessionIDs: readonly string[],
   streams: readonly (ActivityStream | undefined)[],
+  qualify = false,
 ) {
   const rows = transcripts.items().map((row) => row as StreamRow)
-  const read = new Map(rows.map((row) => [String(row.session_id), String(row.read_state)] as const))
+  const read = new Map(
+    rows.map((row) => [radarSessionRef(row, qualify).key, String(row.read_state)] as const),
+  )
   const phasesLoading = new Set(
     sessionIDs.filter((id) => !transcripts.loaded() || (read.get(id) ?? "not-read") === "not-read"),
   )

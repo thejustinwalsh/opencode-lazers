@@ -12,7 +12,6 @@ import { detailsChange, storedDetails } from "./details-state.ts"
 import { flowStateInspector } from "./presentation.ts"
 import { createLifecycle, type Lifecycle } from "./radar-streams.ts"
 import { statechartLayout } from "./statechart.ts"
-import type { ObservationScope } from "../observability/contract.ts"
 import { registerRadarPanel } from "./registration.ts"
 import { resolvePanelProject } from "../panel-project.ts"
 import { openMonitorStreams, type RadarMonitorData } from "./monitor-streams.ts"
@@ -27,54 +26,13 @@ import { Callout, Disclosure, Identifiers, StatRow } from "../details/index.ts"
 import { humanize, transitionName, translateRuntimeWords } from "../trajectory-panel/event-names.ts"
 import type { ReviewOpenRequest } from "../code-review/ui/state.ts"
 import { openRadarReview } from "./review-navigation.ts"
-
-const View = Schema.Struct({
-  scope: Schema.Literals(["session", "project"]),
-  // "timeline" is a retired diagnostics view; stored values still decode and read as "map".
-  view: Schema.Literals(["map", "flow", "timeline", "lifecycle"]),
-  includeUnmanagedSessions: Schema.Boolean,
-  planID: Schema.NullOr(Schema.String),
-  taskID: Schema.NullOr(Schema.String),
-  selectedMapID: Schema.NullOr(Schema.String),
-  selectedTransition: Schema.NullOr(Schema.Number),
-  selectedState: Schema.NullOr(Schema.String),
-  /** Legacy: the old divider position, converted to a details size when first read. */
-  split: Schema.optionalKey(Schema.Number),
-  visualScroll: Schema.Number,
-  visualScrollLeft: Schema.optionalKey(Schema.Number),
-  detailScroll: Schema.Number,
-  detailScrollLeft: Schema.optionalKey(Schema.Number),
-  monitorSplit: Schema.optionalKey(Schema.Number),
-  /** The details pane per view: closed by default; size is the body's share of the pane. */
-  details: Schema.optionalKey(
-    Schema.Record(
-      Schema.String,
-      Schema.Struct({
-        open: Schema.optionalKey(Schema.Boolean),
-        size: Schema.optionalKey(Schema.Number),
-      }),
-    ),
-  ),
-  /** Idle sessions are hidden unless this is true. */
-  showIdle: Schema.optionalKey(Schema.Boolean),
-  monitorSessionID: Schema.optionalKey(Schema.NullOr(Schema.String)),
-})
-const initial: typeof View.Type = {
-  scope: "session",
-  view: "map",
-  includeUnmanagedSessions: false,
-  planID: null,
-  taskID: null,
-  selectedMapID: null,
-  selectedTransition: null,
-  selectedState: null,
-  visualScroll: 0,
-  visualScrollLeft: 0,
-  detailScroll: 0,
-  detailScrollLeft: 0,
-  showIdle: false,
-  monitorSessionID: null,
-}
+import {
+  RadarViewSchema as View,
+  initialRadarView as initial,
+  type RadarView,
+} from "./view-preferences.ts"
+import type { RadarConnection, RadarSurfaceBinding } from "./surface-binding.ts"
+import { unwrap } from "solid-js/store"
 const ProjectView = Schema.Struct({
   scope: Schema.Literals(["session", "project"]),
   session: View,
@@ -103,17 +61,6 @@ function timeLabel(value: number | null | undefined) {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString()
 }
 
-type RadarLocation = ReturnType<typeof createRadarLocation>
-
-type RadarLocationCurrent = RadarLocation["current"]
-
-function radarProjectKey(current: RadarLocationCurrent) {
-  return () => {
-    const value = current()
-    return value ? JSON.stringify([value.server, value.project]) : ""
-  }
-}
-
 function saveRadarView(
   ctx: RadarContext,
   session: PanelProps["session"],
@@ -133,41 +80,13 @@ function saveRadarView(
   })
 }
 
-function radarKeyedSource<View extends { scope: string; includeUnmanagedSessions: boolean }>(
-  current: RadarLocationCurrent,
-  isActive: () => boolean,
-  prefs: () => View,
-) {
+function radarKeyedSource(binding: RadarSurfaceBinding) {
   return () => {
-    const value = current()
-    if (!value || !isActive()) return undefined
-    const view = prefs()
-    const key = JSON.stringify([
-      value.server,
-      value.project,
-      value.session,
-      view.scope,
-      view.includeUnmanagedSessions,
-    ])
+    const value = binding.connection()
+    if (!value || !binding.visible() || !binding.ready()) return undefined
+    const view = binding.preferences.value()
+    const key = JSON.stringify([value.key, view.scope, view.includeUnmanagedSessions])
     return { value, key, view }
-  }
-}
-
-function radarExpectedKey(
-  current: RadarLocationCurrent,
-  prefs: () => { scope: string; includeUnmanagedSessions: boolean },
-) {
-  return () => {
-    const value = current()
-    return value
-      ? JSON.stringify([
-          value.server,
-          value.project,
-          value.session,
-          prefs().scope,
-          prefs().includeUnmanagedSessions,
-        ])
-      : ""
   }
 }
 
@@ -178,7 +97,7 @@ function createRadarLocation(props: PanelProps) {
     () => {
       if (!frame.visible() || !props.session.location || !props.session.directory) return undefined
       return {
-        client: props.session.server.client,
+        client: unwrap(props.session.server.client),
         session: props.session.id,
         server: props.session.server.id,
         directory: props.session.directory,
@@ -198,6 +117,7 @@ function createRadarLocation(props: PanelProps) {
     return value &&
       value.session === props.session.id &&
       value.server === props.session.server.id &&
+      unwrap(value.client) === unwrap(props.session.server.client) &&
       value.directory === props.session.directory &&
       !location.loading
       ? value
@@ -206,25 +126,20 @@ function createRadarLocation(props: PanelProps) {
   return { location, current }
 }
 
-function RadarDiagnosticsPanel(
-  props: PanelProps & {
-    ctx: RadarContext
-    radarLocation: RadarLocation
-    /** Back to the Flow overview; this panel is the task lifecycle diagram. */
-    onBack: () => void
-    onView: (view: RadarViewChoice) => void
-  },
-) {
+type RadarUi = Pick<RadarContext, "ui" | "appearance">
+
+function RadarDiagnosticsPanel(props: {
+  ctx: RadarUi
+  binding: RadarSurfaceBinding
+  /** Back to the Flow overview; this panel is the task lifecycle diagram. */
+  onBack: () => void
+  onView: (view: RadarViewChoice) => void
+}) {
   const ctx = props.ctx
   const Ui = ctx.ui
-  const frame = usePanel()
-  const { location, current } = props.radarLocation
-  const projectKey = radarProjectKey(current)
-  const prefs = () => {
-    const key = projectKey()
-    if (!key) return initial
-    const value = ctx.stores.radarView(props.session).value?.projects[key] ?? initialProject
-    const view = value[value.scope]
+  const binding = props.binding
+  const prefs = (): RadarView => {
+    const view = binding.preferences.value()
     return {
       ...initial,
       ...view,
@@ -233,32 +148,24 @@ function RadarDiagnosticsPanel(
       detailScrollLeft: view.detailScrollLeft ?? 0,
     }
   }
-  const save = (change: Partial<typeof initial>) =>
-    saveRadarView(ctx, props.session, projectKey(), change)
+  const save = binding.preferences.update
   /** The open lifecycle streams of the shown location and scope; a refresh opens them again. */
-  const [lifecycle, setLifecycle] = createSignal<{ key: string; read: Lifecycle } | undefined>()
+  const [read, setLifecycle] = createSignal<Lifecycle>()
   const [reopen, setReopen] = createSignal(0)
+  const source = radarKeyedSource(binding)
 
   createKeyed(
-    radarKeyedSource(
-      current,
-      () => frame.visible() && ctx.stores.radarView(props.session).ready(),
-      prefs,
-    ),
-    ({ value, key, view }) => {
-      void reopen()
+    () => {
+      const current = source()
+      return current && { ...current, refresh: reopen() }
+    },
+    ({ value }) => {
       const streams = new AbortController()
       const read = createLifecycle(
         {
-          transport: rpcStreamsTransport(
-            () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
-            streams.signal,
-            {
-              location: { directory: value.project },
-            },
-          ),
-          projectDirectory: value.project,
-          scope: { kind: view.scope, sessionID: value.session },
+          transport: value.transport(streams.signal),
+          projectDirectory: value.projectDirectory,
+          scope: value.scope,
         },
         () => ({
           planID: prefs().planID,
@@ -266,19 +173,19 @@ function RadarDiagnosticsPanel(
           transition: prefs().selectedTransition,
         }),
       )
-      setLifecycle({ key: `${key}\u0000${reopen()}`, read })
+      setLifecycle(read)
       onCleanup(() => {
         streams.abort()
         setLifecycle(undefined)
       })
     },
     {
-      equals: (left, right) => left.key === right.key && left.value.client === right.value.client,
+      equals: (left, right) =>
+        left.key === right.key && left.value === right.value && left.refresh === right.refresh,
       otherwise: () => setLifecycle(undefined),
     },
   )
 
-  const read = () => lifecycle()?.read
   /** The lifecycle once its first frames arrived: plans, and the selected plan's nodes and edges. */
   const view = () => (read()?.loaded() ? read() : undefined)
   const machine = () => read()?.machine
@@ -327,12 +234,12 @@ function RadarDiagnosticsPanel(
   const taskMissing = () =>
     Boolean(
       prefs().taskID &&
-      plan() &&
-      !view()!
-        .nodes()
+      view()?.plan() &&
+      !view()
+        ?.nodes()
         .some((item) => item.taskID === prefs().taskID),
     )
-  const stale = () => !props.session.server.connected
+  const stale = () => !binding.online()
   const scopeChoice = (): RadarScopeChoice =>
     prefs().scope === "session"
       ? "session"
@@ -351,24 +258,20 @@ function RadarDiagnosticsPanel(
     const error = read()?.error()
     return error
       ? panelErrorMessage(error)
-      : location.error
-        ? panelErrorMessage(location.error)
+      : binding.error()
+        ? panelErrorMessage(binding.error())
         : ""
   }
   const status = createPanelStatus(() => ({
     subject: "Radar",
     hasContent: Boolean(view()),
-    loading: !location.error && !view(),
-    disconnected: !props.session.server.connected,
+    loading: !binding.error() && !view(),
+    disconnected: !binding.online(),
     ...(failure() ? { error: failure() } : {}),
   }))
   const connection = () =>
     connectionChip(
-      !props.session.server.connected || (failure() && !view())
-        ? "offline"
-        : stale()
-          ? "reconnecting"
-          : "live",
+      !binding.online() || (failure() && !view()) ? "offline" : stale() ? "reconnecting" : "live",
     )
   const refresh = () => setReopen((count) => count + 1)
   const details = () => storedDetails(prefs(), "lifecycle")
@@ -415,6 +318,7 @@ function RadarDiagnosticsPanel(
         view="flow"
         onView={props.onView}
         scope={scopeChoice()}
+        sessionScope={binding.connection()?.scope !== undefined}
         onScope={changeScope}
         connection={connection()}
         onRefresh={refresh}
@@ -852,62 +756,40 @@ export type RadarNavigation = {
   openReview?: (session: PanelProps["session"], target: ReviewOpenRequest) => void
 }
 
-function RadarLiveMonitorPanel(
-  props: PanelProps & {
-    ctx: RadarContext
-    radarLocation: RadarLocation
-    navigation: RadarNavigation
-    view: "monitor" | "map" | "flow"
-    onView: (view: RadarViewChoice | "lifecycle") => void
-  },
-) {
+function RadarLiveMonitorPanel(props: {
+  ctx: RadarUi
+  binding: RadarSurfaceBinding
+  view: "monitor" | "map" | "flow"
+  onView: (view: RadarViewChoice | "lifecycle") => void
+}) {
   const ctx = props.ctx
-  const frame = usePanel()
+  const binding = props.binding
   const [monitor, setMonitor] = createSignal<() => RadarMonitorData>()
   /** The session the person picked; kept while the stream still lists it. */
   const [chosen, setChosen] = createSignal<string | null>(null)
-  const { location, current } = props.radarLocation
-  const projectKey = radarProjectKey(current)
-  const prefs = () => {
-    const key = projectKey()
-    if (!key) return initial
-    const value = ctx.stores.radarView(props.session).value?.projects[key] ?? initialProject
-    return { ...initial, ...value[value.scope], scope: value.scope }
-  }
-  const save = (change: Partial<typeof initial>) =>
-    saveRadarView(ctx, props.session, projectKey(), change)
+  const current = binding.connection
+  const prefs = binding.preferences.value
+  const save = binding.preferences.update
 
   // Every Monitor read is a stream of the project's service, one set per viewed location.
   const [historySource, setHistorySource] = createSignal<HistorySource>()
+  const keyedSource = radarKeyedSource(binding)
   createKeyed(
-    radarKeyedSource(
-      current,
-      () => frame.visible() && ctx.stores.radarView(props.session).ready(),
-      prefs,
-    ),
+    keyedSource,
     ({ value, key, view }) => {
-      const observationScope: ObservationScope = { kind: view.scope, sessionID: value.session }
       const streams = new AbortController()
-      const transport = rpcStreamsTransport(
-        () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
-        streams.signal,
-        {
-          location: { directory: value.project },
-        },
-      )
-      setHistorySource({ transport, projectDirectory: value.project, scope: observationScope })
+      const transport = value.transport(streams.signal)
+      setHistorySource({ transport, projectDirectory: value.projectDirectory, scope: value.scope })
       setChosen(view.monitorSessionID ?? null)
       // Their own owner: every stream closes when this key changes or the panel closes.
       const opened = openMonitorStreams({
         key,
         transport,
-        projectDirectory: value.project,
-        scope: {
-          kind: observationScope.kind === "session" ? "session" : "project",
-          sessionID: value.session,
-        },
+        projectDirectory: value.projectDirectory,
+        scope: value.scope,
+        allProjects: value.allProjects,
         includeUnmanagedSessions: view.includeUnmanagedSessions,
-        online: () => props.session.server.connected,
+        online: binding.online,
       })
       setMonitor(() => opened.data)
       onCleanup(() => {
@@ -918,7 +800,7 @@ function RadarLiveMonitorPanel(
       })
     },
     {
-      equals: (left, right) => left.key === right.key && left.value.client === right.value.client,
+      equals: (left, right) => left.key === right.key && left.value === right.value,
       otherwise: () => setMonitor(undefined),
     },
   )
@@ -935,12 +817,11 @@ function RadarLiveMonitorPanel(
           : null,
     }
   }
-  const expectedKey = radarExpectedKey(current, prefs)
+  const expectedKey = () => keyedSource()?.key ?? ""
   const visibleData = () => {
     const data = stateData()
     return data.key === expectedKey() ? data : emptyRadarMonitorData(expectedKey())
   }
-  const scope = (): ObservationScope => ({ kind: prefs().scope, sessionID: props.session.id })
   const details = () => storedDetails(prefs(), props.view)
   const changeScope = (choice: MonitorScopeChoice) =>
     save(
@@ -951,16 +832,13 @@ function RadarLiveMonitorPanel(
   const locationStatus = createPanelStatus(() => ({
     subject: "live activity",
     hasContent: false,
-    loading: !location.error,
-    ...(location.error ? { error: panelErrorMessage(location.error) } : {}),
+    loading: !binding.error(),
+    ...(binding.error() ? { error: panelErrorMessage(binding.error()) } : {}),
   }))
-  const openTasks = () => ctx.layout.open(`${ctx.id}:tasks`, props.session, { tab: "select" })
-  const taskTarget = (taskID: string) => {
-    const value = current()
-    return value
-      ? { taskID, projectID: value.projectID, projectDirectory: value.project }
-      : undefined
-  }
+  const navigation = binding.navigation
+  const taskProject = (taskID: string) =>
+    visibleData().live?.sessions.find((row) => row.assignment?.taskID === taskID)?.assignment
+      ?.projectDirectory
 
   return (
     <Show
@@ -972,8 +850,9 @@ function RadarLiveMonitorPanel(
             view={props.view}
             onView={props.onView}
             scope={prefs().scope === "session" ? "session" : "project"}
+            sessionScope={current()?.scope !== undefined}
             onScope={changeScope}
-            connection={connectionChip(location.error ? "offline" : "reconnecting")}
+            connection={connectionChip(binding.error() ? "offline" : "reconnecting")}
           />
           <div class="lazers-radar-top">
             <PanelStatus ui={ctx.ui} status={locationStatus} skeleton="rows" />
@@ -985,8 +864,9 @@ function RadarLiveMonitorPanel(
         ui={ctx.ui}
         data={visibleData}
         view={props.view}
-        scope={scope()}
-        anchorSessionID={props.session.id}
+        scope={current()?.scope}
+        operator={current()?.scope === undefined}
+        anchorSessionID={current()?.scope?.sessionID}
         includeUnmanagedSessions={prefs().includeUnmanagedSessions}
         monoFont={ctx.appearance.font("mono")}
         details={details()}
@@ -1001,45 +881,22 @@ function RadarLiveMonitorPanel(
         onShowIdleChange={(showIdle) => save({ showIdle })}
         onView={props.onView}
         onOpenLifecycle={() => props.onView("lifecycle")}
-        onOpenTasks={openTasks}
-        onOpenWorker={(sessionID) =>
-          ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
-        }
+        onOpenTasks={navigation.openTasks}
+        onOpenWorker={navigation.openWorker}
         onOpenTask={
-          props.navigation.openTask
-            ? (taskID) => {
-                const target = taskTarget(taskID)
-                if (target) props.navigation.openTask!(props.session, target)
-              }
+          navigation.openTask
+            ? (taskID, owner) => navigation.openTask?.(taskID, owner ?? taskProject(taskID))
             : undefined
         }
         onOpenTrajectory={
-          props.navigation.openTrajectory
-            ? (taskID, reference) => {
-                const target = taskTarget(taskID)
-                if (target)
-                  props.navigation.openTrajectory!(props.session, {
-                    ...target,
-                    reference: reference ?? `Task ${taskID.slice(0, 8)}`,
-                  })
-              }
+          navigation.openTrajectory
+            ? (taskID, reference) =>
+                navigation.openTrajectory?.(taskID, reference, taskProject(taskID))
             : undefined
         }
         onOpenReview={
-          props.navigation.openReview
-            ? ({ taskID, attemptID, status, artifact, path }) => {
-                const target = taskTarget(taskID)
-                if (target)
-                  openRadarReview({
-                    open: props.navigation.openReview,
-                    session: props.session,
-                    ...target,
-                    attemptID,
-                    status,
-                    artifact,
-                    path,
-                  })
-              }
+          navigation.openReview
+            ? (target) => navigation.openReview?.(target, taskProject(target.taskID))
             : undefined
         }
       />
@@ -1047,7 +904,25 @@ function RadarLiveMonitorPanel(
   )
 }
 
+export function RadarSurface(props: { ctx: RadarUi; binding: RadarSurfaceBinding }) {
+  const view = props.binding.preferences.view
+  const changeView = props.binding.preferences.changeView
+  return (
+    <Show when={props.binding.visible()}>
+      <Show
+        when={view() === "lifecycle"}
+        fallback={
+          <RadarLiveMonitorPanel {...props} view={view() as RadarViewChoice} onView={changeView} />
+        }
+      >
+        <RadarDiagnosticsPanel {...props} onBack={() => changeView("flow")} onView={changeView} />
+      </Show>
+    </Show>
+  )
+}
+
 function RadarPanel(props: PanelProps & { ctx: RadarContext; navigation: RadarNavigation }) {
+  const frame = usePanel()
   const store = () => props.ctx.stores.radarView(props.session)
   const radarLocation = createRadarLocation(props)
   const projectKey = () => {
@@ -1080,27 +955,85 @@ function RadarPanel(props: PanelProps & { ctx: RadarContext; navigation: RadarNa
         scope === "session" ? { ...value, session: changed } : { ...value, project: changed }
     })
   }
-  return (
-    <Show
-      when={view() === "lifecycle"}
-      fallback={
-        <RadarLiveMonitorPanel
-          {...props}
-          radarLocation={radarLocation}
-          navigation={props.navigation}
-          view={view() as "monitor" | "map" | "flow"}
-          onView={changeView}
-        />
-      }
-    >
-      <RadarDiagnosticsPanel
-        {...props}
-        radarLocation={radarLocation}
-        onBack={() => changeView("flow")}
-        onView={changeView}
-      />
-    </Show>
-  )
+  const prefs = () => {
+    const state = store().value?.projects[projectKey()] ?? initialProject
+    return { ...initial, ...state[state.scope], scope: state.scope }
+  }
+  const scopePreference = createMemo(() => prefs().scope)
+  const connection = createMemo<RadarConnection | undefined>(() => {
+    const value = radarLocation.current()
+    if (!value) return undefined
+    const scope = scopePreference()
+    return {
+      key: JSON.stringify([value.server, value.project, value.session, scope]),
+      projectDirectory: value.project,
+      scope: { kind: scope, sessionID: value.session },
+      transport: (signal) =>
+        rpcStreamsTransport(() => value.client.rpc(Streams) as unknown as StreamsRpc, signal, {
+          location: { directory: value.project },
+        }),
+    }
+  })
+  const taskTarget = (taskID: string) => {
+    const value = radarLocation.current()
+    return value
+      ? { taskID, projectID: value.projectID, projectDirectory: value.project }
+      : undefined
+  }
+  const binding: RadarSurfaceBinding = {
+    visible: frame.visible,
+    ready: () => store().ready(),
+    online: () => props.session.server.connected,
+    error: () => radarLocation.location.error,
+    connection,
+    preferences: {
+      value: prefs,
+      view,
+      changeView,
+      update: (change) => saveRadarView(props.ctx, props.session, projectKey(), change),
+    },
+    navigation: {
+      openTasks: () =>
+        props.ctx.layout.open(`${props.ctx.id}:tasks`, props.session, { tab: "select" }),
+      openWorker: (sessionID) =>
+        props.ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true }),
+      ...(props.navigation.openTask
+        ? {
+            openTask: (taskID) => {
+              const target = taskTarget(taskID)
+              if (target) props.navigation.openTask?.(props.session, target)
+            },
+          }
+        : {}),
+      ...(props.navigation.openTrajectory
+        ? {
+            openTrajectory: (taskID, reference) => {
+              const target = taskTarget(taskID)
+              if (target)
+                props.navigation.openTrajectory?.(props.session, {
+                  ...target,
+                  reference: reference ?? `Task ${taskID.slice(0, 8)}`,
+                })
+            },
+          }
+        : {}),
+      ...(props.navigation.openReview
+        ? {
+            openReview: (request) => {
+              const target = taskTarget(request.taskID)
+              if (target && props.navigation.openReview)
+                openRadarReview({
+                  open: props.navigation.openReview,
+                  session: props.session,
+                  ...target,
+                  ...request,
+                })
+            },
+          }
+        : {}),
+    },
+  }
+  return <RadarSurface ctx={props.ctx} binding={binding} />
 }
 
 export function setupRadarPanel(ctx: RadarContext, navigation: RadarNavigation = {}) {

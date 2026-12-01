@@ -1,47 +1,38 @@
-import { createComponent } from "solid-js"
+import { createSignal } from "solid-js"
 import { render } from "solid-js/web"
-import { RadarMonitorView } from "../../src/radar/monitor-view.tsx"
+import { RadarSurface } from "../../src/radar/panel.tsx"
+import type { RadarConnection, RadarSurfaceView } from "../../src/radar/surface-binding.ts"
+import { dashboardRadarView, type RadarView } from "../../src/radar/view-preferences.ts"
 import { createTestUI } from "../models-panel/fixtures/dom-host.ts"
-import { mockupFlowLive } from "../radar/flow-fixture.ts"
 
-export function mount(container: HTMLElement, slides: Array<[string, number]>) {
-  const page = (name: string) => ({
-    visible: 40,
-    before: 0,
-    after: 12,
-    slide: (delta: number) => slides.push([name, delta]),
-  })
-  return render(
-    () =>
-      createComponent(RadarMonitorView, {
-        ui: createTestUI() as never,
-        data: () => ({
-          key: "test",
-          live: {
-            ...mockupFlowLive(Date.now()),
-            scope: { kind: "project", sessionID: "arch" },
-            observedAt: Date.now(),
-          } as never,
-          loading: false,
-          stale: false,
-          error: "",
-          connection: "connected",
-          selectedSessionID: null,
-          inventory: { sessions: page("sessions"), assignments: page("assignments") },
-        }),
-        view: "monitor",
-        scope: { kind: "project", sessionID: "arch" },
-        anchorSessionID: "arch",
-        includeUnmanagedSessions: false,
-        monoFont: "monospace",
-        details: { open: false, size: 0.5 },
-        onDetailsChange: () => {},
-        onScopeChange: () => {},
-        onSelectSession: () => {},
-        onView: () => {},
-        showIdle: true,
-        onShowIdleChange: () => {},
-      }),
+export function mount(
+  container: HTMLElement,
+  initial: RadarConnection,
+  saved?: Partial<RadarView>,
+  openWorker?: (sessionID: string, owner?: string) => void,
+) {
+  const [connection, setConnection] = createSignal(initial)
+  const [visible, setVisible] = createSignal(true)
+  const [preferences, setPreferences] = createSignal(dashboardRadarView(saved))
+  const update = (patch: Partial<RadarView>) =>
+    setPreferences((value) => dashboardRadarView({ ...value, ...patch }))
+  const view = () => preferences().view as RadarSurfaceView
+  const dispose = render(
+    () => (
+      <RadarSurface
+        ctx={{ ui: createTestUI(), appearance: { font: () => "monospace" } } as never}
+        binding={{
+          connection,
+          visible,
+          ready: () => true,
+          online: () => true,
+          error: () => undefined,
+          preferences: { value: preferences, view, changeView: (view) => update({ view }), update },
+          navigation: { openWorker },
+        }}
+      />
+    ),
     container,
   )
+  return { dispose, preferences, setVisible, setConnection, update }
 }

@@ -79,8 +79,9 @@ type Props = {
   data: Accessor<RadarMonitorData>
   /** Monitor lists sessions; Map draws the org tree. Both share the header and the inspector. */
   view: "monitor" | "map" | "flow"
-  scope: ObservationScope
-  anchorSessionID: string
+  scope?: ObservationScope
+  operator?: boolean
+  anchorSessionID?: string
   includeUnmanagedSessions: boolean
   monoFont: string
   /** The details pane: closed by default; callers persist it per view. */
@@ -95,8 +96,8 @@ type Props = {
   history?: HistorySource
   onView: (view: RadarViewChoice) => void
   onOpenTasks?: () => void
-  onOpenWorker?: (sessionID: string) => void
-  onOpenTask?: (taskID: string) => void
+  onOpenWorker?: (sessionID: string, projectDirectory?: string) => void
+  onOpenTask?: (taskID: string, projectDirectory?: string) => void
   onOpenTrajectory?: (taskID: string, reference?: string) => void
   onOpenReview?: (target: {
     taskID: string
@@ -219,7 +220,9 @@ export function RadarMonitorView(props: Props) {
   )
   const [flowSelection, setFlowSelection] = createSignal<FlowSelection>(null)
   const [flowTab, setFlowTab] = createSignal<"feed" | "models">("feed")
-  const flowPane = () => props.view === "flow" && flowModel() !== undefined && !flowModel()!.quiet
+  const flowPane = () =>
+    props.view === "flow" && flowModel() !== undefined && (props.operator || !flowModel()!.quiet)
+  const detailsDisabled = createMemo(() => props.view === "flow" && !flowPane())
   const flowSelectionLabel = () => {
     const selection = flowSelection()
     const model = flowModel()
@@ -282,7 +285,7 @@ export function RadarMonitorView(props: Props) {
   const inspectorSession = () =>
     props.view === "map" && mapSelection()?.sessionID === undefined ? undefined : selectedSession()
   const scopeChoice = (): MonitorScopeChoice =>
-    props.scope.kind === "session"
+    props.scope?.kind === "session"
       ? "session"
       : props.includeUnmanagedSessions
         ? "project-all"
@@ -437,7 +440,8 @@ export function RadarMonitorView(props: Props) {
               ]
                 .filter(Boolean)
                 .join(", ")}
-              data-session-id={value().sessionID}
+              data-session-id={value().nativeSessionID ?? value().sessionID}
+              data-session-owner={value().projectDirectory}
               onClick={() => {
                 setInspecting(true)
                 chooseSession(local.id)
@@ -691,7 +695,11 @@ export function RadarMonitorView(props: Props) {
           {
             label: "Open worker",
             icon: "square-arrow-top-right" as const,
-            onSelect: () => props.onOpenWorker!(session.sessionID),
+            onSelect: () =>
+              props.onOpenWorker!(
+                session.nativeSessionID ?? session.sessionID,
+                session.projectDirectory,
+              ),
           },
         ]
       : []
@@ -722,7 +730,8 @@ export function RadarMonitorView(props: Props) {
       const oldest = Math.min(...sessionCalls().map((line) => line.startedAt ?? Infinity))
       return {
         attemptID,
-        sessionID: session.sessionID,
+        sessionID: session.nativeSessionID ?? session.sessionID,
+        ownerDirectory: session.projectDirectory,
         ...(Number.isFinite(oldest) ? { beforeAt: oldest } : {}),
       }
     },
@@ -738,9 +747,17 @@ export function RadarMonitorView(props: Props) {
   const attemptRead = createWorkerAttempt(
     () => props.history,
     () => {
+      if (props.operator && !props.details.open) return undefined
       const session = paneSession()
       const attemptID = session?.assignment?.attemptID
-      return session && attemptID ? { sessionID: session.sessionID, attemptID } : undefined
+      return session && attemptID
+        ? {
+            key: session.sessionID,
+            sessionID: session.nativeSessionID ?? session.sessionID,
+            ownerDirectory: session.projectDirectory,
+            attemptID,
+          }
+        : undefined
     },
   )
   const attemptOf = (session: LiveSession) => {
@@ -764,6 +781,7 @@ export function RadarMonitorView(props: Props) {
   const groupRead = createGroupRead(
     () => props.history,
     () => {
+      if (props.operator && !props.details.open) return undefined
       const node = paneNode()
       return node ? groupOf(node) : undefined
     },
@@ -799,7 +817,16 @@ export function RadarMonitorView(props: Props) {
       <TaskRing glyph={sessionGlyph(session)} />
     )
   }
-  const paneEmpty = () => (props.view === "flow" ? "Nothing is flowing" : "No session selected")
+  const partialInventory = createMemo(() => {
+    const inventory = props.data().inventory
+    return Boolean(
+      props.operator &&
+      inventory &&
+      Object.values(inventory).some((page) => page.before || page.after),
+    )
+  })
+  const flowQuiet = () => (partialInventory() ? "No flow on these pages" : "Nothing is flowing")
+  const paneEmpty = () => (props.view === "flow" ? flowQuiet() : "No session selected")
   /** One line saying what is selected; it is also the collapsed pane. */
   /**
    * What the pane header shows, as a primitive: the header and actions are rebuilt only when this
@@ -908,7 +935,11 @@ export function RadarMonitorView(props: Props) {
                 {
                   label: "Open worker",
                   icon: "square-arrow-top-right",
-                  onSelect: () => props.onOpenWorker!(session().sessionID),
+                  onSelect: () =>
+                    props.onOpenWorker!(
+                      session().nativeSessionID ?? session().sessionID,
+                      session().projectDirectory,
+                    ),
                 },
               ]}
             />
@@ -930,6 +961,7 @@ export function RadarMonitorView(props: Props) {
         view={props.view}
         onView={props.onView}
         scope={scopeChoice()}
+        sessionScope={props.scope !== undefined}
         onScope={props.onScopeChange}
         connection={connection()}
         actions={menuActions()}
@@ -945,7 +977,7 @@ export function RadarMonitorView(props: Props) {
         header={paneHeader()}
         actions={paneActions()}
         empty={paneEmpty()}
-        disabled={props.view === "flow" && !flowPane()}
+        disabled={detailsDisabled()}
         dimmed={status.dimmed()}
         label="Resize Radar details"
         top={
@@ -1065,8 +1097,16 @@ export function RadarMonitorView(props: Props) {
                           when={flowModel() && !flowModel()!.quiet}
                           fallback={
                             <div class="lazers-radar-idle">
-                              <h3>{quietSentences(response()).heading}</h3>
-                              <p>{quietSentences(response()).line}</p>
+                              <h3>
+                                {partialInventory()
+                                  ? flowQuiet()
+                                  : quietSentences(response()).heading}
+                              </h3>
+                              <p>
+                                {partialInventory()
+                                  ? "More sessions or assignments are outside these pages."
+                                  : quietSentences(response()).line}
+                              </p>
                               <Show when={quietSentences(response()).state}>
                                 <p>{quietSentences(response()).state}</p>
                               </Show>
@@ -1109,8 +1149,16 @@ export function RadarMonitorView(props: Props) {
                         }
                         fallback={
                           <div class="lazers-radar-idle">
-                            <h3>Nothing is running</h3>
-                            <p>{idleSentence(response())}</p>
+                            <h3>
+                              {partialInventory()
+                                ? "No running sessions on these pages"
+                                : "Nothing is running"}
+                            </h3>
+                            <p>
+                              {partialInventory()
+                                ? "More sessions or assignments are outside these pages."
+                                : idleSentence(response())}
+                            </p>
                             <Show when={props.onOpenTasks}>
                               <button
                                 type="button"
@@ -1142,14 +1190,19 @@ export function RadarMonitorView(props: Props) {
           fallback={
             <Show when={flowModel()}>
               {(model) => (
-                <RadarFlowBody
-                  model={model()}
-                  selection={flowSelection()}
-                  now={now()}
-                  monoFont={props.monoFont}
-                  tab={flowTab()}
-                  narrow={narrow()}
-                />
+                <Show
+                  when={!model().quiet}
+                  fallback={<p class="lazers-radar-note">No recent activity in this view.</p>}
+                >
+                  <RadarFlowBody
+                    model={model()}
+                    selection={flowSelection()}
+                    now={now()}
+                    monoFont={props.monoFont}
+                    tab={flowTab()}
+                    narrow={narrow()}
+                  />
+                </Show>
               )}
             </Show>
           }
@@ -1204,7 +1257,11 @@ export function RadarMonitorView(props: Props) {
                                   items={(group() as Extract<GroupRead, { indexing: false }>).tasks}
                                 >
                                   {(task) => (
-                                    <Row onSelect={() => props.onOpenTask?.(task.taskID)}>
+                                    <Row
+                                      onSelect={() =>
+                                        props.onOpenTask?.(task.taskID, task.projectDirectory)
+                                      }
+                                    >
                                       <code style={{ "font-family": props.monoFont }}>
                                         {task.reference ?? task.taskID.slice(0, 8)}
                                       </code>
@@ -1376,7 +1433,10 @@ export function RadarMonitorView(props: Props) {
                   <Disclosure label="Identifiers">
                     <Identifiers
                       items={[
-                        { label: "Session", value: session().sessionID },
+                        {
+                          label: "Session",
+                          value: session().nativeSessionID ?? session().sessionID,
+                        },
                         { label: "Task", value: session().assignment?.taskID },
                         { label: "Attempt", value: session().assignment?.attemptID },
                         { label: "Call", value: selectedLine()?.callID },

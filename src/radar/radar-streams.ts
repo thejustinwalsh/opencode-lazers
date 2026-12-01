@@ -9,7 +9,7 @@ import {
 import type { Columns, Row } from "../streams/frame.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
 import type { SourceRef } from "../streams/source.ts"
-import { liveHistoryRef } from "../streams/sources/live-history-ref.ts"
+import { liveHistoryRef, radarHistoryRef } from "../streams/sources/live-history-ref.ts"
 import { radarRefs, type RadarGroup, type RadarScope } from "../streams/sources/radar-ref.ts"
 import { taskPlansRef } from "../streams/sources/tasks-ref.ts"
 import { AttemptModel, type AttemptSummary } from "../tasks/attempt-summary.ts"
@@ -40,7 +40,7 @@ import {
 export type RadarStreamSource = {
   transport: StreamsTransport
   projectDirectory: string
-  scope: RadarScope
+  scope?: RadarScope
 }
 
 const readerOf = (row: unknown) => row as Record<string, unknown>
@@ -108,19 +108,25 @@ export type WorkerAttempt = {
   takeover?: true
 }
 
-/** A tool call's display row as the summary reads it: time, status, edited files. */
-function summaryOf(
-  ticks: readonly Row<typeof liveHistoryRef.columns>[],
-  newest: Row<typeof liveHistoryRef.columns> | undefined,
-): AttemptSummary {
+function editedFileCount(rows: readonly Record<string, unknown>[]) {
   const files = new Set<string>()
-  const ordered = ticks.map(readerOf).toSorted((a, b) => Number(a.seq) - Number(b.seq))
-  for (const row of ordered) {
+  for (const row of rows) {
     const targets = row.file_targets_json as { operation?: string; paths?: unknown } | null
     if (targets?.operation !== "edit" && targets?.operation !== "patch") continue
     if (Array.isArray(targets.paths))
       for (const path of targets.paths) if (typeof path === "string" && path) files.add(path)
   }
+  return files.size
+}
+
+/** A tool call's display row as the summary reads it: time, status, edited files. */
+function summaryOf(
+  ticks: readonly Row<typeof liveHistoryRef.columns>[],
+  newest: Row<typeof liveHistoryRef.columns> | undefined,
+  truncated: boolean,
+): AttemptSummary {
+  const ordered = ticks.map(readerOf).toSorted((a, b) => Number(a.seq) - Number(b.seq))
+  const files = truncated ? 0 : editedFileCount(ordered)
   const last = newest ? Number(readerOf(newest).at) : undefined
   return {
     ...(last !== undefined && Number.isFinite(last) ? { lastActivityAt: last } : {}),
@@ -128,7 +134,7 @@ function summaryOf(
       at: Number(row.at),
       ...(row.status === "failed" ? { failed: true as const } : {}),
     })),
-    ...(files.size ? { files: files.size } : {}),
+    ...(files ? { files } : {}),
   }
 }
 
@@ -189,7 +195,9 @@ const LANE_INITIAL_CALLS = 256
  */
 export function createWorkerAttempt(
   source: Accessor<RadarStreamSource | undefined>,
-  target: Accessor<{ sessionID: string; attemptID: string } | undefined>,
+  target: Accessor<
+    { sessionID: string; attemptID: string; ownerDirectory?: string; key?: string } | undefined
+  >,
 ): Accessor<{ sessionID: string; attempt: WorkerAttempt | null } | undefined> {
   const opened = keyed(
     () => {
@@ -198,22 +206,31 @@ export function createWorkerAttempt(
       return from && to ? { from, to } : undefined
     },
     (a, b) =>
-      a.from === b.from && a.to.sessionID === b.to.sessionID && a.to.attemptID === b.to.attemptID,
+      a.from === b.from &&
+      a.to.sessionID === b.to.sessionID &&
+      a.to.attemptID === b.to.attemptID &&
+      a.to.ownerDirectory === b.to.ownerDirectory,
     ({ from, to }) => {
-      const base = { projectDirectory: from.projectDirectory, scope: from.scope }
+      const base = {
+        projectDirectory: from.projectDirectory,
+        scope: from.scope,
+        ownerDirectory: to.ownerDirectory,
+      }
       const attempt = createStream(from.transport, radarRefs.attempt, () => ({
         filter: { ...base, sessionID: to.sessionID },
         order: "recent",
         window: 1,
       }))
       const history = { ...base, attemptID: to.attemptID, sessionID: to.sessionID }
-      const ticks = wholeStream(
-        from.transport,
-        liveHistoryRef,
-        () => ({ filter: { ...history, toolsOnly: true }, order: "recent" }),
-        LANE_INITIAL_CALLS,
-      )
-      const newest = createStream(from.transport, liveHistoryRef, () => ({
+      const historyRef = from.scope ? liveHistoryRef : radarHistoryRef
+      const recentTicks = () => ({ filter: { ...history, toolsOnly: true }, order: "recent" })
+      const ticks = from.scope
+        ? wholeStream(from.transport, historyRef, recentTicks, LANE_INITIAL_CALLS)
+        : createStream(from.transport, historyRef, () => ({
+            ...recentTicks(),
+            window: LANE_INITIAL_CALLS,
+          }))
+      const newest = createStream(from.transport, historyRef, () => ({
         filter: history,
         order: "recent",
         window: 1,
@@ -222,8 +239,10 @@ export function createWorkerAttempt(
         if (!attempt.loaded() || !ticks.loaded() || !newest.loaded()) return undefined
         const [row] = attempt.items()
         return {
-          sessionID: to.sessionID,
-          attempt: row ? workerAttemptOf(row, summaryOf(ticks.items(), newest.items()[0])) : null,
+          sessionID: to.key ?? to.sessionID,
+          attempt: row
+            ? workerAttemptOf(row, summaryOf(ticks.items(), newest.items()[0], ticks.after() !== 0))
+            : null,
         }
       })
     },
@@ -240,7 +259,7 @@ export type GroupRead =
   | {
       indexing: false
       total: number
-      tasks: { taskID: string; reference: string | null; title: string }[]
+      tasks: { taskID: string; reference: string | null; title: string; projectDirectory: string }[]
     }
 
 const totalOf = (row: Record<string, unknown>, group: RadarGroup) =>
@@ -288,6 +307,7 @@ export function createGroupRead(
                 taskID: String(value.task_id),
                 reference: (value.reference as string | null) ?? null,
                 title: String(value.title),
+                projectDirectory: String(value.project_directory),
               }
             }),
           },
@@ -332,7 +352,7 @@ export function createLifecycle(
 ): Lifecycle {
   const machine = taskMachineDefinition()
   const base = { projectDirectory: source.projectDirectory, scope: source.scope }
-  const taskScope = {
+  const taskScope = source.scope && {
     kind: source.scope.kind === "session" ? ("session" as const) : ("project" as const),
     sessionID: source.scope.sessionID,
   }

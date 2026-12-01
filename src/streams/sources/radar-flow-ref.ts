@@ -24,6 +24,7 @@ export const RADAR_FLOW_SOURCES = {
 export type RadarStepsFilter = {
   projectDirectory: string
   projectDirectories?: readonly string[]
+  ownerDirectory?: string
   scope?: RadarScope
   sessionID: string
 }
@@ -33,6 +34,7 @@ export type RadarTranscriptsFilter = {
   projectDirectories?: readonly string[]
   scope?: RadarScope
   sessionIDs: string[]
+  owners?: readonly (readonly [directory: string, sessionID: string])[]
 }
 
 export const radarStepColumns = {

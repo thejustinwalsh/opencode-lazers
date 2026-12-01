@@ -19,7 +19,10 @@ export type RadarSessionsFilter = {
   scope?: RadarScope
   /** Server-controlled cross-project scope, added only by the operator authorizer. */
   projectDirectories?: readonly string[]
+  ownerDirectory?: string
   sessionID?: string
+  /** Worker point lookup, without child rows. */
+  exactSession?: boolean
   includeArchived?: boolean
 }
 

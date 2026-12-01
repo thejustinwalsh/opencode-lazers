@@ -1,6 +1,7 @@
 import { relativize } from "../progress/tool-detail.ts"
 import { AttemptModel } from "../tasks/attempt-summary.ts"
 import { activityCoverage } from "./activity-coverage.ts"
+import { radarSessionKey, radarSessionRef, type RadarSessionRef } from "./session-identity.ts"
 
 /**
  * What Monitor, Map and Flow render: sessions with their assignment and routes, tool calls and
@@ -18,7 +19,8 @@ import { activityCoverage } from "./activity-coverage.ts"
  *
  * No message text is stored or shown; a call's one-line summary is the stored `detail`.
  */
-export type RadarLiveScope = { kind: "session" | "project"; sessionID: string }
+export type RadarLiveScope =
+  { kind: "session"; sessionID: string } | { kind: "project" | "all"; sessionID?: string }
 
 export type LiveRoute = {
   id: string
@@ -41,12 +43,15 @@ export type LiveAssignment = {
   attemptNumber?: number
   taskTitle?: string
   taskReference?: string
+  projectDirectory?: string
   task?: { state: string; reason: string | null; planState: string; planReason: string | null }
 }
 
 export type LiveSession = {
   id: string
   sessionID: string
+  nativeSessionID?: string
+  projectDirectory?: string
   classification: "managed" | "unmanaged"
   parentSessionID?: string
   title?: string
@@ -137,6 +142,7 @@ export type StreamRow = Record<string, unknown>
 
 export type LiveRows = {
   scope: RadarLiveScope
+  qualifySessions?: boolean
   projectDirectory: string
   now: number
   includeUnmanagedSessions: boolean
@@ -186,6 +192,7 @@ function assignmentOf(row: StreamRow): LiveAssignment | null {
     state: state as LiveAssignment["state"],
     startedAt: num(row.started_at) ?? 0,
     ...assignmentArtifact(row),
+    ...(str(row.project_directory) ? { projectDirectory: String(row.project_directory) } : {}),
     ...(number !== null && number > 0 ? { attemptNumber: number } : {}),
     ...(str(row.title) ? { taskTitle: String(row.title) } : {}),
     ...(str(row.reference) ? { taskReference: String(row.reference) } : {}),
@@ -411,102 +418,147 @@ function nativeCalls(
   }
 }
 
+function includesSession(rows: LiveRows, row: StreamRow, sessionID: string, attempt?: StreamRow) {
+  const scope = rows.scope
+  return (
+    scope.kind === "session" ||
+    rows.includeUnmanagedSessions ||
+    attempt !== undefined ||
+    (scope.sessionID ? sessionID === scope.sessionID : row.role === "architect")
+  )
+}
+
+function configuredRoutes(
+  row: StreamRow,
+  attempt: StreamRow | undefined,
+  sessionID: string,
+  routes: Routes,
+) {
+  const provider = str(row.route_provider)
+  const model = str(row.route_model)
+  const selectedRouteID =
+    provider && model
+      ? addRoute(routes, {
+          providerID: provider,
+          modelID: model,
+          variant: str(row.route_variant),
+          source: "session-selection",
+          sessionID,
+          messageID: null,
+          observedAt: num(row.host_updated_at),
+        })
+      : null
+  const policy = attempt ? AttemptModel.safeParse(attempt.model) : undefined
+  const configuredRouteID = policy?.success
+    ? addRoute(routes, {
+        providerID: policy.data.providerID,
+        modelID: policy.data.id,
+        variant: policy.data.variant ?? null,
+        source: "attempt-policy",
+        sessionID,
+        messageID: null,
+        observedAt: null,
+      })
+    : null
+  return { selectedRouteID, configuredRouteID }
+}
+
+function sessionCalls(
+  rows: LiveRows,
+  row: StreamRow,
+  sessionID: string,
+  assignment: LiveAssignment | null,
+  calls: LiveCall[],
+  flow: LiveFlow[],
+) {
+  const directory = str(row.directory)
+  const project = str(row.project_directory) ?? rows.projectDirectory
+  const shorten = (detail: string) =>
+    relativize(detail, {
+      roots: directory ? [directory, project] : [project],
+      worktreesBase: `${project}.worktrees`,
+    })
+  const native = rows.nativeCalls.get(sessionID) ?? []
+  if (!assignment) {
+    nativeCalls(sessionID, native, rows.now, shorten, calls)
+    return
+  }
+  const details = new Map<string, string>()
+  for (const call of native) {
+    const key = str(call.detail_call_id) ?? str(call.call_id)
+    const detail = str(call.detail)
+    if (key && detail && !details.has(key)) details.set(key, shorten(detail))
+  }
+  workerCalls(sessionID, rows.calls.get(sessionID) ?? [], details, calls, flow)
+}
+
+function sessionFacts(rows: LiveRows, row: StreamRow, ref: RadarSessionRef) {
+  const agent = str(row.agent)
+  const parent = str(row.parent_session_id)
+  const title = str(row.title)?.trim()
+  const owner = str(row.project_directory)
+  const isViewSession = ref.sessionID === rows.scope.sessionID
+  return {
+    id: `session:${ref.key}`,
+    sessionID: ref.key,
+    ...(ref.ownerDirectory ? { nativeSessionID: ref.sessionID } : {}),
+    ...(owner ? { projectDirectory: owner } : {}),
+    ...(parent ? { parentSessionID: radarSessionKey(parent, ref.ownerDirectory) } : {}),
+    ...(title ? { title } : {}),
+    isViewSession,
+    isCurrentArchitect:
+      isViewSession && agent !== null ? agent.trim().toLocaleLowerCase() === "architect" : null,
+    availability: row.archived ? "archived" : "available",
+    freshness: "current",
+    agent,
+    state: row.busy ? "busy" : "idle",
+    updatedAt: num(row.host_updated_at),
+    observedAt: rows.now,
+    ...(rows.phasesLoading.has(ref.key) ? { phasesLoading: true as const } : {}),
+  } satisfies Partial<LiveSession>
+}
+
+function workloadOf(row: StreamRow | undefined): RadarLive["workload"] {
+  if (!row?.ready) return undefined
+  return {
+    queued: num(row.queued) ?? 0,
+    needsYou: num(row.needs_you) ?? 0,
+    failed: num(row.failed) ?? 0,
+  }
+}
+
 /** The rows of every open stream, as one value the models read. */
 export function assembleLive(rows: LiveRows): RadarLive {
   const { scope, now } = rows
   const assignments = new Map<string, StreamRow>()
   for (const row of rows.assignments) {
-    const id = str(row.session_id)
-    if (id) assignments.set(id, row)
+    if (str(row.session_id))
+      assignments.set(radarSessionRef(row, rows.qualifySessions === true).key, row)
   }
   const routes: Routes = { list: [], byKey: new Map() }
   const calls: LiveCall[] = []
   const flow: LiveFlow[] = []
   const sessions: LiveSession[] = []
   for (const row of rows.sessions) {
-    const sessionID = str(row.session_id)
-    if (!sessionID) continue
+    if (!str(row.session_id)) continue
+    const ref = radarSessionRef(row, rows.qualifySessions === true)
+    const sessionID = ref.key
     const attempt = assignments.get(sessionID)
-    if (
-      scope.kind === "project" &&
-      !rows.includeUnmanagedSessions &&
-      !attempt &&
-      sessionID !== scope.sessionID
-    )
-      continue
+    if (!includesSession(rows, row, ref.sessionID, attempt)) continue
     const assignment = attempt ? assignmentOf(attempt) : null
-    const agent = str(row.agent)
-    const provider = str(row.route_provider)
-    const model = str(row.route_model)
-    const selectedRouteID =
-      provider && model
-        ? addRoute(routes, {
-            providerID: provider,
-            modelID: model,
-            variant: str(row.route_variant),
-            source: "session-selection",
-            sessionID,
-            messageID: null,
-            observedAt: num(row.host_updated_at),
-          })
-        : null
-    const policy = attempt ? AttemptModel.safeParse(attempt.model) : undefined
-    const configuredRouteID = policy?.success
-      ? addRoute(routes, {
-          providerID: policy.data.providerID,
-          modelID: policy.data.id,
-          variant: policy.data.variant ?? null,
-          source: "attempt-policy",
-          sessionID,
-          messageID: null,
-          observedAt: null,
-        })
-      : null
+    const recordedRoutes = configuredRoutes(row, attempt, sessionID, routes)
     const observedRouteID = stepFlow(sessionID, rows.steps.get(sessionID) ?? [], routes, flow)
-    const directory = str(row.directory)
-    const shorten = (detail: string) =>
-      relativize(detail, {
-        roots: directory ? [directory, rows.projectDirectory] : [rows.projectDirectory],
-        worktreesBase: `${rows.projectDirectory}.worktrees`,
-      })
-    const native = rows.nativeCalls.get(sessionID) ?? []
-    if (assignment) {
-      const details = new Map<string, string>()
-      for (const call of native) {
-        const key = str(call.detail_call_id) ?? str(call.call_id)
-        const detail = str(call.detail)
-        if (key && detail && !details.has(key)) details.set(key, shorten(detail))
-      }
-      workerCalls(sessionID, rows.calls.get(sessionID) ?? [], details, calls, flow)
-    } else nativeCalls(sessionID, native, now, shorten, calls)
-    const parent = str(row.parent_session_id)
-    const title = str(row.title)?.trim()
+    sessionCalls(rows, row, sessionID, assignment, calls, flow)
     sessions.push({
-      id: `session:${sessionID}`,
-      sessionID,
+      ...sessionFacts(rows, row, ref),
       classification: assignment ? "managed" : "unmanaged",
-      ...(parent ? { parentSessionID: parent } : {}),
-      ...(title ? { title } : {}),
-      isViewSession: sessionID === scope.sessionID,
-      isCurrentArchitect:
-        sessionID !== scope.sessionID || agent === null
-          ? null
-          : agent.trim().toLocaleLowerCase() === "architect",
-      availability: row.archived ? "archived" : "available",
-      freshness: "current",
-      agent,
-      state: row.busy ? "busy" : "idle",
       assignment,
-      selectedRouteID,
-      configuredRouteID,
+      ...recordedRoutes,
       observedRouteID,
-      updatedAt: num(row.host_updated_at),
-      observedAt: now,
-      ...(rows.phasesLoading.has(sessionID) ? { phasesLoading: true as const } : {}),
     })
   }
   const schedulerStatus = str(rows.scheduler?.status)
-  const workload = rows.workload
+  const workload = workloadOf(rows.workload)
   return {
     scope,
     observedAt: now,
@@ -516,15 +568,7 @@ export function assembleLive(rows: LiveRows): RadarLive {
         : "unknown") as RadarLive["scheduler"]["status"],
       participants: num(rows.scheduler?.participants),
     },
-    ...(workload?.ready
-      ? {
-          workload: {
-            queued: num(workload.queued) ?? 0,
-            needsYou: num(workload.needs_you) ?? 0,
-            failed: num(workload.failed) ?? 0,
-          },
-        }
-      : {}),
+    ...(workload ? { workload } : {}),
     activityCoverage: activityCoverage(rows),
     sessions: sessions.toSorted(compareSessions),
     routes: routes.list,

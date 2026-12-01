@@ -1,4 +1,5 @@
 import { defineSource, operatorDirectories } from "../source.ts"
+import { radarOwnerDirectories } from "../../radar/session-identity.ts"
 import {
   RADAR_SESSIONS_SOURCE,
   radarSessionColumns,
@@ -33,7 +34,7 @@ export const radarSessionsSource = defineSource({
       return {
         ...rest,
         projectDirectory: context.projectDirectory,
-        projectDirectories: directories,
+        projectDirectories: radarOwnerDirectories(directories, input.ownerDirectory),
       }
     }
     const scope = input.scope
@@ -58,8 +59,11 @@ export const radarSessionsSource = defineSource({
     ]
     const params: string[] = directories === undefined ? [input.projectDirectory] : [...directories]
     if (input.sessionID !== undefined) {
-      clauses.push("(session_id = ? OR parent_session_id = ?)")
-      params.push(input.sessionID, input.sessionID)
+      clauses.push(
+        input.exactSession ? "session_id = ?" : "(session_id = ? OR parent_session_id = ?)",
+      )
+      params.push(input.sessionID)
+      if (!input.exactSession) params.push(input.sessionID)
     }
     if (!input.includeArchived) clauses.push("archived = 0")
     return { where: clauses.join(" AND "), params }

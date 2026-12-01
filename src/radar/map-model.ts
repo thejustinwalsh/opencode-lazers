@@ -52,6 +52,10 @@ export function createRadarMap(
       session.availability === "available" && (!visible || visible.has(session.sessionID)),
   )
   const architect = available.find((session) => session.isCurrentArchitect === true)
+  const operator = live.scope.sessionID === undefined
+  const architects = operator
+    ? available.filter((session) => session.agent?.trim().toLowerCase() === "architect")
+    : []
   const assigned = available.filter((session) => session !== architect && session.assignment)
   // A held, waiting or interrupted worker is not running: it sits in Waiting, not Runtime.
   const held = assigned.filter(isHeldWorker)
@@ -71,7 +75,7 @@ export function createRadarMap(
   add({
     id: "you",
     kind: "you",
-    title: "You · session",
+    title: operator ? "Dashboard" : "You · session",
     tone: "weak",
     running: false,
     parent: null,
@@ -151,6 +155,18 @@ export function createRadarMap(
     group("group:waiting", "Waiting", `${held.length} held`, held.map(sessionItem), false)
   if (verifiers.length > 0)
     group("group:checks", "Checks", `${verifiers.length} running`, verifiers.map(sessionItem), true)
+  if (architects.length > 0)
+    group(
+      "group:architects",
+      "Architects",
+      undefined,
+      architects.map((session) => ({
+        ...sessionItem(session),
+        tone: session.state === "busy" ? "active" : "weak",
+        running: session.state === "busy",
+      })),
+      architects.some((session) => session.state === "busy"),
+    )
 
   const queued = workload?.queued ?? 0
   const needsYou = workload?.needsYou ?? 0

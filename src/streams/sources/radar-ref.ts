@@ -29,6 +29,7 @@ export type RadarScope = { kind: "session" | "project" | "all"; sessionID: strin
 type Scoped = {
   projectDirectory: string
   projectDirectories?: readonly string[]
+  ownerDirectory?: string
   scope?: RadarScope
 }
 

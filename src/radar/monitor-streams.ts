@@ -1,11 +1,12 @@
-import { createMemo, createRoot, mapArray, type Accessor } from "solid-js"
+import { createMemo, createRoot, mapArray, untrack, type Accessor } from "solid-js"
 import type { Columns } from "../streams/frame.ts"
 import { createStream, type GuiStream, type StreamsTransport } from "../streams/gui.ts"
-import { liveHistoryRef } from "../streams/sources/live-history-ref.ts"
+import { liveHistoryRef, radarHistoryRef } from "../streams/sources/live-history-ref.ts"
 import { radarFlowRefs } from "../streams/sources/radar-flow-ref.ts"
 import { radarRefs, type RadarScope } from "../streams/sources/radar-ref.ts"
 import { assembleLive, type RadarLive, type StreamRow } from "./live-view.ts"
 import { monitorActivity } from "./monitor-activity.ts"
+import { radarSessionRef, type RadarSessionRef } from "./session-identity.ts"
 
 /**
  * The Monitor's reads, all streams over stored rows: no live read, no response cap, no event
@@ -68,7 +69,8 @@ export type MonitorSource = {
   key: string
   transport: StreamsTransport
   projectDirectory: string
-  scope: RadarScope & { kind: "session" | "project" }
+  scope?: RadarScope & { kind: "session" | "project" }
+  allProjects?: boolean
   includeUnmanagedSessions: boolean
   online: () => boolean
 }
@@ -84,12 +86,33 @@ type SessionStreams = {
   steps: GuiStream<typeof radarFlowRefs.steps.columns>
 }
 
+function collectActivity(perSession: readonly SessionStreams[]) {
+  const calls = new Map<string, readonly StreamRow[]>()
+  const nativeCalls = new Map<string, readonly StreamRow[]>()
+  const steps = new Map<string, readonly StreamRow[]>()
+  for (const item of perSession) {
+    nativeCalls.set(item.sessionID, rowsOf(item.native))
+    if (item.calls) calls.set(item.sessionID, rowsOf(item.calls))
+    steps.set(item.sessionID, rowsOf(item.steps))
+  }
+  return { calls, nativeCalls, steps }
+}
+
+function supplementalSessions(
+  own: readonly { ref: RadarSessionRef; stream: GuiStream<typeof radarRefs.sessions.columns> }[],
+) {
+  return own.flatMap(({ ref, stream }) =>
+    rowsOf(stream).filter((value) => value.session_id === ref.sessionID),
+  )
+}
+
 const sameList = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((item, index) => item === b[index])
 
 /** The Monitor's streams for one source; the caller disposes them with its owner. */
 function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData> {
   const base = { projectDirectory: source.projectDirectory, scope: source.scope }
+  const qualify = source.scope === undefined
   const sessions = createStream(source.transport, radarRefs.sessions, () => ({
     filter: base,
     order: "recent",
@@ -111,34 +134,53 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     window: 1,
   }))
 
-  const attempts = createMemo(
+  const windowed = createMemo(
     () =>
       new Map(
-        assignments.items().map((row) => {
-          const value = asRow(row)
-          return [String(value.session_id), String(value.id)] as const
+        rowsOf(sessions).map((row) => {
+          const ref = radarSessionRef(row, qualify)
+          return [ref.key, ref] as const
         }),
       ),
   )
-  const windowed = createMemo(
-    () => new Set(sessions.items().map((row) => String(asRow(row).session_id))),
+  const attempts = createMemo(
+    () =>
+      new Map(
+        rowsOf(assignments).map((row) => {
+          const ref = radarSessionRef(row, qualify)
+          return [ref.key, { ref, attemptID: String(row.id) }] as const
+        }),
+      ),
   )
-  /** Every session to read calls for: the window's, then workers outside it. `id:attempt` keys. */
+  const listed = createMemo(() => {
+    const refs = new Map(windowed())
+    for (const [key, { ref }] of attempts()) refs.set(key, ref)
+    return [...refs.values()].toSorted((a, b) => a.key.localeCompare(b.key))
+  })
   const keys = createMemo(
-    () => {
-      const ids = [...windowed()]
-      for (const id of attempts().keys()) if (!windowed().has(id)) ids.push(id)
-      return ids.map((id) => `${id}\u0000${attempts().get(id) ?? ""}`)
-    },
+    () =>
+      listed().map((ref) =>
+        JSON.stringify([
+          ref.key,
+          ref.sessionID,
+          ref.ownerDirectory ?? null,
+          attempts().get(ref.key)?.attemptID ?? null,
+        ]),
+      ),
     [],
     { equals: sameList },
   )
   const perSession = createMemo(
     mapArray(keys, (key) => {
-      const [sessionID, attemptID] = key.split("\u0000") as [string, string]
-      const one = { ...base, sessionID }
+      const [id, sessionID, owner, attemptID] = JSON.parse(key) as [
+        string,
+        string,
+        string | null,
+        string | null,
+      ]
+      const one = { ...base, sessionID, ownerDirectory: owner ?? undefined }
       const streams: SessionStreams = {
-        sessionID,
+        sessionID: id,
         native: createStream(source.transport, radarRefs.nativeCalls, () => ({
           filter: one,
           order: "recent",
@@ -152,11 +194,15 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
         })),
       }
       if (attemptID) {
-        streams.calls = createStream(source.transport, liveHistoryRef, () => ({
-          filter: { ...one, attemptID, toolsOnly: true },
-          order: "recent",
-          window: CALLS_WINDOW,
-        }))
+        streams.calls = createStream(
+          source.transport,
+          source.scope ? liveHistoryRef : radarHistoryRef,
+          () => ({
+            filter: { ...one, attemptID, toolsOnly: true },
+            order: "recent",
+            window: CALLS_WINDOW,
+          }),
+        )
       }
       return streams
     }),
@@ -172,31 +218,48 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
     { equals: sameList },
   )
   const own = createMemo(
-    mapArray(outside, (sessionID) => ({
-      sessionID,
-      stream: createStream(source.transport, radarRefs.sessions, () => ({
-        filter: { ...base, sessionID },
-        order: "recent",
-        window: SESSIONS_WINDOW,
-      })),
-    })),
+    mapArray(outside, (key) => {
+      const ref = attempts().get(key)!.ref
+      return {
+        ref,
+        stream: createStream(source.transport, radarRefs.sessions, () => ({
+          filter: {
+            ...base,
+            sessionID: ref.sessionID,
+            ownerDirectory: ref.ownerDirectory,
+            exactSession: true,
+          },
+          order: "recent",
+          window: 1,
+        })),
+      }
+    }),
   )
   /** Every session the Monitor reads: their stored transcript read state says what is final. */
-  const listed = createMemo(
-    () =>
-      keys()
-        .map((key) => key.split("\u0000")[0]!)
-        .toSorted(),
-    [],
-    {
-      equals: sameList,
-    },
-  )
-  const transcripts = createStream(source.transport, radarFlowRefs.transcripts, () => ({
-    filter: { ...base, sessionIDs: listed() },
-    order: "key",
-    window: Math.max(1, listed().length),
-  }))
+  const transcriptKeys = createMemo(() => listed().map((ref) => ref.key), [], { equals: sameList })
+  const transcripts = createStream(source.transport, radarFlowRefs.transcripts, () => {
+    const ids = transcriptKeys()
+    const refs = new Map(untrack(listed).map((ref) => [ref.key, ref]))
+    return {
+      filter: {
+        ...base,
+        sessionIDs: ids.map((key) => refs.get(key)!.sessionID),
+        ...(qualify
+          ? {
+              owners: ids.map(
+                (key) =>
+                  [
+                    refs.get(key)!.ownerDirectory ?? source.projectDirectory,
+                    refs.get(key)!.sessionID,
+                  ] as const,
+              ),
+            }
+          : {}),
+      },
+      order: "key",
+      window: Math.max(1, ids.length),
+    }
+  })
 
   const streams = () => [
     sessions,
@@ -232,35 +295,25 @@ function createMonitorStreams(source: MonitorSource): Accessor<RadarMonitorData>
         connection,
         selectedSessionID: null,
       }
-    const activity = monitorActivity(transcripts, listed(), activityStreams())
-    const calls = new Map<string, readonly StreamRow[]>()
-    const nativeCalls = new Map<string, readonly StreamRow[]>()
-    const steps = new Map<string, readonly StreamRow[]>()
-    const extra: StreamRow[] = []
-    for (const item of perSession()) {
-      nativeCalls.set(item.sessionID, rowsOf(item.native))
-      if (item.calls) calls.set(item.sessionID, rowsOf(item.calls))
-      steps.set(item.sessionID, rowsOf(item.steps))
-    }
-    for (const item of own()) {
-      const row = rowsOf(item.stream).find((value) => value.session_id === item.sessionID)
-      if (row) extra.push(row)
-    }
+    const activity = monitorActivity(transcripts, transcriptKeys(), activityStreams(), qualify)
     const now = Date.now()
     return {
       key: source.key,
       live: assembleLive({
-        scope: source.scope,
+        scope: source.scope ?? { kind: source.allProjects ? "all" : "project" },
         projectDirectory: source.projectDirectory,
         now,
         includeUnmanagedSessions: source.includeUnmanagedSessions,
-        sessions: [...sessions.items().map(asRow), ...extra],
-        assignments: assignments.items().map(asRow),
-        ...(scheduler.items()[0] ? { scheduler: asRow(scheduler.items()[0]) } : {}),
-        ...(workload.items()[0] ? { workload: asRow(workload.items()[0]) } : {}),
-        calls,
-        nativeCalls,
-        steps,
+        qualifySessions: qualify,
+        sessions: [...rowsOf(sessions), ...supplementalSessions(own())],
+        assignments: rowsOf(assignments),
+        ...(!source.allProjects && scheduler.items()[0]
+          ? { scheduler: asRow(scheduler.items()[0]) }
+          : {}),
+        ...(!source.allProjects && workload.items()[0]
+          ? { workload: asRow(workload.items()[0]) }
+          : {}),
+        ...collectActivity(perSession()),
         ...activity,
       }),
       asOf: now,

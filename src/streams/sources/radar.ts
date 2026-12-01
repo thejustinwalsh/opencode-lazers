@@ -24,6 +24,7 @@ import {
 } from "./radar-ref.ts"
 import { assertOwnOrChild } from "./radar-flow.ts"
 import { projectFilter } from "./project-filter.ts"
+import { radarOwnerDirectories } from "../../radar/session-identity.ts"
 
 /**
  * The Radar's sources, over stored rows only (`.agents/plans/panel-streams.md`, Panel 1): active
@@ -37,10 +38,7 @@ import { projectFilter } from "./project-filter.ts"
  * session's attempt and calls only (`liveAttempt`'s equality, `live-store.ts`); the group,
  * workload and lifecycle reads were project-wide in a session view before and stay so.
  */
-async function scoped<F extends { scope?: RadarScope; projectDirectory: string }>(
-  input: F,
-  context: StreamContext,
-): Promise<F> {
+async function scoped<F extends RadarProjectFilter>(input: F, context: StreamContext): Promise<F> {
   const directories = operatorDirectories(context)
   if (directories) {
     const {
@@ -52,7 +50,7 @@ async function scoped<F extends { scope?: RadarScope; projectDirectory: string }
     return {
       ...rest,
       projectDirectory: context.projectDirectory,
-      projectDirectories: directories,
+      projectDirectories: radarOwnerDirectories(directories, input.ownerDirectory),
     } as unknown as F
   }
   const scope = input.scope

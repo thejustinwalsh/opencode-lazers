@@ -350,7 +350,10 @@ function rowsOf(data: RadarData, open: Open, ids: RadarIds): DemoRow[] {
     const one = filter.sessionID
     return one === undefined
       ? all
-      : all.filter((row) => row.session_id === one || row.parent_session_id === one)
+      : all.filter(
+          (row) =>
+            row.session_id === one || (!filter.exactSession && row.parent_session_id === one),
+        )
   }
   if (open.source === RADAR_SOURCES.assignments)
     return data.workers
