@@ -1,7 +1,4 @@
-import { existsSync, lstatSync, readdirSync } from "node:fs"
 import type { Stats } from "node:fs"
-import { dirname, join } from "node:path"
-import { spawnSync } from "node:child_process"
 import { stageCandidateDependencies } from "./dependency-staging.ts"
 import type { RetainedCheckProfile, RetainedDependencyInstaller } from "./isolation.ts"
 

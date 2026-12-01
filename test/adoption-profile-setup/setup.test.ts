@@ -327,6 +327,10 @@ test("adoption continues after a task check changes ignored installed dependenci
     )) as { adoptionID: string }
     await waitForAdoptionState(f, adoption.adoptionID, "accepted")
     const row = f.store.adoption(adoption.adoptionID)!
+    const taskWorkspace = row.task_workspace
+    if (taskWorkspace === null) throw new Error("Adoption task workspace was not persisted")
+    const combinedWorkspace = row.combined_workspace
+    if (combinedWorkspace === null) throw new Error("Adoption combined workspace was not persisted")
     const checks = ["task", "combined"].flatMap((phase) =>
       f.store.adoptionChecks(adoption.adoptionID, phase as "task" | "combined"),
     )
@@ -336,19 +340,19 @@ test("adoption continues after a task check changes ignored installed dependenci
       ["combined-check", 0],
     ])
     expect(checks.map((check) => check.workspace)).toEqual([
-      row.task_workspace,
-      row.task_workspace,
-      row.combined_workspace,
+      taskWorkspace,
+      taskWorkspace,
+      combinedWorkspace,
     ])
     const setups = f.store
       .effects(f.planID)
       .filter((effect) => effect.kind === "adoption-profile-setup")
     expect(setups.map((effect) => effect.state)).toEqual(["completed", "completed"])
     expect(setups.map((effect) => JSON.parse(effect.payload).workspace)).toEqual([
-      row.task_workspace,
-      row.combined_workspace,
+      taskWorkspace,
+      combinedWorkspace,
     ])
-    expect(installs).toEqual([row.task_workspace, row.combined_workspace])
+    expect(installs).toEqual([taskWorkspace, combinedWorkspace])
   } finally {
     await f.runtime.stop()
   }
@@ -400,7 +404,9 @@ test("a missing dependency is reported by the authored check without reinstall o
     ])
     expect(JSON.parse(checks[1]!.receipt!).exitCode).not.toBe(0)
     expect(f.store.plan(f.planID)?.reason).toContain("Task verification command failed")
-    expect(installs).toEqual([f.store.adoption(adoption.adoptionID)!.task_workspace])
+    const taskWorkspace = f.store.adoption(adoption.adoptionID)!.task_workspace
+    if (taskWorkspace === null) throw new Error("Adoption task workspace was not persisted")
+    expect(installs).toEqual([taskWorkspace])
     expect(
       f.store.effects(f.planID).filter((effect) => effect.kind === "adoption-profile-setup"),
     ).toHaveLength(1)
