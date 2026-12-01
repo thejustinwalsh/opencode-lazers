@@ -296,11 +296,13 @@ export function ReviewCodeView(props: {
       () => props.items,
       (items) => {
         if (!view) return
+        const anchor = captureAnchor()
         currentItems.clear()
         for (const item of items) currentItems.set(item.id, item)
         dropHeaders(new Set(items.map((item) => item.id)))
         view.setItems(items)
         view.render(true)
+        if (!pendingTarget) restoreAnchor(anchor, items)
       },
       { defer: true },
     ),
@@ -365,8 +367,21 @@ export function ReviewCodeView(props: {
       () => [props.mode, props.split, props.wrap] as const,
       () => {
         if (!view) return
+        const anchor = captureAnchor()
+        const line = host && visibleLine(host, view.getRenderedItems())
         view.setOptions(options())
         view.render(true)
+        if (pendingTarget) return
+        if (line)
+          scrollTo({
+            type: "line",
+            id: line.itemID,
+            lineNumber: line.line,
+            side: line.side,
+            align: "start",
+            offset: line.offset - FILE_HEADER_HEIGHT,
+          })
+        else restoreAnchor(anchor, untrack(() => props.items))
       },
       { defer: true },
     ),
