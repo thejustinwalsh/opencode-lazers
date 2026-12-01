@@ -37,6 +37,42 @@ import {
 
 useRuntimeFixtureCleanup()
 
+test("a worker awaiting native placement leaves another worker's checks runnable", async () => {
+  const f = fixture({
+    delayed: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  const next = f.createTask("b", "b.txt")
+  const placingPlan = f.store.submit(
+    { ...f.inputFor([next], { requestID: "pending-placement" }), priority: 1 },
+    "owner",
+  ).planID
+  let placementPending = true
+  f.host.prepareWorkerAgent = async ({ attemptID }) => {
+    return (
+      !placementPending ||
+      !f.store.attempts(placingPlan).some((attempt) => attempt.id === attemptID)
+    )
+  }
+  await runPlan(f)
+  await runPlan(f, placingPlan, "run-pending-placement")
+  await f.runtime.tick()
+  const [working] = f.store.attempts(f.receipt.planID)
+  const [placing] = f.store.attempts(placingPlan)
+  expect(working!.state).toBe("running")
+  expect(placing!.state).toBe("preparing")
+  expect(f.store.effects(placingPlan).some((effect) => effect.kind === "prompt")).toBe(false)
+
+  f.completeWorker(working!.session_id)
+  await settleVerification(f.runtime)
+  expect(f.store.attempts(f.receipt.planID)[0]?.state).toBe("accepted")
+  expect(f.store.attempts(placingPlan)[0]?.state).toBe("preparing")
+
+  placementPending = false
+  await f.runtime.tick()
+  expect(f.store.attempts(placingPlan)[0]).toMatchObject({ id: placing!.id, state: "running" })
+})
+
 test("real Git worktrees execute a dependency graph, verify combined content and retain origin", async () => {
   const f = fixture()
   expect(f.store.submit(f.input, "owner")).toEqual(f.receipt)

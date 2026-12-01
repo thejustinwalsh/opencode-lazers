@@ -71,7 +71,8 @@ export type TaskRowPresentation = {
 type Activity = Pick<
   CurrentTaskActivity,
   "waiting" | "holdReason" | "pendingInput" | "pendingPermissions" | "pendingForms"
->
+> &
+  Partial<Pick<CurrentTaskActivity, "foreground" | "outcome">>
 
 const terminal = new Set(["accepted", "incorporated", "failed", "exhausted", "cancelled"])
 
@@ -178,7 +179,11 @@ export function taskRowPresentation(
   }
   switch (status) {
     case "running":
-      return state("running", "ring-progress", "Running")
+      if (activity?.foreground === "active") return state("running", "ring-progress", "Running")
+      if (activity?.foreground === "inactive" && activity.outcome === "succeeded")
+        return state("scheduled", "ring-clock", "Checks pending")
+      if (activity?.foreground === "inactive") return state("scheduled", "ring-clock", "Idle")
+      return state("scheduled", "ring-clock", "Assigned")
     case "verifying":
       return state("running", "ring-progress", "Verifying")
     case "ready":

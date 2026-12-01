@@ -226,14 +226,14 @@ export interface RunnerHost {
     sessionID: string
     workspace: string
   }): Promise<void>
-  /** Place an exact custom worker and check the effective location definition before prompt intent. */
+  /** Place the assigned worker before prompt intent. False means the native move is pending. */
   prepareWorkerAgent?(input: {
     sessionID: string
     directory: string
     attemptID: string
     model: ModelPolicy
     moveIfNeeded: boolean
-  }): Promise<void>
+  }): Promise<boolean | void>
   prompt(input: {
     sessionID: string
     id: string
