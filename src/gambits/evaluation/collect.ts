@@ -5,6 +5,11 @@ import { deliveryPage } from "../delivery/records.ts"
 import type { DeliveryReceipt } from "../delivery/contract.ts"
 import type { Observation } from "./contract.ts"
 import { evaluateIn, observeIn } from "./records.ts"
+import type { ManagedUsageIndexReader } from "../../models/managed-usage-valuation.ts"
+import { refreshBuilderSources, refreshWorkSources } from "./accounting-sources.ts"
+import { refreshBuilderReportSources, refreshWorkerReportSources } from "./accounting-reports.ts"
+import { collectedEconomics } from "./accounting.ts"
+import { ensureTranscriptMetaSchema } from "../../transcript-meta/schema.ts"
 
 type Evidence = ReturnType<typeof deliveryEvidence>
 
@@ -51,6 +56,7 @@ function observationContext(
   return fingerprint({
     project: receipt.projectKey,
     candidate: receipt.candidateID,
+    workspace: receipt.workspace,
     applicability: receipt.applicability,
     route: receipt.route,
     trigger: receipt.trigger,
@@ -97,7 +103,8 @@ function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): O
     Boolean(base && receipt.sourceRevision && task),
   )
   const outcome = outcomeOf(evidence)
-  const facts = {
+  const economics = repository.read((db) => collectedEconomics(db, receipt, outcome))
+  const nativeFacts = {
     candidateID: receipt.candidateID,
     // One task/revision is the experimental unit, never one repair/check/attempt.
     unitID: `${receipt.taskID}:${receipt.taskRevision}`,
@@ -107,10 +114,21 @@ function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): O
     outcome,
     // Lexical non-observation is not proof that a pitfall executed without recurrence.
     recurrence: evidence.checks.some((check) => check.targetFailure === "observed") ? true : null,
-    // Native cumulative token snapshots and elapsed time are not full-net monetary
-    // or active-effort coverage. Do not fabricate components or amortization.
-    money: null,
-    effort: null,
+  }
+  const facts = {
+    ...nativeFacts,
+    // Maintenance must not treat its own newly allocated fee as new research
+    // evidence. Ordinary delivery/outcome corrections still change this identity.
+    reviewSource: fingerprint(
+      JSON.parse(
+        JSON.stringify({
+          nativeFacts,
+          evidence,
+          workSource: economics.accounting.workSourceKey,
+        }),
+      ),
+    ),
+    ...economics,
   }
   return { ...facts, source: fingerprint(JSON.parse(JSON.stringify({ facts, evidence }))) }
 }
@@ -118,7 +136,21 @@ function observationFor(repository: TaskRepository, receipt: DeliveryReceipt): O
 /** One bounded reconciliation slice per existing service tick. Cycling re-reads late
  * corrections, including those on previously accepted tasks; no second outcome owner.
  */
-export function reconcileEvaluation(repository: TaskRepository, projectKey: string, at: number) {
+export async function reconcileEvaluation(
+  repository: TaskRepository,
+  projectKey: string,
+  at: number,
+  readIndex: ManagedUsageIndexReader = async () => ({
+    index: {
+      indexID: "unavailable-internal-index",
+      retrievedAt: "1970-01-01T00:00:00.000Z",
+      pins: [],
+    },
+    freshness: "unknown",
+  }),
+  signal: AbortSignal = new AbortController().signal,
+) {
+  ensureTranscriptMetaSchema(repository)
   const after = repository.read(
     (db) =>
       db
@@ -128,6 +160,16 @@ export function reconcileEvaluation(repository: TaskRepository, projectKey: stri
         .get(projectKey)?.delivery_after ?? 0,
   )
   const page = deliveryPage(repository, projectKey, { after })
+  // Native measurement and Models valuation may await; never hold the evaluation
+  // write transaction across host/price reads. The existing tick owns this work.
+  if (page.length) {
+    await refreshBuilderSources(repository, projectKey, readIndex, signal, at)
+    await refreshBuilderReportSources(repository, projectKey, readIndex, signal, at)
+    for (const taskID of new Set(page.map(({ receipt }) => receipt.taskID))) {
+      await refreshWorkSources(repository, projectKey, taskID, readIndex, signal, at)
+      await refreshWorkerReportSources(repository, projectKey, taskID, readIndex, signal, at)
+    }
+  }
   let changed = false
   repository.atomic((db) => {
     const touched = new Map<string, Set<string>>()
@@ -151,7 +193,8 @@ export function reconcileEvaluation(repository: TaskRepository, projectKey: stri
       for (const context of contexts) evaluateIn(db, candidate, context, at)
     db.query(
       `INSERT INTO gambit_evaluation_cursor(project_key,delivery_after) VALUES(?,?)
-      ON CONFLICT(project_key) DO UPDATE SET delivery_after=excluded.delivery_after`,
+      ON CONFLICT(project_key) DO UPDATE SET delivery_after=excluded.delivery_after
+      WHERE gambit_evaluation_cursor.delivery_after IS NOT excluded.delivery_after`,
     ).run(projectKey, page.length === 100 ? page.at(-1)!.sequence : 0)
   })
   return changed
@@ -168,7 +211,7 @@ export function reviewDataKey(
   return repository.read((db) => {
     const watermark = db
       .query<{ sequence: number }, [string]>(
-        `SELECT COALESCE(MAX(f.sequence),0) AS sequence FROM gambit_observation_facts f
+        `SELECT COALESCE(MAX(f.sequence),0) AS sequence FROM gambit_observation_review_current f
        JOIN gambit_candidates c ON c.id=f.candidate_id WHERE c.project_key=?`,
       )
       .get(projectKey)!.sequence
@@ -178,6 +221,11 @@ export function reviewDataKey(
        JOIN gambit_candidates c ON c.id=r.candidate_id WHERE c.project_key=?`,
       )
       .get(projectKey)!.count
-    return fingerprint({ inventoryHash, watermark, regression })
+    const retired = db
+      .query<{ count: number }, [string]>(
+        "SELECT COUNT(*) AS count FROM gambit_candidates WHERE project_key=? AND state='retired'",
+      )
+      .get(projectKey)!.count
+    return fingerprint({ inventoryHash, watermark, regression, retired })
   })
 }

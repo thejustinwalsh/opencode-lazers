@@ -42,6 +42,19 @@ export function observeIn(db: Database, raw: Observation, at: number) {
     `INSERT INTO gambit_observation_current(candidate_id,unit_id,sequence)
     VALUES(?,?,?) ON CONFLICT(candidate_id,unit_id) DO UPDATE SET sequence=excluded.sequence`,
   ).run(fact.candidateID, fact.unitID, sequence.sequence)
+  db.query(
+    `INSERT INTO gambit_observation_review_current(candidate_id,unit_id,source_key,sequence)
+    VALUES(?,?,?,?) ON CONFLICT(candidate_id,unit_id) DO UPDATE SET
+    source_key=excluded.source_key,sequence=excluded.sequence
+    WHERE gambit_observation_review_current.source_key IS NOT excluded.source_key`,
+  ).run(fact.candidateID, fact.unitID, fact.reviewSource ?? fact.source, sequence.sequence)
+  if (fact.accounting)
+    db.query(
+      `INSERT INTO gambit_observation_accounting(observation_sequence,source_sequence)
+      SELECT ?,s.sequence FROM gambit_economic_current c
+      JOIN gambit_economic_sources s ON s.sequence=c.sequence
+      WHERE c.project_key=? AND (s.task_id=? OR s.task_id IS NULL)`,
+    ).run(sequence.sequence, fact.accounting.projectKey, fact.accounting.taskID)
   return true
 }
 
@@ -58,10 +71,16 @@ function armsIn(db: Database, candidateID: string, context: string) {
       COUNT(json_extract(f.fact_json,'$.recurrence')) AS recurrenceKnown,
       COUNT(json_extract(f.fact_json,'$.moneyTotal')) AS moneyKnown,
       SUM(json_extract(f.fact_json,'$.moneyTotal')) AS moneyTotal,
-      MAX(json_extract(f.fact_json,'$.money.upperBound')) AS moneyMax,
+      MAX(json_extract(f.fact_json,'$.moneyTotal')) AS moneyMax,
+      SUM(json_extract(f.fact_json,'$.moneyTotal')*json_extract(f.fact_json,'$.moneyTotal')) AS moneySquares,
+      SUM(CASE WHEN json_extract(f.fact_json,'$.outcome')='success' THEN json_extract(f.fact_json,'$.moneyTotal') ELSE 0 END) AS moneySuccessTotal,
       COUNT(json_extract(f.fact_json,'$.effortTotal')) AS effortKnown,
       SUM(json_extract(f.fact_json,'$.effortTotal')) AS effortTotal,
-      MAX(json_extract(f.fact_json,'$.effort.upperBound')) AS effortMax
+      MAX(json_extract(f.fact_json,'$.effortTotal')) AS effortMax,
+      SUM(json_extract(f.fact_json,'$.effortTotal')*json_extract(f.fact_json,'$.effortTotal')) AS effortSquares,
+      SUM(CASE WHEN json_extract(f.fact_json,'$.outcome')='success' THEN json_extract(f.fact_json,'$.effortTotal') ELSE 0 END) AS effortSuccessTotal
+      ,COUNT(DISTINCT json_extract(f.fact_json,'$.accounting.cohortKey')) AS cohortVersions
+      ,MIN(json_extract(f.fact_json,'$.accounting.cohortKey')) AS cohortKey
      FROM gambit_observation_current c JOIN gambit_observation_facts f ON f.sequence=c.sequence
      WHERE c.candidate_id=? AND f.context=? GROUP BY arm LIMIT 2`,
     )
@@ -70,6 +89,25 @@ function armsIn(db: Database, candidateID: string, context: string) {
   for (const row of rows) {
     const arm = arms[row.arm as keyof typeof arms]
     for (const key of Object.keys(arm) as Array<keyof Arm>) arm[key] = Number(row[key] ?? 0)
+    if (Number(row.cohortVersions) > 1) {
+      arm.moneyKnown = 0
+      arm.effortKnown = 0
+    }
+  }
+  if (new Set(rows.map((row) => row.cohortKey)).size > 1) {
+    arms.with.moneyKnown = arms.with.effortKnown = 0
+    arms.without.moneyKnown = arms.without.effortKnown = 0
+  }
+  const unread = db
+    .query<{ missing: number }, [string]>(
+      `SELECT EXISTS(SELECT 1 FROM gambit_deliveries d WHERE d.candidate_id=?
+      AND NOT EXISTS(SELECT 1 FROM gambit_observation_current c
+        WHERE c.candidate_id=d.candidate_id AND c.unit_id=d.task_id||':'||d.task_revision)) AS missing`,
+    )
+    .get(candidateID)!.missing
+  if (unread) {
+    arms.with.moneyKnown = arms.with.effortKnown = 0
+    arms.without.moneyKnown = arms.without.effortKnown = 0
   }
   return arms
 }
@@ -116,7 +154,7 @@ export function evaluateIn(db: Database, candidateID: string, context: string, a
       ? "retired"
       : ["improving", "cost-only", "effort-only"].includes(summary.decision)
         ? "active"
-        : candidate.state
+        : "candidate"
   // A late correction can retire an active revision; a retired revision never revives.
   const next =
     candidate.state === "retired" || target === candidate.state

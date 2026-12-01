@@ -17,8 +17,19 @@ export function installEvaluationSchema(db: Database) {
       sequence INTEGER NOT NULL REFERENCES gambit_observation_facts(sequence),
       PRIMARY KEY(candidate_id,unit_id)
     );
+    CREATE TABLE IF NOT EXISTS gambit_observation_review_current (
+      candidate_id TEXT NOT NULL, unit_id TEXT NOT NULL, source_key TEXT NOT NULL,
+      sequence INTEGER NOT NULL REFERENCES gambit_observation_facts(sequence),
+      PRIMARY KEY(candidate_id,unit_id)
+    );
+    INSERT INTO gambit_observation_review_current(candidate_id,unit_id,source_key,sequence)
+      SELECT f.candidate_id,f.unit_id,COALESCE(json_extract(f.fact_json,'$.reviewSource'),f.source),f.sequence
+      FROM gambit_observation_current c JOIN gambit_observation_facts f ON f.sequence=c.sequence
+      WHERE true ON CONFLICT(candidate_id,unit_id) DO NOTHING;
     CREATE INDEX IF NOT EXISTS gambit_observation_candidate
       ON gambit_observation_facts(candidate_id,context,sequence);
+    CREATE INDEX IF NOT EXISTS gambit_observation_unit
+      ON gambit_observation_facts(candidate_id,unit_id,sequence);
     CREATE TABLE IF NOT EXISTS gambit_evaluations (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       candidate_id TEXT NOT NULL REFERENCES gambit_candidates(id),
@@ -54,6 +65,34 @@ export function installEvaluationSchema(db: Database) {
       created_at INTEGER NOT NULL,
       PRIMARY KEY(candidate_id,evidence_id)
     );
+    CREATE TABLE IF NOT EXISTS gambit_economic_sources (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_key TEXT NOT NULL UNIQUE,
+      project_key TEXT NOT NULL,
+      operation_key TEXT NOT NULL,
+      task_id TEXT,
+      category TEXT NOT NULL CHECK(category IN ('work','initialization','review')),
+      money REAL,
+      effort REAL,
+      source_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS gambit_economic_current (
+      project_key TEXT NOT NULL, operation_key TEXT NOT NULL,
+      sequence INTEGER NOT NULL REFERENCES gambit_economic_sources(sequence),
+      PRIMARY KEY(project_key,operation_key)
+    );
+    CREATE INDEX IF NOT EXISTS gambit_economic_sources_task
+      ON gambit_economic_sources(project_key,task_id,category,sequence);
+    CREATE INDEX IF NOT EXISTS gambit_economic_current_source
+      ON gambit_economic_current(sequence);
+    CREATE TABLE IF NOT EXISTS gambit_observation_accounting (
+      observation_sequence INTEGER NOT NULL REFERENCES gambit_observation_facts(sequence),
+      source_sequence INTEGER NOT NULL REFERENCES gambit_economic_sources(sequence),
+      PRIMARY KEY(observation_sequence,source_sequence)
+    );
+    CREATE INDEX IF NOT EXISTS gambit_observation_accounting_source
+      ON gambit_observation_accounting(source_sequence,observation_sequence);
   `)
   for (const table of [
     "gambit_observation_facts",
@@ -61,6 +100,8 @@ export function installEvaluationSchema(db: Database) {
     "gambit_evaluation_sources",
     "gambit_review_inputs",
     "gambit_regressions",
+    "gambit_economic_sources",
+    "gambit_observation_accounting",
   ]) {
     for (const operation of ["UPDATE", "DELETE"])
       db.exec(`CREATE TRIGGER IF NOT EXISTS ${table}_immutable_${operation}

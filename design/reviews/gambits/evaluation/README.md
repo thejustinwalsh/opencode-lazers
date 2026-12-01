@@ -20,7 +20,13 @@ current source revision/hash, acceptance, checks and constraints. Worktree overl
 with different source identities do not pool. The frozen orientation map and source
 selection authority are unchanged.
 
-### Deterministic estimator: `gambit-benefit/beta-net-v1`
+### Deterministic estimator: `gambit-benefit/beta-log-ratio-v2`
+
+V2 follows the explicit user clarification: automatically compare complete,
+exclusively attributable ordinary runs under recorded assumptions. It replaces
+V1's unavailable physical-bound premise, not the quality/non-inferiority rule.
+No bounded experiment, budget gate, paid experiment or extra provider access is
+introduced. Historical V1 facts/evaluations remain immutable.
 
 For each matched context, independent correctness priors are `Beta(1,1)`.
 Success means accepted/incorporated with settled passing checks and no subsequent
@@ -42,7 +48,7 @@ P(abs(delta) < .05) >= .95 => correctness equivalence (not economic equivalence)
 
 `posterior.ts` integrates `BetaPDF(t) * BetaCDF(t-margin)` deterministically:
 integer log-factorials, incomplete-beta continued fraction (200 iterations,
-relative tolerance `3e-14`), midpoint quadrature doubled from 512 to 16384 cells.
+relative tolerance `3e-14`), midpoint quadrature doubled from 512 to 131072 cells.
 Two consecutive estimates must agree within `1e-7`, and integrated treatment
 mass must agree with its CDF within `1e-6`. Unsupported counts (>100,000 for any
 success/failure count), failed numerics and narrow unresolved endpoint posteriors
@@ -72,33 +78,78 @@ net per experimental unit =
 mean net per accepted unit = sum(net for ALL units) / successes
 ```
 
-The recorded basis must cover the entire comparison, including unsuccessful
-work and overhead. Initialization allocation must cover its full measured cost
-across the observed amortization cohort, not hypothetical future successes.
-Null components/basis and exceeded predeclared bounds are incomplete, never zero.
+The recorded basis covers unsuccessful work and all recorded Builder runs,
+including failed/retried and unchanged-review runs. Every observed exposed task
+unit, including failed/pending/censored units, shares initialization/review
+overhead equally; if a task exposes multiple candidates its share is divided
+between those candidates. No future task receives an allocation. Delivery context
+is already in actual worker calls/spans; research and revision are already in
+Builder initialization/review calls. Those included components are not charged
+twice. Missing components remain null, never zero.
 
-For each metric, unit totals are bounded by an explicitly recorded **ex ante**
-physical bound `B`, not the observed sample maximum. For arm size `n`, use
-`r = sqrt(log(8/.05)/(2*n))`. Simultaneous 95% Hoeffding intervals cover the four
-means (net and success in two arms). Ratio bounds divide cost bounds by the
-opposite positive success bound. Promote cost-only (otherwise effort-only) only
-with correctness non-inferiority and:
+Native child completion notices can wake paid Architect generations. Entire
+report-only parent histories are qualified against saved child bindings and
+native `metadata.source=subagent/childID`: worker reports belong to that task;
+Builder reports enter shared overhead once. Ordinary user input, unrelated
+children, a missing report or pending native work makes that parent unresolved.
+No timestamp boundary or partial shared-session allocation is inferred.
+
+For each arm and metric let `X` be full allocated net cost/active elapsed effort,
+and `Y` be acceptance (0/1). The deterministic delta-method interval uses:
 
 ```text
-treatment upper net/accepted < .95 * control lower net/accepted
+R = sum(X) / sum(Y)
+Vlog = sum((X - R*Y)^2) / ((n-1) * n * mean(X)^2)
+L = log(Rt / Rc)
+SE = sqrt(Vlog_t + Vlog_c)
+[lower, upper] = exp(L +/- 1.959963984540054 * SE)
+
+upper < .95 => supported economic improvement
+lower >= .95 => rules out improvement beyond the practical threshold
 ```
 
-No-benefit retirement requires correctness equivalence **and** both fully covered
-net metrics ruling out practical improvement:
-`treatment lower >= .95 * control upper`. Merely failing a benefit threshold
-is not proof of no benefit. Unknown economics therefore cannot cause ineffective
-retirement. Quality improvement can qualify independently of an unknown price;
-the unknown price is still reported as null.
+This is an **asymptotic, model-dependent 95% normal interval**, not a bounded or
+distribution-free guarantee. Assumptions: independent task/revision clusters,
+exchangeable work within the exact context, finite second moments and adequate
+normal approximation at the observed sample size; accrued shared overhead is
+conditioned on its measured value. At least 30 complete units and 20 accepted
+units per arm are required. An observed unit contributing over 10% of an arm's
+total, invalid/nonfinite moments, zero denominators and incomplete/mixed cohorts
+remain unresolved. No clipping, sample maximum used as a bound, or deletion of
+overruns is permitted. The legacy optional `upperBound` field is read-compatible
+but is not a V2 requirement.
+
+Cost-only (otherwise effort-only) promotion also requires correctness
+non-inferiority. No-benefit retirement requires correctness equivalence and both
+fully covered metrics ruling out practical improvement. Unknown economics cannot
+prove no benefit. Quality improvement may qualify without a price; its missing
+price remains null. These are separate conditional tests, not a claim of
+simultaneous distribution-free confidence across all decisions.
+
+### Production measurement chain
+
+```text
+saved owner creation/input receipt + ordinary native messages + terminal totals
+  -> existing transcript fold (privacy-safe five-category/span metadata)
+  -> Managed Usage: exclusive creation-owned operation qualification
+  -> Models: existing category/quote/decimal valuation
+  -> Trajectory: measured per-session span union, including runner checks
+  -> Gambits: disjoint observed-cohort allocation
+  -> immutable accounting sources -> observation facts -> evaluator -> XState
+```
+
+Asynchronous pricing occurs before the evaluation write transaction. The source
+projection retains exact native metadata, selected price pins and allocation
+identity; observations link those immutable versions. Repricing, late usage,
+new maintenance costs and observed-cohort growth append facts and evaluations.
+Mixed cohort versions or unread assignments cannot qualify economics while the
+100-receipt reconciliation cursor catches up.
 
 ### Lifecycle and rewrites
 
 Promotion: candidate -> active. Harm/no benefit: candidate/active -> retired.
-Unresolved: no eligibility change. Retirement never revives an older revision,
+Corrected/unresolved support retracts active eligibility to candidate through
+XState. Retirement never revives an older revision,
 rewrites an accepted task, retracts already delivered instructions or deletes
 evidence. New applicability/action revisions start as candidates with no inherited
 posterior. A Builder rewrite identical to the latest action/applicability returns
@@ -107,9 +158,10 @@ that original immutable revision, including its retired status.
 Review snapshots include at most 50 latest candidate summaries/originals, with
 that limit stated to Builder. `lz-read-gambit` exposes paged evaluation summaries
 alongside the original exposure/native evidence. The changed-data key excludes
-Builder replies and review receipts, so an unsuccessful unchanged rewrite cannot
+Builder replies, review receipts and their allocated fees, so an unsuccessful unchanged rewrite cannot
 schedule itself indefinitely. Manual Review now remains an explicit paid action.
 Restart, missing parent, disabled route and failure preserve run receipts.
+Ordinary work-source corrections and retirement still change the review key.
 
 ## Evidence and limits
 
@@ -123,35 +175,34 @@ missing parent and rejected native creation/capacity release.
 Effect SDK with isolated storage and scripted provider transport, no listener or
 paid inference. Its native session/inbox/message/job reads exercise original
 input admission, lost acknowledgement, unprompted restart, cancellation and
-the new rejected-creation/absence settlement. Seven scripted model requests
-remain seven: the rejected creation dispatches no model request. This is native
+the new rejected-creation/absence settlement. Seven child model requests also
+produce four Architect report requests: **eleven** scripted requests in total.
+The rejected creation dispatches no model request. This is native
 mechanical evidence, **not** measured production efficacy or provider availability.
 
-Current native cumulative token snapshots and wall time do not establish complete
-priced net cost or active effort. The production collector intentionally emits
-null economic measurements; **cost/effort-only production promotion is unavailable
-until a complete factual measurement basis exists**. The executable rule is
-exercised with deterministic full-coverage fixtures, not fabricated native costs.
-No positive efficacy or savings are claimed, and no new instrumentation or price
-source authority is invented. Ordinary task dispatch remains independent.
+`production-economics.test.ts` feeds ordinary task/delivery/creation/check receipts
+and native-shaped messages through the actual metadata, Models, collector, SQL and
+eligibility path. It exercises cost-only/effort-only promotion, failed work,
+conserved initialization/review/retry allocation, late overhead retirement,
+missing prices, new observed amortization units and shared/auxiliary/failed-call
+gaps. It does not seed `observeIn` economics. Fixture assignment partitions are
+deliberately selected test cases, not evidence of real efficacy.
 
-The missing producer is not just a shortage of observations:
+The pinned native probe also projects and values an actual owned Builder run's
+two scripted model steps (24 synthetic-quote USD, not a real price/bill), plus all
+four report generations (48 synthetic-quote USD). It verifies the producer fields and ownership mechanics,
+not a live savings experiment.
 
-| Existing measurement source                               | Why it cannot supply a complete net metric                                                                                                                                     |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/models/task-valuation.ts`, `observedUsageEstimate`   | Prices retained worker calls only; explicitly excludes Architect, review, integration and unrecovered usage. An exact retained-call price is not complete historical coverage. |
-| `src/trajectory/effort-compute.ts`, `trajectorySessionOf` | Exposes cumulative token snapshots and the latest busy/idle endpoints, not complete active-work intervals.                                                                     |
-| `src/gambits/host.ts`, `GambitReply`                      | Builder reply accounting has input/output/cache-read tokens, not complete categorized call coverage or a market valuation.                                                     |
-| `src/gambits/delivery/evidence.ts`, `measurement`         | Delivery token estimates and preparation wall time are diagnostic, not disjoint full-cost/active-effort components.                                                            |
-
-The smallest safe extension must give the existing accounting owners complete,
-deduplicated call/active-span coverage linked to each task and Builder input,
-including failed/research/review/revision work. The collector also needs factual
-initialization allocation across observed units and a supported predeclared net
-bound. Incomplete categories, missing prices, absent spans or unsupported bounds
-must remain null. Adding a nullable field or seeding complete fixture observations
-would not supply this producer. The verification repair does not claim to close
-this original production-qualification gap.
+Remaining limits: market inference USD is not a historical invoice or external
+tool-service bill. Assume no unrecorded external inference. Active elapsed effort
+means measured provider/tool execution spans, their per-session union with runner
+checks, and recorded inventory execution spans; it is not CPU time, human labor
+or task wall age. Missing spans stay unknown. Shared/reused input sessions, mixed
+Architect report histories, native
+provider error/retry histories, compaction, unmeasured auxiliary usage or
+unsupported child/tool work cannot supply complete economics. General live-session
+reenrollment remains unavailable; this feature does not bypass that host barrier.
+No production efficacy or savings are claimed. Ordinary dispatch remains independent.
 
 No Desktop reload, installed-plugin qualification or paid experiment was run by
 this worker. Integration/Desktop validation belongs to Architect.

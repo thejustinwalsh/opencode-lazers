@@ -56,6 +56,7 @@ export function writeSignalProject(root: string) {
 
 export async function seedGambits(root: string, repository: TaskRepository, projectKey: string) {
   const gambits = new GambitStore(repository)
+  const startedAt = Date.now()
   const inventory = await scanPackageUsage({
     root,
     source: { include: ["src/**/*.ts"], exclude: [] },
@@ -77,6 +78,7 @@ export async function seedGambits(root: string, repository: TaskRepository, proj
     messageID: "builder-input",
     route: { providerID: "exact", id: "builder" },
     inputHash: "hash",
+    inventorySpan: { startedAt, endedAt: Date.now() },
   })
   const candidateInput = {
     gambitID: "signal-owner",
@@ -175,6 +177,7 @@ export async function fixture() {
     name = "worker",
     agent = "lazers-implementor",
     trialArm: "with" | "without" = "with",
+    parentSession = "owner",
   ) => {
     const attemptID = crypto.randomUUID()
     // Choose an input in the requested deterministic partition. This is delivery
@@ -222,7 +225,7 @@ export async function fixture() {
         verification: validProposal().verification,
         acceptance: validProposal().acceptance,
       },
-      "owner",
+      parentSession,
     )
     runner.move(planID, taskID, "READY")
     runner.move(planID, taskID, "DISPATCH")

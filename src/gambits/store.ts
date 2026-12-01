@@ -451,6 +451,7 @@ export class GambitStore {
     messageID: string
     route: ModelPolicy | null
     inputHash: string
+    inventorySpan?: { startedAt: number; endedAt: number } | null
     at?: number
   }): GambitRun {
     const id = input.id ?? crypto.randomUUID()
@@ -486,7 +487,15 @@ export class GambitStore {
       db.query(
         `INSERT INTO gambit_run_transitions(run_id,from_state,to_state,evidence_json,created_at)
          VALUES(?,NULL,'queued',?,?)`,
-      ).run(id, JSON.stringify({ purpose: input.purpose, inventoryID: input.inventoryID }), at)
+      ).run(
+        id,
+        JSON.stringify({
+          purpose: input.purpose,
+          inventoryID: input.inventoryID,
+          inventorySpan: input.inventorySpan ?? null,
+        }),
+        at,
+      )
     })
     return this.run(id)!
   }

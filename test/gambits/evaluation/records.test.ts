@@ -90,8 +90,12 @@ test("production receipt reconciliation is idempotent, pending/missing native ou
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
   const attempt = await f.taskAndAttempt()
   await f.fetch(attempt)
-  expect(reconcileEvaluation(f.repository, f.projectKey, 1)).toBe(true)
-  expect(reconcileEvaluation(f.repository, f.projectKey, 2)).toBe(false)
+  expect(await reconcileEvaluation(f.repository, f.projectKey, 1)).toBe(true)
+  const changes = () =>
+    f.repository.read((db) => db.query<{ n: number }, []>("SELECT total_changes() AS n").get()!.n)
+  const before = changes()
+  expect(await reconcileEvaluation(f.repository, f.projectKey, 2)).toBe(false)
+  expect(changes()).toBe(before)
   expect(evaluationPage(f.repository, f.candidate.id)).toHaveLength(1)
   expect(evaluationPage(f.repository, f.candidate.id)[0]!.summary).toMatchObject({
     decision: "unresolved",
@@ -164,7 +168,7 @@ test("cycling native outcome joins appends late acceptance/correction facts with
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
   const attempt = await f.taskAndAttempt()
   await f.fetch(attempt)
-  reconcileEvaluation(f.repository, f.projectKey, 1)
+  await reconcileEvaluation(f.repository, f.projectKey, 1)
   const initial = evaluationPage(f.repository, f.candidate.id)
   const at = Date.now() + 10
   f.repository.atomic((db) =>
@@ -194,7 +198,7 @@ test("cycling native outcome joins appends late acceptance/correction facts with
   )
   f.runner.move(attempt.plan_id, attempt.task_id, "VERIFY")
   f.runner.move(attempt.plan_id, attempt.task_id, "ACCEPT")
-  expect(reconcileEvaluation(f.repository, f.projectKey, 2)).toBe(true)
+  expect(await reconcileEvaluation(f.repository, f.projectKey, 2)).toBe(true)
   const current = () =>
     f.repository.read(
       (db) =>
@@ -214,7 +218,7 @@ test("cycling native outcome joins appends late acceptance/correction facts with
       )
       .run(attempt.plan_id, attempt.task_id, at + 2),
   )
-  expect(reconcileEvaluation(f.repository, f.projectKey, 3)).toBe(true)
+  expect(await reconcileEvaluation(f.repository, f.projectKey, 3)).toBe(true)
   expect(JSON.parse(current())).toMatchObject({ outcome: "failure", design: "confounded" })
   expect(evaluationPage(f.repository, f.candidate.id)[0]).toEqual(initial[0]!)
   expect(evaluationPage(f.repository, f.candidate.id)).toHaveLength(3)

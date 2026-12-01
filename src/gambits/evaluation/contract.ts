@@ -1,13 +1,17 @@
 import { z } from "zod"
 
-export const EVALUATOR = "gambit-benefit/beta-net-v1"
+export const EVALUATOR = "gambit-benefit/beta-log-ratio-v2"
 export const POLICY = {
   qualityMargin: 0.05,
   nonInferiorityMargin: 0.05,
   confidence: 0.95,
   minimumPerArm: 20,
   netImprovement: 0.05,
-  economicInterval: "Hoeffding simultaneous four-mean 95% ratio bounds",
+  minimumEconomicPerArm: 30,
+  economicInterval: "delta-method log cost-per-accepted ratio, two-sided 95% normal interval",
+  economicAssumptions:
+    "Independent task/revision clusters; exchangeable matched-context ordinary runs; finite second moments; asymptotic normal ratio estimate, not a bounded or distribution-free guarantee.",
+  maximumUnitShare: 0.1,
   numericalTolerance: 1e-7,
 } as const
 
@@ -23,7 +27,8 @@ const Metric = z.strictObject({
   initialization: z.number().nonnegative().nullable(),
   initializationUnits: z.number().int().positive(),
   basis: z.string().min(1).nullable(),
-  upperBound: z.number().positive(),
+  // Read compatibility only. V2 never requires or infers a whole-unit bound.
+  upperBound: z.number().positive().optional(),
 })
 export const Observation = z.strictObject({
   candidateID: z.string().min(1),
@@ -36,6 +41,19 @@ export const Observation = z.strictObject({
   recurrence: z.boolean().nullable(),
   money: Metric.nullable(),
   effort: Metric.nullable(),
+  reviewSource: z.string().optional(),
+  accounting: z
+    .object({
+      projectKey: z.string(),
+      taskID: z.string(),
+      cohortUnits: z.number().int().nonnegative(),
+      exposedCandidates: z.number().int().positive(),
+      sourceKey: z.string(),
+      workSourceKey: z.string().optional(),
+      cohortKey: z.string(),
+      assumptions: z.string(),
+    })
+    .optional(),
 })
 export type Observation = z.infer<typeof Observation>
 export type Metric = z.infer<typeof Metric>
@@ -50,9 +68,13 @@ export type Arm = {
   moneyKnown: number
   moneyTotal: number
   moneyMax: number
+  moneySquares: number
+  moneySuccessTotal: number
   effortKnown: number
   effortTotal: number
   effortMax: number
+  effortSquares: number
+  effortSuccessTotal: number
 }
 export type EvaluationInput = {
   context: string
@@ -91,12 +113,18 @@ export type EvaluationSummary = z.infer<typeof EvaluationSummary>
 
 export function metricTotal(metric: Metric | null) {
   if (!metric?.basis) return null
-  const { initialization, initializationUnits, basis: _basis, upperBound, ...parts } = metric
+  const {
+    initialization,
+    initializationUnits,
+    basis: _basis,
+    upperBound: _upperBound,
+    ...parts
+  } = metric
   if (initialization === null || Object.values(parts).some((value) => value === null)) return null
   const total =
     Object.values(parts).reduce<number>((sum, value) => sum + (value ?? 0), 0) +
     initialization / initializationUnits
-  return total <= upperBound ? total : null
+  return Number.isFinite(total) ? total : null
 }
 
 // Shared by SQL aggregation and deterministic fixtures.
@@ -112,8 +140,12 @@ export function emptyArm(): Arm {
     moneyKnown: 0,
     moneyTotal: 0,
     moneyMax: 0,
+    moneySquares: 0,
+    moneySuccessTotal: 0,
     effortKnown: 0,
     effortTotal: 0,
     effortMax: 0,
+    effortSquares: 0,
+    effortSuccessTotal: 0,
   }
 }

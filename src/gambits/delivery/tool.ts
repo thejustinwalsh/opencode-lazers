@@ -9,6 +9,7 @@ import { registeredGambitProject } from "./prepare.ts"
 import { deliveryEvidence } from "./evidence.ts"
 import { deliveryPage, lookupPage } from "./records.ts"
 import { reviewEvaluationPage } from "../evaluation/maintenance.ts"
+import { evaluationEvidencePage } from "../evaluation/evidence.ts"
 
 /** Exact originals and paged joined evidence remain readable after retirement and workspace cleanup. */
 export function addGambitReadTool(
@@ -27,6 +28,8 @@ export function addGambitReadTool(
       evidenceAfter: z.number().int().nonnegative().optional(),
       lookupAfter: z.number().int().nonnegative().optional(),
       evaluationAfter: z.number().int().nonnegative().optional(),
+      observationAfter: z.number().int().nonnegative().optional(),
+      accountingAfter: z.number().int().nonnegative().optional(),
     }),
     output: z.unknown(),
     options: { codemode: true, permission: "lz-read-gambit" },
@@ -65,6 +68,13 @@ export function addGambitReadTool(
                 const output = {
                   original: candidate,
                   ...reviewEvaluationPage(repository, candidate.id, input.evaluationAfter),
+                  ...evaluationEvidencePage(
+                    repository,
+                    candidate.id,
+                    task.id,
+                    task.revision,
+                    input,
+                  ),
                   deliveries,
                   nextAfter: page.length === 100 ? page.at(-1)!.sequence : null,
                   lookups,

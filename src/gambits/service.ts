@@ -23,6 +23,7 @@ import {
 import { recordRegression } from "./evaluation/regression.ts"
 import { builderEffectRejected } from "./failure.ts"
 import { gambitBuilderPrompt } from "./builder-prompt.ts"
+import type { ManagedUsageIndexReader } from "../models/managed-usage-valuation.ts"
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const sessionID = () => `ses_${randomUUID()}`
@@ -49,6 +50,7 @@ export type GambitServiceDeps = {
   configuredRoute(): Promise<ModelPolicy | null>
   wake(): void
   now?: () => number
+  readEconomicPrices?: ManagedUsageIndexReader
 }
 
 type Parent = Extract<GambitSessionObservation, { found: true }>
@@ -97,13 +99,14 @@ export class GambitService {
   }
 
   private async inventoryFor(parent: Parent, signal?: AbortSignal) {
+    const startedAt = Date.now()
     const source = await currentRepoMapSource(
       this.deps.repository,
       parent.directory,
       this.deps.projectDirectory,
     )
     const index = this.deps.indexFor(parent.directory)
-    return scanPackageUsage({
+    const inventory = await scanPackageUsage({
       root: parent.directory,
       source: source.source,
       sourceOrigin: source.origin,
@@ -123,6 +126,7 @@ export class GambitService {
           : { content, hash: createHash("sha256").update(content).digest("hex") }
       },
     })
+    return { ...inventory, executionSpan: { startedAt, endedAt: Date.now() } }
   }
 
   private createRun(
@@ -132,6 +136,7 @@ export class GambitService {
     purpose: GambitRunPurpose,
     route: ModelPolicy | null,
     inputHash: string,
+    inventorySpan: { startedAt: number; endedAt: number } | null = { startedAt: 0, endedAt: 0 },
   ) {
     const inventory = this.store.inventory(inventoryID)!
     const input = reviewInput(this.deps.repository, projectKey, inventory.inventoryHash)
@@ -149,6 +154,7 @@ export class GambitService {
             ? gambitBuilderPrompt(inventory.inventory, JSON.stringify(input)).hash
             : inputHash,
         at: this.now(),
+        inventorySpan,
       })
       saveReviewInput(this.deps.repository, run, input)
       return run
@@ -201,7 +207,15 @@ export class GambitService {
       }
     let run: GambitRun
     try {
-      run = this.createRun(parent, projectKey, stored.id, "initialize", route, prompt.hash)
+      run = this.createRun(
+        parent,
+        projectKey,
+        stored.id,
+        "initialize",
+        route,
+        prompt.hash,
+        inventory.executionSpan,
+      )
     } catch (error) {
       const existing = this.store.openRun(projectKey)
       if (existing) return { ok: true, runID: existing.id }
@@ -292,7 +306,15 @@ export class GambitService {
     const prompt = gambitBuilderPrompt(inventory)
     input.signal?.throwIfAborted()
     try {
-      const run = this.createRun(parent, projectKey, stored.id, "review", route, prompt.hash)
+      const run = this.createRun(
+        parent,
+        projectKey,
+        stored.id,
+        "review",
+        route,
+        prompt.hash,
+        inventory.executionSpan,
+      )
       this.store.setSettings(projectKey, {
         parentSessionID: parent.id,
         nextDueAt: settings.reviewInterval === "weekly" ? this.now() + WEEK_MS : null,
@@ -452,7 +474,13 @@ export class GambitService {
     // In-process slices are bounded; errors are advisory and never gate Builder
     // settlement, capacity release, or ordinary runner dispatch.
     try {
-      reconcileEvaluation(this.deps.repository, projectKey, this.now())
+      await reconcileEvaluation(
+        this.deps.repository,
+        projectKey,
+        this.now(),
+        this.deps.readEconomicPrices,
+        this.lifetime.signal,
+      )
     } catch (error) {
       console.warn("Gambit evaluation reconciliation failed", safeError(error))
     }
@@ -564,7 +592,15 @@ export class GambitService {
         const unchanged =
           reviewDataKey(this.deps.repository, projectKey, inventory.inventoryHash) ===
           lastReviewKey(this.deps.repository, projectKey)
-        const run = this.createRun(parent, projectKey, stored.id, "review", route, prompt.hash)
+        const run = this.createRun(
+          parent,
+          projectKey,
+          stored.id,
+          "review",
+          route,
+          prompt.hash,
+          inventory.executionSpan,
+        )
         if (unchanged || packageCount(inventory) === 0) {
           this.store.patchRun(run.id, {
             replyText: "No new evaluation or package-use data; weekly review skipped inference.",
@@ -587,6 +623,7 @@ export class GambitService {
           "review",
           route,
           latest.inventoryHash,
+          null,
         )
         this.store.patchRun(run.id, {
           error: `Weekly inventory refresh failed: ${safeError(error)}`,

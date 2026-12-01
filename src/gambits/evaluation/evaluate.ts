@@ -6,46 +6,7 @@ import {
   type EvaluationSummary,
 } from "./contract.ts"
 import { differenceProbability } from "./posterior.ts"
-
-function netInterval(t: Arm, c: Arm, metric: "money" | "effort") {
-  const tn = t.success + t.failure
-  const cn = c.success + c.failure
-  if (![t, c].every((arm) => completeMetric(arm, metric))) return null
-  // The recorded upper bound is required to be a physical/predeclared bound,
-  // not an observed sample maximum. Production currently has no such producer.
-  const bound = Math.max(t[`${metric}Max`], c[`${metric}Max`])
-  const radius = (n: number) => Math.sqrt(Math.log(8 / (1 - POLICY.confidence)) / (2 * n))
-  const tr = radius(tn)
-  const cr = radius(cn)
-  const ts = t.success / tn
-  const cs = c.success / cn
-  if (ts <= tr || cs <= cr) return null
-  const tm = t[`${metric}Total`] / tn
-  const cm = c[`${metric}Total`] / cn
-  const treatmentUpper = (tm + bound * tr) / (ts - tr)
-  const controlLower = Math.max(0, cm - bound * cr) / Math.min(1, cs + cr)
-  const treatmentLower = Math.max(0, tm - bound * tr) / Math.min(1, ts + tr)
-  const controlUpper = (cm + bound * cr) / (cs - cr)
-  return {
-    treatmentPerAccepted: t[`${metric}Total`] / t.success,
-    controlPerAccepted: c[`${metric}Total`] / c.success,
-    treatmentUpper,
-    controlLower,
-    supportedImprovement: treatmentUpper < controlLower * (1 - POLICY.netImprovement),
-    noPracticalImprovement: treatmentLower >= controlUpper * (1 - POLICY.netImprovement),
-  }
-}
-
-function completeMetric(arm: Arm, metric: "money" | "effort") {
-  const n = arm.success + arm.failure
-  return (
-    n > 0 &&
-    arm[`${metric}Known`] === n &&
-    arm[`${metric}Max`] > 0 &&
-    Number.isFinite(arm[`${metric}Max`]) &&
-    Number.isFinite(arm[`${metric}Total`])
-  )
-}
+import { netInterval } from "./economics.ts"
 
 function qualitySummary(t: Arm, c: Arm): EvaluationSummary["quality"] {
   const improvement = differenceProbability(t, c, POLICY.qualityMargin)
@@ -94,13 +55,13 @@ function economicDecision(economics: Economics): Decision {
     return {
       decision: "cost-only",
       reason:
-        "Correctness non-inferior within 5pp; full net cost per accepted unit improves by at least 5% at 95% simultaneous confidence.",
+        "Correctness non-inferior within 5pp; full net cost per accepted unit improves by at least 5% under the recorded asymptotic 95% log-ratio assumptions.",
     }
   if (economics.effort?.supportedImprovement)
     return {
       decision: "effort-only",
       reason:
-        "Correctness non-inferior within 5pp; full active effort per accepted unit improves by at least 5% at 95% simultaneous confidence.",
+        "Correctness non-inferior within 5pp; full active effort per accepted unit improves by at least 5% under the recorded asymptotic 95% log-ratio assumptions.",
     }
   return { decision: "unresolved", reason: "No supported economic improvement." }
 }

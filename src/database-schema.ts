@@ -138,7 +138,7 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 3,
+    generation: 4,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",
@@ -152,11 +152,15 @@ export const schemaModules = {
       "gambit_delivery_lookups",
       "gambit_observation_facts",
       "gambit_observation_current",
+      "gambit_observation_review_current",
       "gambit_evaluations",
       "gambit_evaluation_sources",
       "gambit_evaluation_cursor",
       "gambit_review_inputs",
       "gambit_regressions",
+      "gambit_economic_sources",
+      "gambit_economic_current",
+      "gambit_observation_accounting",
     ],
   },
   "recovery-handoff": {
@@ -355,9 +359,14 @@ export const schemaModules = {
     tables: ["host_session_state", "host_session_dirty"],
   },
   "transcript-meta": {
-    generation: 3,
+    generation: 4,
     source: "src/transcript-meta/schema.ts",
-    tables: ["transcript_steps", "transcript_sessions", "transcript_meta_dirty"],
+    tables: [
+      "transcript_steps",
+      "transcript_sessions",
+      "transcript_meta_dirty",
+      "transcript_measurements",
+    ],
   },
   "trajectory-effort": {
     generation: 2,

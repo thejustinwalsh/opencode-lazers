@@ -20,10 +20,14 @@ const economic = (success: number, failure: number, cost: number, effort = cost)
   arm(success, failure, {
     moneyKnown: success + failure,
     moneyTotal: cost * (success + failure),
-    moneyMax: 40,
+    moneyMax: cost,
+    moneySquares: cost * cost * (success + failure),
+    moneySuccessTotal: cost * success,
     effortKnown: success + failure,
     effortTotal: effort * (success + failure),
-    effortMax: 40,
+    effortMax: effort,
+    effortSquares: effort * effort * (success + failure),
+    effortSuccessTotal: effort * success,
   })
 
 test("integer Beta integrator matches analytic uniform probabilities and symmetry", () => {
@@ -32,6 +36,7 @@ test("integer Beta integrator matches analytic uniform probabilities and symmetr
   expect(differenceProbability(prior, prior, -0.05)).toBeCloseTo(1 - 0.95 ** 2 / 2, 7)
   expect(differenceProbability(arm(8, 2), arm(2, 8), 0)).toBeCloseTo(0.9955389032077, 7)
   expect(differenceProbability(arm(100001, 0), prior, 0.05)).toBeNull()
+  expect(differenceProbability(arm(79, 1), arm(79, 1), -0.05)).toBeGreaterThan(0.95)
 })
 
 test("quality uses independent fresh Beta(1,1), practical 5pp and 95% posterior confidence", () => {
@@ -79,28 +84,37 @@ test("separate net cost and effort promotion require correctness non-inferiority
   expect(evaluate(economic(90, 10, 10), economic(90, 10, 30)).decision).toBe("unresolved")
 })
 
-test("economic intervals retain simultaneous four-mean ratio bounds and incomplete inputs stay unknown", () => {
+test("ordinary-run log-ratio interval records asymptotic assumptions, covariance and no invented total bound", () => {
   const treatment = economic(9000, 1000, 10)
   const control = economic(9000, 1000, 30)
-  const radius = Math.sqrt(Math.log(8 / 0.05) / (2 * 10000))
+  const radius = 1.959963984540054 * Math.sqrt((2 * (1 / 0.9 - 1)) / 9999)
   const interval = evaluate(treatment, control).economics.money
   expect(interval).toMatchObject({
     treatmentPerAccepted: 100000 / 9000,
     controlPerAccepted: 300000 / 9000,
-    treatmentUpper: (10 + 40 * radius) / (0.9 - radius),
-    controlLower: (30 - 40 * radius) / (0.9 + radius),
+    upperRatio: Math.exp(Math.log(1 / 3) + radius),
+    lowerRatio: Math.exp(Math.log(1 / 3) - radius),
   })
   for (const patch of [
     { moneyKnown: 9999 },
     { moneyTotal: Number.POSITIVE_INFINITY },
     { moneyMax: Number.POSITIVE_INFINITY },
     { moneyMax: 0 },
+    { moneySquares: 0 },
+    { moneySuccessTotal: -1 },
   ]) {
     expect(evaluate({ ...treatment, ...patch }, control).economics.money).toBeNull()
     expect(evaluate(treatment, { ...control, ...patch }).economics.money).toBeNull()
   }
-  // A nonpositive lower success bound cannot support a cost-per-accepted ratio.
+  expect(evaluate(treatment, control).policy).toMatchObject({
+    economicAssumptions: expect.stringContaining("finite second moments"),
+  })
+  // A sparse acceptance denominator cannot support a cost-per-accepted ratio.
   expect(evaluate(economic(1, 9999, 10), control).economics.money).toBeNull()
+  expect(
+    evaluate({ ...treatment, moneyMax: treatment.moneyTotal / 2 }, control).economics.money,
+  ).toBeNull()
+  expect(evaluate(economic(9000, 1000, 28.5), control).decision).toBe("unresolved")
 })
 
 test("net treatment includes failed work and every overhead component, with explicit initialization amortization", () => {
@@ -119,7 +133,7 @@ test("net treatment includes failed work and every overhead component, with expl
   expect(metricTotal(metric)).toBe(35)
   expect(metricTotal({ ...metric, failedWork: null })).toBeNull()
   expect(metricTotal({ ...metric, basis: null })).toBeNull()
-  expect(metricTotal({ ...metric, upperBound: 30 })).toBeNull()
+  expect(metricTotal({ ...metric, upperBound: 30 })).toBe(35)
   expect(
     metricTotal({
       ...metric,

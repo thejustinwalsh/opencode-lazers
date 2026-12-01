@@ -49,7 +49,7 @@ function beta(a: number, b: number) {
 }
 
 /** P(p_t - p_c >= margin), independent Beta(1+success,1+failure).
- * Composite midpoint quadrature, doubling 512..16384. An unconverged or
+ * Composite midpoint quadrature, doubling 512..131072. An unconverged or
  * unsupported posterior cannot drive a transition. No RNG or model judgement.
  */
 export function differenceProbability(
@@ -63,7 +63,7 @@ export function differenceProbability(
   const c = beta(control.success + 1, control.failure + 1)
   const start = Math.max(0, margin)
   let previous = Number.NaN
-  for (let steps = 512; steps <= 16384; steps *= 2) {
+  for (let steps = 512; steps <= 131072; steps *= 2) {
     const width = (1 - start) / steps
     let sum = 0
     let mass = 0
