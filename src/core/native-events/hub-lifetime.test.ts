@@ -77,8 +77,6 @@ test("final leave cancels the pending retry and releases the retired context", a
     expect(settled).toHaveLength(2) // failed subscription and paced retry
   } finally {
     handle.leave?.()
-    // The consumer drops its leave handle as a disposed plugin copy does.
-    delete handle.leave
     forking.mockRestore()
     await Promise.all(settled)
   }

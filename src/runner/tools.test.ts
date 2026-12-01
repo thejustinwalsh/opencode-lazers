@@ -153,6 +153,9 @@ test("authorized callers read native catalog advice; only orchestration requires
   expect(planCommandDescription).toContain("same-repository native isolated checkout")
   expect(planCommandDescription).toContain("fresh task/combined checks")
   expect(planCommandDescription).toContain("preserve candidate and plan home")
+  expect(planCommandDescription).toContain(
+    "reason: diagnosis, work to preserve, full correction, expected outcome",
+  )
   expect(planCommandDescription).toContain("Omit for legacy clean-home adoption")
   expect(planCommandDescription.length).toBeLessThan(600)
   await expect(

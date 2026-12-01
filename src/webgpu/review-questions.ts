@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import type { TaskProposal } from "../task.ts"
 import type { SystemOneQuestion } from "./system-one.ts"
 
-export const REVIEW_VERSION = "task-hardening-v3"
+export const REVIEW_VERSION = "task-hardening-v4"
 
 export interface ReviewCheck {
   id: string
@@ -70,8 +70,8 @@ export function reviewChecks(task: TaskProposal): ReviewCheck[] {
       family: "verification",
       path: `acceptance.${assertion.id}`,
       goodWhen: "no",
-      question: `Could the proposed verification pass while this assertion is false: ${JSON.stringify(assertion.assertion)}?`,
-      guidance: `Harden verification for acceptance ${assertion.id}: name a check that would fail for a plausible broken implementation. Supply the test procedure or source in evidence when a command alone cannot show coverage.`,
+      question: `Could a materially broken result pass the proposed verification or live product observation for this assertion: ${JSON.stringify(assertion.assertion)}? Count coverage from an existing check for the same flow. Judge visual design by observing the live product.`,
+      guidance: `For acceptance ${assertion.id}, reuse the closest existing flow check. Add an assertion only for a concrete failure existing checks miss. For visual design, state what to observe in the live product.`,
     })
   }
   for (const [index, exclusion] of task.exclusions.entries()) {

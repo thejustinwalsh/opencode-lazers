@@ -22,6 +22,8 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   you cannot obtain blocks recovery. Otherwise, use the available recovery action
   to continue retained work or retry if nothing can be reused. If the approach or
   scope was wrong, replace the task and update dependencies.
+- Use the affected check to confirm a correction and hand back the work for runtime
+  verification.
 - For an explicitly reviewed descendant, `adopt-descendant` may bind
   `candidateWorkspace` to its exact registered native checkout. Fresh task and
   combined checks run in owned temporary worktrees; the caller's candidate and a

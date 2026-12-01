@@ -58,8 +58,8 @@ type Member = {
   id: symbol
   /** The subscribing location, for the delivery diagnostics; the member's own id when unknown. */
   location: string
-  ctx: EventStreamContext
-  listener: NativeEventListener
+  ctx?: EventStreamContext
+  listener?: NativeEventListener
   fiber?: { interruptUnsafe(): void }
   /** This member's own stream failed or ended: only the paced retry tries it again. */
   died?: true
@@ -99,9 +99,10 @@ const hubs = () => (host[hubsKey] ??= new Map<string, Hub>())
 const each = (hub: Hub, call: (listener: NativeEventListener) => void) => {
   for (const member of [...hub.members.values()]) {
     // A listener may leave during an earlier listener's callback.
-    if (!hub.members.has(member.id)) continue
+    const listener = member.listener
+    if (!hub.members.has(member.id) || !listener) continue
     try {
-      call(member.listener)
+      call(listener)
     } catch {
       // One listener's failure never stops the others or the stream.
     }
@@ -185,7 +186,9 @@ function pace(hub: Hub, last: symbol) {
 }
 
 function run(hub: Hub, member: Member) {
-  const loop = Effect.try(() => member.ctx.event.subscribe({ types: hub.types as never[] })).pipe(
+  const loop = Effect.try(
+    () => member.ctx?.event.subscribe({ types: hub.types as never[] }) ?? Stream.empty,
+  ).pipe(
     Effect.flatMap((stream) =>
       Stream.runForEach(stream, (event) => Effect.sync(() => deliver(hub, event))),
     ),
@@ -278,6 +281,11 @@ export function joinNativeEvents(
       member.fiber?.interruptUnsafe()
     }
     joined.members.delete(id)
+    // The disposer may outlive this membership, and a settled Effect fiber can
+    // retain its callback. Retire every reference that can lead back to the host.
+    member.ctx = undefined
+    member.listener = undefined
+    member.fiber = undefined
     if (owned) {
       const next = newest(joined)
       if (next) attach(joined, next)

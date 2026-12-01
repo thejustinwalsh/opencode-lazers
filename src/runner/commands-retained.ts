@@ -13,6 +13,7 @@ import { sameProject } from "../project-key.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import type { RetainedRepairPreparation } from "./retained-repair-preparation.ts"
+import { retainedArtifactIsBaseline } from "./retained-repair-preparation.ts"
 import type { RetainedRepairRecords } from "./retained-repair-records.ts"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import type { StartupSettlement } from "./startup-settlement.ts"
@@ -94,10 +95,10 @@ export class CommandsRetained {
     const input = PlanInput.parse(JSON.parse(plan.body))
     const task = this.store.repository.get(retainedRepair.taskID)
     const node = this.store.nodes(plan.id).find((item) => item.task_id === retainedRepair.taskID)
-    const attempt = this.store
+    const attempts = this.store
       .attempts(plan.id)
       .filter((item) => item.task_id === retainedRepair.taskID)
-      .at(-1)
+    const attempt = attempts.at(-1)
     if (
       !task ||
       !node ||
@@ -126,13 +127,13 @@ export class CommandsRetained {
       !sameModelSnapshot(route, retainedRepair.model)
     )
       throw new Error("Retained task execution route changed before admission")
+    if (this.store.latestTransition(plan.id, task.id, "TASK_INTEGRATION_RECORDED"))
+      throw new Error("Source-landed task work cannot be repaired in its retained workspace")
+    const home = this.core.planWorkspaceDirectory(plan.body)
+    const sourceHead = obs.git(home, ["rev-parse", "HEAD"])
     if (
-      this.store.latestTransition(plan.id, task.id, "TASK_INTEGRATION_RECORDED") ||
-      obs.isAncestor(
-        this.core.planWorkspaceDirectory(plan.body),
-        retainedRepair.artifact,
-        obs.git(this.core.planWorkspaceDirectory(plan.body), ["rev-parse", "HEAD"]),
-      )
+      !retainedArtifactIsBaseline(attempt, attempts) &&
+      obs.isAncestor(home, retainedRepair.artifact, sourceHead)
     )
       throw new Error("Source-landed task work cannot be repaired in its retained workspace")
     if (

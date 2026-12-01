@@ -21,7 +21,7 @@ export function checkpointText(command: RecoveryCheckpointRecord): string {
         : "Report concrete progress, current blockers, and the next useful approach."),
     ...(check
       ? [
-          `The check that will show whether this worked: ${check.command}${check.workdir ? ` (in ${check.workdir})` : ""}`,
+          `Check for the finished repair: ${check.command}${check.workdir ? ` (in ${check.workdir})` : ""}`,
         ]
       : []),
     `${status ? "Answer" : "After reassessing the agreed outcome, use"} lz-respond-recovery-checkpoint with this requestID${status ? ", then carry on" : ""}. A response is a report, not completion or proof of quiescence.`,

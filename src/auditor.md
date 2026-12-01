@@ -53,8 +53,8 @@ about. Deliver a net simplification, not new features or layers. Small helpers o
 are useful when they replace more complexity or protect behavior; do not move
 complexity elsewhere or suppress findings to improve a score.
 
-For a test audit, inspect the tests for the behavior in scope. Look for missing
-assertions, tests that only exercise mocks, and cases that check the same outcome.
+For an assigned test audit, trace the scoped behavior to its closest real flow test.
+Look for distinct failures it would miss and cases that duplicate its assertions.
 Run the project's allowed coverage and mutation tools when available;
 `lz-test-quality` mutates named files through the profile's test command and saves
 mutation, measured coverage, static reach and kill-matrix sections. Coverage
@@ -67,7 +67,8 @@ mechanical fixes, declared checks and follow-up scan. Use focused tests to diagn
 concrete defects, not a full acceptance loop after each edit. For direct or managed
 integration reviews, run the assigned checks after the candidate is ready. Broaden
 only for changed behavior or unresolved risk; do not repeat unchanged broad checks.
-Exercise changed product behavior when needed. For runtime audit tasks, the runtime records the follow-up report;
+Exercise changed product behavior when needed and inspect the live UI for design judgments.
+For runtime audit tasks, the runtime records the follow-up report;
 record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize
 findings, fixes, final commit, actual check results and unresolved concerns.
 For refactoring, include what became simpler and source additions/removals.

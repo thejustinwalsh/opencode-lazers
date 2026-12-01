@@ -25,6 +25,7 @@ afterEach(async () => {
 
 type FixtureOptions = {
   dependent?: boolean
+  baselineResult?: boolean
   failRepair?: boolean
   ambiguousRepair?: boolean
   repairRace?: boolean
@@ -42,6 +43,10 @@ function fixture(options: FixtureOptions = {}) {
   git(root, ["config", "user.email", "fixture@example.invalid"])
   writeFileSync(join(root, "seed.txt"), "baseline\n")
   git(root, ["add", "seed.txt"])
+  if (options.baselineResult) {
+    writeFileSync(join(root, "result-0.txt"), "accepted\n")
+    git(root, ["add", "result-0.txt"])
+  }
   git(root, ["commit", "-m", "baseline"])
   const base = git(root, ["rev-parse", "HEAD"])
   const repository = new TaskRepository(join(state, "tasks.sqlite"), root)
@@ -261,9 +266,11 @@ function fixture(options: FixtureOptions = {}) {
         }
       } else {
         const index = tasks.findIndex((task) => task.id === attempt.task_id)
-        writeFileSync(join(input.directory, `result-${index}.txt`), "accepted\n")
-        git(input.directory, ["add", `result-${index}.txt`])
-        git(input.directory, ["commit", "-m", `accepted candidate ${index}`])
+        if (index !== 0 || !options.baselineResult) {
+          writeFileSync(join(input.directory, `result-${index}.txt`), "accepted\n")
+          git(input.directory, ["add", `result-${index}.txt`])
+          git(input.directory, ["commit", "-m", `accepted candidate ${index}`])
+        }
       }
       session.messages.push({ id: input.id, text: input.text })
       session.busy = false
@@ -1079,17 +1086,62 @@ test("native ownership and input races reject without reopening or prompting", a
   expect(f.store.latestRetainedRepair(f.planID, f.tasks[0]!.id)).toBeUndefined()
 })
 
-test("source-landed artifacts and an actually dispatched dependent cannot reopen", async () => {
+test("an accepted isolated no-op reopens and re-verifies on its original native attempt", async () => {
+  const f = fixture({ baselineResult: true })
+  await accept(f)
+  expect(f.store.plan(f.planID)?.state).toBe("accepted")
+  const attempt = f.store.attempts(f.planID)[0]!
+  expect(attempt).toMatchObject({ state: "accepted", base_commit: f.base, artifact: f.base })
+  expect(attempt.workspace).not.toBe(f.root)
+  expect(git(attempt.workspace, ["status", "--porcelain"])).toBe("")
+
+  writeFileSync(join(f.root, "seed.txt"), "unrelated source advance\n")
+  git(f.root, ["commit", "-am", "Advance source independently"])
+  expect(git(f.root, ["merge-base", "HEAD", f.base])).toBe(f.base)
+  expect(git(f.root, ["rev-parse", "HEAD"])).not.toBe(f.base)
+
+  const request = await f.runtime.command(retainedRepairCommand(f), "owner")
+  expect(request).toMatchObject({
+    status: "retained-repair-requested",
+    attemptID: attempt.id,
+    artifact: f.base,
+  })
+  await settleVerification(f.runtime)
+  await settleVerification(f.runtime)
+
+  expect(f.created).toEqual([attempt.session_id])
+  expect(f.prompts).toHaveLength(2)
+  expect(f.prompts[1]).toMatchObject({
+    sessionID: attempt.session_id,
+    directory: attempt.workspace,
+  })
+  expect(f.store.attempts(f.planID)).toHaveLength(1)
+  expect(f.store.attempts(f.planID)[0]).toMatchObject({
+    id: attempt.id,
+    state: "accepted",
+    artifact: f.base,
+  })
+  expect(f.store.plan(f.planID)?.state).toBe("accepted")
+  expect(readFileSync(join(f.state, "task-check-0.log"), "utf8")).toBe("checkcheck")
+  expect(readFileSync(join(f.state, "combined-check.log"), "utf8")).toBe("checkcheck")
+})
+
+test("a materially changed source-landed artifact cannot reopen without recorded integration", async () => {
   const landed = fixture()
   await accept(landed)
   const landedAttempt = landed.store.attempts(landed.planID)[0]!
+  expect(landedAttempt.artifact).toBeString()
+  expect(landedAttempt.artifact).not.toBe(landedAttempt.base_commit)
   git(landed.root, ["merge", "--ff-only", landedAttempt.artifact!])
   await expect(landed.runtime.command(retainedRepairCommand(landed), "owner")).rejects.toThrow(
     "Source-landed task work",
   )
   expect(landed.store.plan(landed.planID)?.state).toBe("accepted")
+  expect(landed.prompts).toHaveLength(1)
+})
 
-  const dependent = fixture({ dependent: true })
+test("a recorded integration with an actually dispatched dependent cannot reopen even at baseline", async () => {
+  const dependent = fixture({ dependent: true, baselineResult: true })
   await start(dependent)
   await settleVerification(dependent.runtime)
   expect(dependent.store.nodes(dependent.planID)[0]?.state).toBe("accepted")
@@ -1099,7 +1151,7 @@ test("source-landed artifacts and an actually dispatched dependent cannot reopen
     await dependent.runtime.tick()
   expect(dependent.store.attempts(dependent.planID)).toHaveLength(2)
   const [prerequisiteAttempt, successorAttempt] = dependent.store.attempts(dependent.planID)
-  expect(prerequisiteAttempt?.artifact).toBeString()
+  expect(prerequisiteAttempt?.artifact).toBe(dependent.base)
   expect(successorAttempt?.base_commit).toBe(git(dependent.root, ["rev-parse", "HEAD"]))
   expect(
     git(dependent.root, [
@@ -1119,7 +1171,7 @@ test("source-landed artifacts and an actually dispatched dependent cannot reopen
 })
 
 test("dispatched cross-plan dependents reject unchanged and a scope reservation queues the repair", async () => {
-  const crossPlan = fixture()
+  const crossPlan = fixture({ baselineResult: true })
   await accept(crossPlan)
   addActivePlanAttempt(crossPlan, { afterPlans: [crossPlan.planID] })
   const beforeCrossPlan = crossPlan.store.plan(crossPlan.planID)
