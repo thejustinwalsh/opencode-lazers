@@ -438,6 +438,7 @@ async function mountPanel(dom: Window, options: Options) {
   })
   const defaultsStore = host.createReactiveStore({ projects: options.defaults ?? {} })
   const registrations: Array<{ token: unknown; value: unknown }> = []
+  const contracts = new Map<unknown, unknown>()
   const tabOpens: Array<{ session: { server: string; id: string }; focus: boolean }> = []
   const session = {
     id: options.sessionID ?? SESSION,
@@ -448,6 +449,7 @@ async function mountPanel(dom: Window, options: Options) {
   const context = {
     id: "lazers",
     app: { platform: "web" },
+    client,
     signal: new AbortController().signal,
     ui: (() => {
       const ui = host.createTestUI() as Record<string, unknown>
@@ -472,6 +474,7 @@ async function mountPanel(dom: Window, options: Options) {
     })(),
     appearance: { mode: () => "dark", font: () => "monospace" },
     add: (token: unknown, value: unknown) => registrations.push({ token, value }),
+    provide: (token: unknown, value: unknown) => contracts.set(token, value),
     sessions: { current: () => session, list: () => [session] },
     layout: { open: () => {} },
     // As the host serves them: declared global stores, and session stores through public storage.
