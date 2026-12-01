@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { TaskRepository } from "../../src/storage.ts"
+import { installRequiredDatabase } from "../../src/storage/installation/required.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { git } from "../../src/runner/artifacts.ts"
 import { validProposal } from "../proposal.ts"
@@ -26,8 +27,9 @@ function fixture(crashVerifier = false) {
     "baseline",
   ])
   const base = git(root, ["rev-parse", "HEAD"])
-  const repository = new TaskRepository(join(root, "data", "tasks.sqlite"), root),
-    store = new RunnerStore(repository)
+  const repository = new TaskRepository(join(root, "data", "tasks.sqlite"), root)
+  installRequiredDatabase(repository, { projectDirectory: root, projectID: "fixture", options: {} })
+  const store = new RunnerStore(repository)
   const proposal = validProposal()
   proposal.writeScope = ["result.txt"]
   proposal.limits.maxRepairAttempts = 0
@@ -194,7 +196,11 @@ test("scope instruction intent survives process death before and after native ke
     expect((await run(f.root, fault)).code).not.toBe(0)
     const intended = f.store
       .effects(f.plan.planID)
-      .find((effect) => effect.kind === "scope-instruction")!
+      .find(
+        (effect) =>
+          effect.kind === "scope-instruction" &&
+          JSON.parse(effect.payload).text.includes("dependency.test.ts"),
+      )!
     expect(intended.state).toBe("intended")
     f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
     const resumed = await run(f.root, "none")
@@ -203,13 +209,19 @@ test("scope instruction intent survives process death before and after native ke
     const effect = f.store.effects(f.plan.planID).find((item) => item.id === intended.id)!
     expect(effect.state).toBe("completed")
     const state = JSON.parse(readFileSync(join(f.root, "host.json"), "utf8")) as {
-      calls: { kind: string; id: string }[]
+      calls: { kind: string; id: string; text?: string }[]
       instructions: Record<string, Record<string, string>>
     }
-    expect(state.calls.filter((item) => item.kind === "instruction")).toHaveLength(1)
+    const payload = JSON.parse(effect.payload)
+    expect(state.calls.filter((item) => item.kind === "instruction")).toHaveLength(2)
+    expect(
+      state.calls.filter(
+        (item) =>
+          item.kind === "instruction" && item.id === payload.key && item.text === payload.text,
+      ),
+    ).toHaveLength(1)
     expect(state.calls.filter((item) => item.kind === "create")).toHaveLength(1)
     expect(state.calls.filter((item) => item.kind === "prompt")).toHaveLength(1)
-    const payload = JSON.parse(effect.payload)
     expect(state.instructions[payload.sessionID]![payload.key]).toBe(payload.text)
     expect(f.repository.get(f.task.id)!.proposal.writeScope).toEqual(["result.txt"])
     expect(f.store.attempts(f.plan.planID)).toHaveLength(1)
@@ -219,7 +231,22 @@ test("scope instruction intent survives process death before and after native ke
 test("uncertain dispatch stays blocked and a crashed verifier is superseded without repeating its effect", async () => {
   for (const fault of ["before-session", "before-prompt", "verifier"]) {
     const f = fixture(fault === "verifier")
+    if (fault !== "verifier")
+      writeFileSync(
+        join(f.root, "fixture.json"),
+        JSON.stringify({
+          planID: f.plan.planID,
+          uncertainWorkerObservation: true,
+        }),
+      )
     const crash = await run(f.root, fault)
+    const workerCalls = () => {
+      const state = JSON.parse(readFileSync(join(f.root, "host.json"), "utf8")) as {
+        calls: { kind: string; id: string }[]
+      }
+      return state.calls.filter((call) => call.kind === "create" || call.kind === "prompt")
+    }
+    const callsAtCrash = workerCalls()
     const diagnostic = crash.stdout
       ? JSON.parse(crash.stdout).detail.effects.filter((e: { kind: string }) =>
           e.kind.startsWith("verify"),
@@ -243,6 +270,7 @@ test("uncertain dispatch stays blocked and a crashed verifier is superseded with
       ).toBe(true)
     } else {
       expect(f.store.plan(f.plan.planID)?.state).toBe("blocked")
+      expect(workerCalls()).toEqual(callsAtCrash)
       expect(f.store.effects(f.plan.planID).some((effect) => effect.state === "uncertain")).toBe(
         true,
       )
@@ -251,6 +279,7 @@ test("uncertain dispatch stays blocked and a crashed verifier is superseded with
     f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
     expect((await run(f.root, "none")).code).toBe(0)
     expect(f.store.effects(f.plan.planID).map((effect) => effect.id)).toEqual(before)
+    if (fault !== "verifier") expect(workerCalls()).toEqual(callsAtCrash)
   }
 })
 
@@ -268,18 +297,46 @@ test("durable outbox survives process death before/after host delivery without d
     expect(new Set(notices.map((c) => c.id)).size).toBe(notices.length)
     const latest = f.store.atomic((db) =>
       db
-        .query<{ state: string; payload: string; receipt: string | null }, [string]>(
+        .query<
+          {
+            id: string
+            message_id: string
+            state: string
+            payload: string
+            receipt: string | null
+          },
+          [string]
+        >(
           // Receipts are child rows; the newest one is the last entry of the old history.
-          `SELECT o.state,o.payload,
+          `SELECT o.id,o.message_id,o.state,o.payload,
              (SELECT r.body FROM runner_outbox_receipts r WHERE r.outbox_id=o.id ORDER BY r.seq DESC LIMIT 1) AS receipt
-           FROM runner_outbox o WHERE o.plan_id=? ORDER BY o.rowid DESC LIMIT 1`,
+           FROM runner_outbox o WHERE o.plan_id=? AND json_extract(o.payload,'$.status')='accepted'
+           ORDER BY o.rowid DESC LIMIT 1`,
         )
         .get(f.plan.planID),
     )
     expect(JSON.parse(latest!.payload).status).toBe("accepted")
     // Delivery ends at the host's inbox; consumption is never polled.
     expect(latest?.state).toBe("delivered")
-    expect(JSON.parse(latest!.receipt!)).toMatchObject({ kind: "host-admitted" })
+    const receipt = JSON.parse(latest!.receipt!)
+    const carrier =
+      receipt.kind === "merged-into-notice"
+        ? f.store.atomic((db) =>
+            db
+              .query<{ id: string; message_id: string; state: string; receipt: string }, [string]>(
+                `SELECT o.id,o.message_id,o.state,
+           (SELECT r.body FROM runner_outbox_receipts r WHERE r.outbox_id=o.id ORDER BY r.seq DESC LIMIT 1) AS receipt
+           FROM runner_outbox o WHERE o.id=?`,
+              )
+              .get(receipt.byOutboxID)!,
+          )
+        : latest!
+    expect(carrier.state).toBe("delivered")
+    expect(JSON.parse(carrier.receipt!)).toMatchObject({
+      kind: "host-admitted",
+      coalescedOutboxIDs: expect.arrayContaining([latest!.id]),
+    })
+    expect(notices.filter((notice) => notice.id === carrier.message_id)).toHaveLength(1)
     expect(state.calls.filter((c) => c.kind === "prompt")).toHaveLength(1)
   }
 })

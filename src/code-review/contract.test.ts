@@ -182,5 +182,10 @@ test("shared review consumer RPC contracts publish the agreed operation names", 
     "linkCorrection",
   ])
   expect(CodeReviewIntegrations.id).toBe("lazers.codeReviewIntegrations")
-  expect(Object.keys(CodeReviewIntegrations.methods)).toEqual(["list", "resolve"])
+  expect(Object.keys(CodeReviewIntegrations.methods)).toEqual([
+    "baseline",
+    "planTarget",
+    "list",
+    "resolve",
+  ])
 })

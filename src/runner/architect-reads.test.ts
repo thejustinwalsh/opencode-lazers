@@ -37,7 +37,8 @@ function seeded() {
   const ids = Array.from({ length: INPUTS }, (_, index) => `msg_${String(index).padStart(5, "0")}`)
   repository.atomic((db) => {
     db.query(
-      "INSERT INTO runner_plans VALUES('plan-1',?,'owner',1,1,'blocked',?,NULL,NULL,NULL)",
+      `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
+       VALUES('plan-1',?,'owner',1,1,'blocked',?,NULL,NULL,NULL)`,
     ).run(root, JSON.stringify({ priority: 1 }))
     const insert = db.query(
       `INSERT INTO runner_architect_inputs(

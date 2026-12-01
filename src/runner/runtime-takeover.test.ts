@@ -302,7 +302,13 @@ test("a task past an hour of worker time is looked at once: one notice, one stat
   age(61 * 60_000)
   await drive(f.runtime, 4)
   expect(notices()).toHaveLength(1)
-  expect(notices()[0]!.sessionID).toBe("owner")
+  const recipient = f.store.plan(f.receipt.planID)!.owner
+  expect(notices()[0]!.sessionID).toBe(recipient)
+  expect(await f.host.session(recipient)).toMatchObject({
+    agent: "architect",
+    projectID: "project",
+    metadata: { lazersStreamTaskIDs: [worker.task_id] },
+  })
   expect(steered.map((sent) => sent.attemptID)).toEqual([worker.id])
   await f.runtime.stop()
   f.store.atomic((db) => db.query("DELETE FROM runner_leases").run())
@@ -642,8 +648,18 @@ test("takeover: a plan reassigned while its first Architect is still live tells 
   expect(told()).toHaveLength(0)
   f.store.adoptPlanOwner(f.receipt.planID, "owner", "owner-2")
   await drive(f.runtime, 4)
-  expect(told().map((n) => n.sessionID)).toEqual(["owner-2"])
+  const recipient = f.store.plan(f.receipt.planID)!.owner
+  expect(told().map((n) => n.sessionID)).toEqual([recipient])
+  expect(recipient).not.toBe("owner")
+  expect(f.sessions.get("owner-2")?.archived).toBe(false)
+  expect(await f.host.session(recipient)).toMatchObject({
+    agent: "architect",
+    projectID: "project",
+    metadata: { lazersStreamTaskIDs: [worker.task_id] },
+  })
   expect(f.store.plan(f.receipt.planID)).toMatchObject({ state: "running", reason: null })
+  await drive(f.runtime, 4)
+  expect(told().map((n) => n.sessionID)).toEqual([recipient])
 })
 
 test("takeover: amend-scope instructs no one and the result is accepted under the amended scope", async () => {

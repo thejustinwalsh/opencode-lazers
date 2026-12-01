@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs"
 import { withFallowConfig } from "./fallow-config.ts"
 import { join } from "node:path"
-import { TaskRepository } from "../../src/storage.ts"
+import { TaskRepository, waitForWriteLock } from "../../src/storage.ts"
+import { installRequiredDatabase } from "../../src/storage/installation/required.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { git } from "../../src/runner/artifacts.ts"
 import { TaskRuntime } from "../../src/runner/runtime.ts"
@@ -14,12 +15,22 @@ const config = JSON.parse(readFileSync(join(root, "fixture.json"), "utf8")) as {
   planID: string
   scopeUpdate?: boolean
   unownedTranscript?: boolean
+  uncertainWorkerObservation?: boolean
 }
-const repository = new TaskRepository(join(root, "data", "tasks.sqlite"), root)
+const repository = new TaskRepository(join(root, "data", "tasks.sqlite"), root, {
+  deferSchemaInstallation: true,
+})
+await waitForWriteLock(() =>
+  installRequiredDatabase(repository, {
+    projectDirectory: root,
+    projectID: "fixture",
+    options: {},
+  }),
+)
 const store = new RunnerStore(repository)
 type State = {
   sessions: Record<string, HostSession>
-  calls: { kind: string; id: string }[]
+  calls: { kind: string; id: string; text?: string }[]
   instructions?: Record<string, Record<string, string>>
 }
 const load = () => JSON.parse(readFileSync(join(root, "host.json"), "utf8")) as State
@@ -43,7 +54,15 @@ const host: RunnerHost = {
   removeWorktree: async (directory) => {
     git(root, ["worktree", "remove", directory])
   },
-  session: async (id) => load().sessions[id] ?? null,
+  session: async (id) => {
+    if (
+      config.uncertainWorkerObservation &&
+      existsSync(join(root, "fault-used")) &&
+      store.attempts(config.planID).some((attempt) => attempt.session_id === id)
+    )
+      throw new Error("The post-crash native worker observation is unavailable")
+    return load().sessions[id] ?? null
+  },
   create: async (input) => {
     cut("before-session")
     const state = load()
@@ -104,16 +123,18 @@ const host: RunnerHost = {
     cut("after-prompt")
   },
   updateInstruction: async (input) => {
-    cut("before-instruction")
+    // Initial startup also writes this key. The fault belongs to the amended scope.
+    const amendedScope = input.text.includes("dependency.test.ts")
+    if (amendedScope) cut("before-instruction")
     const state = load()
     const instructions = (state.instructions ??= {})
     const entries = (instructions[input.sessionID] ??= {})
     if (entries[input.key] !== input.text) {
       entries[input.key] = input.text
-      state.calls.push({ kind: "instruction", id: input.key })
+      state.calls.push({ kind: "instruction", id: input.key, text: input.text })
       save(state)
     }
-    cut("after-instruction")
+    if (amendedScope) cut("after-instruction")
   },
   notify: async (input) => {
     // This is external host behavior: inspect the committed outbox before accepting delivery.
