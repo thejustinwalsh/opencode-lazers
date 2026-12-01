@@ -16,6 +16,7 @@ import type { NativeInboxClient, NativeInboxDependencies } from "./native.ts"
 import type { OutcomeInboxEntry, OutcomeOwnership } from "./inbox.ts"
 import { registerWorker } from "./roles.ts"
 import type { RunnerStore } from "./store.ts"
+import type { WorkerPlacementObservation } from "./host.ts"
 import { nativeLivenessFixture } from "../../test/runner-native-liveness/fixture.ts"
 import { makeFixture as makeTrajectoryFixture } from "../../test/trajectory/fixture.ts"
 
@@ -582,6 +583,140 @@ test("child prompt uses native move and verifies location before any model work"
     text: "Continue.",
   })
   expect(calls).toEqual(["move", "wait", "prompt", "prompt"])
+})
+
+function workerPlacementFixture() {
+  let previous: WorkerPlacementObservation | undefined
+  const input = {
+    sessionID: "ses_worker",
+    directory: "/assigned",
+    attemptID: "attempt",
+    model: { providerID: "openai", id: "test", variant: "high" },
+    moveIfNeeded: true,
+    placement: {
+      get previous() {
+        return previous
+      },
+      record: (observation: WorkerPlacementObservation) => {
+        previous = observation
+        return true
+      },
+    },
+  }
+  const session = {
+    id: input.sessionID,
+    agent: "lazers-implementor",
+    projectID: "project",
+    metadata: { lazersAttemptID: input.attemptID },
+    location: { directory: "/inherited" },
+    time: {},
+    model: input.model,
+  }
+  const move = {
+    id: "msg_exact_move",
+    sessionID: input.sessionID,
+    type: "move",
+    delivery: "steer",
+    payload: { location: { directory: input.directory }, projectID: session.projectID },
+  }
+  const waitEntered = Promise.withResolvers<"stuck on native wait">()
+  const releaseWait = Promise.withResolvers<void>()
+  const state = {
+    active: false,
+    admissions: 0,
+    inbox: [] as unknown[],
+    moveError: undefined as Error | undefined,
+  }
+  const ctx = {
+    app: { version: "2.4.2" },
+    location: { project: { id: "project" } },
+    session: {
+      get: () => Effect.sync(() => structuredClone(session)),
+      move: () =>
+        state.moveError
+          ? Effect.fail(state.moveError)
+          : Effect.sync(() => {
+              state.admissions++
+              state.active = true
+              state.inbox = [move]
+            }),
+      wait: () =>
+        Effect.promise(() => {
+          waitEntered.resolve("stuck on native wait")
+          return releaseWait.promise
+        }),
+    },
+  } as unknown as Plugin.Context
+  const dependencies = {
+    discover: async () => ({}),
+    make: () => ({
+      server: { info: async () => ({ pid: 42, version: "2.4.2" }) },
+      session: {
+        active: async () => (state.active ? { [input.sessionID]: { type: "running" } } : {}),
+        inbox: { list: async () => state.inbox },
+      },
+    }),
+    processID: () => 42,
+  } as unknown as NativeInboxDependencies
+  const host = () => nativeHost(ctx, assignedWorkerRepository(), dependencies)
+  return { host, input, session, move, state, waitEntered, releaseWait }
+}
+
+test("a native worker move defers without waiting and survives adapter reconstruction", async () => {
+  const f = workerPlacementFixture()
+  const first = f.host().prepareWorkerAgent!(f.input)
+  try {
+    expect(await Promise.race([first, f.waitEntered.promise])).toBe("pending")
+    expect(f.state.admissions).toBe(1)
+    expect(f.state.inbox).toEqual([f.move])
+    expect(f.input.placement.previous).toEqual({ moveID: f.move.id })
+    const restarted = f.host()
+    f.state.active = false // A restarted host can retain a durable move without a runner.
+    expect(await restarted.prepareWorkerAgent!(f.input)).toBe("pending")
+    expect(f.state.admissions).toBe(1)
+    f.session.location.directory = f.input.directory
+    f.state.inbox = []
+    f.state.active = true
+    expect(await restarted.prepareWorkerAgent!(f.input)).toBe("pending")
+    f.state.active = false
+    expect(await restarted.prepareWorkerAgent!(f.input)).toBeUndefined()
+    expect(f.state.admissions).toBe(1)
+  } finally {
+    f.releaseWait.resolve()
+    await first.catch(() => undefined)
+  }
+})
+
+test("a disappeared native move is not replayed when the original worker did not land", async () => {
+  const f = workerPlacementFixture()
+  expect(await f.host().prepareWorkerAgent!(f.input)).toBe("pending")
+  f.state.active = false
+  f.state.inbox = []
+  expect(await f.host().prepareWorkerAgent!(f.input)).toBe("pending")
+  expect(f.input.placement.previous).toEqual({
+    moveID: f.move.id,
+    problem: expect.stringContaining("outside its assigned worktree"),
+  })
+  expect(f.state.admissions).toBe(1)
+})
+
+test("native placement uncertainty is retained but a conclusive native move refusal is reported", async () => {
+  const uncertain = workerPlacementFixture()
+  uncertain.state.moveError = new Error("native acknowledgement unavailable")
+  expect(await uncertain.host().prepareWorkerAgent!(uncertain.input)).toBe("pending")
+  expect(uncertain.input.placement.previous?.problem).toContain("acknowledgement unavailable")
+  uncertain.state.moveError = undefined
+  expect(await uncertain.host().prepareWorkerAgent!(uncertain.input)).toBe("pending")
+  expect(uncertain.state.admissions).toBe(0)
+
+  const refused = workerPlacementFixture()
+  refused.state.moveError = Object.assign(new Error("destination missing"), {
+    _tag: "Session.DestinationNotFoundError",
+  })
+  await expect(refused.host().prepareWorkerAgent!(refused.input)).rejects.toThrow(
+    "destination missing",
+  )
+  expect(refused.state.admissions).toBe(0)
 })
 
 test("retained repair uses public foreground wait and refuses to move a worker", async () => {
