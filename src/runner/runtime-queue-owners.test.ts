@@ -2,11 +2,13 @@ import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { expect, test } from "bun:test"
 import { git } from "./artifacts.ts"
 import {
+  cleanup,
   cleanupBlockedFixture,
   drive,
   fastTakeover,
   fixture,
   runPlan,
+  TaskRuntime,
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
 import {
@@ -171,6 +173,54 @@ test("one owner's waits stay in one review, in priority order, and each owner se
   expect(t.reviews("second")).toHaveLength(1)
   expect(t.waiting("owner")).toEqual([high, low])
   expect(t.waiting("second")).toEqual([theirs])
+})
+
+test("a delivered review follows its replacement recipient after restart and respects queued ownership", async () => {
+  const t = twoOwners()
+  const planID = t.held("owner")
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+  const firstReview = t.reviews("owner")[0]!
+  const firstRow = t.f.store.outboxRowByMessage("owner", firstReview.id)!
+  expect(firstRow.state).toBe("delivered")
+
+  // Leave an unrelated queued input beside the delivered review. Only the ledger's exact message
+  // ID and ownership metadata may be cancelled when the new Architect receives the next review.
+  const foreign = { id: "msg_foreign", type: "user", delivery: "queue" }
+  t.f.inbox.set("owner", [...(t.f.inbox.get("owner") ?? []), foreign])
+  t.f.sessions.get("second")!.activityAt = t.clock.at - 1_000
+  expect(t.f.store.adoptPlanOwner(planID, "owner", "second")).toBe(true)
+
+  t.f.store.setArchitectContact("paused", "operator")
+  await t.f.runtime.stop()
+  t.f.store.atomic((db) => db.query("DELETE FROM runner_leases").run())
+  const reloaded = new TaskRuntime(t.f.store, t.f.host, "project", undefined, {
+    autoResumeInterrupted: false,
+    now: () => t.clock.at,
+  })
+  cleanup.push(() => reloaded.stop())
+
+  t.clock.at += CADENCE
+  await drive(reloaded, 3)
+  expect(t.reviews("second")).toEqual([])
+  expect(t.f.notifications).toHaveLength(1)
+
+  t.f.store.setArchitectContact("enabled", "")
+  await drive(reloaded, 3)
+  const replacementReviews = t.reviews("second")
+  expect(replacementReviews).toHaveLength(1)
+  expect(replacementReviews[0]!.id).not.toBe(firstReview.id)
+  expect(t.reviews("owner")).toHaveLength(1)
+  expect(t.f.events.filter((event) => event === `cancel:${firstReview.id}`)).toHaveLength(1)
+  expect(t.f.inbox.get("owner")).toEqual([foreign])
+  expect(t.f.inbox.get("second")?.map((entry) => entry.id)).toEqual([replacementReviews[0]!.id])
+
+  // The current recipient already has this equivalent review queued, so another cadence does not
+  // produce another native message or cancellation.
+  t.clock.at += CADENCE
+  await drive(reloaded, 3)
+  expect(t.reviews("second")).toHaveLength(1)
+  expect(t.f.events.filter((event) => event === `cancel:${firstReview.id}`)).toHaveLength(1)
 })
 
 test("an owner whose session cannot be read does not keep another owner's work waiting", async () => {
