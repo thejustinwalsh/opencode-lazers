@@ -50,8 +50,17 @@ export const AutomataConfig = z.strictObject({
 })
 export type AutomataConfig = z.infer<typeof AutomataConfig>
 
-/** The caller's session: it proves the caller may read this project. */
-const Caller = { sessionID: z.string().min(1) }
+const Operator = z.strictObject({
+  kind: z.literal("project"),
+  key: z.string().min(1),
+  directory: z.string().min(1),
+})
+export type AutomataCaller = { sessionID: string } | { operator: z.infer<typeof Operator> }
+const command = <S extends z.ZodRawShape>(shape: S) =>
+  z.union([
+    z.strictObject({ ...shape, sessionID: z.string().min(1) }),
+    z.strictObject({ ...shape, operator: Operator }),
+  ])
 const Refusal = z.strictObject({
   ok: z.literal(false),
   refusal: z.enum(["INVALID", "NOT_FOUND", "CONFLICT", "BUSY", "HOST"]),
@@ -67,13 +76,12 @@ export const AutomataRpc = Rpc.define({
   events: {},
   methods: {
     materialize: {
-      input: z.strictObject({ ...Caller, artifactID: z.uuid(), revision: z.int().min(1) }),
+      input: command({ artifactID: z.uuid(), revision: z.int().min(1) }),
       output: outcome({ path: z.string() }),
     },
     /** `expectedRevision` 0 creates; a repeated create of the same id and config is the same one. */
     save: {
-      input: z.strictObject({
-        ...Caller,
+      input: command({
         id: z.uuid(),
         expectedRevision: z.int().min(0),
         config: z.unknown(),
@@ -81,8 +89,7 @@ export const AutomataRpc = Rpc.define({
       output: outcome({ id: z.string(), revision: z.int() }),
     },
     setState: {
-      input: z.strictObject({
-        ...Caller,
+      input: command({
         id: z.uuid(),
         state: z.enum(["active", "paused", "archived"]),
       }),
@@ -90,8 +97,7 @@ export const AutomataRpc = Rpc.define({
     },
     /** One request id is one run however often it is sent. */
     run: {
-      input: z.strictObject({
-        ...Caller,
+      input: command({
         id: z.uuid(),
         requestID: z.uuid(),
         input: z.string().optional(),
@@ -100,12 +106,12 @@ export const AutomataRpc = Rpc.define({
       output: outcome({ runID: z.string() }),
     },
     stop: {
-      input: z.strictObject({ ...Caller, runID: z.uuid() }),
+      input: command({ runID: z.uuid() }),
       output: outcome({}),
     },
     /** Delete a retained run folder, unsaved files included. */
     discardLocation: {
-      input: z.strictObject({ ...Caller, runID: z.uuid() }),
+      input: command({ runID: z.uuid() }),
       output: outcome({}),
     },
   },

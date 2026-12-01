@@ -1,14 +1,18 @@
 import { createEffect, createSignal, on, onCleanup, Show } from "solid-js"
-import { unwrap } from "solid-js/store"
 import { AutomataRpc } from "./contract.ts"
 import { downloadBlob } from "./content.ts"
-import type { AutomataContext, Connection } from "./panel-shared.tsx"
+import {
+  automataCommand,
+  automataServer,
+  type AutomataUi,
+  type Connection,
+} from "./panel-shared.tsx"
 
 type App = { label: string; command: string; terminal?: boolean }
 type LocalAction = "reveal" | "copy" | App
 
 /** Native launch receives a path, never artifact text or a shell command. */
-async function openCopy(ctx: AutomataContext, action: LocalAction, path: string) {
+async function openCopy(ctx: AutomataUi, action: LocalAction, path: string) {
   if (action === "copy") return ctx.system.copy(path)
   const desktop = ctx.desktop
   if (!desktop) return
@@ -50,7 +54,7 @@ const apps = (os: string): App[] => [
 ]
 
 export function ArtifactActions(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   connection: Connection
   artifactID: string
   ownerID: string
@@ -64,14 +68,7 @@ export function ArtifactActions(props: {
   const [installed, setInstalled] = createSignal<App[]>([])
   let version = 0
   let disposed = false
-  const binding = () => {
-    const server = props.ctx.servers.get(props.connection.server)
-    return server &&
-      unwrap(server.client) === unwrap(props.connection.client) &&
-      typeof server.local === "boolean"
-      ? server
-      : undefined
-  }
+  const binding = () => automataServer(props.ctx, props.connection)
   createEffect(
     on(
       [
@@ -133,12 +130,9 @@ export function ArtifactActions(props: {
   const open = async (action: LocalAction, target: NonNullable<ReturnType<typeof selected>>) => {
     if (!desktop || !target.local) return
     const { connection, id, revision } = target
-    const result = await connection.client
-      .rpc(AutomataRpc)
-      .materialize(
-        { sessionID: connection.session, artifactID: id, revision },
-        { location: { directory: connection.project } },
-      )
+    const result = await automataCommand(connection, (client, caller, options) =>
+      client.rpc(AutomataRpc).materialize({ ...caller, artifactID: id, revision }, options),
+    )
     if (!target.current()) return
     if (!result.ok) throw new Error(result.message)
     await openCopy(props.ctx, action, result.path)

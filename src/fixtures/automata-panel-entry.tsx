@@ -1,10 +1,124 @@
-import { createSignal } from "solid-js"
+import { createSignal, onCleanup } from "solid-js"
+import { render } from "solid-js/web"
 import { mountPanel } from "../../website/demo/src/host.tsx"
+import { createUi } from "../../website/demo/src/ui.tsx"
 import { openLink, type LinkTarget } from "../automata/navigation.ts"
 import { setupAutomataPanel } from "../automata/panel.tsx"
-import type { AutomataContext } from "../automata/panel-shared.tsx"
+import type { AutomataContext, AutomataUi, Connection } from "../automata/panel-shared.tsx"
+import { DashboardAutomataPanel } from "../automata/dashboard-panel.tsx"
+import { createDashboardContext } from "../dashboard/context.ts"
+import type { OperatorScope } from "../projects/operator-contract.ts"
+import type { AutomataView } from "../automata/panel-stores.ts"
 
 type Handlers = Record<string, Record<string, (input: never) => unknown>>
+
+/** The actual sessionless Dashboard surface without a PanelContext. */
+export function mountDashboardAutomata(
+  container: HTMLElement,
+  input: {
+    scope: OperatorScope
+    rpc: Handlers
+    createDirectory?: string
+    openLink?: (target: LinkTarget) => void
+  },
+) {
+  const [active, setActive] = createSignal(true)
+  const [scope, setScope] = createSignal(input.scope)
+  const [preferences, update] = createSignal<AutomataView>({
+    selectedID: null,
+    archived: false,
+    open: false,
+    size: 0.7,
+  })
+  const listeners = new Set<(change: { stream: string; seq: number }) => void>()
+  const events = {
+    subscribe: (_event: string, { signal }: { signal: AbortSignal }) => ({
+      async *[Symbol.asyncIterator]() {
+        const queue: { stream: string; seq: number }[] = []
+        let wake: (() => void) | undefined
+        const receive = (change: { stream: string; seq: number }) => {
+          queue.push(change)
+          wake?.()
+        }
+        const stop = () => wake?.()
+        listeners.add(receive)
+        signal.addEventListener("abort", stop, { once: true })
+        try {
+          while (!signal.aborted) {
+            const change = queue.shift()
+            if (change) yield { data: change }
+            else
+              await new Promise<void>((resolve) => {
+                wake = resolve
+              })
+          }
+        } finally {
+          listeners.delete(receive)
+          signal.removeEventListener("abort", stop)
+        }
+      },
+    }),
+  }
+  const client = {
+    rpc: (contract: { id: string }) => ({
+      ...Object.fromEntries(
+        Object.entries(input.rpc[contract.id]!).map(([method, handler]) => [
+          method,
+          async (request: never, options: never) =>
+            (handler as (input: never, opts: never) => unknown)(request, options),
+        ]),
+      ),
+      events,
+    }),
+  } as unknown as Connection["client"]
+  const ctx = {
+    ui: createUi(),
+    dialogs: { confirm: async () => true },
+    servers: { get: () => ({ client, local: false }) },
+    system: { copy: async () => {} },
+  } as unknown as AutomataUi
+  const dispose = render(() => {
+    const abort = new AbortController()
+    onCleanup(() => abort.abort())
+    const dashboard = createDashboardContext({
+      client: () => client,
+      signal: abort.signal,
+      preferences: {} as never,
+    })
+    const directory = input.createDirectory
+    const create = input.scope.coverage.projects.find((project) =>
+      project.checkouts.some((checkout) => checkout.directory === directory),
+    )
+    return (
+      <DashboardAutomataPanel
+        ctx={ctx}
+        dashboard={dashboard}
+        client={() => client}
+        server={() => "fixture"}
+        target={() => ({ kind: "all" })}
+        scope={scope}
+        active={active}
+        connected={() => true}
+        preferences={preferences}
+        savePreferences={(change) => update((previous) => ({ ...previous, ...change }))}
+        createTarget={() =>
+          create && directory ? { kind: "project", key: create.key, directory } : undefined
+        }
+        openSession={() => {}}
+        openLink={(target) => input.openLink?.(target)}
+      />
+    )
+  }, container)
+  return {
+    dispose,
+    setActive,
+    setScope,
+    preferences,
+    streamChanged: (stream: string, seq: number) => {
+      for (const notify of listeners) notify({ stream, seq })
+    },
+  }
+}
 
 /** The real Automata panel on the website demo's stand-in host, over the given RPC handlers. */
 export function mountAutomata(

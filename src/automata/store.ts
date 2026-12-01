@@ -149,8 +149,12 @@ const configIn = (db: Database, id: string, revision: number): AutomataConfig =>
 export class AutomataStore {
   constructor(private readonly repository: Storage) {}
 
-  private get project() {
+  get projectDirectory() {
     return this.repository.projectDirectory
+  }
+
+  private get project() {
+    return this.projectDirectory
   }
 
   private write<T>(run: (db: Database) => T): T {

@@ -16,7 +16,7 @@ import { panelErrorMessage } from "../panel-error.ts"
 import { resolvePanelProject } from "../panel-project.ts"
 import { createPanelStatus, PanelStatus } from "../panel-status.tsx"
 import { Streams } from "../streams/contract.ts"
-import { createStream, rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
+import { rpcStreamsTransport, type StreamsRpc } from "../streams/gui.ts"
 import { automataRefs } from "../streams/sources/automata-ref.ts"
 import { AutomataRpc, type AutomataConfig } from "./contract.ts"
 import { AutomataDetail, type AutomataRowView, type RunCommands } from "./detail.tsx"
@@ -25,8 +25,12 @@ import { openLink, type LinkOpeners } from "./navigation.ts"
 import css from "./panel.css?inline"
 import {
   StateGlyph,
+  automataCommand,
+  automataStream,
   createKeyedRows,
+  sameAutomataOwner,
   type AutomataContext,
+  type AutomataUi,
   type Connection,
 } from "./panel-shared.tsx"
 import type { AutomataView } from "./panel-stores.ts"
@@ -143,13 +147,16 @@ function AutomataPanel(props: PanelProps & { ctx: AutomataContext; openers: Open
   )
 }
 
-function AutomataBody(props: {
-  ctx: AutomataContext
+export function AutomataBody(props: {
+  ctx: AutomataUi
   connection: Connection
+  owner?(directory: string): Connection | undefined
+  createOwner?(): Connection | undefined
+  projectLabel?(directory: string): string | undefined
   preferences(): AutomataView
   savePreferences(change: Partial<AutomataView>): void
   connected(): boolean
-  openSession(sessionID: string): void
+  openSession: RunCommands["openSession"]
   openLink: RunCommands["openLink"]
 }) {
   const { ctx, connection } = props
@@ -157,15 +164,19 @@ function AutomataBody(props: {
   const prefs = props.preferences
   const save = props.savePreferences
   const [pages, setPages] = createSignal(1)
-  const [editing, setEditing] = createSignal<{ id?: string }>()
+  const [editing, setEditing] = createSignal<{ id?: string; owner: Connection }>()
   const [busy, setBusy] = createSignal(false)
   const [failure, setFailure] = createSignal("")
   const [asOf, setAsOf] = createSignal<number>()
   const [attempt, setAttempt] = createSignal(0)
   const [now, setNow] = createSignal(Date.now())
-  const clock = setInterval(() => setNow(Date.now()), 30_000)
-  onCleanup(() => clearInterval(clock))
-  const list = createStream(connection.transport, automataRefs.list, () => {
+  createEffect(() => {
+    if (connection.active?.() === false) return
+    setNow(Date.now())
+    const clock = setInterval(() => setNow(Date.now()), 30_000)
+    onCleanup(() => clearInterval(clock))
+  })
+  const list = automataStream(connection, automataRefs.list, () => {
     attempt()
     return {
       filter: { sessionID: connection.session, archived: prefs().archived },
@@ -176,7 +187,7 @@ function AutomataBody(props: {
   const rows = () => list.items()
   const listed = createKeyedRows(list.items, (row) => String(row.id))
   const selectedID = () => prefs().selectedID
-  const detail = createStream(connection.transport, automataRefs.list, () => ({
+  const detail = automataStream(connection, automataRefs.list, () => ({
     filter: { sessionID: connection.session, id: selectedID() ?? "" },
     order: "name",
     window: 1,
@@ -186,6 +197,7 @@ function AutomataBody(props: {
     if (!row || row.id !== selectedID() || !row.config) return undefined
     return {
       id: String(row.id),
+      projectDirectory: String(row.project_directory ?? connection.project),
       name: String(row.name),
       kind: String(row.kind),
       state: String(row.state),
@@ -198,6 +210,15 @@ function AutomataBody(props: {
       task_reference: row.task_reference == null ? null : String(row.task_reference),
     }
   })
+  const selectedDirectory = createMemo(() => selected()?.projectDirectory)
+  const selectedConnection = createMemo(
+    () => {
+      const directory = selectedDirectory()
+      return props.owner ? (directory ? props.owner(directory) : undefined) : connection
+    },
+    undefined,
+    { equals: sameAutomataOwner },
+  )
   createEffect(() => {
     if (!list.loaded()) return
     list.revision()
@@ -213,48 +234,88 @@ function AutomataBody(props: {
     ...(asOf() ? { asOf: asOf()! } : {}),
   }))
 
-  const rpc = () => connection.client.rpc(AutomataRpc)
-  const at = { location: { directory: connection.project } }
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const command = async (
+    owner: Connection | undefined,
     run: () => Promise<{ ok: true } | { ok: false; message: string }>,
   ): Promise<boolean> => {
-    if (busy()) return false
+    if (busy() || !owner || owner.active?.() === false) return false
+    const task = selectedID()
+    const signal = owner.signal?.()
+    const current = () =>
+      !disposed && !signal?.aborted && owner.active?.() !== false && selectedID() === task
     setBusy(true)
     setFailure("")
     try {
       const outcome = await run()
-      if (!outcome.ok) setFailure(outcome.message)
+      if (current() && !outcome.ok) setFailure(outcome.message)
       return outcome.ok
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error))
+      if (current()) setFailure(error instanceof Error ? error.message : String(error))
       return false
     } finally {
       setBusy(false)
     }
   }
-  const caller = { sessionID: connection.session }
-  const runNow = (id: string, retryOf?: string) =>
-    command(() =>
-      rpc().run(
-        { ...caller, id, requestID: crypto.randomUUID(), ...(retryOf ? { retryOf } : {}) },
-        at,
+  let pendingRun: { key: string; requestID: string } | undefined
+  const runNow = (id: string, retryOf?: string) => {
+    const owner = selectedConnection()
+    if (!owner || selectedID() !== id) return
+    const key = JSON.stringify([owner.project, id, retryOf ?? null])
+    return command(owner, async () => {
+      const request = pendingRun?.key === key ? pendingRun : { key, requestID: crypto.randomUUID() }
+      pendingRun = request
+      const result = await automataCommand(owner, (client, caller, options) =>
+        client
+          .rpc(AutomataRpc)
+          .run(
+            { ...caller, id, requestID: request.requestID, ...(retryOf ? { retryOf } : {}) },
+            options,
+          ),
+      )
+      if (pendingRun === request) pendingRun = undefined
+      return result
+    })
+  }
+  const setState = (id: string, state: "active" | "paused" | "archived") => {
+    const owner = selectedConnection()
+    if (!owner || selectedID() !== id) return
+    return command(owner, () =>
+      automataCommand(owner, (client, caller, options) =>
+        client.rpc(AutomataRpc).setState({ ...caller, id, state }, options),
       ),
     )
-  const setState = (id: string, state: "active" | "paused" | "archived") =>
-    command(() => rpc().setState({ ...caller, id, state }, at))
+  }
   const stop = async (id: string) => {
     const run = currentRun()
-    if (run && selectedID() === id && isLiveRun(String(run.state)))
-      await command(() => rpc().stop({ ...caller, runID: String(run.id) }, at))
+    const owner = selectedConnection()
+    if (owner && run && selectedID() === id && isLiveRun(String(run.state)))
+      await command(owner, () =>
+        automataCommand(owner, (client, caller, options) =>
+          client.rpc(AutomataRpc).stop({ ...caller, runID: String(run.id) }, options),
+        ),
+      )
   }
   /** The newest run, for Stop and Open session in the bar. */
-  const liveRun = createStream(connection.transport, automataRefs.runs, () => ({
-    filter: { sessionID: connection.session, automataID: selectedID() ?? "" },
-    order: "newest",
-    // Skipped rows may sit above the run they were skipped for; there is at most one of them.
-    window: 2,
-  }))
-  const currentRun = () => liveRun.items().find((run) => String(run.state) !== "skipped")
+  const liveRun = createMemo(() => {
+    const owner = selectedConnection()
+    if (!owner) return undefined
+    return automataStream(owner, automataRefs.runs, () => ({
+      filter: { sessionID: owner.session, automataID: selectedID() ?? "" },
+      order: "newest",
+      // Skipped rows may sit above the run they were skipped for; there is at most one of them.
+      window: 2,
+    }))
+  })
+  const currentRun = () =>
+    liveRun()?.loaded()
+      ? liveRun()
+          ?.items()
+          .find((run) => String(run.state) !== "skipped")
+      : undefined
   const openSession = props.openSession
   const commands: RunCommands = {
     openSession,
@@ -264,6 +325,10 @@ function AutomataBody(props: {
       if (id) void runNow(id, runID)
     },
     discard: (runID) => {
+      const owner = selectedConnection()
+      const id = selectedID()
+      if (!owner) return
+      const signal = owner.signal?.()
       void (async () => {
         const confirmed = await ctx.dialogs.confirm({
           title: "Delete this run's folder?",
@@ -271,13 +336,33 @@ function AutomataBody(props: {
           confirm: "Delete folder",
           danger: true,
         })
-        if (confirmed) await command(() => rpc().discardLocation({ ...caller, runID }, at))
+        if (
+          confirmed &&
+          !disposed &&
+          !signal?.aborted &&
+          selectedID() === id &&
+          selectedConnection() === owner
+        )
+          await command(owner, () =>
+            automataCommand(owner, (client, caller, options) =>
+              client.rpc(AutomataRpc).discardLocation({ ...caller, runID }, options),
+            ),
+          )
       })()
     },
   }
   const select = (id: string) => {
     setFailure("")
     save({ selectedID: id, open: true })
+  }
+  const create = () => {
+    if (connection.active?.() === false) return
+    const owner = props.createOwner ? props.createOwner() : connection
+    if (!owner) {
+      setFailure("Select a loaded project to create an Automata.")
+      return
+    }
+    setEditing({ owner })
   }
   const move = (event: KeyboardEvent, index: number) => {
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
@@ -297,7 +382,8 @@ function AutomataBody(props: {
   }
   const actions = () => {
     const row = selected()
-    if (!row) return undefined
+    const owner = selectedConnection()
+    if (!row || !owner) return undefined
     const run = currentRun()
     const live = isLiveRun(row.run_state)
     return (
@@ -325,7 +411,11 @@ function AutomataBody(props: {
                   {
                     label: "Open last session",
                     icon: "square-arrow-top-right" as const,
-                    onSelect: () => openSession(String(run.session_id)),
+                    onSelect: () =>
+                      openSession(
+                        String(run.session_id),
+                        String(run.directory ?? row.projectDirectory),
+                      ),
                   },
                 ]
               : []),
@@ -341,7 +431,7 @@ function AutomataBody(props: {
                   {
                     label: "Edit",
                     icon: "edit" as const,
-                    onSelect: () => setEditing({ id: row.id }),
+                    onSelect: () => setEditing({ id: row.id, owner }),
                   },
                   row.state === "paused"
                     ? { label: "Resume", onSelect: () => void setState(row.id, "active") }
@@ -387,7 +477,7 @@ function AutomataBody(props: {
       fallback={
         <AutomataEditor
           ctx={ctx}
-          connection={connection}
+          connection={editing()!.owner}
           {...(editTarget() ? { editing: editTarget()! } : {})}
           onClose={(saved) => {
             setEditing(undefined)
@@ -400,12 +490,7 @@ function AutomataBody(props: {
         <h2>Automata</h2>
         <span class="lz-automata-weak">{summary()}</span>
         <span class="lz-automata-header-controls">
-          <Ui.IconButton
-            icon="plus"
-            size="small"
-            label="New Automata"
-            onClick={() => setEditing({})}
-          />
+          <Ui.IconButton icon="plus" size="small" label="New Automata" onClick={create} />
           <Ui.Menu
             label="Automata options"
             items={[
@@ -458,7 +543,7 @@ function AutomataBody(props: {
                             : "Automata run a prompt on a schedule while OpenCode is open, and keep what each run produced."}
                         </p>
                         <Show when={!prefs().archived}>
-                          <Ui.Button size="small" onClick={() => setEditing({})}>
+                          <Ui.Button size="small" onClick={create}>
                             New Automata
                           </Ui.Button>
                         </Show>
@@ -489,7 +574,12 @@ function AutomataBody(props: {
                         }
                       >
                         <StateGlyph ui={Ui} view={view()} />
-                        <span class="lz-automata-clip">{String(row().name)}</span>
+                        <span class="lz-automata-clip">
+                          {String(row().name)}
+                          <Show when={props.projectLabel?.(String(row().project_directory))}>
+                            {(project) => <small class="lz-automata-weak"> · {project()}</small>}
+                          </Show>
+                        </span>
                         <span class="lz-automata-schedule lz-automata-clip">
                           {describeSchedule(row().schedule as AutomataSchedule)}
                         </span>
@@ -517,15 +607,19 @@ function AutomataBody(props: {
       >
         <Show when={selected()}>
           {(row) => (
-            <AutomataDetail
-              ctx={ctx}
-              connection={connection}
-              automata={row()}
-              now={now()}
-              busy={busy()}
-              commands={commands}
-              onFailure={setFailure}
-            />
+            <Show when={selectedConnection()} keyed>
+              {(owner) => (
+                <AutomataDetail
+                  ctx={ctx}
+                  connection={owner}
+                  automata={row()}
+                  now={now()}
+                  busy={busy()}
+                  commands={commands}
+                  onFailure={setFailure}
+                />
+              )}
+            </Show>
           )}
         </Show>
       </DetailsPane>

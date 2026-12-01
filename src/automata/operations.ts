@@ -1,4 +1,8 @@
 import { isDirectory } from "./location.ts"
+import { resolveOperatorScope } from "../projects/operator-access.ts"
+import { canonicalPath } from "../projects/scope.ts"
+import { TaskRepository } from "../storage.ts"
+import type { AutomataCaller } from "./contract.ts"
 import { materializeArtifact } from "./materialize.ts"
 import { AutomataConfig, type AutomataRefusal } from "./contract.ts"
 import type { AutomataEngine } from "./engine.ts"
@@ -38,6 +42,24 @@ export function automataOperations(deps: {
   const { store, engine } = deps
   const now = deps.now ?? Date.now
   return {
+    authorizeOperator(
+      target: Extract<AutomataCaller, { operator: unknown }>["operator"],
+      receivingDirectory: string,
+    ) {
+      const directory = store.projectDirectory
+      const repository = new TaskRepository(deps.databasePath, directory)
+      try {
+        const checkout = resolveOperatorScope(repository, target).coverage.projects[0]?.checkouts[0]
+        if (
+          !checkout?.loaded ||
+          checkout.canonicalDirectory !== canonicalPath(directory) ||
+          checkout.canonicalDirectory !== canonicalPath(receivingDirectory)
+        )
+          throw new Error("That Automata project checkout is not served by this location.")
+      } finally {
+        repository.close()
+      }
+    },
     async materialize(input: { artifactID: string; revision: number }) {
       try {
         if (

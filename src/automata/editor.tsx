@@ -1,8 +1,8 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { readWindow } from "../streams/gui.ts"
 import { taskDetailRef } from "../streams/sources/tasks-ref.ts"
 import { AutomataRpc, type AutomataConfig, type AutomataModel } from "./contract.ts"
-import { Field, type AutomataContext, type Connection } from "./panel-shared.tsx"
+import { Field, automataCommand, type AutomataUi, type Connection } from "./panel-shared.tsx"
 import {
   draftConfig,
   draftOf,
@@ -28,7 +28,7 @@ const DAY_NAMES = [
 type Choice = { providerID: string; id: string; name: string; variants: string[] }
 
 export function AutomataEditor(props: {
-  ctx: AutomataContext
+  ctx: AutomataUi
   connection: Connection
   /** Absent for a new one. */
   editing?: { id: string; revision: number; config: AutomataConfig; taskReference: string | null }
@@ -48,6 +48,16 @@ export function AutomataEditor(props: {
   const [failure, setFailure] = createSignal("")
   const [busy, setBusy] = createSignal(false)
   const [choices, setChoices] = createSignal<Choice[]>()
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
+  const isActive = () => !disposed && props.connection.active?.() !== false
+  const currentOperation = () => {
+    const connection = props.connection
+    const signal = connection.signal?.()
+    return () => isActive() && !signal?.aborted && props.connection === connection
+  }
   const set = (change: Partial<AutomataDraft>) => {
     setIssue(undefined)
     setFailure("")
@@ -68,9 +78,11 @@ export function AutomataEditor(props: {
   const loadChoices = async () => {
     const known = choices()
     if (known) return known
-    const listed = await props.connection.client.model.list({
-      location: { directory: props.connection.project },
-    })
+    const active = currentOperation()
+    const listed = await automataCommand(props.connection, (client, _caller, options) =>
+      client.model.list({ location: options.location }, { signal: options.signal }),
+    )
+    if (!active()) return []
     const found = listed.data
       .filter((model) => model.enabled && (model.type ?? "chat") === "chat")
       .map((model) => ({
@@ -84,7 +96,7 @@ export function AutomataEditor(props: {
   }
   createEffect(() => {
     // The chosen model's efforts need the catalog; a model the catalog lost keeps its stored effort.
-    if (draft().model) void loadChoices().catch(() => undefined)
+    if (isActive() && draft().model) void loadChoices().catch(() => undefined)
   })
   const efforts = () => {
     const model = draft().model
@@ -95,13 +107,15 @@ export function AutomataEditor(props: {
     )
   }
   const chooseModel = async () => {
+    const active = currentOperation()
     let options: Choice[]
     try {
       options = await loadChoices()
     } catch (error) {
-      setFailure(`Couldn't list the models: ${String(error)}`)
+      if (active()) setFailure(`Couldn't list the models: ${String(error)}`)
       return
     }
+    if (!active()) return
     const current = draft().model
     const key = (model: { providerID: string; id: string }) =>
       JSON.stringify([model.providerID, model.id])
@@ -118,7 +132,7 @@ export function AutomataEditor(props: {
         })),
       })
       .catch(() => undefined)
-    if (chosen === undefined) return
+    if (chosen === undefined || !active()) return
     const [providerID, modelID] = JSON.parse(chosen) as [string, string]
     const model: AutomataModel = { providerID, id: modelID }
     set({ model: current && key(current) === chosen ? current : model })
@@ -133,8 +147,12 @@ export function AutomataEditor(props: {
 
   /** The task a reference names, through the Tasks panel's own stream. */
   const taskOf = async (reference: string): Promise<string | null> => {
+    const { session } = props.connection
     const [row] = await readWindow(props.connection.transport, taskDetailRef, {
-      filter: { scope: { kind: "project", sessionID: props.connection.session }, reference },
+      filter: {
+        ...(session ? { scope: { kind: "project" as const, sessionID: session } } : {}),
+        reference,
+      },
       order: "task",
       window: 1,
     })
@@ -142,7 +160,8 @@ export function AutomataEditor(props: {
   }
 
   const save = async () => {
-    if (busy()) return
+    if (busy() || !isActive()) return
+    const active = currentOperation()
     setBusy(true)
     setFailure("")
     try {
@@ -153,6 +172,7 @@ export function AutomataEditor(props: {
           reference === props.editing?.taskReference
             ? props.editing.config.taskID
             : await taskOf(reference.toUpperCase())
+        if (!active()) return
         if (!taskID) {
           setIssue({ field: "task", message: `No task ${reference} in this project.` })
           return
@@ -163,19 +183,24 @@ export function AutomataEditor(props: {
         setIssue(made.issue)
         return
       }
-      const saved = await props.connection.client.rpc(AutomataRpc).save(
-        {
-          sessionID: props.connection.session,
-          id,
-          expectedRevision: props.editing?.revision ?? 0,
-          config: made.config,
-        },
-        { location: { directory: props.connection.project } },
+      if (!active()) return
+      const saved = await automataCommand(props.connection, (client, caller, options) =>
+        client.rpc(AutomataRpc).save(
+          {
+            ...caller,
+            id,
+            expectedRevision: props.editing?.revision ?? 0,
+            config: made.config,
+          },
+          options,
+        ),
       )
+      if (!active()) return
       if (saved.ok) props.onClose(id)
       else setFailure(saved.message)
     } catch (error) {
-      setFailure(`Couldn't save: ${error instanceof Error ? error.message : String(error)}`)
+      if (active())
+        setFailure(`Couldn't save: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setBusy(false)
     }
