@@ -37,6 +37,8 @@ const View = Schema.Struct({
   discussionThreadID: Schema.optional(Schema.String),
   /** The file at the top of the code when the reader left. */
   topPath: Schema.optional(Schema.String),
+  /** Session-local, exact revision marks; independent of reviewed comparisons. */
+  readSectionPins: Schema.optional(Schema.String),
   reading: Schema.optional(
     Schema.Struct({
       comparisonID: Schema.String,
