@@ -22,8 +22,8 @@ const PLAN_COMMANDS: Readonly<
     event: "cancelling",
     from: ["draft", "running", "blocked", "accepted", "cancelling", "cleaning"],
   },
-  pause: { from: ["draft", "running", "blocked"] },
-  unpause: { from: ["draft", "running", "blocked"] },
+  pause: { from: ["draft", "running", "blocked", "cleanup-blocked"] },
+  unpause: { from: ["draft", "running", "blocked", "cleanup-blocked"] },
   audit: { from: "any" },
   reconcile: {
     from: [

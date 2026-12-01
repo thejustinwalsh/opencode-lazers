@@ -3,18 +3,21 @@ import { expect, test } from "bun:test"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { effectivePause, setPause } from "../projects/pause.ts"
+import { git } from "./artifacts.ts"
 import { inspectPlan } from "./inspection.ts"
 import type { CompactPlanDetail } from "./inspection.ts"
 import {
   TaskRuntime,
   acceptPlan,
   capacityLimit,
+  cleanupBlockedFixture,
   drive,
   fixture,
   includeArtifact,
   integrateTaskSource,
   recordPlanIntegration,
   registeredKey,
+  reopenRuntime,
   runPlan,
   submitTakeover,
   takeoverFixture,
@@ -22,6 +25,31 @@ import {
 } from "./runtime.fixture.ts"
 
 useRuntimeFixtureCleanup()
+
+const REVIEW_CADENCE = 5 * 60_000
+
+function queueReviews(f: ReturnType<typeof fixture>) {
+  return f.notifications.filter((notice) => notice.text.includes('"status":"queue-review"'))
+}
+
+function consumeOwnerNotices(f: ReturnType<typeof fixture>, sessionID = "owner") {
+  const owner = f.sessions.get(sessionID)!
+  for (const entry of f.inbox.get(sessionID) ?? [])
+    owner.messages.push({
+      id: entry.id,
+      type: "synthetic",
+      text: "Runtime review",
+      metadata: entry.metadata,
+    })
+  f.inbox.set(sessionID, [])
+  owner.busy = false
+}
+
+function setRuntimeClock(runtime: TaskRuntime, clock: { at: number }) {
+  const now = () => clock.at
+  Reflect.set(runtime, "now", now)
+  Reflect.set(Reflect.get(runtime, "core"), "now", now)
+}
 
 test("dispatch pause lets active work finish and unpause admits the next task", async () => {
   const f = fixture({ delayed: true, shared: true, commit: true })
@@ -61,6 +89,157 @@ test("dispatch pause lets active work finish and unpause admits the next task", 
   await drive(f.runtime, 2)
   expect(f.store.attempts(f.receipt.planID)).toHaveLength(2)
   expect(f.store.dispatchPause(f.receipt.planID)).toBeUndefined()
+})
+
+test("an owning Architect can pause retained cleanup review across restart without altering the retained worktree", async () => {
+  const clock = { at: Date.now() }
+  const { f, planID, attempt, artifact, workspace } = await cleanupBlockedFixture()
+  clock.at = Date.now()
+  setRuntimeClock(f.runtime, clock)
+  const retainedFile = join(workspace, "unmerged-retained.txt")
+  writeFileSync(retainedFile, "preserve the unmerged candidate\n")
+  git(workspace, ["add", "unmerged-retained.txt"])
+  git(workspace, [
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-m",
+    "Retain unmerged candidate",
+  ])
+  f.sessions.get(attempt.session_id)!.busy = false
+  const retainedHead = git(workspace, ["rev-parse", "HEAD"])
+  const rootHead = git(f.root, ["rev-parse", "HEAD"])
+  clock.at += 6_000
+  await f.runtime.tick()
+
+  const planBeforePause = f.store.plan(planID)!
+  expect(planBeforePause.state).toBe("cleanup-blocked")
+  expect(planBeforePause.reason).toContain("unmerged")
+  expect(planBeforePause.artifact).toBe(artifact)
+  expect(f.store.nodes(planID).every((node) => node.state === "accepted")).toBe(true)
+  expect(await f.host.worktrees()).toContain(workspace)
+  const nodesBeforePause = structuredClone(f.store.nodes(planID))
+  const attemptsBeforePause = structuredClone(f.store.attempts(planID))
+  await f.runtime.tick()
+  for (const sessionID of new Set(queueReviews(f).map((notice) => notice.sessionID)))
+    consumeOwnerNotices(f, sessionID)
+  await f.runtime.tick()
+  const reviewsBeforePause = queueReviews(f).length
+  expect(reviewsBeforePause).toBeGreaterThan(0)
+
+  await expect(
+    f.runtime.command(
+      { requestID: "worker-cannot-pause-retained", planID, action: "pause" },
+      attempt.session_id,
+    ),
+  ).rejects.toThrow("A live Architect session")
+  await expect(
+    f.runtime.command(
+      { requestID: "cancel-retained-cleanup", planID, action: "cancel" },
+      "owner",
+    ),
+  ).rejects.toThrow("cancel is not available")
+
+  await f.runtime.command(
+    {
+      requestID: "pause-retained-cleanup",
+      planID,
+      action: "pause",
+      reason: "Keep the unresolved cleanup review quiet",
+    },
+    "owner",
+  )
+  expect(f.store.dispatchPause(planID)).toEqual({
+    reason: "Keep the unresolved cleanup review quiet",
+    untilPlans: [],
+  })
+
+  const expectRetainedState = (store: typeof f.store) => {
+    expect(store.plan(planID)).toMatchObject({
+      state: "cleanup-blocked",
+      artifact,
+      reason: planBeforePause.reason,
+    })
+    expect(store.nodes(planID)).toEqual(nodesBeforePause)
+    expect(store.attempts(planID)).toEqual(attemptsBeforePause)
+    expect(git(workspace, ["rev-parse", "HEAD"])).toBe(retainedHead)
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(rootHead)
+    expect(readFileSync(retainedFile, "utf8")).toBe("preserve the unmerged candidate\n")
+  }
+  for (let interval = 0; interval < 2; interval++) {
+    clock.at += REVIEW_CADENCE
+    await f.runtime.tick()
+    await f.runtime.tick()
+    expect(queueReviews(f)).toHaveLength(reviewsBeforePause)
+    expect(f.store.plan(planID)?.reason).toBe(planBeforePause.reason)
+    expect(await f.host.worktrees()).toContain(workspace)
+  }
+  expectRetainedState(f.store)
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  setRuntimeClock(reopened.runtime, clock)
+  try {
+    expect(reopened.store.dispatchPause(planID)).toEqual({
+      reason: "Keep the unresolved cleanup review quiet",
+      untilPlans: [],
+    })
+    expectRetainedState(reopened.store)
+    for (let interval = 0; interval < 2; interval++) {
+      clock.at += REVIEW_CADENCE
+      await reopened.runtime.tick()
+      await reopened.runtime.tick()
+      expect(queueReviews(f)).toHaveLength(reviewsBeforePause)
+      expect(reopened.store.plan(planID)?.reason).toBe(planBeforePause.reason)
+      expect(await f.host.worktrees()).toContain(workspace)
+    }
+
+    const currentArchitect = queueReviews(f).at(-1)?.sessionID ?? "owner"
+    expect(f.sessions.get(currentArchitect)?.agent).toBe("architect")
+    consumeOwnerNotices(f, currentArchitect)
+    await reopened.runtime.command(
+      { requestID: "unpause-retained-cleanup", planID, action: "unpause" },
+      currentArchitect,
+    )
+    expect(reopened.store.dispatchPause(planID)).toBeUndefined()
+    clock.at += REVIEW_CADENCE
+    await reopened.runtime.tick()
+    expect(queueReviews(f)).toHaveLength(reviewsBeforePause + 1)
+    expect(queueReviews(f).at(-1)?.text).toContain(planID)
+    expect(queueReviews(f).at(-1)?.text).toContain('"state":"cleanup-blocked"')
+    expectRetainedState(reopened.store)
+    expect(await f.host.worktrees()).toContain(workspace)
+  } finally {
+    await reopened.runtime.stop()
+  }
+})
+
+test("a cleanup-blocked plan pause does not stop an independent plan from dispatching and verifying", async () => {
+  const { f, planID, workspace } = await cleanupBlockedFixture()
+  await f.runtime.command(
+    {
+      requestID: "pause-retained-for-independent-plan",
+      planID,
+      action: "pause",
+      reason: "Pause only the retained cleanup review",
+    },
+    "owner",
+  )
+  const independentTask = f.createTask("independent", "independent.txt")
+  const independent = f.store.submit(
+    f.inputFor([independentTask], { requestID: "independent-during-cleanup-pause" }),
+    "owner",
+  )
+  await runPlan(f, independent.planID, "run-independent-during-cleanup-pause")
+  await drive(f.runtime, 8)
+  const node = f.store.nodes(independent.planID)[0]!
+  expect(node.state).toBe("accepted")
+  expect(f.store.plan(independent.planID)?.state).toBe("accepted")
+  expect(f.store.plan(planID)?.state).toBe("cleanup-blocked")
+  expect(f.store.plan(planID)?.reason).toBeTruthy()
+  expect(await f.host.worktrees()).toContain(workspace)
 })
 
 test("dispatch pause survives restart and automatically clears only after recorded integration", async () => {
