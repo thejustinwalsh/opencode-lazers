@@ -112,12 +112,12 @@ export const TaskProposalSchema = z
       .min(1)
       .max(100)
       .describe(
-        "Done conditions with evidence links. Cover required behavior without repeating constraints or prescribing the implementation.",
+        "Describe the delivered output and what a user or caller can do with it. Link existing checks that cover changed functional flows. For visual design, state what to inspect in the live product.",
       ),
     requirements: z.strictObject({
       capabilities: texts,
       skills: texts.describe(
-        "Optional skill suggestions. Entries may use 'name — one-line description'; name-only legacy strings remain valid and do not become prerequisites.",
+        "Suggest a skill when it helps deliver this outcome. Give its name and a one-line reason it applies to this task. Name-only legacy entries remain valid; suggestions are optional.",
       ),
       risk: z.enum(["low", "medium", "high"]),
       policyReference: text
@@ -131,7 +131,7 @@ export const TaskProposalSchema = z
         z.strictObject({
           id: identifier,
           command: text.describe(
-            "Executable verification. Run available formatter/linter automatic fixes before remaining checks, then the project's verification commands and relevant tests. The runtime adds a 120 s per-test hang guard (`bun test --timeout 120000`) to a bun test command without its own --timeout.",
+            "Acceptance command run by the runtime after handoff and automatic fixes. Reuse the smallest existing command that exercises the changed flow, plus applicable project-required checks. Judge visual design in the live product. The runtime adds a 120 s per-test hang guard (`bun test --timeout 120000`) to a bun test command without its own --timeout.",
           ),
           timeoutMs: z
             .int()

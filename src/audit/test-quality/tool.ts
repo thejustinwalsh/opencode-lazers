@@ -59,7 +59,7 @@ export function testQualityTool(
   return {
     name: "lz-test-quality",
     description:
-      "Mutation audit of named source files through the project's profile test command, in a disposable native worktree. A passing baseline comes first. Saves separate sections: mutation (killed/survived/uncovered/timeout), measured coverage, static reach and kill matrix (weak tests, redundancy candidates); read them with lz-get-audit after cleanup. Scores are advisory and absent when incomplete.",
+      "For an assigned test-quality audit, investigate weak or duplicate assertions in named source files. Uses the project's profile test command in a disposable native worktree. A passing baseline comes first. Read mutation, measured coverage, static reach and kill matrix with lz-get-audit after cleanup. Scores are advisory and absent when incomplete.",
     input: TestQualityToolInput,
     output: AuditScanOutput,
     options: { codemode: true, permission: "lz-test-quality" },

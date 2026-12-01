@@ -88,9 +88,8 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
         return `${check.id}: ${check.command} (${values.join("; ")})`
       }),
     ) +
-    (profile
-      ? workerVerificationSection(profile)
-      : "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs these checks. Use focused tests for diagnosis; do not repeat the acceptance pipeline after each edit.") +
+    (profile ? workerVerificationSection(profile) : "") +
+    "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks. Reuse the smallest existing flow test when its result guides an edit. Hand back the finished change for acceptance." +
     section(
       "Context references",
       proposal.context.map((ref) =>

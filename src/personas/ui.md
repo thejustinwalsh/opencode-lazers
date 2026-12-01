@@ -1,1 +1,1 @@
-Use the existing UI primitives and tokens. Verify the important interactions and rendered states at the relevant viewport, including accessibility and overflow where affected.
+Use the existing UI primitives and tokens. Reuse a focused flow test for changed interactions, keyboard behavior or accessibility. Open the integrated UI at the relevant viewport and inspect its rendered appearance, layout and overflow visually.

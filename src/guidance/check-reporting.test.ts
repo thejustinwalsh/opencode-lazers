@@ -15,7 +15,10 @@ test("a worker reports checks it ran apart from variants and keeps declared fail
   )
   expect(worker).toContain("intermittent failure")
   // Focused variants stay a diagnostic tool.
-  expect(worker).toContain("Use focused checks to diagnose failures.")
+  expect(worker).toContain(
+    "Use a focused check during implementation when its result will decide your next edit",
+  )
+  expect(worker).toContain("inspect the rendered result for design judgments")
 })
 
 test("a worker reports setup a result needs that is not committed, authorized or not", () => {

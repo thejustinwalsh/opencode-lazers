@@ -852,7 +852,7 @@ export class VerificationReview {
         ? ` Those results checked ${failing[0].artifact}; this attempt starts from ${attempt.base_commit}, so confirm which still fail.`
         : ""
     const checks = sections.length
-      ? `\n\n${ownFailure ? "This attempt" : "The previous attempt"} failed verification.${rebased} Fix every failing check:\n${sections.join("\n")}${ownFailure ? `\nCheck output: lz-inspect-plan with planID ${attempt.plan_id} and full=true.` : ""}`
+      ? `\n\n${ownFailure ? "This attempt" : "The previous attempt"} failed verification.${rebased} Use the recorded output to fix the cause. Rerun the affected check if it helps confirm your fix, then commit and hand back for runtime verification.\n${sections.join("\n")}${ownFailure ? `\nCheck output: lz-inspect-plan with planID ${attempt.plan_id} and full=true.` : ""}`
       : ""
     return `${correction}${checks}${scope ? `\n\n${scope}` : ""}`
   }

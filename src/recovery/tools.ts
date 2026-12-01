@@ -204,7 +204,7 @@ export function registerRecoveryTools(
     editor.add({
       name: "lz-checkpoint-recovery-worker",
       description:
-        'Steer one checkpoint to the exact current worker for the selected concern; the worker continues the same task and workspace and an idle worker is not started. intent "status" asks for an account. intent "correction" gives a diagnosis: state in guidance what is wrong, what approach must change, the existing APIs or tests to use and the remaining outcome, and name in check the exact command that will show improvement; the same check failing again after a change returns to you for assessment. Admission is not proof it was read, and uncertain delivery is never resent.',
+        'Steer the current worker for the selected concern in its assigned workspace. Use intent "status" for the worker’s account. For intent "correction", give the diagnosis, the next change and the remaining outcome. Choose the smallest existing check that can distinguish the repair. A repeated failure returns to Architect for assessment. Inspect delivery to see whether the worker received it. Use the continuation controls to start an idle worker.',
       input: ignoreLegacyVersion(
         z.strictObject({
           ...RecoveryCheckpointInput.shape,

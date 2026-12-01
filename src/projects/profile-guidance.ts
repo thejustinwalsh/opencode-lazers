@@ -13,7 +13,7 @@ export const architectProfileKey = "lazers-project-profile"
 
 type SessionApi = Pick<Plugin.Context["session"], "get" | "instructions">
 const inFlight = sharedInFlight<boolean>("profile-guidance.inFlight")
-const installed = sharedSessionSet("profile-guidance.installed")
+const installed = sharedSessionSet("profile-guidance.installed-v2")
 
 /** Why a command is unproven, in a few words: its exit code, its reason, or that it never ran. */
 function unprovenReason(proof: ProofRecord | undefined): string {
@@ -47,20 +47,20 @@ function profileGuidanceText(active: ActiveProfile): string {
     `Automatic fixes the runtime runs on a worker's changed files before its checks: ${fixList(active)}.`,
     `Audit: ${profile.audit === "fallow" ? "Fallow" : "off"}.`,
     "",
-    "Put each verify entry in a task as its own check id; the runtime runs every check and reports each failure. Append test file paths to a test command.",
+    "Choose the relevant entries and project-required checks. Append the affected flow's test paths for task checks and use shared broad checks at integration when they cover the composed result.",
   ].join("\n")
 }
 
-/** Replaces the closing sentence of the task instructions when a profile exists. */
+/** Available project commands for diagnosis and the runtime's automatic fix commands. */
 export function workerVerificationSection(active: ActiveProfile): string {
   return [
     "",
     "",
     `## Project verification (profile revision ${active.revision})`,
+    "Available project commands for reference:",
     ...verifyLines(active),
     "",
     `The runtime runs these automatic fixes on your changed files before your checks: ${fixList(active)}.`,
-    "Runtime runs the declared checks after you finish and commit. Use focused test paths for diagnosis; do not rerun the acceptance pipeline after each edit.",
   ].join("\n")
 }
 
@@ -83,7 +83,8 @@ export function ensureArchitectProfileGuidance(
     const active = activeProfile(repository, info.location.directory)
     if (!active) return false
     const entries = await Effect.runPromise(session.instructions.entry.list({ sessionID: id }))
-    if (entries.some((entry) => entry.key === architectProfileKey)) {
+    const value = profileGuidanceText(active)
+    if (entries.some((entry) => entry.key === architectProfileKey && entry.value === value)) {
       installed.add(sessionID)
       return false
     }
@@ -91,7 +92,7 @@ export function ensureArchitectProfileGuidance(
       session.instructions.entry.put({
         sessionID: id,
         key: architectProfileKey,
-        value: profileGuidanceText(active),
+        value,
       }),
     )
     installed.add(sessionID)

@@ -16,6 +16,8 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   misjudged. Then `cancel` the old task and record `lz-dispose-task` so the
   superseded work leaves the bundle and the queue.
 - Any live Architect may command these plans; your command adopts the plan.
-- For each failed task, correct the cause and resume the retained work, or replace
-  it and update its dependencies. Ask through the native question tool when a
-  product decision or unavailable access blocks both paths.
+- For each failed task, investigate the recorded failure before choosing a repair.
+  Use the affected check to confirm a correction and hand back the work for runtime
+  verification. Resume retained work or replace it and update its dependencies.
+  Ask through the native question tool when a product decision or unavailable access
+  blocks both paths.

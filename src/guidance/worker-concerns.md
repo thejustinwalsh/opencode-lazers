@@ -14,8 +14,9 @@ Then choose one:
 - **Continue**: `lz-disposition-recovery-concern` acknowledge, or follow up at a
   concrete time or condition. An unanswered concern returns when its measure doubles.
 - **Correct**: `lz-checkpoint-recovery-worker` with intent `correction`. Give the
-  diagnosis, the approach to change, the existing APIs or tests to use and the remaining
-  outcome, and name in `check` the exact command that will show improvement.
+  diagnosis, the approach to change and the remaining outcome. Name in `check` the
+  smallest existing command that can distinguish the repair. If implementation is
+  ready, move it through runtime verification and review.
 - **Ask for its account**: the same tool with intent `status`. It is never a correction.
 - **Take over**: `lz-request-handoff {attemptID, reason}`; its result carries the
   procedure for finishing the task and submitting it.
