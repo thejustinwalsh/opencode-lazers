@@ -9,7 +9,7 @@ import {
 import { readOwnedOperation, type OwnedOperation } from "../../managed-usage/owned-operation.ts"
 import { activeSpanUnion } from "../../trajectory/operation-effort.ts"
 import { fingerprint } from "../../identity.ts"
-import type { RunnerCheckReceipt } from "../../runner/artifacts.ts"
+import { checkResourcesSettled, type RunnerCheckReceipt } from "../../runner/artifacts.ts"
 
 export type SourceInput = {
   operation: OwnedOperation
@@ -73,7 +73,7 @@ export function saveSource(
 }
 
 function checkSpan(check: RunnerCheckReceipt) {
-  const settled = check.phasesComplete !== false && check.processCleanup?.state !== "uncertain"
+  const settled = check.phasesComplete !== false && checkResourcesSettled(check)
   return {
     startedAt: settled && Number.isFinite(check.startedAt) ? check.startedAt : null,
     endedAt: settled && Number.isFinite(check.endedAt) ? check.endedAt : null,
@@ -122,10 +122,11 @@ export function measurementUnchanged(
 
 async function measureSource(
   repository: TaskRepository,
+  projectKey: string,
   input: SourceInput,
   readIndex: ManagedUsageIndexReader,
   signal: AbortSignal,
-): Promise<OperationValue> {
+): Promise<OperationValue | undefined> {
   const span = input.inventorySpan
   const setup = span === undefined || span === null ? null : activeSpanUnion([span])
   if (input.noInference)
@@ -147,6 +148,7 @@ async function measureSource(
   const read = repository.read((db) =>
     readOwnedOperation(db, repository.projectDirectory, input.operation),
   )
+  if (measurementUnchanged(repository, projectKey, input, read.source)) return
   const value = await valueOwnedOperation(read, readIndex, signal)
   if (input.category !== "work") return { ...value, effort: sumMeasured([value.effort, setup]) }
   const checks = repository.read((db) => checkSpans(db, input.operation.id.slice("worker:".length)))
@@ -158,6 +160,18 @@ async function measureSource(
           ...checks,
         ])
   return { ...value, effort, source: { ...value.source, checks } }
+}
+
+async function measureAndSave(
+  repository: TaskRepository,
+  projectKey: string,
+  input: SourceInput,
+  readIndex: ManagedUsageIndexReader,
+  signal: AbortSignal,
+  at: number,
+) {
+  const value = await measureSource(repository, projectKey, input, readIndex, signal)
+  if (value) saveSource(repository, projectKey, input, value, at)
 }
 
 function workerInputs(db: Database, taskID: string) {
@@ -210,13 +224,7 @@ export async function refreshWorkSources(
       taskID,
       category: "work",
     }
-    saveSource(
-      repository,
-      projectKey,
-      input,
-      await measureSource(repository, input, readIndex, signal),
-      at,
-    )
+    await measureAndSave(repository, projectKey, input, readIndex, signal, at)
   }
 }
 
@@ -281,29 +289,7 @@ export async function refreshBuilderSources(
       inventorySpan: row.setup ? (JSON.parse(row.setup) as SourceInput["inventorySpan"]) : null,
       ...(marketStamp === undefined ? {} : { marketStamp }),
     }
-    if (!input.noInference) {
-      const read = repository.read((db) =>
-        readOwnedOperation(db, repository.projectDirectory, input.operation),
-      )
-      if (measurementUnchanged(repository, projectKey, input, read.source)) continue
-      const value = await valueOwnedOperation(read, readIndex, signal)
-      const setup = input.inventorySpan ? activeSpanUnion([input.inventorySpan]) : null
-      saveSource(
-        repository,
-        projectKey,
-        input,
-        { ...value, effort: sumMeasured([value.effort, setup]) },
-        at,
-      )
-      continue
-    }
-    saveSource(
-      repository,
-      projectKey,
-      input,
-      await measureSource(repository, input, readIndex, signal),
-      at,
-    )
+    await measureAndSave(repository, projectKey, input, readIndex, signal, at)
   }
   return { parents, next: rows.length > limit ? rows[limit - 1]!.rowid : 0 }
 }

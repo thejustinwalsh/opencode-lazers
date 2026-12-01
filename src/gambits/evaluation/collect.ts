@@ -1,4 +1,5 @@
 import { fingerprint } from "../../identity.ts"
+import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
 import { deliveryEvidence } from "../delivery/evidence.ts"
 import { deliveryPage } from "../delivery/records.ts"
@@ -162,6 +163,42 @@ function observationFor(
   return { ...facts, source: fingerprint(JSON.parse(JSON.stringify({ facts, evidence }))) }
 }
 
+function firstAssignment(db: Database, receipt: DeliveryReceipt) {
+  return (
+    db
+      .query<{ id: string }, [string, string, number]>(
+        `SELECT id FROM gambit_deliveries WHERE candidate_id=? AND task_id=?
+     AND task_revision=? ORDER BY sequence LIMIT 1`,
+      )
+      .get(receipt.candidateID, receipt.taskID, receipt.taskRevision)?.id === receipt.id
+  )
+}
+
+function applyObservations(
+  db: Database,
+  repository: TaskRepository,
+  projectKey: string,
+  page: ReturnType<typeof deliveryPage>,
+  at: number,
+) {
+  const shared = accountingBasis(db, projectKey)
+  const touched = new Map<string, Set<string>>()
+  for (const { receipt } of page) {
+    // A later rescue must not replace the original randomized assignment.
+    if (!firstAssignment(db, receipt)) continue
+    const fact = observationFor(repository, receipt, shared)
+    const observation = observeIn(db, fact, at)
+    if (!observation) continue
+    const contexts = touched.get(fact.candidateID) ?? new Set<string>()
+    touched.set(fact.candidateID, contexts)
+    contexts.add(fact.context)
+    if (observation.previousContext) contexts.add(observation.previousContext)
+  }
+  for (const [candidate, contexts] of touched)
+    for (const context of contexts) evaluateIn(db, candidate, context, at)
+  return touched.size > 0
+}
+
 /** One bounded reconciliation slice per existing service tick. Cycling re-reads late
  * corrections, including those on previously accepted tasks; no second outcome owner.
  */
@@ -217,45 +254,23 @@ export async function reconcileEvaluation(
       )
     }
   }
-  let changed = false
-  repository.atomic((db) => {
-    if (page.length && !builderOverheadCurrent(db, projectKey)) return
+  return repository.atomic((db) => {
+    if (page.length && !builderOverheadCurrent(db, projectKey)) return false
     if (!page.length) {
       if (after)
         db.query("UPDATE gambit_evaluation_cursor SET delivery_after=0 WHERE project_key=?").run(
           projectKey,
         )
-      return
+      return false
     }
-    const shared = accountingBasis(db, projectKey)
-    const touched = new Map<string, Set<string>>()
-    for (const { receipt } of page) {
-      const fact = observationFor(repository, receipt, shared)
-      // A later rescue must not replace the original randomized assignment.
-      const first = db
-        .query<{ id: string }, [string, string, number]>(
-          `SELECT id FROM gambit_deliveries WHERE candidate_id=? AND task_id=?
-         AND task_revision=? ORDER BY sequence LIMIT 1`,
-        )
-        .get(receipt.candidateID, receipt.taskID, receipt.taskRevision)
-      if (first?.id !== receipt.id) continue
-      const observation = observeIn(db, fact, at)
-      if (!observation) continue
-      changed = true
-      let contexts = touched.get(fact.candidateID)
-      if (!contexts) touched.set(fact.candidateID, (contexts = new Set()))
-      contexts.add(fact.context)
-      if (observation.previousContext) contexts.add(observation.previousContext)
-    }
-    for (const [candidate, contexts] of touched)
-      for (const context of contexts) evaluateIn(db, candidate, context, at)
+    const changed = applyObservations(db, repository, projectKey, page, at)
     db.query(
       `INSERT INTO gambit_evaluation_cursor(project_key,delivery_after) VALUES(?,?)
       ON CONFLICT(project_key) DO UPDATE SET delivery_after=excluded.delivery_after
       WHERE gambit_evaluation_cursor.delivery_after IS NOT excluded.delivery_after`,
     ).run(projectKey, rows.length > budget ? page.at(-1)!.sequence : 0)
+    return changed
   })
-  return changed
 }
 
 /** Durable changed-data identity, including late corrections but excluding review
