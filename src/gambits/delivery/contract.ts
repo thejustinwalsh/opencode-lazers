@@ -68,7 +68,7 @@ export const DeliveryReceipt = z.object({
   sourceEvidenceIDs: z.array(z.string()),
   failureHash: z.string().nullable(),
   arm: z.enum(["active", "with", "without", "rescue"]),
-  policy: z.literal("selective-interleave-v1"),
+  policy: z.enum(["selective-interleave-v1", "selective-randomized-v2"]),
   probability: z.number(),
   assignmentRate: z.number(),
   preparationID: z.string(),

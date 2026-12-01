@@ -29,3 +29,26 @@ available to authorized reads. Per-generation facts retain their original
 observed, partial, missing, or unavailable status; absent token categories and
 unavailable quotes are unknown rather than zero. Reports never trigger a price
 lookup or inference request.
+
+## Creation-owned ordinary operations
+
+`owned-operation.ts` is a read-only qualification of an existing owner's fixed
+creation/input receipt. It does not enroll or reassociate a live session.
+Gambits supplies its saved run binding; worker accounting supplies the completed
+runner session-creation effect. Exactly one matching native input, settled
+ownership, unchanged exact route and complete transcript metadata are required.
+
+All five per-call categories must reconcile to the terminal native cumulative
+categories. The cumulative values are a coverage cross-check, never a second
+charge or a substitute for missing call usage. Shared inputs, compaction,
+provider error/retry histories, unknown child/tool work, missing categories or
+unreconciled auxiliary usage remain unresolved. Code Mode uses the pinned native
+`state.metadata.toolCalls` identifiers/statuses, not guesses from program text.
+The module neither subscribes to a new stream nor alters historical enrollment.
+
+Native completion reports are another qualified source, not free overhead.
+Saved child bindings and `metadata.source=subagent/childID` must account for the
+parent's entire input history; all report-generation routes/categories/spans
+remain exact. A missing child report, ordinary input, unrelated child or pending
+work keeps the whole parent unresolved. No live-session boundary or fractional
+shared-parent attribution is inferred.

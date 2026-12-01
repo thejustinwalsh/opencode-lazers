@@ -2,6 +2,7 @@ import type { TaskRepository } from "../../storage.ts"
 import type { Database } from "bun:sqlite"
 import type { GambitCandidate } from "../store.ts"
 import { DeliveryReceipt } from "./contract.ts"
+import { fingerprint } from "../../identity.ts"
 
 function policyFor(db: Database, projectKey: string) {
   const row = db
@@ -164,6 +165,26 @@ function alreadyReserved(db: Database, receipt: DeliveryReceipt) {
 function assignArm(db: Database, receipt: DeliveryReceipt) {
   const assigned = { ...receipt }
   if (assigned.arm !== "with") return assigned
+  if (assigned.policy === "selective-randomized-v2") {
+    // Task-level deterministic allocation, independent of outcome/order/retries.
+    // Randomization here means a uniform SHA-256 partition, not a model decision.
+    const partition = Number.parseInt(
+      fingerprint({
+        project: assigned.projectKey,
+        candidate: assigned.candidateID,
+        task: assigned.taskID,
+        revision: assigned.taskRevision,
+      }).slice(0, 8),
+      16,
+    )
+    assigned.arm = partition < 0x80000000 ? "with" : "without"
+    assigned.probability = 0.5
+    if (assigned.arm === "without") {
+      assigned.text = ""
+      assigned.tokens = 0
+    }
+    return assigned
+  }
   const count = db
     .query<{ count: number }, [string]>(
       "SELECT COUNT(*) AS count FROM gambit_deliveries WHERE candidate_id=? AND json_extract(receipt_json,'$.trigger')='upfront'",

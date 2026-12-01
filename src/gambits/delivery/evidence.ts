@@ -39,6 +39,12 @@ function subsequentChecks(rows: EvidenceRow[], receipt: DeliveryReceipt) {
         artifact: row.artifact,
         at: check.endedAt,
         passed: checkSucceeded(check),
+        settled:
+          !check.aborted &&
+          !check.timedOut &&
+          check.phasesComplete !== false &&
+          check.processCleanup?.state !== "uncertain" &&
+          Number.isInteger(check.exitCode),
         targetFailure: targetFailure(receipt, check),
       },
     ]
@@ -61,7 +67,10 @@ function exposure(
 
 function evidenceClass(receipt: DeliveryReceipt, simultaneous: number, corrections: number) {
   if (receipt.trigger === "known-failure") return "rescue-observational"
-  return simultaneous > 1 || corrections ? "confounded" : "interleaved-observational"
+  if (simultaneous > 1 || corrections) return "confounded"
+  return receipt.policy === "selective-randomized-v2" && ["with", "without"].includes(receipt.arm)
+    ? "randomized-intention-to-treat"
+    : "interleaved-observational"
 }
 
 /** Joins durable runner records, never transcripts or a second outcome authority. */

@@ -157,10 +157,16 @@ test("a new immutable candidate revision starts new exposure; retiring its lates
     runID: run.id,
     packageName: f.candidate.packageName,
     packageVersion: f.candidate.packageVersion,
-    payload: f.candidate.payload,
+    payload: {
+      ...(f.candidate.payload as object),
+      guidance: {
+        ...(f.candidate.payload as { guidance: object }).guidance,
+        action: "Preserve the owner through final cleanup as well as its consumers.",
+      },
+    },
   })
   expect(next.revision).toBe(2)
-  expect(String((await f.fetch(attempt)).content)).toContain("signal-owner r2")
+  await f.fetch(attempt)
   expect(deliveryPage(f.repository, f.projectKey).map((row) => row.receipt.revision)).toEqual([
     1, 2,
   ])
@@ -200,11 +206,11 @@ test("current lock/source overlays, permissions, disabled delivery and disabled 
   expect(deliveryPage(f.repository, f.projectKey)).toHaveLength(0)
 })
 
-test("optional real-work assignments interleave, remain stable across reloads, and never withhold a rescue", async () => {
+test("optional task-hash assignments remain stable across reloads and never withhold a rescue", async () => {
   const f = await fixture()
   f.gambits.setSettings(f.projectKey, { initializedAt: Date.now() })
   const a = await f.taskAndAttempt("one")
-  const b = await f.taskAndAttempt("two")
+  const b = await f.taskAndAttempt("two", "lazers-implementor", "without")
   await Promise.all([f.fetch(a), f.fetch(a)])
   expect(String((await f.fetch(b)).content)).not.toContain("Applicable Gambit")
   const [withArm, withoutArm] = deliveryPage(f.repository, f.projectKey).map(
