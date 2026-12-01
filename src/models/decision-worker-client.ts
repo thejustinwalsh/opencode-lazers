@@ -88,15 +88,17 @@ export function createThreadedDecisionWorker(
     const reply = (message: WorkerRequest) => created.postMessage(message)
     created.on("message", (message: WorkerResponse) => {
       if (message.type === "price") {
-        options.readPriceInputs(pending.get(message.callID)?.controller.signal, message.projectDirectory).then(
-          (inputs) => reply({ type: "price", requestID: message.requestID, inputs }),
-          (error: unknown) =>
-            reply({
-              type: "price",
-              requestID: message.requestID,
-              error: error instanceof Error ? error.message : String(error),
-            }),
-        )
+        options
+          .readPriceInputs(pending.get(message.callID)?.controller.signal, message.projectDirectory)
+          .then(
+            (inputs) => reply({ type: "price", requestID: message.requestID, inputs }),
+            (error: unknown) =>
+              reply({
+                type: "price",
+                requestID: message.requestID,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          )
         return
       }
       const entry = pending.get(message.id)

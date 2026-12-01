@@ -76,7 +76,11 @@ test("every plugin copy shares one decision worker per database and the last rel
     const before = decisionWorkerSnapshot().length
     // Forty-four plugin copies register against one database; each brings its own provider.
     const leases = Array.from({ length: 44 }, () =>
-      acquireDecisionWorker({ path: fixture.path, projectDirectory: fixture.projectDirectory, readPriceInputs: async () => inputs() }),
+      acquireDecisionWorker({
+        path: fixture.path,
+        projectDirectory: fixture.projectDirectory,
+        readPriceInputs: async () => inputs(),
+      }),
     )
     const otherLease = acquireDecisionWorker({
       path: other.path,
@@ -144,7 +148,9 @@ test("decision reads use the requested project's live price provider", async () 
     },
   })
   try {
-    const firstResult = await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
+    const firstResult = await first
+      .reader(fixture.projectDirectory)
+      .overview(inputFor(fixture.projectDirectory))
     expect(calls).toEqual(["first"])
     const secondResult = await second.reader(otherProject).overview(inputFor(otherProject))
     expect(calls).toEqual(["first", "second"])
@@ -154,14 +160,19 @@ test("decision reads use the requested project's live price provider", async () 
     )
     expect(secondResult.context.priceSourcePolicy).toEqual(otherInputs.policy)
     firstInputs.policy = { ...firstInputs.policy, revision: 1, sources: ["openrouter"] }
-    const unpriced = await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
+    const unpriced = await first
+      .reader(fixture.projectDirectory)
+      .overview(inputFor(fixture.projectDirectory))
     expect(unpriced.context.priceSourcePolicy).toEqual(firstInputs.policy)
     expect(unpriced.context.priceIndex.pins).toEqual([])
     otherInputs.policy = { ...otherInputs.policy, revision: 8, sources: ["openrouter"] }
     const repriced = await second.reader(otherProject).overview(inputFor(otherProject))
     expect(repriced.context.priceSourcePolicy).toEqual(otherInputs.policy)
     second.release()
-    const failure = await first.reader(otherProject).overview(inputFor(otherProject)).catch((error) => error)
+    const failure = await first
+      .reader(otherProject)
+      .overview(inputFor(otherProject))
+      .catch((error) => error)
     expect(String(failure)).toContain("No location can read price inputs")
   } finally {
     first.release()

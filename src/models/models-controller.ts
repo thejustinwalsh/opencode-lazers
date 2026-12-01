@@ -89,11 +89,7 @@ import {
   selectedModelFacts,
 } from "./comparison-presentation.ts"
 import { READ_DEADLINE_MS, withReadDeadline } from "./read-deadline.ts"
-import {
-  marketSummarySource,
-  modelPersonaLabels,
-  modelTaskKindLabels,
-} from "./panel-shared.ts"
+import { marketSummarySource, modelPersonaLabels, modelTaskKindLabels } from "./panel-shared.ts"
 import type { ModelsContext, Tab } from "./panel-shared.ts"
 import { createModelsSessionBinding } from "./models-session-binding.ts"
 
