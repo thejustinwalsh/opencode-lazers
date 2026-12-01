@@ -146,7 +146,7 @@ describe("tasks native affordances", () => {
       detail: "Runs after 2 dependencies",
     })
     // The state icon keeps its accessible name; plan lifecycle never decorates a row.
-    expect(taskRowPresentation({ ...base, status: "running" }).label).toBe("Running")
+    expect(taskRowPresentation({ ...base, status: "running" }).label).toBe("Assigned")
     expect(taskRowPresentation({ ...base, status: "failed" }).label).toBe("Failed")
   })
 
