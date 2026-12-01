@@ -159,6 +159,8 @@ export type ManagedUsagePriceState = {
   index: CurrentPriceIndex
   freshness: "current" | "stale" | "unknown"
   settings?: ModelPriceSourceSettings
+  /** Route-independent identity of the policy and cached market evidence. */
+  marketBasis?: string
 }
 export type ManagedUsageIndexReader = (
   routes: readonly CurrentPriceApplicability[],
@@ -237,6 +239,7 @@ type PriceCategoryInput = CategoryPriceInput & {
 }
 
 type CategoryPriceBlocker = { reason: string; status: "unknown" | "unavailable" }
+type MeasuredCall = Pick<ManagedUsageGeneration, "route" | "routeStatus" | "categories">
 
 function unknownPrice(reason: string): CategoryPriceBlocker {
   return { reason, status: "unknown" }
@@ -339,16 +342,13 @@ function decimalSum(values: readonly (number | null)[]): number | null {
   return decimalNumber(sum)
 }
 
-function pinCandidates(
-  call: ManagedUsageGeneration,
-  index: CurrentPriceIndex | null,
-): CurrentPricePin[] {
+function pinCandidates(call: MeasuredCall, index: CurrentPriceIndex | null): CurrentPricePin[] {
   if (!index || !call.route || call.routeStatus !== "observed") return []
   return index.pins.filter((pin) => exactRoute(pin, call.route!))
 }
 
 function quoteCategories(
-  call: ManagedUsageGeneration,
+  call: MeasuredCall,
   candidates: readonly CurrentPricePin[],
   priceUnavailable: boolean,
   freshness: "current" | "stale" | "unknown" | "unavailable",
@@ -386,7 +386,7 @@ function quoteStatus(
 }
 
 function quotePinStatus(
-  call: ManagedUsageGeneration,
+  call: MeasuredCall,
   candidates: readonly CurrentPricePin[],
   priceUnavailable: boolean,
 ): ManagedUsageCallValuation["quote"]["pinStatus"] {
@@ -399,7 +399,7 @@ function quotePinStatus(
 }
 
 function quoteForCall(
-  call: ManagedUsageGeneration,
+  call: MeasuredCall,
   index: CurrentPriceIndex | null,
   priceUnavailable: boolean,
   freshness: "current" | "stale" | "unknown" | "unavailable",
@@ -419,10 +419,8 @@ function quoteForCall(
   }
 }
 
-function routeApplicabilities(
-  calls: readonly ManagedUsageGeneration[],
-): CurrentPriceApplicability[] {
-  const byRoute = new Map<string, ManagedUsageGeneration[]>()
+function routeApplicabilities(calls: readonly MeasuredCall[]): CurrentPriceApplicability[] {
+  const byRoute = new Map<string, MeasuredCall[]>()
   for (const call of calls) {
     if (!call.route || call.routeStatus !== "observed") continue
     const id = routeIdentity(call.route)
@@ -457,6 +455,26 @@ function routeApplicabilities(
     ) as NonNullable<CurrentPriceApplicability["usage"]>
     return { route, usage }
   })
+}
+
+/** Same Models quote authority for ordinary operation-owned transcript calls.
+ * This does not invent an enrollment boundary or fabricate runner attempts.
+ */
+export async function valueMeasuredCalls(
+  calls: readonly MeasuredCall[],
+  readIndex: ManagedUsageIndexReader,
+  signal: AbortSignal,
+) {
+  const state = await readIndex(routeApplicabilities(calls), signal)
+  signal.throwIfAborted()
+  const index = CurrentPriceIndexSchema.parse(state.index)
+  return calls.map((call) => ({
+    quote: quoteForCall(call, index, false, state.freshness),
+    pins: pinCandidates(call, index),
+    policy: state.settings?.policy ?? null,
+    freshness: state.freshness,
+    marketBasis: state.marketBasis ?? state.index.indexID,
+  }))
 }
 
 function currentPriceOutput(

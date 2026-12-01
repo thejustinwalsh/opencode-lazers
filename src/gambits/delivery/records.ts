@@ -2,6 +2,8 @@ import type { TaskRepository } from "../../storage.ts"
 import type { Database } from "bun:sqlite"
 import type { GambitCandidate } from "../store.ts"
 import { DeliveryReceipt } from "./contract.ts"
+import { fingerprint } from "../../identity.ts"
+import { currentSupport } from "../evaluation/records.ts"
 
 function policyFor(db: Database, projectKey: string) {
   const row = db
@@ -78,17 +80,17 @@ export function candidatePage(
 export function deliveryPage(
   repository: TaskRepository,
   projectKey: string,
-  input: { taskID?: string; candidateID?: string; after?: number } = {},
+  input: { taskID?: string; candidateID?: string; after?: number; limit?: number } = {},
 ) {
   return repository.read((db) =>
     db
       .query<
         { sequence: number; receipt_json: string },
-        [string, string | null, string | null, string | null, string | null, number]
+        [string, string | null, string | null, string | null, string | null, number, number]
       >(
         `SELECT sequence,receipt_json FROM gambit_deliveries
      WHERE project_key=? AND (? IS NULL OR task_id=?) AND (? IS NULL OR candidate_id=?) AND sequence>?
-     ORDER BY sequence LIMIT 100`,
+     ORDER BY sequence LIMIT ?`,
       )
       .all(
         projectKey,
@@ -97,6 +99,7 @@ export function deliveryPage(
         input.candidateID ?? null,
         input.candidateID ?? null,
         input.after ?? 0,
+        Math.min(100, input.limit ?? 100),
       )
       .map((row) => ({
         sequence: row.sequence,
@@ -164,6 +167,26 @@ function alreadyReserved(db: Database, receipt: DeliveryReceipt) {
 function assignArm(db: Database, receipt: DeliveryReceipt) {
   const assigned = { ...receipt }
   if (assigned.arm !== "with") return assigned
+  if (assigned.policy === "selective-randomized-v2") {
+    // Task-level deterministic allocation, independent of outcome/order/retries.
+    // Randomization here means a uniform SHA-256 partition, not a model decision.
+    const partition = Number.parseInt(
+      fingerprint({
+        project: assigned.projectKey,
+        candidate: assigned.candidateID,
+        task: assigned.taskID,
+        revision: assigned.taskRevision,
+      }).slice(0, 8),
+      16,
+    )
+    assigned.arm = partition < 0x80000000 ? "with" : "without"
+    assigned.probability = 0.5
+    if (assigned.arm === "without") {
+      assigned.text = ""
+      assigned.tokens = 0
+    }
+    return assigned
+  }
   const count = db
     .query<{ count: number }, [string]>(
       "SELECT COUNT(*) AS count FROM gambit_deliveries WHERE candidate_id=? AND json_extract(receipt_json,'$.trigger')='upfront'",
@@ -187,6 +210,12 @@ export function reserveDelivery(
   candidateState: GambitCandidate["state"],
 ) {
   if (!currentCandidate(db, receipt, candidateState) || alreadyReserved(db, receipt)) return
+  if (
+    candidateState === "active" &&
+    receipt.trigger === "upfront" &&
+    !currentSupport(db, receipt.candidateID, receipt.projectKey)
+  )
+    return
   const policy = policyFor(db, receipt.projectKey)
   if (
     !policy.enabled ||

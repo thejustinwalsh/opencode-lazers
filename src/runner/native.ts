@@ -1593,6 +1593,7 @@ export function nativeHost(
           sessionID: id,
           id: SessionMessage.ID.make(input.id),
           text: input.text,
+          metadata: { lazersIntegrationReviewID: input.reviewID },
         }),
       )
     },

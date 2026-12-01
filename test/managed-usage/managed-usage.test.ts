@@ -14,7 +14,8 @@ import type { ManagedUsageAssociation } from "../../src/managed-usage/contract.t
 import { ManagedUsageCapture, managedUsageEventFact } from "../../src/managed-usage/native.ts"
 import type { ManagedUsageNativeFact } from "../../src/managed-usage/contract.ts"
 import { managedUsageGenerations } from "../../src/managed-usage/projection.ts"
-import { readManagedUsageReport } from "../../src/managed-usage/report.ts"
+import { ManagedUsageReportSchema, readManagedUsageReport } from "../../src/managed-usage/report.ts"
+import { slimTool } from "../../src/tool-signature.ts"
 import { ManagedUsageStore } from "../../src/managed-usage/store.ts"
 import { managedUsageSchemaModule } from "../../src/managed-usage/schema.ts"
 import type { ManagedUsagePriceProvider } from "../../src/models/managed-usage-valuation.ts"
@@ -1077,13 +1078,14 @@ test("registered managed usage read returns a task-attributed current-market quo
       }),
     ),
   )
+  const registration = tools.get("lz-read-managed-usage")!
+  expect(registration.output).toBe(ManagedUsageReportSchema)
+  const output = slimTool(registration).output as typeof ManagedUsageReportSchema
   const read = await Effect.runPromise(
-    tools
-      .get("lz-read-managed-usage")!
-      .execute(
-        { scope: { kind: "task", projectID, projectDirectory, planID, taskID }, limit: 20 },
-        callContext(),
-      ),
+    registration.execute(
+      { scope: { kind: "task", projectID, projectDirectory, planID, taskID }, limit: 20 },
+      callContext(),
+    ),
   )
   expect(read.output).toMatchObject({
     coverage: { generationCount: 1, status: "unavailable" },
@@ -1100,6 +1102,10 @@ test("registered managed usage read returns a task-attributed current-market quo
       pins: [{ provenance: { source: "openrouter-models", recordID: "openai/gpt-test" } }],
     },
   })
+  const report = ManagedUsageReportSchema.parse(read.output)
+  expect(output["~standard"].validate(report)).toEqual({ value: report })
+  const malformed = { ...report, scope: { ...report.scope, planID: "not-a-uuid" } }
+  expect(output["~standard"].validate(malformed)).toMatchObject({ issues: expect.any(Array) })
 })
 
 function priceProvider(priceRevision: string): ManagedUsagePriceProvider {

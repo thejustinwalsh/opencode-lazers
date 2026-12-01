@@ -577,6 +577,7 @@ export class VerificationReview {
         artifact: ctx.artifact,
         identity: ctx.artifact,
         receiptPath,
+        participantTaskIDs: ctx.participantTaskIDs,
         ...(ctx.sourceGeneration ? { sourceGeneration: ctx.sourceGeneration } : {}),
         ...(ctx.verificationEpoch ? { verificationEpoch: ctx.verificationEpoch } : {}),
       },

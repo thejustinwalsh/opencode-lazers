@@ -8,6 +8,7 @@ import type { ModelPriceSourcePolicy, ModelPriceSourceSettings } from "./price-s
 import { ModelEvidenceReadStore } from "./source-store.ts"
 import type { ModelEvidenceComparisonSourceRead } from "./source-store.ts"
 import { currentPriceIndexFreshness } from "./task-valuation.ts"
+import { fingerprint } from "../identity.ts"
 
 /**
  * The only price inputs OpenCode owns: the saved source order and whether OpenRouter is
@@ -48,6 +49,24 @@ function snapshotFacts(
       records: source.stamp.recordCount,
     }
   return null
+}
+
+/** A single cached market epoch across differently routed/accounted calls.
+ * The price index ID also hashes the requested routes and token usage, so it
+ * cannot be used to compare the epochs of two distinct operations.
+ */
+export function marketObservationBasis(state: ModelDecisionPriceState): string {
+  return fingerprint({
+    settings: state.settings,
+    sources: (state.sources ?? []).map((source) => [
+      source.source,
+      source.storage,
+      source.snapshotState,
+      snapshotFacts(source),
+      source.refresh?.state ?? null,
+      source.refresh?.generation ?? null,
+    ]),
+  })
 }
 
 /** OpenCode quotes use an authorized, recorded native catalog read, not its execution login. */

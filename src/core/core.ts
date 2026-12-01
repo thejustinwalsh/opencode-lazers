@@ -32,6 +32,7 @@ import { UsageCache } from "../budget/server.ts"
 import { ProjectIndex } from "../context/index.ts"
 import { nativeContextPermission } from "../context/tools.ts"
 import { configuredAccess, createPriceSourceSettingsStore } from "../models/server.ts"
+import { marketObservationBasis, readDecisionPriceState } from "../models/price-state.ts"
 import { projectKeyFor, registerProject } from "../project-key.ts"
 import { spendCeilingFor } from "../projects/settings.ts"
 import { startProgressDisplayBackfill } from "../progress/display-backfill.ts"
@@ -281,6 +282,14 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     wakeScheduler: (delayMs) => scheduler?.request(delayMs),
   })
   built("runtime")
+  const priceSourceSettings = createPriceSourceSettingsStore(host, repository.projectDirectory)
+  const readPriceInputs = async (signal: AbortSignal) => {
+    const [policy, openrouter] = await Promise.all([
+      priceSourceSettings.read(signal),
+      configuredAccess(host, "openrouter", signal),
+    ])
+    return { policy, openrouter }
+  }
   const gambitRoutes = agentRouteReader(repository)
   const gambits = new GambitService({
     repository,
@@ -291,6 +300,21 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     projectDirectory: repository.projectDirectory,
     indexFor,
     configuredRoute: async () => gambitRoutes("gambit-builder")?.route ?? null,
+    readEconomicPrices: async (routes, signal) => {
+      const state = readDecisionPriceState({
+        path: repository.path,
+        projectDirectory: repository.projectDirectory,
+        inputs: await readPriceInputs(signal),
+        routes,
+        signal,
+      })
+      return {
+        index: state.index,
+        settings: state.settings,
+        freshness: state.freshness,
+        marketBasis: marketObservationBasis(state),
+      }
+    },
     wake: () => scheduler?.request(),
   })
   // Lazy, offline-safe backfill of stable change identity; never blocks startup.
@@ -327,18 +351,11 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   )
   // Each task's effort and market valuation, recomputed off the main thread (the effort worker)
   // when its facts or the prices change; only the price-source settings are read here.
-  const priceSourceSettings = createPriceSourceSettingsStore(host, repository.projectDirectory)
   const effortCompute = workerTaskEffort({
     path: repository.path,
     projectDirectory: info.projectDirectory,
     projectID,
-    readPriceInputs: async (signal) => {
-      const [policy, openrouter] = await Promise.all([
-        priceSourceSettings.read(signal),
-        configuredAccess(host, "openrouter", signal),
-      ])
-      return { policy, openrouter }
-    },
+    readPriceInputs,
   })
   const taskEffort = startTaskEffortFold(
     repository.path,

@@ -39,6 +39,12 @@ function subsequentChecks(rows: EvidenceRow[], receipt: DeliveryReceipt) {
         artifact: row.artifact,
         at: check.endedAt,
         passed: checkSucceeded(check),
+        settled:
+          !check.aborted &&
+          !check.timedOut &&
+          check.phasesComplete !== false &&
+          check.processCleanup?.state !== "uncertain" &&
+          Number.isInteger(check.exitCode),
         targetFailure: targetFailure(receipt, check),
       },
     ]
@@ -59,9 +65,14 @@ function exposure(
     : "native-prompt-unconfirmed"
 }
 
-function evidenceClass(receipt: DeliveryReceipt, simultaneous: number, corrections: number) {
+function evidenceClass(receipt: DeliveryReceipt, otherExposure: number, corrections: number) {
   if (receipt.trigger === "known-failure") return "rescue-observational"
-  return simultaneous > 1 || corrections ? "confounded" : "interleaved-observational"
+  // Using only actual co-exposures would remove more units from the treatment
+  // arm than from control. Match eligibility before comparing assignment arms.
+  if (receipt.competingCandidates.length > 1 || otherExposure || corrections) return "confounded"
+  return receipt.policy === "selective-randomized-v2" && ["with", "without"].includes(receipt.arm)
+    ? "randomized-intention-to-treat"
+    : "interleaved-observational"
 }
 
 /** Joins durable runner records, never transcripts or a second outcome authority. */
@@ -109,14 +120,16 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
       )
       .all(receipt.planID, receipt.taskID, receipt.at),
   )
-  const simultaneous = repository.read(
+  const otherExposure = repository.read(
     (db) =>
       db
-        .query<{ count: number }, [string]>(
-          `SELECT COUNT(DISTINCT candidate_id) AS count FROM gambit_deliveries WHERE attempt_id=?
-     AND json_extract(receipt_json,'$.arm')!='without'`,
+        .query<{ present: number }, [string, string, number, string]>(
+          `SELECT EXISTS(SELECT 1 FROM gambit_deliveries WHERE project_key=? AND task_id=?
+            AND task_revision=? AND (candidate_id<>? OR json_extract(receipt_json,'$.trigger')<>'upfront')
+            AND json_extract(receipt_json,'$.arm')!='without') AS present`,
         )
-        .get(receipt.attemptID)!.count,
+        .get(receipt.projectKey, receipt.taskID, receipt.taskRevision, receipt.candidateID)!
+        .present,
   )
   const checkpoint = receipt.checkpointRequestID
     ? repository.read((db) =>
@@ -143,7 +156,7 @@ export function deliveryEvidence(repository: TaskRepository, receipt: DeliveryRe
     exposure: exposure(receipt, checkpoint, prompt),
     checkpoint: checkpoint ?? null,
     promptEffect: prompt ?? null,
-    evidenceClass: evidenceClass(receipt, simultaneous, corrections.length),
+    evidenceClass: evidenceClass(receipt, otherExposure, corrections.length),
     checks,
     nextEvidenceAfter: rows.length === 50 ? rows.at(-1)!.rowid : null,
     corrections,

@@ -399,6 +399,7 @@ export class PlanFinish {
           identity: artifact,
           check: effectiveCheck,
           authoredCheck: check,
+          participantTaskIDs: input.integrationOrder,
           verificationDeadline: verificationReceiptDeadline(deadline),
           receiptPath,
           ...(sourceGeneration ? { sourceGeneration } : {}),
@@ -442,7 +443,14 @@ export class PlanFinish {
     }
     const planFallow = await this.planFallowReview(
       plan,
-      { workspace, artifact, baseCommit: input.baseCommit, sourceGeneration, verificationEpoch },
+      {
+        workspace,
+        artifact,
+        baseCommit: input.baseCommit,
+        sourceGeneration,
+        verificationEpoch,
+        participantTaskIDs: input.integrationOrder,
+      },
       fence,
     )
     if (planFallow === "pending") return

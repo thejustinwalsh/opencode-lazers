@@ -196,7 +196,7 @@ const gambitRunMachine = defineLifecycle("lazers-gambit-run", "queued", {
 /** An immutable guidance revision, eligible only after observed evaluation promotes it. */
 const gambitRevisionMachine = defineLifecycle("lazers-gambit-revision", "candidate", {
   candidate: ["active", "retired"],
-  active: ["retired"],
+  active: ["candidate", "retired"],
   retired: [],
 })
 /** Review discussions remain local annotations; resolving one has no task-workflow effect. */
