@@ -159,10 +159,7 @@ function declarationStartIndex(
   return startIndex
 }
 
-function declarationNameIndex(
-  code: readonly LexToken[],
-  startIndex: number,
-): number | undefined {
+function declarationNameIndex(code: readonly LexToken[], startIndex: number): number | undefined {
   let keywordIndex = startIndex
   while (keywordIndex < code.length && MODIFIERS.has(code[keywordIndex]!.value)) keywordIndex++
   if (keywordIndex >= code.length || !DECLARATION_KEYWORDS.has(code[keywordIndex]!.value))
@@ -191,8 +188,7 @@ function signatureBoundary(
   if (value === ";") return index - 1
   if (value === "{") {
     const previous = code[index - 1]
-    if (previous?.value === ")" || previous?.value === "=>" || index > nameIndex)
-      return index - 1
+    if (previous?.value === ")" || previous?.value === "=>" || index > nameIndex) return index - 1
   }
   return undefined
 }

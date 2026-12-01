@@ -47,7 +47,8 @@ function pairedTestFact(
   if (sourcePairChanged(pair.source, sources) !== true) return undefined
   const status = testStatus(pair.test, sources)
   if (!status) return undefined
-  const subjectSource = sourceFor(pair.test, "head", sources) ?? sourceFor(pair.test, "base", sources)
+  const subjectSource =
+    sourceFor(pair.test, "head", sources) ?? sourceFor(pair.test, "base", sources)
   const sourceHead = sourceFor(pair.source, "head", sources)
   const sourceBase = sourceFor(pair.source, "base", sources)
   const sourcePath = sourceHead?.identity.path ?? sourceBase?.identity.path
@@ -69,10 +70,7 @@ function makePairedTestFact(
     added: "paired-test-added",
     removed: "paired-test-removed",
   }[status] as
-    | "paired-test-untouched"
-    | "paired-test-changed"
-    | "paired-test-added"
-    | "paired-test-removed"
+    "paired-test-untouched" | "paired-test-changed" | "paired-test-added" | "paired-test-removed"
   const related = [
     ...(sourceHead ? [sourceLocation(sourceHead)] : []),
     ...(sourceBase ? [sourceLocation(sourceBase)] : []),

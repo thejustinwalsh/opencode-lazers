@@ -250,10 +250,8 @@ function callbackSpan(
 ): SourceSpan | null {
   if (!argument) return null
   for (let index = argument.start; index < argument.end; index++) {
-    if (tokens[index]!.value === "=>")
-      return arrowBodySpan(tokens, argument, index, pairs)
-    if (tokens[index]!.value === "function")
-      return functionBodySpan(tokens, argument, index, pairs)
+    if (tokens[index]!.value === "=>") return arrowBodySpan(tokens, argument, index, pairs)
+    if (tokens[index]!.value === "function") return functionBodySpan(tokens, argument, index, pairs)
   }
   return null
 }
@@ -373,7 +371,8 @@ function assertionForExpect(
   index: number,
 ): Assertion | undefined {
   const expectCall = callAt(tokens, index, pairs)
-  if (!expectCall || expectCall.root !== "expect" || expectCall.modifiers.length > 0) return undefined
+  if (!expectCall || expectCall.root !== "expect" || expectCall.modifiers.length > 0)
+    return undefined
   const subjectArg = expectCall.args[0]
   if (!subjectArg) return undefined
   const matched = expectMatcher(tokens, expectCall.close + 1, pairs)
@@ -396,7 +395,9 @@ function expectMatcher(
   tokens: readonly LexToken[],
   start: number,
   pairs: ReadonlyMap<number, number>,
-): { matcher: string; close: number; negated: boolean; expected: string; wildcard: boolean } | undefined {
+):
+  | { matcher: string; close: number; negated: boolean; expected: string; wildcard: boolean }
+  | undefined {
   const chain = propertyChain(tokens, start)
   const matcher = chain?.names.at(-1)
   if (!chain || !matcher || !EXPECT_MATCHERS.has(matcher)) return undefined
@@ -493,9 +494,7 @@ type CandidateResult = {
   unsupportedSyntax: boolean
 }
 
-type CandidateType =
-  | { kind: TestBlock["kind"]; suite: false }
-  | { kind: null; suite: true }
+type CandidateType = { kind: TestBlock["kind"]; suite: false } | { kind: null; suite: true }
 
 function candidateType(call: CallDescriptor): CandidateType | undefined {
   const kind = TEST_NAMES.get(call.root)
@@ -505,9 +504,7 @@ function candidateType(call: CallDescriptor): CandidateType | undefined {
 
 function skippedCall(call: CallDescriptor): boolean {
   return (
-    call.root.startsWith("x") ||
-    call.modifiers.includes("skip") ||
-    call.modifiers.includes("todo")
+    call.root.startsWith("x") || call.modifiers.includes("skip") || call.modifiers.includes("todo")
   )
 }
 
@@ -545,7 +542,9 @@ function callbackArgument(
   args: CallDescriptor["args"],
 ): { start: number; end: number } | undefined {
   return args.find((argument) =>
-    code.slice(argument.start, argument.end).some((token) => token.value === "=>" || token.value === "function"),
+    code
+      .slice(argument.start, argument.end)
+      .some((token) => token.value === "=>" || token.value === "function"),
   )
 }
 
@@ -752,14 +751,16 @@ function uniquePairedTests(
   return { pairs, ambiguousKeys }
 }
 
-function comparePair(base: TestBlock, head: TestBlock): {
+function comparePair(
+  base: TestBlock,
+  head: TestBlock,
+): {
   changes: PairedTestChange[]
   exceededLimit: boolean
 } {
   const changes: PairedTestChange[] = []
   if (head.skipped && !base.skipped) changes.push({ rule: "test-skipped", base, head })
-  if (!base.assertionsComplete || !head.assertionsComplete)
-    return { changes, exceededLimit: false }
+  if (!base.assertionsComplete || !head.assertionsComplete) return { changes, exceededLimit: false }
   if (
     base.assertions.length > MAX_ASSERTIONS_PER_TEST ||
     head.assertions.length > MAX_ASSERTIONS_PER_TEST
@@ -770,9 +771,12 @@ function comparePair(base: TestBlock, head: TestBlock): {
   changes.push(...compareChangedAssertions(base, head, aligned.changed))
   if (head.assertions.length < base.assertions.length)
     changes.push(
-      ...aligned.removed.map(
-        (assertion): PairedTestChange => ({ rule: "assertion-removed", base, head, assertion }),
-      ),
+      ...aligned.removed.map((assertion): PairedTestChange => ({
+        rule: "assertion-removed",
+        base,
+        head,
+        assertion,
+      })),
     )
   return { changes, exceededLimit: false }
 }

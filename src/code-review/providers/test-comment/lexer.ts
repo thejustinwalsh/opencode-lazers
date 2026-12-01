@@ -159,12 +159,7 @@ function commentToken(source: string, start: number): LexToken | undefined {
   return makeToken(source, "comment", start, close < 0 ? source.length : close + 2)
 }
 
-function makeToken(
-  source: string,
-  kind: LexToken["kind"],
-  start: number,
-  end: number,
-): LexToken {
+function makeToken(source: string, kind: LexToken["kind"], start: number, end: number): LexToken {
   return { kind, value: source.slice(start, end), start, end }
 }
 
@@ -209,11 +204,7 @@ function punctuationToken(source: string, start: number): LexToken {
   return makeToken(source, "punctuation", start, start + operator.length)
 }
 
-function tokenAt(
-  source: string,
-  start: number,
-  previous: LexToken | undefined,
-): LexToken {
+function tokenAt(source: string, start: number, previous: LexToken | undefined): LexToken {
   return (
     commentToken(source, start) ??
     quotedToken(source, start) ??
