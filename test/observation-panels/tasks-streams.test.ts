@@ -1141,6 +1141,7 @@ test("the list remembers the first row in view and reopens around it", async () 
       await settle()
       expect(h.list().scrollTop).toBe(0)
       expect(h.topLevel()[0]?.dataset.taskId).toBe(storedOrder()[0])
+      expect(Object.hasOwn(h.taskStore.value.projects[PROJECT]!, "anchorTaskID")).toBe(false)
     },
     { view: { anchorTaskID: storedOrder(open)[5] } },
   )

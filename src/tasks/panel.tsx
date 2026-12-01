@@ -471,7 +471,9 @@ function TaskPanel(
     if (!value) return
     const store = ctx.stores.taskView(props.session)
     store.update((draft) => {
-      draft.projects[value.project] = { ...(draft.projects[value.project] ?? initial), ...change }
+      const next = { ...(draft.projects[value.project] ?? initial), ...change }
+      if (next.anchorTaskID === undefined) delete next.anchorTaskID
+      draft.projects[value.project] = next
     })
   }
   const state = new TaskPanelState(setData, (selectedID) =>
