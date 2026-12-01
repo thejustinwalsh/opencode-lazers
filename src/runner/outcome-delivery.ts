@@ -698,9 +698,14 @@ export class OutcomeDelivery {
       await this.runtime.reconcilePlan(planID, fence, "delivery", async () => {
         const plan = this.runtime.store.plan(planID)
         if (!plan) return
-        const all = await this.currentRows(ordered, plan, fence)
-        for (const partition of partitionOutcomeRows(plan, all))
-          await this.collectPartition(plan, partition, batch, fence)
+        try {
+          const all = await this.currentRows(ordered, plan, fence)
+          for (const partition of partitionOutcomeRows(plan, all))
+            await this.collectPartition(plan, partition, batch, fence)
+        } catch (error) {
+          batch.retry = true
+          throw error
+        }
       })
     }
   }

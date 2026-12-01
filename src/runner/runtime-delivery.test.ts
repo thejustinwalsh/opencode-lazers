@@ -611,6 +611,26 @@ test("a send that fails stays pending, is recorded once, and asks to be retried"
   expect(transitions(f, ids[0]!, "OUTCOME_DELIVERY_FAILED")).toHaveLength(1)
 })
 
+test("a transient failure before delivery asks for a retry and preserves the notice", async () => {
+  const f = fixture()
+  const { ids, emit, deliver } = architectBacklog(f, 1)
+  const planID = ids[0]!
+  emit(planID, { status: "blocked", reason: "Review the retained work" })
+  const session = f.host.session
+  f.host.session = async (...args) => {
+    if (args[0] === "owner") throw new Error("Transport: ECONNRESET")
+    return session(...args)
+  }
+
+  expect(await deliver()).toBe(true)
+  expect(outboxStates(f).find((row) => row.state === "pending")?.n).toBe(1)
+  expect(transitions(f, planID, "PLAN_DELIVERY_FAILED")).toHaveLength(1)
+  f.host.session = session
+  expect(await deliver()).toBe(false)
+  expect(f.notifications).toHaveLength(1)
+  expect(outboxStates(f).find((row) => row.state === "pending")).toBeUndefined()
+})
+
 test("a plan with no live Architect records the hold and asks to be retried", async () => {
   const f = fixture()
   const { ids, emit, deliver } = architectBacklog(f, 1)
