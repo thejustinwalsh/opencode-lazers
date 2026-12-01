@@ -1,4 +1,5 @@
 import { fingerprint } from "../../identity.ts"
+import { aliasesFor } from "../../project-key.ts"
 import type { RunnerCheckReceipt } from "../artifacts.ts"
 import { PlanInput } from "../schema.ts"
 import type { AdoptionRow, AttemptRow, PlanRow, RunnerStore } from "../store.ts"
@@ -175,10 +176,10 @@ function adoptionFingerprintCurrent(
 ): boolean {
   if (!projectID) return false
   try {
-    return (
-      currentAdoptionInputFingerprint(store, projectID, plan, adoption) ===
-      adoption.input_fingerprint
-    )
+    const matches = (id: string) =>
+      currentAdoptionInputFingerprint(store, id, plan, adoption) === adoption.input_fingerprint
+    // Adopted evidence keeps the OpenCode project ID it was originally written with.
+    return matches(projectID) || aliasesFor(store.repository, projectID).some(matches)
   } catch {
     return false
   }

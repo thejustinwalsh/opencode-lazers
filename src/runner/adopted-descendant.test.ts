@@ -28,6 +28,7 @@ import { recordIntegration } from "./integration/record.ts"
 import { acceptedIntegrationSource } from "./integration/accepted-source.ts"
 import { integrationTaskSources } from "./integration/task-sources.ts"
 import { prepareReviewLanding } from "./integration-review/gate.ts"
+import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { registerProject, sameProject } from "../project-key.ts"
 import { RetainedVerificationSchema } from "./retained-verification/schema.ts"
 
@@ -472,6 +473,9 @@ function fixture(
     },
   }
   cleanups.push(async () => {
+    // A failed assertion can skip a test's explicit release while a tick is waiting on it.
+    observationGate?.resolve(null)
+    observationGate = undefined
     await f.runtime.stop()
     try {
       for (const directory of await host.worktrees())
@@ -963,7 +967,7 @@ test("failed/READY task adopts only after fresh checks, including receipt recove
   ])
 })
 
-test("adopted source fingerprints use the current project ID across registered aliases", async () => {
+test("an accepted adoption stays reviewable after switching to another registered project ID", async () => {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
   const candidate = landCandidate(f, node.artifact!)
@@ -984,6 +988,7 @@ test("adopted source fingerprints use the current project ID across registered a
     "owner",
   )) as { adoptionID: string }
   await waitForAdoptionState(f, requested.adoptionID, "accepted")
+  await f.useProjectID("project")
   const review = await integratePlan(f)
 
   expect(
@@ -1066,25 +1071,32 @@ test("adoption evidence is rechecked at review staging and transactionally at la
   const taskCheck = f.store.adoptionChecks(adoption.id, "task")[0]!
   const receipt = taskCheck.receipt!
   const failed = { ...JSON.parse(receipt), exitCode: 1 }
-  const updateTaskCheck = (field: "receipt" | "input_fingerprint", value: string) =>
+  const updateCheck = (
+    check: Pick<typeof taskCheck, "phase" | "check_id">,
+    field: "receipt" | "input_fingerprint",
+    value: string,
+  ) =>
     f.store.atomic((db) =>
       db
         .query(
           `UPDATE runner_adoption_checks SET ${field}=?
-           WHERE adoption_id=? AND phase='task' AND check_id=?`,
+           WHERE adoption_id=? AND phase=? AND check_id=?`,
         )
-        .run(value, adoption.id, taskCheck.check_id),
+        .run(value, adoption.id, check.phase, check.check_id),
     )
-  updateTaskCheck("receipt", JSON.stringify(failed))
-  await expect(
-    recordCompletedReview(f.store, {
-      planID: f.planID,
-      artifact: f.store.plan(f.planID)!.artifact!,
-      targetBranch: "main",
-    }),
-  ).rejects.toThrow("no current accepted descendant adoption qualification")
+  for (const phase of ["task", "combined"] as const) {
+    const check = f.store.adoptionChecks(adoption.id, phase)[0]!
+    updateCheck(check, "receipt", JSON.stringify({ ...JSON.parse(check.receipt!), exitCode: 1 }))
+    await expect(
+      recordCompletedReview(f.store, {
+        planID: f.planID,
+        artifact: f.store.plan(f.planID)!.artifact!,
+        targetBranch: "main",
+      }),
+    ).rejects.toThrow("no current accepted descendant adoption qualification")
+    updateCheck(check, "receipt", check.receipt!)
+  }
 
-  updateTaskCheck("receipt", receipt)
   const plan = f.store.plan(f.planID)!
   const review = await recordCompletedReview(f.store, {
     planID: f.planID,
@@ -1099,7 +1111,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     targetBranch: "main",
     reason: "Land the reviewed adopted candidate",
   }
-  updateTaskCheck("receipt", JSON.stringify(failed))
+  updateCheck(taskCheck, "receipt", JSON.stringify(failed))
   await expect(
     prepareReviewLanding({
       store: f.store,
@@ -1111,7 +1123,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
       before: undefined,
     }),
   ).rejects.toThrow("no current accepted descendant adoption qualification")
-  updateTaskCheck("receipt", receipt)
+  updateCheck(taskCheck, "receipt", receipt)
   const proof = await proofForArtifact((read) => f.repository.read(read), f.root, {
     artifact: plan.artifact!,
     target: candidate,
@@ -1126,7 +1138,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     before: undefined,
   })
   expect("problem" in landing).toBe(false)
-  updateTaskCheck("input_fingerprint", "stale-adoption-check-input")
+  updateCheck(taskCheck, "input_fingerprint", "stale-adoption-check-input")
 
   expect(() =>
     f.store.atomic((db) =>
@@ -1147,7 +1159,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
   ).toThrow("no current accepted descendant adoption qualification")
   expect(f.store.plan(f.planID)).toMatchObject({ state: "accepted", artifact: candidate })
   expect(f.store.latestTransition(f.planID, null, "INTEGRATION_RECORDED")).toBeUndefined()
-  expect(review.state).toBe("reported")
+  expect(new IntegrationReviewStore(f.repository).get(review.id)?.state).toBe("reported")
 })
 
 test("pre-LZ207 adoption fingerprints reuse checks through reopen and cleanup without replay", async () => {
