@@ -508,7 +508,11 @@ async function mountPanel(dom: Window, options: Options) {
   browserDocument.body.append(container)
   const mounted = host.mountTaskPanel(panel, context, session, container, {
     file: { sync: async () => {}, get: () => undefined, selection: { set: () => {} } },
-  }) as { dispose(): void }
+  }) as {
+    dispose(): void
+    setClient(client: unknown): void
+    updateServer(): void
+  }
 
   const list = () => container.querySelector<HTMLDivElement>(".lazers-tasks-list")!
   const rows = () => [...container.querySelectorAll<HTMLElement>("[role=treeitem]")]
@@ -542,6 +546,7 @@ async function mountPanel(dom: Window, options: Options) {
     dom,
     host,
     mounted,
+    client,
     disposeSetup,
     service,
     container,
@@ -585,6 +590,22 @@ async function mountPanel(dom: Window, options: Options) {
 }
 
 // ---- tests --------------------------------------------------------------------------------------
+
+test("client wrappers preserve the view and a replacement reconnects it", async () => {
+  await withPanel(async (h) => {
+    await until(() => h.topLevel().length > 0)
+    const first = h.topLevel()[0]
+    const scheduleOpens = () =>
+      h.opens.filter((open) => open.source === "tasks.schedule" && open.window > 1).length
+    const before = scheduleOpens()
+    h.mounted.updateServer()
+    await settle(50)
+    expect(h.topLevel()[0]).toBe(first)
+    expect(scheduleOpens()).toBe(before)
+    h.mounted.setClient({ ...h.client })
+    await until(() => scheduleOpens() > before && h.topLevel().length > 0)
+  })
+})
 
 test("a completed worker with a removed worktree reads Tasks from its canonical project", async () => {
   await withPanel(

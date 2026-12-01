@@ -31,6 +31,7 @@ import {
   untrack,
 } from "solid-js"
 import type { Accessor, JSX } from "solid-js"
+import { unwrap } from "solid-js/store"
 import type { TaskProposal } from "../task.ts"
 import type { ReviewRequest } from "../code-review/ui/model/anchor.ts"
 import type { CodeReviewSide } from "../code-review/source-contract.ts"
@@ -391,7 +392,7 @@ function TaskPanel(
     () => {
       if (!frame.visible() || !props.session.location || !props.session.directory) return undefined
       return {
-        client: props.session.server.client,
+        client: unwrap(props.session.server.client),
         session: props.session.id,
         server: props.session.server.id,
         directory: props.session.directory,
@@ -421,7 +422,7 @@ function TaskPanel(
     return value &&
       value.session === props.session.id &&
       value.server === props.session.server.id &&
-      value.client === props.session.server.client &&
+      unwrap(value.client) === unwrap(props.session.server.client) &&
       value.directory === props.session.directory &&
       !scope.loading
       ? value
@@ -507,12 +508,12 @@ function TaskPanel(
     },
     ({ value, key }) => {
       const view = prefs()
-      const rpc = () => props.session.server.client.rpc(Tasks)
+      const rpc = () => value.client.rpc(Tasks)
       const location = { directory: value.project }
       const streams = new AbortController()
       connectionSignal = streams.signal
       const transport = rpcStreamsTransport(
-        () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
+        () => value.client.rpc(Streams) as unknown as StreamsRpc,
         streams.signal,
         { location },
       )
@@ -523,7 +524,7 @@ function TaskPanel(
         (source, options) =>
           readWindow(
             rpcStreamsTransport(
-              () => props.session.server.client.rpc(Streams) as unknown as StreamsRpc,
+              () => value.client.rpc(Streams) as unknown as StreamsRpc,
               signal,
               { location },
             ),
@@ -592,7 +593,8 @@ function TaskPanel(
       })
     },
     {
-      equals: (left, right) => left.key === right.key && left.value.client === right.value.client,
+      equals: (left, right) =>
+        left.key === right.key && unwrap(left.value.client) === unwrap(right.value.client),
       otherwise: () => state.close(),
     },
   )
