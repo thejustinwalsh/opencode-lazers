@@ -30,6 +30,7 @@ export async function withNativeServer<A>(
     fixture: NativeServerFixture,
     lifecycle: NativeServerLifecycle,
   ) => Promise<A>,
+  beforeRequest?: (request: Request) => Promise<void>,
 ) {
   const repository = resolve(import.meta.dir, "../..")
   // Use one host location before the first native read/session. macOS /var is an alias.
@@ -72,6 +73,7 @@ export async function withNativeServer<A>(
       throw new Error(`External network is disabled in native-provider-loop tests: ${url.origin}`)
     if (!handler) throw new Error("Native ServerFetch handler has not started")
     requests.push({ method: request.method, path: `${url.pathname}${url.search}` })
+    if (beforeRequest) await beforeRequest(request)
     return handler(request)
   }
 
