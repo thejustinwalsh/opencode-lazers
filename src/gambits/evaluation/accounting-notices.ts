@@ -13,19 +13,9 @@ type Notice = {
   shared: number
 }
 
-function carrierBinding(row: Notice, notices: Map<string, Notice>, project: string) {
+function carrierBinding(row: Notice, project: string) {
   const owner = parseOutcomeOwnership(JSON.parse(row.metadata ?? "null"))
-  const receipt = JSON.parse(row.receipt ?? "null") as {
-    kind?: string
-    sessionID?: string
-    coalescedOutboxIDs?: string[]
-  } | null
   if (
-    receipt?.kind !== "host-admitted" ||
-    receipt.sessionID !== row.session_id ||
-    !Array.isArray(receipt.coalescedOutboxIDs) ||
-    !receipt.coalescedOutboxIDs.includes(row.id) ||
-    !receipt.coalescedOutboxIDs.every((id) => notices.get(id)?.plan_id === row.plan_id) ||
     owner?.lazersOutboxID !== row.id ||
     owner.lazersPlanID !== row.plan_id ||
     owner.lazersProjectDirectory !== project ||
@@ -35,20 +25,40 @@ function carrierBinding(row: Notice, notices: Map<string, Notice>, project: stri
   return outcomeBinding(row.message_id, owner)
 }
 
-function noticeCarrier(row: Notice, notices: Map<string, Notice>) {
-  if (row.state !== "delivered" || row.moved || row.shared) return null
-  const receipt = JSON.parse(row.receipt ?? "null") as {
+function noticeReceipt(row: Notice) {
+  return JSON.parse(row.receipt ?? "null") as {
     kind?: string
+    sessionID?: string
+    coalescedOutboxIDs?: string[]
     byOutboxID?: string
   } | null
+}
+
+function admittedTogether(carrier: Notice, member: Notice, notices: Map<string, Notice>) {
+  const receipt = noticeReceipt(carrier)
+  if (receipt?.kind !== "host-admitted" || receipt.sessionID !== carrier.session_id) return false
+  const ids = receipt.coalescedOutboxIDs
+  return (
+    Array.isArray(ids) &&
+    ids.includes(carrier.id) &&
+    ids.includes(member.id) &&
+    ids.every((id) => notices.get(id)?.plan_id === carrier.plan_id)
+  )
+}
+
+function usableNotice(row: Notice | undefined): row is Notice {
+  return Boolean(row && row.state === "delivered" && !row.moved && !row.shared)
+}
+
+function noticeCarrier(row: Notice, notices: Map<string, Notice>) {
+  if (!usableNotice(row)) return null
+  const receipt = noticeReceipt(row)
   if (receipt?.kind === "host-admitted") return row
+  if (receipt?.kind !== "merged-into-notice") return null
   const carrier = notices.get(receipt?.byOutboxID ?? "")
-  return receipt?.kind === "merged-into-notice" &&
-    carrier?.state === "delivered" &&
+  return usableNotice(carrier) &&
     carrier.plan_id === row.plan_id &&
-    carrier.session_id === row.session_id &&
-    !carrier.moved &&
-    !carrier.shared
+    carrier.session_id === row.session_id
     ? carrier
     : null
 }
@@ -77,7 +87,8 @@ export function taskNoticeBindings(db: Database, taskID: string, project: string
   let unresolved = false
   for (const row of rows) {
     const carrier = noticeCarrier(row, notices)
-    const binding = carrier && carrierBinding(carrier, notices, project)
+    const binding =
+      carrier && admittedTogether(carrier, row, notices) && carrierBinding(carrier, project)
     if (!carrier || !binding) {
       unresolved = true
       continue

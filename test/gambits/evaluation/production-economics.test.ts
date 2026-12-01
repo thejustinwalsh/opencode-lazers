@@ -6,6 +6,7 @@ import { reconcileEvaluation, reviewDataKey } from "../../../src/gambits/evaluat
 import { callContext } from "../delivery/fixture.ts"
 import { Effect } from "effect"
 import { refreshBuilderSources } from "../../../src/gambits/evaluation/accounting-sources.ts"
+import { addOutboxReceipt } from "../../../src/runner/store.ts"
 
 function latest(f: Awaited<ReturnType<typeof economicFixture>>) {
   const rows = f.repository.read((db) =>
@@ -270,6 +271,29 @@ test("separately routed native outcome spend is charged once, and pending or cha
     outcomeNotice,
     parentID: null,
   })
+  await f.reconcile()
+  expect(readMoney()).toBe(6)
+  expect(latest(f).decision).toBe("cost-only")
+
+  f.repository.atomic((db) => {
+    db.query(
+      `INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume)
+       VALUES('merged-notice',?,?,'merged-message','{}','delivered',1)`,
+    ).run(attempt.plan_id, target)
+    addOutboxReceipt(db, "merged-notice", {
+      kind: "merged-into-notice",
+      byOutboxID: outcomeNotice.lazersOutboxID,
+    })
+  })
+  await f.reconcile()
+  expect(latest(f).decision).toBe("unresolved")
+  f.repository.atomic((db) =>
+    addOutboxReceipt(db, outcomeNotice.lazersOutboxID, {
+      kind: "host-admitted",
+      sessionID: target,
+      coalescedOutboxIDs: ["merged-notice", outcomeNotice.lazersOutboxID],
+    }),
+  )
   await f.reconcile()
   expect(readMoney()).toBe(6)
   expect(latest(f).decision).toBe("cost-only")
