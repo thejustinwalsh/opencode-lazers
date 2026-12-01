@@ -119,7 +119,9 @@ export function createStream<F, C extends Columns>(
       applied: number
       anchor: StreamAnchorInput
       opened: boolean
+      openPending: boolean
       failed: boolean
+      needsPostOpenRead: boolean
       retired: boolean
     }
     let current: Opening | undefined
@@ -167,6 +169,10 @@ export function createStream<F, C extends Columns>(
           apply(opening, frame)
           confirm(opening, requested)
         })
+        if (opening.needsPostOpenRead && connection) {
+          opening.needsPostOpenRead = false
+          readChanged(opening)
+        }
       } catch (failure) {
         if (!currentOpening(opening)) {
           retire(opening)
@@ -190,7 +196,9 @@ export function createStream<F, C extends Columns>(
         applied: -1,
         anchor,
         opened: false,
+        openPending: true,
         failed: false,
+        needsPostOpenRead: false,
         retired: false,
       }
       current = opening
@@ -198,16 +206,20 @@ export function createStream<F, C extends Columns>(
       setFresh(false)
       if (previous) retire(previous)
       void guard(opening, async () => {
-        const frame = await transport.open({
-          stream: opening.stream,
-          source: source.name,
-          filter: opts.filter,
-          order: opts.order,
-          window: opts.window,
-          anchor: opening.anchor,
-        })
-        opening.opened = true
-        return frame
+        try {
+          const frame = await transport.open({
+            stream: opening.stream,
+            source: source.name,
+            filter: opts.filter,
+            order: opts.order,
+            window: opts.window,
+            anchor: opening.anchor,
+          })
+          opening.opened = true
+          return frame
+        } finally {
+          opening.openPending = false
+        }
       })
     }
 
@@ -229,7 +241,10 @@ export function createStream<F, C extends Columns>(
       connection = {}
       setFresh(false)
       if (!opening) return
-      if (opening.opened) readChanged(opening)
+      if (opening.opened) {
+        opening.needsPostOpenRead = false
+        readChanged(opening)
+      } else if (opening.openPending) opening.needsPostOpenRead = true
       else start(opening.anchor)
     }
     const off = transport.onChanged((event) => {

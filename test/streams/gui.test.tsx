@@ -288,11 +288,73 @@ test("an initially unavailable RPC reopens on resync without duplicating an in-f
     retry.resolve()
     await until(() => api.stream().loaded())
     expect(api.stream().loaded()).toBe(true)
+    expect(api.stream().fresh()).toBe(true)
     expect(api.stream().error()).toBeUndefined()
+    expect(Number(api.stream().items()[0]?.id)).toBe(441)
     expect(Number(api.stream().items().at(-1)?.id)).toBe(500)
     expect(service.size).toBe(1)
   } finally {
     retry.resolve()
+    api.dispose()
+    service.dispose()
+    root.remove()
+  }
+})
+
+test("resync and reconnect during an initial open share it and wait for a current-token read", async () => {
+  const root = dom.document.createElement("main")
+  dom.document.body.append(root)
+  const service = createStreamsService({ pool, changed: () => {} })
+  const wired = wire(service)
+  const opening = Promise.withResolvers<void>()
+  const refreshing = Promise.withResolvers<void>()
+  let opens = 0
+  let reads = 0
+  const transport: StreamsTransport = {
+    ...wired.transport,
+    open: async (input) => {
+      opens++
+      await opening.promise
+      return wired.transport.open(input)
+    },
+    read: async (stream) => {
+      reads++
+      await refreshing.promise
+      return wired.transport.read(stream)
+    },
+  }
+  const api = mount(root as never, transport, {
+    filter: {},
+    order: "id",
+    window: 60,
+    anchor: "tail",
+  })
+  try {
+    await until(() => opens === 1)
+    wired.emit("resync")
+    wired.emit("disconnected")
+    wired.emit("resync")
+    wired.emit("resync")
+    await tick()
+    expect(opens).toBe(1)
+
+    opening.resolve()
+    await until(() => api.stream().loaded() && reads === 1)
+    expect(api.stream().fresh()).toBe(false)
+    expect(Number(api.stream().items()[0]?.id)).toBe(441)
+    expect(Number(api.stream().items().at(-1)?.id)).toBe(500)
+    expect(service.size).toBe(1)
+
+    refreshing.resolve()
+    await until(() => api.stream().fresh())
+    expect(api.stream().loaded()).toBe(true)
+    expect(api.stream().fresh()).toBe(true)
+    expect(api.stream().error()).toBeUndefined()
+    expect(opens).toBe(1)
+    expect(service.size).toBe(1)
+  } finally {
+    opening.resolve()
+    refreshing.resolve()
     api.dispose()
     service.dispose()
     root.remove()
