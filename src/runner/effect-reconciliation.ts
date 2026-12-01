@@ -8,6 +8,7 @@ import { fingerprint } from "../identity.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
+import { checkSucceeded } from "./checks.ts"
 import { protectedPaths } from "./scope.ts"
 import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
@@ -19,6 +20,15 @@ import type { VerificationReview } from "./verification-review.ts"
 import type { RetickRequest } from "./runtime-core.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
+
+type AdoptionSetupEffectPayload = {
+  workspace: string
+  artifact: string
+  identity: string
+  environmentIdentity?: string
+  receiptPath: string
+  check: { id: string; command: string }
+}
 
 /** What `EffectReconciliation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type EffectReconciliationDeps = {
@@ -141,6 +151,12 @@ export class EffectReconciliation {
   }
   /** True when the effect's kind settled it; false leaves the generic no-receipt handling to run. */
   async reconcileEffectByKind(effect: EffectRow, payload: any, fence: number): Promise<boolean> {
+    if (effect.kind === "adoption-profile-setup")
+      return this.reconcileAdoptionProfileSetup(
+        effect,
+        payload as AdoptionSetupEffectPayload,
+        fence,
+      )
     if (effect.kind === "scope-instruction")
       return this.reconcileScopeInstruction(effect, payload as WorkerInstruction, fence)
     if (effect.kind === "session") return this.reconcileSessionEffect(effect, payload, fence)
@@ -153,6 +169,59 @@ export class EffectReconciliation {
       effect.kind.startsWith("graph-verify:")
     )
       return this.reconcileCheckEffect(effect, payload, fence)
+    return false
+  }
+
+  private async reconcileAdoptionProfileSetup(
+    effect: EffectRow,
+    payload: AdoptionSetupEffectPayload,
+    fence: number,
+  ): Promise<boolean> {
+    const activityIdentity = { effectID: effect.id, payload: effect.payload }
+    const activity = this.checkActivity(effect.id, activityIdentity)
+    if (activity?.state === "running") return true
+
+    const summary = activity?.summary as { settlementProblem?: string } | undefined
+    if (activity?.state === "completed" && summary?.settlementProblem !== undefined) {
+      // Keep the durable effect uncertain. A typed installer-tree failure is not a retryable
+      // setup failure and cannot authorize workspace cleanup.
+      throw new Error(summary.settlementProblem)
+    }
+    const check = readCheckReceipt(payload)
+    if (
+      check &&
+      checkSucceeded(check) &&
+      (payload.environmentIdentity === undefined ||
+        check.environmentIdentity === payload.environmentIdentity) &&
+      (await this.checkReceiptMatchesEffect(effect, payload, check))
+    )
+      return this.settleMatchedCheck(effect, check, fence, activityIdentity)
+
+    // A settled, cancelled installer may have left partial dependencies. Record that run as
+    // failed, then let adoption create a fresh effect; never replay over a live/unknown writer.
+    if (activity?.state === "completed" && summary && summary.settlementProblem === undefined) {
+      this.store.fenced(this.owner, fence, (db) => {
+        const changed = db
+          .query(
+            "UPDATE runner_effects SET state=lz_runner_transition('effect',state,'failed'),receipt=? WHERE id=? AND state IN ('intended','uncertain','held')",
+          )
+          .run(
+            JSON.stringify({
+              setup: payload,
+              error: "Setup activity settled without a success receipt",
+            }),
+            effect.id,
+          ).changes
+        if (changed)
+          this.store.record(effect.plan_id, effect.task_id, "EFFECT_FAILED", {
+            effectID: effect.id,
+            kind: effect.kind,
+            error: "Setup activity settled without a success receipt",
+          })
+      })
+      this.requestRetick()
+      return true
+    }
     return false
   }
   async reconcileScopeInstruction(

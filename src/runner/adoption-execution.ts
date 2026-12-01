@@ -12,6 +12,8 @@ import { fingerprint } from "../identity.ts"
 import { FINGERPRINT_V2_PREFIX } from "./identity-store.ts"
 import type { TaskProposal } from "../task.ts"
 import type { CheckRunProfile } from "../projects/profile-runtime.ts"
+import { runProfileInstall } from "./retained-verification/isolation.ts"
+import type { RetainedCheckProfile } from "./retained-verification/isolation.ts"
 import {
   artifactUnchanged,
   checkResourcesSettled,
@@ -42,6 +44,7 @@ import {
   sameAdoptionCandidate,
   type AdoptionCandidateObservation,
 } from "./adoption/candidate.ts"
+import { prepareAdoptionProfile as prepareProfileSetup } from "./adoption/profile-setup.ts"
 
 export class AdoptionExecution {
   constructor(
@@ -49,7 +52,11 @@ export class AdoptionExecution {
       adoptionArtifactScopeViolations: AdoptionPreparation["adoptionArtifactScopeViolations"]
       adoptionWorkerIdle: AdoptionPreparation["adoptionWorkerIdle"]
       checkActivity: CheckActivities["checkActivity"]
-      checkProfile: () => CheckRunProfile | undefined
+      checkProfile: (revisionID?: number) => CheckRunProfile | undefined
+      adoptionProfile: (
+        adoptionID: string,
+        workspace: string,
+      ) => { profile?: RetainedCheckProfile; revisionID: number }
       conflictingActiveAttempt: AdoptionPreparation["conflictingActiveAttempt"]
       currentAdoptionInputFingerprint: AdoptionPreparation["currentAdoptionInputFingerprint"]
       dataDirectory: TaskRuntime["dataDirectory"]
@@ -62,6 +69,9 @@ export class AdoptionExecution {
       projectID: TaskRuntime["projectID"]
       receipt: RuntimeJournal["receipt"]
       reconcileEffect: EffectReconciliation["reconcileEffect"]
+      retainedDependencyInstaller?: (
+        input: Parameters<typeof runProfileInstall>[0],
+      ) => Promise<void>
       reviewedAdoptionBaseline: AdoptionPreparation["reviewedAdoptionBaseline"]
       startCheckActivity: CheckActivities["startCheckActivity"]
       store: TaskRuntime["store"]
@@ -327,12 +337,29 @@ export class AdoptionExecution {
         throw new Error(`Owned adoption worktree changed; preserve ${workspace}`)
       if (await gitAsync(workspace, ["ls-files", "-u", "-z"]))
         throw new Error(`Owned adoption worktree has unmerged paths; preserve ${workspace}`)
+      const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
+      // A check can temporarily write ignored dependencies. Sample the setup output only
+      // after the check settles, not while it is still writing to its owned workspace.
+      if (
+        rows.some(
+          (row) =>
+            this.runtime.checkActivity(`adoption:${adoption.id}:${phase}:${row.check_id}`, {
+              adoptionID: adoption.id,
+              phase,
+              checkID: row.check_id,
+              inputFingerprint: row.input_fingerprint,
+              workspace: row.workspace,
+              artifact: row.artifact,
+              receiptPath: row.receipt_path,
+            })?.state === "running",
+        )
+      )
+        return undefined
       if (await gitAsync(workspace, ["status", "--porcelain", "--untracked-files=all"])) {
         const declaredChecks =
           phase === "task"
             ? this.runtime.store.repository.get(adoption.task_id)?.proposal.verification
             : PlanInput.parse(JSON.parse(plan.body)).verification
-        const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
         const exactReceiptExists = (check: TaskProposal["verification"][number]) => {
           const row = rows.find((candidate) => candidate.check_id === check.id)
           if (!row) return false
@@ -366,26 +393,6 @@ export class AdoptionExecution {
           declaredChecks.length === rows.length &&
           declaredChecks.every(exactReceiptExists),
         )
-        const checkIsRunning = rows.some((row) => {
-          const check = declaredChecks?.find((candidate) => candidate.id === row.check_id)
-          if (!check) return false
-          const activityIdentity = {
-            adoptionID: adoption.id,
-            phase,
-            checkID: check.id,
-            inputFingerprint: row.input_fingerprint,
-            workspace: row.workspace,
-            artifact: row.artifact,
-            receiptPath: row.receipt_path,
-          }
-          return (
-            this.runtime.checkActivity(
-              `adoption:${adoption.id}:${phase}:${check.id}`,
-              activityIdentity,
-            )?.state === "running"
-          )
-        })
-        if (checkIsRunning && !allChecksHaveReceipts) return undefined
         if (!allChecksHaveReceipts)
           throw new Error(`Owned adoption worktree changed; preserve ${workspace}`)
       }
@@ -490,6 +497,25 @@ export class AdoptionExecution {
     )
   }
 
+  private adoptionCheckInputIsCurrent(
+    adoption: AdoptionRow,
+    phase: "task" | "combined",
+    check: TaskProposal["verification"][number],
+    row: AdoptionCheckRow,
+    workspace: string,
+    artifact: string,
+    environmentIdentity: string,
+    receiptPath: string,
+  ): boolean {
+    return (
+      row.workspace === workspace &&
+      row.artifact === artifact &&
+      row.environment_identity === environmentIdentity &&
+      this.adoptionCheckInputMatches(adoption, phase, check, row, workspace, artifact) &&
+      row.receipt_path === receiptPath
+    )
+  }
+
   private async runAdoptionChecks(
     plan: PlanRow,
     adoption: AdoptionRow,
@@ -498,6 +524,8 @@ export class AdoptionExecution {
     workspace: string,
     artifact: string,
     fence: number,
+    pinnedProfile?: RetainedCheckProfile,
+    pinnedProfileRevisionID?: number,
   ): Promise<RunnerCheckReceipt[] | undefined> {
     const receipts: RunnerCheckReceipt[] = []
     for (const check of checks) {
@@ -509,9 +537,10 @@ export class AdoptionExecution {
       const row = this.runtime.store
         .adoptionChecks(adoption.id, phase)
         .find((item) => item.check_id === check.id)
-      const profile = this.runtime.checkProfile()
-      const environmentIdentity =
-        row?.environment_identity ?? verificationEnvironmentIdentity(profile?.identity)
+      const profile = this.runtime.checkProfile(
+        pinnedProfileRevisionID ?? pinnedProfile?.revisionID,
+      )
+      const environmentIdentity = verificationEnvironmentIdentity(profile?.identity)
       const inputFingerprint = `${FINGERPRINT_V2_PREFIX}${fingerprint({
         adoptionID: adoption.id,
         adoptionInputFingerprint: adoption.input_fingerprint,
@@ -541,11 +570,16 @@ export class AdoptionExecution {
           receiptPath: row.receipt_path,
         }
         // A check whose inputs changed runs again on the current ones.
-        const current =
-          row.workspace === workspace &&
-          row.artifact === artifact &&
-          this.adoptionCheckInputMatches(adoption, phase, check, row, workspace, artifact) &&
-          row.receipt_path === receiptPath
+        const current = this.adoptionCheckInputIsCurrent(
+          adoption,
+          phase,
+          check,
+          row,
+          workspace,
+          artifact,
+          environmentIdentity,
+          receiptPath,
+        )
         let previous: RunnerCheckReceipt | undefined
         try {
           if (!current) previous = undefined
@@ -668,8 +702,68 @@ export class AdoptionExecution {
     return receipts
   }
 
+  private async prepareAdoptionProfile(
+    plan: PlanRow,
+    adoption: AdoptionRow,
+    phase: "task" | "combined",
+    workspace: string,
+    artifact: string,
+    fence: number,
+  ) {
+    return prepareProfileSetup({
+      runtime: this.runtime,
+      plan,
+      adoption,
+      phase,
+      workspace,
+      artifact,
+      fence,
+      isLive: () => this.adoptionIsLive(adoption.id),
+      hold: (reason, state, value) => this.holdAdoption(plan, adoption.id, reason, state, value),
+    })
+  }
+
+  private async runAdoptionPhase(
+    plan: PlanRow,
+    adoption: AdoptionRow,
+    phase: "task" | "combined",
+    checks: TaskProposal["verification"],
+    artifact: string,
+    fence: number,
+  ) {
+    const workspace = await this.ensureAdoptionWorkspace(plan, adoption, phase, artifact, fence)
+    if (!workspace || !this.adoptionIsLive(adoption.id)) return undefined
+    const setup = await this.prepareAdoptionProfile(
+      plan,
+      adoption,
+      phase,
+      workspace,
+      artifact,
+      fence,
+    )
+    if (!setup || !this.adoptionIsLive(adoption.id)) return undefined
+    this.runtime.store.setAdoptionState(adoption.id, `${phase}-checks`, null, {
+      owner: this.runtime.owner,
+      value: fence,
+    })
+    const latest = this.runtime.store.adoption(adoption.id)
+    if (!latest) return undefined
+    const receipts = await this.runAdoptionChecks(
+      plan,
+      latest,
+      phase,
+      checks,
+      workspace,
+      artifact,
+      fence,
+      setup.profile,
+      setup.revisionID,
+    )
+    return receipts ? { workspace, receipts } : undefined
+  }
+
   async advanceAdoption(plan: PlanRow, initial: AdoptionRow, fence: number) {
-    let adoption = this.runtime.store.adoption(initial.id)
+    const adoption = this.runtime.store.adoption(initial.id)
     if (!adoption || !this.adoptionIsLive(adoption.id)) return
     let context: Awaited<ReturnType<AdoptionExecution["validateAdoption"]>>
     try {
@@ -679,29 +773,16 @@ export class AdoptionExecution {
       return
     }
     if (!this.adoptionIsLive(adoption.id)) return
-    const taskWorkspace = await this.ensureAdoptionWorkspace(
-      plan,
-      adoption,
-      "task",
-      adoption.descendant_commit,
-      fence,
-    )
-    if (!taskWorkspace || !this.adoptionIsLive(adoption.id)) return
-    this.runtime.store.setAdoptionState(adoption.id, "task-checks", null, {
-      owner: this.runtime.owner,
-      value: fence,
-    })
-    adoption = this.runtime.store.adoption(adoption.id)!
-    const taskReceipts = await this.runAdoptionChecks(
+    const taskPhase = await this.runAdoptionPhase(
       plan,
       adoption,
       "task",
       context.task.proposal.verification,
-      taskWorkspace,
       adoption.descendant_commit,
       fence,
     )
-    if (!taskReceipts || !this.adoptionIsLive(adoption.id)) return
+    if (!taskPhase || !this.adoptionIsLive(adoption.id)) return
+    const { workspace: taskWorkspace, receipts: taskReceipts } = taskPhase
     if (!(await artifactUnchanged(taskWorkspace, adoption.descendant_commit))) {
       this.holdAdoption(
         plan,
@@ -727,29 +808,16 @@ export class AdoptionExecution {
       this.holdAdoption(plan, adoption.id, errorText(error), "held", fence)
       return
     }
-    const combinedWorkspace = await this.ensureAdoptionWorkspace(
-      plan,
-      adoption,
-      "combined",
-      adoption.combined_artifact,
-      fence,
-    )
-    if (!combinedWorkspace || !this.adoptionIsLive(adoption.id)) return
-    this.runtime.store.setAdoptionState(adoption.id, "combined-checks", null, {
-      owner: this.runtime.owner,
-      value: fence,
-    })
-    adoption = this.runtime.store.adoption(adoption.id)!
-    const combinedReceipts = await this.runAdoptionChecks(
+    const combinedPhase = await this.runAdoptionPhase(
       plan,
       adoption,
       "combined",
       context.input.verification,
-      combinedWorkspace,
       adoption.combined_artifact,
       fence,
     )
-    if (!combinedReceipts || !this.adoptionIsLive(adoption.id)) return
+    if (!combinedPhase || !this.adoptionIsLive(adoption.id)) return
+    const { workspace: combinedWorkspace, receipts: combinedReceipts } = combinedPhase
     if (!(await artifactUnchanged(combinedWorkspace, adoption.combined_artifact))) {
       this.holdAdoption(
         plan,

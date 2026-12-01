@@ -12,6 +12,7 @@ import type { OutcomeInboxEntry } from "../../src/runner/inbox.ts"
 import { TaskRuntime } from "../../src/runner/runtime.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
 import { git } from "../../src/runner/artifacts.ts"
+import type { RetainedDependencyInstaller } from "../../src/runner/retained-verification/isolation.ts"
 
 type Mode = "failed-task" | "blocked-combined"
 export type TestFixture = ReturnType<typeof fixture>
@@ -29,6 +30,12 @@ export function fixture(
     manualTicks?: boolean
     taskTiming?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
     verificationTimeoutDefaults?: { inactivityTimeoutMs: number; hardTimeoutMs: number }
+    taskCommand?: string
+    combinedCommand?: string
+    combinedCheckID?: string
+    committedFiles?: Record<string, string>
+    retainedDependencyInstaller?: RetainedDependencyInstaller
+    allowUnsettledActivityShutdown?: boolean
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "lazers-adopt-descendant-"))
@@ -36,7 +43,14 @@ export function fixture(
   const data = mkdtempSync(join(tmpdir(), "lazers-adopt-data-"))
   git(root, ["init", "--initial-branch=main"])
   writeFileSync(join(root, "seed.txt"), "baseline\n")
+  for (const [path, contents] of Object.entries(options.committedFiles ?? {})) {
+    const target = join(root, path)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, contents)
+  }
   git(root, ["add", "seed.txt"])
+  if (Object.keys(options.committedFiles ?? {}).length)
+    git(root, ["add", ...Object.keys(options.committedFiles!)])
   git(root, [
     "-c",
     "user.name=fixture",
@@ -66,7 +80,11 @@ export function fixture(
     mode === "failed-task"
       ? `if [ -f '${taskGate}' ]; then printf started > '${taskStarted}'; while [ ! -f '${taskRelease}' ]; do sleep 0.01; done; fi; if [ -f '${taskTimeoutGate}' ]; then sleep 3; fi; if [ -f '${mutationGate}' ]; then printf mutated > result.txt; exit 0; fi; printf x >> '${taskLog}'; test "$(cat result.txt)" = good`
       : `printf x >> '${taskLog}'; test -s result.txt`
-  const graphCommand = `if [ -f '${graphGate}' ]; then printf started > '${graphStarted}'; while [ ! -f '${graphRelease}' ]; do sleep 0.01; done; fi; printf x >> '${graphLog}'; test "$(cat result.txt)" = good`
+  const authoredTaskCommand = options.taskCommand ?? taskCommand
+  const graphCommand =
+    options.combinedCommand ??
+    `if [ -f '${graphGate}' ]; then printf started > '${graphStarted}'; while [ ! -f '${graphRelease}' ]; do sleep 0.01; done; fi; printf x >> '${graphLog}'; test "$(cat result.txt)" = good`
+  const combinedCheckID = options.combinedCheckID ?? "combined-check"
   const task = (() => {
     const proposal = validProposal()
     proposal.objective = "Verify an adopted committed descendant"
@@ -75,7 +93,7 @@ export function fixture(
     proposal.verification = [
       {
         id: "task-check",
-        command: taskCommand,
+        command: authoredTaskCommand,
         timeoutMs: 60_000,
         ...options.taskTiming,
       },
@@ -109,7 +127,7 @@ export function fixture(
     {
       id: sharedAssertionID ?? "combined-result",
       assertion: "The reviewed combined artifact contains the repaired result",
-      evidence: [{ kind: "verification" as const, verificationID: "combined-check" }],
+      evidence: [{ kind: "verification" as const, verificationID: combinedCheckID }],
     },
   ]
   const events: string[] = []
@@ -344,7 +362,7 @@ export function fixture(
     ],
     dependencies: [],
     integrationOrder: [task.id, ...(cancelledSibling ? [cancelledSibling.id] : [])],
-    verification: [{ id: "combined-check", command: graphCommand, timeoutMs: 5000 }],
+    verification: [{ id: combinedCheckID, command: graphCommand, timeoutMs: 5000 }],
     acceptance: taskAcceptance,
   }
   const submitted = store.submit(planInput, "owner") as { planID: string }
@@ -359,6 +377,9 @@ export function fixture(
   const runtimeOptions = (verificationTimeoutDefaults = options.verificationTimeoutDefaults) => ({
     ...(options.manualTicks ? { requestTick: () => Promise.resolve() } : {}),
     ...(verificationTimeoutDefaults ? { verificationTimeoutDefaults } : {}),
+    ...(options.retainedDependencyInstaller
+      ? { retainedDependencyInstaller: options.retainedDependencyInstaller }
+      : {}),
   })
   const guardAdoptionWrites = (runtime: TaskRuntime) => {
     const command = runtime.command.bind(runtime)
@@ -439,7 +460,11 @@ export function fixture(
       guardAdoptionWrites(f.runtime)
     },
     async reopen(verificationTimeoutDefaults = options.verificationTimeoutDefaults) {
-      await f.runtime.stop()
+      try {
+        await f.runtime.stop()
+      } catch (error) {
+        if (!options.allowUnsettledActivityShutdown) throw error
+      }
       f.repository.close()
       f.repository = new TaskRepository(repositoryPath, root)
       f.store = new RunnerStore(f.repository)
@@ -458,7 +483,11 @@ export function fixture(
     // A failed assertion can skip a test's explicit release while a tick is waiting on it.
     observationGate?.resolve(null)
     observationGate = undefined
-    await f.runtime.stop()
+    try {
+      await f.runtime.stop()
+    } catch (error) {
+      if (!options.allowUnsettledActivityShutdown) throw error
+    }
     try {
       for (const directory of await host.worktrees())
         if (
