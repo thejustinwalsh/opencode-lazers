@@ -6,7 +6,7 @@ import type { ModelsBinding, ModelsSource } from "./models-binding.ts"
 import { modelsSourceKey } from "./models-binding.ts"
 import { createModelsConnection } from "./models-session-connection.ts"
 import type { ModelsPreference } from "./panel-shared.ts"
-import { createMemo, onCleanup } from "solid-js"
+import { createMemo } from "solid-js"
 import { unwrap } from "solid-js/store"
 
 export type DashboardModelsOwner = {
@@ -26,12 +26,11 @@ export type DashboardModelsOptions = {
   canConfigure?(): boolean
   prefs(): ModelsPreference
   save(change: Partial<ModelsPreference>): void
+  /** The Dashboard host resolves the stored task's owner and the native destination session. */
   openTrajectory(target: TaskTrajectoryRequest): void
 }
 
 export function createDashboardModelsBinding(options: DashboardModelsOptions): ModelsBinding {
-  const disposal = new AbortController()
-  onCleanup(() => disposal.abort())
   const current = createMemo(
     () => {
       const owner = options.settingsOwner()
@@ -95,6 +94,7 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
         ...connection,
         transport: {
           ...transport,
+          canRefreshSources: options.canConfigure,
           refreshSources: (parent, force) =>
             authorized(() => transport.refreshSources(parent, force)),
           configure: (update, signal) => authorized(() => transport.configure(update, signal)),
@@ -110,21 +110,7 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
       }
     },
     openTrajectory(target) {
-      const source = current()
-      if (!source || !options.active()) return
-      if (target.projectDirectory === source.project) {
-        options.openTrajectory(target)
-        return
-      }
-      // The operator directory and native project ID have different namespaces.
-      void source.client.project
-        .list(undefined, { signal: disposal.signal })
-        .then((projects) => {
-          if (current() !== source || disposal.signal.aborted || !options.active()) return
-          const owner = projects.find((project) => project.canonical === target.projectDirectory)
-          if (owner) options.openTrajectory({ ...target, projectID: owner.id })
-        })
-        .catch(() => undefined)
+      if (current() && options.active()) options.openTrajectory(target)
     },
   }
 }

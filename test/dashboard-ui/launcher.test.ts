@@ -16,6 +16,9 @@ import { createStreamsService } from "../../src/streams/rpc.ts"
 import { readerPool } from "../../src/streams/pool.ts"
 import { Streams } from "../../src/streams/contract.ts"
 import { Tasks } from "../../src/tasks/contract.ts"
+import { AutomataStore } from "../../src/automata/store.ts"
+import { config } from "../../src/automata/automata.fixture.ts"
+import { installAutomataSchema } from "../../src/automata/schema.ts"
 import { installTasksLayout } from "../observation-panels/virtual-layout.ts"
 import "../../src/streams/sources/index.ts"
 import type * as Launcher from "./launcher-entry.tsx"
@@ -85,6 +88,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
   const bundle = await mkdtemp(join(tmpdir(), "lz-dashboard-launcher-"))
   let launcher: ReturnType<typeof Launcher.mountLauncher> | undefined
   const actual = new Map<string, string>()
+  const subscriptions = new Set<AbortSignal>()
   const seen = new Set<string>()
   const negotiation: string[] = []
   const starts: Array<{ location?: { directory: string }; input: unknown }> = []
@@ -150,9 +154,14 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       return service.close(input)
     },
     events: {
-      subscribe: async function* (_name: string, options: Options & { signal: AbortSignal }) {
-        assertEndpoint(options)
-        await waiting(options.signal)
+      subscribe: async function* (_name: string, { signal }: { signal: AbortSignal }) {
+        // Native plugin RPC events subscribe on the selected server, not at a location.
+        subscriptions.add(signal)
+        try {
+          await waiting(signal)
+        } finally {
+          subscriptions.delete(signal)
+        }
       },
     },
   }
@@ -182,6 +191,9 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
         { id: "native-task-owner", canonical: taskOwner.projectDirectory },
       ],
     },
+    session: {
+      get: async () => ({ location: { directory: taskOwner.projectDirectory } }),
+    },
     event: {
       subscribe: async function* ({ signal }: { signal: AbortSignal }) {
         await waiting(signal)
@@ -189,12 +201,32 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     },
   }
   try {
-    await registerProject(repository, { directory, opencodeProjectID: "dashboard" })
+    const origin = await registerProject(repository, { directory, opencodeProjectID: "dashboard" })
     const project = await registerProject(taskOwner, {
       directory: taskOwner.projectDirectory,
       opencodeProjectID: "task-owner",
     })
     const task = insertTask(taskOwner, "Live launch task from stored projection")
+    installAutomataSchema(repository)
+    const automata = new AutomataStore(repository)
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    automata.save({
+      id,
+      expectedRevision: 0,
+      config: config({ name: "Cross-project watch" }),
+      now,
+      projectID: "dashboard",
+    })
+    const run = automata.claimManual({ id, requestID: crypto.randomUUID(), now })
+    if (!("run" in run)) throw new Error("Expected the first run")
+    repository.atomic((db) =>
+      db.run("INSERT INTO automata_links(run_id,kind,target_id,created_at) VALUES(?,'task',?,?)", [
+        run.run.id,
+        task,
+        now,
+      ]),
+    )
     owner.start()
     await until("schedule projection", () =>
       repository.read(
@@ -240,6 +272,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     expect(container.textContent).toContain("Live launch task from stored projection")
     expect(container.textContent).not.toContain("Sample data")
     expect(negotiation.slice(0, 2)).toEqual(["/not-lazers", directory])
+    expect(subscriptions.size).toBeGreaterThan(0)
     const start = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Start "]')
     await until("operator start available", () => start()?.disabled === false)
     start()!.click()
@@ -270,7 +303,10 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     const saved = launcher.dashboardState()
     const savedTasks = launcher.taskState()
     launcher.dispose()
-    await until("dialog leases retired", () => actual.size === 0)
+    await until(
+      "dialog leases and event subscriptions retired",
+      () => actual.size === 0 && subscriptions.size === 0,
+    )
     launcher = entry.mountLauncher(
       container,
       client as never,
@@ -289,16 +325,32 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     const scopePicker = container.querySelectorAll<HTMLSelectElement>(
       ".lazers-dashboard-toolbar select",
     )[1]!
-    scopePicker.value = project.key
+    scopePicker.value = origin.key
     scopePicker.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
     await until(
       "another scope has separate choices",
       () => named("Tasks")?.getAttribute("aria-pressed") === "true",
     )
+    named("Automata")!.click()
+    const watch = () =>
+      [...container.querySelectorAll<HTMLButtonElement>(".lz-automata-row")].find((button) =>
+        button.textContent?.includes("Cross-project watch"),
+      )
+    await until("Automata in the originating project", () => Boolean(watch()))
+    watch()!.click()
+    const runRow = () => container.querySelector<HTMLButtonElement>(".lz-automata-run")
+    await until("Automata run listed", () => Boolean(runRow()))
+    if (runRow()!.getAttribute("aria-expanded") !== "true") runRow()!.click()
+    const link = () =>
+      [...container.querySelectorAll<HTMLButtonElement>(".lazers-kit-row")].find((button) =>
+        button.textContent?.includes("Live launch task from stored projection"),
+      )
+    await until("produced task in a different project", () => Boolean(link()))
+    link()!.click()
     await until("scoped task present", () =>
-      Boolean(container.querySelector(`[data-task-id="${task}"]`)),
+      Boolean(container.querySelector(`[data-task-id="${task}"][aria-selected="true"]`)),
     )
-    container.querySelector<HTMLElement>(`[role="treeitem"][data-task-id="${task}"]`)!.click()
+    expect(scopePicker.value).toBe(project.key)
     container.querySelector<HTMLButtonElement>('button[aria-label="Show details"]')?.click()
     const more = () =>
       container.querySelector<HTMLButtonElement>('button[aria-label="More task actions"]')

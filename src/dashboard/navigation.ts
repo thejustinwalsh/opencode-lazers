@@ -40,23 +40,45 @@ export function dashboardNavigation(
           session.location?.directory === directory &&
           (!id || session.id === id),
       )
-  const inCheckout = (directory: string, action: (session: SessionRef) => void, id?: string) => {
+  const verify = async (id: string, directory: string, operation: AbortSignal) => {
+    if (operation.aborted) return false
+    try {
+      const entry = await client.session.get({ sessionID: id }, { signal: operation })
+      if (operation.aborted) return false
+      if (entry.location.directory === directory) return true
+    } catch {
+      if (operation.aborted) return false
+    }
+    showMissing()
+    return false
+  }
+  const withLifetime = (operation?: AbortSignal) =>
+    operation ? AbortSignal.any([signal, operation]) : signal
+  const inCheckout = async (
+    directory: string,
+    action: (session: SessionRef) => void,
+    id?: string,
+    operation?: AbortSignal,
+  ) => {
+    const stop = withLifetime(operation)
+    if (stop.aborted) return
     const session = find(directory, id) ?? find(directory)
     if (!session) {
       if (!id) return showMissing()
+      if (!(await verify(id, directory, stop)) || stop.aborted) return
       const owner = server()
       open(id)
       createRoot((dispose) => {
-        signal.addEventListener("abort", dispose, { once: true })
+        stop.addEventListener("abort", dispose, { once: true })
         createEffect(() => {
           if (owner !== server()) {
-            signal.removeEventListener("abort", dispose)
+            stop.removeEventListener("abort", dispose)
             queueMicrotask(dispose)
             return
           }
           const exact = find(directory, id)
           if (!exact) return
-          signal.removeEventListener("abort", dispose)
+          stop.removeEventListener("abort", dispose)
           untrack(() => action(exact))
           queueMicrotask(dispose)
         })
@@ -69,11 +91,13 @@ export function dashboardNavigation(
   const source: TasksBinding["navigation"]["source"] = async (target, task, operation) => {
     const owner = task.provenance
     const directory = owner.workspaceDirectory
-    const sessionID = (find(directory, owner.sessionID) ?? find(directory))?.id ?? owner.sessionID
+    const existing = find(directory, owner.sessionID) ?? find(directory)
+    const sessionID = existing?.id ?? owner.sessionID
+    const stop = withLifetime(operation)
+    if ((!existing && !(await verify(sessionID, directory, stop))) || stop.aborted) return
     const serverID = server()
     open(sessionID)
     await new Promise<void>((resolve, reject) => {
-      const stop = AbortSignal.any([signal, operation])
       if (stop.aborted) return resolve()
       createRoot((dispose) => {
         const finish = () => {
@@ -109,21 +133,9 @@ export function dashboardNavigation(
     })
   }
   return {
-    open: (id: string, directory?: string) => {
-      if (directory) {
-        void client.session
-          .get({ sessionID: id }, { signal })
-          .then((entry) => {
-            if (signal.aborted) return
-            if (entry.location.directory !== directory) return showMissing()
-            open(id)
-            dismiss()
-          })
-          .catch(() => {
-            if (!signal.aborted) showMissing()
-          })
-        return
-      }
+    open: async (id: string, directory?: string, operation?: AbortSignal) => {
+      const stop = withLifetime(operation)
+      if ((directory && !(await verify(id, directory, stop))) || stop.aborted) return
       open(id)
       dismiss()
     },
@@ -159,7 +171,7 @@ export function dashboardNavigation(
         },
         origin,
       ),
-    plan: (directory: string, id: string, origin: string | null) =>
+    plan: (directory: string, id: string, origin: string | null, operation: AbortSignal) =>
       inCheckout(
         directory,
         (session) => {
@@ -167,6 +179,7 @@ export function dashboardNavigation(
           dismiss()
         },
         origin ?? undefined,
+        operation,
       ),
   }
 }

@@ -53,6 +53,8 @@ export type TrajectoryResponse = {
  * controller.
  */
 export type ModelComparisonTransport = {
+  /** Observation-only scopes can refresh their views without refreshing the server's sources. */
+  canRefreshSources?(): boolean
   /** `force` is the refresh button: fetch every source now. Otherwise only stale ones, in the background. */
   refreshSources(signal: AbortSignal, force?: boolean): Promise<ModelEvidenceOutput>
   settings(
@@ -338,7 +340,8 @@ export class ModelComparisonPanelState {
   async refreshSources(generation = this.generation, force = false): Promise<void> {
     if (this.sourceRefreshPromise) return this.sourceRefreshPromise
     const transport = this.transport
-    if (!transport || this.controller.signal.aborted) return
+    if (!transport || transport.canRefreshSources?.() === false || this.controller.signal.aborted)
+      return
     const signal = this.controller.signal
     this.update({ sourceRefresh: "refreshing", sourceRefreshError: "" })
     const operation = (async () => {

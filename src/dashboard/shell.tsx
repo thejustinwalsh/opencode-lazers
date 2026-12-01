@@ -1,4 +1,13 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import {
+  For,
+  Show,
+  batch,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js"
 import type { Accessor } from "solid-js"
 import type { ServerRef, SetupContext } from "@opencode/plugin/gui"
 import { RadarSurface } from "../radar/panel.tsx"
@@ -151,6 +160,7 @@ export function DashboardShell(props: ShellProps) {
             scope={observation.scope}
             error={error}
             prefs={prefs}
+            selectProject={selectProject}
           />
         )}
       </Show>
@@ -165,6 +175,7 @@ function DashboardContent(
     scope: Accessor<OperatorScope | undefined>
     error: Accessor<unknown>
     prefs: ReturnType<typeof dashboardPreferences>
+    selectProject(key: string): void
   },
 ) {
   const { endpoint, prefs, ctx } = props
@@ -249,6 +260,7 @@ function DashboardContent(
     if (operator && project?.directory === operator.directory)
       return { operator, projectID: project.id }
   }
+  const [taskReveal, setTaskReveal] = createSignal<{ key: string; taskID: string }>()
   const selectTask = (taskID: string) => {
     prefs.save({ tab: "tasks" })
     tasks.preferences.update({ selectedID: taskID, revealTaskID: taskID, search: "" })
@@ -285,6 +297,35 @@ function DashboardContent(
         }),
     },
   })
+  createEffect(() => {
+    const reveal = taskReveal()
+    if (!reveal) return
+    const target = props.target()
+    if (target.kind !== "project" || target.key !== reveal.key) {
+      setTaskReveal(undefined)
+      return
+    }
+    const scope = props.scope()?.target
+    if (scope?.kind !== "project" || scope.key !== reveal.key) return
+    setTaskReveal(undefined)
+    untrack(() => selectTask(reveal.taskID))
+  })
+  const revealLinkedTask = (taskID: string, directory: string) => {
+    if (props.scope()?.directories.includes(directory)) return selectTask(taskID)
+    let destination: ReturnType<typeof dashboard.navigation.targetForLink>
+    try {
+      destination = dashboard.navigation.targetForLink(endpoint.registry, {
+        owner_directory: directory,
+      })
+    } catch {
+      ctx.toast.show({ title: "The linked task is outside this Dashboard", variant: "error" })
+      return
+    }
+    batch(() => {
+      props.selectProject(destination.key)
+      setTaskReveal({ key: destination.key, taskID })
+    })
+  }
   const radarConnection = createMemo((): RadarConnection | undefined => {
     const scope = props.scope()
     if (!scope) return
@@ -397,10 +438,10 @@ function DashboardContent(
               }
               createTarget={() => owner()?.operator}
               openSession={nav.open}
-              openLink={(target) => {
+              openLink={(target, signal) => {
                 if (target.kind === "planning")
-                  nav.plan(target.ownerDirectory, target.targetID, target.ownerSession)
-                else if (target.taskID) selectTask(target.taskID)
+                  nav.plan(target.ownerDirectory, target.targetID, target.ownerSession, signal)
+                else if (target.taskID) revealLinkedTask(target.taskID, target.ownerDirectory)
               }}
             />
           </div>
