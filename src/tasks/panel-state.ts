@@ -23,10 +23,11 @@ export type TaskPanelChange = {
 export interface TaskTransport {
   get(taskID: string, signal: AbortSignal): Promise<PanelTaskDetail>
   currentActivity?(taskIDs: string[], signal: AbortSignal): Promise<CurrentActivityOutput>
-  start(input: StartTaskInput, signal: AbortSignal): Promise<StartTaskReply>
+  start(input: TaskStartRequest, signal: AbortSignal): Promise<StartTaskReply>
   changes(signal: AbortSignal): AsyncIterable<TaskPanelChange>
   online(): boolean
 }
+export type TaskStartRequest = Omit<StartTaskInput, "sessionID"> & { sessionID?: string }
 export interface TasksPanelData {
   key: string
   currentActivity: Record<string, CurrentTaskActivity>
@@ -58,7 +59,7 @@ export class TaskPanelState {
   private detailRequest = 0
   private activityRequest = 0
   private transport?: TaskTransport
-  private project = ""
+  private project: string | undefined
   private retry?: ReturnType<typeof setTimeout>
   private activityRefreshTimer?: ReturnType<typeof setTimeout>
   private pendingActivityTaskIDs = new Set<string>()
@@ -67,8 +68,9 @@ export class TaskPanelState {
   /** The rows in view, whose activity is read. */
   private observed: string[] = []
   private retryDelayMs = 1_000
-  private seenVersion = 0
-  private starts = new Map<string, Promise<StartTaskReply>>()
+  private seenVersions = new Map<string, number>()
+  private starts = new Map<string, { signal: AbortSignal; promise: Promise<StartTaskReply> }>()
+  private selectionStart?: AbortController
 
   constructor(
     private readonly changed: (data: TasksPanelData) => void,
@@ -89,7 +91,7 @@ export class TaskPanelState {
     this.retryDelayMs = Math.min(this.retryDelayMs * 2, 30_000)
   }
 
-  connect(key: string, project: string, transport: TaskTransport, selectedID?: string) {
+  connect(key: string, project: string | undefined, transport: TaskTransport, selectedID?: string) {
     this.close()
     this.controller = new AbortController()
     this.transport = transport
@@ -262,6 +264,7 @@ export class TaskPanelState {
     const generation = this.generation
     const request = ++this.detailRequest
     if (!refresh) {
+      if (taskID !== this.data.selectedID) this.selectionStart?.abort()
       // The previous detail stays until this task's read replaces it: the inspector never blanks.
       this.update({ selectedID: taskID })
       this.selected(taskID)
@@ -286,23 +289,31 @@ export class TaskPanelState {
     }
   }
 
-  async start(input: StartTaskInput): Promise<StartTaskReply> {
+  async start(input: TaskStartRequest, selectionBound = false): Promise<StartTaskReply> {
+    if (selectionBound && input.taskID !== this.data.selectedID)
+      throw new Error("Start requires the currently selected task")
     const key = `${input.taskID}:${input.revision}`
     const pending = this.starts.get(key)
-    if (pending) return pending
+    if (pending && !pending.signal.aborted) return pending.promise
     const transport = this.transport
     if (!transport || this.controller.signal.aborted) throw new Error("Task view is disconnected")
+    const selection = selectionBound ? new AbortController() : undefined
+    if (selection) this.selectionStart = selection
+    const signal = selection
+      ? AbortSignal.any([this.controller.signal, selection.signal])
+      : this.controller.signal
     const generation = this.generation
     const promise = (async () => {
-      const result = await transport.start(input, this.controller.signal)
-      if (generation === this.generation && !this.controller.signal.aborted) await this.refresh()
+      const result = await transport.start(input, signal)
+      if (generation === this.generation && !signal.aborted) await this.refresh()
       return result
     })()
-    this.starts.set(key, promise)
+    this.starts.set(key, { signal, promise })
     try {
       return await promise
     } finally {
-      if (this.starts.get(key) === promise) this.starts.delete(key)
+      if (this.starts.get(key)?.promise === promise) this.starts.delete(key)
+      if (this.selectionStart === selection) this.selectionStart = undefined
     }
   }
 
@@ -311,15 +322,16 @@ export class TaskPanelState {
       try {
         for await (const event of transport.changes(signal)) {
           if (generation !== this.generation || signal.aborted) return
-          if (event.projectDirectory !== this.project) continue
+          if (this.project !== undefined && event.projectDirectory !== this.project) continue
           if (event.activitySessionID && !event.resnapshotRequired) {
             this.refreshCurrentActivity(event.activitySessionID)
             continue
           }
           // The list follows its streams; the detail and the activity of the rows in view follow
           // the change feed.
-          if (!event.resnapshotRequired && event.version <= this.seenVersion) continue
-          this.seenVersion = Math.max(this.seenVersion, event.version)
+          const version = this.seenVersions.get(event.projectDirectory) ?? 0
+          if (!event.resnapshotRequired && event.version <= version) continue
+          this.seenVersions.set(event.projectDirectory, Math.max(version, event.version))
           void this.refresh()
         }
         if (!signal.aborted) throw new Error("Task update connection closed")
@@ -352,7 +364,7 @@ export class TaskPanelState {
     this.retry = undefined
     this.retryDelayMs = 1_000
     this.observed = []
-    this.seenVersion = 0
+    this.seenVersions.clear()
     this.transport = undefined
   }
 }

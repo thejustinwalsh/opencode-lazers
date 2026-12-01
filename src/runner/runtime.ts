@@ -76,13 +76,25 @@ import {
   capturePlanWorkspace,
   observePlanWorkspace,
   planWorkspaceDirectory,
+  physicalWorkspaceKey,
 } from "./plan-workspace/binding.ts"
 import { gitAsync } from "./artifacts.ts"
 
 import type { PlanRow } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
-import type { StartTaskInput, StartTaskResult } from "../tasks/contract.ts"
+import {
+  OperatorStartInput,
+  type StartTaskInput,
+  type StartTaskResult,
+  type TaskStartSourceRequired,
+} from "../tasks/contract.ts"
+import {
+  recordedTaskSource,
+  selectedTaskSource,
+  taskSourceChoices,
+} from "./plan-workspace/task-source.ts"
+import { projectForDirectory } from "../projects/registry.ts"
 import type { TaskSpec } from "../task.ts"
 
 import { ModelMappingResolver } from "../models/mapping-resolver.ts"
@@ -961,6 +973,41 @@ export class TaskRuntime {
     return this.store.plan(receipt.planID)!
   }
 
+  private async createOperatorStartPlan(
+    input: OperatorStartInput,
+    task: TaskSpec,
+    signal?: AbortSignal,
+  ): Promise<{ plan: PlanRow } | TaskStartSourceRequired> {
+    const source = input.source
+      ? await selectedTaskSource(input.source, this.directory)
+      : await recordedTaskSource(task, this.directory)
+    this.assertManualStartActive()
+    signal?.throwIfAborted()
+    if (!source)
+      return taskSourceChoices(
+        this.directory,
+        "The task's recorded checkout is unavailable or its original branch cannot be established. Choose where to start.",
+      )
+
+    const refused = await this.fallowGate()
+    this.assertManualStartActive()
+    signal?.throwIfAborted()
+    if (refused) throw new FallowConfigRequiredError(refused)
+    if (task.status !== "submitted") throw new Error("Task cannot be started")
+    const isolated = input.source?.kind === "branch"
+    const receipt = this.store.submit(
+      {
+        ...taskStartPlanInput(task, source.observation.head),
+        ...(isolated ? { workspaceMode: "isolated" } : {}),
+      },
+      task.provenance.sessionID,
+      this.verificationTimeoutDefaults,
+      source.binding,
+      isolated ? { startBranch: `lazers/task-${task.id}` } : {},
+    )
+    return { plan: this.store.plan(receipt.planID)! }
+  }
+
   submitPlan(input: unknown, owner: string) {
     return this.operations.run(() => this.submitPlanNow(input, owner))
   }
@@ -996,14 +1043,34 @@ export class TaskRuntime {
     return this.operations.run(() => this.startTaskNow(input))
   }
 
+  /** Authenticated server operator entry; does not borrow any session's permission identity. */
+  async startTaskOperator(
+    input: OperatorStartInput,
+    signal?: AbortSignal,
+  ): Promise<StartTaskResult | TaskStartSourceRequired> {
+    return this.operations.run(() => {
+      signal?.throwIfAborted()
+      const parsed = OperatorStartInput.parse(input)
+      if (physicalWorkspaceKey(parsed.target.directory) !== physicalWorkspaceKey(this.directory))
+        throw new Error("Operator Start is addressed to another checkout")
+      if (projectForDirectory(this.store.repository, this.directory)?.key !== parsed.target.key)
+        throw new Error("Operator Start is addressed to another registered project")
+      return this.startTaskNow(parsed, signal)
+    })
+  }
+
   /** Resolve the live caller and the exact task before considering an execution. */
-  private async startableTask(input: StartTaskInput): Promise<TaskSpec> {
+  private async startableTask(
+    input: Pick<StartTaskInput, "taskID" | "revision"> & { sessionID?: string },
+  ): Promise<TaskSpec> {
     this.assertManualStartActive()
-    const actor = await this.host.session(input.sessionID)
-    this.assertManualStartActive()
-    if (!actor || !(await this.actsForProject(actor)))
-      throw new Error("Start requires a live session in this project")
-    if (actor.archived) throw new ArchivedSessionError()
+    if (input.sessionID !== undefined) {
+      const actor = await this.host.session(input.sessionID)
+      this.assertManualStartActive()
+      if (!actor || !(await this.actsForProject(actor)))
+        throw new Error("Start requires a live session in this project")
+      if (actor.archived) throw new ArchivedSessionError()
+    }
 
     const task = this.store.repository.get(input.taskID)
     if (
@@ -1033,11 +1100,20 @@ export class TaskRuntime {
     return existing
   }
 
-  private async startTaskNow(input: StartTaskInput): Promise<StartTaskResult> {
+  private startTaskNow(input: StartTaskInput): Promise<StartTaskResult>
+  private startTaskNow(
+    input: OperatorStartInput,
+    signal?: AbortSignal,
+  ): Promise<StartTaskResult | TaskStartSourceRequired>
+  private async startTaskNow(
+    input: StartTaskInput | OperatorStartInput,
+    signal?: AbortSignal,
+  ): Promise<StartTaskResult | TaskStartSourceRequired> {
     const task = await this.startableTask(input)
     this.assertManualStartActive()
     const existing = await this.startExecution(task)
     this.assertManualStartActive()
+    signal?.throwIfAborted()
     let plan: PlanRow
     let created = false
     if (existing) {
@@ -1048,7 +1124,13 @@ export class TaskRuntime {
         return { status: "existing", planID: plan.id, state: this.store.execution(task.id)!.state }
       }
     } else {
-      plan = await this.createManualStartPlan(input, task)
+      if ("sessionID" in input) {
+        plan = await this.createManualStartPlan(input, task)
+      } else {
+        const result = await this.createOperatorStartPlan(input, task, signal)
+        if ("status" in result) return result
+        plan = result.plan
+      }
       created = true
     }
 

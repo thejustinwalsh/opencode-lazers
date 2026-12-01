@@ -14,6 +14,7 @@ import { TaskAdviceSnapshot } from "./advice.ts"
 import { TaskStateFilter, TaskStateSelection } from "./state-filter.ts"
 import { AttemptModel, AttemptSummary } from "./attempt-summary.ts"
 import { ProjectRef } from "../projects/scope.ts"
+import { OperatorTargetSchema } from "../projects/operator-contract.ts"
 import { IntegrationReviewInspectionSchema } from "../runner/integration-review/inspection.ts"
 
 const QueryFields = {
@@ -202,6 +203,28 @@ const StartedOutput = z.strictObject({
 })
 /** A start either runs, or is refused with the typed Fallow-config result (nothing queued). */
 const StartOutput = z.union([StartedOutput, FallowConfigRequired])
+export const TaskStartSource = z.strictObject({
+  kind: z.enum(["root", "branch"]),
+  directory: z.string().min(1),
+  branch: z.string().nullable(),
+  head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+})
+export type TaskStartSource = z.infer<typeof TaskStartSource>
+export const OperatorStartInput = z.strictObject({
+  target: OperatorTargetSchema.options[1].required({ directory: true }),
+  taskID: z.uuid(),
+  revision: z.literal(1),
+  source: TaskStartSource.optional(),
+})
+export type OperatorStartInput = z.infer<typeof OperatorStartInput>
+export const TaskStartSourceRequired = z.strictObject({
+  status: z.literal("source_required"),
+  reason: z.string(),
+  choices: z.array(TaskStartSource),
+})
+export type TaskStartSourceRequired = z.infer<typeof TaskStartSourceRequired>
+const OperatorStartOutput = z.union([StartOutput, TaskStartSourceRequired])
+export type OperatorStartReply = z.infer<typeof OperatorStartOutput>
 export type StartTaskInput = z.infer<typeof StartInput>
 export type StartTaskResult = z.infer<typeof StartedOutput>
 export type StartTaskReply = z.infer<typeof StartOutput>
@@ -213,6 +236,7 @@ export const Changed = z.strictObject({
 export const Tasks = Rpc.define({
   id: "lazers.tasks",
   methods: {
+    startOperator: { input: OperatorStartInput, output: OperatorStartOutput },
     start: { input: StartInput, output: StartOutput },
   },
   events: { changed: { schema: Changed } },

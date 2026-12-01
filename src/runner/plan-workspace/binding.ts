@@ -57,11 +57,27 @@ export async function capturePlanWorkspace(
   )
     throw new Error("Plan submission requires a live same-project creator session")
 
+  return captureCheckoutWorkspace(
+    session.directory,
+    canonicalDirectory,
+    { creatorSessionID: session.id },
+    git,
+  )
+}
+
+/** Validate a checkout independently of the liveness or location of any session. */
+export async function captureCheckoutWorkspace(
+  path: string,
+  canonicalDirectory: string,
+  attribution: { creatorSessionID: string } | { origin: "operator" },
+  git: PlanWorkspaceGit = gitAsync,
+): Promise<{ binding: PlanWorkspaceBinding; observation: PlanWorkspaceObservation }> {
+  if (!isAbsolute(path)) throw new Error("A plan checkout must be an absolute path")
   let directory: string
   let branch: string | null
   let head: string
   try {
-    directory = await checkoutRoot(session.directory, git)
+    directory = await checkoutRoot(path, git)
     if (!(await sameRepository(directory, canonicalDirectory, git)))
       throw new Error("creator workspace belongs to another Git repository")
     const currentBranch = await git(directory, ["branch", "--show-current"])
@@ -80,7 +96,7 @@ export async function capturePlanWorkspace(
     branch,
     sourceHead: head,
     sourceMode: "home-head",
-    creatorSessionID: session.id,
+    ...attribution,
   })
   return { binding, observation: { directory, branch, head } }
 }

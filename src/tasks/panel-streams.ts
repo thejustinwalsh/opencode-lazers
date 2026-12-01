@@ -74,8 +74,9 @@ function wholeStream<F, C extends Columns>(
 export type TaskListInput = {
   transport: StreamsTransport
   /** Fixed for the list's life: a new project or scope is a new list. */
-  project: string
-  scope: TaskScope
+  project?: string
+  directories?: readonly string[]
+  scope?: TaskScope
   search: Accessor<string>
   state: Accessor<TaskStateFilter>
   states?: Accessor<readonly TaskStateSelection[] | undefined>
@@ -201,42 +202,56 @@ export function createTaskList(input: TaskListInput) {
     }),
   )
 
-  const counts = createStream(
+  const counts = wholeStream(
     input.transport,
-    input.scope.kind === "session" ? taskSessionBucketCountsRef : taskBucketCountsRef,
-    () => ({ filter: { ...filterBase }, order: "bucket", window: BUCKETS.length }),
+    input.scope?.kind === "session" ? taskSessionBucketCountsRef : taskBucketCountsRef,
+    () => ({ filter: { ...filterBase }, order: "bucket" }),
+    () => BUCKETS.length,
   )
+  const bucketCounts = () => {
+    const result = new Map<string, number>()
+    for (const row of counts.items()) {
+      const bucket = String(readerOf(row)("bucket"))
+      result.set(bucket, (result.get(bucket) ?? 0) + Number(readerOf(row)("n")))
+    }
+    return result
+  }
   /** Tasks per chip from the stored counters; undefined while a search narrows the list. */
   const chipCount = (chip: TaskStateFilter): number | undefined => {
-    if (search() || !counts.loaded()) return undefined
-    const byBucket = new Map(
-      counts.items().map((raw) => [String(readerOf(raw)("bucket")), Number(readerOf(raw)("n"))]),
-    )
+    if (search() || !counts.loaded() || counts.after() !== 0) return undefined
+    const byBucket = bucketCounts()
     const buckets = bucketsFor(chip) ?? BUCKETS
     return buckets.reduce((sum, bucket) => sum + (byBucket.get(bucket) ?? 0), 0)
   }
   const selectionCount = (): number | undefined => {
-    if (search() || !counts.loaded()) return undefined
-    const byBucket = new Map(
-      counts.items().map((raw) => [String(readerOf(raw)("bucket")), Number(readerOf(raw)("n"))]),
-    )
+    if (search() || !counts.loaded() || counts.after() !== 0) return undefined
+    const byBucket = bucketCounts()
     return (bucketsForSelection(states(), state()) ?? BUCKETS).reduce(
       (sum, bucket) => sum + (byBucket.get(bucket) ?? 0),
       0,
     )
   }
 
-  const index = createStream(input.transport, taskIndexRef, () => ({
-    filter: { project: input.project, scope: input.scope },
-    order: "project",
-    window: 1,
-  }))
+  const index = wholeStream(
+    input.transport,
+    taskIndexRef,
+    () => ({
+      filter: { project: input.project, scope: input.scope },
+      order: "project",
+    }),
+    () => 1,
+  )
   /** False until the project is indexed; undefined before the first answer. */
   const indexed = createMemo(() => {
-    if (!index.loaded()) return undefined
-    const [first] = index.items()
+    if (!index.loaded() || index.after() !== 0) return undefined
+    const rows = index.items()
     // No state row: the project's indexing has not started.
-    return first ? Boolean(readerOf(first)("ready")) : false
+    const expected = input.directories ?? (input.project ? [input.project] : [])
+    return (
+      rows.length >= expected.length &&
+      (rows.length > 0 || expected.length === 0) &&
+      rows.every((row) => Boolean(readerOf(row)("ready")))
+    )
   })
 
   // One move at a time, each answered by a frame.
@@ -299,8 +314,8 @@ export type TaskList = ReturnType<typeof createTaskList>
 
 export type SelectedFactsInput = {
   transport: StreamsTransport
-  project: string
-  scope: TaskScope
+  project?: string
+  scope?: TaskScope
   taskID: Accessor<string | undefined>
 }
 

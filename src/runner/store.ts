@@ -4027,6 +4027,7 @@ export class RunnerStore {
     owner: string,
     timeoutDefaults: VerificationTimeoutDefaults = verificationTimeoutDefaults(),
     home?: PlanWorkspaceBinding,
+    startOptions: { startBranch?: string } = {},
   ) {
     const submission = PlanSubmissionInput.parse(input)
     if (!submission.baseCommit)
@@ -4034,6 +4035,7 @@ export class RunnerStore {
     const plan = PlanInput.parse({
       ...submission,
       ...(home ? { home } : {}),
+      ...startOptions,
     })
     return this.command(plan.requestID, { plan, owner }, (db) => {
       this.validatePlanDependencies(plan.afterPlans ?? [])

@@ -44,7 +44,7 @@ export type TaskScope = { kind: "session" | "project"; sessionID: string }
 
 export type TaskScheduleFilter = {
   /** Set by the service for a stream opened over RPC: whatever the caller sends is replaced. */
-  project: string
+  project?: string
   projectDirectories?: readonly string[]
   /** Required over RPC; ignored by server-side callers, which name `session` directly. */
   scope?: TaskScope
@@ -231,7 +231,7 @@ export type TaskChildFilter = {
 }
 export type TaskPlansFilter = {
   scope?: TaskScope
-  project: string
+  project?: string
   projectDirectories?: readonly string[]
   planID?: string
   /** Several plans by id, as the plans a plan runs after. */
@@ -242,13 +242,13 @@ export type TaskPlansFilter = {
 }
 export type TaskCountsFilter = {
   scope?: TaskScope
-  project: string
+  project?: string
   projectDirectories?: readonly string[]
   session?: string
 }
 export type TaskIndexFilter = {
   scope?: TaskScope
-  project: string
+  project?: string
   projectDirectories?: readonly string[]
 }
 

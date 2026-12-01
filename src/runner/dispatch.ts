@@ -1,4 +1,5 @@
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
+import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
 import type { WorkerAgent } from "./worker-agent.ts"
 import {
@@ -535,16 +536,29 @@ export class Dispatch {
       await this.prepareWorker(plan, attempt, fence)
       return "admitted"
     }
-    const effect = this.effect(plan.id, task.id, id, "worktree", { workspace, base }, fence)
+    const branchName = input.startBranch ? `${input.startBranch}-${id}` : undefined
+    const worktreeIntent = { workspace, base, ...(branchName ? { branchName } : {}) }
+    const effect = this.effect(plan.id, task.id, id, "worktree", worktreeIntent, fence)
     try {
       const actual = await this.host.worktree({ directory: workspace, base })
       if ((await gitAsync(actual, ["rev-parse", "HEAD"])) !== base)
         throw new Error("Host worktree did not use the admitted starting revision")
+      await finishWorktreeBranch(actual, base, branchName, () =>
+        this.store.fenced(this.owner, fence, () => {
+          const current = this.store.plan(plan.id)
+          return (
+            current?.state === "running" &&
+            current.owner === admissionOwner &&
+            this.store.attempts(plan.id).find((candidate) => candidate.id === id)?.state ===
+              "preparing"
+          )
+        }),
+      )
       this.store.fenced(this.owner, fence, (db) =>
         db.query("UPDATE runner_attempts SET workspace=? WHERE id=?").run(actual, id),
       )
       attempt.workspace = actual
-      this.receipt(effect, { workspace: actual, base }, fence)
+      this.receipt(effect, { ...worktreeIntent, workspace: actual }, fence)
     } catch (error) {
       this.uncertain(effect, error, fence)
       return "admitted"

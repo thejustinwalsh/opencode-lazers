@@ -203,9 +203,17 @@ export function startupWorktreeFailureEvidence(input: {
   } catch {
     return undefined
   }
+  const legacyPayloadMatches =
+    input.payload === JSON.stringify({ workspace: input.workspace, base: input.base })
+  const namedPayloadMatches =
+    payload?.workspace === input.workspace &&
+    payload?.base === input.base &&
+    typeof payload?.branchName === "string" &&
+    Object.keys(payload).length === 3 &&
+    /^lazers\/task-[a-f0-9-]+-[a-f0-9-]+$/.test(payload.branchName)
   const payloadMatches =
     input.kind === "worktree"
-      ? input.payload === JSON.stringify({ workspace: input.workspace, base: input.base })
+      ? legacyPayloadMatches || namedPayloadMatches
       : input.kind === "worktree-recovery" &&
         payload?.schema === "lazers-worktree-recovery-operation/v1" &&
         payload.workspace === input.workspace &&
@@ -229,6 +237,7 @@ export function startupWorktreeFailureEvidence(input: {
   }
   if (
     input.kind !== "worktree" ||
+    !legacyPayloadMatches ||
     !rawReceipt ||
     !isAbsolute(input.workspace) ||
     basename(resolve(input.workspace)) !== input.attemptID ||

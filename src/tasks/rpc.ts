@@ -14,6 +14,8 @@ import { revisionPublishers } from "../database-events.ts"
 import { TaskAdviceToolInput, recordTaskAdvice } from "./advice.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
 import { guardedWrite } from "./observed-revisions.ts"
+import { resolveOperatorScope } from "../projects/operator-access.ts"
+import { canonicalPath } from "../projects/scope.ts"
 
 /**
  * The Tasks RPC: `start` (a write). Task detail is read through the `tasks.detail` family of
@@ -21,13 +23,36 @@ import { guardedWrite } from "./observed-revisions.ts"
  */
 export function registerTaskReads(
   ctx: Pick<Plugin.Context, "rpc" | "permission"> &
-    Partial<Pick<Plugin.Context, "tool" | "session">>,
+    Partial<Pick<Plugin.Context, "tool" | "session" | "location">>,
   repository: TaskRepository,
   runtime: TaskRuntime,
 ) {
   const reads = { repository }
   return Effect.gen(function* () {
     const rpc = yield* timedRpc(ctx.rpc).register(Tasks, {
+      // This explicit operator method inherits the native server-client authentication boundary.
+      // Session callers still use start below, with their unchanged native permission assertion.
+      startOperator: (input) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const scope = resolveOperatorScope(repository, input.target)
+            const checkout = scope.coverage.projects[0]?.checkouts.find(
+              (candidate) => candidate.directory === input.target.directory,
+            )
+            if (
+              !checkout?.loaded ||
+              !ctx.location ||
+              canonicalPath(ctx.location.directory) !== checkout.canonicalDirectory ||
+              canonicalPath(repository.projectDirectory) !== checkout.canonicalDirectory
+            )
+              throw new Error("Start requires the registered, loaded task-owning checkout")
+            return runtime.startTaskOperator(input, signal).catch((error: unknown) => {
+              if (error instanceof FallowConfigRequiredError) return error.refusal
+              throw error
+            })
+          },
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }).pipe(Effect.orDie),
       start: (input) =>
         Effect.tryPromise({
           try: async () => {
