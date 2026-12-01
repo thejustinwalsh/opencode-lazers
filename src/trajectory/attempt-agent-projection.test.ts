@@ -15,6 +15,7 @@ import { loadLazersCore } from "../core/load.ts"
 import { schemaModules } from "../database-schema.ts"
 import { projectionStatus } from "../projections/lifecycle.ts"
 import { attemptWorkerAgent } from "../runner/worker-agent.ts"
+import { coreStartupFixture } from "../../test/core-startup/fixture.ts"
 
 test("backfill and live triggers preserve frozen and qualified legacy identity", async () => {
   const db = new Database(":memory:")
@@ -153,6 +154,7 @@ test("backfill is paged and selected-agent reads use the project/agent keyset in
 
 test("core startup installs and backfills existing attempts, then releases the projection", async () => {
   const fixture = makeFixture()
+  const startup = coreStartupFixture()
   const { directory, repository } = fixture
   const info = {
     projectID: "project",
@@ -169,10 +171,7 @@ test("core startup installs and backfills existing attempts, then releases the p
         db.query("SELECT name FROM sqlite_schema WHERE name='trajectory_attempt_agent'").get(),
       ),
     ).toBeNull()
-    core = await loadLazersCore(
-      { app: { version: "test" }, location: { directory, project: { id: "project" } } } as never,
-      info,
-    )
+    core = await loadLazersCore(startup.context(directory, "project"), info)
     expect(
       repository.read((db) =>
         db
@@ -188,6 +187,19 @@ test("core startup installs and backfills existing attempts, then releases the p
       db.query("SELECT id,agent_id FROM trajectory_attempt_agent ORDER BY id").all(),
     )
     expect(rows).toHaveLength(fixture.attempts.length)
+    const readsDeadline = Date.now() + 5_000
+    while (
+      (startup.calls.sessionList === 0 ||
+        startup.calls.inboxList === 0 ||
+        startup.calls.messageList === 0 ||
+        startup.calls.pricePolicyRead === 0) &&
+      Date.now() < readsDeadline
+    )
+      await Bun.sleep(10)
+    expect(startup.calls.sessionList).toBeGreaterThan(0)
+    expect(startup.calls.inboxList).toBeGreaterThan(0)
+    expect(startup.calls.messageList).toBeGreaterThan(0)
+    expect(startup.calls.pricePolicyRead).toBeGreaterThan(0)
     const witness = startProjection(repository.path, directory, attemptAgentProjection)
     witness.release()
     await core.release()
@@ -200,8 +212,14 @@ test("core startup installs and backfills existing attempts, then releases the p
       reopened.release()
     }
   } finally {
-    await core?.release()
-    fixture.close()
+    try {
+      await core?.release()
+      fixture.close()
+      await Bun.sleep(50)
+      startup.assertNoStartupDiagnostics()
+    } finally {
+      startup.restore()
+    }
   }
 })
 

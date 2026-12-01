@@ -1,30 +1,41 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Plugin } from "@opencode/plugin/effect"
 import { acquireLazersCore } from "./core.ts"
 import { loadLazersCore, prepareDatabase } from "./load.ts"
 import type { LazersCoreHandle, LazersCoreInfo } from "./core.ts"
 import { coreSnapshot } from "./registry.ts"
 import { taskDatabasePath } from "../storage.ts"
+import { coreStartupFixture } from "../../test/core-startup/fixture.ts"
 
 const roots: string[] = []
 const handles: LazersCoreHandle[] = []
 const locks: Database[] = []
+let startup: ReturnType<typeof coreStartupFixture>
+
+beforeEach(() => {
+  startup = coreStartupFixture()
+})
 
 afterEach(async () => {
-  for (const lock of locks.splice(0)) {
-    try {
-      lock.exec("ROLLBACK")
-    } catch {
-      // Already rolled back.
+  try {
+    for (const lock of locks.splice(0)) {
+      try {
+        lock.exec("ROLLBACK")
+      } catch {
+        // Already rolled back.
+      }
+      lock.close()
     }
-    lock.close()
+    for (const handle of handles.splice(0)) await handle.release()
+    for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true })
+    await Bun.sleep(50)
+    startup.assertNoStartupDiagnostics()
+  } finally {
+    startup.restore()
   }
-  for (const handle of handles.splice(0)) await handle.release()
-  for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true })
 })
 
 function root() {
@@ -43,12 +54,7 @@ function location(data: string, project: string, name: string) {
     directory,
     options: {},
   }
-  const ctx = {
-    tag: directory,
-    app: { version: "test" },
-    location: { directory, project: { id: "project-busy", canonical: project } },
-    options: {},
-  } as unknown as Plugin.Context
+  const ctx = startup.context(directory, "project-busy", project)
   return { ctx, info }
 }
 
@@ -65,6 +71,16 @@ test("a current database loads without a write, so a long lock holder never fail
   const data = root()
   const project = root()
   const first = location(data, project, "a")
+  const prepared = await prepareDatabase(first.info)
+  try {
+    expect(
+      prepared.repository.read((db) =>
+        db.query("SELECT name FROM sqlite_schema WHERE name='runner_integration_reviews'").get(),
+      ),
+    ).toEqual({ name: "runner_integration_reviews" })
+  } finally {
+    prepared.close()
+  }
   handles.push(acquireLazersCore(first.ctx, first.info))
   holdWriteLock(taskDatabasePath(data))
   const second = location(data, project, "b")
