@@ -71,20 +71,19 @@ test("an idle OpenCode worker stops showing Running before the runner records VE
 
 test("native attention outranks holds and running state", () => {
   const held = row({ status: "running", waiting: true, holdReason: "Reconciliation hold" })
-  expect(
-    taskRowPresentation(held, activity({ pendingInput: true, pendingPermissions: 1 })),
-  ).toEqual({
+  expect(taskRowPresentation(held, activity({ pendingForms: 1, pendingPermissions: 1 }))).toEqual({
     tone: "attention",
     icon: "circle-exclamation",
     label: "Input",
     detail: "Input pending · Approval pending",
     ...quiet,
   })
-  expect(taskRowPresentation(held, activity({ pendingForms: 2 })).label).toBe("Approval")
+  expect(taskRowPresentation(held, activity({ pendingForms: 2 })).label).toBe("Input")
+  expect(taskRowPresentation(held, activity({ pendingInput: true })).label).toBe("Waiting")
   // A finished task never asks for attention, whatever a stale observation says.
-  expect(
-    taskRowPresentation(row({ status: "accepted" }), activity({ pendingInput: true })).tone,
-  ).toBe("accepted")
+  expect(taskRowPresentation(row({ status: "accepted" }), activity({ pendingForms: 1 })).tone).toBe(
+    "accepted",
+  )
 })
 
 test("waiting rows keep a short state; reasons move to the detail, blockers stay typed", () => {
@@ -238,7 +237,7 @@ test("every row state is one short word, the state icon's accessible name", () =
   ]
   const presentations = [
     ...rows.map((value) => taskRowPresentation(value)),
-    taskRowPresentation(row({ status: "running" }), activity({ pendingInput: true })),
+    taskRowPresentation(row({ status: "running" }), activity({ pendingForms: 1 })),
     taskRowPresentation(row({ status: "running" }), activity({ pendingPermissions: 1 })),
   ]
   for (const presentation of presentations) {
@@ -260,7 +259,7 @@ test("a row links its first blocker unless native attention outranks the wait", 
   expect(waiting).toMatchObject({ tone: "waiting", label: "Waiting" })
   expect(taskRowBlocker(waiting)).toEqual({ kind: "task", id: "a" })
   expect(taskStateTooltip(waiting)).toBe("Waiting · Waiting for prerequisite source integration.")
-  const asking = taskRowPresentation(row({ scheduling }), activity({ pendingInput: true }))
+  const asking = taskRowPresentation(row({ scheduling }), activity({ pendingForms: 1 }))
   expect(asking.blockers).toHaveLength(1)
   expect(taskRowBlocker(asking)).toBeUndefined()
   expect(taskRowBlocker(taskRowPresentation(row({ status: "running" })))).toBeUndefined()

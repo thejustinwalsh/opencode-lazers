@@ -57,7 +57,7 @@ export type TaskExplanationSource = {
   pause?: string | null
   /** Why the last attempt or plan failed. */
   failure?: string | null
-  activity?: Pick<CurrentTaskActivity, "pendingInput" | "pendingPermissions" | "pendingForms">
+  activity?: Pick<CurrentTaskActivity, "pendingPermissions" | "pendingForms">
 }
 
 /**
@@ -71,7 +71,7 @@ export function taskExplanation(
   if (!view.explained) return undefined
   const activity = source.activity
   if (view.tone === "attention")
-    return activity?.pendingInput
+    return (activity?.pendingForms ?? 0) > 0
       ? "The worker is waiting for your answer. Reply to it from Radar."
       : "The worker needs your approval to continue. Approve it from Radar."
   if (view.tone === "paused") return taskReasonView(source.pause ?? "", "paused").text

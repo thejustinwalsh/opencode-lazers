@@ -70,7 +70,7 @@ export type TaskRowPresentation = {
 
 type Activity = Pick<
   CurrentTaskActivity,
-  "waiting" | "holdReason" | "pendingInput" | "pendingPermissions" | "pendingForms"
+  "waiting" | "holdReason" | "pendingPermissions" | "pendingForms"
 > &
   Partial<Pick<CurrentTaskActivity, "foreground" | "outcome">>
 
@@ -117,10 +117,8 @@ export function rowBlockers(row: ExecutionListRow) {
 /** Native attention requests are the only states that ask the person for something now. */
 export function attentionLabel(activity?: Activity) {
   return [
-    ...(activity?.pendingInput ? ["Input pending"] : []),
-    ...((activity?.pendingPermissions ?? 0) > 0 || (activity?.pendingForms ?? 0) > 0
-      ? ["Approval pending"]
-      : []),
+    ...((activity?.pendingForms ?? 0) > 0 ? ["Input pending"] : []),
+    ...((activity?.pendingPermissions ?? 0) > 0 ? ["Approval pending"] : []),
   ].join(" · ")
 }
 
@@ -147,7 +145,7 @@ export function taskRowPresentation(
     return state(
       "attention",
       "circle-exclamation",
-      activity?.pendingInput ? "Input" : "Approval",
+      (activity?.pendingForms ?? 0) > 0 ? "Input" : "Approval",
       attention,
     )
   if (row.dispatchPause && ["queued", "ready"].includes(status))

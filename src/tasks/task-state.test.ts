@@ -41,7 +41,7 @@ test("each state has a word, a hue, and explains itself only when it asks for at
   expect(words("failed")).toMatchObject({ label: "Failed", labelTone: "critical", explained: true })
   expect(words("cancelled")).toMatchObject({ label: "Cancelled", labelTone: "neutral" })
   expect(words("blocked")).toMatchObject({ label: "Blocked", explained: true })
-  expect(taskStateView(row(), { ...quietActivity, pendingInput: true })).toMatchObject({
+  expect(taskStateView(row(), { ...quietActivity, pendingForms: 1 })).toMatchObject({
     tone: "attention",
     explained: true,
   })
