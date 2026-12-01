@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { spawnSync } from "node:child_process"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
+import { installRequiredDatabase } from "../storage/installation/required.ts"
 import { RunnerStore } from "../runner/store.ts"
 import { refreshProgressDisplay } from "../progress/display-store.ts"
 import { getTaskDetail } from "./stream-query.ts"
@@ -22,6 +23,11 @@ function fixture() {
   const open = (project = "/project") => {
     const repository = new TaskRepository(path, project)
     repositories.push(repository)
+    installRequiredDatabase(repository, {
+      projectDirectory: project,
+      projectID: "global",
+      options: {},
+    })
     return repository
   }
   cleanups.push(() => {

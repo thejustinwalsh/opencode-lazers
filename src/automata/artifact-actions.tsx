@@ -79,7 +79,9 @@ export function ArtifactActions(props: {
         binding,
         () => binding()?.local,
       ],
-      () => version++,
+      (values, previous) => {
+        if (values.some((value, index) => value !== previous?.[index])) version++
+      },
       { defer: true },
     ),
   )

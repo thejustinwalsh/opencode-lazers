@@ -34,7 +34,7 @@ const route = (name: string, variant?: string) => ({
 
 // -- settings schema and layering -----------------------------------------------------------
 
-test("settings carry the four agents beside the personas, with their own layers", () => {
+test("settings carry the five agents beside the personas, with their own layers", () => {
   const service = new ModelSettingsService(open())
   const settings = service.settings()
   expect(settings.personas.map((entry) => entry.persona)).toEqual([
@@ -45,6 +45,7 @@ test("settings carry the four agents beside the personas, with their own layers"
     "lazers-implementor",
     "auditor",
     "lazers-planning",
+    "gambit-builder",
   ])
   const architectEntry = settings.personas.find((entry) => entry.persona === "architect")!
   expect(architectEntry).toMatchObject({

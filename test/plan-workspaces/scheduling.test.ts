@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { effectiveStatus } from "../../src/tasks/schedule/status.ts"
+import { effectiveStatus, type StatusFacts } from "../../src/tasks/schedule/status.ts"
 import { planWorkspaceKey } from "../../src/runner/plan-workspace/binding.ts"
 import { selectSchedulingCandidates } from "../../src/runner/scheduling-selection.ts"
 
@@ -35,7 +35,7 @@ test("runtime selection and Tasks blockers isolate unrelated plan homes", () => 
   expect(selection.selectedTaskIDs).toEqual(["b"])
   expect(selection.holds.get("a")?.reservationTaskIDs).toEqual(["active-a"])
 
-  const facts = {
+  const facts: StatusFacts = {
     node: { state: "ready", reason: null },
     plan: { state: "running", reason: null, workspaceKey: "/repo/feature-a" },
     adoption: null,
@@ -45,7 +45,7 @@ test("runtime selection and Tasks blockers isolate unrelated plan homes", () => 
     planMode: "isolated" as const,
     workspaceKey: "/repo/feature-a",
     scope: ["src/shared.ts"],
-    ownAttemptID: "a-retained",
+    ownAttempt: { attemptID: "a-retained", startedAt: 1 },
     reservations: [
       {
         taskID: "active-a",

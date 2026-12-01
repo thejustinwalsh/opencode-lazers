@@ -46,23 +46,30 @@ function freeSlots(
   return slots
 }
 
-export async function enhanceLede(parts: LedeParts): Promise<() => void> {
+export async function enhanceLede(parts: LedeParts, signal?: AbortSignal): Promise<() => void> {
   const { box, source, lines, catFrame } = parts
   const text = (source.textContent ?? "").trim()
-  const cs = getComputedStyle(source)
-  const font = `${cs.fontWeight} ${cs.fontSize} "Archivo Variable"`
-  const lineHeight = parseFloat(cs.lineHeight)
-  if (!text || !Number.isFinite(lineHeight)) return () => {}
-
-  await document.fonts.load(font, text)
-  if (!document.fonts.check(font, text)) return () => {}
-
-  // Prepared once; resize and parallax only re-run layout.
-  const prepared: PreparedTextWithSegments = prepareWithSegments(text, font)
+  if (!text || signal?.aborted) return () => {}
+  let prepared: PreparedTextWithSegments | undefined
+  let measuredFont = ""
   let hidden = false
   let frame = 0
+  let revision = 0
+  let disposed = false
 
-  const layout = () => {
+  const layout = async () => {
+    const current = ++revision
+    const cs = getComputedStyle(source)
+    const font = `${cs.fontWeight} ${cs.fontSize} "Archivo Variable"`
+    const lineHeight = parseFloat(cs.lineHeight)
+    if (disposed || !Number.isFinite(lineHeight)) return
+    if (font !== measuredFont) {
+      await document.fonts.load(font, text)
+      if (disposed || current !== revision || !document.fonts.check(font, text)) return
+      prepared = prepareWithSegments(text, font)
+      measuredFont = font
+    }
+    if (!prepared) return
     const b = box.getBoundingClientRect()
     const c = catFrame.getBoundingClientRect()
     const cat = { x: c.left - b.left, y: c.top - b.top, w: c.width, h: c.height }
@@ -105,16 +112,28 @@ export async function enhanceLede(parts: LedeParts): Promise<() => void> {
 
   const schedule = () => {
     cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(layout)
+    frame = requestAnimationFrame(() => {
+      // Font loading may fail offline; leave the accessible source in place.
+      void layout().catch(() => {})
+    })
   }
-  layout()
   const ro = new ResizeObserver(schedule)
   ro.observe(box)
   ro.observe(catFrame)
   window.addEventListener("resize", schedule)
-  return () => {
+  const cleanup = () => {
+    disposed = true
     ro.disconnect()
     window.removeEventListener("resize", schedule)
     cancelAnimationFrame(frame)
+    signal?.removeEventListener("abort", cleanup)
   }
+  signal?.addEventListener("abort", cleanup, { once: true })
+  try {
+    await layout()
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+  return cleanup
 }

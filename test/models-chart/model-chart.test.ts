@@ -1,6 +1,4 @@
 import { afterAll, expect, test } from "bun:test"
-import { createComponent } from "solid-js"
-import { renderToString } from "solid-js/web"
 import { createServer } from "vite"
 import solid from "vite-plugin-solid"
 import type { ModelChartPoint } from "../../src/models/model-chart.tsx"
@@ -10,8 +8,15 @@ const vite = await createServer({
   plugins: [solid()],
   server: { middlewareMode: true, ws: false },
   appType: "custom",
+  // Other GUI tests mock Bun's solid-js module to the browser runtime. Keep the
+  // renderer and components in one isolated Vite SSR graph, including Solid.
+  ssr: { noExternal: ["solid-js"] },
 })
 afterAll(() => vite.close())
+const { createComponent } = (await vite.ssrLoadModule("solid-js")) as typeof import("solid-js")
+const { renderToString } = (await vite.ssrLoadModule(
+  "solid-js/web",
+)) as typeof import("solid-js/web")
 const { ModelChart } = (await vite.ssrLoadModule(
   "/src/models/model-chart.tsx",
 )) as typeof import("../../src/models/model-chart.tsx")

@@ -35,11 +35,10 @@ function seeded() {
   })
   repository.atomic((db) => {
     for (const id of ["plan-a", "plan-b"])
-      db.query("INSERT INTO runner_plans VALUES(?,?,'owner',1,1,'running',?,NULL,NULL,NULL)").run(
-        id,
-        root,
-        JSON.stringify({ priority: 1 }),
-      )
+      db.query(
+        `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
+        VALUES(?,?,'owner',1,1,'running',?,NULL,NULL,NULL)`,
+      ).run(id, root, JSON.stringify({ priority: 1 }))
   })
   const record = (plan: string, task: string | null, event: string, payload: unknown) =>
     repository.atomic((db) =>

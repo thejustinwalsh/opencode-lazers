@@ -880,7 +880,6 @@ test.each([
           requestID: `refused-${state}-${action}`,
           planID,
           action,
-          taskID: action === "resume" || action === "retry" ? f.tasks[0]!.id : undefined,
           reason: "Not legal from this state",
         },
         "owner",

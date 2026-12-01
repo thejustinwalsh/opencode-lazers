@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { $ } from "bun"
 import type { OpenCodeClient } from "@opencode/client/promise"
 import { ScriptedProvider, setConfiguredScriptedProvider } from "./native-host.fixture.ts"
+import { waitFor } from "./native-scheduler-support.ts"
 
 const NATIVE_VERSION = "2.4.2"
 const NATIVE_ENDPOINT = "http://native-provider-loop.lazers.invalid"
@@ -31,7 +32,8 @@ export async function withNativeServer<A>(
   ) => Promise<A>,
 ) {
   const repository = resolve(import.meta.dir, "../..")
-  const state = await mkdtemp(join(tmpdir(), "lazers-native-provider-server-"))
+  // Use one host location before the first native read/session. macOS /var is an alias.
+  const state = realpathSync(await mkdtemp(join(tmpdir(), "lazers-native-provider-server-")))
   const root = join(state, "project")
   const dataDirectory = join(state, "lazers")
   const databasePath = join(state, "opencode.sqlite")
@@ -174,6 +176,19 @@ export async function withNativeServer<A>(
     })
     cleanupOwnedWorktrees = () =>
       removeOwnedNativeWorktrees(client as OpenCodeClient, root, provider)
+    // Inventory routes are live snapshots; location boot starts config/plugin transforms.
+    // Wait for those actual configured agents, not a delay or an explicit session model.
+    const inventory = await waitFor(async () => {
+      const current = await client.agent.list({ location: { directory: root } })
+      return ["build", "lazers-implementor", "auditor"].every((id) => {
+        const agent = current.data.find((entry) => entry.id === id)
+        return agent?.model?.providerID === "lazers-native-test" && agent.model.id === "fixture"
+      })
+        ? current
+        : undefined
+    }, `native agent configuration in ${root}`)
+    if (inventory.location.directory !== root)
+      throw new Error(`Unexpected native inventory location: ${inventory.location.directory}`)
     result = await run(
       client as OpenCodeClient,
       {

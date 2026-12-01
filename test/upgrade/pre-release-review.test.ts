@@ -20,13 +20,15 @@ import { projectSettings, setProjectSetting } from "../../src/projects/settings.
 import { prepareDatabase } from "../../src/core/load.ts"
 import { validProposal } from "../proposal.ts"
 
-test("current pre-release Review tables preserve registered records and pinned bytes on startup", async () => {
+test("current pre-release Review records survive repeat startup and fixture workspace removal", async () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-pre-release-review-"))
   try {
     const projectDirectory = join(root, "project")
     const dataDirectory = join(root, "data")
+    const workspaceDirectory = join(root, "retired-workspace")
     mkdirSync(projectDirectory)
     mkdirSync(dataDirectory)
+    mkdirSync(workspaceDirectory)
     const repository = new TaskRepository(join(dataDirectory, "tasks.sqlite"), projectDirectory)
     const taskID = "75000000-0000-4000-8000-000000000001"
     const attemptID = "77000000-0000-4000-8000-000000000001"
@@ -48,7 +50,7 @@ test("current pre-release Review tables preserve registered records and pinned b
       provenance: {
         projectID: "pre-release-review-project",
         projectDirectory,
-        workspaceDirectory: projectDirectory,
+        workspaceDirectory,
         sessionID: "ses-pre-release-architect",
         startingRevision: { kind: "git", commit: "b".repeat(40) },
       },
@@ -90,7 +92,7 @@ test("current pre-release Review tables preserve registered records and pinned b
         1,
         "ses-pre-release-worker",
         "msg-pre-release-worker",
-        projectDirectory,
+        workspaceDirectory,
         "b".repeat(40),
         "c".repeat(40),
         JSON.stringify({ agent: "lazers-implementor", model: route }),
@@ -219,7 +221,7 @@ test("current pre-release Review tables preserve registered records and pinned b
       attemptID,
       sourceBaseRevision: "b".repeat(40),
       sourceArtifactRevision: "c".repeat(40),
-      sourceWorkspaceID: projectDirectory,
+      sourceWorkspaceID: workspaceDirectory,
       targetBeforeRevision: "b".repeat(40),
       targetAfterRevision: "c".repeat(40),
       landedCommits: ["c".repeat(40)],
@@ -253,77 +255,81 @@ test("current pre-release Review tables preserve registered records and pinned b
     setProjectSetting(repository, "pre-release-review-project", "limit", 5)
     repository.close()
 
-    const prepared = await prepareDatabase({
-      dataDirectory,
-      projectDirectory,
-      projectID: "pre-release-review-project",
-      options: {},
-    })
-    try {
-      const upgraded = prepared.repository
-      const upgradedComparisons = new CodeReviewStore(upgraded)
-      const upgradedSymbols = new CodeReviewSymbolStore(upgraded)
-      const upgradedDiscussions = new CodeReviewDiscussionStore(upgraded)
-      const upgradedIntegrations = new CodeReviewIntegrationStore(upgraded)
-      const upgradedHistory = new AuditHistory(upgraded)
-      const upgradedRunner = new RunnerStore(upgraded)
-      expect(upgraded.get(taskID)?.id).toBe(taskID)
-      expect(upgradedRunner.plan(planID)?.state).toBe("integrated")
-      expect(upgradedRunner.attempts(planID)).toContainEqual(
-        expect.objectContaining({
-          id: attemptID,
-          task_id: taskID,
-          session_id: "ses-pre-release-worker",
-          message_id: "msg-pre-release-worker",
-          workspace: projectDirectory,
-          policy: JSON.stringify({ agent: "lazers-implementor", model: route }),
-        }),
-      )
-      expect(upgradedComparisons.comparison(comparisonID)).toEqual(comparison)
-      expect(upgradedComparisons.file(comparisonID, "head", "src/pinned.ts")).toMatchObject({
-        objectID: blobID,
-        size: content.byteLength,
-        attributionTaskIDs: [taskID],
+    for (let startup = 0; startup < 2; startup++) {
+      const prepared = await prepareDatabase({
+        dataDirectory,
+        projectDirectory,
+        projectID: "pre-release-review-project",
+        options: {},
       })
-      expect(Array.from(upgradedComparisons.blob(blobID)!)).toEqual(Array.from(content))
-      expect(upgradedSymbols.indexFacts(symbolIndexID)).toMatchObject([
-        {
-          symbol: { id: "1".repeat(64), name: "pinned" },
-          occurrence: 0,
-          ownHash: "4".repeat(64),
-        },
-      ])
-      expect(upgradedDiscussions.thread(threadID)).toEqual(thread)
-      expect(
-        upgradedDiscussions
-          .latestComments(threadID, 10)
-          .comments.map((comment) => comment.body)
-          .sort(),
-      ).toEqual(
-        [
-          "Keep the pinned source available after startup.",
-          "The discussion history is authoritative.",
-        ].sort(),
-      )
-      expect(upgradedIntegrations.integrationForComparison(taskID, comparisonID)).toEqual(
-        integration,
-      )
-      expect(upgradedHistory.sections(auditStart.run.runID)).toEqual([
-        expect.objectContaining({ analysis: "fallow", report: auditReport, error: null }),
-      ])
-      expect(upgradedHistory.get(auditStart.run.runID)).toMatchObject({
-        taskID,
-        sessionID: "ses-pre-release-auditor",
-      })
-      expect(upgraded.get(taskID)?.proposal.objective).toBe(proposal.objective)
-      expect(upgradedComparisons.comparison(comparisonID)?.identity.attemptID).toBe(attemptID)
-      expect(new ModelMappingStore(upgraded).current({ scope: "project" }, "systems")).toEqual(
-        mapping.mapping,
-      )
-      expect(projectSettings(upgraded, "pre-release-review-project").limit).toBe(5)
-      expect(upgraded.schemaDrift()).toMatchObject({ missingTables: [], generationDrift: [] })
-    } finally {
-      prepared.close()
+      try {
+        const upgraded = prepared.repository
+        const upgradedComparisons = new CodeReviewStore(upgraded)
+        const upgradedSymbols = new CodeReviewSymbolStore(upgraded)
+        const upgradedDiscussions = new CodeReviewDiscussionStore(upgraded)
+        const upgradedIntegrations = new CodeReviewIntegrationStore(upgraded)
+        const upgradedHistory = new AuditHistory(upgraded)
+        const upgradedRunner = new RunnerStore(upgraded)
+        expect(upgraded.get(taskID)?.id).toBe(taskID)
+        expect(upgradedRunner.plan(planID)?.state).toBe("integrated")
+        expect(upgradedRunner.attempts(planID)).toContainEqual(
+          expect.objectContaining({
+            id: attemptID,
+            task_id: taskID,
+            session_id: "ses-pre-release-worker",
+            message_id: "msg-pre-release-worker",
+            workspace: workspaceDirectory,
+            policy: JSON.stringify({ agent: "lazers-implementor", model: route }),
+          }),
+        )
+        expect(upgradedComparisons.comparison(comparisonID)).toEqual(comparison)
+        expect(upgradedComparisons.file(comparisonID, "head", "src/pinned.ts")).toMatchObject({
+          objectID: blobID,
+          size: content.byteLength,
+          attributionTaskIDs: [taskID],
+        })
+        expect(Array.from(upgradedComparisons.blob(blobID)!)).toEqual(Array.from(content))
+        expect(upgradedSymbols.indexFacts(symbolIndexID)).toMatchObject([
+          {
+            symbol: { id: "1".repeat(64), name: "pinned" },
+            occurrence: 0,
+            ownHash: "4".repeat(64),
+          },
+        ])
+        expect(upgradedDiscussions.thread(threadID)).toEqual(thread)
+        expect(
+          upgradedDiscussions
+            .latestComments(threadID, 10)
+            .comments.map((comment) => comment.body)
+            .sort(),
+        ).toEqual(
+          [
+            "Keep the pinned source available after startup.",
+            "The discussion history is authoritative.",
+          ].sort(),
+        )
+        expect(upgradedIntegrations.integrationForComparison(taskID, comparisonID)).toEqual(
+          integration,
+        )
+        expect(upgradedHistory.sections(auditStart.run.runID)).toEqual([
+          expect.objectContaining({ analysis: "fallow", report: auditReport, error: null }),
+        ])
+        expect(upgradedHistory.get(auditStart.run.runID)).toMatchObject({
+          taskID,
+          sessionID: "ses-pre-release-auditor",
+        })
+        expect(upgraded.get(taskID)?.proposal.objective).toBe(proposal.objective)
+        expect(upgradedComparisons.comparison(comparisonID)?.identity.attemptID).toBe(attemptID)
+        expect(new ModelMappingStore(upgraded).current({ scope: "project" }, "systems")).toEqual(
+          mapping.mapping,
+        )
+        expect(projectSettings(upgraded, "pre-release-review-project").limit).toBe(5)
+        expect(upgraded.schemaDrift()).toMatchObject({ missingTables: [], generationDrift: [] })
+      } finally {
+        prepared.close()
+      }
+      // This is an owned synthetic directory, not a registered native worktree.
+      rmSync(workspaceDirectory, { recursive: true, force: true })
     }
   } finally {
     rmSync(root, { recursive: true, force: true })

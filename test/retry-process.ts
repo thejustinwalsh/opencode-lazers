@@ -1,7 +1,8 @@
 import { Agent, Location } from "@opencode/plugin/effect"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import { Effect, Schema } from "effect"
-import { TaskRepository } from "../src/storage.ts"
+import { TaskRepository, waitForWriteLock } from "../src/storage.ts"
+import { installRequiredDatabase } from "../src/storage/installation/required.ts"
 import { registerTaskTools } from "../src/tools.ts"
 
 type RegisteredTool = Parameters<ToolEditor["add"]>[0]
@@ -11,6 +12,13 @@ export async function nativeTools(
   repository: TaskRepository,
   options: { workspace?: string; session?: string; denied?: () => boolean } = {},
 ) {
+  await waitForWriteLock(() =>
+    installRequiredDatabase(repository, {
+      projectDirectory: repository.projectDirectory,
+      projectID: "project",
+      options: {},
+    }),
+  )
   const tools = new Map<string, RegisteredTool>()
   const assertions: string[] = []
   const context = {
@@ -86,7 +94,9 @@ export type RetryProcessOptions = {
 
 if (import.meta.main) {
   const options: RetryProcessOptions = JSON.parse(process.argv[2]!)
-  const repository = new TaskRepository(options.path, options.project)
+  const repository = new TaskRepository(options.path, options.project, {
+    deferSchemaInstallation: true,
+  })
   try {
     const { call } = await nativeTools(repository, options)
     if (options.gate) {

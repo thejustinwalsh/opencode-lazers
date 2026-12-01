@@ -71,8 +71,8 @@ between edits or repeat it merely to prepare your final response. Use focused
 tests while investigating a concrete defect or testing an uncertain behavior.
 After a failure, fix its cause, then rerun the affected check; broaden only when
 the change creates a concrete regression risk. Follow repository-required checks
-and run product probes that the runtime cannot perform. Use `bun test --timeout
-120000 <files>` for Bun tests. Report the checks you actually ran; do not claim
+and run product probes that the runtime cannot perform.
+Use `bun test --timeout 120000 <files>` for Bun tests. Report the checks you actually ran; do not claim
 runtime checks before their results arrive.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,

@@ -13,6 +13,39 @@ When upgrading from a local checkout or archive, remove its LAZERS entry from th
 
 To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the published version. See the [official plugin installation guide](https://opencode.ai/docs/plugins/).
 
+## Prepared 0.3.0 candidate
+
+0.3.0 is prepared locally, not published by this task. It targets OpenCode 2.4.2.
+The website's 0.2.1 install command continues to name the published release.
+See [the prepared notes](../releases/0.3.0.md) for qualification limits.
+
+Only test a candidate when its archive has been explicitly supplied. In an owned
+installation directory, install that archive with scripts disabled:
+
+```sh
+bun add --ignore-scripts /absolute/path/opencode-lazers-0.3.0.tgz
+```
+
+Keep one LAZERS entry pointing at that installation's `node_modules/opencode-lazers`;
+preserve other plugin entries. This is not permission to change a live installation.
+
+### Preserve data during an upgrade
+
+1. Stop the prior OpenCode/LAZERS service cleanly before upgrading. Do not cancel
+   native workers or remove their workspaces as an upgrade step.
+2. Keep a consistent backup using your normal stopped-service backup procedure.
+   Do not copy only a SQLite main file while a writer may still own its WAL.
+3. Install the new plugin and restart the regular service. Required schema
+   changes run automatically before features activate; no database reset or
+   manual schema command is needed.
+4. Confirm tasks, attempts/trajectory, Changes comparisons/discussions, audits,
+   settings/routes and integration history. Repeat startup and confirm those reads.
+
+If startup fails, keep the database and the reported module/reason. Required
+schema/data/version changes roll back together. Deploy a compatible fixed build
+and retry; do not restore an old backup over live work or downgrade a database
+with newer schema generations. Concurrent old/new writers are unsupported.
+
 ## Previous archive release
 
 The published v0.1.0 archive targets OpenCode Desktop 2.2.6. These instructions remain available for that release.

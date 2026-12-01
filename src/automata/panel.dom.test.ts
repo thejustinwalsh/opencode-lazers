@@ -67,6 +67,8 @@ const opened: string[] = []
 const actions: unknown[][] = []
 let failAction: "materialize" | "reveal" | "launch" | "copy" | undefined
 let materializations = 0
+let completedMaterializations = 0
+let lastMaterialization: unknown
 let holdMaterialize: (() => void) | undefined
 let materializeWaiting = false
 const container = dom.document.createElement("div")
@@ -103,14 +105,20 @@ view.mounted = mountAutomata(container as unknown as HTMLElement, {
       discardLocation: ({ runID }: { runID: string }) => f.operations.discardLocation(runID),
       materialize: async (input: Parameters<typeof f.operations.materialize>[0]) => {
         materializations++
-        if (failAction === "materialize")
-          return { ok: false, code: "NOT_FOUND", message: "materialize probe" }
-        if (holdMaterialize)
-          await new Promise<void>((resolve) => {
-            materializeWaiting = true
-            holdMaterialize = resolve
-          })
-        return f.operations.materialize(input)
+        lastMaterialization = { input, failAction }
+        const actionFailure = failAction
+        try {
+          if (holdMaterialize)
+            await new Promise<void>((resolve) => {
+              materializeWaiting = true
+              holdMaterialize = resolve
+            })
+          if (actionFailure === "materialize")
+            return { ok: false, code: "NOT_FOUND", message: "materialize probe" }
+          return await f.operations.materialize(input)
+        } finally {
+          completedMaterializations++
+        }
       },
     } as never,
   },
@@ -380,6 +388,36 @@ test("an Automata is created, run, read and recovered from the panel", async () 
   await until(() => shown().includes("Stopped"), "the stopped row")
 }, 60_000)
 
+test("an unchanged artifact identity still reports its pending failure after a live row update", async () => {
+  const report = container.querySelector(".lz-automata-report")
+  const before = materializations
+  const priorActions = actions.length
+  failAction = "materialize"
+  materializeWaiting = false
+  holdMaterialize = () => {}
+  try {
+    await click("Open in")
+    await click("Finder")
+    await until(() => materializeWaiting, "pending materialize failure")
+    expect(materializations).toBe(before + 1)
+    // The real stream replaces the owner row, not its identity. Wait for the
+    // visible name to prove the notification was consumed before resolving RPC.
+    f.repository.atomic((db) =>
+      db.query("UPDATE automata SET name='Dependency watch refreshed'").run(),
+    )
+    await until(() => shown().includes("Dependency watch refreshed"), "live owner row refresh")
+    expect(container.querySelector(".lz-automata-report")).toBe(report)
+    holdMaterialize!()
+    holdMaterialize = undefined
+    await until(() => shown().includes("materialize probe"), "same-identity materialize failure")
+    expect(actions).toHaveLength(priorActions)
+  } finally {
+    holdMaterialize?.()
+    holdMaterialize = undefined
+    failAction = undefined
+  }
+})
+
 test("artifact action failures are visible and an absent server binding fails closed", async () => {
   try {
     for (const [action, label, message] of [
@@ -389,11 +427,18 @@ test("artifact action failures are visible and an absent server binding fails cl
       ["copy", "Copy path", "copy probe"],
     ] as const) {
       failAction = action
-      const previousMaterializations = materializations
+      const before = materializations
       await click("Open in")
       await click(label)
-      await until(() => materializations > previousMaterializations, `${action} RPC`)
-      await until(() => shown().includes(message), `${action} failure`)
+      await until(() => materializations === before + 1, `${action} action materialized`)
+      try {
+        await until(() => shown().includes(message), `${action} failure`)
+      } catch (error) {
+        throw new Error(
+          `${String(error)}; lastMaterialization=${JSON.stringify(lastMaterialization)}`,
+          { cause: error },
+        )
+      }
     }
     failAction = undefined
     const before = materializations
@@ -407,6 +452,41 @@ test("artifact action failures are visible and an absent server binding fails cl
   } finally {
     failAction = undefined
     view.mounted!.setLocal(true)
+  }
+})
+
+test("observed binding roundtrips and disposal still discard pending artifact actions", async () => {
+  const priorActions = actions.length
+  try {
+    for (const retirement of ["binding-roundtrip", "disposal"]) {
+      const completed = completedMaterializations
+      failAction = retirement === "binding-roundtrip" ? "materialize" : undefined
+      materializeWaiting = false
+      holdMaterialize = () => {}
+      await click("Open in")
+      await click("Finder")
+      await until(() => materializeWaiting, `${retirement} pending materialization`)
+      if (retirement === "binding-roundtrip") {
+        view.mounted!.setLocal(false)
+        await until(() => shown().includes("Remote artifact"), "binding moved away")
+        view.mounted!.setLocal(true)
+        await until(() => button("Open in"), "binding returned")
+      } else view.mounted!.dispose()
+      holdMaterialize!()
+      holdMaterialize = undefined
+      await until(
+        () => completedMaterializations > completed,
+        `${retirement} settled materialization`,
+      )
+      // Flush the action continuation after the RPC's finally, not a timed readiness guess.
+      await Promise.resolve()
+      expect(actions).toHaveLength(priorActions)
+      expect(shown()).not.toContain("materialize probe")
+    }
+  } finally {
+    holdMaterialize?.()
+    holdMaterialize = undefined
+    failAction = undefined
   }
 })
 

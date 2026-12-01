@@ -168,7 +168,8 @@ test("manual Start inherits native fallback without storing it as an explicit pl
     model: fallback,
     persona: "ui",
     routeDecision: {
-      source: "native-implementor-selection",
+      source: "native-agent-selection",
+      agentID: "lazers-implementor",
       route: fallback,
       provenance: null,
     },

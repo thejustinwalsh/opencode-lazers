@@ -8,6 +8,11 @@ import {
   assertReviewPackageFiles,
   reviewPackageFiles,
 } from "./code-review-package/review-package-files.ts"
+import {
+  stageInstalledUpgradeContracts,
+  qualifyInstalledUpgrade,
+} from "./release-qualification/installed-upgrade.ts"
+import { releaseInventory, assertInstalledInventory } from "./release-qualification/inventory.ts"
 
 const runtimeScripts = [
   ...serverEntries.map(([, file]) => `dist/${file}`),
@@ -80,7 +85,16 @@ export async function smokeInstalledPackage(consumer: string, version: string) {
       console.log("Installed opencode-lazers-${version}.tgz: exports and runtime files are present")`,
   )
   await run(consumer, "bun", "run", "installed-smoke-runner.ts")
+  await cp(
+    new URL("./release-qualification/installed-fallow.ts", import.meta.url),
+    join(consumer, "installed-fallow.ts"),
+  )
+  await run(consumer, "bun", "run", "installed-fallow.ts")
   await assertReviewPackageFiles(join(consumer, "node_modules/opencode-lazers"), reviewPackageFiles)
+  await stageInstalledUpgradeContracts(fileURLToPath(new URL("..", import.meta.url)), consumer)
+  const upgrade = await qualifyInstalledUpgrade(consumer)
+  if (upgrade.exitCode !== 0) throw Error("Installed upgrade contracts failed")
+  return upgrade
 }
 
 async function main() {
@@ -92,11 +106,21 @@ async function main() {
     )
   const output = resolve(destination)
   const version = tag.slice(1)
+  const manifest = await Bun.file(join(root, "package.json")).json()
+  if (manifest.version !== version) throw Error("Release tag must match package.json version")
+  await mkdir(output, { recursive: true })
   const staging = await mkdtemp(join(tmpdir(), "lazers-release-"))
+  const receipt: Record<string, unknown> = {
+    version,
+    status: "running",
+    bun: Bun.version,
+    platform: process.platform,
+    architecture: process.arch,
+    startedAt: new Date().toISOString(),
+  }
   try {
     await run(root, "bun", "run", "build")
     const { installedSmokePath } = await import("./code-review-package/installed-smoke.ts")
-    await mkdir(output, { recursive: true })
     const pkg = join(staging, "package")
     const consumer = join(staging, "consumer")
     await mkdir(consumer)
@@ -119,13 +143,31 @@ async function main() {
     ])
     await assertNoNativeBinaries(pkg)
     await assertReviewPackageFiles(pkg, reviewPackageFiles)
+    const inventory = await releaseInventory(pkg)
+    receipt.inventory = inventory
     await run(pkg, "bun", "pm", "pack", "--destination", staging)
     const filename = `opencode-lazers-${version}.tgz`
     await run(consumer, "bun", "add", "--ignore-scripts", join(staging, filename))
-    await smokeInstalledPackage(consumer, version)
+    await assertInstalledInventory(pkg, join(consumer, "node_modules/opencode-lazers"), inventory)
+    receipt.upgrade = await smokeInstalledPackage(consumer, version)
+    receipt.installedVersion = version
+    receipt.producers = "passed"
     await cp(join(staging, filename), join(output, filename), { force: false, errorOnExist: true })
+    receipt.status = "passed"
+  } catch (error) {
+    receipt.status = "failed"
+    receipt.error = error instanceof Error ? error.message : String(error)
+    throw error
   } finally {
-    await rm(staging, { recursive: true, force: true })
+    receipt.finishedAt = new Date().toISOString()
+    try {
+      const upgradeReceipt = join(staging, "consumer/upgrade-qualification.json")
+      if (await Bun.file(upgradeReceipt).exists())
+        receipt.upgrade = await Bun.file(upgradeReceipt).json()
+      await writeFile(join(output, "qualification.json"), JSON.stringify(receipt, null, 2) + "\n")
+    } finally {
+      await rm(staging, { recursive: true, force: true })
+    }
   }
 }
 

@@ -68,10 +68,14 @@ export function resultOf(provider: ScriptedProvider, tool: string, occurrence = 
   throw new Error(`The native ${tool} result did not contain a JSON receipt`)
 }
 
-export async function waitFor<A>(read: () => A | undefined, label: string, timeoutMs = 30_000) {
+export async function waitFor<A>(
+  read: () => A | undefined | Promise<A | undefined>,
+  label: string,
+  timeoutMs = 30_000,
+) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    const result = read()
+    const result = await read()
     if (result !== undefined) return result
     await Bun.sleep(20)
   }

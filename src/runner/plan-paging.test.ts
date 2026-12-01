@@ -42,7 +42,10 @@ function seeded() {
     rmSync(root, { recursive: true, force: true })
   })
   repository.atomic((db) => {
-    const insert = db.query("INSERT INTO runner_plans VALUES(?,?,?,1,1,?,?,NULL,NULL,NULL)")
+    const insert = db.query(
+      `INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact)
+       VALUES(?,?,?,1,1,?,?,NULL,NULL,NULL)`,
+    )
     for (let index = 0; index < TOTAL; index++)
       insert.run(
         `plan-${String(index).padStart(4, "0")}`,

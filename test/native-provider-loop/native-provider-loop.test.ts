@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOwnedTestProcess } from "../../src/audit/wasm/owned-test-process.ts"
@@ -73,8 +73,9 @@ async function removeFixtureStates(manifest: string) {
   }
   if (!Array.isArray(states) || !states.every((state) => typeof state === "string"))
     throw new Error(`Invalid native fixture cleanup manifest: ${manifest}`)
+  const temporaryRoot = await realpath(tmpdir())
   for (const state of states) {
-    if (!state.startsWith(join(tmpdir(), "lazers-native-provider-server-")))
+    if (!state.startsWith(join(temporaryRoot, "lazers-native-provider-server-")))
       throw new Error(`Refusing to remove a non-fixture state directory: ${state}`)
     await rm(state, { recursive: true, force: true })
   }
