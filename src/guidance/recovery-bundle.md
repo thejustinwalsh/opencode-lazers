@@ -16,10 +16,12 @@ from those facts. The recommendation is advice; you decide. Resolved items leave
   misjudged. Then `cancel` the old task and record `lz-dispose-task` so the
   superseded work leaves the bundle and the queue.
 - Any live Architect may command these plans; your command adopts the plan.
-- For each failed task, investigate the failed check and correct its cause where
-  possible. Ask through the native question tool only if investigation leaves an
-  unresolved product choice or unavailable access blocking correction; otherwise
-  resume the retained work or replace it and update dependencies.
+- For each failed task, investigate the recorded failure, including any failed
+  check, and correct its cause where possible. Ask through the native question
+  tool only if investigation leaves a material product choice unresolved or access
+  you cannot obtain blocks recovery. Otherwise, use the available recovery action
+  to continue retained work or retry if nothing can be reused. If the approach or
+  scope was wrong, replace the task and update dependencies.
 - Use the affected check to confirm a correction and hand back the work for runtime
   verification.
 - For an explicitly reviewed descendant, `adopt-descendant` may bind

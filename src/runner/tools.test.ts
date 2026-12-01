@@ -140,6 +140,7 @@ test("authorized callers read native catalog advice; only orchestration requires
   expect(continuityCalls).toEqual([{ sessionID: "ses_test", input: checkpoint }])
   const planCommandDescription = tools.get("lz-plan-command")!.description
   expect(planCommandDescription).toContain("stable requestID")
+  expect(planCommandDescription).toContain("refusals list actions")
   expect(planCommandDescription).not.toContain("expectedVersion")
   expect(planCommandDescription).toContain("without taskID")
   expect(planCommandDescription).toContain("re-runs the combined check")
@@ -155,6 +156,7 @@ test("authorized callers read native catalog advice; only orchestration requires
   expect(planCommandDescription).toContain(
     "reason: diagnosis, work to preserve, full correction, expected outcome",
   )
+  expect(planCommandDescription).toContain("Omit for legacy clean-home adoption")
   expect(planCommandDescription.length).toBeLessThan(600)
   await expect(
     Effect.runPromise(continuity.execute(checkpoint, callContext("lazers-implementor"))),

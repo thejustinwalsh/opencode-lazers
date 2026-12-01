@@ -41,8 +41,10 @@ test("an unresolved failure ends in investigation and a correction or native que
   }
   const recovery = flat(runbook("recovery-bundle"))
   expect(recovery).toContain(
-    "For each failed task, investigate the failed check and correct its cause where possible. Ask through the native question tool only if investigation leaves an unresolved product choice or unavailable access blocking correction; otherwise resume the retained work or replace it and update dependencies.",
+    "For each failed task, investigate the recorded failure, including any failed check, and correct its cause where possible. Ask through the native question tool only if investigation leaves a material product choice unresolved or access you cannot obtain blocks recovery.",
   )
+  expect(recovery).toContain("continue retained work or retry if nothing can be reused")
+  expect(recovery).toContain("replace the task and update dependencies")
   expect(recovery).not.toMatch(/ask.{0,80}before.{0,40}investigat/i)
   expect(recovery).not.toMatch(
     /investigat.{0,100}(?:then )?(?:ignore|leave).{0,40}(?:failed check|failure)/i,
