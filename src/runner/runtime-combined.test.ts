@@ -10,6 +10,7 @@ import {
   TaskRuntime,
   acceptIntegrationReview,
   attemptCheck,
+  capacityLimit,
   cleanup,
   drive,
   driveWithTaskSourceLandings,
@@ -907,28 +908,59 @@ test("conflicting accepted branches hold integration and preserve both real Git 
   )
 })
 
-test("lost worktree creation response resumes its own blocked startup after reconciliation", async () => {
-  for (const response of [true, "empty-error"] as const) {
+test.each([true, "empty-error"] as const)(
+  "lost worktree creation response admits a queued sibling after reconciliation (%s)",
+  async (response) => {
     const f = fixture({
       independent: true,
       delayed: true,
       loseWorktreeResponse: response,
     })
+    // Reserve the only slot for the first attempt until its lost response blocks the plan.
+    await capacityLimit(f, 1)
     await runPlan(f)
     await f.runtime.tick()
-    const effect = f.store.effects(f.receipt.planID).find((item) => item.kind === "worktree")!
-    expect(effect.state).toBe("uncertain")
+    const worktreeEffects = () =>
+      f.store.effects(f.receipt.planID).filter((item) => item.kind === "worktree")
+    const initialEffects = worktreeEffects()
+    expect(initialEffects).toHaveLength(1)
+    const effect = initialEffects[0]!
     expect(f.store.plan(f.receipt.planID)!.state).toBe("blocked")
     expect(f.store.plan(f.receipt.planID)!.reason).toContain(
       response === "empty-error" ? ": Error" : ": worktree response lost",
     )
-    expect(f.store.attempts(f.receipt.planID)).toHaveLength(2)
-    expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "preparing")).toBe(
-      true,
-    )
-    expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(0)
+    const initialAttempts = f.store.attempts(f.receipt.planID)
+    expect(initialAttempts).toHaveLength(1)
+    const first = initialAttempts[0]!
+    expect(first).toMatchObject({ number: 1, state: "preparing" })
+    expect(effect).toMatchObject({
+      state: "uncertain",
+      attempt_id: first.id,
+      task_id: first.task_id,
+    })
+    const sibling = f.tasks.find((task) => task.id !== first.task_id)!
+    expect(
+      f.store.nodes(f.receipt.planID).find((node) => node.task_id === sibling.id),
+    ).toMatchObject({ state: "queued" })
+    const workerCalls = () =>
+      f.events.filter((event) => event.startsWith("create:") || event.startsWith("prompt:"))
+    expect(workerCalls()).toEqual([])
+    expect((await f.host.worktrees()).sort()).toEqual([f.root, first.workspace].sort())
+    const attemptIdentity = (attempts: typeof initialAttempts) =>
+      attempts
+        .map(({ id, task_id, number, session_id, message_id, workspace }) => ({
+          id,
+          task_id,
+          number,
+          session_id,
+          message_id,
+          workspace,
+        }))
+        .sort((left, right) => left.task_id.localeCompare(right.task_id))
+    const originalIdentity = attemptIdentity(initialAttempts)
 
     f.runtime.stop()
+    await capacityLimit(f, undefined)
     f.store.atomic((db) => db.query("UPDATE runner_leases SET expires_at=0").run())
     const reopened = new TaskRuntime(f.store, f.host, "project", undefined, {
       autoResumeInterrupted: false,
@@ -939,17 +971,36 @@ test("lost worktree creation response resumes its own blocked startup after reco
         "completed",
       )
       expect(f.store.plan(f.receipt.planID)!.state).toBe("running")
-      // The settled worktree effect lets the same pass prompt both workers.
-      expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "running")).toBe(
-        true,
+      const recoveredAttempts = f.store.attempts(f.receipt.planID)
+      expect(recoveredAttempts).toHaveLength(2)
+      expect(recoveredAttempts.map((item) => item.task_id).sort()).toEqual(
+        f.tasks.map((task) => task.id).sort(),
       )
+      expect(recoveredAttempts.map((item) => item.number)).toEqual([1, 1])
+      expect(recoveredAttempts.every((item) => item.state === "running")).toBe(true)
+      expect(
+        attemptIdentity(recoveredAttempts.filter((item) => item.task_id === first.task_id)),
+      ).toEqual(originalIdentity)
+      const recoveredIdentity = attemptIdentity(recoveredAttempts)
 
       await reopened.tick()
-      expect(f.store.attempts(f.receipt.planID).every((item) => item.state === "running")).toBe(
-        true,
+      const stableAttempts = f.store.attempts(f.receipt.planID)
+      expect(stableAttempts).toHaveLength(2)
+      expect(stableAttempts.every((item) => item.state === "running")).toBe(true)
+      expect(attemptIdentity(stableAttempts)).toEqual(recoveredIdentity)
+      expect(new Set(stableAttempts.map((attempt) => attempt.workspace)).size).toBe(2)
+      expect((await f.host.worktrees()).sort()).toEqual(
+        [f.root, ...stableAttempts.map((attempt) => attempt.workspace)].sort(),
       )
-      expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(2)
-      expect(await f.host.worktrees()).toHaveLength(3)
+      expect(
+        worktreeEffects()
+          .map((item) => item.attempt_id)
+          .sort(),
+      ).toEqual(stableAttempts.map((attempt) => attempt.id).sort())
+      const expectedCalls = stableAttempts
+        .flatMap((attempt) => [`create:${attempt.session_id}`, `prompt:${attempt.message_id}`])
+        .sort()
+      expect(workerCalls().sort()).toEqual(expectedCalls)
       expect(
         f.store.latestTransition<{ effectID: string }>(
           f.receipt.planID,
@@ -957,14 +1008,23 @@ test("lost worktree creation response resumes its own blocked startup after reco
           "WORKTREE_RECOVERY_RESUMED",
         ),
       ).toMatchObject({ effectID: effect.id })
-      for (const worker of f.store.attempts(f.receipt.planID)) f.completeWorker(worker.session_id)
+      for (const worker of stableAttempts) f.completeWorker(worker.session_id)
       await drive(reopened)
       expect(f.store.plan(f.receipt.planID)!.state).toBe("accepted")
+      expect(f.store.nodes(f.receipt.planID).map((node) => node.state)).toEqual([
+        "accepted",
+        "accepted",
+      ])
+      const acceptedAttempts = f.store.attempts(f.receipt.planID)
+      expect(acceptedAttempts).toHaveLength(2)
+      expect(acceptedAttempts.map((attempt) => attempt.state)).toEqual(["accepted", "accepted"])
+      expect(attemptIdentity(acceptedAttempts)).toEqual(recoveredIdentity)
+      expect(workerCalls().sort()).toEqual(expectedCalls)
     } finally {
       reopened.stop()
     }
-  }
-})
+  },
+)
 
 test("a different block reason keeps a reconciled worktree startup blocked", async () => {
   const f = fixture({
