@@ -53,14 +53,15 @@ test("upgrade qualification reuses owner tests but resolves only installed imple
       "integration-review",
       "installation-rollback",
       "populated-rollback",
+      "runner-generation-23",
     ]) {
       const source = await readFile(join(root, `qualification/${name}.test.ts`), "utf8")
       expect(source).not.toContain('"../../src/')
       expect(source).toContain('"../node_modules/opencode-lazers/src/')
     }
-    expect(await Bun.file(join(root, "qualification/fixtures/legacy-v0.2.1.sqlite")).exists()).toBe(
-      true,
-    )
+    for (const name of ["legacy-v0.2.1.sqlite", "runner-generation-23.sqlite.gz"]) {
+      expect(await Bun.file(join(root, "qualification/fixtures", name)).exists()).toBe(true)
+    }
   } finally {
     await rm(root, { recursive: true, force: true })
   }
