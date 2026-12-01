@@ -387,7 +387,11 @@ test("a missing dependency is reported by the authored check without reinstall o
     )) as { adoptionID: string }
     await waitForAdoptionCondition(f, adoption.adoptionID, "both authored checks recorded", () => {
       const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
-      return checks.length === 2 && JSON.parse(checks[1]?.receipt ?? "{}").exitCode !== 0
+      return (
+        checks.length === 2 &&
+        checks[1]?.state === "completed" &&
+        JSON.parse(checks[1]?.receipt ?? "{}").exitCode !== 0
+      )
     })
     const checks = f.store.adoptionChecks(adoption.adoptionID, "task")
     expect(checks.map((check) => [check.check_id, check.state])).toEqual([
