@@ -120,8 +120,7 @@ function uniqueDifferentNameCandidate(
   fact: InternalSymbolFact,
 ): InternalSymbolFact | undefined {
   const group = index.get(renameShapeKey(fact))
-  if (!group || group.count - (group.nameCounts.get(fact.symbol.name) ?? 0) !== 1)
-    return undefined
+  if (!group || group.count - (group.nameCounts.get(fact.symbol.name) ?? 0) !== 1) return undefined
   for (const [name, candidates] of group.factsByName) {
     if (name !== fact.symbol.name) return candidates.keys().next().value
   }
