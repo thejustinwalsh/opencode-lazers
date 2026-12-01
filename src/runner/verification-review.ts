@@ -168,6 +168,8 @@ export class VerificationReview {
     const verificationCurrent = this.verificationCurrentGuard(plan, attempt, repairID)
     if (!verificationCurrent()) return
     if (this.verificationAwaitsTaskContinuation(plan, attempt, proposal)) return
+    const holdBasisError = (error: unknown) =>
+      this.holdReviewBasisError(plan, verificationCurrent, error)
     const preparation = await this.prepareVerificationCandidate(plan, attempt, proposal, fence)
     if (preparation === "pending" || preparation === "held") return
     let artifact = await this.commitVerificationCandidate(
@@ -180,19 +182,8 @@ export class VerificationReview {
       verificationCurrent,
     )
     if (!artifact) return
-    let scope: ScopeReport
-    try {
-      scope = await this.reviewScope(plan, attempt, artifact)
-    } catch (error) {
-      if (!(error instanceof VerificationReviewBasisError)) throw error
-      this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
-        "reconcile",
-        "resume",
-        "audit",
-        "cancel",
-      ])
-      return
-    }
+    const scope = await this.reviewScope(plan, attempt, artifact).catch(holdBasisError)
+    if (scope === null) return
     this.recordAttemptArtifact(plan, attempt, artifact.commit, fence)
     await this.stampIdentity(true)
     try {
@@ -218,21 +209,8 @@ export class VerificationReview {
     const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
     if (this.verificationReasons(attempt, failures, review, scope).length) {
-      let late: string | undefined
-      try {
-        late = await this.captureFailedWorkspace(plan, attempt, artifact)
-      } catch (error) {
-        if (!(error instanceof VerificationReviewBasisError)) throw error
-        if (!verificationCurrent()) return
-        this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
-          "reconcile",
-          "resume",
-          "audit",
-          "cancel",
-        ])
-        return
-      }
-      if (!verificationCurrent()) return
+      const late = await this.captureFailedWorkspace(plan, attempt, artifact).catch(holdBasisError)
+      if (late === null || !verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
         if (late) this.recordAttemptArtifact(plan, attempt, late, fence)
         this.decideVerification(plan, attempt, failures, review, scope)
@@ -261,6 +239,24 @@ export class VerificationReview {
       scope,
     )
   }
+
+  /** Null stops verification; an undefined late capture still allows the failure decision. */
+  private holdReviewBasisError(
+    plan: PlanRow,
+    verificationCurrent: () => boolean,
+    error: unknown,
+  ): null {
+    if (!(error instanceof VerificationReviewBasisError)) throw error
+    if (verificationCurrent())
+      this.hold(plan, `Cannot safely review the candidate scope: ${error.message}`, [
+        "reconcile",
+        "resume",
+        "audit",
+        "cancel",
+      ])
+    return null
+  }
+
   /**
    * One decision for the authored checks and the Fallow review. Returns true when the attempt was
    * settled (repair or fail). Errors alone repair while a repair attempt remains; warnings ride
