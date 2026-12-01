@@ -34,6 +34,7 @@ export const serverEntries = [
   ["src/code-review/providers/jscpd/jscpd-worker.ts", "jscpd-worker.js"],
   ["src/code-review/providers/gitleaks/index.ts", "code-review-gitleaks.js"],
   ...GITLEAKS_SERVER_ENTRIES,
+  ["src/code-review/providers/typescript/index.ts", "code-review-typescript-surface.js"],
   ["src/audit/fallow-thread.ts", "fallow-thread.js"],
   ["src/streams/reader-worker.ts", "reader-worker.js"],
   ["src/trajectory/effort-worker.ts", "effort-worker.js"],

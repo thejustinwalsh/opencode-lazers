@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { analyzeCcccComparison, CCCC_TOOL, CCCC_VERSION } from "opencode-lazers/code-review/cccc"
 import {
@@ -15,6 +17,12 @@ import {
   parseSymbolSource,
   SYMBOL_PRODUCER_VERSION,
 } from "opencode-lazers/code-review/symbols"
+import {
+  analyzeTypeScriptSurfaceComparison,
+  TYPESCRIPT_SURFACE_TOOL,
+  TYPESCRIPT_SURFACE_VERSION,
+  type TypeScriptSurfaceReader,
+} from "opencode-lazers/code-review/typescript-surface"
 
 export const installedSmokePath = fileURLToPath(import.meta.url)
 
@@ -98,6 +106,101 @@ async function checkSymbols(): Promise<void> {
       `${fixture.path} changed symbol section`,
     )
   }
+}
+
+async function checkTypeScriptSurface(): Promise<void> {
+  const baseFiles: Record<string, string> = {
+    "packages/demo/package.json": JSON.stringify({
+      name: "@installed/demo",
+      exports: { ".": "./src/index.ts" },
+    }),
+    "packages/demo/src/index.ts": "export function value(input: number): number { return input }\n",
+  }
+  const headFiles: Record<string, string> = {
+    "packages/demo/package.json": JSON.stringify({
+      name: "@installed/demo",
+      exports: { ".": "./src/index.ts" },
+    }),
+    "packages/demo/src/index.ts": "export function value(input: string): string { return input }\n",
+  }
+  const files = { base: baseFiles, head: headFiles }
+  const comparisonID = "installed-typescript-surface"
+  const reader: TypeScriptSurfaceReader = {
+    async readComparison() {
+      return {
+        comparisonID,
+        baseRevision: "installed-base",
+        headRevision: "installed-head",
+      }
+    },
+    async readInventory(id, side) {
+      return {
+        comparisonID: id,
+        side,
+        revision: side === "base" ? "installed-base" : "installed-head",
+        complete: true,
+        files: Object.keys(files[side]).map((path) => ({
+          path,
+          kind: path.endsWith("/package.json") ? ("package" as const) : ("source" as const),
+        })),
+      }
+    },
+    async readText(id, side, path) {
+      const text = files[side][path]
+      return text === undefined
+        ? undefined
+        : {
+            comparisonID: id,
+            side,
+            revision: side === "base" ? "installed-base" : "installed-head",
+            path,
+            text,
+          }
+    },
+  }
+  const result = await analyzeTypeScriptSurfaceComparison(reader)
+  requireAnalysis(
+    TYPESCRIPT_SURFACE_TOOL.version === TYPESCRIPT_SURFACE_VERSION,
+    "TypeScript surface",
+  )
+  requireAnalysis(result.tool.name === "tree-sitter-typescript", "TypeScript surface")
+  requireAnalysis(result.status === "complete", "TypeScript surface")
+  requireAnalysis(
+    result.exports.some(
+      (fact) =>
+        fact.change === "declaration-shape-changed" &&
+        fact.rule === "tree-sitter-declaration-shape" &&
+        fact.name === "value" &&
+        fact.pin.path === "packages/demo/src/index.ts" &&
+        fact.pin.side === "head",
+    ),
+    "TypeScript surface syntax fact",
+  )
+  requireAnalysis(!("diagnostics" in result) && !("callers" in result), "TypeScript surface scope")
+  requireAnalysis(!JSON.stringify(result).includes("input: number"), "TypeScript surface privacy")
+  await checkTypeScriptPackageManifest()
+}
+
+async function checkTypeScriptPackageManifest(): Promise<void> {
+  const entryPath = fileURLToPath(
+    import.meta.resolve("opencode-lazers/code-review/typescript-surface"),
+  )
+  const packageRoot = dirname(dirname(entryPath))
+  const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8")) as {
+    exports: Record<string, unknown>
+    dependencies: Record<string, string>
+  }
+  const typescriptEntries = Object.keys(manifest.exports).filter((name) =>
+    name.includes("typescript"),
+  )
+  requireAnalysis(
+    typescriptEntries.length === 1 && typescriptEntries[0] === "./code-review/typescript-surface",
+    "TypeScript surface package exports",
+  )
+  requireAnalysis(
+    manifest.dependencies["typescript-ls"] === undefined,
+    "TypeScript surface runtime dependencies",
+  )
 }
 
 async function probeSymbols(
@@ -281,6 +384,7 @@ async function checkGitleaks(): Promise<void> {
 export async function runInstalledSmoke(): Promise<void> {
   await checkStructural()
   await checkSymbols()
+  await checkTypeScriptSurface()
   await checkCccc()
   await checkJscpd()
   await checkGitleaks()

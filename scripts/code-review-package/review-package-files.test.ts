@@ -1,12 +1,45 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { TYPESCRIPT_SURFACE_VERSION } from "../../src/code-review/providers/typescript/types.ts"
 import {
   assertReviewPackageFiles,
   reviewPackageFiles,
   reviewProducers,
 } from "./review-package-files.ts"
+
+test("TypeScript surface export includes its shared Tree-sitter worker and WASM assets", async () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url))
+  const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as {
+    exports: Record<string, { default?: string }>
+    dependencies: Record<string, string>
+  }
+  const producer = reviewProducers.find(
+    ({ specifier }) => specifier === "opencode-lazers/code-review/typescript-surface",
+  )
+
+  expect(manifest.exports["./code-review/typescript-surface"]?.default).toBe(
+    "./dist/code-review-typescript-surface.js",
+  )
+  expect(
+    Object.keys(manifest.exports).filter((specifier) => specifier.includes("typescript")),
+  ).toEqual(["./code-review/typescript-surface"])
+  expect(manifest.dependencies["typescript-ls"]).toBeUndefined()
+  expect(producer).toEqual({
+    specifier: "opencode-lazers/code-review/typescript-surface",
+    version: TYPESCRIPT_SURFACE_VERSION,
+    api: "dist/code-review-typescript-surface.js",
+    workers: ["dist/code-review-symbols-worker.js"],
+    assets: [
+      "dist/web-tree-sitter.wasm",
+      "dist/tree-sitter-typescript.wasm",
+      "dist/tree-sitter-tsx.wasm",
+      "dist/tree-sitter-javascript.wasm",
+    ],
+  })
+})
 
 test("staged Review package validation catches omitted workers and WASM assets", async () => {
   const root = await mkdtemp(join(tmpdir(), "lazers-review-package-"))
