@@ -54,6 +54,8 @@ Every panel shows a placeholder of its layout while it first loads, and offers *
 
 Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panels work without local inference; everything on the page is optional.
 
+In the current development build, run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
+
 Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 
 Agents can use `lz-decide` from Code Mode for typed judgments over a short excerpt or a set of facts. Batch independent questions over the same facts in one call. Use the returned probabilities to decide when to check the source or ask for clarification.

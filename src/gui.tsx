@@ -49,7 +49,7 @@ import { reviewStores } from "./code-review/ui/state.ts"
 import { inferenceIndicatorStyles, registerInferenceIndicator } from "./webgpu/indicator.tsx"
 import { nativeBusyStyles } from "./native-busy-styles.ts"
 import { budgetStores, setupBudget } from "./budget/gui.tsx"
-import { setupNotice } from "./projects/setup-notice.tsx"
+import { registerProjectSetup } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
 import { setupAgents } from "./agents/gui/section.tsx"
 import { setupCapacity } from "./settings/capacity.tsx"
@@ -173,7 +173,7 @@ export default Plugin.define({
     const CapacitySection = setupCapacity(ctx, settingsSelection.session)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
-    setupNotice(ctx)
+    registerProjectSetup(ctx)
     ctx.add(Style, nativeBusyStyles)
     ctx.add(Style, panelStatusStyles)
     ctx.add(Style, detailsPaneStyles)

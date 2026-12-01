@@ -94,6 +94,36 @@ test("Set up starts the session and opens its tab focused", async () => {
   w.dispose()
 })
 
+test("/lz-setup uses the current session even when no setup notice is visible", async () => {
+  const w = notice({ status: { ...none, state: "active", dismissed: true } })
+  try {
+    const command = w.commands.find((entry) => entry.slash?.name === "lz-setup")!
+    expect(command.enabled).toBe(false)
+    await command.run()
+    expect(w.calls).toEqual([])
+
+    w.mount("ses_1")
+    await tick()
+    w.mount("ses_2", "/work/beta")
+    await tick()
+    expect(command.enabled).toBe(true)
+    expect(w.toasts).toEqual([])
+    await command.run()
+    expect(w.calls.filter((c) => c.method === "startSetup")).toEqual([
+      {
+        method: "startSetup",
+        input: { sessionID: "ses_2" },
+        location: { directory: "/work/beta" },
+      },
+    ])
+    expect(w.tabs).toEqual([
+      { session: { server: "srv", id: "setup-1" }, options: { focus: true } },
+    ])
+  } finally {
+    w.dispose()
+  }
+})
+
 test("a refused start is shown as a toast and opens nothing", async () => {
   const w = notice({
     status: none,

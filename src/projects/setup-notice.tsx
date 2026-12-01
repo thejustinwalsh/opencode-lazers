@@ -1,4 +1,4 @@
-import type { Plugin } from "@opencode/plugin/gui"
+import { Command, type Plugin } from "@opencode/plugin/gui"
 import { createEffect } from "solid-js"
 import { Projects } from "./contract.ts"
 
@@ -13,7 +13,7 @@ const signal = (ctx: Ctx) => AbortSignal.any([ctx.signal, AbortSignal.timeout(5_
 
 /**
  * Starts the setup Architect session of the session's project and shows it. A failure is shown,
- * never thrown; the notice and Settings both call this.
+ * never thrown; the command, notice, and Settings all call this.
  */
 export async function startSetupInSession(ctx: Ctx, session: NoticeSession): Promise<boolean> {
   try {
@@ -45,12 +45,25 @@ export async function startSetupInSession(ctx: Ctx, session: NoticeSession): Pro
 }
 
 /**
- * The setup notice. For each mounted session it asks that session's own location whether its
+ * Registers the setup command and notice. For each mounted session the notice asks whether its
  * project has a profile: none (and not dismissed) raises "Set up LAZERS for <CODE>" with Set up
  * and Dismiss. Each (project, state) is toasted at most once per window; closing a toast is not a dismissal. It is a
  * notice only: nothing here gates work.
  */
-export function setupNotice(ctx: Ctx): void {
+export function registerProjectSetup(ctx: Ctx): void {
+  ctx.add(Command, {
+    id: "project.setup",
+    title: "Set up LAZERS for this project",
+    section: "session",
+    slash: { name: "lz-setup" },
+    get enabled() {
+      return Boolean(ctx.sessions.current())
+    },
+    async run() {
+      const session = ctx.sessions.current()
+      if (session) await startSetupInSession(ctx, session)
+    },
+  })
   const raised = new Set<string>()
   const check = async (session: NoticeSession) => {
     let status
