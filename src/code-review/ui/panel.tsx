@@ -40,6 +40,8 @@ import { reviewModeOptions } from "./model/mode-options.ts"
 import type { ReviewOpenRequest, ReviewView } from "./state.ts"
 import { rpcReviewTransport } from "./transport.ts"
 import type { ReviewTransport } from "./transport.ts"
+import { createFindings, FindingsPanel } from "./findings/panel.tsx"
+import type { FindingLocation } from "../findings/contract.ts"
 import { IntegratedTargetLine, PlanTargetLine, TargetLine } from "./integrations/presentation.tsx"
 import { ScopeLine } from "./integrations/scope-line.tsx"
 import { planScopeComparison } from "./integrations/scope-selection.ts"
@@ -520,13 +522,8 @@ export function ReviewPanel(
     if (text) select(text)
   }
   const itemOf = (host: Element) => {
-    const container = handle()?.container()
-    if (!container) return undefined
-    for (const id of handle()?.renderedIDs() ?? []) {
-      const header = container.querySelector(`[data-lz-review-header="${CSS.escape(id)}"]`)
-      if (header && host.contains(header)) return id
-    }
-    return undefined
+    const path = host.getAttribute("data-lz-review-source-path")
+    return path && session()?.file(path) ? path : undefined
   }
   const select = (next: CodeSelection | undefined) => {
     traversal.reset()
@@ -800,6 +797,29 @@ export function ReviewPanel(
     h.scrollTo({ type: "item", id: path, align: "start" })
   }
 
+  const findings = createFindings(session, transport)
+  const jumpToFinding = async ({ source, range }: FindingLocation) => {
+    const current = session()
+    if (!current || source.comparisonID !== current.comparison.identity.comparisonID) return
+    const signal = beginNavigation()
+    if (untrack(() => view().target)) save({ target: null })
+    const ready = await current.revealFindingSource(source, signal).catch(() => false)
+    if (signal.aborted || session() !== current) return
+    if (!ready) {
+      setNotice("The finding's pinned source is unavailable. No location was applied.")
+      return
+    }
+    save({
+      target: {
+        requestID: crypto.randomUUID(),
+        path: source.path,
+        side: source.side,
+        comparisonID: source.comparisonID,
+        pinned: true,
+        ...(range ?? {}),
+      },
+    })
+  }
   const hasContent = () => Boolean(session()?.files().length)
   const statusError = () => {
     const errors = [
@@ -1278,6 +1298,9 @@ export function ReviewPanel(
                           onToggle={() => save({ files: !(view().files ?? false) })}
                           onPick={jumpTo}
                         />
+                        <Show when={transport()?.findings}>
+                          <FindingsPanel findings={findings} jump={jumpToFinding} />
+                        </Show>
                         <div class="lz-review-code" onPointerUp={onPointerUp}>
                           <ReviewCodeView
                             class="lz-review-scroller"
@@ -1293,29 +1316,32 @@ export function ReviewPanel(
                             pool={highlightState().pool}
                             header={fileHeader}
                             onSelection={(range) => select(fromLineSelection(range))}
+                            onFindingSelect={findings.select}
+                            sectionRead={(pin) =>
+                              view()
+                                .readSectionPins?.split("\n")
+                                .includes(`${s().comparison.identity.comparisonID}:${pin}`) ?? false
+                            }
+                            onSectionRead={(pin, read) => {
+                              const key = `${s().comparison.identity.comparisonID}:${pin}`
+                              const pins = (view().readSectionPins?.split("\n") ?? []).filter(
+                                (entry) => entry !== key,
+                              )
+                              if (read) pins.push(key)
+                              save({ readSectionPins: pins.slice(-500).join("\n") })
+                            }}
                             onSectionSelect={(section) => {
-                              beginNavigation()
-                              if (untrack(() => view().target)) save({ target: null })
-                              const currentHandle = handle()
-                              const sectionSide =
-                                section.side === "base" ? "deletions" : "additions"
-                              const range = {
-                                start: section.range.startLine,
-                                end: section.range.endLine,
-                                side: sectionSide,
-                              } as const
-                              currentHandle?.select({ id: section.itemID, range })
-                              currentHandle?.scrollTo({
-                                type: "range",
-                                id: section.itemID,
-                                range,
-                                align: "center",
-                              })
-                              select({
-                                path: section.itemID,
-                                side: section.side,
-                                startLine: section.range.startLine,
-                                endLine: section.range.endLine,
+                              save({
+                                target: {
+                                  requestID: crypto.randomUUID(),
+                                  comparisonID: s().comparison.identity.comparisonID,
+                                  path: section.sourcePath,
+                                  side: section.side,
+                                  startLine: section.range.startLine,
+                                  endLine: section.range.endLine,
+                                  startChar: section.range.startCol,
+                                  endChar: section.range.endCol,
+                                },
                               })
                             }}
                             onRendered={onRendered}

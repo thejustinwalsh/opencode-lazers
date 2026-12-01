@@ -7,6 +7,8 @@ export const SymbolWorkerRequestSchema = z.strictObject({
   source: z.string().max(2_000_000),
   grammar: z.enum(["typescript", "tsx", "javascript", "rust", "python"]),
   indexID: Hash,
+  includeLexicalSpans: z.literal(true).optional(),
+  includeExportSyntax: z.literal(true).optional(),
 })
 export type SymbolWorkerRequest = z.infer<typeof SymbolWorkerRequestSchema>
 
@@ -24,14 +26,24 @@ export const InternalSymbolFactSchema = z.strictObject({
   shapeHash: Hash,
   signatureHash: Hash.nullable(),
   ownTextHash: Hash,
+  exportSyntax: z.enum(["named", "default", "star"]).optional(),
 })
 export type InternalSymbolFact = z.infer<typeof InternalSymbolFactSchema>
+
+const LexicalSpanSchema = z.strictObject({
+  kind: z.enum(["comment", "string", "template", "opaque"]),
+  start: z.int().nonnegative(),
+  end: z.int().positive(),
+})
+export type LexicalSpan = z.infer<typeof LexicalSpanSchema>
 
 export const SymbolWorkerResponseSchema = z.discriminatedUnion("ok", [
   z.strictObject({
     ok: z.literal(true),
     state: z.enum(["parsed", "syntax-error"]),
     facts: z.array(InternalSymbolFactSchema).max(10_000),
+    lexicalSpans: z.array(LexicalSpanSchema).optional(),
+    exportSyntaxIncomplete: z.literal(true).optional(),
   }),
   z.strictObject({
     ok: z.literal(false),

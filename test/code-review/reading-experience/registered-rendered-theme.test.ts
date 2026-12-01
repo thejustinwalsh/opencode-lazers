@@ -5,12 +5,26 @@ import type { CodeReviewFixtureResources } from "../../../src/code-review/analys
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
-import type { ReviewSectionAnnotation } from "../../../src/code-review/ui/sections/annotations.ts"
+import type { ReviewAnnotation } from "../../../src/code-review/ui/findings/annotations.ts"
+import { findingAnnotationButton } from "../../../src/code-review/ui/findings/annotation-button.ts"
 import { createRegisteredReadingFixture } from "./registered-fixture.ts"
+import { complexityFile, createShippedFindingFixture, existingCopy } from "../findings/fixture.ts"
+import {
+  setupNativeConsumers,
+  type NativeConsumerResources,
+} from "../consumer-integration/native-consumers.ts"
+import { bindHostRuntime } from "../../../src/streams/host-source.ts"
+import { reviewFindingsReader } from "../../../src/code-review/findings/read.ts"
+import { applyReviewTarget } from "../../../src/code-review/ui/loading/navigation.ts"
 
 const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
+const consumers: NativeConsumerResources = { pools: [], streamServices: [] }
+const unbind: (() => void)[] = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const service of consumers.streamServices.splice(0)) service.dispose()
+  for (const close of unbind.splice(0)) close()
+  for (const pool of consumers.pools.splice(0)) await pool.close()
   for (const repository of resources.repositories.splice(0)) repository.close()
   for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -119,6 +133,70 @@ async function waitForRenderedItems(
 describe("registered reading experience in Pierre shadow roots", () => {
   test("renders structural marks, context and fallbacks under inherited host tokens", async () => {
     const { session, fallbackPath, items } = await buildRenderedItems(resources)
+    const shipped = await createShippedFindingFixture(resources)
+    const { fixture, comparison } = shipped
+    unbind.push(
+      bindHostRuntime(fixture.projectDirectory, {
+        reviewFindings: reviewFindingsReader(fixture.resolver),
+      }),
+    )
+    const { transport } = setupNativeConsumers(fixture, consumers)
+    const signal = new AbortController().signal
+    const { findings } = await transport.findings!(
+      { comparisonID: comparison.identity.comparisonID },
+      signal,
+    )
+    const fact = findings.find((row) => row.location.source.path === complexityFile)!
+    expect(fact).toBeDefined()
+    const clone = findings.find((row) => row.provider === "jscpd")!
+    const related = clone.related.find(({ source }) => source.path === existingCopy)!
+    const findingSession = new ReviewSession(transport, comparison, signal)
+    await findingSession.load()
+    await findingSession.ensureSource(complexityFile)
+    findingSession.setFindings(findings)
+    expect(findingSession.file(existingCopy)).toBeUndefined()
+    expect(
+      await findingSession.revealFindingSource(
+        { ...related.source, revision: "0".repeat(40) },
+        signal,
+      ),
+    ).toBe(false)
+    expect(await findingSession.revealFindingSource(related.source, signal)).toBe(true)
+    let navigation: unknown
+    await applyReviewTarget({
+      session: findingSession,
+      handle: {
+        select: () => {},
+        scrollTo: (target) => {
+          navigation = target
+        },
+      },
+      target: {
+        requestID: "related-source",
+        comparisonID: comparison.identity.comparisonID,
+        path: related.source.path,
+        side: related.source.side,
+        ...related.range,
+      },
+      signal,
+      isCurrent: () => true,
+      clearTarget: () => {},
+      notify: (reason) => {
+        throw new Error(reason)
+      },
+      select: () => {},
+    })
+    expect(navigation).toMatchObject({
+      id: existingCopy,
+      type: "range",
+      range: { side: "additions", start: related.range!.startLine },
+    })
+    items.push(
+      ...findingSession
+        .currentItems()
+        .filter((item) => [complexityFile, existingCopy].includes(item.id)),
+    )
+    let selectedFinding: string | undefined
 
     const dom = new Window({ url: "https://review.localhost" })
     const restoreDOM = installDOM(dom)
@@ -126,7 +204,9 @@ describe("registered reading experience in Pierre shadow roots", () => {
     const theme = await import("../../../src/code-review/ui/renderer/theme.ts")
     theme.registerHostSyntaxTheme()
     const { CodeView } = await import("@pierre/diffs")
-    const options = (mode: "light" | "dark") => ({
+    const options = (
+      mode: "light" | "dark",
+    ): import("@pierre/diffs").CodeViewOptions<ReviewAnnotation, undefined> => ({
       theme: { dark: theme.HOST_SYNTAX_THEME, light: theme.HOST_SYNTAX_THEME },
       themeType: mode,
       preferredHighlighter: "shiki-js" as const,
@@ -140,10 +220,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
       overscrollSize: 5000,
       enableLineSelection: true,
       unsafeCSS: theme.reviewShadowCSS(mode),
+      renderAnnotation: ({ metadata }) =>
+        "finding" in metadata
+          ? findingAnnotationButton(metadata.finding, () => {
+              selectedFinding = metadata.finding.id
+            })
+          : undefined,
       layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
       itemMetrics: { lineHeight: 18, diffHeaderHeight: 32, hunkSeparatorHeight: 22, spacing: 0 },
     })
-    const view = new CodeView<ReviewSectionAnnotation, undefined>(options("dark"))
+    const view = new CodeView<ReviewAnnotation, undefined>(options("dark"))
     const host = dom.document.createElement("div")
     host.style.height = "700px"
     for (const [name, value] of Object.entries(theme.bridgeStyle("dark", "monospace")))
@@ -158,6 +244,16 @@ describe("registered reading experience in Pierre shadow roots", () => {
 
       const rendered = view.getRenderedItems()
       expect(rendered.map((item) => item.id)).toEqual(items.map((item) => item.id))
+      const findingButton = rendered
+        .find((item) => item.id === complexityFile)
+        ?.element?.querySelector<HTMLButtonElement>("button.lz-review-section-button")
+      expect(findingButton?.textContent).toContain("cccc · complexity.increased")
+      findingButton?.click()
+      expect(selectedFinding).toBe(fact.id)
+      const context = rendered.find((item) => item.id === existingCopy)?.element?.shadowRoot
+      expect(
+        context?.querySelector('[data-line][data-line-type="context"]')?.textContent,
+      ).toContain("export function measure")
       for (const item of rendered)
         item.element.toggleAttribute(theme.FALLBACK_ATTRIBUTE, item.id === fallbackPath)
 

@@ -24,7 +24,12 @@ export function runSymbolWorker(
   return runOwnedSymbolWorker(request, signal, options, (message) => {
     const response = SymbolWorkerResponseSchema.safeParse(message)
     return response.success && response.data.ok
-      ? { state: response.data.state, facts: response.data.facts }
+      ? {
+          state: response.data.state,
+          facts: response.data.facts,
+          ...(response.data.lexicalSpans ? { lexicalSpans: response.data.lexicalSpans } : {}),
+          ...(response.data.exportSyntaxIncomplete ? { exportSyntaxIncomplete: true } : {}),
+        }
       : undefined
   })
 }

@@ -498,6 +498,60 @@ test("JavaScript quote-style changes are formatting with distinct exact-text has
   ).toBe(true)
 })
 
+test("optional trailing commas normalize without erasing singleton tuple commas", async () => {
+  const base = "export function carry(x: number) { return [x] }\n"
+  const formatted = "export function carry(x: number,) { return [x,] }\n"
+  const [baseIndex, formattedIndex] = await Promise.all([
+    parseSymbolSource("src/carry.ts", base, "a".repeat(64), new AbortController().signal),
+    parseSymbolSource("src/carry.ts", formatted, "b".repeat(64), new AbortController().signal),
+  ])
+  const baseFact = baseIndex.facts.find((fact) => fact.symbol.name === "carry")
+  const formattedFact = formattedIndex.facts.find((fact) => fact.symbol.name === "carry")
+  expect(baseIndex.state).toBe("parsed")
+  expect(formattedIndex.state).toBe("parsed")
+  expect(baseFact).toBeDefined()
+  expect(formattedFact).toBeDefined()
+  expect(typeof baseFact?.signatureHash).toBe("string")
+  expect(formattedFact?.symbol.contentHash).toBe(baseFact?.symbol.contentHash)
+  expect(formattedFact?.signatureHash).toBe(baseFact?.signatureHash)
+  expect(formattedFact?.symbol.textHash).not.toBe(baseFact?.symbol.textHash)
+
+  const [pythonTuple, pythonGrouped, rustTuple, rustScalar] = await Promise.all([
+    parseSymbolSource(
+      "src/carry.py",
+      "def carry(x): return (x,)\n",
+      "c".repeat(64),
+      new AbortController().signal,
+    ),
+    parseSymbolSource(
+      "src/carry.py",
+      "def carry(x): return (x)\n",
+      "d".repeat(64),
+      new AbortController().signal,
+    ),
+    parseSymbolSource(
+      "src/carry.rs",
+      "fn carry(x: i32) -> (i32,) { (x,) }\n",
+      "e".repeat(64),
+      new AbortController().signal,
+    ),
+    parseSymbolSource(
+      "src/carry.rs",
+      "fn carry(x: i32) -> i32 { (x) }\n",
+      "f".repeat(64),
+      new AbortController().signal,
+    ),
+  ])
+  expect(pythonTuple.state).toBe("parsed")
+  expect(pythonGrouped.state).toBe("parsed")
+  expect(rustTuple.state).toBe("parsed")
+  expect(rustScalar.state).toBe("parsed")
+  expect(pythonTuple.facts[0]?.symbol.contentHash).not.toBe(
+    pythonGrouped.facts[0]?.symbol.contentHash,
+  )
+  expect(rustTuple.facts[0]?.symbol.contentHash).not.toBe(rustScalar.facts[0]?.symbol.contentHash)
+})
+
 test("Python quote-style changes normalize syntax but retain exact-text hashes", async () => {
   const base = 'def label(): return "candle"\n'
   const head = "def label(): return 'candle'\n"

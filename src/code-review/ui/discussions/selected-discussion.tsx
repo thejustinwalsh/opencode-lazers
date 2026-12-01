@@ -137,9 +137,30 @@ function DiscussionComments(props: {
   onMore(): void
   onPost(): void
 }) {
+  const moreAtEnd = (element: HTMLElement) => {
+    if (
+      props.hasMore &&
+      !props.loading &&
+      element.scrollTop + element.clientHeight >= element.scrollHeight - 24
+    )
+      props.onMore()
+  }
   return (
     <>
-      <div class="lz-review-comments" aria-label="Discussion comments" aria-live="polite">
+      <div
+        class="lz-review-comments"
+        aria-label="Discussion comments, newest first"
+        aria-live="polite"
+        tabIndex={0}
+        onScroll={(event) => moreAtEnd(event.currentTarget)}
+        onWheel={(event) => {
+          if (event.deltaY > 0) moreAtEnd(event.currentTarget)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "End" || event.key === "PageDown" || event.key === "ArrowDown")
+            moreAtEnd(event.currentTarget)
+        }}
+      >
         <For each={props.comments}>
           {(comment) => (
             <article class="lz-review-comment">
@@ -151,15 +172,8 @@ function DiscussionComments(props: {
           )}
         </For>
       </div>
-      <Show when={props.hasMore}>
-        <button
-          type="button"
-          class="lz-review-link"
-          disabled={props.loading}
-          onClick={props.onMore}
-        >
-          {props.loading ? "Loading comments…" : "Older comments"}
-        </button>
+      <Show when={props.loading}>
+        <span role="status">Loading comments…</span>
       </Show>
       <label class="lz-review-comment-label">
         Add comment

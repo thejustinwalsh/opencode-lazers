@@ -1,0 +1,1 @@
+export const MAX_SYMBOL_SOURCE_BYTES = 2_000_000

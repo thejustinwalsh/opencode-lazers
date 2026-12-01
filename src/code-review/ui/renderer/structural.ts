@@ -108,6 +108,40 @@ export function toLineDiff(path: string, previousPath: string | undefined, texts
   return built
 }
 
+/** An explicitly opened unchanged file has context rows but no change regions. */
+export function toContextDiff(path: string, texts: FileTexts): FileDiffMetadata {
+  const diff = toLineDiff(path, undefined, texts)
+  const count = diff.additionLines.length
+  if (count === 0) return diff
+  return {
+    ...diff,
+    splitLineCount: count,
+    unifiedLineCount: count,
+    hunks: [
+      {
+        collapsedBefore: 0,
+        additionStart: 1,
+        additionCount: count,
+        additionLines: 0,
+        additionLineIndex: 0,
+        deletionStart: 1,
+        deletionCount: count,
+        deletionLines: 0,
+        deletionLineIndex: 0,
+        hunkContent: [
+          { type: "context", lines: count, additionLineIndex: 0, deletionLineIndex: 0 },
+        ],
+        splitLineStart: 0,
+        splitLineCount: count,
+        unifiedLineStart: 0,
+        unifiedLineCount: count,
+        noEOFCRAdditions: false,
+        noEOFCRDeletions: false,
+      },
+    ],
+  }
+}
+
 /** One changed region of a file, 1-based and inclusive, on the head side when it has head lines. */
 export interface ChangedRegion {
   side: "additions" | "deletions"

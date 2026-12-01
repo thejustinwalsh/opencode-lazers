@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { recordCompletedReview } from "../integration-review/fixture.ts"
 import { git } from "../../src/runner/artifacts.ts"
@@ -15,7 +15,7 @@ import {
   workingFileBytes,
 } from "./lifecycle-support.ts"
 
-test("isolated native candidate adoption preserves dirty home and publishes its exact review identity", async () => {
+test("isolated native candidate adoption preserves dirty home and lands its exact review identity", async () => {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
   const originalTask = f.repository.get(f.task.id)
@@ -130,17 +130,16 @@ test("isolated native candidate adoption preserves dirty home and publishes its 
     targetBranch: "main",
     projectID: f.runtime.projectID,
   })
-  expect(review.participants.find((participant) => participant.taskID === f.task.id)).toMatchObject(
-    {
-      adoptionQualification: {
-        candidateWorkspace: candidateBefore.workspace,
-        candidateBranch: candidateBefore.branch,
-        descendantCommit: candidateBefore.commit,
-        candidateTree: candidateBefore.tree,
-        candidateIndex: candidateBefore.index,
-      },
-    },
-  )
+  const qualification = review.participants.find(
+    (participant) => participant.taskID === f.task.id,
+  )?.adoptionQualification
+  expect(qualification).toMatchObject({
+    candidateWorkspace: candidateBefore.workspace,
+    candidateBranch: candidateBefore.branch,
+    descendantCommit: candidateBefore.commit,
+    candidateTree: candidateBefore.tree,
+    candidateIndex: candidateBefore.index,
+  })
   expect(review.state).toBe("reported")
   expect(f.store.plan(f.planID)?.state).toBe("accepted")
   expect(await f.host.worktrees()).toContain(candidateBefore.workspace)
@@ -150,6 +149,30 @@ test("isolated native candidate adoption preserves dirty home and publishes its 
     status: git(f.root, ["status", "--porcelain", "--untracked-files=all"]),
     files: workingFileBytes(f.root),
   }).toEqual(homeBefore)
+
+  // After review, the Architect can check out the reviewed branch in the plan home for
+  // legacy landing. The candidate binding is historical, not a fresh checkout requirement.
+  git(directory, ["switch", "--detach", commit])
+  git(f.root, ["restore", "seed.txt"])
+  unlinkSync(join(f.root, "home-untracked.txt"))
+  git(f.root, ["switch", "main"])
+  await f.runtime.command(
+    {
+      requestID: "land-isolated-candidate",
+      planID: f.planID,
+      action: "integrated",
+      artifact: commit,
+      targetBranch: "main",
+      reason: "Land the reviewed isolated candidate",
+    },
+    "owner",
+  )
+  expect(f.store.latestTransition(f.planID, null, "INTEGRATION_RECORDED")).toMatchObject({
+    integrationReviewID: review.id,
+    auditorFinalCommit: commit,
+    adoptionQualifications: [{ taskID: f.task.id, ...qualification }],
+  })
+  expect(await f.host.worktrees()).toContain(candidateBefore.workspace)
 })
 
 test.each(["commit", "tree", "index", "branch", "dirty", "foreign", "unregistered"] as const)(

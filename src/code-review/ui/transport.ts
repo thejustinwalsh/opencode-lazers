@@ -1,4 +1,9 @@
 import { CodeReview } from "../contract.ts"
+import {
+  ReviewFindingsPageSchema,
+  type ReviewFindingsPage,
+  type ReviewFindingsSelection,
+} from "../findings/contract.ts"
 import type {
   CodeReviewComparison,
   CodeReviewHistory,
@@ -24,7 +29,7 @@ import { readFrame } from "../../streams/frame.ts"
 import { base64ToBytes, readWindow, rpcStreamsTransport } from "../../streams/gui.ts"
 import type { StreamsRpc, StreamsTransport } from "../../streams/gui.ts"
 import { streamColumns } from "../../streams/source.ts"
-import { codeReviewFilesRef } from "../../streams/sources/code-review-ref.ts"
+import { codeReviewFilesRef, codeReviewFindingsRef } from "../../streams/sources/code-review-ref.ts"
 import { taskDetailRef } from "../../streams/sources/tasks-ref.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readExactInventoryRow, type ExactInventoryRow } from "./loading/keyed-inventory.ts"
@@ -92,6 +97,7 @@ export type LineageSource = (
 
 /** Everything Review reads. The RPC transport is one implementation; tests use another. */
 export interface ReviewTransport {
+  findings?(request: ReviewFindingsSelection, signal: AbortSignal): Promise<ReviewFindingsPage>
   resolve(request: ResolveRequest, signal: AbortSignal): Promise<CodeReviewComparison>
   history(
     taskID: string,
@@ -220,6 +226,26 @@ export function rpcReviewTransport(input: {
     )
   const scope = { kind: "session" as const, sessionID: input.sessionID }
   const result: ReviewTransport = {
+    async findings(request, signal) {
+      const [row] = await readWindow(streams(signal), codeReviewFindingsRef, {
+        filter: { ...request, sessionID: input.sessionID },
+        order: "comparison_id",
+        window: 1,
+      })
+      const page = ReviewFindingsPageSchema.parse(row?.page)
+      signal.throwIfAborted()
+      if (
+        page.comparisonID !== request.comparisonID ||
+        page.findings.some((fact) =>
+          [fact.location, ...fact.related].some(
+            ({ source }) =>
+              source.projectID !== input.projectID || source.comparisonID !== request.comparisonID,
+          ),
+        )
+      )
+        throw new Error("The server returned findings for a different comparison.")
+      return page
+    },
     async resolve(request, signal) {
       const comparison = await review().resolve(
         { sessionID: input.sessionID, ...request },

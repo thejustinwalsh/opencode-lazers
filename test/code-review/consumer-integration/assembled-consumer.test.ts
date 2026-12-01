@@ -138,6 +138,7 @@ test("registered consumers connect actual target ranges, symbols, sections, disc
   expect(item?.annotations).toHaveLength(2)
   const symbolAnnotations = item!
     .annotations!.map((entry) => entry.metadata)
+    .flatMap((annotation) => ("finding" in annotation ? [] : [annotation]))
     .filter((annotation) => annotation.sectionKind === "symbol")
   expect(symbolAnnotations).toHaveLength(2)
   expect(symbolAnnotations).toEqual(

@@ -22,6 +22,8 @@ const Target = Schema.Struct({
   side: Schema.optional(Side),
   startLine: Schema.optional(Schema.Number),
   endLine: Schema.optional(Schema.Number),
+  startChar: Schema.optional(Schema.Number),
+  endChar: Schema.optional(Schema.Number),
   comparisonID: Schema.optional(Schema.String),
   /** A source link is immutable context; unbound in-app path hints may follow a selected attempt. */
   pinned: Schema.optional(Schema.Boolean),
@@ -37,6 +39,8 @@ const View = Schema.Struct({
   discussionThreadID: Schema.optional(Schema.String),
   /** The file at the top of the code when the reader left. */
   topPath: Schema.optional(Schema.String),
+  /** Session-local, exact revision marks; independent of reviewed comparisons. */
+  readSectionPins: Schema.optional(Schema.String),
   reading: Schema.optional(
     Schema.Struct({
       comparisonID: Schema.String,

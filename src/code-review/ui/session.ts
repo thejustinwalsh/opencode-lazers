@@ -1,8 +1,14 @@
 import type { FileDiffMetadata } from "@pierre/diffs"
 import { batch, createSignal, getOwner, onCleanup } from "solid-js"
 import type { Accessor } from "solid-js"
-import type { CodeReviewComparison, CodeReviewSide } from "../contract.ts"
-import { headSides, joinFiles, readable, sourceIdentity } from "./model/files.ts"
+import type { CodeReviewComparison, CodeReviewSide, CodeReviewSourceIdentity } from "../contract.ts"
+import {
+  headSides,
+  joinFiles,
+  readable,
+  sourceIdentity,
+  unchangedReviewFile,
+} from "./model/files.ts"
 import type { FileRow, ReviewFile } from "./model/files.ts"
 import { readSourceText } from "./model/source-text.ts"
 import type { SourceText } from "./model/source-text.ts"
@@ -15,6 +21,7 @@ import {
   CONTEXT_LINES,
   lineCounts,
   pierreRegions,
+  toContextDiff,
   toLineDiff,
   toPierreDiff,
 } from "./renderer/structural.ts"
@@ -23,6 +30,10 @@ import type { ReviewItem } from "./renderer/code-view.tsx"
 import type { FileAnalysis, ReviewTransport } from "./transport.ts"
 import { loadFileSections, type LoadedSections } from "./sections/loading.ts"
 import { sectionAnnotations } from "./sections/annotations.ts"
+import { sectionItems } from "./renderer/section-items.ts"
+import type { StructuralDiff } from "../structural/contract.ts"
+import { findingAnnotations } from "./findings/annotations.ts"
+import type { ReviewFinding } from "../findings/contract.ts"
 
 export type FileView =
   | { phase: "waiting" }
@@ -327,6 +338,79 @@ export class ReviewSession {
   }
 
   private readonly built = new Map<string, ReviewItem>()
+  private findingsByPath = new Map<string, ReviewFinding[]>()
+
+  async revealFindingSource(source: CodeReviewSourceIdentity, navigation: AbortSignal) {
+    const { comparisonID, path, side, revision } = source
+    const identity = this.comparison.identity
+    const signal = AbortSignal.any([this.signal, navigation])
+    if (
+      identity.comparisonID !== comparisonID ||
+      identity.projectID !== source.projectID ||
+      (side !== "base" && side !== "head") ||
+      !(await this.inventoryReady(signal))
+    )
+      return false
+    const current = this.file(path)
+    if (current) return current[side]?.revision === revision
+    if (identity.mode === "live") return false
+    const [base, head] = await Promise.all([
+      this.transport.fileAt({ comparisonID, side: "base", path }, signal),
+      this.transport.fileAt({ comparisonID, side: "head", path }, signal),
+    ])
+    signal.throwIfAborted()
+    if (
+      base.status !== "present" ||
+      head.status !== "present" ||
+      base.row.status !== "unchanged" ||
+      head.row.status !== "unchanged" ||
+      (side === "base" ? base.row : head.row).object_id !== revision
+    )
+      return false
+    const file = unchangedReviewFile(this.comparison, path, base.row, head.row)
+    if (!file) return false
+    if (!this.file(path))
+      batch(() => {
+        this.setFiles([...this.files(), file])
+        this.setItems([...this.items(), this.placeholderItem(file)])
+      })
+    return true
+  }
+
+  setFindings(findings: readonly ReviewFinding[]) {
+    if (this.signal.aborted) return
+    const grouped = new Map<string, ReviewFinding[]>()
+    for (const finding of findings) {
+      const source = finding.location.source
+      if (source.comparisonID !== this.comparison.identity.comparisonID) continue
+      const path = source.path
+      const group = grouped.get(path) ?? []
+      group.push(finding)
+      grouped.set(path, group)
+    }
+    const previous = this.findingsByPath
+    const changed = new Set([...previous.keys(), ...grouped.keys()])
+    this.findingsByPath = grouped
+    for (const path of changed) {
+      const item = this.built.get(path)
+      if (!item) continue
+      const before = previous.get(path) ?? []
+      const after = grouped.get(path) ?? []
+      if (before.length === after.length && before.every((fact, i) => fact.id === after[i]?.id))
+        continue
+      const updated = this.annotateFindings({ ...item, version: this.nextVersion(path) })
+      this.built.set(path, updated)
+      this.onItem?.(updated)
+    }
+  }
+
+  private annotateFindings(item: ReviewItem): ReviewItem {
+    const sections = (item.annotations ?? []).filter(({ metadata }) => !("finding" in metadata))
+    return {
+      ...item,
+      annotations: [...sections, ...findingAnnotations(this.findingsByPath.get(item.id) ?? [])],
+    }
+  }
 
   /** Latest per-file projections when a renderer mounts after earlier in-place updates. */
   currentItems(): readonly ReviewItem[] {
@@ -471,6 +555,10 @@ export class ReviewSession {
   ) {
     const texts = await this.loadFileTexts(path, file, signal, setView)
     if (!texts || !this.ownsLoad(path, load, signal)) return undefined
+    if (file.status === "unchanged") {
+      this.publishReadyFile(path, texts, undefined, undefined, setView)
+      return undefined
+    }
     this.publishReadyFile(path, texts, undefined, undefined, setView, true)
     this.sourceLoads.get(path)?.resolve()
     const analysis = await this.readAnalysis(path, file, signal)
@@ -573,20 +661,25 @@ export class ReviewSession {
     loadingMetadata = false,
   ) {
     const file = this.file(path)
+    const headPath = file?.headInventory.path || path
+    const basePath = file?.baseInventory.path || path
     const projection = readyFileProjection({
-      headPath: file?.headInventory.path || path,
-      basePath: file?.baseInventory.path || path,
+      headPath,
+      basePath,
       texts,
       matching,
       sections,
+      unchanged: file?.status === "unchanged",
     })
     this.texts.set(path, texts)
-    const item = createSectionAnnotatedItem(
-      path,
-      projection.fileDiff,
-      sections,
-      this.nextVersion(path),
-    )
+    const item = this.annotateFindings({
+      id: path,
+      type: "diff",
+      fileDiff: projection.fileDiff,
+      annotations: sectionAnnotations(sections?.sections ?? [], { path, headPath, basePath }),
+      version: this.nextVersion(path),
+      ...projection.sectionItems,
+    })
     this.built.set(path, item)
     batch(() => {
       setView(
@@ -606,35 +699,47 @@ export function readyFileProjection(input: {
   texts: FileTexts
   matching: FileAnalysis | undefined
   sections: LoadedSections | undefined
+  unchanged?: boolean
 }) {
   const engineDiff = input.matching?.status === "ready" ? input.matching.diff : undefined
   const structural = engineDiff?.engine === "difftastic" && !engineDiff.degraded
-  const fileDiff = engineDiff
-    ? toPierreDiff(engineDiff, input.texts)
-    : toLineDiff(
-        input.headPath,
-        input.basePath !== input.headPath ? input.basePath : undefined,
-        input.texts,
-      )
+  const fileDiff = input.unchanged
+    ? toContextDiff(input.headPath, input.texts)
+    : engineDiff
+      ? toPierreDiff(engineDiff, input.texts)
+      : toLineDiff(
+          input.headPath,
+          input.basePath !== input.headPath ? input.basePath : undefined,
+          input.texts,
+        )
+  const displaySections = structural ? sectionsFor(input.sections, engineDiff, fileDiff) : undefined
+  const views =
+    structural &&
+    input.sections?.state === "ready" &&
+    input.sections.sections.length &&
+    !displaySections
+      ? { ...input.sections, state: "fallback" as const }
+      : input.sections
   return {
     fileDiff,
     structural,
-    view: readyFileView(fileDiff, input.sections, engineDiff?.degraded, input.matching, structural),
+    sectionItems: displaySections,
+    view: readyFileView(fileDiff, views, engineDiff?.degraded, input.matching, structural),
   }
 }
 
-function createSectionAnnotatedItem(
-  path: string,
-  fileDiff: FileDiffMetadata,
+function sectionsFor(
   sections: LoadedSections | undefined,
-  version: number,
-): ReviewItem {
-  return {
-    id: path,
-    type: "diff",
-    fileDiff,
-    annotations: sectionAnnotations(sections?.sections ?? [], path),
-    version,
+  diff: StructuralDiff,
+  file: FileDiffMetadata,
+) {
+  if (!sections) return undefined
+  // A slice is optional; never hide readable source on an inconsistent alignment.
+  try {
+    const slices = sectionItems(diff, file, sections)
+    return slices.length ? { slices } : undefined
+  } catch {
+    return undefined
   }
 }
 

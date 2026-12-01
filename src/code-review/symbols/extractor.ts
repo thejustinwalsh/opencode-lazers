@@ -28,10 +28,12 @@ export function extractSymbols(
   source: string,
   grammar: string,
   indexID: string,
-): InternalSymbolFact[] {
+  includeExportSyntax = false,
+): { facts: InternalSymbolFact[]; exportSyntaxIncomplete?: true } {
   const declarations = declarationsFor(root, grammar)
   const output: InternalSymbolFact[] = []
   const parentIDs = new Map<Declaration, string>()
+  const representedExports = new Set<number>()
   const foldQuotes =
     grammar === "typescript" ||
     grammar === "tsx" ||
@@ -64,13 +66,59 @@ export function extractSymbols(
       assertSymbolCapacity(output)
       const occurrence = recordOccurrence(occurrences, declaration)
       const symbol = symbolFor(declaration, parent, output.length)
-      output.push(factFor(source, declaration, symbol, occurrence, foldQuotes))
+      const fact = factFor(source, declaration, symbol, occurrence, foldQuotes)
+      if (includeExportSyntax && parent === undefined) {
+        const owner = exportOwner(declaration.node)
+        if (owner) {
+          representedExports.add(owner.id)
+          fact.exportSyntax = exportSyntaxFor(owner, declaration.kind)
+        }
+      }
+      output.push(fact)
       parentIDs.set(declaration, symbol.id)
       visit(declaration.children, declaration)
     }
   }
   visit(declarations, undefined)
-  return output
+  return {
+    facts: output,
+    ...(includeExportSyntax &&
+    root.namedChildren.some((node) => missingExportSyntax(node, representedExports))
+      ? { exportSyntaxIncomplete: true }
+      : {}),
+  }
+}
+
+function exportOwner(node: Node): Node | undefined {
+  let owner: Node | null = node
+  while (owner && owner.parent?.type !== "program") owner = owner.parent
+  return owner?.type === "export_statement" ? owner : undefined
+}
+
+function missingExportSyntax(node: Node | null, represented: ReadonlySet<number>): boolean {
+  if (node?.type !== "export_statement") return false
+  const declaration = node.childForFieldName("declaration")
+  const emptyClause = node.namedChildren.some(
+    (child) => child?.type === "export_clause" && child.namedChildCount === 0,
+  )
+  if (!represented.has(node.id)) return !emptyClause
+  // The symbol extractor intentionally models identifier bindings only.
+  return (
+    declaration?.namedChildren.some(
+      (child) =>
+        child?.type === "variable_declarator" &&
+        child.childForFieldName("name")?.type !== "identifier",
+    ) ?? false
+  )
+}
+
+function exportSyntaxFor(
+  owner: Node,
+  kind: Declaration["kind"],
+): NonNullable<InternalSymbolFact["exportSyntax"]> {
+  if (owner.children.some((child) => child?.type === "default")) return "default"
+  if (kind === "export" && owner.children.some((child) => child?.type === "*")) return "star"
+  return "named"
 }
 
 function assertSymbolCapacity(output: readonly InternalSymbolFact[]) {

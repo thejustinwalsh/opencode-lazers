@@ -23,6 +23,7 @@ function harness(
     phase?: "ready" | "failed" | "opaque" | "unavailable"
     comparisonID?: string
     targetComparisonID?: string
+    files?: ReviewFile[]
   } = {},
 ) {
   const selected: unknown[] = []
@@ -40,7 +41,7 @@ function harness(
       },
     },
     file: (path: string) => (path === file.path ? file : undefined),
-    files: () => [file],
+    files: () => input.files ?? [file],
     ensure: async () => ensure(),
     view: () =>
       input.phase === "failed"
@@ -114,5 +115,34 @@ describe("Review navigation application", () => {
     })
     await applyReviewTarget(late.input)
     expect(late.selected).toEqual([])
+  })
+
+  test("resolves a real base side and scrolls only the lines included in a pinned range", async () => {
+    const renamed = {
+      ...file,
+      path: "src/new.ts",
+      headInventory: { ...file.headInventory, path: "src/new.ts" },
+    }
+    const replaced = {
+      ...file,
+      base: null,
+      baseInventory: { ...file.baseInventory, path: "" },
+    }
+    const run = harness({ files: [replaced, renamed] })
+    await applyReviewTarget({
+      ...run.input,
+      target: { ...run.input.target, startChar: 2, endChar: 0 },
+    })
+    expect(run.scrolled).toMatchObject([
+      { id: renamed.path, range: { start: 4, end: 4, side: "deletions" } },
+    ])
+    expect(run.selected[1]).toEqual({
+      path: renamed.path,
+      side: "base",
+      startLine: 4,
+      endLine: 5,
+      startChar: 2,
+      endChar: 0,
+    })
   })
 })
