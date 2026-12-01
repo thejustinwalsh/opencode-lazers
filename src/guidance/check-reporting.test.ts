@@ -43,7 +43,9 @@ test("an unresolved failure ends in investigation and a correction or native que
     "For each failed task, investigate the failed check and correct its cause where possible. Ask through the native question tool only if investigation leaves an unresolved product choice or unavailable access blocking correction; otherwise resume the retained work or replace it and update dependencies.",
   )
   expect(recovery).not.toMatch(/ask.{0,80}before.{0,40}investigat/i)
-  expect(recovery).not.toMatch(/investigat.{0,100}(?:then )?(?:ignore|leave).{0,40}(?:failed check|failure)/i)
+  expect(recovery).not.toMatch(
+    /investigat.{0,100}(?:then )?(?:ignore|leave).{0,40}(?:failed check|failure)/i,
+  )
   expect(recovery).not.toContain("cannot decide leaves through `cancel`")
   expect(flat(runbook("takeover"))).not.toContain("submit` again, or cancel")
 })
