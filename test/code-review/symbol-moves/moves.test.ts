@@ -1,0 +1,250 @@
+import { afterEach, expect, test } from "bun:test"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import {
+  git,
+  makeCodeReviewFixture,
+  type CodeReviewFixture,
+  type CodeReviewFixtureResources,
+} from "../../../src/code-review/analysis/test-fixture.ts"
+import { CodeReviewResolver } from "../../../src/code-review/comparisons/resolver.ts"
+import {
+  setupNativeConsumers,
+  type NativeConsumerResources,
+} from "../consumer-integration/native-consumers.ts"
+
+const resources: CodeReviewFixtureResources = { roots: [], repositories: [] }
+const consumerResources: NativeConsumerResources = { pools: [], streamServices: [] }
+
+afterEach(async () => {
+  for (const service of consumerResources.streamServices.splice(0)) service.dispose()
+  for (const pool of consumerResources.pools.splice(0)) await pool.close()
+  for (const repository of resources.repositories.splice(0)) repository.close()
+  for (const root of resources.roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function updateAttempt(fixture: CodeReviewFixture, base: string, head: string): void {
+  fixture.repository.atomic((db) => {
+    db.query("UPDATE runner_attempts SET base_commit=?,artifact=? WHERE id=?").run(
+      base,
+      head,
+      fixture.secondAttemptID,
+    )
+    db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+      head,
+      fixture.planID,
+      fixture.taskID,
+    )
+    db.query("UPDATE runner_plans SET artifact=? WHERE id=?").run(head, fixture.planID)
+  })
+}
+
+function commitMoveComparison(
+  fixture: CodeReviewFixture,
+  baseFiles: Readonly<Record<string, string>>,
+  headFiles: Readonly<Record<string, string>>,
+): { base: string; head: string } {
+  for (const [path, text] of Object.entries(baseFiles))
+    writeFileSync(join(fixture.projectDirectory, path), text)
+  git(fixture.projectDirectory, "add", "-A")
+  git(fixture.projectDirectory, "commit", "-m", "move comparison base")
+  const base = git(fixture.projectDirectory, "rev-parse", "HEAD")
+
+  for (const path of Object.keys(baseFiles)) rmSync(join(fixture.projectDirectory, path))
+  for (const [path, text] of Object.entries(headFiles))
+    writeFileSync(join(fixture.projectDirectory, path), text)
+  git(fixture.projectDirectory, "add", "-A")
+  git(fixture.projectDirectory, "commit", "-m", "move comparison head")
+  const head = git(fixture.projectDirectory, "rev-parse", "HEAD")
+  updateAttempt(fixture, base, head)
+  return { base, head }
+}
+
+async function registeredSections(
+  fixture: CodeReviewFixture,
+  signal: AbortSignal = new AbortController().signal,
+) {
+  const comparison = await fixture.resolver.resolve(
+    {
+      taskID: fixture.taskID,
+      mode: "attempt",
+      attemptID: fixture.secondAttemptID,
+    } as never,
+    new AbortController().signal,
+  )
+  const { transport } = setupNativeConsumers(fixture, consumerResources)
+  if (!transport.sections) throw new Error("The registered section reader is unavailable")
+  const readSections = transport.sections
+  const sections = (path: string, previousPath?: string) =>
+    readSections(
+      {
+        comparisonID: comparison.identity.comparisonID,
+        path,
+        ...(previousPath === undefined ? {} : { previousPath }),
+      },
+      null,
+      signal,
+    )
+  return { comparison, sections }
+}
+
+test("registered sections expose unique cross-file moves with pinned paths and exact text equality", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const carried = "export function carry() { return 1 }\n"
+  const formatted = "export function style() { return 1 }\n"
+  const changed = "export function changed() { return 1 }\n"
+  const duplicate = "export function repeated() { return 1 }\n"
+  const renamed = "export function before() { return 1 }\n"
+  commitMoveComparison(
+    fixture,
+    {
+      "src/old.mts": carried,
+      "src/old-format.ts": formatted,
+      "src/old-changed.ts": changed,
+      "src/old-one.ts": duplicate,
+      "src/old-two.ts": duplicate,
+      "src/rename-before.ts": renamed,
+    },
+    {
+      "src/new.ts": carried,
+      "src/new-format.ts": "export function style() { /* moved */ return 1 }\n",
+      "src/new-changed.ts": "export function changed() { return 2 }\n",
+      "src/new-duplicate.ts": duplicate,
+      "src/rename-after.ts": "export function after() { return 1 }\n",
+    },
+  )
+  const { sections } = await registeredSections(fixture)
+
+  const moved = await sections("src/new.ts")
+  expect(moved.state).toBe("ready")
+  expect(moved.sections).toContainEqual(
+    expect.objectContaining({
+      kind: "symbol",
+      name: "carry",
+      change: "moved",
+      basePath: "src/old.mts",
+      headPath: "src/new.ts",
+      baseRange: expect.objectContaining({ startLine: 1, endLine: 1 }),
+      headRange: expect.objectContaining({ startLine: 1, endLine: 1 }),
+      identical: true,
+      additions: 0,
+      deletions: 0,
+    }),
+  )
+  expect((await sections("src/old.mts")).sections).toEqual([])
+
+  const formattedMove = (await sections("src/new-format.ts")).sections.find(
+    (section) => section.kind === "symbol" && section.name === "style",
+  )
+  expect(formattedMove).toMatchObject({
+    kind: "symbol",
+    change: "moved",
+    basePath: "src/old-format.ts",
+    headPath: "src/new-format.ts",
+    identical: false,
+  })
+
+  expect((await sections("src/new-changed.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "changed", change: "new" }),
+  )
+  expect((await sections("src/old-changed.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "changed", change: "removed" }),
+  )
+
+  expect((await sections("src/new-duplicate.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "repeated", change: "new" }),
+  )
+  expect((await sections("src/old-one.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "repeated", change: "removed" }),
+  )
+  expect((await sections("src/old-two.ts")).sections).toContainEqual(
+    expect.objectContaining({ kind: "symbol", name: "repeated", change: "removed" }),
+  )
+
+  expect((await sections("src/rename-after.ts", "src/rename-before.ts")).sections).toContainEqual(
+    expect.objectContaining({
+      kind: "symbol",
+      name: "after",
+      change: "renamed",
+      basePath: "src/rename-before.ts",
+      headPath: "src/rename-after.ts",
+    }),
+  )
+})
+
+test("unparseable comparison inputs produce explicit fallback instead of false absence", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const source = "export function carry() { return 1 }\n"
+  commitMoveComparison(
+    fixture,
+    { "src/old.ts": source },
+    {
+      "src/new.ts": source,
+      "src/broken.ts": "export function {",
+    },
+  )
+  const { sections } = await registeredSections(fixture)
+  const page = await sections("src/new.ts")
+  expect(page).toMatchObject({ state: "fallback", sections: [], nextCursor: null })
+
+  const mapped = await sections("src/new.ts", "src/old.ts")
+  expect(mapped).toMatchObject({
+    state: "ready",
+    sections: [
+      expect.objectContaining({
+        kind: "symbol",
+        name: "carry",
+        change: "moved",
+        basePath: "src/old.ts",
+        headPath: "src/new.ts",
+      }),
+    ],
+  })
+})
+
+test("bounded cross-file scans fall back when the changed-source inventory is incomplete", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const baseFiles: Record<string, string> = {
+    "src/old.ts": "export function carry() { return 1 }\n",
+  }
+  const headFiles: Record<string, string> = {
+    "src/new.ts": "export function carry() { return 1 }\n",
+  }
+  for (let index = 0; index < 16; index++) {
+    const path = `src/extra-${index}.ts`
+    baseFiles[path] = `export function extra${index}() { return 0 }\n`
+    headFiles[path] = `export function extra${index}() { return 1 }\n`
+  }
+  commitMoveComparison(fixture, baseFiles, headFiles)
+  const { sections } = await registeredSections(fixture)
+  expect(await sections("src/new.ts")).toMatchObject({
+    state: "fallback",
+    sections: [],
+    nextCursor: null,
+  })
+})
+
+test("cross-file symbol parsing settles on cancellation", async () => {
+  const fixture = makeCodeReviewFixture(resources)
+  const source = "export function carry() { return 1 }\n"
+  commitMoveComparison(fixture, { "src/old.ts": source }, { "src/new.ts": source })
+  const controller = new AbortController()
+  const { sections, comparison } = await registeredSections(fixture, controller.signal)
+  const readSource = CodeReviewResolver.prototype.structuralSourceText
+  CodeReviewResolver.prototype.structuralSourceText = async function (identity, signal) {
+    const text = await readSource.call(this, identity, signal)
+    if (identity.path === "src/old.ts") controller.abort()
+    return text
+  }
+  try {
+    await expect(
+      sections("src/new.ts").then((page) => {
+        if (page.comparison.comparisonID !== comparison.identity.comparisonID)
+          throw new Error("Unexpected comparison result")
+        return page
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" })
+  } finally {
+    CodeReviewResolver.prototype.structuralSourceText = readSource
+  }
+})

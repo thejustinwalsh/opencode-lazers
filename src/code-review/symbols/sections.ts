@@ -6,6 +6,8 @@ import {
   type CodeReviewSection,
   type CodeReviewSymbol,
 } from "./contract.ts"
+import { crossFileMoves, type CrossFileCandidatePair } from "./cross-file-moves.ts"
+import { childrenOf, matchOccurrences, takeRenamedPairs, type ExactPairs } from "./pairing.ts"
 import type { InternalSymbolFact } from "./worker-protocol.ts"
 
 type Side = "base" | "head"
@@ -64,17 +66,6 @@ function ownerByMark(
     owned.set(owner.symbol.id, lines)
   }
   return { owned, outside }
-}
-
-function childrenOf(facts: readonly InternalSymbolFact[]) {
-  const children = new Map<string | null, InternalSymbolFact[]>()
-  for (const fact of facts) {
-    const parent = fact.symbol.parent
-    const list = children.get(parent) ?? []
-    list.push(fact)
-    children.set(parent, list)
-  }
-  return (parent: InternalSymbolFact | undefined) => children.get(parent?.symbol.id ?? null) ?? []
 }
 
 function lineSpan(range: CodeReviewRange): number {
@@ -191,12 +182,7 @@ function identicalSymbols(
   base: InternalSymbolFact | undefined,
   head: InternalSymbolFact | undefined,
 ): boolean {
-  return (
-    base !== undefined &&
-    head !== undefined &&
-    base.symbol.contentHash === head.symbol.contentHash &&
-    base.symbol.textHash === head.symbol.textHash
-  )
+  return base !== undefined && head !== undefined && base.symbol.textHash === head.symbol.textHash
 }
 
 type PairContext = {
@@ -209,12 +195,6 @@ type PairContext = {
   baseChildren: ReturnType<typeof childrenOf>
   headChildren: ReturnType<typeof childrenOf>
   output: CodeReviewSection[]
-}
-
-type ExactPairs = {
-  exact: [InternalSymbolFact, InternalSymbolFact][]
-  remainingBases: InternalSymbolFact[]
-  remainingHeads: InternalSymbolFact[]
 }
 
 function pairOne(
@@ -241,71 +221,6 @@ function pairOne(
   )
 }
 
-function matchOccurrences(
-  bases: readonly InternalSymbolFact[],
-  heads: readonly InternalSymbolFact[],
-  pairedParent: boolean,
-): ExactPairs {
-  const identity = { exact: [], remainingBases: [...bases], remainingHeads: [...heads] }
-  const byContent = pairByKey(identity, pairedParent, (fact) => fact.ownHash)
-  const bySignature = pairByKey(byContent, pairedParent, (fact) => fact.signatureHash)
-  const byOccurrence = pairByOccurrence(bySignature, pairedParent)
-  const order = new Map(heads.map((head, index) => [head, index]))
-  byOccurrence.exact.sort(([, left], [, right]) => order.get(left)! - order.get(right)!)
-  return byOccurrence
-}
-
-function sameDeclaration(
-  base: InternalSymbolFact,
-  head: InternalSymbolFact,
-  pairedParent: boolean,
-): boolean {
-  if (base.symbol.kind !== head.symbol.kind) return false
-  return pairedParent
-    ? base.symbol.name === head.symbol.name
-    : base.symbol.qualifiedName === head.symbol.qualifiedName
-}
-
-function pairByKey(
-  matched: ExactPairs,
-  pairedParent: boolean,
-  keyOf: (fact: InternalSymbolFact) => string | null,
-): ExactPairs {
-  const result: ExactPairs = {
-    exact: [...matched.exact],
-    remainingBases: [...matched.remainingBases],
-    remainingHeads: [...matched.remainingHeads],
-  }
-  for (const head of [...result.remainingHeads]) {
-    const key = keyOf(head)
-    if (key === null) continue
-    const index = result.remainingBases.findIndex(
-      (base) => sameDeclaration(base, head, pairedParent) && keyOf(base) === key,
-    )
-    if (index === -1) continue
-    result.exact.push([result.remainingBases.splice(index, 1)[0]!, head])
-    result.remainingHeads.splice(result.remainingHeads.indexOf(head), 1)
-  }
-  return result
-}
-
-function pairByOccurrence(matched: ExactPairs, pairedParent: boolean): ExactPairs {
-  const result: ExactPairs = {
-    exact: [...matched.exact],
-    remainingBases: [...matched.remainingBases],
-    remainingHeads: [...matched.remainingHeads],
-  }
-  for (const head of [...result.remainingHeads]) {
-    const index = result.remainingBases.findIndex(
-      (base) => sameDeclaration(base, head, pairedParent) && base.occurrence === head.occurrence,
-    )
-    if (index === -1) continue
-    result.exact.push([result.remainingBases.splice(index, 1)[0]!, head])
-    result.remainingHeads.splice(result.remainingHeads.indexOf(head), 1)
-  }
-  return result
-}
-
 function processExactPairs(
   context: PairContext,
   bases: readonly InternalSymbolFact[],
@@ -325,36 +240,8 @@ function processExactPairs(
   }
 }
 
-function renamedPair(
-  base: InternalSymbolFact,
-  head: InternalSymbolFact,
-  remainingBases: readonly InternalSymbolFact[],
-  remainingHeads: readonly InternalSymbolFact[],
-): boolean {
-  const sameShape = (candidate: InternalSymbolFact) =>
-    candidate.symbol.kind === head.symbol.kind &&
-    candidate.shapeHash === head.shapeHash &&
-    candidate.symbol.name !== head.symbol.name
-  const candidates = remainingBases.filter(sameShape)
-  if (candidates.length !== 1 || candidates[0] !== base) return false
-  return (
-    remainingHeads.filter(
-      (candidate) =>
-        candidate.symbol.kind === base.symbol.kind &&
-        candidate.shapeHash === base.shapeHash &&
-        candidate.symbol.name !== base.symbol.name,
-    ).length === 1
-  )
-}
-
 function processRenames(context: PairContext, matched: ExactPairs) {
-  for (const head of [...matched.remainingHeads]) {
-    const base = matched.remainingBases.find((candidate) =>
-      renamedPair(candidate, head, matched.remainingBases, matched.remainingHeads),
-    )
-    if (!base) continue
-    matched.remainingBases.splice(matched.remainingBases.indexOf(base), 1)
-    matched.remainingHeads.splice(matched.remainingHeads.indexOf(head), 1)
+  for (const [base, head] of takeRenamedPairs(matched)) {
     pairOne(context, base, head, "renamed")
     visitPairs(context, context.baseChildren(base), context.headChildren(head), base, head)
   }
@@ -505,13 +392,14 @@ export function deriveChangedSections(input: {
   diff: StructuralDiff
   base: SideFacts
   head: SideFacts
+  crossFileCandidates?: readonly CrossFileCandidatePair[]
 }): CodeReviewSection[] {
   if (input.diff.engine !== "difftastic") return []
   const baseMarks = marksOf(input.diff, "base", input.base.text)
   const headMarks = marksOf(input.diff, "head", input.head.text)
   const baseOwned = ownerByMark(baseMarks, input.base.facts)
   const headOwned = ownerByMark(headMarks, input.head.facts)
-  const symbols = pairFacts({
+  const localSymbols = pairFacts({
     sectionsID: input.sectionsID,
     producerVersion: input.producerVersion,
     base: input.base,
@@ -519,6 +407,33 @@ export function deriveChangedSections(input: {
     baseMarks: baseOwned.owned,
     headMarks: headOwned.owned,
   })
+  const moves = crossFileMoves(input.crossFileCandidates ?? [])
+  const movedBases = new Set(moves.map((move) => `${move.basePath}\0${move.base.symbol.id}`))
+  const movedHeads = new Set(moves.map((move) => `${move.headPath}\0${move.head.symbol.id}`))
+  const symbols = localSymbols.filter((section) => {
+    if (section.kind !== "symbol") return true
+    if (section.change === "removed" && section.baseSymbol && section.basePath)
+      return !movedBases.has(`${section.basePath}\0${section.baseSymbol.id}`)
+    if (section.change === "new" && section.headSymbol && section.headPath)
+      return !movedHeads.has(`${section.headPath}\0${section.headSymbol.id}`)
+    return true
+  })
+  for (const move of moves) {
+    if (move.headPath !== input.head.path) continue
+    symbols.push(
+      sectionFor({
+        sectionsID: input.sectionsID,
+        producerVersion: input.producerVersion,
+        basePath: move.basePath,
+        headPath: move.headPath,
+        base: move.base,
+        head: move.head,
+        change: "moved",
+        additions: 0,
+        deletions: 0,
+      }),
+    )
+  }
   const outside = outsideSections({
     sectionsID: input.sectionsID,
     diff: input.diff,
