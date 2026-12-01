@@ -25,8 +25,7 @@ export function changeDispatchPause(
   if (!validArchitect || ownerSession?.id !== plan.owner)
     throw new Error("Pause controls require the current Architect")
   const canPauseCleanupBlocked =
-    plan.state === "cleanup-blocked" &&
-    (command.action === "pause" || command.action === "unpause")
+    plan.state === "cleanup-blocked" && (command.action === "pause" || command.action === "unpause")
   if (
     (terminalPlanStates.has(plan.state) && !canPauseCleanupBlocked) ||
     ["cancelling", "cleaning"].includes(plan.state)

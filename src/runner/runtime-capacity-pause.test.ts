@@ -136,10 +136,7 @@ test("an owning Architect can pause retained cleanup review across restart witho
     ),
   ).rejects.toThrow("A live Architect session")
   await expect(
-    f.runtime.command(
-      { requestID: "cancel-retained-cleanup", planID, action: "cancel" },
-      "owner",
-    ),
+    f.runtime.command({ requestID: "cancel-retained-cleanup", planID, action: "cancel" }, "owner"),
   ).rejects.toThrow("cancel is not available")
 
   await f.runtime.command(
