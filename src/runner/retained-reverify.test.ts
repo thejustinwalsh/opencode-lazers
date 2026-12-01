@@ -3286,9 +3286,13 @@ test.each(["cancel"] as const)(
     if (!cancelledCheck.receipt) throw new Error("Cancelled check did not retain its actual result")
     const cancelledReceipt = JSON.parse(cancelledCheck.receipt) as RunnerCheckReceipt
     expect(cancelledReceipt.exitCode === 0 && !cancelledReceipt.timedOut).toBe(false)
-    expect(delayed.store.plan(delayed.planID)?.state).toBe(
-      action === "cancel" ? "cancelled" : "blocked",
+    const expectedPlanState = action === "cancel" ? "cancelled" : "blocked"
+    await waitForFixtureCondition(
+      delayed,
+      "retained cancellation plan settlement",
+      () => delayed.store.plan(delayed.planID)?.state === expectedPlanState,
     )
+    expect(delayed.store.plan(delayed.planID)?.state).toBe(expectedPlanState)
     const completionEvents = () =>
       delayed.store
         .activity(delayed.planID, delayed.task.id)

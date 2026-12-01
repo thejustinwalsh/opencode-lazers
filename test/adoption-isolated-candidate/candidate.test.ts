@@ -9,6 +9,7 @@ import { IntegrationReviewParticipantSchema } from "../../src/runner/integration
 type CandidateFixture = {
   root: string
   parent: string
+  candidateParent: string
   attempt: string
   candidate: string
   oldArtifact: string
@@ -27,15 +28,20 @@ afterEach(() => {
       } catch {
         // The checkout may have been deliberately replaced by a foreign repository.
       }
+    if (fixture.candidateParent !== fixture.parent)
+      rmSync(fixture.candidateParent, { recursive: true, force: true })
     rmSync(fixture.parent, { recursive: true, force: true })
     rmSync(fixture.root, { recursive: true, force: true })
   }
 })
 
-function fixture(): CandidateFixture {
+function fixture(outsideCanonicalParent = false): CandidateFixture {
   const root = mkdtempSync(join(tmpdir(), "lazers-adoption-candidate-"))
   const parent = `${realpathSync(root)}.worktrees`
   mkdirSync(parent, { recursive: true })
+  const candidateParent = outsideCanonicalParent
+    ? mkdtempSync(join(tmpdir(), "lazers-native-candidate-"))
+    : parent
   git(root, ["init", "--initial-branch=main"])
   git(root, ["config", "user.name", "candidate-test"])
   git(root, ["config", "user.email", "candidate@example.invalid"])
@@ -44,7 +50,7 @@ function fixture(): CandidateFixture {
   git(root, ["commit", "-m", "base"])
   const oldArtifact = git(root, ["rev-parse", "HEAD"])
   const attempt = join(parent, "attempt")
-  const candidate = join(parent, "candidate")
+  const candidate = join(candidateParent, "candidate")
   git(root, ["worktree", "add", "--detach", attempt, oldArtifact])
   git(root, ["worktree", "add", "--detach", candidate, oldArtifact])
   git(candidate, ["switch", "-c", "reviewed"])
@@ -56,6 +62,7 @@ function fixture(): CandidateFixture {
   const state = {
     root,
     parent,
+    candidateParent,
     attempt,
     candidate,
     oldArtifact,
@@ -85,6 +92,18 @@ function observe(input: CandidateFixture, nativeWorktrees = input.nativeWorktree
 test("captures a registered same-repository isolated checkout with an exact clean binding", async () => {
   const input = fixture()
   expect(await observe(input)).toEqual({
+    directory: realpathSync(input.candidate),
+    branch: "reviewed",
+    commit: input.commit,
+    tree: input.tree,
+    index: input.index,
+  })
+})
+
+test("accepts the registered native checkout path outside the reconstructed project worktree parent", async () => {
+  const input = fixture(true)
+  expect(input.candidateParent).not.toBe(input.parent)
+  expect(await observe(input)).toMatchObject({
     directory: realpathSync(input.candidate),
     branch: "reviewed",
     commit: input.commit,

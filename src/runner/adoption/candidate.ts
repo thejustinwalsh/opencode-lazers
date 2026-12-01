@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises"
-import { isAbsolute, relative, sep } from "node:path"
+import { isAbsolute } from "node:path"
 import { gitAsync } from "../artifacts.ts"
-import { canonicalProjectWorktreeParent, samePhysicalWorkspace } from "../workspace-location.ts"
+import { samePhysicalWorkspace } from "../workspace-location.ts"
 
 export type AdoptionCandidateObservation = {
   directory: string
@@ -23,54 +23,54 @@ type ObserveAdoptionCandidateInput = {
   nativeWorktrees?: readonly string[]
 }
 
-function inside(parent: string, child: string): boolean {
-  const path = relative(parent, child)
-  return Boolean(path && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path))
-}
-
 async function commonGitDirectory(directory: string): Promise<string> {
   return realpath(
     await gitAsync(directory, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
   )
 }
 
-async function nativeCandidateDirectory(input: ObserveAdoptionCandidateInput): Promise<string> {
-  if (!isAbsolute(input.directory))
+async function canonicalCheckout(directory: string): Promise<string> {
+  if (!isAbsolute(directory))
     throw new Error("Native adoption candidate must be an absolute checkout path")
   let requested: string
-  let directory: string
+  let checkout: string
   try {
-    requested = await realpath(input.directory)
-    directory = await realpath(await gitAsync(requested, ["rev-parse", "--show-toplevel"]))
+    requested = await realpath(directory)
+    checkout = await realpath(await gitAsync(requested, ["rev-parse", "--show-toplevel"]))
   } catch (error) {
     throw new Error(`Could not validate native adoption candidate checkout: ${message(error)}`, {
       cause: error,
     })
   }
-  if (directory !== requested)
+  if (checkout !== requested)
     throw new Error("Native adoption candidate must name the checkout root")
+  return checkout
+}
 
-  const projectDirectory = await realpath(input.projectDirectory)
+async function assertSameRepository(directory: string, projectDirectory: string): Promise<void> {
+  const canonicalProjectDirectory = await realpath(projectDirectory)
   const [candidateCommon, projectCommon] = await Promise.all([
     commonGitDirectory(directory),
-    commonGitDirectory(projectDirectory),
+    commonGitDirectory(canonicalProjectDirectory),
   ])
   if (candidateCommon !== projectCommon)
     throw new Error("Candidate checkout belongs to another Git repository")
+}
 
-  const parent = canonicalProjectWorktreeParent(projectDirectory)
-  if (
-    !inside(parent, directory) ||
-    samePhysicalWorkspace(directory, projectDirectory) ||
+function isDistinctCheckout(directory: string, input: ObserveAdoptionCandidateInput): boolean {
+  return !(
+    samePhysicalWorkspace(directory, input.projectDirectory) ||
     samePhysicalWorkspace(directory, input.planWorkspace) ||
     samePhysicalWorkspace(directory, input.attemptWorkspace)
   )
-    throw new Error(
-      "Native adoption candidate must be an isolated checkout under the project worktree parent",
-    )
+}
 
+async function isRegisteredNativeWorktree(
+  directory: string,
+  nativeWorktrees: readonly string[],
+): Promise<boolean> {
   const registered = await Promise.all(
-    (input.nativeWorktrees ?? []).map(async (path) => {
+    nativeWorktrees.map(async (path) => {
       try {
         return await realpath(path)
       } catch {
@@ -78,7 +78,17 @@ async function nativeCandidateDirectory(input: ObserveAdoptionCandidateInput): P
       }
     }),
   )
-  if (!registered.includes(directory))
+  return registered.includes(directory)
+}
+
+async function nativeCandidateDirectory(input: ObserveAdoptionCandidateInput): Promise<string> {
+  const directory = await canonicalCheckout(input.directory)
+  await assertSameRepository(directory, input.projectDirectory)
+  if (!isDistinctCheckout(directory, input))
+    throw new Error(
+      "Native adoption candidate must be isolated from the project and worker checkouts",
+    )
+  if (!(await isRegisteredNativeWorktree(directory, input.nativeWorktrees ?? [])))
     throw new Error("Candidate checkout is not a registered native worktree")
   return directory
 }
