@@ -4204,15 +4204,18 @@ export class RunnerStore {
     })
   }
   latestTransition<T>(planID: string, taskID: string | null, event: string): T | undefined {
+    return this.latestTransitionEntry<T>(planID, taskID, event)?.payload
+  }
+  latestTransitionEntry<T>(planID: string, taskID: string | null, event: string) {
     this.requirePlan(planID)
     const row = this.read((db) =>
       db
-        .query<{ payload: string }, [string, string | null, string]>(
-          `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id IS ? AND event=? ORDER BY id DESC LIMIT 1`,
+        .query<{ id: number; payload: string }, [string, string | null, string]>(
+          `SELECT id,payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id IS ? AND event=? ORDER BY id DESC LIMIT 1`,
         )
         .get(planID, taskID, event),
     )
-    return row ? (JSON.parse(row.payload) as T) : undefined
+    return row ? { id: row.id, payload: JSON.parse(row.payload) as T } : undefined
   }
   latestTransitionVersion(
     planID: string,
