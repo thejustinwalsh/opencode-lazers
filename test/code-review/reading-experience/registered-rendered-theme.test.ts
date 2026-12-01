@@ -6,6 +6,11 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "vite"
 import solid from "vite-plugin-solid"
+import {
+  CodeReview,
+  CodeReviewSectionPageSchema,
+  type CodeReviewSectionPage,
+} from "../../../src/code-review/contract.ts"
 import type { CodeReviewFixtureResources } from "../../../src/code-review/analysis/test-fixture.ts"
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
@@ -251,9 +256,41 @@ async function waitFor<T>(description: string, value: () => T | undefined) {
   throw new Error(`Did not observe ${description}`)
 }
 
-test("a rendered Changes finding opens the exact deleted line from the pinned base", async () => {
+function delayIndexSections(client: ReturnType<typeof setupNativeConsumers>["client"]) {
+  const release = Promise.withResolvers<void>()
+  let withheld:
+    { page: CodeReviewSectionPage; sections: CodeReviewSectionPage["sections"] } | undefined
+  return {
+    withheld: () => withheld,
+    release: () => release.resolve(),
+    client: {
+      rpc(contract: unknown) {
+        const methods = client.rpc(contract)
+        if ((contract as { id: string }).id !== CodeReview.id) return methods
+        return new Proxy(methods as Record<string, (request: unknown) => Promise<unknown>>, {
+          get(target, method: string) {
+            const call = target[method]
+            if (method !== "sections") return call
+            return async (request: { path: string }) => {
+              if (request.path !== "src/index.ts") return call!(request)
+              const page = CodeReviewSectionPageSchema.parse(await call!(request))
+              const sections = page.sections.filter((section) => section.baseRange?.startLine !== 1)
+              withheld = { page, sections }
+              await release.promise
+              return { ...page, sections }
+            }
+          },
+        })
+      },
+    },
+  }
+}
+
+test("a rendered base finding stays selected when late sections omit its line", async () => {
   const { fixture } = await createShippedFindingFixture(resources)
-  const { client } = setupNativeConsumers(fixture, consumers)
+  const { client, withheld, release } = delayIndexSections(
+    setupNativeConsumers(fixture, consumers).client,
+  )
   unbind.push(
     bindHostRuntime(fixture.projectDirectory, {
       reviewFindings: reviewFindingsReader(fixture.resolver),
@@ -323,19 +360,45 @@ test("a rendered Changes finding opens the exact deleted line from the pinned ba
       return dom.document.querySelector(".lz-review-selection-title")
     })
     expect(selected.textContent).toBe("index.ts · line 1 · before")
-    const line = await waitFor("selected Pierre deletion", () => {
-      for (const element of dom.document.querySelectorAll(
-        '[data-lz-review-source-path="src/index.ts"]',
-      )) {
-        const line = element.shadowRoot?.querySelector(
-          '[data-line="1"][data-selected-line][data-line-type="change-deletion"]',
+    const indexItems = () =>
+      dom.document.querySelectorAll('[data-lz-review-source-path="src/index.ts"]')
+    const selectedLine = () =>
+      [...indexItems()]
+        .map((item) =>
+          item.shadowRoot?.querySelector(
+            '[data-line="1"][data-selected-line][data-line-type="change-deletion"]',
+          ),
         )
-        if (line) return line
-      }
-    })
+        .find((row) => row != null)
+    const line = await waitFor("selected Pierre deletion", selectedLine)
     expect(line.textContent).toContain("export const legacy = 1")
+    const { page, sections } = await waitFor("withheld index sections", withheld)
+    expect(page).toMatchObject({ state: "ready", nextCursor: null })
+    expect(sections.length).toBeGreaterThan(0)
+    expect(sections.length).toBeLessThan(page.sections.length)
+    // The jump is instant, but Pierre's pending-target bookkeeping needs three stable frames.
+    for (let frame = 0; frame < 8; frame++)
+      await new Promise<void>((resolve) => dom.requestAnimationFrame(() => resolve()))
+    expect([...indexItems()].some((item) => item.querySelector("[data-lz-full-file]"))).toBe(false)
+    release()
+    const modeButton = () =>
+      [...indexItems()]
+        .map((item) =>
+          item.querySelector<InstanceType<typeof dom.HTMLButtonElement>>(
+            "button[data-lz-full-file]",
+          ),
+        )
+        .find((button) => button != null)
+    const mode = await waitFor("late section projection", modeButton)
+    expect(selectedLine()?.textContent ?? "").toContain("export const legacy = 1")
+    expect(mode.textContent).toBe("Show sections")
+    expect(selected.isConnected).toBe(true)
     expect(removal.isConnected).toBe(true)
+    mode.click()
+    expect(modeButton()?.textContent).toBe("Show full file")
+    expect(selectedLine()).toBeUndefined()
   } finally {
+    release()
     dispose?.()
     dom.happyDOM.abort()
     await rm(outDir, { recursive: true, force: true })

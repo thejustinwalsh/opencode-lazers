@@ -256,20 +256,29 @@ export function ReviewCodeView(props: {
     }
   }
 
-  function updateLayout(edit: () => void) {
+  function updateLayout(edit: (openSelection: CodeViewLineSelection | null) => void) {
     const line = host && view && visibleLine(host, view.getRenderedItems())
     const linePath = line && pathFor(line.itemID)
     const original = view?.getSelectedLines()
     const selection = canonicalSelection(original ?? null)
     const pending = pendingTarget
     const targetPath = pending && "id" in pending ? pathFor(pending.id) : undefined
-    edit()
+    edit(original && openItem(original.id) ? selection : null)
     reconcileLayoutSelection(original, selection)
     if (pending) return restorePendingTarget(pending, targetPath)
     // Pierre preserves a still-visible item/line itself. Translate only when
     // the original row no longer exists in this projection.
     if (line && linePath && !openItem(line.itemID) && projected.has(linePath))
       restoreLine(line, linePath)
+  }
+
+  function replaceProjection(item: ReviewItem, selection: CodeViewLineSelection | null) {
+    currentItems.set(item.id, item)
+    if (selection?.id !== item.id || !item.slices?.length || fullFiles.has(item.id)) return
+    const { start, end, side, endSide } = selection.range
+    // Late sections may omit a source range the reader already selected. Keep
+    // its full-file rows until the reader explicitly chooses section mode.
+    if ((endSide && endSide !== side) || !sliceAt(item.id, side, start, end)) fullFiles.add(item.id)
   }
 
   function reconcileLayoutSelection(
@@ -593,7 +602,7 @@ export function ReviewCodeView(props: {
           return
         }
         if (prior?.slices?.length || item.slices?.length) {
-          updateLayout(() => currentItems.set(item.id, item))
+          updateLayout((selection) => replaceProjection(item, selection))
           return
         }
         currentItems.set(item.id, item)
