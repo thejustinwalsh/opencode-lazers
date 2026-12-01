@@ -1,4 +1,5 @@
 import type { TaskRepository } from "../storage.ts"
+import type { Database } from "bun:sqlite"
 import {
   ModelPriceSourcePolicySchema,
   type ModelPriceSourcePolicy,
@@ -37,6 +38,28 @@ export async function refreshModelPriceSourcePolicyFor(projectDirectory: string)
   const producer = producers().get(projectDirectory)?.at(-1)
   if (!producer) throw new Error("Model price-source settings are unavailable")
   await producer.refresh()
+}
+
+/** Last recorded order only. This does not establish access to any live provider. */
+export function storedModelPriceSourcePolicy(db: Database, projectDirectory: string) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name=? AND type='table'").get(TABLE))
+    return undefined
+  const row = db
+    .query<{ revision: number; sources: string }, [string]>(
+      `SELECT revision,sources FROM ${TABLE} WHERE project_directory=?`,
+    )
+    .get(projectDirectory)
+  if (!row) return undefined
+  try {
+    return ModelPriceSourcePolicySchema.parse({
+      schemaVersion: 1,
+      revision: row.revision,
+      sources: JSON.parse(row.sources),
+      fallback: "whole-model",
+    })
+  } catch {
+    return undefined
+  }
 }
 
 /** A privacy-safe, project-local row the Models policy stream can read. */

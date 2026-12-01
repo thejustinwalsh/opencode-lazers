@@ -10,6 +10,8 @@ import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import captured from "../../test/models-identity/fixtures/captured-20261103.json" with { type: "json" }
 import { TaskRepository } from "../storage.ts"
+import { acquireCore } from "../core/registry.ts"
+import { registerProject } from "../project-key.ts"
 import { registerModelTools } from "./tools.ts"
 import type { ModelEvidenceFetcher } from "./source-refresh.ts"
 import { ModelEvidenceReadStore, ModelEvidenceStore } from "./source-store.ts"
@@ -960,6 +962,70 @@ test("registered tool and Desktop RPC share exact persisted mappings after setup
       mapping: { subjectKind: "native-agent", route: null, revision: 2 },
     })
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("operator settings require the exact registered live checkout and no native session", async () => {
+  const root = directory()
+  const path = join(root, "tasks.sqlite")
+  const repository = new TaskRepository(path, root)
+  const { key } = await registerProject(repository, {
+    directory: root,
+    opencodeProjectID: projectID,
+  })
+  const live = acquireCore({
+    key: `models-operator:${path}`,
+    projectDirectory: root,
+    databasePath: path,
+    directory: root,
+    ctx: {},
+    create: () => ({ core: {}, dispose: () => {} }),
+  })
+  const harness = await register(repository, {
+    denied: () => true,
+    locationDirectory: root,
+    live: true,
+  })
+  harness.setActor(null)
+  const operator = { kind: "project", key, directory: root }
+  const methods = harness.methods()
+  const update = {
+    target: { scope: "project" },
+    persona: "ui",
+    expectedRevision: 0,
+    route: { providerID: "openai", id: "fixture-model", variant: "high" },
+  }
+  try {
+    expect(
+      await rejects(
+        methods.configure({ operator: { ...operator, directory: `${root}/other` }, ...update }),
+      ),
+    ).toMatchObject({ type: "not_written", data: { reason: "authorization" } })
+    expect(
+      await rejects(methods.configure({ operator, sessionID: "ses-native", ...update })),
+    ).toMatchObject({ type: "not_written", data: { reason: "validation" } })
+    expect(await Effect.runPromise(methods.configure({ operator, ...update }))).toMatchObject({
+      status: "updated",
+      mapping: { route: update.route, revision: 1 },
+    })
+    expect(await Effect.runPromise(methods.configure({ operator, ...update }))).toMatchObject({
+      status: "conflict",
+      currentRevision: 1,
+    })
+    expect(await Effect.runPromise(methods.priceSources({ operator }))).toMatchObject({
+      policy: { revision: 0 },
+    })
+    expect(harness.permissionCalls).toEqual([])
+    await live.release()
+    expect(await rejects(methods.configure({ operator, ...update }))).toMatchObject({
+      type: "not_written",
+      data: { reason: "authorization" },
+    })
+  } finally {
+    await live.release()
+    await harness.close()
+    repository.close()
     rmSync(root, { recursive: true, force: true })
   }
 })

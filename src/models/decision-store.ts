@@ -114,6 +114,7 @@ export const decisionViewKey = (request: DecisionViewRequest) =>
     request.filters.period.to,
     request.basis,
     request.taskID,
+    ...(request.projects ? [request.projects] : []),
   ])
 
 export type StoredView = {

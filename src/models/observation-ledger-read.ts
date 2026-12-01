@@ -135,6 +135,7 @@ export type ObservationLedgerDecisionAttempt = {
 
 export type ObservationLedgerDecisionTask = {
   taskID: string
+  projectDirectory?: string
   taskReference: string | null
   createdAt: string
   submittedStatus: string | null

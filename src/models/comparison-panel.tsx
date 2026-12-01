@@ -4,6 +4,11 @@ import { Show } from "solid-js"
 import type { TaskTrajectoryOpener } from "../tasks/panel.tsx"
 import { registerModelsPanel } from "./registration.ts"
 import { createModelsController } from "./models-controller.ts"
+import { createModelsSessionBinding } from "./models-session-binding.ts"
+import {
+  createDashboardModelsBinding,
+  type DashboardModelsOptions,
+} from "./models-dashboard-binding.ts"
 import type { ModelsController } from "./models-controller.ts"
 import { CompareView } from "./compare-view.tsx"
 import { AssignmentsView } from "./assignments-view.tsx"
@@ -80,24 +85,40 @@ function PanelHeader(props: { ctl: ModelsController }) {
             </span>
           }
         >
-          <Show when={pricesAsOf()}>
-            {(label) => (
-              <Ui.Tooltip
-                value={
-                  <div>
-                    <div>{label().text}</div>
-                    <Show when={label().stale}>{(stale) => <div>{stale()}</div>}</Show>
-                  </div>
-                }
+          <Show
+            when={visible()?.decisionContext?.projectPricing}
+            fallback={
+              <Show when={pricesAsOf()}>
+                {(label) => (
+                  <Ui.Tooltip
+                    value={
+                      <div>
+                        <div>{label().text}</div>
+                        <Show when={label().stale}>{(stale) => <div>{stale()}</div>}</Show>
+                      </div>
+                    }
+                  >
+                    <span
+                      class="lazers-models-prices"
+                      data-stale={label().stale ? "" : undefined}
+                      tabIndex={0}
+                    >
+                      Prices {label().timestamp}
+                    </span>
+                  </Ui.Tooltip>
+                )}
+              </Show>
+            }
+          >
+            {(projects) => (
+              <span
+                class="lazers-models-prices"
+                title="Observed costs use each checkout’s current price policy. Missing prices are not estimated."
               >
-                <span
-                  class="lazers-models-prices"
-                  data-stale={label().stale ? "" : undefined}
-                  tabIndex={0}
-                >
-                  Prices {label().timestamp}
-                </span>
-              </Ui.Tooltip>
+                Per-project prices ·{" "}
+                {projects().filter((project) => project.index?.pins.length).length}/
+                {projects().length} quoted
+              </span>
             )}
           </Show>
         </Show>
@@ -201,7 +222,7 @@ function SessionModelPanel(
     openAgentSettings?: (session: PanelProps["session"], agentID: string) => void
   },
 ) {
-  const ctl = createModelsController(props)
+  const ctl = createModelsController({ ctx: props.ctx, binding: createModelsSessionBinding(props) })
   return (
     <ModelsSurface
       ctl={ctl}
@@ -210,9 +231,23 @@ function SessionModelPanel(
   )
 }
 
-/** The full Models composition; its host supplies a controller and navigation binding. */
+/** Complete Models UI for a Dashboard host; it supplies explicit scope and stable preferences. */
 // fallow-ignore-next-line unused-export -- consumed by LZ333
-export function ModelsSurface(props: {
+export function DashboardModelsPanel(
+  props: DashboardModelsOptions & {
+    ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">
+    openAgentSettings?: (agentID: string) => void
+  },
+) {
+  const ctl = createModelsController({
+    ctx: props.ctx,
+    binding: createDashboardModelsBinding(props),
+  })
+  return <ModelsSurface ctl={ctl} openAgentSettings={props.openAgentSettings} />
+}
+
+/** The full Models composition; its host supplies a controller and navigation binding. */
+function ModelsSurface(props: {
   ctl: ModelsController
   openAgentSettings?: (agentID: string) => void
 }) {

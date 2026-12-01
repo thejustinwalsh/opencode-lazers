@@ -4,9 +4,14 @@ import { createMemo } from "solid-js"
 import { resolvePanelProject } from "../panel-project.ts"
 import { modelsInitialPreference as initial } from "./panel-shared.ts"
 import type { ModelsContext, ModelsPreference } from "./panel-shared.ts"
+import type { ModelsBinding } from "./models-binding.ts"
+import type { TaskTrajectoryOpener } from "../tasks/panel.tsx"
+import { createModelsSessionConnection } from "./models-session-connection.ts"
 
 /** Native session ownership and preferences remain separate from the shared Models views. */
-export function createModelsSessionBinding(props: PanelProps & { ctx: ModelsContext }) {
+export function createModelsSessionBinding(
+  props: PanelProps & { ctx: ModelsContext; openTrajectory: TaskTrajectoryOpener },
+): ModelsBinding {
   const frame = usePanel()
   const locationRequest = createMemo(
     () => {
@@ -57,5 +62,14 @@ export function createModelsSessionBinding(props: PanelProps & { ctx: ModelsCont
       draft.projects[value.project] = { ...(draft.projects[value.project] ?? initial), ...change }
     })
   }
-  return { current, prefs, save }
+  return {
+    current,
+    prefs,
+    save,
+    ready: () => props.ctx.stores.modelsView(props.session).ready(),
+    connected: () => props.session.server.connected,
+    open: (source, signal) =>
+      createModelsSessionConnection(source, prefs, signal, () => props.session.server.connected),
+    openTrajectory: (target) => props.openTrajectory(props.session, target),
+  }
 }

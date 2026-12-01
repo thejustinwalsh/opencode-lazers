@@ -15,6 +15,18 @@ import {
 } from "./price-source-settings.ts"
 
 const SessionID = z.string().min(1).max(200)
+const OperatorProject = z.strictObject({
+  kind: z.literal("project"),
+  key: z.string().min(1),
+  directory: z.string().min(1),
+})
+
+function modelCaller<S extends z.ZodRawShape>(shape: S) {
+  return z.union([
+    z.strictObject({ ...shape, sessionID: SessionID }),
+    z.strictObject({ ...shape, operator: OperatorProject }),
+  ])
+}
 
 export const ModelSettingsInputSchema = z.strictObject({
   taskID: z.uuid().optional(),
@@ -23,21 +35,16 @@ export const ModelSettingsInputSchema = z.strictObject({
 })
 export type ModelSettingsInput = z.infer<typeof ModelSettingsInputSchema>
 
-export const ModelConfigureRPCInputSchema = z.strictObject({
-  sessionID: SessionID,
-  ...ModelMappingUpdateSchema.shape,
-})
+export const ModelConfigureRPCInputSchema = modelCaller(ModelMappingUpdateSchema.shape)
 
-export const ModelSourceRefreshRPCInputSchema = z.strictObject({
-  sessionID: SessionID,
+export const ModelSourceRefreshRPCInputSchema = modelCaller({
   /** The refresh button: fetch every source now, whatever its age. */
   force: z.boolean().optional(),
 })
-export const ModelPriceSourceSettingsRPCInputSchema = z.strictObject({ sessionID: SessionID })
-export const ModelPriceSourceConfigureRPCInputSchema = z.strictObject({
-  sessionID: SessionID,
-  ...ModelPriceSourceUpdateSchema.shape,
-})
+export const ModelPriceSourceSettingsRPCInputSchema = modelCaller({})
+export const ModelPriceSourceConfigureRPCInputSchema = modelCaller(
+  ModelPriceSourceUpdateSchema.shape,
+)
 
 const ModelPersonaSettingsSchema = z.strictObject({
   /** A worker persona, or an agent id: both are routes in the one mapping store. */
