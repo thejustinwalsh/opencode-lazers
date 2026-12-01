@@ -34,6 +34,7 @@ export function fixture(
     combinedCommand?: string
     committedFiles?: Record<string, string>
     retainedDependencyInstaller?: RetainedDependencyInstaller
+    allowUnsettledActivityShutdown?: boolean
   } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "lazers-adopt-descendant-"))
@@ -457,7 +458,11 @@ export function fixture(
       guardAdoptionWrites(f.runtime)
     },
     async reopen(verificationTimeoutDefaults = options.verificationTimeoutDefaults) {
-      await f.runtime.stop()
+      try {
+        await f.runtime.stop()
+      } catch (error) {
+        if (!options.allowUnsettledActivityShutdown) throw error
+      }
       f.repository.close()
       f.repository = new TaskRepository(repositoryPath, root)
       f.store = new RunnerStore(f.repository)
@@ -476,7 +481,11 @@ export function fixture(
     // A failed assertion can skip a test's explicit release while a tick is waiting on it.
     observationGate?.resolve(null)
     observationGate = undefined
-    await f.runtime.stop()
+    try {
+      await f.runtime.stop()
+    } catch (error) {
+      if (!options.allowUnsettledActivityShutdown) throw error
+    }
     try {
       for (const directory of await host.worktrees())
         if (

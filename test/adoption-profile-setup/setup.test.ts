@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checkEnvironment } from "../../src/runner/checks.ts"
+import { fingerprint } from "../../src/identity.ts"
 import {
   runProfileInstall,
+  RetainedSetupProcessTreeUncertainError,
   type RetainedCheckProfile,
 } from "../../src/runner/retained-verification/isolation.ts"
 import {
@@ -26,6 +28,10 @@ import {
 } from "../adoption-isolated-candidate/lifecycle-support.ts"
 import { git } from "../../src/runner/artifacts.ts"
 import { waitForAdoptionCondition } from "../adoption-isolated-candidate/lifecycle-support.ts"
+import {
+  verificationActivity,
+  verificationActivityKey,
+} from "../../src/runner/verification-activities.ts"
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "lazers-adoption-profile-"))
@@ -218,6 +224,23 @@ test("setup receipt matching binds success to exact output, workspace and artifa
     }
     expect(setupReceiptMatches(binding)).toBe(true)
     expect(setupReceiptMatches({ ...binding, artifact: "other" })).toBe(false)
+  } finally {
+    rmSync(f.root, { recursive: true, force: true })
+  }
+})
+
+test("dependency witness excludes unrelated cache trees but detects relevant nested output changes", () => {
+  const f = fixture()
+  try {
+    const baseline = profileDependencyOutputIdentity(f.root)
+    mkdirSync(join(f.root, ".cache", "bundler", "node_modules"), { recursive: true })
+    writeFileSync(join(f.root, ".cache", "bundler", "node_modules", "noise.js"), "ignored")
+    expect(profileDependencyOutputIdentity(f.root)).toBe(baseline)
+    mkdirSync(join(f.root, "website", "node_modules", "nested-fixture"), { recursive: true })
+    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "resolved")
+    const installed = profileDependencyOutputIdentity(f.root)
+    writeFileSync(join(f.root, "website", "node_modules", "nested-fixture", "index.js"), "tampered")
+    expect(profileDependencyOutputIdentity(f.root)).not.toBe(installed)
   } finally {
     rmSync(f.root, { recursive: true, force: true })
   }
@@ -439,6 +462,115 @@ test("cancelling during owned setup waits for settlement and never starts author
     await f.runtime.stop()
   }
 })
+
+for (const cancelled of [false, true]) {
+  test(`TaskRuntime preserves adoption workspace after ${cancelled ? "cancelled" : "failed"} uncertain setup, including reopen`, async () => {
+    let installAttempts = 0
+    let releaseFailure!: () => void
+    const failureGate = new Promise<void>((resolve) => (releaseFailure = resolve))
+    const f = adoptionFixture("failed-task", undefined, {
+      manualTicks: true,
+      allowUnsettledActivityShutdown: true,
+      committedFiles: nestedFiles,
+      taskCommand: 'test "$(cat result.txt)" = good && bun run website/check.cjs',
+      combinedCommand: "bun run website/check.cjs",
+      retainedDependencyInstaller: async (input) => {
+        installAttempts++
+        if (cancelled) {
+          await new Promise<void>((_, reject) => {
+            const abort = () =>
+              reject(
+                new RetainedSetupProcessTreeUncertainError(
+                  "installer process tree could not be observed",
+                ),
+              )
+            if (input.signal.aborted) abort()
+            else input.signal.addEventListener("abort", abort, { once: true })
+          })
+        }
+        await failureGate
+        throw new RetainedSetupProcessTreeUncertainError(
+          "installer process tree could not be observed",
+        )
+      },
+    })
+    try {
+      const { node, attempt } = await strand(f)
+      const candidate = await isolatedCandidate(f, node.artifact!)
+      await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
+      const adoption = (await f.runtime.command(
+        {
+          ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+          candidateWorkspace: candidate.directory,
+        },
+        "owner",
+      )) as { adoptionID: string }
+      await waitForAdoptionCondition(
+        f,
+        adoption.adoptionID,
+        "uncertain installer started",
+        () => installAttempts === 1,
+      )
+      if (cancelled) {
+        await f.runtime.command(
+          {
+            action: "cancel",
+            requestID: "cancel-uncertain-setup",
+            planID: f.planID,
+            reason: "stop during uncertain setup",
+          },
+          "owner",
+        )
+      } else releaseFailure()
+      await waitForAdoptionCondition(f, adoption.adoptionID, "uncertain setup held", () =>
+        f.store
+          .effects(f.planID)
+          .some(
+            (effect) => effect.kind === "adoption-profile-setup" && effect.state === "uncertain",
+          ),
+      )
+      const row = f.store.adoption(adoption.adoptionID)!
+      const workspace = row.task_workspace!
+      expect(existsSync(workspace)).toBe(true)
+      expect(
+        f.store
+          .effects(f.planID)
+          .filter((effect) => effect.kind === "adoption-profile-setup")
+          .map((effect) => effect.state),
+      ).toEqual(["uncertain"])
+      const setupEffect = f.store
+        .effects(f.planID)
+        .find((effect) => effect.kind === "adoption-profile-setup")!
+      const activityIdentity = {
+        effectID: setupEffect.id,
+        payload: setupEffect.payload,
+      }
+      expect(
+        verificationActivity(
+          verificationActivityKey(f.repository.path, setupEffect.id),
+          fingerprint(activityIdentity),
+        )?.summary,
+      ).toMatchObject({
+        settlementProblem: expect.stringContaining("installer process tree could not be observed"),
+      })
+      expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+      expect(installAttempts).toBe(1)
+      await f.reopen()
+      await waitForAdoptionCondition(f, adoption.adoptionID, "reopened uncertainty retained", () =>
+        f.store
+          .effects(f.planID)
+          .some(
+            (effect) => effect.kind === "adoption-profile-setup" && effect.state === "uncertain",
+          ),
+      )
+      expect(existsSync(workspace)).toBe(true)
+      expect(f.store.adoptionChecks(adoption.adoptionID, "task")).toHaveLength(0)
+      expect(installAttempts).toBe(1)
+    } finally {
+      releaseFailure()
+    }
+  })
+}
 
 test("TaskRuntime retries a settled partial install without replacing its failed setup receipt", async () => {
   let installAttempts = 0

@@ -12,6 +12,7 @@ import type {
   RetainedCheckProfile,
   RetainedDependencyInstaller,
 } from "../retained-verification/isolation.ts"
+import { RetainedSetupProcessTreeUncertainError } from "../retained-verification/isolation.ts"
 import {
   profileDependencyOutputIdentity,
   runProvenProfileInstalls,
@@ -42,6 +43,21 @@ type SetupRuntime = {
 }
 
 type TaskRuntimeStore = import("../runtime.ts").TaskRuntime["store"]
+const setupOutputWitnesses = new WeakMap<object, Map<string, string>>()
+
+function setupOutputWitness(runtime: SetupRuntime, effectID: string, workspace: string): string {
+  let witnesses = setupOutputWitnesses.get(runtime)
+  if (!witnesses) {
+    witnesses = new Map()
+    setupOutputWitnesses.set(runtime, witnesses)
+  }
+  let identity = witnesses.get(effectID)
+  if (!identity) {
+    identity = profileDependencyOutputIdentity(workspace)
+    witnesses.set(effectID, identity)
+  }
+  return identity
+}
 
 type SetupInput = {
   runtime: SetupRuntime
@@ -110,6 +126,7 @@ function matchingSetupEffect(
 export function setupReceiptMatches(input: {
   check: RunnerCheckReceipt
   outputIdentity: string
+  currentOutputIdentity?: string
   identity: string
   checkID: string
   command: string
@@ -118,7 +135,8 @@ export function setupReceiptMatches(input: {
 }): boolean {
   const { check } = input
   return (
-    input.outputIdentity === profileDependencyOutputIdentity(input.workspace) &&
+    input.outputIdentity ===
+      (input.currentOutputIdentity ?? profileDependencyOutputIdentity(input.workspace)) &&
     check.id === input.checkID &&
     check.command === input.command &&
     check.cwd === input.workspace &&
@@ -130,6 +148,7 @@ export function setupReceiptMatches(input: {
 }
 
 function completedSetupMatches(
+  runtime: SetupRuntime,
   effect: EffectRow,
   descriptor: ReturnType<typeof setupDescriptor>,
   workspace: string,
@@ -141,11 +160,13 @@ function completedSetupMatches(
       setupOutputIdentity?: string
     }
     const check = envelope.check
+    const currentOutputIdentity = setupOutputWitness(runtime, effect.id, workspace)
     return Boolean(
       check &&
       setupReceiptMatches({
         check,
         outputIdentity: envelope.setupOutputIdentity ?? check.stdout,
+        currentOutputIdentity,
         identity: descriptor.identity,
         checkID: descriptor.check.id,
         command: descriptor.check.command,
@@ -216,7 +237,7 @@ function startSetupActivity(
         })
         if (signal.aborted || !input.isLive())
           throw new Error("Adoption profile setup was cancelled")
-        const setupOutputIdentity = profileDependencyOutputIdentity(workspace)
+        const setupOutputIdentity = setupOutputWitness(runtime, effect.id, workspace)
         const receipt: RunnerCheckReceipt = {
           ...receiptBase,
           endedAt: Date.now(),
@@ -229,14 +250,19 @@ function startSetupActivity(
         runtime.receipt(effect, { check: receipt, setupOutputIdentity }, fence)
         return receipt
       } catch (error) {
-        if (!signal.aborted) failSetup(input, effect, error, fence)
+        const ownershipUncertain = error instanceof RetainedSetupProcessTreeUncertainError
+        if (!signal.aborted && !ownershipUncertain) failSetup(input, effect, error, fence)
         return {
           ...receiptBase,
           endedAt: Date.now(),
           exitCode: null,
           timedOut: false,
-          aborted: true,
-          stopCause: "cancelled",
+          ...(signal.aborted ? { aborted: true, stopCause: "cancelled" as const } : {}),
+          processCleanup: {
+            state: ownershipUncertain ? "uncertain" : "settled",
+            capability: "process-group",
+            detail: errorText(error),
+          },
           stdout: "",
           stderr: errorText(error),
         }
@@ -278,7 +304,7 @@ export async function prepareAdoptionProfile(
   const descriptor = setupDescriptor(input, profile, revisionID)
   const prior = matchingSetupEffect(input.runtime, input.plan.id, descriptor.identity)
   if (prior?.state === "completed") {
-    if (completedSetupMatches(prior, descriptor, input.workspace, input.artifact))
+    if (completedSetupMatches(input.runtime, prior, descriptor, input.workspace, input.artifact))
       return { profile, revisionID }
     input.hold(
       `Adoption ${input.phase} profile setup output changed; preserve ${input.workspace}`,

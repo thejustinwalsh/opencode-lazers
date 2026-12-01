@@ -181,9 +181,14 @@ export class EffectReconciliation {
     const activityIdentity = { effectID: effect.id, payload: effect.payload }
     const activity = this.checkActivity(effect.id, activityIdentity)
 
+    const summary = activity?.summary as { settlementProblem?: string } | undefined
+    if (activity?.state === "completed" && summary?.settlementProblem !== undefined) {
+      // Keep the durable effect uncertain. A typed installer-tree failure is not a retryable
+      // setup failure and cannot authorize workspace cleanup.
+      return false
+    }
     // A settled, cancelled installer may have left partial dependencies. Record that run as
     // failed, then let adoption create a fresh effect; never replay over a live/unknown writer.
-    const summary = activity?.summary as { settlementProblem?: string } | undefined
     if (activity?.state === "completed" && summary && summary.settlementProblem === undefined) {
       this.store.fenced(this.owner, fence, (db) => {
         const changed = db

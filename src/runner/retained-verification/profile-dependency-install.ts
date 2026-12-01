@@ -1,6 +1,7 @@
-import { lstatSync, readlinkSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, readlinkSync, readdirSync } from "node:fs"
 import type { Stats } from "node:fs"
-import { join, relative } from "node:path"
+import { dirname, join, relative } from "node:path"
+import { spawnSync } from "node:child_process"
 import { fingerprint } from "../../identity.ts"
 import { stageCandidateDependencies } from "./dependency-staging.ts"
 import type { RetainedCheckProfile, RetainedDependencyInstaller } from "./isolation.ts"
@@ -81,7 +82,7 @@ export async function runProvenProfileInstalls(input: {
 
 /** A small witness that profile-created dependency outputs still exist in this exact checkout. */
 export function profileDependencyOutputIdentity(workspace: string): string {
-  const outputs = sourceDirectories(workspace).flatMap((directory) => {
+  const outputs = packageDirectories(workspace).flatMap((directory) => {
     const dependencies = join(directory, "node_modules")
     try {
       return dependencyTreeIdentity(dependencies, workspace)
@@ -103,18 +104,32 @@ type DependencyEntryIdentity = {
   target?: string
 }
 
-function sourceDirectories(workspace: string): string[] {
-  const directories = [workspace]
-  const result: string[] = []
-  while (directories.length) {
-    const directory = directories.pop()!
-    result.push(directory)
+function packageDirectories(workspace: string): string[] {
+  if (!existsSync(join(workspace, ".git"))) return untrackedPackageDirectories(workspace)
+  const result = spawnSync("git", ["-C", workspace, "ls-files", "-z", "--", "*package.json"], {
+    encoding: "buffer",
+  })
+  if (result.status !== 0) return untrackedPackageDirectories(workspace)
+  const paths = result.stdout
+    .toString()
+    .split("\0")
+    .filter((path) => path.endsWith("/package.json") || path === "package.json")
+  return [...new Set([workspace, ...paths.map((path) => join(workspace, dirname(path)))])]
+}
+
+function untrackedPackageDirectories(workspace: string): string[] {
+  const excluded = new Set([".git", ".cache", "build", "dist", "target", "node_modules"])
+  const pending = [workspace]
+  const result = [workspace]
+  while (pending.length) {
+    const directory = pending.pop()!
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules")
-        directories.push(join(directory, entry.name))
+      if (entry.isDirectory() && !excluded.has(entry.name))
+        pending.push(join(directory, entry.name))
+      if (entry.isFile() && entry.name === "package.json") result.push(directory)
     }
   }
-  return result
+  return [...new Set(result)]
 }
 
 function dependencyTreeIdentity(root: string, workspace: string): DependencyEntryIdentity[] {
