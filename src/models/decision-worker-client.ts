@@ -13,7 +13,8 @@ import type {
 export type ThreadedDecisionWorkerOptions = {
   path: string
   /** The OpenCode-owned price inputs; the worker reads all evidence itself. */
-  readPriceInputs(signal?: AbortSignal): Promise<PriceInputs>
+  readPriceInputs(signal?: AbortSignal, projectDirectory?: string): Promise<PriceInputs>
+  projectDirectory?: string
   workerURL?: URL
   /** How often the worker re-checks a recently read snapshot; tests shorten it. */
   warmIntervalMs?: number
@@ -88,7 +89,7 @@ export function createThreadedDecisionWorker(
     const reply = (message: WorkerRequest) => created.postMessage(message)
     created.on("message", (message: WorkerResponse) => {
       if (message.type === "price") {
-        options.readPriceInputs(pending.get(message.callID)?.controller.signal).then(
+        options.readPriceInputs(pending.get(message.callID)?.controller.signal, message.projectDirectory).then(
           (inputs) => reply({ type: "price", requestID: message.requestID, inputs }),
           (error: unknown) =>
             reply({

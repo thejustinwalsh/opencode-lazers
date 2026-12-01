@@ -43,7 +43,7 @@ let priceSeq = 0
 /** One price-input request per call: identity and state reads of the same call share it. */
 const inputsBySignal = new WeakMap<AbortSignal, Promise<PriceInputs>>()
 
-const requestInputs = (signal?: AbortSignal) => {
+const requestInputs = (projectDirectory: string, signal?: AbortSignal) => {
   signal?.throwIfAborted()
   const cached = signal ? inputsBySignal.get(signal) : undefined
   if (cached) return cached
@@ -62,6 +62,7 @@ const requestInputs = (signal?: AbortSignal) => {
       type: "price",
       requestID,
       callID: signal ? (callBySignal.get(signal) ?? -1) : -1,
+      projectDirectory,
     })
   })
   if (signal) inputsBySignal.set(signal, pending)
@@ -83,11 +84,11 @@ const readerFor = (projectDirectory: string) => {
         projectDirectory,
         openLedger: () => openReadOnlyObservationLedger(path, projectDirectory),
         async readPriceState(routes, signal) {
-          const inputs = await requestInputs(signal)
+          const inputs = await requestInputs(projectDirectory, signal)
           return readDecisionPriceState({ path, projectDirectory, inputs, routes, signal })
         },
         async readPriceIdentity(signal) {
-          const inputs = await requestInputs(signal)
+          const inputs = await requestInputs(projectDirectory, signal)
           return readPriceIdentity({ path, projectDirectory, inputs, signal })
         },
       }),
@@ -202,7 +203,7 @@ const view = async (
     signal,
   )
   const set = candidateSetFor(projectDirectory)
-  const inputs = await requestInputs(signal)
+  const inputs = await requestInputs(projectDirectory, signal)
   const stamps = readSourceStamps(readonlyDatabase(), projectDirectory)
   const identity = decisionViewIdentity({
     parts,

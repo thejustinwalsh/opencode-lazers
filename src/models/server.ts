@@ -367,8 +367,8 @@ export function registerModelsServer(
     )
 
   /**
-   * Price sources are global, so every project's decision read prices with whichever location
-   * answers. Only the OpenCode-owned inputs are read here; the decision worker reads all
+   * Each location supplies its project's policy. Only the OpenCode-owned inputs are read here;
+   * the decision worker reads all
    * evidence from SQLite itself, so no catalog or snapshot body is rebuilt or cloned per request.
    */
   const readPriceInputs = async (signal?: AbortSignal): Promise<PriceInputs> => {
@@ -440,7 +440,7 @@ export function registerModelsServer(
     })
     yield* Effect.addFinalizer(() => Effect.sync(() => pricePolicyProjection.stop()))
     // One decision worker per database per process, shared by every location's registration.
-    const lease = acquireDecisionWorker({ path, readPriceInputs })
+    const lease = acquireDecisionWorker({ path, projectDirectory, readPriceInputs })
     yield* Effect.addFinalizer(() => Effect.sync(() => lease.release()))
     // The comparison candidates (schema installed by the project core): built in the decision
     // worker, written here a page at a time.

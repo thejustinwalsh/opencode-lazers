@@ -112,6 +112,38 @@ test("every plugin copy shares one decision worker per database and the last rel
   }
 }, 60_000)
 
+test("decision reads use the requested project's live price provider", async () => {
+  const fixture = makeLedgerFixture()
+  const otherProject = `${fixture.projectDirectory}-other`
+  const calls: string[] = []
+  const first = acquireDecisionWorker({
+    path: fixture.path,
+    projectDirectory: fixture.projectDirectory,
+    readPriceInputs: async () => {
+      calls.push("first")
+      return inputs()
+    },
+  })
+  const second = acquireDecisionWorker({
+    path: fixture.path,
+    projectDirectory: otherProject,
+    readPriceInputs: async () => {
+      calls.push("second")
+      return inputs()
+    },
+  })
+  try {
+    await first.reader(fixture.projectDirectory).overview(inputFor(fixture.projectDirectory))
+    expect(calls).toEqual(["first"])
+    await second.reader(otherProject).overview(inputFor(otherProject))
+    expect(calls).toEqual(["first", "second"])
+  } finally {
+    first.release()
+    second.release()
+    fixture.close()
+  }
+}, 60_000)
+
 test("a decision read sends price inputs, not evidence, to the worker and reads no evidence body when nothing changed", async () => {
   clearParsedSnapshotCache()
   const fixture = makeLedgerFixture()
