@@ -92,6 +92,7 @@ export function DashboardShell(props: ShellProps) {
       : ""
   }
   const prefs = dashboardPreferences(props.store, preferenceKey)
+  const split = () => prefs.read()?.split ?? 55
   const tabsID = createUniqueId()
   const [selectedTab, setSelectedTab] = createSignal<DashboardTab>()
   const tab = () => selectedTab() ?? prefs.read()?.tab ?? "tasks"
@@ -109,45 +110,50 @@ export function DashboardShell(props: ShellProps) {
   }
   const error = () => observation.error()
   return (
-    <div class="lazers-dashboard-window lazers-dashboard-dialog">
+    <div
+      class="lazers-dashboard-window lazers-dashboard-dialog"
+      style={{ "--dashboard-split": `${split()}%` }}
+    >
       <div class="lazers-dashboard-toolbar">
-        <label>
-          Server{" "}
-          <select
-            value={server()?.id ?? ""}
-            onChange={(event) => {
-              const id = event.currentTarget.value
-              props.store.update((draft) => {
-                draft.server = id
-              })
-            }}
-          >
-            <For each={servers()}>
-              {(ref) => (
-                <option value={ref.id} selected={server()?.id === ref.id}>
-                  {ref.name}
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-        <label>
-          Scope{" "}
-          <select
-            ref={(element) => {
-              scopeSelect = element
-            }}
-            onChange={(event) => selectProject(event.currentTarget.value)}
-          >
-            <option value="">All projects</option>
-            <For each={observation.endpoint()?.registry.coverage.projects}>
-              {(entry) => <option value={entry.key}>{entry.name}</option>}
-            </For>
-          </select>
-        </label>
-        <button type="button" onClick={observation.refresh}>
-          Refresh scope
-        </button>
+        <div class="lazers-dashboard-controls">
+          <label>
+            Server{" "}
+            <select
+              value={server()?.id ?? ""}
+              onChange={(event) => {
+                const id = event.currentTarget.value
+                props.store.update((draft) => {
+                  draft.server = id
+                })
+              }}
+            >
+              <For each={servers()}>
+                {(ref) => (
+                  <option value={ref.id} selected={server()?.id === ref.id}>
+                    {ref.name}
+                  </option>
+                )}
+              </For>
+            </select>
+          </label>
+          <label>
+            Scope{" "}
+            <select
+              ref={(element) => {
+                scopeSelect = element
+              }}
+              onChange={(event) => selectProject(event.currentTarget.value)}
+            >
+              <option value="">All projects</option>
+              <For each={observation.endpoint()?.registry.coverage.projects}>
+                {(entry) => <option value={entry.key}>{entry.name}</option>}
+              </For>
+            </select>
+          </label>
+          <button type="button" onClick={observation.refresh}>
+            Refresh scope
+          </button>
+        </div>
         <div class="lazers-dashboard-tabs" role="tablist" aria-label="Dashboard tabs">
           <For each={tabs}>
             {(id, index) => (
@@ -206,6 +212,7 @@ export function DashboardShell(props: ShellProps) {
             tab={tab}
             selectTab={selectTab}
             tabsID={tabsID}
+            split={split}
             selectProject={selectProject}
           />
         )}
@@ -224,6 +231,7 @@ function DashboardContent(
     tab: Accessor<DashboardTab>
     selectTab(id: DashboardTab): void
     tabsID: string
+    split: Accessor<number>
     selectProject(key: string): void
   },
 ) {
@@ -439,7 +447,7 @@ function DashboardContent(
   })
   return (
     <DashboardSplitLayout
-      split={prefs.read()?.split ?? 55}
+      split={props.split()}
       onSplit={(split) => prefs.save({ split })}
       primary={<RadarSurface ctx={ctx} binding={radar} flowOnly />}
       companion={
