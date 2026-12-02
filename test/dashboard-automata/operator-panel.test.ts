@@ -198,11 +198,21 @@ test("the real sessionless Automata surface routes writes and suspends without l
     let lookupSignal: AbortSignal | undefined
     let releaseTaskRead: (() => void) | undefined
     let holdTaskRead = false
-    const openedSessions: [string, string | undefined][] = []
+    const openedSessions: [string, string, boolean][] = []
+    const lookups: string[] = []
+    let nativeDirectory = runDirectory
+    let dismissals = 0
     mounted = fixture.mountDashboardAutomata(root, {
       scope,
       createDirectory: beta,
-      openSession: (id, directory) => openedSessions.push([id, directory]),
+      navigation: {
+        get: async (id) => {
+          lookups.push(id)
+          return { location: { directory: nativeDirectory } }
+        },
+        open: (server, id, focus) => openedSessions.push([server, id, focus]),
+        dismiss: () => dismissals++,
+      },
       rpc: {
         "lazers.streams": {
           ...service,
@@ -327,9 +337,19 @@ test("the real sessionless Automata surface routes writes and suspends without l
     runRow()!.click()
     await until(() => find("Open session"))
     find("Open session")!.click()
-    expect(openedSessions).toEqual([[run.session_id, runDirectory]])
+    await until(() => openedSessions.length === 1)
+    expect(openedSessions).toEqual([["fixture", run.session_id, true]])
     find("Stop")!.click()
     await until(() => betaStore.run(run.id)?.state === "cancelled")
+    await rm(runDirectory, { recursive: true, force: true })
+    nativeDirectory = beta
+    await until(() => root.textContent?.includes(runDirectory))
+    find("Open session")!.click()
+    await until(() => openedSessions.length === 2)
+    expect(lookups).toEqual([run.session_id, run.session_id])
+    expect(openedSessions[1]).toEqual(["fixture", run.session_id, true])
+    expect(dismissals).toBe(2)
+    expect(root.textContent).toContain(runDirectory)
     expect(f.host.calls).toContain(`interrupt ${run.session_id}`)
     expect(commands.find((value) => value.method === "stop")).toMatchObject({
       directory: beta,

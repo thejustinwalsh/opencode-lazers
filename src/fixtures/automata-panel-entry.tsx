@@ -9,6 +9,7 @@ import { DashboardAutomataPanel } from "../automata/dashboard-panel.tsx"
 import { createDashboardContext } from "../dashboard/context.ts"
 import type { OperatorScope } from "../projects/operator-contract.ts"
 import type { AutomataView } from "../automata/panel-stores.ts"
+import { dashboardNavigation } from "../dashboard/navigation.ts"
 
 type Handlers = Record<string, Record<string, (input: never) => unknown>>
 
@@ -20,6 +21,11 @@ export function mountDashboardAutomata(
     rpc: Handlers
     createDirectory?: string
     openSession?: (sessionID: string, directory: string | undefined) => void
+    navigation?: {
+      get(sessionID: string): Promise<{ location: { directory: string } }>
+      open(server: string, sessionID: string, focus: boolean): void
+      dismiss(): void
+    }
     openLink?: (target: LinkTarget) => void
   },
 ) {
@@ -88,6 +94,22 @@ export function mountDashboardAutomata(
       signal: abort.signal,
       preferences: {} as never,
     })
+    const navigation = input.navigation
+      ? dashboardNavigation(
+          {
+            tabs: {
+              open: (ref: { server: string; id: string }, options: { focus: boolean }) =>
+                input.navigation!.open(ref.server, ref.id, options.focus),
+            },
+            toast: { show: () => {} },
+          } as never,
+          () => "fixture",
+          { session: { get: ({ sessionID }: { sessionID: string }) => input.navigation!.get(sessionID) } } as never,
+          abort.signal,
+          {} as never,
+          () => input.navigation!.dismiss(),
+        )
+      : undefined
     const directory = input.createDirectory
     const create = input.scope.coverage.projects.find((project) =>
       project.checkouts.some((checkout) => checkout.directory === directory),
@@ -107,7 +129,9 @@ export function mountDashboardAutomata(
         createTarget={() =>
           create && directory ? { kind: "project", key: create.key, directory } : undefined
         }
-        openSession={(id, directory) => input.openSession?.(id, directory)}
+        openSession={(id, directory) =>
+          navigation ? void navigation.open(id, directory) : input.openSession?.(id, directory)
+        }
         openLink={(target) => input.openLink?.(target)}
       />
     )

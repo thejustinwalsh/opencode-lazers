@@ -135,8 +135,18 @@ export function dashboardNavigation(
   return {
     open: async (id: string, directory?: string, operation?: AbortSignal) => {
       const stop = withLifetime(operation)
-      if ((directory && !(await verify(id, directory, stop))) || stop.aborted) return
-      open(id)
+      const owner = server()
+      if (!owner || stop.aborted) return
+      if (directory) {
+        try {
+          await client.session.get({ sessionID: id }, { signal: stop })
+        } catch {
+          if (!stop.aborted && server() === owner) showMissing()
+          return
+        }
+      }
+      if (stop.aborted || server() !== owner) return
+      ctx.tabs.open({ server: owner, id }, { focus: true })
       dismiss()
     },
     source,
