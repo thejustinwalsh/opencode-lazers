@@ -7,8 +7,6 @@ export function toolRecovery(
 ): string {
   const body = record(input)
   const keyed = typeof body?.requestID === "string" || typeof body?.idempotencyKey === "string"
-  if (invalidInput)
-    return `Next action: Correct the listed arguments using ${tool}'s usage and current task/project values, then retry ${tool}.${keyed ? " Use a new request key for changed input." : ""}`
   if (
     tool === "lz-repo-snapshot" &&
     cause.includes("Repository selection contains no source files")
@@ -19,6 +17,15 @@ export function toolRecovery(
     /timeout|timed out|connection reset|failed to fetch|network|ENOTFOUND|ECONNRESET/i.test(cause)
   )
     return `Next action: Retry ${tool} with the same request key and input to recover the existing result after connectivity returns.`
+  if (
+    invalidInput &&
+    !(
+      tool === "lz-plan-command" &&
+      body?.action === "integrated" &&
+      cause.includes("reviewed target branch")
+    )
+  )
+    return `Next action: Correct the listed arguments using ${tool}'s usage and current task/project values, then retry ${tool}.${keyed ? " Use a new request key for changed input." : ""}`
   const next =
     tool === "lz-plan-command" && body?.action === "integrated"
       ? "Read the plan's recorded integration target, complete its remaining review or merge, then call lz-plan-command integrated with targetBranch, accepted artifact and reason. Include taskID for task integration; omit taskID and integrationAttempts for plan settlement."
