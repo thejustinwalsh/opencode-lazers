@@ -1,0 +1,216 @@
+import { expect, test } from "bun:test"
+import type { NativeInboxClient } from "../native.ts"
+import { observeNativeWorktreeActivity } from "./native-worktree-activity.ts"
+
+const directory = "/work/adoption"
+
+function activityClient(input: {
+  sessions?: Array<{
+    id: string
+    parentID?: string
+    directory: string
+    archived?: boolean
+  }>
+  active?: Record<string, { type: string }>
+  activeReads?: () => Record<string, { type: string }>
+  loaded?: boolean
+  permissions?: unknown[]
+  forms?: unknown[]
+  shells?: unknown[]
+}) {
+  const sessions = input.sessions ?? []
+  const client = {
+    debug: {
+      location: {
+        list: async () => (input.loaded === false ? [] : [{ directory }]),
+      },
+    },
+    session: {
+      list: async ({ directory: requestedDirectory }: { directory: string }) => ({
+        data: sessions
+          .filter(
+            (session) =>
+              session.directory === requestedDirectory ||
+              session.directory.startsWith(`${requestedDirectory}/`),
+          )
+          .map((session) => ({
+            id: session.id,
+            ...(session.parentID ? { parentID: session.parentID } : {}),
+            location: { directory: session.directory },
+            time: { ...(session.archived ? { archived: 1 } : {}) },
+          })),
+        cursor: { next: null },
+      }),
+      active: async () => input.activeReads?.() ?? input.active ?? {},
+      get: async ({ sessionID }: { sessionID: string }) => {
+        const session = sessions.find((candidate) => candidate.id === sessionID)
+        if (!session) throw new Error(`Unknown fixture session ${sessionID}`)
+        return {
+          id: session.id,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
+          location: { directory: session.directory },
+        }
+      },
+    },
+    permission: {
+      request: {
+        list: async ({ location }: { location: { directory: string } }) => ({
+          location,
+          data: input.permissions ?? [],
+        }),
+      },
+    },
+    form: {
+      list: async ({ location }: { location: { directory: string } }) => ({
+        location,
+        data: input.forms ?? [],
+      }),
+    },
+    shell: {
+      list: async ({ location }: { location: { directory: string } }) => ({
+        location,
+        data: input.shells ?? [],
+      }),
+    },
+  }
+  return client as unknown as NativeInboxClient
+}
+
+const quietWorker = async () => ({
+  active: false,
+  pendingInput: false,
+  pendingPermissions: 0,
+  locationPendingPermissions: 0,
+  pendingForms: 0,
+  locationPendingForms: 0,
+  runningShells: 0,
+  pendingJobs: 0,
+})
+
+test("native worktree observation settles only after a stable quiet inventory", async () => {
+  expect(
+    await observeNativeWorktreeActivity(activityClient({}), directory, quietWorker),
+  ).toEqual({ state: "settled" })
+
+  let reads = 0
+  const changing = activityClient({
+    activeReads: (): Record<string, { type: string }> =>
+      reads++ === 0 ? {} : { ses_worker: { type: "busy" } },
+    sessions: [{ id: "ses_worker", directory }],
+  })
+  const observation = await observeNativeWorktreeActivity(changing, directory, quietWorker)
+  expect(observation).toMatchObject({
+    state: "unsettled",
+    reason: "native worktree activity changed during the final observation",
+  })
+})
+
+test("native worktree observation blocks active descendants and pending location requests", async () => {
+  const descendant = activityClient({
+    sessions: [
+      { id: "ses_worker", directory },
+      { id: "ses_child", parentID: "ses_worker", directory: "/work/other" },
+    ],
+    active: { ses_child: { type: "busy" } },
+  })
+  expect(await observeNativeWorktreeActivity(descendant, directory, quietWorker)).toMatchObject({
+    state: "unsettled",
+    reason: "native session or descendant is active in the worktree",
+  })
+
+  const nested = activityClient({
+    sessions: [{ id: "ses_nested", directory: `${directory}/nested` }],
+    active: { ses_nested: { type: "busy" } },
+  })
+  expect(await observeNativeWorktreeActivity(nested, directory, quietWorker)).toMatchObject({
+    state: "unsettled",
+    reason: "native session or descendant is active in the worktree",
+  })
+
+  let unrelatedReads = 0
+  const unrelated = activityClient({
+    sessions: [{ id: "ses_other", directory: "/work/another" }],
+    activeReads: (): Record<string, { type: string }> =>
+      unrelatedReads++ === 0 ? {} : { ses_other: { type: "busy" } },
+  })
+  expect(await observeNativeWorktreeActivity(unrelated, directory, quietWorker)).toEqual({
+    state: "settled",
+  })
+
+  const pendingRequest = activityClient({ permissions: [{ id: "request-1" }] })
+  expect(
+    await observeNativeWorktreeActivity(pendingRequest, directory, quietWorker),
+  ).toMatchObject({
+    state: "unsettled",
+    reason: "worktree has pending permission requests",
+  })
+})
+
+test("native worktree observation blocks pending worker input, forms, shells, and jobs", async () => {
+  const session = [{ id: "ses_worker", directory }]
+  const activeWorker = await observeNativeWorktreeActivity(
+    activityClient({ sessions: session, active: {} }),
+    directory,
+    async () => ({ ...(await quietWorker()), active: true }),
+  )
+  expect(activeWorker).toMatchObject({
+    state: "unsettled",
+    reason: "native worker is active in the worktree",
+  })
+
+  const pendingInput = await observeNativeWorktreeActivity(
+    activityClient({ sessions: session }),
+    directory,
+    async () => ({ ...(await quietWorker()), pendingInput: true }),
+  )
+  expect(pendingInput).toMatchObject({ state: "unsettled", reason: "native session has pending input" })
+
+  const pendingForm = await observeNativeWorktreeActivity(
+    activityClient({ forms: [{ id: "form-1" }] }),
+    directory,
+    quietWorker,
+  )
+  expect(pendingForm).toMatchObject({
+    state: "unsettled",
+    reason: "worktree has pending forms",
+  })
+
+  const runningShell = await observeNativeWorktreeActivity(
+    activityClient({
+      shells: [
+        {
+          id: "shell-1",
+          status: "running",
+          cwd: `${directory}/nested`,
+          time: { started: 1 },
+        },
+      ],
+    }),
+    directory,
+    quietWorker,
+  )
+  expect(runningShell).toMatchObject({
+    state: "unsettled",
+    reason: "native shell is running in the worktree",
+  })
+
+  const pendingJob = await observeNativeWorktreeActivity(
+    activityClient({ sessions: session }),
+    directory,
+    async () => ({ ...(await quietWorker()), pendingJobs: 1 }),
+  )
+  expect(pendingJob).toMatchObject({
+    state: "unsettled",
+    reason: "native session has pending jobs",
+  })
+})
+
+test("native worktree observation does not infer idleness from unavailable inventory", async () => {
+  const client = activityClient({})
+  client.session.list = async () => {
+    throw new Error("native session listing unavailable")
+  }
+  await expect(
+    observeNativeWorktreeActivity(client, directory, quietWorker),
+  ).rejects.toThrow("native session listing unavailable")
+})

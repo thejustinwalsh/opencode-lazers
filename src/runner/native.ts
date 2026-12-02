@@ -54,6 +54,7 @@ import {
   nativeWorkerIdentityMatches,
   projectCanonicalDirectory,
 } from "./cleanup/native-project.ts"
+import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
@@ -1090,6 +1091,15 @@ export function nativeHost(
       return (
         await Effect.runPromise(ctx.worktree.list({ projectID: ctx.location.project.id }))
       ).map((entry) => entry.directory)
+    },
+    async observeWorktreeActivity(directory) {
+      const client = await connectedClient()
+      await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
+      return runNative(client, () =>
+        observeNativeWorktreeActivity(client, directory, (sessionID, workspace) =>
+          workerObservation(client, sessionID, workspace),
+        ),
+      )
     },
     async removeWorktree(directory) {
       await Effect.runPromise(

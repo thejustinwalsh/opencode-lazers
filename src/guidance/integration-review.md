@@ -20,6 +20,12 @@ must be contained in the current target head. Earlier receipts remain readable b
 or veto a selection. An invalid selection never falls back to another review. This option does not
 change task or batch landings.
 
+Cleanup can report a superseded review's checkout as intentionally preserved while its Auditor
+activity remains unsettled; that is still pending cleanup, not a completed retention decision. The
+`worktree-remove` receipt's `maintenance` object distinguishes `worktree: "preserved"` with
+`cleanup: "pending"` from a removed checkout. Unmerged review commits remain reachable through the
+reported `retainedHead` ref after eligible worktree removal.
+
 Stage options:
 
 - Omit `taskID` for the combined plan artifact. Give `taskID` for one task, plus the complete

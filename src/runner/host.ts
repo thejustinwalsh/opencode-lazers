@@ -135,6 +135,9 @@ export type WorkerInstruction = {
 }
 export type WorktreeLocationRetirement =
   "evicted" | "not-loaded" | "active-session" | "current-location" | "unavailable"
+export type WorktreeActivityObservation =
+  | { state: "settled" }
+  | { state: "unsettled"; reason: string }
 export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
 /** Host uncertainty is an error unless the operation explicitly reports a pending observation. */
@@ -149,6 +152,8 @@ export interface RunnerHost {
   worktree(input: { directory: string; base: string }): Promise<string>
   worktrees(): Promise<string[]>
   removeWorktree(directory: string): Promise<void>
+  /** Read native sessions, inputs, approvals, forms, shells and jobs for one exact checkout. */
+  observeWorktreeActivity?(directory: string): Promise<WorktreeActivityObservation>
   /** Evict only a positively cleaned checkout with no active sessions; absence is a no-op. */
   retireWorktreeLocation?(directory: string): Promise<WorktreeLocationRetirement>
   /**

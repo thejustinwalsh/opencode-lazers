@@ -649,6 +649,7 @@ export class TaskRuntime {
       checkEffectActivity: (...args) => this.checkActivities.checkEffectActivity(...args),
       checkEffectActivityIdentity: (...args) =>
         this.checkActivities.checkEffectActivityIdentity(...args),
+      checkActivity: (...args) => this.checkActivities.checkActivity(...args),
       directory: this.directory,
       effect: (...args) => this.journal.effect(...args),
       host: this.host,
