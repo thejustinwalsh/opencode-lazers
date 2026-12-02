@@ -405,23 +405,6 @@ export const schemaModules = {
     source: "src/observability/source-revision.ts",
     tables: ["observation_revisions"],
   },
-  automata: {
-    generation: 2,
-    source: "src/automata/schema.ts",
-    tables: [
-      "automata",
-      "automata_revisions",
-      "automata_runs",
-      "automata_locations",
-      "automata_location_files",
-      "automata_artifacts",
-      "automata_artifact_revisions",
-      "automata_artifact_chunks",
-      "automata_artifact_uploads",
-      "automata_links",
-      "automata_native_schedules",
-    ],
-  },
   retention: {
     generation: 1,
     source: "src/retention/store.ts",

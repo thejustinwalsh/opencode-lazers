@@ -22,11 +22,7 @@ const attemptID = "73000000-0000-4000-8000-000000000002"
 const adoptionID = "73000000-0000-4000-8000-000000000003"
 const newColumns = ["candidate_index", "candidate_workspace"]
 const reviewIndex = "code_review_files_side_object"
-const nativeScheduleObjects = [
-  "sqlite_autoindex_automata_native_schedules_1",
-  "sqlite_autoindex_automata_native_schedules_2",
-  "automata_native_schedules",
-]
+const isRetiredTrigger = (name: string) => name.startsWith("automata_link_")
 
 function runnerMarker(db: Database) {
   return db
@@ -164,6 +160,7 @@ async function withLegacyDatabase(
       expect(codeReviewMarker(original).generation).toBe(3)
       seedLegacyComparison(original)
       before = legacyContents(original)
+      expect(before.schema.some(({ name }) => isRetiredTrigger(name))).toBe(true)
     } finally {
       original.close()
     }
@@ -188,17 +185,10 @@ function expectInstalled(repository: TaskRepository, before: ReturnType<typeof l
         ON code_review_files(project_directory,comparison_id,side,object_id,path)
         WHERE object_id IS NOT NULL`,
     })
-    expect(db.query("SELECT generation FROM schema_modules WHERE module='automata'").get()).toEqual(
-      { generation: 2 },
-    )
-    expect(db.query("SELECT COUNT(*) AS count FROM automata_native_schedules").get()).toEqual({
-      count: 0,
-    })
+    expect(schema(db).some(({ name }) => isRetiredTrigger(name))).toBe(false)
     expect(
-      schema(db)
-        .filter(({ name }) => nativeScheduleObjects.includes(name))
-        .map(({ name }) => name),
-    ).toEqual(nativeScheduleObjects)
+      db.query("SELECT name FROM sqlite_master WHERE name='automata_native_schedules'").get(),
+    ).toBeNull()
     expect(runnerMarker(db)).toMatchObject({
       generation: 24,
       tables_json: before.marker.tables_json,
@@ -244,11 +234,9 @@ async function expectPreserved(
     const otherObjects = (objects: ReturnType<typeof schema>) =>
       objects.filter(({ name }) => name !== "runner_adoptions" && name !== trigger)
     const current = schema(db)
-    expect(
-      otherObjects(current).filter(
-        ({ name }) => name !== reviewIndex && !nativeScheduleObjects.includes(name),
-      ),
-    ).toEqual(otherObjects(before.schema))
+    expect(otherObjects(current).filter(({ name }) => name !== reviewIndex)).toEqual(
+      otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)),
+    )
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)

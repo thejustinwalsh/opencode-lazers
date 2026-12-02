@@ -1,4 +1,3 @@
-import { actsForProject, readSession } from "../projects/read-access.ts"
 import { resolveOperatorScope } from "../projects/operator-access.ts"
 import { canonicalPath } from "../projects/scope.ts"
 import { routedModels } from "./catalog-inputs.ts"
@@ -153,7 +152,7 @@ async function eligibleSession(
     !session ||
     String(session.id) !== sessionID ||
     !session.agent ||
-    !(await actsForProject((id) => readSession(ctx, id), session, projectID))
+    session.projectID !== projectID
   )
     throw new Error("Models scope is unavailable")
   if (!reading && !allowArchivedWrite && session.time.archived !== undefined)

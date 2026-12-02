@@ -15,7 +15,6 @@ const registry: OperatorScope = {
     sources: {
       tasks: "stored-projection",
       radar: "stored-projection",
-      automata: "stored-records",
       models: "stored-projection",
     },
     projects: [

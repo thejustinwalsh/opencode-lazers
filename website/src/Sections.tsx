@@ -732,23 +732,13 @@ const releasePanels = [
     description:
       "Review a task or plan against a pinned range, navigate by symbol, and discuss individual lines.",
   },
-  {
-    name: "Automata in Dashboard",
-    file: "automata.webp",
-    width: 1080,
-    height: 585,
-    alt: "An Automata detail pane with its schedule, model, a revisioned Markdown artifact and two finished runs.",
-    description:
-      "Check schedules, open past runs and revisit artifact revisions from the sessionless Dashboard.",
-  },
 ]
 
 const rp = stylex.create({
   section: { backgroundColor: color.periSoft },
   grid: {
     display: "grid",
-    gridTemplateColumns: { default: "minmax(0, 1fr)", [bp.wide]: "repeat(2, minmax(0, 1fr))" },
-    gap: "clamp(32px, 4vw, 60px)",
+    gridTemplateColumns: "minmax(0, 1fr)",
     marginBlockStart: "clamp(30px, 4vw, 54px)",
   },
   figure: { margin: 0, display: "grid", gap: 14, alignContent: "start" },

@@ -63,9 +63,6 @@ test("runner lifecycle graphs have no accidental sink states", () => {
       identityKeys: ["text-retired"],
       projection: ["ready"],
       profile: ["superseded"],
-      automata: ["archived"],
-      automataRun: ["succeeded", "failed", "cancelled", "skipped"],
-      automataLocation: ["removed"],
       gambitRun: ["completed", "partial", "failed", "cancelled"],
       gambitRevision: ["retired"],
     }

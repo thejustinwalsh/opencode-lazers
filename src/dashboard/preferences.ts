@@ -5,6 +5,7 @@ import { dashboardRadarView, RadarViewSchema } from "../radar/view-preferences.t
 
 const View = Schema.Struct({
   split: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 25, maximum: 75 }))),
+  // Older saved Dashboard views can have this tab selected. The shell falls back to Tasks.
   tab: Schema.optionalKey(Schema.Literals(["tasks", "automata", "models"])),
   radar: Schema.optionalKey(RadarViewSchema),
   models: Schema.optionalKey(ModelsPreferenceSchema),

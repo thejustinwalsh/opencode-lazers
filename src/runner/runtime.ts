@@ -1,5 +1,4 @@
 import { section, sectionAsync } from "../diagnostics/stall-probe.ts"
-import { actsForProject } from "../projects/read-access.ts"
 import { ArchivedSessionError } from "../session-archived.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
 import {
@@ -934,22 +933,6 @@ export class TaskRuntime {
     if (this.stopped) throw new Error("Scheduler registration was disposed")
   }
 
-  /** The creator's native session, not task provenance or the participant shell's cwd. */
-  private actsForProject(session: HostSession) {
-    return actsForProject((id) => this.host.session(id), session, this.projectID)
-  }
-
-  /** Where a Start from a panel takes its checkout from: the session's own, or the project's. */
-  private async startPlanWorkspace(sessionID: string) {
-    const actor = await this.host.session(sessionID)
-    // An Automata run's session in a folder of its own has no checkout of the project.
-    const placed =
-      actor && actor.projectID !== this.projectID && (await this.actsForProject(actor))
-        ? { ...actor, projectID: this.projectID, directory: this.directory }
-        : actor
-    return capturePlanWorkspace(placed, this.projectID, this.directory)
-  }
-
   async creatorPlanWorkspace(sessionID: string) {
     return capturePlanWorkspace(await this.host.session(sessionID), this.projectID, this.directory)
   }
@@ -961,7 +944,7 @@ export class TaskRuntime {
     if (task.status !== "submitted") throw new Error("Task cannot be started")
     if (task.provenance.startingRevision.kind !== "git")
       throw new Error("Task has no committed starting revision")
-    const creator = await this.startPlanWorkspace(input.sessionID)
+    const creator = await this.creatorPlanWorkspace(input.sessionID)
     this.assertManualStartActive()
     const receipt = this.store.submit(
       taskStartPlanInput(task, creator.observation.head),
@@ -1067,7 +1050,7 @@ export class TaskRuntime {
     if (input.sessionID !== undefined) {
       const actor = await this.host.session(input.sessionID)
       this.assertManualStartActive()
-      if (!actor || !(await this.actsForProject(actor)))
+      if (actor?.projectID !== this.projectID)
         throw new Error("Start requires a live session in this project")
       if (actor.archived) throw new ArchivedSessionError()
     }

@@ -4,12 +4,11 @@
 
 ### Changed
 
-- Manage schedules in OpenCode Automations. Preserve existing LAZERS run history and artifact revisions, available through `lz-automata`.
+- Manage schedules and their outputs in native OpenCode Automations.
 - Ask OpenCode Automations to start a fresh LAZERS Architect session on each run.
 
 ### Fixed
 
-- Read and update retained LAZERS artifacts from their on-demand run sessions.
 - Keep the renderer connected while Omni loads. Continue slow downloads and uploads while they make progress and show a retry control when loading fails.
 - Configure the Fallow analysis budget per project, including runs that continue until completion or cancellation.
 - Remove the two-minute dependency setup limit and support an optional per-project install budget.

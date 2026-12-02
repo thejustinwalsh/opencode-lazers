@@ -31,7 +31,6 @@ const OperatorCoverageSchema = z.strictObject({
   sources: z.strictObject({
     tasks: z.literal("stored-projection"),
     radar: z.literal("stored-projection"),
-    automata: z.literal("stored-records"),
     models: z.literal("stored-projection"),
   }),
   projects: z.array(OperatorProjectSchema),

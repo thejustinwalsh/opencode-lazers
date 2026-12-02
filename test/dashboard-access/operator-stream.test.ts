@@ -14,7 +14,6 @@ import {
 } from "../../src/streams/sources/models.ts"
 import { radarSessionsSource } from "../../src/streams/sources/host-sessions.ts"
 import { radarFlowRefs, RADAR_FLOW_SOURCES } from "../../src/streams/sources/radar-flow-ref.ts"
-import { AUTOMATA_SOURCES, automataRefs } from "../../src/streams/sources/automata-ref.ts"
 import { Streams } from "../../src/streams/contract.ts"
 import { resolveOperatorScope } from "../../src/projects/operator-access.ts"
 import { readFrame } from "../../src/streams/frame.ts"
@@ -200,12 +199,6 @@ beforeEach(() => {
     CREATE TABLE transcript_sessions(
       id INTEGER PRIMARY KEY, project_directory TEXT NOT NULL, session_id TEXT NOT NULL,
       read_state TEXT NOT NULL, message_count INTEGER NOT NULL
-    );
-    CREATE TABLE automata_artifacts(
-      seq INTEGER PRIMARY KEY, id TEXT NOT NULL, automata_id TEXT NOT NULL,
-      project_directory TEXT NOT NULL, name TEXT NOT NULL, media_type TEXT NOT NULL,
-      revision INTEGER NOT NULL, bytes INTEGER NOT NULL, task_id TEXT, run_id TEXT,
-      updated_at INTEGER NOT NULL
     );
     CREATE TABLE task_references(
       project_directory TEXT NOT NULL, task_id TEXT NOT NULL, reference TEXT NOT NULL
@@ -476,25 +469,6 @@ test("operator Radar journal starts at the newest change across projects", async
   } finally {
     service.dispose()
   }
-})
-
-test("Dashboard routes an Automata link by target owner, not its stored run project", async () => {
-  const scope = resolveOperatorScope(repository)
-  const binding = createDashboardContext({
-    client: () => ({}) as never,
-    signal: new AbortController().signal,
-    preferences: { split: 55, selected: "", detailOpen: false, detailSize: 0.4, flow: null },
-  })
-  const row = { project_directory: directoryFor("alpha"), owner_directory: directoryFor("beta") }
-  expect(binding.navigation.targetForRow(scope, row).key).toBe("alpha")
-  expect(binding.navigation.targetForLink(scope, row)).toEqual({
-    kind: "project",
-    key: "beta",
-    directory: row.owner_directory,
-  })
-  expect(() =>
-    binding.navigation.targetForLink(scope, { ...row, owner_directory: "/not-registered" }),
-  ).toThrow("outside the registered Dashboard scope")
 })
 
 test("operator Models windows pick up matching views materialized after open", async () => {
@@ -833,67 +807,6 @@ test("ordinary Radar session reads cannot inject operator project directories", 
   )
   expect((steps as { projectDirectory: string }).projectDirectory).toBe("/serving")
   expect((steps as { projectDirectories?: readonly string[] }).projectDirectories).toBeUndefined()
-})
-
-test("operator Automata artifact pages retain project-qualified keys beyond one window", async () => {
-  const insert = db.query(
-    `INSERT INTO automata_artifacts
-     (seq,id,automata_id,project_directory,name,media_type,revision,bytes,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?)`,
-  )
-  for (let index = 0; index < 26; index++) {
-    insert.run(
-      index * 2 + 1,
-      `alpha-${index}`,
-      "shared-automata",
-      directoryFor("alpha"),
-      `alpha artifact ${index}`,
-      "text/plain",
-      1,
-      100,
-      index,
-    )
-    insert.run(
-      index * 2 + 2,
-      `beta-${index}`,
-      "shared-automata",
-      directoryFor("beta"),
-      `beta artifact ${index}`,
-      "text/plain",
-      1,
-      100,
-      index,
-    )
-  }
-  const { service } = makeService()
-  const stream = "operator-artifacts"
-  let frame = await service.openOperator(
-    {
-      stream,
-      source: AUTOMATA_SOURCES.artifacts,
-      filter: { projectDirectory: "/untrusted", automataID: "shared-automata" },
-      order: "created",
-      window: 11,
-    },
-    { kind: "all" },
-  )
-  const rowsBySequence = new Map(
-    decode(frame, 11, automataRefs.artifacts).rows.map((row) => [row.seq, row]),
-  )
-  while (decode(frame, 11, automataRefs.artifacts).header.after !== 0) {
-    frame = await service.slide({ stream, delta: 11 })
-    for (const row of decode(frame, 11, automataRefs.artifacts).rows)
-      rowsBySequence.set(row.seq, row)
-  }
-  const rows = [...rowsBySequence.values()]
-  expect(rows).toHaveLength(52)
-  expect(new Set(rows.map((row) => row.seq)).size).toBe(52)
-  expect(rows.slice(0, 26).every((row) => row.project_directory === directoryFor("alpha"))).toBe(
-    true,
-  )
-  expect(rows.slice(26).every((row) => row.project_directory === directoryFor("beta"))).toBe(true)
-  service.close({ stream })
-  service.dispose()
 })
 
 test("selected and foreign registered targets are checked before source authorization", async () => {

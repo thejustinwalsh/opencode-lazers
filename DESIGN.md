@@ -476,17 +476,6 @@ Distinguish saved assignments from actual worker routes. Until dispatch
 integration is active, retain a concise visible notice.
 [Research and accounting contract](.agents/docs/research/phase-planning/models.md).
 
-## Automata
-
-One flat list of 32 px rows: state glyph, name, schedule, and on the right what the
-row needs to say (`Needs you`, `Running`, `Failed · in 3h`, `in 3h`). Under 400 px the
-schedule column gives way. The details pane reads: a callout when the newest run
-needs a person, with the action beside it; Next, Runs, Model, Where and Task; the
-artifacts; the runs, newest first, opened in place, with `Earlier runs` for the next
-page. Live updates keep an open run, artifact and their scroll (rows are keyed by id).
-The editor replaces the list and shows the next two occurrences as fields change.
-Scheduled is a state, not a success: only a finished run is green.
-
 ## Settings and header indicators
 
 Reference: [settings mockup](design/reviews/fable-ui-review-20261117/mockups/settings.png).

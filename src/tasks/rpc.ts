@@ -1,5 +1,4 @@
 import { timedRpc } from "../diagnostics/stall-probe.ts"
-import { actsForProject } from "../projects/read-access.ts"
 import { ArchivedSessionError } from "../session-archived.ts"
 import { FallowConfigRequiredError } from "../audit/fallow-refusal.ts"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -57,10 +56,7 @@ export function registerTaskReads(
         Effect.tryPromise({
           try: async () => {
             const actor = await runtime.host.session(input.sessionID)
-            if (
-              !actor?.agent ||
-              !(await actsForProject((id) => runtime.host.session(id), actor, runtime.projectID))
-            )
+            if (!actor?.agent || actor.projectID !== runtime.projectID)
               throw new Error("Start requires a live session in this project")
             if (actor.archived) throw new ArchivedSessionError()
             await Effect.runPromise(

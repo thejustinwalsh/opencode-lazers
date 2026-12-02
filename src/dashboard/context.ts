@@ -90,11 +90,6 @@ export type DashboardContext = {
     ): OperatorTarget & {
       kind: "project"
     }
-    /** A link may be stored under a run in one project and navigate to another. */
-    targetForLink(
-      scope: OperatorScope,
-      row: Record<string, unknown>,
-    ): OperatorTarget & { kind: "project" }
     /** Route an existing server operation to a loaded checkout; unloaded targets are never booted. */
     withOwner<T>(
       target: OperatorTarget & { kind: "project" },
@@ -279,7 +274,6 @@ export function createDashboardContext(input: {
     },
     navigation: {
       targetForRow,
-      targetForLink: (scope, row) => targetForDirectory(scope, row.owner_directory),
       owner,
       withOwner: async (target, operation, callerSignal) => {
         const client = input.client()

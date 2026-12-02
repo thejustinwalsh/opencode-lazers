@@ -1,6 +1,5 @@
 import { allPlans } from "./store-plans.fixture.ts"
 import { expect, test } from "bun:test"
-import { admitAutomataCallers } from "../automata/callers.ts"
 import { Agent } from "@opencode/schema/agent"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
@@ -1200,26 +1199,4 @@ test("F-S4-2 retirement preserves a live owner's location outside the display wi
     ),
   ).toBe("reserved-by-other-attempt")
   expect(retired).toBe(false)
-})
-
-test("Start from an Automata run's own folder uses the project's checkout", async () => {
-  const f = fixture({ startOnly: true, delayed: true, fallowReview: "off" })
-  const session = f.host.session.bind(f.host)
-  const owner = (await session("owner"))!
-  f.host.session = async (id, options) =>
-    id === "scratch"
-      ? { ...owner, id, projectID: "scratch-project", directory: "/nowhere" }
-      : session(id, options)
-  const start = () =>
-    f.runtime.startTask({ taskID: f.tasks[0]!.id, revision: 1, sessionID: "scratch" })
-  await expect(start()).rejects.toThrow("Start requires a live session in this project")
-  const leave = admitAutomataCallers("project", (ids) => ids.includes("scratch"))
-  try {
-    const started = await start()
-    expect(started.status).toBe("started")
-    expect(f.store.plan(started.planID)!.owner).toBe(f.tasks[0]!.provenance.sessionID)
-    expect(f.store.planWorkspaceDirectory(started.planID)).toBe(f.root)
-  } finally {
-    leave()
-  }
 })

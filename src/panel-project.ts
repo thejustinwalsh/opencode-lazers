@@ -1,6 +1,4 @@
 type ProjectRecord = { id: string; canonical: string; sandboxes?: readonly string[] }
-/** The shape of a run's folder and what is in it: `<data>/automata/<automata id>/<run id>`. */
-const AUTOMATA_FOLDER = /[\\/]automata[\\/][0-9a-f-]{36}[\\/][0-9a-f-]{36}(?:[\\/]|$)/
 const trimSlash = (path: string) => (path.length > 1 ? path.replace(/\/+$/, "") : path)
 
 export function panelProjectIdentity(project: { id: string; canonical: string }) {
@@ -35,7 +33,7 @@ export async function resolvePanelProject(
       get(
         input: { sessionID: string },
         options?: { signal?: AbortSignal },
-      ): Promise<{ projectID: string; metadata?: Readonly<Record<string, unknown>> }>
+      ): Promise<{ projectID: string }>
     }
   },
   directory: string,
@@ -43,15 +41,6 @@ export async function resolvePanelProject(
   sessionID?: string,
 ) {
   const projects = await client.project.list(undefined, { signal })
-  // A run in a folder of its own is another OpenCode project; its panels are its Automata's project's.
-  // The session names it and its children inherit the name; the project's service decides admission.
-  if (sessionID && client.session && AUTOMATA_FOLDER.test(directory)) {
-    const { metadata } = await client.session.get({ sessionID }, { signal })
-    const owner = projects.find(
-      (candidate) => candidate.canonical === metadata?.lazersAutomataProject,
-    )
-    if (owner) return panelProjectIdentity(owner)
-  }
   let project = matchPanelProject(projects, directory)
   if (!project && sessionID && client.session) {
     const session = await client.session.get({ sessionID }, { signal })

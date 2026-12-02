@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
-import { automataRoot, ownedRunFolder } from "./automata/location.ts"
 import { schemaModules } from "./database-schema.ts"
 import { assignProjectCode, projectNameFor, recodeReferences } from "./projects/registry.ts"
 import type { TaskRepository } from "./storage.ts"
@@ -326,9 +325,6 @@ export async function registerProject(
 ): Promise<ProjectRegistration> {
   hydrateProjectAliases(repository)
   const resolved = await projectKeyFor(input.directory)
-  // The folder of one Automata run is temporary work of its project, never a project of its own.
-  if (ownedRunFolder(automataRoot(repository.path), resolved.canonicalPath))
-    return { key: resolved.key, aliased: [] }
   // Any use of a closed repository reopens its database, and nothing would release it again.
   const released = { key: resolved.key, aliased: [] }
   if (repository.isClosed) return released

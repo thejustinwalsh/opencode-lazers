@@ -1,5 +1,7 @@
 # Automata — Opus implementation brief
 
+Historical brief for 0.3.0. See [OpenCode Automations](../docs/reference/user-controls.md#automations) for 0.3.1 and later.
+
 ## Goal
 
 Implement recurring scheduled agent work in LAZERS, with an Automata tab for

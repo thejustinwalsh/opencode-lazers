@@ -1,4 +1,3 @@
-import { installAutomataSchema } from "../../automata/schema.ts"
 import { installAuditHistorySchema } from "../../audit/history.ts"
 import { GambitStore } from "../../gambits/store.ts"
 import { installRepositorySnapshotSchema } from "../../context/repository-snapshots.ts"
@@ -138,7 +137,6 @@ function installRuntimeSchemas(repository: TaskRepository) {
     installDelegatedAgentCapacitySchema,
   )
   installRetentionSchema(repository)
-  installAutomataSchema(repository)
   new ManagedUsageStore(repository)
   new GambitStore(repository)
   repository.installSchema(
@@ -147,7 +145,17 @@ function installRuntimeSchemas(repository: TaskRepository) {
     schemaModules["recovery-handoff"].tables,
     installHandoffSchema,
   )
-  repository.atomic(installScheduleTriggers)
+  repository.atomic((db) => {
+    // Retire legacy hooks on current tables. Leave old database rows untouched.
+    db.exec(`
+      DROP TRIGGER IF EXISTS automata_link_plan;
+      DROP TRIGGER IF EXISTS automata_link_node;
+      DROP TRIGGER IF EXISTS automata_link_task;
+      DROP TRIGGER IF EXISTS automata_link_planning;
+      DROP TRIGGER IF EXISTS automata_link_renewal;
+    `)
+    installScheduleTriggers(db)
+  })
 }
 
 const baseStorage: InstallationParticipant = {

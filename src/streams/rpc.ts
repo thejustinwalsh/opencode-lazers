@@ -252,14 +252,14 @@ export function createStreamsService(options: {
       throw new StreamFailedError(input.stream, "Operator access is unavailable")
     }
     if (
-      !/^(tasks|radar|automata|models)\./.test(input.source) ||
+      !/^(tasks|radar|models)\./.test(input.source) ||
       findHostSource(input.source) ||
       !source.authorize
     ) {
       forgetOpen(input.stream, request)
       throw new StreamFailedError(
         input.stream,
-        "Operator access requires a scoped stored Tasks, Radar, Automata or Models source.",
+        "Operator access requires a scoped stored Tasks, Radar or Models source.",
       )
     }
     let scope: OperatorScope

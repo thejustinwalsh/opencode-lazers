@@ -1,5 +1,7 @@
 # Automata
 
+Historical design for 0.3.0. See [OpenCode Automations](../docs/reference/user-controls.md#automations) for 0.3.1 and later.
+
 Recurring agent work. A schedule fires an occurrence, an occurrence is one run, and a
 run is one native OpenCode session. User-facing behavior is in
 [user controls](../docs/reference/user-controls.md#automata).
