@@ -6,10 +6,7 @@ import type { AgentEditor } from "@opencode/plugin/effect/agent"
 import { Agent } from "@opencode/schema/agent"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Predicate } from "effect"
-import {
-  PACKAGED_AGENT_INSTRUCTIONS,
-  type PackagedAgentID,
-} from "../agents/packaged-instructions.ts"
+import { PACKAGED_AGENT_INSTRUCTIONS } from "../agents/packaged-instructions.ts"
 import { composePackagedAgentSystem } from "../agents/system-composition.ts"
 import type { RunnerStore } from "./store.ts"
 import { applyAgentRoute } from "../models/agent-route-apply.ts"
@@ -272,7 +269,7 @@ function settleNativeTool(
 }
 
 /**
- * The Implementor and Auditor agents. Model precedence per agent: the LAZERS route (this
+ * The Implementor, Auditor and Verifier agents. Model precedence per agent: the LAZERS route (this
  * project's, else the shared one), then the native OpenCode configuration, then (Auditor only)
  * the plugin default. An Implementor attempt's persona route still wins at dispatch.
  */
@@ -292,17 +289,24 @@ export function applyWorkerModel(
     agent.model ??= Schema.decodeUnknownSync(Model.Ref)(AUDITOR_DEFAULT_MODEL)
 }
 
+const packagedWorkers = {
+  "lazers-implementor": ["Implementor", "Runtime-managed task implementation"],
+  auditor: ["Auditor", "Adversarial code review, repairs and simplification; Architect integrates"],
+  "lazers-verifier": [
+    "Verifier",
+    "Exercise the assigned behavior in the running product and report observations",
+  ],
+} as const
+
 function registerPackagedWorker(
   editor: AgentEditor,
-  id: PackagedAgentID,
+  id: keyof typeof packagedWorkers,
   routes?: AgentRouteReader,
 ) {
   editor.update(Agent.ID.make(id), (agent) => {
-    agent.name = Agent.Name.make(id === "auditor" ? "Auditor" : "Implementor")
-    agent.description =
-      id === "auditor"
-        ? "Adversarial code review, repairs and simplification; Architect integrates"
-        : "Runtime-managed task implementation"
+    const [name, description] = packagedWorkers[id]
+    agent.name = Agent.Name.make(name)
+    agent.description = description
     agent.mode = "subagent"
     agent.hidden = true
     agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
@@ -349,6 +353,7 @@ export function registerWorker(
     yield* ctx.agent.transform((editor) => {
       registerPackagedWorker(editor, "lazers-implementor", routes)
       registerPackagedWorker(editor, "auditor", routes)
+      registerPackagedWorker(editor, "lazers-verifier", routes)
     })
     const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>

@@ -54,7 +54,7 @@ Describe the outcome, done conditions, boundaries and concise source findings. P
 to the owning symbols, reuse points and relevant existing checks. Give each
 functional risk the smallest check that would catch it. Let one flow check cover
 related outcomes and use a separate case for a distinct failure. Specify the live
-interaction, viewport or theme when Architect needs to judge design visually.
+interaction, viewport or theme for Verifier when the change needs live observation.
 Skills are suggestions. Leave routine implementation choices to workers;
 reconcile duplicate requirements instead of accumulating instructions or history.
 Scope actual responsibilities by module where appropriate, with room for new files;
@@ -131,12 +131,16 @@ repair. Give the worker one complete handoff: the outcome still owed, what work
 to keep, the diagnosis and supporting source, and the coherent correction. Say
 what the finished result must do and which runtime check will confirm it. Give
 the worker room to implement the repair in one pass. When work is ready, move it
-to runtime checks and review. Use the live product for visual approval.
+to runtime checks and review.
 Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof.
-Use workers or native reviewers for live product probes. Any live project Architect
+Delegate live product probes to the native subagent `lazers-verifier`. Give it the
+candidate, exact interaction, expected result, and any required test data or viewport. Ask for screenshots or a recording of the exercised flow.
+Use its observations for behavior and visual approval. Choose the configured Verifier
+route in Agents → Assignments; keep Auditor on adversarial code review.
+Any live project Architect
 can command its plans and complete routine review or recovery.
 Use runtime recovery to run the affected acceptance check after fixing its cause. Review the runtime result before ordering another run.
 A passing variant, or a rerun with no cause corrected, does not resolve its failure.

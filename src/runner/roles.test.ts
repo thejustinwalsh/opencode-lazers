@@ -28,6 +28,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     permissions: [customRule] as unknown[],
   }
   const auditor = { permissions: [externalRule] as unknown[], model: undefined as unknown }
+  const verifier = { permissions: [] as unknown[], model: undefined as unknown }
   let contextHook: ((context: never) => Effect.Effect<void>) | undefined
   let executeHook: ((call: never) => Effect.Effect<void>) | undefined
   let activeAssignment = true
@@ -59,7 +60,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
         Effect.sync(() =>
           transform({
             update: (id: string, update: (value: unknown) => void) =>
-              update(id === "auditor" ? auditor : agent),
+              update(id === "auditor" ? auditor : id === "lazers-verifier" ? verifier : agent),
           }),
         ),
     },
@@ -80,7 +81,15 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        yield* registerWorker(ctx, store)
+        yield* registerWorker(ctx, store, (id) =>
+          id === "lazers-verifier"
+            ? {
+                route: { providerID: "custom-provider", id: "fast-model", variant: "low" },
+                scope: "project",
+                revision: 1,
+              }
+            : null,
+        )
       }),
     ),
   )
@@ -89,6 +98,15 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     mode: "subagent",
     hidden: true,
   })
+  expect(verifier).toMatchObject({
+    name: "Verifier",
+    mode: "subagent",
+    model: { providerID: "custom-provider", id: "fast-model", variant: "low" },
+  })
+  expect(verifier).toHaveProperty(
+    "system",
+    expect.stringContaining("Verify the assigned behavior in the running product"),
+  )
   expect(auditor).toHaveProperty("system", expect.stringContaining("lz-fallow-report"))
   expect(auditor).toHaveProperty("system", expect.stringContaining(workerInstructions.trim()))
   expect(agent.model).toEqual(model)

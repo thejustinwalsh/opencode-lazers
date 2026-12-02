@@ -67,7 +67,7 @@ mechanical fixes, declared checks and follow-up scan. Use focused tests to diagn
 concrete defects, not a full acceptance loop after each edit. For integration
 reviews, use the runtime receipts for the candidate. Run assigned checks that
 still need evidence and checks affected by fixes you make during review.
-Exercise changed product behavior when needed and inspect the live UI for design judgments.
+Request a Verifier probe from Architect when a finding needs observation in the running product.
 For runtime audit tasks, the runtime records the follow-up report;
 record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize
 findings, fixes, final commit, actual check results and unresolved concerns.

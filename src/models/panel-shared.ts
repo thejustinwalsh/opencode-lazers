@@ -67,6 +67,7 @@ const knownModelPersonaLabels: Record<string, string> = {
   architect: "Architect",
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
+  "lazers-verifier": "Verifier",
   "lazers-planning": "Planning agents",
   "gambit-builder": "Gambit Builder",
 }

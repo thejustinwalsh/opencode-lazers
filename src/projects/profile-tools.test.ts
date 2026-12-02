@@ -225,3 +225,29 @@ test("guide returns the runbook", async () => {
   const f = await setup()
   expect((await f.invoke({ mode: "guide" })).guidance).toBe(runbook("project-setup"))
 })
+
+test("project setup seeds only unset role instructions without re-running profile proofs", async () => {
+  const f = await setup()
+  const input = {
+    mode: "agent-instructions",
+    agentInstructions: {
+      "lazers-verifier":
+        "Open the existing Desktop app. Use the demo project; observe the requested panel.",
+      architect: "Select the demo target for visual checks.",
+    },
+  }
+  const first = await f.invoke(input)
+  expect(first.agentInstructions).toEqual({ "lazers-verifier": "saved", architect: "saved" })
+  const second = await f.invoke({
+    ...input,
+    agentInstructions: { "lazers-verifier": "Replace the existing instructions." },
+  })
+  expect(second.agentInstructions).toEqual({ "lazers-verifier": "kept-existing" })
+  const show = await f.invoke({ mode: "show" })
+  expect(show.agentInstructionRevisions).toMatchObject({
+    "lazers-verifier": 1,
+    architect: 1,
+    auditor: 0,
+  })
+  expect(show.active).toBeUndefined()
+})

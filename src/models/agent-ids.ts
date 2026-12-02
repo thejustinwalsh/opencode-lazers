@@ -6,6 +6,7 @@ export const LAZERS_AGENTS = [
   { agentID: "architect", label: "Architect" },
   { agentID: "lazers-implementor", label: "Implementor" },
   { agentID: "auditor", label: "Auditor" },
+  { agentID: "lazers-verifier", label: "Verifier" },
   { agentID: "lazers-planning", label: "Planning agents" },
   { agentID: "gambit-builder", label: "Gambit Builder" },
 ] as const
@@ -37,6 +38,7 @@ const agentLabels: Record<string, string> = {
   architect: "Architect",
   "lazers-implementor": "Implementor",
   auditor: "Auditor",
+  "lazers-verifier": "Verifier",
   "lazers-planning": "Planning agents",
   "gambit-builder": "Gambit Builder",
 }

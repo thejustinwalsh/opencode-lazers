@@ -19,9 +19,43 @@ import { profileViewOf } from "./rpc.ts"
 import { projectForDirectory } from "./registry.ts"
 import { projectKeyOfDirectory } from "./settings.ts"
 import { toolchainFacts } from "./toolchains.ts"
+import {
+  readProjectAgentSupplement,
+  writeProjectAgentSupplement,
+} from "./agent-instructions/store.ts"
+import type { PackagedAgentID } from "../agents/packaged-instructions.ts"
 
 const REPO_FALLOW_CONFIGS = [".fallowrc.json", ".fallowrc.jsonc", "fallow.toml", ".fallow.toml"]
 const KNOWN_TOOLCHAINS = ["bun", "npm", "pnpm", "yarn", "cargo"]
+
+const setupAgents = [
+  "lazers-verifier",
+  "architect",
+  "lazers-implementor",
+  "auditor",
+] as const satisfies readonly PackagedAgentID[]
+const setupAgentInstructions = z.partialRecord(
+  z.enum(setupAgents),
+  z.string().trim().min(1).max(2000),
+)
+
+function seedAgentInstructions(
+  repository: TaskRepository,
+  projectKey: string,
+  inputs: z.infer<typeof setupAgentInstructions>,
+) {
+  return Object.fromEntries(
+    Object.entries(inputs).map(([agentID, instructions]) => {
+      const result = writeProjectAgentSupplement(repository, {
+        projectKey,
+        agentID,
+        instructions,
+        expectedRevision: 0,
+      })
+      return [agentID, result.ok ? "saved" : "kept-existing"]
+    }),
+  )
+}
 
 type RunningProof = {
   sessionID: string
@@ -51,11 +85,16 @@ export function registerProfileTools(
     editor.add({
       name: "lz-project-profile",
       description:
-        "Show or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook.",
+        "Show or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
       input: z.strictObject({
-        mode: z.enum(["show", "guide", "set", "propose"]).default("show"),
+        mode: z.enum(["show", "guide", "set", "propose", "agent-instructions"]).default("show"),
         profile: z.unknown().optional().describe("the profile JSON, for set"),
         reason: z.string().min(1).max(2000).optional().describe("why, for set"),
+        agentInstructions: setupAgentInstructions
+          .optional()
+          .describe(
+            "Project-only role instructions. For Verifier, include the real launch, environment, interaction tool and test data discovered during setup. Existing project instructions stay in place.",
+          ),
         proofTargets: z
           .record(z.string(), z.array(z.string()))
           .optional()
@@ -83,10 +122,24 @@ export function registerProfileTools(
                   const directory = repository.projectDirectory
                   const key = projectKeyOfDirectory(repository, directory)
                   if (!key) return reply({ refused: "PROJECT_NOT_REGISTERED" })
+                  if (input.mode === "agent-instructions")
+                    return reply({
+                      agentInstructions: seedAgentInstructions(
+                        repository,
+                        key,
+                        input.agentInstructions ?? {},
+                      ),
+                    })
                   if (input.mode === "show") {
                     const view = profileViewOf(repository, key)
                     return reply({
                       projectKey: key,
+                      agentInstructionRevisions: Object.fromEntries(
+                        setupAgents.map((agentID) => [
+                          agentID,
+                          readProjectAgentSupplement(repository, key, agentID).revision,
+                        ]),
+                      ),
                       runningProofs: [...running],
                       code: projectForDirectory(repository, directory)?.code ?? "",
                       ...(view.active ? { active: view.active } : {}),
@@ -171,6 +224,15 @@ export function registerProfileTools(
                     const output = {
                       revision: row.revision,
                       state: "active",
+                      ...(input.agentInstructions
+                        ? {
+                            agentInstructions: seedAgentInstructions(
+                              repository,
+                              key,
+                              input.agentInstructions,
+                            ),
+                          }
+                        : {}),
                       proofs: row.proofs,
                       mapPreview: proof.mapPreview,
                       changes: profileDiff(before, parsed.profile),

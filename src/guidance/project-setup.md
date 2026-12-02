@@ -22,6 +22,8 @@
 
 **Set.** Call `lz-project-profile` with `mode: "set"`, the profile, a reason, and `proofTargets` for test commands (one small test file each). Setup uses those files for the proof and saves the full verification commands. Read the returned proofs. Repair any failing setup, then reprove the corrected profile. Use `mode: "show"` from another project session to read the running step and its latest output.
 
+**Agent instructions.** Keep automated commands in the profile. Runtime runs acceptance after the Implementor commits and ends its turn. For a project with a runnable product, seed `agentInstructions["lazers-verifier"]` with the actual launch procedure or existing environment, target device or browser, exact interaction and capture tools or MCPs, safe test data or login flow, and where to save screenshots or video. Read the repository or ask for missing environment details. Add instructions for Architect, Implementor, or Auditor only when the project has a specific rule for that role. Keep each supplement short and put only project facts in it. Supply `agentInstructions` with `set`, or use `mode: "agent-instructions"` to seed them without running profile proofs again. A nonzero `agentInstructionRevisions` entry in `show` belongs to the user. Edit existing supplements and select an inexpensive Verifier model in Agents → Assignments.
+
 **Owner.** Tell the owner the profile is active and where to edit it: Settings, LAZERS, Projects, the project, Verification. List the commands it holds.
 
 **Fallow.** Once the profile is set, if `audit` is `fallow` and no repository config exists, call `lz-fallow-config` to suggest, then dry-run, then `lz-fallow-config-set`.

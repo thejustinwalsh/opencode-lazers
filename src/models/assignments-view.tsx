@@ -17,6 +17,7 @@ const agentIcons = {
   architect: "brain",
   "lazers-implementor": "code",
   auditor: "review",
+  "lazers-verifier": "window-cursor",
   "lazers-planning": "magnifying-glass",
   "gambit-builder": "magnifying-glass",
 } as const
