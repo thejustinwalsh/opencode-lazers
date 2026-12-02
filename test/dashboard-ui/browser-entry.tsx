@@ -84,8 +84,9 @@ async function probe() {
   await tick()
   const dialog = find("#live-dashboard")
   const modal = geometry(dialog.id)
+  const titleBar = find("#standard-header").getBoundingClientRect()
   near(modal.left, 16, "left inset")
-  near(modal.top, 16, "top inset")
+  near(modal.top - titleBar.bottom, 16, "inset beneath the title bar")
   near(innerWidth - modal.right, 16, "right inset")
   near(innerHeight - modal.bottom, 16, "bottom inset")
   const companion = find(".lazers-dashboard-companion", dialog)
@@ -102,7 +103,11 @@ async function probe() {
       "panel fill",
     )
   }
-  requireLayout(split.offsetHeight >= Math.min(innerHeight - 150, 250), "dashboard body collapsed")
+  const availableHeight = innerHeight - titleBar.bottom
+  requireLayout(
+    split.offsetHeight >= Math.min(availableHeight - 150, 250),
+    "dashboard body collapsed",
+  )
   requireLayout(JSON.stringify(geometry("other")) === other, "another dialog moved")
   const radarDetails = find<HTMLButtonElement>('button[aria-label="Collapse details"]', dialog)
   radarDetails.click()
