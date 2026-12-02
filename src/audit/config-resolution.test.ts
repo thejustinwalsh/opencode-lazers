@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { AuditHistory } from "./history.ts"
 import { AnalyzerError } from "./wasm-analyzer.ts"
+import { FallowConfigSuggestOutput } from "./contract.ts"
 import { setFallowConfig } from "./config.ts"
 import { dryRunFallowConfig, suggestFallowConfig } from "./fallow-config-tools.ts"
 import { fallowHealthRun, healthRunOutput } from "./health.ts"
@@ -95,6 +96,7 @@ test("the suggested ignore patterns are keys the engine reads: a suggested ignor
     base: {
       "src/index.ts": `import { used } from "../generated/gen"\nconsole.log(used)\n`,
       "generated/gen.ts": "export const used = 1\nexport const neverUsed = 2\n",
+      "package.json": JSON.stringify({ name: "fixture", devDependencies: { prettier: "3.0.0" } }),
     },
     head: {},
     config: { entry: ["src/index.ts"] },
@@ -105,6 +107,7 @@ test("the suggested ignore patterns are keys the engine reads: a suggested ignor
     f.repository.projectDirectory,
     defaultFallowAnalyzer,
   )
+  expect(FallowConfigSuggestOutput.parse(suggestion).detected.plugins).toContain("prettier")
   expect(suggestion.config.ignorePatterns).toEqual(["generated/**"])
   // Every key the suggestion emits is one the engine's config schema defines.
   expect(
