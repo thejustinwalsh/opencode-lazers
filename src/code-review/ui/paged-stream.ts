@@ -28,6 +28,7 @@ export class PagedStreamReader<F, C extends Columns> {
     private readonly order: string,
     private readonly pageSize: number,
     private readonly signal: AbortSignal,
+    private readonly rowKeyColumn?: keyof C & string,
   ) {
     this.columns = streamColumns(source, pageSize) as C
   }
@@ -38,10 +39,14 @@ export class PagedStreamReader<F, C extends Columns> {
     const frame = this.opened ? await this.slide() : await this.open()
     this.signal.throwIfAborted()
     if (this.closed) return { rows: [], hasMore: false }
-    this.anchor = frame.anchor
     const bytes = base64ToBytes(frame.data)
     const decoded = readFrame(bytes.buffer, bytes.byteOffset, this.columns)
     this.previousCount = decoded.header.count
+    const first =
+      this.previousCount && this.rowKeyColumn
+        ? (decoded.row(0) as Record<string, unknown>)[this.rowKeyColumn]
+        : undefined
+    this.anchor = typeof first === "string" ? { key: [first], place: "start" } : frame.anchor
     return {
       rows: Array.from({ length: decoded.header.count }, (_, index) => {
         const row = decoded.row(index) as Record<string, unknown>
@@ -92,6 +97,9 @@ export class PagedStreamReader<F, C extends Columns> {
   /** Advance one window; a stream whose lease lapsed reopens at its last window first. */
   private async slide(): Promise<StreamFrame> {
     try {
+      // A live head can advance before the next page is requested. Slide from the page
+      // the reader actually received, even if a new row has since taken its place.
+      if (this.rowKeyColumn && this.anchor) await this.transport.seek(this.stream, this.anchor)
       return await this.transport.slide(this.stream, this.previousCount)
     } catch (error) {
       if (!isUnknownStream(error) || !this.anchor || this.closed) throw error

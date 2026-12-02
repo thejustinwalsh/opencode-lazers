@@ -137,6 +137,7 @@ export function rpcDiscussionTransport(input: {
         "newest",
         pageSize,
         AbortSignal.any([signal, input.signal]),
+        "comment_id",
       )
     },
     async createThread(request, signal) {

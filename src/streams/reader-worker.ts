@@ -149,8 +149,11 @@ const toWindowAnchor = (stream: Stream, anchor: Anchor): WindowAnchor => {
 /** Where the window is now: the anchor a reopened or refreshed stream resumes from. */
 const currentAnchor = (stream: Stream): "head" | "tail" | { key: unknown[] } => {
   if (stream.follow === "tail" && stream.after === 0) return "tail"
-  if (stream.before === 0) return "head"
-  if (stream.after === 0) return "tail"
+  if (stream.rows.length === 0) return stream.follow ?? "head"
+  if (stream.follow !== null) {
+    if (stream.before === 0) return "head"
+    if (stream.after === 0) return "tail"
+  }
   return { key: keyOf(stream, stream.rows[0]!) }
 }
 
