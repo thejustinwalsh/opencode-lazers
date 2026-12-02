@@ -41,6 +41,8 @@ export type SourceDefinition<F, C extends Columns> = {
   count?: SourceCount<F>
   /** Non-null orders whose indexed OR ranges must be sought separately, including timestamp ties. */
   keyset?: "disjoint-non-null"
+  /** Preserve explicit row anchors at either edge when paging through a live source. */
+  keepKeyedAnchorAtEdges?: boolean
   /**
    * Runs on the main thread when a stream over this source is opened through the Streams RPC
    * (a filter cannot change after `open`, so `seek` needs no second call). It decides who may
