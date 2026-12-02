@@ -59,6 +59,7 @@ export async function migrateNativeSchedules(
   const directory = store.projectDirectory
   const inventory = await native.list({ directory })
   for (const row of rows) {
+    if (row.state === "archived") continue
     const sessionID = store.reserveNativeSchedule(row.id)
     if (!(await host.observe(sessionID)).found) {
       await host.create({
@@ -90,7 +91,9 @@ export async function migrateNativeSchedules(
       }))
     if (row.state === "paused" && installed.status === "active")
       await native.pause({ automationID: installed.id })
-    store.adoptNativeSchedule(row.id, row.revision, installed.id)
+    if (row.state === "active" && installed.status === "paused")
+      await native.resume({ automationID: installed.id })
+    store.adoptNativeSchedule(row.id, row.revision, row.state, installed.id)
   }
 }
 

@@ -316,10 +316,15 @@ export class AutomataStore {
     })
   }
 
-  adoptNativeSchedule(id: string, revision: number, nativeID: string): boolean {
+  adoptNativeSchedule(
+    id: string,
+    revision: number,
+    state: Exclude<AutomataState, "archived">,
+    nativeID: string,
+  ): boolean {
     return this.write((db) => {
       const row = automataIn(db, this.project, id)
-      if (!row || row.revision !== revision || row.state === "archived") return false
+      if (!row || row.revision !== revision || row.state !== state) return false
       return (
         db
           .query(
