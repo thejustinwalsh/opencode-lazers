@@ -1,4 +1,5 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -109,7 +110,14 @@ async function main() {
   const manifest = await Bun.file(join(root, "package.json")).json()
   if (manifest.version !== version) throw Error("Release tag must match package.json version")
   await mkdir(output, { recursive: true })
-  const staging = await mkdtemp(join(tmpdir(), "lazers-release-"))
+  const filename = `opencode-lazers-${version}.tgz`
+  const archive = join(output, filename)
+  const receiptPath = join(output, "qualification.json")
+  if (existsSync(archive) || existsSync(receiptPath))
+    throw Error(`Release output already exists; use a fresh destination: ${output}`)
+  // Reserve the receipt before building so two runs cannot share one destination.
+  const receiptFile = await open(receiptPath, "wx")
+  let staging: string | undefined
   const receipt: Record<string, unknown> = {
     version,
     status: "running",
@@ -119,6 +127,7 @@ async function main() {
     startedAt: new Date().toISOString(),
   }
   try {
+    staging = await mkdtemp(join(tmpdir(), "lazers-release-"))
     await run(root, "bun", "run", "build")
     const { installedSmokePath } = await import("./code-review-package/installed-smoke.ts")
     const pkg = join(staging, "package")
@@ -146,13 +155,12 @@ async function main() {
     const inventory = await releaseInventory(pkg)
     receipt.inventory = inventory
     await run(pkg, "bun", "pm", "pack", "--destination", staging)
-    const filename = `opencode-lazers-${version}.tgz`
     await run(consumer, "bun", "add", "--ignore-scripts", join(staging, filename))
     await assertInstalledInventory(pkg, join(consumer, "node_modules/opencode-lazers"), inventory)
     receipt.upgrade = await smokeInstalledPackage(consumer, version)
     receipt.installedVersion = version
     receipt.producers = "passed"
-    await cp(join(staging, filename), join(output, filename), { force: false, errorOnExist: true })
+    await cp(join(staging, filename), archive, { force: false, errorOnExist: true })
     receipt.status = "passed"
   } catch (error) {
     receipt.status = "failed"
@@ -161,12 +169,17 @@ async function main() {
   } finally {
     receipt.finishedAt = new Date().toISOString()
     try {
-      const upgradeReceipt = join(staging, "consumer/upgrade-qualification.json")
-      if (await Bun.file(upgradeReceipt).exists())
-        receipt.upgrade = await Bun.file(upgradeReceipt).json()
-      await writeFile(join(output, "qualification.json"), JSON.stringify(receipt, null, 2) + "\n")
+      if (staging) {
+        const upgradeReceipt = Bun.file(join(staging, "consumer/upgrade-qualification.json"))
+        if (await upgradeReceipt.exists()) receipt.upgrade = await upgradeReceipt.json()
+      }
+      await receiptFile.writeFile(JSON.stringify(receipt, null, 2) + "\n")
     } finally {
-      await rm(staging, { recursive: true, force: true })
+      try {
+        await receiptFile.close()
+      } finally {
+        if (staging) await rm(staging, { recursive: true, force: true })
+      }
     }
   }
 }
