@@ -664,7 +664,7 @@ export type CheckRunOptions = {
   /** Shared inactivity deadline, reset only by real stdout/stderr progress. */
   inactivityDeadline?: { value: number }
   /** The project profile this run uses: tool lookup, command recognition and identity. */
-  profile?: CheckRunProfile
+  profile?: Pick<CheckRunProfile, "toolchains"> & Partial<CheckRunProfile>
 }
 
 export type WindowsProcessTreeAdapter = {

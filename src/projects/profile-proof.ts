@@ -162,6 +162,7 @@ export async function proveProfile(input: {
       try {
         receipt = await runCheck(worktree, head.out, check, join(receipts, `${id}.json`), {
           environment,
+          profile: { toolchains: profile.toolchains },
           ...(input.signal ? { signal: input.signal } : {}),
         })
       } catch (error) {
