@@ -53,7 +53,7 @@ function manifestEntries(manifest: Record<string, unknown>): { file: string; fro
 }
 
 type ProjectInfo = {
-  plugins?: string[]
+  plugins?: Array<string | { name: string }>
   entry_points?: { path: string; source?: string }[]
 }
 
@@ -140,7 +140,13 @@ export async function suggestFallowConfig(
     project,
     config,
     evidence,
-    detected: { plugins: info.plugins ?? [], entryPointSources: sources, workspaces },
+    detected: {
+      plugins: (info.plugins ?? []).map((plugin) =>
+        typeof plugin === "string" ? plugin : plugin.name,
+      ),
+      entryPointSources: sources,
+      workspaces,
+    },
     next: "Run lz-fallow-config with mode dry-run and this config (adjust it first), then lz-fallow-config-set with a one-line reason.",
   }
 }
