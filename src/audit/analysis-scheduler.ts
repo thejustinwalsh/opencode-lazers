@@ -42,9 +42,8 @@ type Job<Request, Response> = {
   submittedAt: number
   /** Identifies the current run of this job, so a stopped run's late answer is ignored. */
   token: number
-  timeoutMs: number
   signal: AbortSignal | undefined
-  deadline: ReturnType<typeof setTimeout>
+  deadline: ReturnType<typeof setTimeout> | undefined
   onAbort: () => void
   resolve: (response: Response) => void
   reject: (error: Error) => void
@@ -72,7 +71,7 @@ export class AnalysisScheduler<Request, Response> {
 
   submit(
     request: Request,
-    options: { priority?: AnalysisPriority; signal?: AbortSignal; timeoutMs: number },
+    options: { priority?: AnalysisPriority; signal?: AbortSignal; timeoutMs: number | null },
   ): Promise<Response> {
     options.signal?.throwIfAborted()
     return new Promise<Response>((resolve, reject) => {
@@ -82,17 +81,19 @@ export class AnalysisScheduler<Request, Response> {
         seq: this.seq++,
         submittedAt: Date.now(),
         token: 0,
-        timeoutMs: options.timeoutMs,
         signal: options.signal,
-        deadline: setTimeout(
-          () =>
-            this.end(
-              job,
-              new Error(`timeout: analyzer call exceeded ${options.timeoutMs}ms`),
-              undefined,
-            ),
-          options.timeoutMs,
-        ),
+        deadline:
+          options.timeoutMs === null
+            ? undefined
+            : setTimeout(
+                () =>
+                  this.end(
+                    job,
+                    new Error(`timeout: analyzer call exceeded ${options.timeoutMs}ms`),
+                    undefined,
+                  ),
+                options.timeoutMs,
+              ),
         onAbort: () =>
           this.end(job, new Error(`cancelled: ${String(options.signal?.reason ?? "aborted")}`)),
         resolve,

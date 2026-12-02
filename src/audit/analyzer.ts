@@ -14,9 +14,9 @@ export type AnalyzerScope = {
   /** The canonical checkout that receives this root's cache after a run, for later worktrees. */
   cachePublish?: string
   /**
-   * The time limit of the call, from the moment it is queued to its answer. Overrides the default.
+   * The time limit from queue entry to answer. Undefined uses the default; null disables it.
    */
-  timeoutMs?: number
+  timeoutMs?: number | null
   /** Who is waiting: tool calls by default, then verification, then background reports. */
   priority?: AnalysisPriority
   /** Workspace-relative or absolute paths. Omitted means the whole root. */

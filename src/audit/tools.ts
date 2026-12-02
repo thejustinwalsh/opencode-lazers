@@ -92,6 +92,10 @@ export function registerAuditTools(
   auditWorkspace?: ProofWorkspace,
 ) {
   const history = new AuditHistory(repository)
+  const analysisOptions = (signal: AbortSignal) => ({
+    signal,
+    timeoutMs: activeProfile(repository, repository.projectDirectory)?.profile.fallowTimeoutMs,
+  })
   return ctx.tool.transform((editor) => {
     editor.add(testQualityTool(ctx, history, repository, auditWorkspace))
     editor.add({
@@ -286,7 +290,7 @@ export function registerAuditTools(
           .pipe(
             Effect.flatMap(() =>
               Effect.tryPromise({
-                try: async () => {
+                try: async (signal) => {
                   const workspace = ctx.location.directory
                   const resolvedPaths = await resolveToolPaths(workspace, input.paths)
                   // A worker's own call measures from the attempt's chain base, exactly as the
@@ -295,7 +299,13 @@ export function registerAuditTools(
                     attemptBase?.(call.sessionID) ?? (await resolvePreviewBaseCommit(workspace))
                   const result: FallowReviewResult = resolvedPaths.empty
                     ? { status: "clean" }
-                    : await fallowReview({ workspace, baseCommit, artifact: "HEAD", repository })
+                    : await fallowReview({
+                        workspace,
+                        baseCommit,
+                        artifact: "HEAD",
+                        repository,
+                        signal,
+                      })
                   const output = narrowReview(result, resolvedPaths)
                   return { content: JSON.stringify(output), output }
                 },
@@ -328,7 +338,7 @@ export function registerAuditTools(
           .pipe(
             Effect.flatMap(() =>
               Effect.tryPromise({
-                try: async () => {
+                try: async (signal) => {
                   const resolvedPaths = await resolveToolPaths(ctx.location.directory, input.paths)
                   if (resolvedPaths.empty) {
                     const output = { groups: [], total: 0, duplicationPct: 0, nextOffset: null }
@@ -339,6 +349,7 @@ export function registerAuditTools(
                       root: ctx.location.directory,
                       configPath: resolved.configPath,
                       files: resolvedPaths.files,
+                      ...analysisOptions(signal),
                     })
                     const groups = dupesGroups(report)
                     const paged = page(groups, input)
@@ -417,6 +428,7 @@ export function registerAuditTools(
                       root: ctx.location.directory,
                       configPath: resolved.configPath,
                       files: resolvedPaths.files,
+                      ...analysisOptions(signal),
                     })
                     const sort: HealthSort = input.sort
                     const paged = page(healthFunctions(report, sort), input)
@@ -456,7 +468,7 @@ export function registerAuditTools(
           .pipe(
             Effect.flatMap(() =>
               Effect.tryPromise({
-                try: async () => {
+                try: async (signal) => {
                   const resolvedPaths = await resolveToolPaths(ctx.location.directory, input.paths)
                   if (resolvedPaths.empty) {
                     const output = { findings: [], total: 0, nextOffset: null }
@@ -467,6 +479,7 @@ export function registerAuditTools(
                       root: ctx.location.directory,
                       configPath: resolved.configPath,
                       files: resolvedPaths.files,
+                      ...analysisOptions(signal),
                     })
                     const kinds = input.kinds as DeadCodeFindingKind[] | undefined
                     const paged = page(deadCodeFindings(report, resolved.config, kinds), input)
@@ -512,7 +525,7 @@ export function registerAuditTools(
           .pipe(
             Effect.flatMap(() =>
               Effect.tryPromise({
-                try: async () => {
+                try: async (signal) => {
                   const project = repository.projectDirectory
                   const workspace = ctx.location.directory
                   if (input.mode === "guide") {
@@ -539,7 +552,12 @@ export function registerAuditTools(
                   if (input.mode === "suggest") {
                     const delivery = new Delivery(call.sessionID, guidanceLedgerFor(repository))
                     const output = {
-                      ...(await suggestFallowConfig(workspace, project, defaultFallowAnalyzer)),
+                      ...(await suggestFallowConfig(
+                        workspace,
+                        project,
+                        defaultFallowAnalyzer,
+                        analysisOptions(signal),
+                      )),
                       guidance: delivery.once("fallow-config"),
                     }
                     delivery.commit()
@@ -555,6 +573,7 @@ export function registerAuditTools(
                       project,
                       candidate,
                       defaultFallowAnalyzer,
+                      analysisOptions(signal),
                     )
                     return { content: JSON.stringify(output), output }
                   }

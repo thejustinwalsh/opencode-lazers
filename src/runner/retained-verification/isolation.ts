@@ -76,6 +76,7 @@ export type RetainedDependencyInstaller = (input: {
   signal: AbortSignal
   /** Set by a project profile's install entry; absent for the Bun default. */
   command?: string[]
+  timeoutMs?: number | null
 }) => Promise<void>
 
 /** What a confirmed project profile contributes to one isolated recheck. */
@@ -386,7 +387,7 @@ export async function runRetainedSetupProcess(input: {
   candidateWorkspace: string
   environment: Record<string, string>
   signal: AbortSignal
-  timeoutMs: number
+  timeoutMs?: number | null
   failedMessage: string
   /** Names the exit code in the failure when given. */
   describeFailure?: (code: number) => string
@@ -415,7 +416,8 @@ export async function runRetainedSetupProcess(input: {
       }
       abortListener = () => resolve({ kind: "cancelled" })
       input.signal.addEventListener("abort", abortListener, { once: true })
-      timeout = setTimeout(() => resolve({ kind: "timeout" }), input.timeoutMs)
+      if (input.timeoutMs != null)
+        timeout = setTimeout(() => resolve({ kind: "timeout" }), input.timeoutMs)
     }),
   ]).finally(() => {
     if (timeout) clearTimeout(timeout)
@@ -440,6 +442,7 @@ export async function runProfileInstall(input: {
   environment: Record<string, string>
   signal: AbortSignal
   command?: string[]
+  timeoutMs?: number | null
 }): Promise<void> {
   const command = input.command
   if (!command) return
@@ -449,7 +452,7 @@ export async function runProfileInstall(input: {
     candidateWorkspace: input.candidateWorkspace,
     environment: input.environment,
     signal: input.signal,
-    timeoutMs: 120_000,
+    timeoutMs: input.timeoutMs,
     failedMessage: `Candidate dependency setup failed: ${text}`,
     describeFailure: (code) =>
       `Candidate dependency setup failed: ${text} exited with code ${code}`,
@@ -477,7 +480,6 @@ async function installCandidateDependencies(input: {
     candidateWorkspace: input.candidateWorkspace,
     environment: input.environment,
     signal: input.signal,
-    timeoutMs: 120_000,
     failedMessage:
       "Candidate dependency environment cannot be isolated: Bun could not install the committed candidate lockfile",
   })

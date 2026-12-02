@@ -54,6 +54,27 @@ test("a valid profile parses and the schema accepts the same value", () => {
   expect(bad.success).toBe(false)
 })
 
+test("project profiles retain install and Fallow deadlines", () => {
+  expect(
+    ProjectProfileSchema.parse({ ...lazers, installTimeoutMs: 1_800_000 }).installTimeoutMs,
+  ).toBe(1_800_000)
+  expect(
+    ProjectProfileSchema.parse({ ...lazers, installTimeoutMs: null }).installTimeoutMs,
+  ).toBeNull()
+  expect(issuesOf({ ...lazers, installTimeoutMs: -1 })[0]?.code).toBe("INSTALL_TIMEOUT_INVALID")
+  for (const fallowTimeoutMs of [1_800_000, null])
+    expect(ProjectProfileSchema.parse({ ...lazers, fallowTimeoutMs }).fallowTimeoutMs).toBe(
+      fallowTimeoutMs,
+    )
+  expect(profileOf(lazers).fallowTimeoutMs).toBeUndefined()
+  expect(issuesOf({ ...lazers, fallowTimeoutMs: 2_147_483_648 })[0]?.code).toBe(
+    "FALLOW_TIMEOUT_INVALID",
+  )
+  expect(profileDiff(profileOf(lazers), profileOf({ ...lazers, fallowTimeoutMs: null }))).toEqual([
+    { field: "fallowTimeoutMs", kind: "added", key: "fallowTimeoutMs", after: "null" },
+  ])
+})
+
 test("each rejection names its code and field path", () => {
   const cases: [unknown, string, string][] = [
     [{ ...lazers, verify: [] }, "VERIFY_EMPTY", "verify"],

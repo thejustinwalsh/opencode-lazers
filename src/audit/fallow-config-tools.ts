@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { z } from "zod"
-import type { FallowAnalyzer } from "./analyzer.ts"
+import type { AnalyzerScope, FallowAnalyzer } from "./analyzer.ts"
 import { DEAD_CODE_CLASSES } from "./audit-findings.ts"
 import { DEAD_CODE_LISTS } from "./engine-audit.ts"
 import type { FallowConfigSuggestOutput, FallowDryRunOutput } from "./contract.ts"
@@ -67,8 +67,9 @@ export async function suggestFallowConfig(
   workspace: string,
   project: string,
   analyzer: FallowAnalyzer,
+  options?: Pick<AnalyzerScope, "signal" | "timeoutMs">,
 ): Promise<z.infer<typeof FallowConfigSuggestOutput>> {
-  const info = (await analyzer.projectInfo({ root: workspace })) as ProjectInfo
+  const info = (await analyzer.projectInfo({ root: workspace, ...options })) as ProjectInfo
   const evidence: Evidence[] = []
   const entry = new Set<string>()
   const add = (file: string, source: string, detail: string) => {
@@ -177,12 +178,13 @@ export async function dryRunFallowConfig(
   project: string,
   candidate: object,
   analyzer: FallowAnalyzer,
+  options?: Pick<AnalyzerScope, "signal" | "timeoutMs">,
 ): Promise<z.infer<typeof FallowDryRunOutput>> {
   const directory = await mkdtemp(join(tmpdir(), "lz-fallow-dry-"))
   try {
     const configPath = join(directory, ".fallowrc.json")
     await writeFile(configPath, JSON.stringify(candidate), "utf8")
-    const scope = { root: workspace, configPath }
+    const scope = { root: workspace, configPath, ...options }
     // One engine run when the analyzer has one (it shares the duplication report and is a single
     // queue entry); else the three separate calls. The engine's health report also lists
     // CRAP-only findings, which the complexity analysis does not, so they are left out here.

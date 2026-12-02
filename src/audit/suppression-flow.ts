@@ -132,7 +132,7 @@ export async function staleSuppressionsIntroduced(input: {
   configPath?: string
   cacheSeed?: string
   signal?: AbortSignal
-  timeoutMs?: number
+  timeoutMs?: number | null
   priority?: AnalysisPriority
 }): Promise<FallowFinding[]> {
   const candidates = await possiblyConsumed(input.workspace, input.base)

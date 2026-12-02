@@ -93,6 +93,24 @@ const base = {
   source: { include: ["src/**/*.rs"] },
 }
 
+test("the install budget applies to dependency setup during profile verification", async () => {
+  const root = repo({ "src/index.ts": "export const value = 1" })
+  const result = await proveProfile({
+    projectDirectory: root,
+    dataDirectory: temp("lazers-proof-data-"),
+    profile: profileOf({
+      ...base,
+      toolchains: [],
+      install: "sleep 10",
+      installTimeoutMs: 100,
+      verify: [{ id: "check", command: "true" }],
+    }),
+    workspace: workspace(root),
+  })
+  expect(byKey(result.proofs)["install:0"]).toMatchObject({ outcome: "failed", timedOut: true })
+  expect(byKey(result.proofs)["verify:check"]).toMatchObject({ outcome: "proven" })
+})
+
 test("fake toolchain: every command really runs, a failure is recorded with its exit code", async () => {
   const tools = fakeTools({ cargo: FAKE_CARGO })
   cleanups.push(tools.cleanup)

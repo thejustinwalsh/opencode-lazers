@@ -239,7 +239,13 @@ async function install(context: Context): Promise<RunnerCheckReceipt | undefined
   ).entries()) {
     if (entry.source === "none") continue
     const command = entry.source === "profile" ? entry.command : entry.argv.map(quote).join(" ")
-    const receipt = await run(context, `install-${index}`, command)
+    const receipt = await run(
+      context,
+      `install-${index}`,
+      command,
+      {},
+      context.dependencies.profile.profile.installTimeoutMs ?? undefined,
+    )
     if (!checkSucceeded(receipt)) return receipt
   }
   return undefined
@@ -497,11 +503,12 @@ async function checkLineBounds(context: Context) {
 async function instrument(context: Context) {
   const mutate = context.dependencies.mutate ?? fallowMutate
   const { operators, lines } = context.input
+  const configured = context.dependencies.profile.profile.fallowTimeoutMs
   const mutated = await mutate(
     {
       root: context.root,
       files: context.input.files,
-      timeoutMs: 10 * 60_000,
+      timeoutMs: configured === undefined ? 10 * 60_000 : configured,
       priority: "background",
       ...(context.signal ? { signal: context.signal } : {}),
     },

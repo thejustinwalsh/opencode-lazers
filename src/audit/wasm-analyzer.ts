@@ -279,7 +279,7 @@ async function call(
     {
       priority: scope.priority ?? "interactive",
       signal: scope.signal,
-      timeoutMs: scope.timeoutMs ?? FALLOW_ANALYSIS_TIMEOUT_MS,
+      timeoutMs: scope.timeoutMs === undefined ? FALLOW_ANALYSIS_TIMEOUT_MS : scope.timeoutMs,
     },
   )
   const response = await submitted.finally(() => {

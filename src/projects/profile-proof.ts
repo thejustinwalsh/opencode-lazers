@@ -158,10 +158,18 @@ export async function proveProfile(input: {
   let workspaceRemoved = false
   let workspaceReason: string | undefined
   try {
-    const run = async (key: string, command: string, effective?: string): Promise<ProofRecord> => {
+    const run = async (
+      key: string,
+      command: string,
+      effective?: string,
+      hardTimeoutMs?: number,
+    ): Promise<ProofRecord> => {
       const started = Date.now()
       const id = key.replace(/[^a-z0-9-]/g, "-")
-      const check = verificationCheckWithDefaults({ id, command: effective ?? command }, defaults)
+      const check = verificationCheckWithDefaults(
+        { id, command: effective ?? command, hardTimeoutMs },
+        defaults,
+      )
       let receipt: RunnerCheckReceipt
       try {
         receipt = await runCheck(worktree, head.out, check, join(receipts, `${id}.json`), {
@@ -231,7 +239,7 @@ export async function proveProfile(input: {
         proofs.push(notRun(key, command, "an earlier install failed"))
         continue
       }
-      const proof = await run(key, command)
+      const proof = await run(key, command, undefined, profile.installTimeoutMs ?? undefined)
       proofs.push(proof)
       if (proof.outcome === "failed") installFailed = true
     }

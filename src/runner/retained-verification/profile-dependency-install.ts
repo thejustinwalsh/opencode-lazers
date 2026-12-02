@@ -37,6 +37,7 @@ export async function installProfileDependencies(input: {
         candidateWorkspace: input.candidateWorkspace,
         environment: input.environment,
         signal: input.signal,
+        timeoutMs: input.profile.profile.installTimeoutMs,
         command: entry.source === "profile" ? ["/bin/sh", "-c", entry.command] : entry.argv,
       })
     }
@@ -71,6 +72,7 @@ export async function runProvenProfileInstalls(input: {
       candidateWorkspace: input.candidateWorkspace,
       environment: input.environment,
       signal: input.signal,
+      timeoutMs: input.profile.profile.installTimeoutMs,
       command: entry.source === "profile" ? ["/bin/sh", "-c", entry.command] : entry.argv,
     })
   }

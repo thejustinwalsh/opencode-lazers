@@ -3449,7 +3449,7 @@ test("cancellation observes a real installer process group before removing parti
         candidateWorkspace,
         environment,
         signal,
-        timeoutMs: 60_000,
+        timeoutMs: null,
         failedMessage: "fixture installer failed",
       })
     } catch (error) {

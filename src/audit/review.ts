@@ -7,7 +7,7 @@ import { staleSuppressionsIntroduced, withExtraFindings } from "./suppression-fl
 import type { FallowFinding } from "./contract.ts"
 import { parseEngineAudit, type EngineAudit } from "./engine-audit.ts"
 import type { FallowAnalyzer } from "./analyzer.ts"
-import { defaultFallowAnalyzer, FALLOW_ANALYSIS_TIMEOUT_MS } from "./wasm-analyzer.ts"
+import { defaultFallowAnalyzer } from "./wasm-analyzer.ts"
 import {
   cleanupResolvedFallowConfig,
   resolveFallowConfig,
@@ -32,18 +32,6 @@ export type FallowReviewInput = {
   source?: SourceDefinition
 }
 
-async function withTimeout<T>(run: () => Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timeout: analyzer call exceeded ${ms}ms`)), ms)
-  })
-  try {
-    return await Promise.race([run(), timeout])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-}
-
 function maxCrapFrom(config: object | null): number {
   const health = (config as { health?: Record<string, unknown> } | null)?.health
   return typeof health?.maxCrap === "number" ? health.maxCrap : DEFAULT_MAX_CRAP
@@ -53,45 +41,35 @@ async function auditReport(
   input: FallowReviewInput,
   analyzer: FallowAnalyzer,
   resolved: ResolvedFallowConfig,
+  timeoutMs: number | null | undefined,
 ): Promise<{ report: EngineAudit; stale: FallowFinding[] }> {
   const base = await materialiseBaseArchive(input.workspace, input.baseCommit)
   try {
-    const raw = await withTimeout(
-      () =>
-        analyzer.audit({
-          root: input.workspace,
-          configPath: resolved.configPath,
-          base: input.baseCommit,
-          baseRoot: base.directory,
-          signal: input.signal,
-          timeoutMs: FALLOW_ANALYSIS_TIMEOUT_MS,
-          // The runner's review gates a task: it waits behind tool calls only.
-          priority: "verification",
-          // The candidate starts from the project's cache and leaves its own there; the base tree
-          // starts from the candidate's, because nearly every file is the same.
-          cacheSeed: input.repository.projectDirectory,
-          cachePublish: input.repository.projectDirectory,
-        }),
-      FALLOW_ANALYSIS_TIMEOUT_MS + 5_000,
-    )
+    const raw = await analyzer.audit({
+      root: input.workspace,
+      configPath: resolved.configPath,
+      base: input.baseCommit,
+      baseRoot: base.directory,
+      signal: input.signal,
+      timeoutMs,
+      priority: "verification",
+      // Seed the candidate from the project and reuse its cache for the base tree.
+      cacheSeed: input.repository.projectDirectory,
+      cachePublish: input.repository.projectDirectory,
+    })
     const report = parseEngineAudit(raw)
-    // Dead code stays on: the consumer of code added ahead of it must be told to drop the comment.
     const stale = report.summary.dead_code_skipped
       ? []
-      : await withTimeout(
-          () =>
-            staleSuppressionsIntroduced({
-              analyzer,
-              workspace: input.workspace,
-              base: input.baseCommit,
-              configPath: resolved.configPath,
-              cacheSeed: input.repository.projectDirectory,
-              signal: input.signal,
-              timeoutMs: FALLOW_ANALYSIS_TIMEOUT_MS,
-              priority: "verification",
-            }),
-          FALLOW_ANALYSIS_TIMEOUT_MS + 5_000,
-        )
+      : await staleSuppressionsIntroduced({
+          analyzer,
+          workspace: input.workspace,
+          base: input.baseCommit,
+          configPath: resolved.configPath,
+          cacheSeed: input.repository.projectDirectory,
+          signal: input.signal,
+          timeoutMs,
+          priority: "verification",
+        })
     return { report, stale }
   } finally {
     await base.cleanup()
@@ -135,14 +113,13 @@ export async function fallowReview(input: FallowReviewInput): Promise<FallowRevi
       baseCommit: input.baseCommit,
       repository: input.repository,
     })
-    const source =
-      input.source ??
-      activeProfile(input.repository, input.repository.projectDirectory)?.profile.source
+    const profile = activeProfile(input.repository, input.repository.projectDirectory)?.profile
+    const source = input.source ?? profile?.source
     const changed = await changedAuditFiles(input.workspace, input.baseCommit, source)
     if (changed.length === 0)
       return { status: "clean", package: untouchedPackage(resolved, input.baseCommit) }
     const [{ report, stale }, added] = await Promise.all([
-      auditReport(input, analyzer, resolved),
+      auditReport(input, analyzer, resolved, profile?.fallowTimeoutMs),
       addedRangesForFiles(input.workspace, input.baseCommit, changed),
     ])
     const config = configOf(resolved)

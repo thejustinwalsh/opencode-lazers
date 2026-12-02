@@ -1,4 +1,5 @@
 import { realpath, readFile } from "node:fs/promises"
+import { activeProfile } from "../projects/profile-store.ts"
 import { AuditHistory } from "./history.ts"
 import {
   cleanupResolvedFallowConfig,
@@ -59,7 +60,7 @@ const realRunners: ReportRunners = {
 type Scope = {
   root: string
   signal?: AbortSignal
-  timeoutMs: number
+  timeoutMs: number | null
   priority: "background"
 }
 
@@ -128,11 +129,13 @@ export async function fallowReport(
       directory: start.run.workspace,
       repository: history.repository,
     })
+    const configured = activeProfile(history.repository, history.repository.projectDirectory)
+      ?.profile.fallowTimeoutMs
     const scope = {
       root: start.run.workspace,
       ...(resolved.configPath ? { configPath: resolved.configPath } : {}),
       signal,
-      timeoutMs: SECTION_TIMEOUT_MS,
+      timeoutMs: configured === undefined ? SECTION_TIMEOUT_MS : configured,
       // Whole-project reports run the longest: they yield to every other caller.
       priority: "background" as const,
     }

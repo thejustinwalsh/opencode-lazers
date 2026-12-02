@@ -136,6 +136,19 @@ describe("yielding to a higher priority", () => {
 })
 
 describe("time limits and cancellation", () => {
+  test("a disabled analyzer deadline still honors cancellation", async () => {
+    const f = fake()
+    const scheduler = new TrackedScheduler(f.executor)
+    const stop = new AbortController()
+    const first = scheduler.submit("unlimited", { signal: stop.signal, timeoutMs: null })
+    const next = scheduler.submit("timed", { timeoutMs: 5 })
+    await expect(next).rejects.toThrow("timeout")
+    expect(f.cancels).toEqual([])
+    stop.abort("user stop")
+    await expect(first).rejects.toThrow("user stop")
+    expect(f.cancels).toHaveLength(1)
+  })
+
   test("the time limit covers the wait in the queue: a request that never started times out", async () => {
     const f = fake()
     const scheduler = new TrackedScheduler(f.executor, 60_000)

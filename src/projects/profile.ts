@@ -10,8 +10,10 @@ export type ProjectProfile = {
   verify: { id: string; command: string }[]
   fix: { command: string; files?: string[] }[]
   install?: string
+  installTimeoutMs?: number | null
   env: string[]
   audit: "fallow" | "off"
+  fallowTimeoutMs?: number | null
   source: { include: string[]; exclude: string[] }
 }
 
@@ -25,6 +27,8 @@ export type ProfileIssue = {
     | "ENV_INVALID"
     | "ENV_RESERVED"
     | "AUDIT_UNKNOWN"
+    | "FALLOW_TIMEOUT_INVALID"
+    | "INSTALL_TIMEOUT_INVALID"
     | "SOURCE_INCLUDE_EMPTY"
     | "GLOB_INVALID"
     | "EXPORTS_DEFERRED"
@@ -66,7 +70,17 @@ export function credentialLikeEnv(name: string): boolean {
 const TOOLCHAIN = /^[a-z][a-z0-9-]{0,31}$/
 const VERIFY_ID = /^[a-z][a-z0-9-]{0,63}$/
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/
-const TOP_LEVEL = new Set(["toolchains", "verify", "fix", "install", "env", "audit", "source"])
+const TOP_LEVEL = new Set([
+  "toolchains",
+  "verify",
+  "fix",
+  "install",
+  "installTimeoutMs",
+  "env",
+  "audit",
+  "fallowTimeoutMs",
+  "source",
+])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -227,6 +241,26 @@ export function parseProfile(
     if (value.audit === "fallow" || value.audit === "off") audit = value.audit
     else add("AUDIT_UNKNOWN", "audit", `audit must be "fallow" or "off"`)
   }
+  function timeout(
+    raw: unknown,
+    field: "fallowTimeoutMs" | "installTimeoutMs",
+    code: "FALLOW_TIMEOUT_INVALID" | "INSTALL_TIMEOUT_INVALID",
+  ): number | null | undefined {
+    if (raw === null || raw === undefined) return raw
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 2_147_483_647)
+      return raw
+    add(code, field, "Expected a positive timer duration in milliseconds, or null for no deadline")
+  }
+  const fallowTimeoutMs = timeout(
+    value.fallowTimeoutMs,
+    "fallowTimeoutMs",
+    "FALLOW_TIMEOUT_INVALID",
+  )
+  const installTimeoutMs = timeout(
+    value.installTimeoutMs,
+    "installTimeoutMs",
+    "INSTALL_TIMEOUT_INVALID",
+  )
 
   // source
   const source: ProjectProfile["source"] = { include: [], exclude: [] }
@@ -254,8 +288,10 @@ export function parseProfile(
       verify,
       fix,
       ...(install === undefined ? {} : { install }),
+      ...(installTimeoutMs === undefined ? {} : { installTimeoutMs }),
       env,
       audit,
+      ...(fallowTimeoutMs === undefined ? {} : { fallowTimeoutMs }),
       source,
     },
   }
@@ -285,8 +321,10 @@ export type ProfileChange = {
     | "verify"
     | "fix"
     | "install"
+    | "installTimeoutMs"
     | "env"
     | "audit"
+    | "fallowTimeoutMs"
     | "source.include"
     | "source.exclude"
   kind: "added" | "removed" | "changed"
@@ -420,6 +458,18 @@ export function profileDiff(
       after: proposed.audit,
     })
 
+  for (const field of ["fallowTimeoutMs", "installTimeoutMs"] as const) {
+    const previous = before[field]
+    const next = proposed[field]
+    if (previous === next) continue
+    changes.push({
+      field,
+      kind: previous === undefined ? "added" : next === undefined ? "removed" : "changed",
+      key: field,
+      ...(previous === undefined ? {} : { before: String(previous) }),
+      ...(next === undefined ? {} : { after: String(next) }),
+    })
+  }
   setDiff("source.include", before.source.include, proposed.source.include)
   setDiff("source.exclude", before.source.exclude, proposed.source.exclude)
   return changes
