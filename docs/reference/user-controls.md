@@ -58,6 +58,10 @@ In **Projects**, open a project's **Verification** group and edit **Profile JSON
 
 In the same profile, set `"installTimeoutMs": 1800000` to give each dependency install 30 minutes. Omit it or set it to `null` to let installs run until completion or cancellation. Task and plan checks can set their own inactivity or hard limits.
 
+Verification commands run from the project checkout under non-interactive `/bin/sh`. Keep the package manager in `toolchains` so LAZERS can identify its lockfile and dependencies. Declare `volta` or `mise` alongside it, then specify the launcher in `install` and the relevant checks. For example, use `volta run yarn install --immutable` or `mise exec -- yarn install --immutable` in a modern Yarn project. Use `mise run` for a named mise task.
+
+List `VOLTA_HOME`, `MISE_DATA_DIR`, or `NVM_DIR` in `env` when checks need the corresponding manager's installed tools. For nvm, source the installed `nvm.sh` and run `nvm use` in the same command as the package manager. For a Python virtual environment, create it during install and call the checkout-relative interpreter in checks.
+
 Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 
 Agents can use `lz-decide` from Code Mode for typed judgments over a short excerpt or a set of facts. Batch independent questions over the same facts in one call. Use the returned probabilities to decide when to check the source or ask for clarification.

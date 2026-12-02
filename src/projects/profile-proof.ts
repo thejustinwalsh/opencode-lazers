@@ -90,74 +90,62 @@ export async function proveProfile(input: {
   const proofs: ProofRecord[] = []
   const defaults = verificationTimeoutDefaults()
 
-  // Search PATH, then each declared toolchain's known homes; a find in a home extends PATH.
-  const base = checkEnvironment(input.environment ? { ...input.environment } : process.env)
-  const homeDirectories: string[] = []
-  const located = new Map<string, string>()
-  const toolProofs: ProofRecord[] = []
-  for (const name of profile.toolchains) {
-    const facts = toolchainFacts(name)
-    const homes = facts.homes(base, process.execPath)
-    const searched = [...(base.PATH ?? "").split(delimiter).filter(Boolean), ...homes]
-    const started = Date.now()
-    const found =
-      Bun.which(facts.executable, { PATH: base.PATH ?? "" }) ??
-      homes.map((home) => Bun.which(facts.executable, { PATH: home })).find(Boolean) ??
-      undefined
-    if (!found) {
-      toolProofs.push({
-        key: `tool:${name}`,
-        command: facts.executable,
-        outcome: "failed",
-        exitCode: null,
-        timedOut: false,
-        durationMs: Date.now() - started,
-        reason: `${facts.executable} not found on the service PATH (searched: ${searched.join(", ")})`,
-        stdoutTail: "",
-        stderrTail: "",
-        ranAt: started,
-      })
-      continue
-    }
-    located.set(name, found)
-    const directory = found.slice(0, found.lastIndexOf("/"))
-    if (!(base.PATH ?? "").split(delimiter).includes(directory)) homeDirectories.push(directory)
-    const version = Bun.spawnSync([found, "--version"], {
-      env: base,
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    toolProofs.push({
-      key: `tool:${name}`,
-      command: `${facts.executable} --version`,
-      outcome: version.exitCode === 0 ? "proven" : "failed",
-      ...(version.exitCode === 0
-        ? {}
-        : { reason: `${facts.executable} --version exited with code ${version.exitCode}` }),
-      exitCode: version.exitCode,
-      timedOut: false,
-      durationMs: Date.now() - started,
-      stdoutTail: tail(version.stdout.toString()),
-      stderrTail: tail(version.stderr.toString()),
-      ...(version.exitCode === 0
-        ? { toolVersion: version.stdout.toString().split("\n")[0]!.trim() }
-        : {}),
-      ranAt: started,
-    })
-  }
-  proofs.push(...toolProofs)
-  const environment = {
-    ...base,
-    ...(homeDirectories.length
-      ? { PATH: [...homeDirectories, base.PATH].filter(Boolean).join(delimiter) }
-      : {}),
-  }
+  const environment = checkEnvironment(
+    input.environment ? { ...input.environment } : process.env,
+    profile.toolchains,
+  )
 
   const name = `profile-proof-${identity}-${Date.now().toString(36)}`
   const worktree = await input.workspace.create({ base: head.out, name })
   let workspaceRemoved = false
   let workspaceReason: string | undefined
   try {
+    for (const name of profile.toolchains) {
+      const facts = toolchainFacts(name)
+      const homes = facts.homes(environment, process.execPath)
+      const searched = [...(environment.PATH ?? "").split(delimiter).filter(Boolean), ...homes]
+      const started = Date.now()
+      const found = Bun.which(facts.executable, { PATH: environment.PATH ?? "" })
+      if (!found) {
+        proofs.push({
+          key: `tool:${name}`,
+          command: facts.executable,
+          outcome: "failed",
+          exitCode: null,
+          timedOut: false,
+          durationMs: Date.now() - started,
+          reason: `${facts.executable} not found on the service PATH (searched: ${searched.join(", ")})`,
+          stdoutTail: "",
+          stderrTail: "",
+          ranAt: started,
+        })
+        continue
+      }
+      const version = Bun.spawnSync([found, "--version"], {
+        cwd: worktree,
+        env: environment,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      proofs.push({
+        key: `tool:${name}`,
+        command: `${facts.executable} --version`,
+        outcome: version.exitCode === 0 ? "proven" : "failed",
+        ...(version.exitCode === 0
+          ? {}
+          : { reason: `${facts.executable} --version exited with code ${version.exitCode}` }),
+        exitCode: version.exitCode,
+        timedOut: false,
+        durationMs: Date.now() - started,
+        stdoutTail: tail(version.stdout.toString()),
+        stderrTail: tail(version.stderr.toString()),
+        ...(version.exitCode === 0
+          ? { toolVersion: version.stdout.toString().split("\n")[0]!.trim() }
+          : {}),
+        ranAt: started,
+      })
+    }
+
     const run = async (
       key: string,
       command: string,
@@ -173,7 +161,7 @@ export async function proveProfile(input: {
       let receipt: RunnerCheckReceipt
       try {
         receipt = await runCheck(worktree, head.out, check, join(receipts, `${id}.json`), {
-          environment: environment as Record<string, string>,
+          environment,
           ...(input.signal ? { signal: input.signal } : {}),
         })
       } catch (error) {

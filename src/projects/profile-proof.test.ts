@@ -93,6 +93,52 @@ const base = {
   source: { include: ["src/**/*.rs"] },
 }
 
+test("declared Volta runs Yarn from its configured bin and the proof checkout", async () => {
+  const root = repo({ "src/index.ts": "export const value = 1" })
+  const voltaHome = temp("lazers-volta-home-")
+  const bin = join(voltaHome, "bin")
+  mkdirSync(bin)
+  writeFileSync(
+    join(bin, "volta"),
+    `#!/bin/sh
+test -f src/index.ts && test "$(command -v volta)" = "$VOLTA_HOME/bin/volta" || exit 42
+case "$1" in
+  --version) echo "fixture volta" ;;
+  run) shift; exec "$@" ;;
+  *) exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  writeFileSync(join(bin, "yarn"), '#!/bin/sh\ntest -f src/index.ts && echo "fixture yarn $1"\n', {
+    mode: 0o755,
+  })
+  const result = await proveProfile({
+    projectDirectory: root,
+    dataDirectory: temp("lazers-proof-data-"),
+    profile: profileOf({
+      ...base,
+      toolchains: ["volta", "yarn"],
+      install: "volta run yarn install --immutable",
+      verify: [{ id: "check", command: "volta run yarn test" }],
+    }),
+    workspace: workspace(root),
+    environment: { HOME: temp("lazers-proof-home-"), PATH: "/usr/bin:/bin", VOLTA_HOME: voltaHome },
+  })
+  expect(byKey(result.proofs)["tool:volta"]).toMatchObject({
+    outcome: "proven",
+    toolVersion: "fixture volta",
+  })
+  expect(byKey(result.proofs)["install:0"]).toMatchObject({
+    outcome: "proven",
+    stdoutTail: "fixture yarn install\n",
+  })
+  expect(byKey(result.proofs)["verify:check"]).toMatchObject({
+    outcome: "proven",
+    stdoutTail: "fixture yarn test\n",
+  })
+})
+
 test("the install budget applies to dependency setup during profile verification", async () => {
   const root = repo({ "src/index.ts": "export const value = 1" })
   const result = await proveProfile({

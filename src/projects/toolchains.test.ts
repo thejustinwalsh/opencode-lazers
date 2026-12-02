@@ -130,4 +130,8 @@ test("homes come from the env passed in, in order, absolute only", () => {
   ])
   expect(toolchainFacts("cargo").envDefaults.CARGO_HOME!("/h")).toBe("/h/.cargo")
   expect(toolchainFacts("cargo").envDefaults.RUSTUP_HOME!("/h")).toBe("/h/.rustup")
+  expect(toolchainFacts("volta").homes({ VOLTA_HOME: "/v", HOME: "/h" }, "/x").slice(0, 2)).toEqual(
+    ["/v/bin", "/h/.volta/bin"],
+  )
+  expect(toolchainFacts("mise").homes({ HOME: "/h" }, "/x")).toContain("/h/.local/bin")
 })

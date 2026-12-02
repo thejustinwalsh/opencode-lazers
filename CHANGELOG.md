@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Discover declared Volta and mise executables during project setup. Probe tool versions with the same checkout and environment as the profile commands.
 - Keep the renderer connected while Omni loads. Continue slow downloads and uploads while they make progress and show a retry control when loading fails.
 - Configure the Fallow analysis budget per project, including runs that continue until completion or cancellation.
 - Remove the two-minute dependency setup limit and support an optional per-project install budget.

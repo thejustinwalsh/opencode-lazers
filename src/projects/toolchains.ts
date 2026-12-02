@@ -29,10 +29,19 @@ const absolute = (paths: string[]) => paths.filter((path) => isAbsolute(path))
 const hasAny = (workspace: string, names: readonly string[]) =>
   names.some((name) => existsSync(join(workspace, name)))
 
+const voltaHomes = (env: Env) => [
+  ...under(env.VOLTA_HOME, "bin"),
+  ...under(env.HOME, ".volta", "bin"),
+]
+const localHomes = (env: Env) => [
+  "/opt/homebrew/bin",
+  "/usr/local/bin",
+  ...under(env.HOME, ".local", "bin"),
+]
 const npmHomes = (env: Env) => [
   "/opt/homebrew/bin",
   "/usr/local/bin",
-  ...under(env.HOME, ".volta", "bin"),
+  ...voltaHomes(env),
   ...under(env.HOME, ".local", "bin"),
 ]
 
@@ -52,6 +61,14 @@ function facts(
 }
 
 const table: Record<string, ToolchainFacts> = {
+  volta: facts("volta", {
+    homes: (env) => [...voltaHomes(env), ...localHomes(env)],
+    envDefaults: { VOLTA_HOME: (home) => join(home, ".volta") },
+  }),
+  mise: facts("mise", {
+    homes: localHomes,
+    envDefaults: { MISE_DATA_DIR: (home) => join(home, ".local", "share", "mise") },
+  }),
   bun: facts("bun", {
     homes: (env, execPath) => [
       ...under(env.BUN_INSTALL, "bin"),

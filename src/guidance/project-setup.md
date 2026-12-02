@@ -6,6 +6,8 @@
 
 **Toolchains.** Declare each toolchain the project uses, in the order its commands should run. A project with two toolchains has one profile.
 
+**Version managers.** Profile commands run in a non-interactive shell from the verification checkout. Keep the project's package manager in `toolchains` for its lockfile and dependency setup. For Volta or mise, declare the launcher too and use it in `install` and the relevant `verify` and `fix` commands. Use `volta run yarn …` or `mise exec -- yarn …` to launch Yarn. Use `mise run` for a named mise task. For nvm, source the installed `nvm.sh` and run `nvm use` in the same command as the package manager. For Python, create the venv during install and call its checkout-relative interpreter.
+
 **Verify.** List the format check, lint, type check and tests, each runnable from the project root without a prompt. A test command must accept appended file paths. A Bun test command carries `--timeout 120000`. A monorepo uses root-level workspace flags.
 
 **Fix.** List only commands that take appended paths (for cargo, `cargo fmt --`), each with `files` globs, in the order they should run. Never list a project-wide fixer that takes no paths.
