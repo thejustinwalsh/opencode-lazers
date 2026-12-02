@@ -29,7 +29,7 @@ function personaFilterLabel(persona: ModelsPreference["persona"]) {
   return persona === "small-refactoring" ? "Refactor" : (modelPersonaLabels[persona] ?? persona)
 }
 
-function PanelHeader(props: { ctl: ModelsController }) {
+function PanelHeader(props: { ctl: ModelsController; sharedAssignmentsOnly?: boolean }) {
   const ctl = props.ctl
   const {
     Ui,
@@ -80,8 +80,11 @@ function PanelHeader(props: { ctl: ModelsController }) {
         <Show
           when={compare()}
           fallback={
-            <span class="lazers-models-prices" title={ctl.current()?.project}>
-              {projectLabel()}
+            <span
+              class="lazers-models-prices"
+              title={props.sharedAssignmentsOnly ? undefined : ctl.current()?.project}
+            >
+              {props.sharedAssignmentsOnly ? "All projects" : projectLabel()}
             </span>
           }
         >
@@ -236,22 +239,31 @@ export function DashboardModelsPanel(
   props: DashboardModelsOptions & {
     ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">
     openAgentSettings?: (agentID: string) => void
+    sharedAssignmentsOnly?: boolean
   },
 ) {
   const ctl = createModelsController({
     ctx: props.ctx,
     binding: createDashboardModelsBinding(props),
+    sharedAssignmentsOnly: props.sharedAssignmentsOnly,
   })
-  return <ModelsSurface ctl={ctl} openAgentSettings={props.openAgentSettings} />
+  return (
+    <ModelsSurface
+      ctl={ctl}
+      openAgentSettings={props.openAgentSettings}
+      sharedAssignmentsOnly={props.sharedAssignmentsOnly}
+    />
+  )
 }
 
 /** The full Models composition; its host supplies a controller and navigation binding. */
 function ModelsSurface(props: {
   ctl: ModelsController
   openAgentSettings?: (agentID: string) => void
+  sharedAssignmentsOnly?: boolean
 }) {
   const { refs, prefs } = props.ctl
-  const header = <PanelHeader ctl={props.ctl} />
+  const header = <PanelHeader ctl={props.ctl} sharedAssignmentsOnly={props.sharedAssignmentsOnly} />
   return (
     <div
       class="lazers-models"
@@ -267,7 +279,8 @@ function ModelsSurface(props: {
         <AssignmentsView
           ctl={props.ctl}
           header={header}
-          openAgentSettings={(id) => props.openAgentSettings?.(id)}
+          openAgentSettings={props.openAgentSettings}
+          sharedOnly={props.sharedAssignmentsOnly}
         />
       </Show>
     </div>

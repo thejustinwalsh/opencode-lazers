@@ -28,6 +28,7 @@ export function RadarHeader(props: {
   scope: RadarScopeChoice
   onScope: (choice: RadarScopeChoice) => void
   sessionScope?: boolean
+  flowOnly?: boolean
   connection: ConnectionChip
   /**
    * Re-open what the view reads, for a view that can (the lifecycle). The Monitor's streams push
@@ -48,20 +49,22 @@ export function RadarHeader(props: {
   return (
     <header class="lazers-radar-header" ref={props.ref}>
       <h2>Radar</h2>
-      <div class="lazers-radar-views" role="tablist" aria-label="Radar view">
-        <For each={VIEWS}>
-          {(item) => (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={props.view === item.id}
-              onClick={() => props.onView(item.id)}
-            >
-              {item.label}
-            </button>
-          )}
-        </For>
-      </div>
+      <Show when={!props.flowOnly}>
+        <div class="lazers-radar-views" role="tablist" aria-label="Radar view">
+          <For each={VIEWS}>
+            {(item) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={props.view === item.id}
+                onClick={() => props.onView(item.id)}
+              >
+                {item.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
       <span
         class="lazers-radar-connection"
         data-state={props.connection.state}
@@ -70,21 +73,23 @@ export function RadarHeader(props: {
         <span class="lazers-radar-connection-dot" aria-hidden="true" />
         <span role="status">{props.connection.word}</span>
       </span>
-      <span class="lazers-radar-scope">
-        <Ui.Menu
-          label={SCOPE_LABEL[props.scope]}
-          trigger="button"
-          icon="chevron-down"
-          placement="bottom-start"
-          items={(["session", "project", "project-all"] as const)
-            .filter((choice) => choice !== "session" || props.sessionScope !== false)
-            .map((choice) => ({
-              label: SCOPE_LABEL[choice],
-              icon: choice === props.scope ? ("check-small" as const) : undefined,
-              onSelect: () => props.onScope(choice),
-            }))}
-        />
-      </span>
+      <Show when={!props.flowOnly}>
+        <span class="lazers-radar-scope">
+          <Ui.Menu
+            label={SCOPE_LABEL[props.scope]}
+            trigger="button"
+            icon="chevron-down"
+            placement="bottom-start"
+            items={(["session", "project", "project-all"] as const)
+              .filter((choice) => choice !== "session" || props.sessionScope !== false)
+              .map((choice) => ({
+                label: SCOPE_LABEL[choice],
+                icon: choice === props.scope ? ("check-small" as const) : undefined,
+                onSelect: () => props.onScope(choice),
+              }))}
+          />
+        </span>
+      </Show>
       <Show when={menuItems().length > 0}>
         <Ui.Menu label="Radar actions" icon="outline-dots" items={menuItems()} />
       </Show>

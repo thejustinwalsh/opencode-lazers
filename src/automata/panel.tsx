@@ -359,7 +359,7 @@ export function AutomataBody(props: {
     if (connection.active?.() === false) return
     const owner = props.createOwner ? props.createOwner() : connection
     if (!owner) {
-      setFailure("Select a loaded project to create an Automata.")
+      setFailure("Choose a loaded project in Scope to create an Automata.")
       return
     }
     setEditing({ owner })

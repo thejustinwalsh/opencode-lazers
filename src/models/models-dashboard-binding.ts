@@ -77,13 +77,13 @@ export function createDashboardModelsBinding(options: DashboardModelsOptions): M
       }
       const authorized = async <T>(action: () => Promise<T>) => {
         assertCurrent()
-        if (options.canConfigure?.() === false) throw new Error("Select a loaded checkout first.")
+        if (options.canConfigure?.() === false) throw new Error("Choose a loaded project in Scope.")
         return options.dashboard.navigation.withOwner(
           owner.operator,
           () => {
             assertCurrent()
             if (options.canConfigure?.() === false)
-              throw new Error("Select a loaded checkout first.")
+              throw new Error("Choose a loaded project in Scope.")
             return action()
           },
           signal,

@@ -40,6 +40,7 @@
     > [data-slot="dialog-body"] > [data-scrollable] {
       display: flex;
       overflow: hidden;
+      padding: 0;
     }
   }
 }
@@ -68,7 +69,37 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-weak-base);
+  min-height: 36px;
+}
+.lazers-dashboard-tabs {
+  display: flex;
+  align-self: stretch;
+  margin-inline-start: auto;
+}
+.lazers-dashboard-tabs > button {
+  display: block;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--text-weak);
+  font: inherit;
+  cursor: pointer;
+}
+.lazers-dashboard-tabs > button:hover {
+  background: var(--surface-base-hover);
+  color: var(--text-strong);
+}
+.lazers-dashboard-tabs > [aria-selected="true"] {
+  border-block-end-color: var(--text-interactive-base, currentColor);
+  color: var(--text-strong);
+}
+.lazers-dashboard-tabs > button:focus-visible {
+  outline: 2px solid var(--border-focus, currentColor);
+  outline-offset: -2px;
 }
 .lazers-dashboard,
 .lazers-dashboard * {
@@ -97,11 +128,24 @@
   flex-direction: column;
   overflow: auto;
 }
+.lazers-dashboard-region,
+.lazers-dashboard-window
+  :is(
+    .lazers-tasks-list,
+    .lazers-tasks-detail,
+    .lz-automata-list,
+    .lazers-models-top,
+    .lazers-models-inspector,
+    .lazers-details-body
+  ) {
+  scrollbar-gutter: stable;
+}
 @container lazers-dashboard (width < 720px) {
   .lazers-dashboard-split {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(180px, 1fr) minmax(var(--dashboard-tasks-min-height), 1fr);
     overflow-y: auto;
+    scrollbar-gutter: stable;
   }
   .lazers-dashboard-divider {
     display: none;

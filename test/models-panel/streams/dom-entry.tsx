@@ -247,6 +247,7 @@ export function harness(
     /** Answers the opens of these sources only after `answer()`: a slow stream. */
     lateSources?: string[]
     dashboard?: boolean
+    sharedAssignmentsOnly?: boolean
     canConfigure?: boolean
   } = {},
 ) {
@@ -422,6 +423,7 @@ export function harness(
               connected={() => true}
               target={() => ({ kind: "all" })}
               canConfigure={() => options.canConfigure ?? true}
+              sharedAssignmentsOnly={options.sharedAssignmentsOnly}
               settingsOwner={() => {
                 ownerRevision()
                 return { operator: { ...operator }, projectID: PROJECT.id }

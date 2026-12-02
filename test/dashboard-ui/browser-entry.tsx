@@ -90,13 +90,43 @@ async function probe() {
   near(innerWidth - modal.right, 16, "right inset")
   near(innerHeight - modal.bottom, 16, "bottom inset")
   const companion = find(".lazers-dashboard-companion", dialog)
-  const toolbar = find('[aria-label="Dashboard tabs"]', companion)
+  const toolbar = find('[role="tablist"][aria-label="Dashboard tabs"]', dialog)
+  const scope = find<HTMLSelectElement>(
+    ".lazers-dashboard-toolbar label:nth-child(2) select",
+    dialog,
+  )
+  requireLayout(toolbar.parentElement?.contains(scope), "tabs must share the scope toolbar")
+  if (innerWidth >= 800) {
+    const toolbarBounds = toolbar.getBoundingClientRect()
+    const scopeBounds = scope.getBoundingClientRect()
+    requireLayout(
+      scopeBounds.top < toolbarBounds.bottom && toolbarBounds.top < scopeBounds.bottom,
+      "wide Dashboard tabs should share the scope row",
+    )
+  }
+  requireLayout(
+    !dialog.querySelector('[aria-label="Radar view"], .lazers-radar-scope'),
+    "Dashboard Radar must use global scope and Flow",
+  )
   const split = find(".lazers-dashboard-split", dialog)
-  for (const button of toolbar.querySelectorAll("button")) {
+  requireLayout(!dialog.querySelector('[aria-label="Checkout"]'), "Dashboard uses global Scope")
+  requireLayout(
+    getComputedStyle(find(".lazers-dashboard-region", split)).scrollbarGutter === "stable",
+    "panel scrollbars must reserve space",
+  )
+  for (const button of toolbar.querySelectorAll('[role="tab"]')) {
+    if (!(button instanceof HTMLButtonElement)) continue
     button.click()
     const pane = find(".lazers-dashboard-feature:not([hidden])", companion)
     requireLayout(pane.offsetHeight >= 100, `Collapsed ${button.textContent} pane`)
     requireLayout(pane.childElementCount > 0, `Missing ${button.textContent} surface`)
+    if (button.textContent === "Models") {
+      const modelsTabs = find('[aria-label="Models views"]', pane)
+      const assignments = find<HTMLButtonElement>('[role="tab"]:nth-child(2)', modelsTabs)
+      assignments.click()
+      requireLayout(assignments.getAttribute("aria-selected") === "true", "Assignments tab opens")
+      requireLayout(pane.textContent?.includes("All projects"), "Assignments is global")
+    }
     near(
       pane.getBoundingClientRect().bottom,
       companion.getBoundingClientRect().bottom,
