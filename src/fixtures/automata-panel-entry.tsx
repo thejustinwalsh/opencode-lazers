@@ -104,7 +104,11 @@ export function mountDashboardAutomata(
             toast: { show: () => {} },
           } as never,
           () => "fixture",
-          { session: { get: ({ sessionID }: { sessionID: string }) => input.navigation!.get(sessionID) } } as never,
+          {
+            session: {
+              get: ({ sessionID }: { sessionID: string }) => input.navigation!.get(sessionID),
+            },
+          } as never,
           abort.signal,
           {} as never,
           () => input.navigation!.dismiss(),
