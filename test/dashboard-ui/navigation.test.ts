@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { dashboardNavigation } from "../../src/dashboard/navigation.ts"
 
-function navigation(session: () => Promise<{ location: { directory: string } }>) {
+function navigation(session: (input: unknown) => Promise<{ location: { directory: string } }>) {
   const events: unknown[] = []
   let server = "test"
   const nav = dashboardNavigation(
@@ -31,8 +31,11 @@ test("a reveal does not focus an origin in the wrong checkout", async () => {
 
 test("a moved session opens its exact ID on the selected server", async () => {
   const lookup = Promise.withResolvers<{ location: { directory: string } }>()
-  const { nav, events } = navigation(() => lookup.promise)
-  const pending = nav.open("run-session", "/old")
+  const { nav, events } = navigation((input) => {
+    expect(input).toEqual({ sessionID: "run-session" })
+    return lookup.promise
+  })
+  const pending = nav.openAutomataSession("run-session", new AbortController().signal)
   lookup.resolve({ location: { directory: "/new" } })
   await pending
   expect(events).toEqual([[{ server: "test", id: "run-session" }, { focus: true }], "dismiss"])
@@ -41,7 +44,7 @@ test("a moved session opens its exact ID on the selected server", async () => {
 test("a server change during lookup does not open or dismiss", async () => {
   const lookup = Promise.withResolvers<{ location: { directory: string } }>()
   const { nav, events, setServer } = navigation(() => lookup.promise)
-  const pending = nav.open("run-session", "/old")
+  const pending = nav.openAutomataSession("run-session", new AbortController().signal)
   setServer("other")
   lookup.resolve({ location: { directory: "/new" } })
   await pending
@@ -52,7 +55,7 @@ test("a denied or missing session shows an error without opening", async () => {
   const { nav, events } = navigation(async () => {
     throw new Error("not found or denied")
   })
-  await nav.open("run-session", "/old")
+  await nav.openAutomataSession("run-session", new AbortController().signal)
   expect(events).toEqual(["missing"])
 })
 
@@ -60,7 +63,7 @@ test("an Automata session reveal is cancelled when the tab's lifetime ends durin
   const lookup = Promise.withResolvers<{ location: { directory: string } }>()
   const { nav, events } = navigation(() => lookup.promise)
   const tab = new AbortController()
-  const pending = nav.open("run-session", "/run", tab.signal)
+  const pending = nav.openAutomataSession("run-session", tab.signal)
   tab.abort()
   lookup.resolve({ location: { directory: "/run" } })
   await pending

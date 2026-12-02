@@ -200,6 +200,8 @@ test("the real sessionless Automata surface routes writes and suspends without l
     let holdTaskRead = false
     const openedSessions: [string, string, boolean][] = []
     const lookups: string[] = []
+    const sessionErrors: string[] = []
+    const continuedSession = "ses_missing_successor"
     let nativeDirectory = runDirectory
     let dismissals = 0
     mounted = fixture.mountDashboardAutomata(root, {
@@ -208,9 +210,11 @@ test("the real sessionless Automata surface routes writes and suspends without l
       navigation: {
         get: async (id) => {
           lookups.push(id)
+          if (id === continuedSession) throw new Error("Session not found")
           return { location: { directory: nativeDirectory } }
         },
         open: (server, id, focus) => openedSessions.push([server, id, focus]),
+        error: (title) => sessionErrors.push(title),
         dismiss: () => dismissals++,
       },
       rpc: {
@@ -284,6 +288,14 @@ test("the real sessionless Automata surface routes writes and suspends without l
 
     const betaStore = stores.get(beta)!
     const run = betaStore.runsBefore(betaID, Number.MAX_SAFE_INTEGER, 1)[0]!
+    // A continuation has its own session ID; it does not carry the run's historical directory.
+    f.repository.atomic((db) =>
+      db
+        .query(
+          "INSERT INTO automata_links(run_id,kind,target_id,created_at) VALUES(?,'session',?,?)",
+        )
+        .run(run.id, continuedSession, f.clock.now),
+    )
     const repeat = await Effect.runPromise(perProject.get(beta)!.run!(commands[0]!.input as never))
     expect(repeat).toMatchObject({ ok: true, runID: run.id })
     const save = await betaStore.saveArtifact({
@@ -350,6 +362,13 @@ test("the real sessionless Automata surface routes writes and suspends without l
     expect(openedSessions[1]).toEqual(["fixture", run.session_id, true])
     expect(dismissals).toBe(2)
     expect(root.textContent).toContain(runDirectory)
+    await until(() => find("Open continued session"))
+    find("Open continued session")!.click()
+    await until(() => sessionErrors.length === 1)
+    expect(lookups.at(-1)).toBe(continuedSession)
+    expect(sessionErrors).toEqual(["Could not open the Automata session"])
+    expect(openedSessions).toHaveLength(2)
+    expect(dismissals).toBe(2)
     expect(f.host.calls).toContain(`interrupt ${run.session_id}`)
     expect(commands.find((value) => value.method === "stop")).toMatchObject({
       directory: beta,

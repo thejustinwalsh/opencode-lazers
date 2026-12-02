@@ -437,7 +437,7 @@ function DashboardContent(
                 prefs.save({ automata: { ...prefs.automata(), ...change } })
               }
               createTarget={() => owner()?.operator}
-              openSession={nav.open}
+              openSession={(id, _directory, signal) => void nav.openAutomataSession(id, signal)}
               openLink={(target, signal) => {
                 if (target.kind === "planning")
                   nav.plan(target.ownerDirectory, target.targetID, target.ownerSession, signal)

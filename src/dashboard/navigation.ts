@@ -29,7 +29,9 @@ export function dashboardNavigation(
   }
   const open = (id: string) => {
     const owner = server()
-    if (owner && !signal.aborted) ctx.tabs.open({ server: owner, id }, { focus: true })
+    if (!owner || signal.aborted) return false
+    ctx.tabs.open({ server: owner, id }, { focus: true })
+    return true
   }
   const find = (directory: string, id?: string) =>
     ctx.sessions
@@ -133,17 +135,24 @@ export function dashboardNavigation(
     })
   }
   return {
-    open: async (id: string, directory?: string, operation?: AbortSignal) => {
+    open: (id: string) => {
+      if (open(id)) dismiss()
+    },
+    openAutomataSession: async (id: string, operation: AbortSignal) => {
       const stop = withLifetime(operation)
       const owner = server()
       if (!owner || stop.aborted) return
-      if (directory) {
-        try {
-          await client.session.get({ sessionID: id }, { signal: stop })
-        } catch {
-          if (!stop.aborted && server() === owner) showMissing()
-          return
-        }
+      // The run's historical directory does not identify its native session.
+      try {
+        await client.session.get({ sessionID: id }, { signal: stop })
+      } catch {
+        if (!stop.aborted && server() === owner)
+          ctx.toast.show({
+            title: "Could not open the Automata session",
+            description: "The selected server could not read this session.",
+            variant: "error",
+          })
+        return
       }
       if (stop.aborted || server() !== owner) return
       ctx.tabs.open({ server: owner, id }, { focus: true })
