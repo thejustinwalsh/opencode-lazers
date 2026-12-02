@@ -5,6 +5,7 @@ import {
   itemSource,
   itemsDefaultCountSource,
   itemsMoreSource,
+  itemsPinnedSource,
   itemsStoredCountSource,
 } from "./test-source.ts"
 import { openHarness, seedItems, testPool, type SeededDatabase } from "./test-harness.ts"
@@ -370,6 +371,40 @@ test("a revision refreshes streams whose rows changed and leaves the others alon
     head.stream.close()
     other.stream.close()
     middle.stream.close()
+  } finally {
+    await livePool.close()
+    live.close()
+  }
+})
+
+test("a keyed window backfilled at tail follows appends unless its source opts into pinning", async () => {
+  const live = seedItems(6)
+  const livePool = testPool(live.path)
+  try {
+    const open = { filter: {}, order: "id", window: 4 } as const
+    const key = { key: [5], place: "start" } as const
+    const following = openHarness(livePool, itemSource, { ...open, anchor: "head" })
+    const pinned = openHarness(livePool, itemsPinnedSource, { ...open, anchor: key })
+    const [, pinnedInitial] = await Promise.all([following.next(), pinned.next()])
+    const followingInitial = await following.seek(key)
+    expect(followingInitial.ids).toEqual([3, 4, 5, 6])
+    expect(pinnedInitial.ids).toEqual(followingInitial.ids)
+    expect(followingInitial.message.anchor).toBe("tail")
+    expect(pinnedInitial.message.anchor).toEqual({ key: [3], place: "start" })
+
+    const refreshed = Promise.all([following.next(), pinned.next()])
+    live.db.query("INSERT INTO items VALUES(7,'g0',5,1,'new','{}',0,'b')").run()
+    livePool.revision(1, ["items"])
+    const [tail, unchanged] = await refreshed
+    expect(tail.ids).toEqual([4, 5, 6, 7])
+    expect(tail.header.after).toBe(0)
+    expect(unchanged.ids).toEqual([3, 4, 5, 6])
+    expect(unchanged.header.after).toBe(1)
+
+    const recovered = pinned.next()
+    await livePool.terminateWorkerOf(pinned.stream.id)
+    expect((await recovered).ids).toEqual(unchanged.ids)
+    expect((await pinned.slide(3)).ids).toEqual(tail.ids)
   } finally {
     await livePool.close()
     live.close()

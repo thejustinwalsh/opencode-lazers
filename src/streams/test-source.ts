@@ -35,6 +35,12 @@ const definition = {
 } as const
 
 export const itemSource = defineSource({ ...definition, name: "test.items", count: "exact" })
+export const itemsPinnedSource = defineSource({
+  ...definition,
+  name: "test.items.pinned",
+  count: "exact",
+  keepKeyedAnchorAtEdges: true,
+})
 export const itemsMoreSource = defineSource({
   ...definition,
   name: "test.items.more",
