@@ -11,8 +11,9 @@ type Tooltip = Component<{ value: JSX.Element; children: JSX.Element }>
 function phaseLabel(phase: string) {
   switch (phase) {
     case "loading":
-    case "downloading":
       return "Loading"
+    case "downloading":
+      return "Downloading"
     case "ready":
       return "Available"
     case "busy":

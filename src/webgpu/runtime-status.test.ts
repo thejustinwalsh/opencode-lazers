@@ -10,6 +10,9 @@ test("each runtime phase reads as one short plain state", () => {
     "Unloaded · loads on next request",
   )
   expect(runtimeStatusLine({ ...base, phase: "loading" }).text).toBe("Loading")
+  expect(runtimeStatusLine({ ...base, phase: "loading", detail: "Omni upload 42%" }).text).toBe(
+    "Loading · 42%",
+  )
   expect(
     runtimeStatusLine({ ...base, phase: "downloading", detail: "Downloading local models · 42%" })
       .text,

@@ -6,6 +6,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { MAX_READ_BYTES, MODEL_FILES, MODEL_REVISION, modelURL } from "./manifest.ts"
 import type { ModelFile } from "./manifest.ts"
+import { modelLoadWatchdog } from "./lifecycle.ts"
 
 export function modelCacheDirectory(dataDirectory?: string): string {
   const root =
@@ -82,22 +83,26 @@ export class ModelCache {
       : this.controller.signal
     this.failure = ""
     this.downloadedBytes = 0
-    this.operation = this.populate(combined)
+    const watchdog = modelLoadWatchdog(combined, "preparing Omni model files")
+    this.operation = this.populate(watchdog.signal, watchdog.progress)
     try {
       await this.operation
     } catch (error) {
-      this.failure = error instanceof Error ? error.message : String(error)
-      throw error
+      const cause = watchdog.signal.aborted ? watchdog.signal.reason : error
+      this.failure = cause instanceof Error ? cause.message : String(cause)
+      throw cause
     } finally {
+      watchdog.stop()
       this.operation = undefined
       this.controller = undefined
     }
   }
 
-  private async populate(signal: AbortSignal) {
+  private async populate(signal: AbortSignal, progress: () => void) {
     await this.prepare()
     for (const file of this.files) {
       signal.throwIfAborted()
+      progress()
       this.phase = "verifying"
       const path = join(this.directory, file.name)
       const info = await lstat(path).catch(() => undefined)
@@ -114,8 +119,10 @@ export class ModelCache {
           if (!before.isFile() || this.identity(before) !== this.identity(info))
             throw new Error("Model cache changed during verification")
           const hash = createHash("sha256")
-          for await (const chunk of handle.createReadStream({ signal, autoClose: false }))
+          for await (const chunk of handle.createReadStream({ signal, autoClose: false })) {
             hash.update(chunk)
+            progress()
+          }
           const after = await handle.stat()
           if (this.identity(before) !== this.identity(after))
             throw new Error("Model cache changed during verification")
@@ -134,6 +141,7 @@ export class ModelCache {
       await rm(partial, { force: true })
       this.phase = "downloading"
       const response = await this.download(this.source(file.name), { signal })
+      progress()
       if (!response.ok || !response.body)
         throw new Error(`Model download failed (${file.name}): HTTP ${response.status}`)
       const handle = await open(partial, "wx", 0o600)
@@ -147,6 +155,7 @@ export class ModelCache {
           await handle.writeFile(chunk)
           hash.update(chunk)
           this.downloadedBytes += chunk.byteLength
+          progress()
         }
         if (received !== file.bytes || hash.digest("hex") !== file.sha256)
           throw new Error("Model size or SHA-256 checksum mismatch")

@@ -16,6 +16,8 @@ mock.module("solid-js", () => solid)
 let allocations = 0
 let failNextAudioLoad = false
 let heldAudioLoad: PromiseWithResolvers<void> | undefined
+let heldCache: PromiseWithResolvers<void> | undefined
+let cacheEnsures = 0
 let loseLastDevice: (() => void) | undefined
 const traces: InferenceTraceEvent[] = []
 
@@ -85,15 +87,23 @@ mock.module("./runntime-decision-runtime.ts", () => ({
 
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { gpu: {} } })
 const { createInferenceRuntime } = await import("./runtime.ts")
-const broker = new InferenceBroker()
+let brokerTime = Date.now()
+const broker = new InferenceBroker(() => brokerTime)
 let acquisitions = 0
 const files = {
   acquire: async () => `owner-${++acquisitions}`,
   release: async () => {},
   cancel: async () => {},
-  ensure: async () => {},
+  ensure: async () => {
+    cacheEnsures++
+    await heldCache?.promise
+  },
   decisionEnsure: async () => {},
-  status: async () => ({ phase: "cached", downloadedBytes: 0, cachedBytes: 1 }),
+  status: async () => ({
+    phase: heldCache ? "downloading" : "cached",
+    downloadedBytes: 100_000_000,
+    cachedBytes: 1,
+  }),
   decisionStatus: async () => ({ phase: "cached", downloadedBytes: 0, cachedBytes: 1 }),
   trace: async (event: InferenceTraceEvent) => traces.push(event),
 }
@@ -117,7 +127,12 @@ const worker = {
 
 const [features] = solid.createSignal(defaultFeatures(true))
 let now = Date.now()
-type Generation = { controller: AbortController; timer?: () => void; stop: () => void }
+type Generation = {
+  controller: AbortController
+  timer?: () => void
+  phase?: () => string
+  stop: () => void
+}
 const generation = (keepAliveMs: () => number | undefined): Generation => {
   const controller = new AbortController()
   const ctx = {
@@ -128,7 +143,7 @@ const generation = (keepAliveMs: () => number | undefined): Generation => {
   const result: Generation = { controller, stop: () => {} }
   solid.createRoot((dispose) => {
     result.stop = dispose
-    createInferenceRuntime(ctx, keepAliveMs, undefined, features, {
+    const runtime = createInferenceRuntime(ctx, keepAliveMs, undefined, features, {
       wallNow: () => now,
       schedule: (callback) => {
         result.timer = callback
@@ -138,6 +153,7 @@ const generation = (keepAliveMs: () => number | undefined): Generation => {
       },
       serviceTimeoutMs: 2_000,
     })
+    result.phase = runtime.phase
   })
   return result
 }
@@ -192,8 +208,23 @@ try {
   const c = generation(() => hydrated)
   await settle(c)
   assert.equal(allocations, 0, "An unhydrated preference does not preload")
+  const download = Promise.withResolvers<void>()
+  heldCache = download
+  const initialAcquisitions = acquisitions
+  const initialEnsures = cacheEnsures
   hydrated = -1
-  await tickUntil(c, () => allocations === 1, "hydrated Never loads")
+  await tickUntil(c, () => cacheEnsures === initialEnsures + 1, "hydrated Always prepares files")
+  await tickUntil(c, () => c.phase?.() === "downloading", "download progress while preparing")
+  for (let i = 0; i < 5; i++) {
+    brokerTime += 5_000
+    await settle(c, 2)
+  }
+  assert.equal(broker.attached(), true, "Heartbeat stays active during a slow load")
+  assert.equal(acquisitions, initialAcquisitions)
+  assert.equal(cacheEnsures, initialEnsures + 1, "Slow download does not restart")
+  heldCache = undefined
+  download.resolve()
+  await tickUntil(c, () => allocations === 1, "hydrated Always loads")
   hydrated = undefined
   now += 61_000
   await settle(c)
@@ -204,6 +235,17 @@ try {
   c.controller.abort()
   await settle(c, 5)
   c.stop()
+  // Persistent startup failures stay visible until a new request or an explicit retry.
+  failNextAudioLoad = true
+  const d = generation(() => -1)
+  await tickUntil(d, () => d.phase?.() === "error", "failed Always load")
+  const failedEnsures = cacheEnsures
+  now += 90_000
+  await settle(d)
+  assert.equal(d.phase?.(), "error")
+  assert.equal(cacheEnsures, failedEnsures, "Always does not replay a persistent load failure")
+  d.controller.abort()
+  d.stop()
   console.log("Keep-resident checks passed")
   process.exit(0)
 } catch (error) {

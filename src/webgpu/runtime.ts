@@ -19,7 +19,7 @@ import {
 import type { InferenceJob } from "./rpc.ts"
 import { failed } from "./broker.ts"
 import { decodePCM16, wavBase64 } from "./audio.ts"
-import { ExclusiveModels, retryLoad } from "./lifecycle.ts"
+import { ExclusiveModels, isTransientLoadError, modelLoadWatchdog, retryLoad } from "./lifecycle.ts"
 import { DEFAULT_VOICE, runntimeSpeechVoice } from "./speech.ts"
 import type { SpeechVoice } from "./speech.ts"
 import { DEFAULT_MODEL_KEEP_ALIVE_MS, featureEnabled, usesGPU } from "./features.ts"
@@ -237,6 +237,7 @@ export function createInferenceRuntime(
   let recoveryRetry: { kind: ModelKind; at: number } | undefined
   let nextLoadAttempt = 0
   let loadFailures = 0
+  let loadBlocked = false
   const serviceSignal = () =>
     AbortSignal.any([ctx.signal, AbortSignal.timeout(timing.serviceTimeoutMs ?? 5_000)])
   const rpc = () => ctx.client.rpc(LocalInference)
@@ -685,8 +686,6 @@ export function createInferenceRuntime(
   }
 
   const ensureModel = async (kind: ModelKind, signal: AbortSignal) => {
-    const requestedSignal = signal
-    signal = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
     if (!usesGPU(features())) throw Error("Local audio is turned off")
     if (models.get(kind)) {
       setResident(models.current())
@@ -714,7 +713,8 @@ export function createInferenceRuntime(
     setState("loading")
     setPhase("loading")
     setResident(models.current())
-    setDetail("Loading ruNNtime Omni from verified cache")
+    setDetail("Preparing verified Omni model files")
+    let upload: ReturnType<typeof modelLoadWatchdog> | undefined
     try {
       if (!usesGPU(features())) throw Error("Local inference is turned off")
       if (supportsLeaseHandoff) await files.ensure(leaseIdentity(lease), { signal })
@@ -728,20 +728,31 @@ export function createInferenceRuntime(
         await models.release()
         setResident(models.current())
       }
-      const loaded = await models.ensure(
+      setPhase("loading")
+      setDetail("Loading ruNNtime Omni from verified cache")
+      upload = modelLoadWatchdog(signal, "loading Omni on the GPU")
+      const progress = upload.progress
+      const uploadSignal = upload.signal
+      await models.ensure(
         "audio",
         () =>
           retryLoad(
             async () => {
               await traceStage("session-create")
               const model = await loadRunntimeOmni({
-                read: (id, offset, length, readSignal) =>
-                  readModelFile(id, offset, length, readSignal ?? signal),
-                signal,
-                onProgress: (name, done, total) =>
-                  setDetail(
-                    `Loading ruNNtime Omni audio · ${name} · ${Math.floor((done / total) * 100)}%`,
-                  ),
+                read: async (id, offset, length, readSignal) => {
+                  const bytes = await readModelFile(id, offset, length, readSignal ?? uploadSignal)
+                  progress()
+                  return bytes
+                },
+                signal: uploadSignal,
+                onProgress: (name, done, total) => {
+                  progress()
+                  if (total > 0 && !uploadSignal.aborted)
+                    setDetail(
+                      `Loading ruNNtime Omni audio · ${name} · ${Math.floor((done / total) * 100)}%`,
+                    )
+                },
               })
               await traceStage("session-ready")
               let intentional = false
@@ -756,24 +767,28 @@ export function createInferenceRuntime(
                 },
               }
             },
-            signal,
+            uploadSignal,
             setDetail,
           ),
-        signal,
+        uploadSignal,
       )
-      void loaded
-      setGPU("WebGPU · ruNNtime TypeGPU · shader-f16")
+      setGPU("WebGPU · ruNNtime TypeGPU")
       signal.throwIfAborted()
       setResident(models.current())
       lastUsed = wallNow()
       manualUnload = false
     } catch (error) {
+      const cause = !signal.aborted && upload?.signal.aborted ? upload.signal.reason : error
       setResident(models.current())
-      if (requestedSignal.aborted) {
+      if (signal.aborted) {
         if (!unloading && !disposed) ready()
-      } else fail(error)
-      throw error
+      } else {
+        loadBlocked = !isTransientLoadError(cause)
+        fail(cause)
+      }
+      throw cause
     } finally {
+      upload?.stop()
       switching = false
     }
   }
@@ -785,11 +800,7 @@ export function createInferenceRuntime(
     losses = losses.filter((time) => wallNow() - time < 60_000)
     losses.push(wallNow())
     recoveryController = new AbortController()
-    const recoverySignal = AbortSignal.any([
-      ctx.signal,
-      recoveryController.signal,
-      AbortSignal.timeout(120_000),
-    ])
+    const recoverySignal = AbortSignal.any([ctx.signal, recoveryController.signal])
     active?.controller.abort(new Error("GPU device was lost; this request was not replayed"))
     recovery = (async () => {
       try {
@@ -961,51 +972,44 @@ export function createInferenceRuntime(
     if (disposed || unloading || models.current() || !usesGPU(features())) return
     if (initializing) {
       await initializing
-      if (
-        warm &&
-        !disposed &&
-        !unloading &&
-        owner &&
-        !active &&
-        !models.current() &&
-        contractStatus() === "compatible" &&
-        usesGPU(features()) &&
-        !(await worker().demand({}, { signal: ctx.signal })).requested &&
-        !active
-      ) {
-        await ensureModel("audio", ctx.signal)
-        ready()
-      }
+      if (warm && !loadBlocked && !active && !initializing && owner && !models.current())
+        await load(true)
       return
     }
     if (wallNow() < nextLoadAttempt) return
     nextLoadAttempt = wallNow() + Math.min(30_000, 1_000 * 2 ** Math.min(loadFailures++, 5))
     loadController = new AbortController()
     const controller = loadController
-    const signal = AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(600_000)])
+    const signal = AbortSignal.any([ctx.signal, controller.signal])
+    const handshake = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
     setState("loading")
     setPhase("loading")
     setDetail("Preparing verified local model files")
     initializing = (async () => {
       try {
-        await verifyCompletionContract(signal)
-        if (!navigator.gpu) throw new Error("WebGPU is unavailable in this Desktop renderer")
-        const lease = await acquireLease(signal)
-        attachPending = true
-        await worker().attach(
-          { owner: lease.owner, contractRevision: GENERATION_RESULT_CONTRACT_REVISION },
-          { signal },
-        )
-        attachPending = false
-        // Let a queued request load the model against its own deadline.
-        if (warm && !(await worker().demand({}, { signal })).requested)
+        if (!owner || attachPending || contractStatus() !== "compatible") {
+          await verifyCompletionContract(handshake)
+          if (!navigator.gpu) throw new Error("WebGPU is unavailable in this Desktop renderer")
+          const lease = await acquireLease(handshake)
+          attachPending = true
+          await worker().attach(
+            { owner: lease.owner, contractRevision: GENERATION_RESULT_CONTRACT_REVISION },
+            { signal: handshake },
+          )
+          attachPending = false
+        }
+        // A queued request already owns the next available inference turn.
+        if (warm && !(await worker().demand({}, { signal: handshake })).requested)
           await ensureModel("audio", signal)
+        loadBlocked = false
         nextLoadAttempt = 0
         loadFailures = 0
         autoload = false
         ready()
       } catch (error) {
+        loadBlocked = !controller.signal.aborted && !isTransientLoadError(error)
         autoload =
+          !loadBlocked &&
           !controller.signal.aborted &&
           !disposed &&
           usesGPU(features()) &&
@@ -1068,28 +1072,6 @@ export function createInferenceRuntime(
   /** "Never" unload: the configured model stays resident whenever local inference is on. */
   let manualUnload = false
   const keepResident = () => !manualUnload && (keepAliveMs() ?? 0) < 0 && usesGPU(features())
-
-  /** Restores residency after a generation reload, ownership loss, failure or device loss. */
-  let restoreRetryAt: number | undefined
-  const restoreResident = async () => {
-    if (state() === "error") {
-      // A failure never retargets instantly; wait out the same bounded backoff first.
-      restoreRetryAt ??= wallNow() + Math.min(30_000, 1_000 * 2 ** Math.min(loadFailures, 5))
-      if (wallNow() < restoreRetryAt) return
-    }
-    restoreRetryAt = undefined
-    if (wallNow() < nextLoadAttempt) return
-    if (!owner) return load(true)
-    nextLoadAttempt = wallNow() + Math.min(30_000, 1_000 * 2 ** Math.min(loadFailures++, 5))
-    try {
-      await ensureModel("audio", ctx.signal)
-      nextLoadAttempt = 0
-      loadFailures = 0
-      ready()
-    } catch {
-      /* ensureModel recorded the failure; the backoff above gates the next attempt. */
-    }
-  }
 
   let checking = false
   const tick = async () => {
@@ -1192,8 +1174,9 @@ export function createInferenceRuntime(
         recoveryRetry = undefined
         recover(kind)
       }
-      if (state() === "loading") {
+      if (state() === "loading" && switching) {
         const cache = await files.status({ signal: serviceSignal() })
+        if (state() !== "loading" || !switching || unloading || disposed) return
         if (cache.phase === "downloading") {
           setPhase("downloading")
           setDetail(
@@ -1209,6 +1192,7 @@ export function createInferenceRuntime(
       else if (idleExpired()) await releaseResident()
       else if (
         keepResident() &&
+        !loadBlocked &&
         !active &&
         !initializing &&
         !switching &&
@@ -1219,7 +1203,7 @@ export function createInferenceRuntime(
         !models.isTainted() &&
         contractStatus() !== "incompatible"
       )
-        await restoreResident()
+        void load(true)
     } catch {
       /* The next tick retries a disconnected service; bounded model loading has its own policy. */
     } finally {
@@ -1286,6 +1270,7 @@ export function createInferenceRuntime(
       cancelLease()
       void unload()
     } else if (!wasEnabled) {
+      loadBlocked = false
       autoload = true
       if (!unloading) {
         void load()
@@ -1321,8 +1306,14 @@ export function createInferenceRuntime(
       return undefined
     },
     audioRoute,
+    canRetryLoad: () =>
+      state() === "error" && !resident() && !models.isTainted() && usesGPU(features()),
     load: () => {
-      if (!unloading) manualUnload = false
+      if (!unloading) {
+        manualUnload = false
+        loadBlocked = false
+        nextLoadAttempt = 0
+      }
       return load(true)
     },
     /** A user-requested unload holds the model out until the next load or job. */
@@ -1332,6 +1323,7 @@ export function createInferenceRuntime(
     },
     dispose,
     cancel: () => {
+      if (loadController && !active) manualUnload = true
       loadController?.abort(new Error("Model loading cancelled"))
       recoveryController?.abort(new Error("GPU recovery cancelled"))
       active?.controller.abort(new Error("Local inference cancelled"))

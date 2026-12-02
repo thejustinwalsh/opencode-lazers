@@ -60,8 +60,10 @@ export function runtimeStatusLine(input: RuntimeStatusInput): RuntimeStatusLine 
   switch (phase) {
     case "disabled":
       return { text: "Off" }
-    case "loading":
-      return { text: "Loading" }
+    case "loading": {
+      const done = percent(detail)
+      return { text: done ? `Loading · ${done}` : "Loading" }
+    }
     case "downloading": {
       const done = percent(detail)
       return { text: done ? `Downloading · ${done}` : "Downloading" }

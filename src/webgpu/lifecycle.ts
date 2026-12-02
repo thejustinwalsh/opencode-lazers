@@ -89,10 +89,38 @@ export class ExclusiveModels<M extends Record<string, DisposableModel>> {
   }
 }
 
-const recoverable = (error: unknown) =>
-  /device.{0,20}lost|GPU device|disconnect|transport|network|fetch failed|download failed: (429|5\d\d)/i.test(
-    String(error),
+/** Time spent transferring or uploading weights can vary. Bound the wait between progress events. */
+export function modelLoadWatchdog(signal: AbortSignal, stage: string, idleMs = 120_000) {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  const stop = () => {
+    stopped = true
+    clearTimeout(timer)
+    signal.removeEventListener("abort", stop)
+  }
+  const progress = () => {
+    clearTimeout(timer)
+    if (stopped || signal.aborted || controller.signal.aborted) return
+    timer = setTimeout(() => {
+      controller.abort(new Error(`Timed out waiting for progress while ${stage}`))
+      stop()
+    }, idleMs)
+  }
+  signal.addEventListener("abort", stop, { once: true })
+  progress()
+  return { signal: AbortSignal.any([signal, controller.signal]), progress, stop }
+}
+
+export function isTransientLoadError(error: unknown) {
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? `${"type" in error ? error.type : ""}: ${error.message}`
+      : String(error)
+  return /device.{0,20}lost|disconnect|transport|rpc\.unavailable|network|fetch failed|failed to fetch|download failed[^:]*: (?:HTTP )?(429|5\d\d)/i.test(
+    message,
   )
+}
 
 /** One retry for transient loading failures, with an abortable backoff. Inference is never replayed. */
 export async function retryLoad<T>(
@@ -109,7 +137,7 @@ export async function retryLoad<T>(
         attempt >= 1 ||
         signal.aborted ||
         error instanceof CleanupUncertainError ||
-        !recoverable(error)
+        !isTransientLoadError(error)
       )
         throw error
       retry("Retrying model load (2/2)")

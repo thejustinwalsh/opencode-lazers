@@ -443,6 +443,17 @@ export default Plugin.define({
                     Retry GPU cleanup
                   </Ui.Button>
                 </Show>
+                <Show when={runtime.canRetryLoad()}>
+                  <Ui.Button
+                    size="small"
+                    disabled={Boolean(action())}
+                    onClick={() => {
+                      void perform("load", runtime.load)
+                    }}
+                  >
+                    Retry model load
+                  </Ui.Button>
+                </Show>
                 <Show when={settingsError()}>
                   <p class="lazers-settings-hint" role="alert">
                     {settingsError()}
@@ -507,7 +518,7 @@ export default Plugin.define({
                 title={
                   <SettingLabel
                     name="Keep model loaded"
-                    hint="Never unloading avoids the reload wait"
+                    hint="Always loads Omni in the background and keeps it ready"
                   />
                 }
               >
@@ -687,8 +698,8 @@ export default Plugin.define({
               <section>
                 <h2>Runtime controls</h2>
                 <p>
-                  Resident model: {runtime.resident() ?? "none"}. Only one model occupies GPU
-                  memory; requests switch models automatically.
+                  Resident model: {runtime.resident() ? "Omni" : "none"}. Dictation and Read aloud
+                  share one model.
                 </p>
                 <div class="lazers-local-actions">
                   <Ui.Button

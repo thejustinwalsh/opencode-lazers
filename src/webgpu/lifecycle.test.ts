@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { ExclusiveModels, retryLoad } from "./lifecycle.ts"
+import { ExclusiveModels, modelLoadWatchdog, retryLoad } from "./lifecycle.ts"
 
 test("model switching releases the previous GPU before any next allocation, including concurrent calls", async () => {
   const slots = new ExclusiveModels<{
@@ -123,4 +123,21 @@ test("loading retries only a bounded transient error and never retries invalid m
     ),
   ).rejects.toThrow("lost")
   expect(attempts).toBe(2)
+})
+
+test("a stalled load reports its stage and late reads cannot rearm a completed load", async () => {
+  const signal = new AbortController().signal
+  const stalled = modelLoadWatchdog(signal, "testing Omni upload", 1)
+  await new Promise<void>((resolve) =>
+    stalled.signal.addEventListener("abort", () => resolve(), { once: true }),
+  )
+  expect(stalled.signal.reason.message).toBe(
+    "Timed out waiting for progress while testing Omni upload",
+  )
+
+  const completed = modelLoadWatchdog(signal, "testing Omni upload", 1)
+  completed.stop()
+  completed.progress()
+  await Bun.sleep(10)
+  expect(completed.signal.aborted).toBe(false)
 })
