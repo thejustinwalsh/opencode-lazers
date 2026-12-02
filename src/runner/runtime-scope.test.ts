@@ -859,7 +859,7 @@ test("scope amendment requires this plan's unfinished task and explicit additive
       },
       "owner",
     ),
-  ).rejects.toThrow("requires task")
+  ).rejects.toThrow("amend-scope requires reason")
   await expect(
     f.runtime.command({ ...command, taskID: f.tasks[0]!.id, scopeAdditions: [] }, "owner"),
   ).rejects.toThrow()
