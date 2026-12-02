@@ -276,6 +276,43 @@ test("registered TypeScript facts survive irrelevant rows and keep distinct comp
   }
 })
 
+test("capped TypeScript inventory publishes same-manifest entry additions to Changes and lz-read-review", async () => {
+  const { fixture, comparison, head, read, architect } = await createShippedFindingFixture(
+    resources,
+    {
+      wideInventory: true,
+      widePackageEntry: true,
+    },
+  )
+  const { comparisonID } = comparison.identity
+  const provider = "tree-sitter-typescript"
+  const inventory = new FindingInventory(fixture.resolver, comparison).typeScriptPaths("head")
+  const relevantPaths = git(fixture.projectDirectory, "ls-tree", "-r", "--name-only", head)
+    .split("\n")
+    .filter(
+      (path) => path === "package.json" || path.endsWith("/package.json") || path.endsWith(".ts"),
+    )
+  expect(relevantPaths.length).toBeGreaterThan(1024)
+  expect(inventory.files).toHaveLength(1024)
+  expect(inventory.complete).toBe(false)
+  expect(inventory.files.map(({ path }) => path)).toContain("src/entry.ts")
+
+  const changesPage = await read({ provider })
+  expect(changesPage.providers).toMatchObject([{ state: "partial" }])
+  const entries = changesPage.findings.filter(({ rule }) => rule === "typescript.entry-added")
+  expect(entries).toHaveLength(1)
+  expect(entries[0]).toMatchObject({
+    location: {
+      source: { comparisonID, side: "head", path: "package.json" },
+    },
+  })
+
+  const reviewPage = ReviewFindingsPageSchema.parse(
+    (await architect({ comparisonID, provider })).output,
+  )
+  expect(reviewPage).toEqual(changesPage)
+})
+
 test("Fallow cannot borrow a nearby receipt, and plan evidence keeps nonexclusive attribution", async () => {
   const { fixture, comparison, base, head, read, call } =
     await createShippedFindingFixture(resources)

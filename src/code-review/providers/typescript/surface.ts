@@ -435,8 +435,8 @@ function canEstablishAbsence(
   entry: ParsedTypeScriptEntry,
   opposite: TypeScriptPackageSide,
 ): boolean {
-  if (!opposite.inventoryComplete) return false
   const pkg = opposite.packagesByName.get(entry.packageName)
+  // A same-path manifest is local evidence; missing or cross-path matches need a full catalog.
   if (pkg?.manifestPath !== entry.manifestPath && !opposite.manifestCatalogComplete) return false
   if (!pkg) return true
   // Without resolving patterns, absence of a matching literal key is not

@@ -1,9 +1,15 @@
 /* OpenCode 2.4.2, pinned fc31a485: Ui.Dialog wraps children in this
    container/content/header/body/scrollable structure. Match only direct slots
    and keep enough specificity to override the native nested rules. */
+[data-component="dialog-v2"]:has(.lazers-dashboard-dialog) {
+  /* OpenCode's Desktop title bar is h-9. The overlay can reserve more on other platforms. */
+  inset-block-start: max(36px, env(titlebar-area-height, 0px));
+}
+
 [data-component="dialog-v2"]:has(.lazers-dashboard-dialog) > [data-slot="dialog-container"] {
-  --dialog-height: calc(100vh - 32px);
-  width: calc(100vw - 32px);
+  --dialog-height: calc(100% - 32px);
+  width: calc(100% - 32px);
+  margin-block-start: 16px;
 
   > [data-slot="dialog-content"] {
     > [data-slot="dialog-header"] {

@@ -387,15 +387,13 @@
 }
 .lazers-trajectory-timeline[data-expanded="true"] {
   position: fixed;
-  inset: 0;
+  inset: calc(max(36px, env(titlebar-area-height, 0px)) + 16px) 16px 16px;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: 100vw;
-  height: 100vh;
-  max-width: 100vw;
-  max-height: 100vh;
   padding: 12px 0;
+  border-radius: 12px;
+  overflow: hidden;
   background: var(--background-base);
   color: var(--text-base);
 }

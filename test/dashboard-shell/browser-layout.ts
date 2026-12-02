@@ -34,13 +34,14 @@ export function measureModal() {
 
 export function checkLayout() {
   const { modal, header, body, split } = measureModal()
+  const titleBar = find("#standard-header").getBoundingClientRect()
   near(modal.left, 16, "left margin")
-  near(modal.top, 16, "top margin")
+  near(modal.top - titleBar.bottom, 16, "margin beneath the title bar")
   near(innerWidth - modal.right, 16, "right margin")
   near(innerHeight - modal.bottom, 16, "bottom margin")
   near(split.top, body.top, "panes begin at body top")
   near(split.bottom, body.bottom - 16, "panes fill body to bottom padding")
-  if (split.height < innerHeight - 120) throw new Error("Collapsed modal body")
+  if (split.height < innerHeight - titleBar.height - 120) throw new Error("Collapsed modal body")
 
   const primary = find(".lazers-dashboard-region:has(> .lazers-dashboard-flow)")
   const companion = find(".lazers-dashboard-region:has(> .lazers-dashboard-companion)")
