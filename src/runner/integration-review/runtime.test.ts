@@ -356,12 +356,11 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
   const firstHead = firstReceipt.head
   if (typeof firstHead !== "string") throw new Error("The first landing receipt has no head")
   expect(reported.finalCommit).not.toBe(firstHead)
-  expect(
-    Bun.spawnSync(
-      ["git", "merge-base", "--is-ancestor", reported.finalCommit!, firstHead],
-      { cwd: f.root },
-    ).exitCode,
-  ).toBe(1)
+  const firstReceiptAncestry = Bun.spawnSync(
+    ["git", "merge-base", "--is-ancestor", reported.finalCommit!, firstHead],
+    { cwd: f.root },
+  )
+  expect(firstReceiptAncestry.exitCode).toBe(1)
   git(f.root, ["merge", "--ff-only", reported.finalCommit!])
   expect(git(f.root, ["merge-base", "--is-ancestor", reported.finalCommit!, "HEAD"])).toBe("")
 
