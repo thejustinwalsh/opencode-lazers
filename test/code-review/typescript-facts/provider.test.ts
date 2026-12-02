@@ -215,7 +215,7 @@ test("default declarations use the exported default name rather than their local
   ])
 })
 
-test("incomplete input does not turn an omitted package entry into an API removal", async () => {
+test("a same-path literal manifest proves a removal despite incomplete inventory", async () => {
   const base = {
     "packages/demo/package.json": packageBase,
     "packages/demo/src/index.ts": "export function stable(): void {}\n",
@@ -233,10 +233,109 @@ test("incomplete input does not turn an omitted package entry into an API remova
   )
 
   expect(result.status).toBe("partial")
-  expect(result.exports).toEqual([])
+  expect(result.exports).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        change: "entry-removed",
+        entry: "./legacy",
+        pin: expect.objectContaining({ side: "base", path: "packages/demo/package.json" }),
+      }),
+      expect.objectContaining({
+        change: "export-removed",
+        entry: "./legacy",
+        name: "legacy",
+      }),
+    ]),
+  )
   expect(result.coverage.gaps).toContainEqual(
     expect.objectContaining({ code: "inventory-incomplete", side: "head" }),
   )
+})
+
+test("incomplete inventory cannot prove absence when the opposite manifest is missing", async () => {
+  const base = { "src/index.ts": "export const stable = true\n" }
+  const head = {
+    "package.json": JSON.stringify({
+      name: "fixture",
+      exports: { ".": "./src/index.ts", "./extra": "./src/extra.ts" },
+    }),
+    "src/index.ts": "export const stable = true\n",
+    "src/extra.ts": "export const extra = true\n",
+  }
+  const addition = await analyzeTypeScriptSurfaceComparison(
+    reader(base, head, { complete: { base: false } }),
+  )
+  const removal = await analyzeTypeScriptSurfaceComparison(
+    reader(head, base, { complete: { head: false } }),
+  )
+
+  for (const result of [addition, removal]) {
+    expect(result.status).toBe("unavailable")
+    expect(result.exports).toEqual([])
+  }
+})
+
+test("incomplete inventory cannot match a package by name across manifest paths", async () => {
+  const oldPackage = {
+    "packages/old/package.json": JSON.stringify({
+      name: "fixture",
+      exports: { ".": "./src/index.ts" },
+    }),
+    "packages/old/src/index.ts": "export const stable = true\n",
+  }
+  const newPackage = {
+    "packages/new/package.json": JSON.stringify({
+      name: "fixture",
+      exports: { ".": "./src/index.ts", "./extra": "./src/extra.ts" },
+    }),
+    "packages/new/src/index.ts": "export const stable = true\n",
+    "packages/new/src/extra.ts": "export const extra = true\n",
+  }
+  const addition = await analyzeTypeScriptSurfaceComparison(
+    reader(oldPackage, newPackage, { complete: { base: false } }),
+  )
+  const removal = await analyzeTypeScriptSurfaceComparison(
+    reader(newPackage, oldPackage, { complete: { head: false } }),
+  )
+
+  for (const result of [addition, removal]) {
+    expect(result.status).toBe("unavailable")
+    expect(result.exports).toEqual([])
+  }
+})
+
+test("an applicable wildcard keeps one-sided literal entries ambiguous", async () => {
+  const base = {
+    "package.json": JSON.stringify({
+      name: "fixture",
+      exports: { ".": "./src/index.ts", "./*": "./src/*.ts" },
+    }),
+    "src/index.ts": "export const stable = true\n",
+    "src/tools.ts": "export const tools = true\n",
+  }
+  const head = {
+    "package.json": JSON.stringify({
+      name: "fixture",
+      exports: {
+        ".": "./src/index.ts",
+        "./*": "./src/*.ts",
+        "./tools": "./src/tools.ts",
+      },
+    }),
+    "src/index.ts": "export const stable = true\n",
+    "src/tools.ts": "export const tools = true\n",
+  }
+  const result = await analyzeTypeScriptSurfaceComparison(
+    reader(base, head, { complete: { base: false } }),
+  )
+  const reverse = await analyzeTypeScriptSurfaceComparison(
+    reader(head, base, { complete: { head: false } }),
+  )
+
+  expect(result.status).toBe("partial")
+  expect(result.exports).toEqual([])
+  expect(reverse.status).toBe("partial")
+  expect(reverse.exports).toEqual([])
 })
 
 test("malformed inventory records produce an input gap rather than API removals", async () => {
