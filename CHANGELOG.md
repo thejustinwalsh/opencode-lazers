@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+
+- Configure the Fallow analysis budget per project, including runs that continue until completion or cancellation.
+- Remove the two-minute dependency setup limit and support an optional per-project install budget.
+- Edit project prompt supplements in Agents → Assignments. Settings opens without a project session selector.
+- Refresh public benchmarks daily and on demand from Agents → Compare → Benchmark. Use the current Artificial Analysis Engineering Index on OpenRouter, and preserve saved scores when a refresh comes back empty.
+
 ## 0.3.0
 
 ### Added
