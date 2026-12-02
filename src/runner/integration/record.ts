@@ -383,6 +383,7 @@ function registeredTarget(input: IntegrationInput) {
 }
 
 function planLandingReview(input: IntegrationInput) {
+  if (input.command.integrationReviewID) return landReview(input, input.command.reason!)
   return recordedPlanLanding(input) ?? landReview(input, input.command.reason!)
 }
 
