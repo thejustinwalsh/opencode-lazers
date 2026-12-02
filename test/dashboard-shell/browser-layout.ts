@@ -40,7 +40,9 @@ export function checkLayout() {
   near(innerWidth - modal.right, 16, "right margin")
   near(innerHeight - modal.bottom, 16, "bottom margin")
   near(split.top, body.top, "panes begin at body top")
-  near(split.bottom, body.bottom - 16, "panes fill body to bottom padding")
+  near(split.bottom, body.bottom, "panes reach the bottom edge")
+  near(split.left, body.left, "panes reach the left edge")
+  near(split.right, body.right, "panes reach the right edge")
   if (split.height < innerHeight - titleBar.height - 120) throw new Error("Collapsed modal body")
 
   const primary = find(".lazers-dashboard-region:has(> .lazers-dashboard-flow)")

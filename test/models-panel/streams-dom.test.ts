@@ -178,6 +178,43 @@ test("Dashboard mounts full Models without a session and scopes reads and source
   expect(assignments()?.getAttribute("aria-selected")).toBe("true")
 })
 
+test("Dashboard assignments save a shared route through a project endpoint", async () => {
+  const { host, root } = mount({
+    dashboard: true,
+    sharedAssignmentsOnly: true,
+    preferences: { tab: "assignments", open: true },
+  })
+  const input = (label: string) =>
+    root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+  await until(() => Boolean(input("Model ID")), "global assignment editor")
+  expect(text(root)).toContain("All projects")
+  expect(root.querySelector('[data-segment="project"], [data-segment="task"]')).toBeNull()
+  for (const [label, value] of [
+    ["Provider ID", "openai"],
+    ["Model ID", "global-test"],
+  ] as const) {
+    const field = input(label)!
+    field.value = value
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  }
+  const save = [...root.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === "Save",
+  )!
+  expect(save.disabled).toBe(false)
+  click(save)
+  await until(() => text(root).includes("Saved"), "shared route readback")
+  expect(host.calls).toEqual([
+    expect.objectContaining({
+      method: "configure",
+      input: expect.objectContaining({
+        target: { scope: "shared" },
+        operator: expect.objectContaining({ kind: "project" }),
+        route: { providerID: "openai", id: "global-test" },
+      }),
+    }),
+  ])
+})
+
 test("an observation-only Models scope refreshes views without reporting a write failure", async () => {
   const { host, root } = mount({ dashboard: true, canConfigure: false })
   const refresh = () => root.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')

@@ -759,6 +759,7 @@ export type RadarNavigation = {
 function RadarLiveMonitorPanel(props: {
   ctx: RadarUi
   binding: RadarSurfaceBinding
+  flowOnly?: boolean
   view: "monitor" | "map" | "flow"
   onView: (view: RadarViewChoice | "lifecycle") => void
 }) {
@@ -847,6 +848,7 @@ function RadarLiveMonitorPanel(props: {
         <div class="lazers-radar lazers-radar-monitor" data-inspector="false">
           <RadarHeader
             ui={ctx.ui}
+            flowOnly={props.flowOnly}
             view={props.view}
             onView={props.onView}
             scope={prefs().scope === "session" ? "session" : "project"}
@@ -862,6 +864,7 @@ function RadarLiveMonitorPanel(props: {
     >
       <RadarMonitorView
         ui={ctx.ui}
+        flowOnly={props.flowOnly}
         data={visibleData}
         view={props.view}
         scope={current()?.scope}
@@ -880,7 +883,7 @@ function RadarLiveMonitorPanel(props: {
         showIdle={prefs().showIdle === true}
         onShowIdleChange={(showIdle) => save({ showIdle })}
         onView={props.onView}
-        onOpenLifecycle={() => props.onView("lifecycle")}
+        onOpenLifecycle={props.flowOnly ? undefined : () => props.onView("lifecycle")}
         onOpenTasks={navigation.openTasks}
         onOpenWorker={navigation.openWorker}
         onOpenTask={
@@ -904,8 +907,12 @@ function RadarLiveMonitorPanel(props: {
   )
 }
 
-export function RadarSurface(props: { ctx: RadarUi; binding: RadarSurfaceBinding }) {
-  const view = props.binding.preferences.view
+export function RadarSurface(props: {
+  ctx: RadarUi
+  binding: RadarSurfaceBinding
+  flowOnly?: boolean
+}) {
+  const view = () => (props.flowOnly ? "flow" : props.binding.preferences.view())
   const changeView = props.binding.preferences.changeView
   return (
     <Show when={props.binding.visible()}>

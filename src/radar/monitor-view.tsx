@@ -81,6 +81,7 @@ type Props = {
   view: "monitor" | "map" | "flow"
   scope?: ObservationScope
   operator?: boolean
+  flowOnly?: boolean
   anchorSessionID?: string
   includeUnmanagedSessions: boolean
   monoFont: string
@@ -958,6 +959,7 @@ export function RadarMonitorView(props: Props) {
     >
       <RadarHeader
         ui={Ui}
+        flowOnly={props.flowOnly}
         view={props.view}
         onView={props.onView}
         scope={scopeChoice()}

@@ -77,7 +77,11 @@ import type { ModelsContext, Tab } from "./panel-shared.ts"
 import type { ModelsBinding, ModelsConnection } from "./models-binding.ts"
 import { modelsSourceKey } from "./models-binding.ts"
 
-type ModelsProps = { ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">; binding: ModelsBinding }
+type ModelsProps = {
+  ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">
+  binding: ModelsBinding
+  sharedAssignmentsOnly?: boolean
+}
 
 /** A found inspection, as the pane draws it: the stored facts plus the contributor streams. */
 export type ModelInspection = Extract<ModelDecisionInspect, { status: "found" }>
@@ -134,8 +138,10 @@ export function createModelsController(props: ModelsProps) {
   )
   const [assignmentPersona, setAssignmentPersona] = createSignal<WorkerPersona | null>(null)
   const [assignmentNative, setAssignmentNative] = createSignal(false)
-  const [assignmentScope, setAssignmentScope] =
+  const [requestedAssignmentScope, setAssignmentScope] =
     createSignal<ModelMappingTargetInput["scope"]>("project")
+  const assignmentScope = () =>
+    props.sharedAssignmentsOnly ? ("shared" as const) : requestedAssignmentScope()
   const [assignmentRoute, setAssignmentRoute] = createSignal({
     providerID: "",
     id: "",

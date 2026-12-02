@@ -34,6 +34,7 @@ function historyChanges(persona: {
 export function AssignmentsView(props: {
   ctl: ModelsController
   header: JSX.Element
+  sharedOnly?: boolean
   openAgentSettings?: (agentID: string) => void
 }) {
   const ctl = props.ctl
@@ -76,8 +77,19 @@ export function AssignmentsView(props: {
     useInheritedAssignmentRoute,
     visible,
     agentRoutes,
+    agentSubjects,
   } = ctl
-  const agentRows = agentRoutes
+  const agentRows = () =>
+    props.sharedOnly
+      ? agentRoutes().map((agent) => {
+          const model =
+            agentSubjects().find((subject) => subject.persona === agent.agentID)?.layers.shared
+              ?.route ?? null
+          return { ...agent, model, source: model ? ("shared" as const) : ("none" as const) }
+        })
+      : agentRoutes()
+  const historyCount = (persona: Parameters<typeof historyChanges>[0]) =>
+    props.sharedOnly ? (persona.layers.shared?.revision ?? 0) : historyChanges(persona)
 
   const assignStatus = createPanelStatus(() => ({
     subject: "assignments",
@@ -103,7 +115,11 @@ export function AssignmentsView(props: {
       <Show when={assignStatus.showContent()}>
         <Show
           when={
-            assignmentPersona() && assignmentPersona() !== "lazers-planning" && assignmentNative()
+            props.openAgentSettings &&
+            !props.sharedOnly &&
+            assignmentPersona() &&
+            assignmentPersona() !== "lazers-planning" &&
+            assignmentNative()
           }
         >
           <button type="button" onClick={() => props.openAgentSettings?.(assignmentPersona()!)}>
@@ -141,7 +157,9 @@ export function AssignmentsView(props: {
                   <Show
                     when={agentModelText(agent)}
                     fallback={
-                      <span class="lazers-models-assignment-route">Uses the session model</span>
+                      <span class="lazers-models-assignment-route">
+                        {props.sharedOnly ? "No global default" : "Uses the session model"}
+                      </span>
                     }
                   >
                     {(text) => (
@@ -154,50 +172,60 @@ export function AssignmentsView(props: {
                 </button>
                 <Show when={agent.agentID === "lazers-implementor"}>
                   <For each={personas()}>
-                    {(persona) => (
-                      <button
-                        type="button"
-                        class="lazers-models-assignment-row"
-                        data-persona-row
-                        aria-pressed={
-                          !assignmentNative() && assignmentPersona() === persona.persona
-                        }
-                        onClick={() => {
-                          revealDetails(ctl)
-                          selectAssignmentPersona(persona.persona, false)
-                        }}
-                      >
-                        <Ui.Icon
-                          name={personaIcons[persona.persona as keyof typeof personaIcons]}
-                          size="small"
-                        />
-                        <strong>{persona.personaLabel}</strong>
-                        <Show
-                          when={
-                            persona.resolution.status === "assigned"
-                              ? persona.resolution
-                              : undefined
+                    {(persona) => {
+                      const route = () =>
+                        props.sharedOnly
+                          ? persona.layers.shared?.route
+                          : persona.resolution.status === "assigned"
+                            ? persona.resolution.route
+                            : undefined
+                      return (
+                        <button
+                          type="button"
+                          class="lazers-models-assignment-row"
+                          data-persona-row
+                          aria-pressed={
+                            !assignmentNative() && assignmentPersona() === persona.persona
                           }
-                          fallback={
-                            <span class="lazers-models-assignment-route">
-                              Uses Implementor default
-                            </span>
-                          }
+                          onClick={() => {
+                            revealDetails(ctl)
+                            selectAssignmentPersona(persona.persona, false)
+                          }}
                         >
-                          {(resolution) => (
-                            <>
-                              <code class="lazers-models-assignment-route">
-                                {resolution().route.id}
-                                {resolution().route.variant
-                                  ? ` · ${resolution().route.variant}`
-                                  : ""}
-                              </code>
-                              <small>{resolution().provenance.target.scope}</small>
-                            </>
-                          )}
-                        </Show>
-                      </button>
-                    )}
+                          <Ui.Icon
+                            name={personaIcons[persona.persona as keyof typeof personaIcons]}
+                            size="small"
+                          />
+                          <strong>{persona.personaLabel}</strong>
+                          <Show
+                            when={route()}
+                            fallback={
+                              <span class="lazers-models-assignment-route">
+                                {props.sharedOnly
+                                  ? "No global default"
+                                  : "Uses Implementor default"}
+                              </span>
+                            }
+                          >
+                            {(model) => (
+                              <>
+                                <code class="lazers-models-assignment-route">
+                                  {model().id}
+                                  {model().variant ? ` · ${model().variant}` : ""}
+                                </code>
+                                <small>
+                                  {props.sharedOnly
+                                    ? "shared"
+                                    : persona.resolution.status === "assigned"
+                                      ? persona.resolution.provenance.target.scope
+                                      : ""}
+                                </small>
+                              </>
+                            )}
+                          </Show>
+                        </button>
+                      )
+                    }}
                   </For>
                 </Show>
               </>
@@ -314,20 +342,22 @@ export function AssignmentsView(props: {
             </div>
             <div class="lazers-models-form-row">
               <span>Applies to</span>
-              <Segmented
-                label="Applies to"
-                value={assignmentScope()}
-                onChange={selectAssignmentScope}
-                options={[
-                  { value: "shared", label: "All projects" },
-                  { value: "project", label: "This project" },
-                  // An agent is the same agent in every task: only personas have a task override.
-                  ...(visible()?.selectedTaskID &&
-                  !isAgentSubject(persona().persona, persona().subjectKind)
-                    ? [{ value: "task" as const, label: "This task" }]
-                    : []),
-                ]}
-              />
+              <Show when={!props.sharedOnly} fallback={<span>All projects</span>}>
+                <Segmented
+                  label="Applies to"
+                  value={assignmentScope()}
+                  onChange={selectAssignmentScope}
+                  options={[
+                    { value: "shared", label: "All projects" },
+                    { value: "project", label: "This project" },
+                    // An agent is the same agent in every task: only personas have a task override.
+                    ...(visible()?.selectedTaskID &&
+                    !isAgentSubject(persona().persona, persona().subjectKind)
+                      ? [{ value: "task" as const, label: "This task" }]
+                      : []),
+                  ]}
+                />
+              </Show>
             </div>
           </div>
           <Show when={assignmentPrefill()?.persona === persona().persona && assignmentPrefill()}>
@@ -486,15 +516,14 @@ export function AssignmentsView(props: {
           <details class="lazers-models-disclosure lazers-models-assignment-layers">
             <summary>
               <span>History</span>
-              <Show when={historyChanges(persona()) > 0}>
+              <Show when={historyCount(persona()) > 0}>
                 <span class="lazers-models-disclosure-hint">
-                  {historyChanges(persona())}{" "}
-                  {historyChanges(persona()) === 1 ? "change" : "changes"}
+                  {historyCount(persona())} {historyCount(persona()) === 1 ? "change" : "changes"}
                 </span>
               </Show>
             </summary>
             <p class="lazers-models-assignment-current">
-              <strong>Current override:</strong>{" "}
+              <strong>{props.sharedOnly ? "Current default" : "Current override"}:</strong>{" "}
               {assignmentLayer()?.route
                 ? routeLabel({
                     providerID: assignmentLayer()!.route!.providerID,
@@ -505,10 +534,12 @@ export function AssignmentsView(props: {
                   ? "Removed"
                   : "Not set"}
             </p>
-            <Show when={!isAgentSubject(persona().persona, persona().subjectKind)}>
-              <p>{assignmentLayerLabel("Task override", persona().layers.task)}</p>
+            <Show when={!props.sharedOnly}>
+              <Show when={!isAgentSubject(persona().persona, persona().subjectKind)}>
+                <p>{assignmentLayerLabel("Task override", persona().layers.task)}</p>
+              </Show>
+              <p>{assignmentLayerLabel("Project override", persona().layers.project)}</p>
             </Show>
-            <p>{assignmentLayerLabel("Project override", persona().layers.project)}</p>
             <p>{assignmentLayerLabel("Shared default", persona().layers.shared)}</p>
             <Ui.Button
               size="small"
@@ -516,7 +547,7 @@ export function AssignmentsView(props: {
               disabled={!assignmentLayer()?.route || assignmentBlocked()}
               onClick={removeAssignmentRoute}
             >
-              Remove override
+              {props.sharedOnly ? "Remove default" : "Remove override"}
             </Ui.Button>
           </details>
         </section>

@@ -5,6 +5,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onCleanup,
   untrack,
 } from "solid-js"
@@ -41,6 +42,7 @@ type DashboardHost = Pick<
 >
 
 const tabs = ["tasks", "automata", "models"] as const
+type DashboardTab = (typeof tabs)[number]
 const label = { tasks: "Tasks", automata: "Automata", models: "Models" }
 const all = { kind: "all" } as const
 
@@ -90,7 +92,15 @@ export function DashboardShell(props: ShellProps) {
       : ""
   }
   const prefs = dashboardPreferences(props.store, preferenceKey)
+  const tabsID = createUniqueId()
+  const [selectedTab, setSelectedTab] = createSignal<DashboardTab>()
+  const tab = () => selectedTab() ?? prefs.read()?.tab ?? "tasks"
+  const selectTab = (id: DashboardTab) => {
+    setSelectedTab(id)
+    prefs.save({ tab: id })
+  }
   const selectProject = (key: string) => {
+    setSelectedTab(tab())
     const id = server()?.id
     if (id)
       props.store.update((draft) => {
@@ -138,6 +148,39 @@ export function DashboardShell(props: ShellProps) {
         <button type="button" onClick={observation.refresh}>
           Refresh scope
         </button>
+        <div class="lazers-dashboard-tabs" role="tablist" aria-label="Dashboard tabs">
+          <For each={tabs}>
+            {(id, index) => (
+              <button
+                type="button"
+                role="tab"
+                id={`${tabsID}-${id}-tab`}
+                aria-controls={`${tabsID}-${id}`}
+                aria-selected={tab() === id}
+                tabIndex={tab() === id ? 0 : -1}
+                onClick={() => selectTab(id)}
+                onKeyDown={(event) => {
+                  const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
+                  const step = rtl ? -1 : 1
+                  const count = tabs.length
+                  const next = {
+                    ArrowLeft: (index() - step + count) % count,
+                    ArrowRight: (index() + step + count) % count,
+                    Home: 0,
+                    End: count - 1,
+                  }[event.key]
+                  if (next === undefined) return
+                  event.preventDefault()
+                  const target = tabs[next]!
+                  document.getElementById(`${tabsID}-${target}-tab`)?.focus()
+                  selectTab(target)
+                }}
+              >
+                {label[id]}
+              </button>
+            )}
+          </For>
+        </div>
       </div>
       <Show
         when={observation.endpoint()}
@@ -160,6 +203,9 @@ export function DashboardShell(props: ShellProps) {
             scope={observation.scope}
             error={error}
             prefs={prefs}
+            tab={tab}
+            selectTab={selectTab}
+            tabsID={tabsID}
             selectProject={selectProject}
           />
         )}
@@ -175,6 +221,9 @@ function DashboardContent(
     scope: Accessor<OperatorScope | undefined>
     error: Accessor<unknown>
     prefs: ReturnType<typeof dashboardPreferences>
+    tab: Accessor<DashboardTab>
+    selectTab(id: DashboardTab): void
+    tabsID: string
     selectProject(key: string): void
   },
 ) {
@@ -216,25 +265,32 @@ function DashboardContent(
           })
       })
   }
-  const tab = () => prefs.read()?.tab ?? "tasks"
+  const { tab } = props
   const loadedOwners = createMemo(() =>
-    (props.scope()?.coverage.projects ?? []).flatMap((project) =>
-      project.checkouts
-        .filter((item) => item.loaded)
-        .map(({ directory }) => ({
-          operator: { kind: "project" as const, key: project.key, directory },
-          label: `${project.name} · ${directory}`,
-        })),
-    ),
+    (props.scope()?.coverage.projects ?? []).flatMap((project) => {
+      const checkouts = project.checkouts.filter((checkout) => checkout.loaded)
+      const checkout =
+        checkouts.find(({ directory, canonicalDirectory }) => directory === canonicalDirectory) ??
+        checkouts.find(({ directory }) => directory === endpoint.directory) ??
+        checkouts[0]
+      return checkout
+        ? [{ kind: "project" as const, key: project.key, directory: checkout.directory }]
+        : []
+    }),
   )
-  const owner = () =>
-    loadedOwners().find(({ operator }) => operator.directory === prefs.read()?.owner) ??
-    (loadedOwners().length === 1 ? loadedOwners()[0] : undefined)
+  const owner = () => {
+    const target = props.scope()?.target
+    return target?.kind === "project"
+      ? loadedOwners().find(({ key }) => key === target.key)
+      : loadedOwners().length === 1
+        ? loadedOwners()[0]
+        : undefined
+  }
   const modelsCheckout = createMemo(
     () =>
-      owner()?.operator ??
-      loadedOwners().find(({ operator }) => operator.directory === endpoint.directory)?.operator ??
-      loadedOwners()[0]?.operator,
+      owner() ??
+      loadedOwners().find(({ directory }) => directory === endpoint.directory) ??
+      loadedOwners()[0],
   )
   const [nativeProject, setNativeProject] = createSignal<{ directory: string; id: string }>()
   const [projectError, setProjectError] = createSignal("")
@@ -262,7 +318,7 @@ function DashboardContent(
   }
   const [taskReveal, setTaskReveal] = createSignal<{ key: string; taskID: string }>()
   const selectTask = (taskID: string) => {
-    prefs.save({ tab: "tasks" })
+    props.selectTab("tasks")
     tasks.preferences.update({ selectedID: taskID, revealTaskID: taskID, search: "" })
   }
   const tasks = createDashboardTasksBinding({
@@ -290,7 +346,6 @@ function DashboardContent(
         prefs.save({
           radar: {
             ...prefs.radar(),
-            view: "monitor",
             taskID: target.taskID,
             monitorSessionID: target.workerSessionID ?? null,
           },
@@ -353,11 +408,11 @@ function DashboardContent(
     preferences: {
       value: prefs.radar,
       update: (change) => prefs.save({ radar: { ...prefs.radar(), ...change } }),
-      view: () => prefs.radar().view,
-      changeView: (view) => prefs.save({ radar: { ...prefs.radar(), view } }),
+      view: () => "flow",
+      changeView: () => {},
     },
     navigation: {
-      openTasks: () => prefs.save({ tab: "tasks" }),
+      openTasks: () => props.selectTab("tasks"),
       openWorker: nav.open,
       openTask: selectTask,
       openTrajectory: (taskID, reference) =>
@@ -376,53 +431,23 @@ function DashboardContent(
         ),
     },
   }
+  const panelAttributes = (id: DashboardTab) => ({
+    role: "tabpanel" as const,
+    id: `${props.tabsID}-${id}`,
+    "aria-labelledby": `${props.tabsID}-${id}-tab`,
+    hidden: tab() !== id,
+  })
   return (
     <DashboardSplitLayout
       split={prefs.read()?.split ?? 55}
       onSplit={(split) => prefs.save({ split })}
-      primary={<RadarSurface ctx={ctx} binding={radar} />}
+      primary={<RadarSurface ctx={ctx} binding={radar} flowOnly />}
       companion={
         <section class="lazers-dashboard-companion" aria-label="Dashboard panels">
-          <nav class="lazers-dashboard-toolbar" aria-label="Dashboard tabs">
-            <For each={tabs}>
-              {(id) => (
-                <button
-                  type="button"
-                  aria-pressed={tab() === id}
-                  onClick={() => prefs.save({ tab: id })}
-                >
-                  {label[id]}
-                </button>
-              )}
-            </For>
-          </nav>
-          <Show when={tab() !== "tasks" && loadedOwners().length > 1}>
-            <label class="lazers-dashboard-toolbar">
-              Checkout{" "}
-              <select
-                value={owner()?.operator.directory ?? ""}
-                onChange={(event) => prefs.save({ owner: event.currentTarget.value })}
-              >
-                <option value="" selected={!owner()}>
-                  Select a loaded checkout
-                </option>
-                <For each={loadedOwners()}>
-                  {(choice) => (
-                    <option
-                      value={choice.operator.directory}
-                      selected={owner()?.operator.directory === choice.operator.directory}
-                    >
-                      {choice.label}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
-          </Show>
-          <div class="lazers-dashboard-feature" hidden={tab() !== "tasks"}>
+          <div class="lazers-dashboard-feature" {...panelAttributes("tasks")}>
             <TasksSurface ctx={ctx} binding={tasks} clientIdentity={() => client} />
           </div>
-          <div class="lazers-dashboard-feature" hidden={tab() !== "automata"}>
+          <div class="lazers-dashboard-feature" {...panelAttributes("automata")}>
             <DashboardAutomataPanel
               ctx={ctx}
               dashboard={dashboard}
@@ -436,7 +461,7 @@ function DashboardContent(
               savePreferences={(change) =>
                 prefs.save({ automata: { ...prefs.automata(), ...change } })
               }
-              createTarget={() => owner()?.operator}
+              createTarget={owner}
               openSession={(id, _directory, signal) => void nav.openAutomataSession(id, signal)}
               openLink={(target, signal) => {
                 if (target.kind === "planning")
@@ -445,7 +470,7 @@ function DashboardContent(
               }}
             />
           </div>
-          <div class="lazers-dashboard-feature" hidden={tab() !== "models"}>
+          <div class="lazers-dashboard-feature" {...panelAttributes("models")}>
             <DashboardModelsPanel
               ctx={ctx}
               dashboard={dashboard}
@@ -454,7 +479,7 @@ function DashboardContent(
               active={() => tab() === "models" && Boolean(props.scope())}
               connected={online}
               settingsOwner={modelsOwner}
-              canConfigure={() => Boolean(owner())}
+              sharedAssignmentsOnly
               prefs={prefs.models}
               save={(change) => prefs.save({ models: { ...prefs.models(), ...change } })}
               openTrajectory={(target) =>
