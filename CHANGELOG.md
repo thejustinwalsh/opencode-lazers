@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Refresh integration review receipts on the recorded landing branch and exclude receipts for other targets during cleanup.
 - Show active candidate rechecks in Tasks and distinguish a dependency install timeout from a check failure.
 - Use runtime check receipts during recovery and review, and run focused diagnostics when a new result guides the fix.
 - Route dependency setup failures to Architect. Give the setup agent a guide for verification profiles and project prompt supplements.

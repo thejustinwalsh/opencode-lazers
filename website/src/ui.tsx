@@ -148,7 +148,7 @@ export const t = stylex.create({
   body: { maxWidth: "68ch", textWrap: "pretty" },
 })
 
-export const releaseVersion = "0.3.0"
+export const releaseVersion = "0.3.1"
 
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",
