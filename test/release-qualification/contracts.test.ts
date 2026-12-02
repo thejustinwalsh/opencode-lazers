@@ -46,7 +46,8 @@ test("installed inventory refuses missing and truncated non-exported assets", as
 test("upgrade qualification reuses owner tests but resolves only installed implementation", async () => {
   const root = await mkdtemp(join(tmpdir(), "lazers-release-contracts-"))
   try {
-    await stageInstalledUpgradeContracts(fileURLToPath(new URL("../../", import.meta.url)), root)
+    const checkout = fileURLToPath(new URL("../../", import.meta.url))
+    await stageInstalledUpgradeContracts(checkout, root)
     for (const name of [
       "upgrade",
       "pre-release-review",
@@ -59,6 +60,25 @@ test("upgrade qualification reuses owner tests but resolves only installed imple
       expect(source).not.toContain('"../../src/')
       expect(source).toContain('"../node_modules/opencode-lazers/src/')
     }
+    const migrationTest = await readFile(
+      join(checkout, "test/upgrade/runner-generation-23.test.ts"),
+      "utf8",
+    )
+    expect(await readFile(join(root, "qualification/runner-generation-23.test.ts"), "utf8")).toBe(
+      migrationTest
+        .replaceAll('"../../src/', '"../node_modules/opencode-lazers/src/')
+        .replaceAll('"../proposal.ts"', '"./proposal.ts"'),
+    )
+    expect(
+      await readFile(join(root, "qualification/fixtures/runner-generation-23.sqlite.gz")),
+    ).toEqual(
+      await readFile(join(checkout, "test/upgrade/fixtures/runner-generation-23.sqlite.gz")),
+    )
+    expect(
+      await Bun.file(
+        join(checkout, "test/adoption-isolated-candidate/runner-generation-23.test.ts"),
+      ).exists(),
+    ).toBe(false)
     for (const name of ["legacy-v0.2.1.sqlite", "runner-generation-23.sqlite.gz"]) {
       expect(await Bun.file(join(root, "qualification/fixtures", name)).exists()).toBe(true)
     }
