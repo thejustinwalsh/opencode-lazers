@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - Prepared, unpublished
+## 0.3.0
 
 ### Added
 
@@ -30,11 +30,11 @@
 - Keep startup and toolchain qualification fixtures isolated, with real diagnostic
   controls and environment-correct executable discovery.
 
-### Release status
+- Keep pinned Changes comparisons stable while reading and preserve comment
+  pagination as new replies arrive.
+- Show new integrations in open Changes views and retain the selected comparison.
 
-This is preparation, not publication or a completed live qualification. See
-[the prepared release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.0.md) for installation boundaries
-and outstanding loaded-build observations and final composed qualification checks.
+See [the 0.3.0 release notes](docs/releases/0.3.0.md) for install and upgrade details.
 
 ## 0.2.1 - 2026-11-28
 

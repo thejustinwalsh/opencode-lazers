@@ -1,9 +1,9 @@
 # Install or upgrade LAZERS
 
-LAZERS 0.2.1 targets OpenCode 2.3.0. Install the npm package with OpenCode's plugin installer:
+LAZERS 0.3.0 targets OpenCode Desktop 2.4.2. Install the npm package with OpenCode's plugin installer:
 
 ```sh
-opencode plugin add opencode-lazers@0.2.1
+opencode plugin add opencode-lazers@0.3.0
 ```
 
 Restart Desktop and its service, then select **Architect** and open **Tasks**.
@@ -13,23 +13,7 @@ When upgrading from a local checkout or archive, remove its LAZERS entry from th
 
 To update later, use `opencode plugin add opencode-lazers@X.Y.Z` with the published version. See the [official plugin installation guide](https://opencode.ai/docs/plugins/).
 
-## Prepared 0.3.0 candidate
-
-0.3.0 is prepared locally, not published by this task. It targets OpenCode 2.4.2.
-The website's 0.2.1 install command continues to name the published release.
-See [the prepared notes](../releases/0.3.0.md) for qualification limits.
-
-Only test a candidate when its archive has been explicitly supplied. In an owned
-installation directory, install that archive with scripts disabled:
-
-```sh
-bun add --ignore-scripts /absolute/path/opencode-lazers-0.3.0.tgz
-```
-
-Keep one LAZERS entry pointing at that installation's `node_modules/opencode-lazers`;
-preserve other plugin entries. This is not permission to change a live installation.
-
-### Preserve data during an upgrade
+## Preserve data during an upgrade
 
 1. Stop the prior OpenCode/LAZERS service cleanly before upgrading. Do not cancel
    native workers or remove their workspaces as an upgrade step.

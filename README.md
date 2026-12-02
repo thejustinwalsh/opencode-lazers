@@ -4,10 +4,7 @@ Turn a feature request into tracked work in OpenCode.
 
 LAZERS adds an Architect agent, a task runtime, and Desktop panels to OpenCode. Architect defines the work. The runtime schedules native OpenCode workers, records checks, and returns results for review. An optional per-project limit in Settings caps delegated agents (Implementors, Auditors and native subagents); Architect work is not counted.
 
-The development checkout targets OpenCode 2.4.2, the SDK version pinned in this repository. The published v0.1.0 release was tested with OpenCode Desktop 2.2.6. These tests do not promise compatibility with other versions.
-
-0.3.0 is [prepared, not published](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.0.md). Its qualification
-record distinguishes installed-package checks from outstanding live walkthroughs.
+LAZERS 0.3.0 targets OpenCode Desktop 2.4.2. See the [0.3.0 release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.0.md) for new features and upgrade details.
 
 ## Start here
 
