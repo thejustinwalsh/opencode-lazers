@@ -64,9 +64,7 @@ test("upgrade qualification reuses owner tests but resolves only installed imple
       join(checkout, "test/upgrade/runner-generation-23.test.ts"),
       "utf8",
     )
-    expect(
-      await readFile(join(root, "qualification/runner-generation-23.test.ts"), "utf8"),
-    ).toBe(
+    expect(await readFile(join(root, "qualification/runner-generation-23.test.ts"), "utf8")).toBe(
       migrationTest
         .replaceAll('"../../src/', '"../node_modules/opencode-lazers/src/')
         .replaceAll('"../proposal.ts"', '"./proposal.ts"'),
