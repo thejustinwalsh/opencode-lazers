@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex"
 import { Cover } from "./Cover"
-import { Checked, Footer, Install, Local, Loop, Parts } from "./Sections"
+import { Checked, Footer, Install, Local, Loop, Parts, ReleasePanels } from "./Sections"
 import { color, type } from "./tokens.stylex"
 
 const s = stylex.create({
@@ -33,6 +33,7 @@ export function App() {
       <main id="main" tabIndex={-1} {...stylex.props(s.main)}>
         <Loop />
         <Parts />
+        <ReleasePanels />
         <Checked />
         <Local />
         <Install />

@@ -148,9 +148,12 @@ export const t = stylex.create({
   body: { maxWidth: "68ch", textWrap: "pretty" },
 })
 
+export const releaseVersion = "0.3.0"
+
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",
   github: "https://github.com/thejustinwalsh/opencode-lazers",
+  release: `https://github.com/thejustinwalsh/opencode-lazers/releases/tag/v${releaseVersion}`,
   install: "https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/how-to/install.md",
   firstTask:
     "https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/tutorials/first-task.md",
@@ -165,7 +168,6 @@ export const links = {
   typegpu: "https://docs.swmansion.com/TypeGPU/",
   liquid: "https://www.liquid.ai",
   omni: "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF",
-  d1: "https://huggingface.co/LiquidAI/d1-omni-600M",
   huggingface: "https://huggingface.co",
   bun: "https://bun.sh",
 }

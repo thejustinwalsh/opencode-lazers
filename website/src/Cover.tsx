@@ -6,7 +6,7 @@ import sparkle from "./assets/mark-sparkle.png"
 import stripesMark from "./assets/mark-stripes.png"
 import { enhanceLede } from "./lib/lede"
 import { bp, color, type } from "./tokens.stylex"
-import { BeamCanvas, Cat, Field, Stripes, links, srOnly, t, useBeamKit } from "./ui"
+import { BeamCanvas, Cat, Field, Stripes, links, releaseVersion, srOnly, t, useBeamKit } from "./ui"
 
 const u = (n: number) => `calc(var(--u) * ${n})`
 
@@ -572,7 +572,7 @@ export function Cover() {
       </nav>
 
       <p {...stylex.props(c.band)}>
-        <span {...stylex.props(c.bandVersion)}>v0.2.1</span>
+        <span {...stylex.props(c.bandVersion)}>v{releaseVersion}</span>
         <Stripes sx={c.bandStripes} />
         <span {...stylex.props(c.bandText)}>Built for OpenCode Desktop</span>
         <span {...stylex.props(c.bandText)}>Runs inside OpenCode. No separate service.</span>

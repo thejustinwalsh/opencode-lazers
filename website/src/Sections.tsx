@@ -9,7 +9,7 @@ import { Demo } from "./Demo"
 import { DEMOS } from "./demos"
 import { LiveChat } from "./live/Loader"
 import { bp, color, type } from "./tokens.stylex"
-import { BeamCanvas, Cat, Field, Stripes, links, srOnly, t, useBeamKit } from "./ui"
+import { BeamCanvas, Cat, Field, Stripes, links, releaseVersion, srOnly, t, useBeamKit } from "./ui"
 
 /* Scroll-driven transitions: elements marked data-reveal are animated by scroll.css
    (animation-timeline: view()); where that is unsupported, motion.ts writes --p (0..1
@@ -722,6 +722,90 @@ export function Parts() {
   )
 }
 
+const releasePanels = [
+  {
+    name: "Changes",
+    file: "changes.webp",
+    width: 1440,
+    height: 780,
+    alt: "A task comparison in OpenCode with a pinned commit range, highlighted code changes and symbol sections.",
+    description:
+      "Review a task or plan against a pinned range, navigate by symbol, and discuss individual lines.",
+  },
+  {
+    name: "Automata in Dashboard",
+    file: "automata.webp",
+    width: 1080,
+    height: 585,
+    alt: "An Automata detail pane with its schedule, model, a revisioned Markdown artifact and two finished runs.",
+    description:
+      "Check schedules, open past runs and revisit artifact revisions from the sessionless Dashboard.",
+  },
+]
+
+const rp = stylex.create({
+  section: { backgroundColor: color.periSoft },
+  grid: {
+    display: "grid",
+    gridTemplateColumns: { default: "minmax(0, 1fr)", [bp.wide]: "repeat(2, minmax(0, 1fr))" },
+    gap: "clamp(32px, 4vw, 60px)",
+    marginBlockStart: "clamp(30px, 4vw, 54px)",
+  },
+  figure: { margin: 0, display: "grid", gap: 14, alignContent: "start" },
+  frame: {
+    display: "block",
+    border: `3px solid ${color.ink}`,
+    backgroundColor: color.ink,
+    boxShadow: `6px 7px 0 ${color.magenta}`,
+    outlineOffset: 5,
+  },
+  image: { display: "block", width: "100%", height: "auto" },
+  caption: { display: "grid", gap: 6, marginBlockStart: 7 },
+  name: { fontSize: "clamp(24px, 3vw, 40px)" },
+})
+
+export function ReleasePanels() {
+  return (
+    <section
+      id="release-panels"
+      aria-labelledby="release-panels-title"
+      {...stylex.props(s.section, rp.section)}
+    >
+      <div {...stylex.props(s.inner)}>
+        <Heading id="release-panels-title">New in {releaseVersion}</Heading>
+        <div {...stylex.props(rp.grid)}>
+          {releasePanels.map((panel) => {
+            const src = `${import.meta.env.BASE_URL}panels/${panel.file}`
+            return (
+              <figure key={panel.file} {...stylex.props(rp.figure)}>
+                <a
+                  href={src}
+                  aria-label={`View full-size ${panel.name} screenshot`}
+                  {...stylex.props(rp.frame)}
+                >
+                  <img
+                    src={src}
+                    alt={panel.alt}
+                    width={panel.width}
+                    height={panel.height}
+                    loading="lazy"
+                    decoding="async"
+                    {...stylex.props(rp.image)}
+                  />
+                </a>
+                <figcaption {...stylex.props(rp.caption)}>
+                  <h3 {...stylex.props(t.display, rp.name)}>{panel.name}</h3>
+                  <p {...stylex.props(s.body)}>{panel.description}</p>
+                </figcaption>
+              </figure>
+            )
+          })}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 /* ================================================================== */
 /* Done means checked (+ Models)                                        */
 /* ================================================================== */
@@ -865,8 +949,7 @@ export function Checked() {
               change.
             </p>
             <p {...stylex.props(ck.note)}>
-              LAZERS also embeds optional local WebGPU models for instant decisions, voice
-              dictation, and read-aloud.{" "}
+              LAZERS also offers optional on-device dictation and read-aloud.{" "}
               <a href="#local" {...stylex.props(ck.noteLink)}>
                 See how local inference works
               </a>
@@ -941,17 +1024,17 @@ export function Local() {
     <section id="local" aria-labelledby="local-title" {...stylex.props(s.section, lc.section)}>
       <Seam />
       <div {...stylex.props(s.inner)}>
-        <Heading id="local-title">Instant decisions and voice on your GPU</Heading>
+        <Heading id="local-title">Voice on your GPU</Heading>
         <div {...stylex.props(lc.top)}>
           <div>
             <p {...stylex.props(lc.statement)}>Optional. Off until you flip the switch.</p>
             <div {...stylex.props(lc.copy)}>
               <p {...stylex.props(s.lead)}>
-                LAZERS embeds two compact{" "}
+                LAZERS uses a{" "}
                 <a href={links.liquid} {...stylex.props(t.inkLink)}>
                   Liquid AI
                 </a>{" "}
-                models that run directly inside the OpenCode Desktop window on WebGPU through{" "}
+                model that runs inside the OpenCode Desktop window on WebGPU through{" "}
                 <a href={links.runntime} {...stylex.props(t.inkLink)}>
                   ruNNtime
                 </a>{" "}
@@ -959,36 +1042,27 @@ export function Local() {
                 <a href={links.typegpu} {...stylex.props(t.inkLink)}>
                   TypeGPU
                 </a>
-                . Architect, tasks, and every panel work without them&mdash;but when you turn them
-                on, zero-token reflexes and private voice I/O run right on your hardware.
+                . Turn on local inference to handle dictation and read-aloud on your device.
               </p>
               <p {...stylex.props(s.body)}>
                 <strong {...stylex.props(s.strong)}>System One decisions &amp; task review:</strong>{" "}
-                The 600M{" "}
-                <a href={links.d1} {...stylex.props(t.inkLink)}>
-                  D1 decision model
-                </a>{" "}
-                evaluates typed rubrics&mdash;yes/no probabilities, structured choices, and bounded
-                scores&mdash;in a single forward pass with zero output tokens. Before Architect
-                dispatches a task, D1 stress-tests the spec for missing verification, hidden
-                assumptions, or scope drift as a fast advisory review.
+                Choose a model from OpenCode's providers for advisory planning, task review and
+                handoff review. Choose{" "}
+                <strong {...stylex.props(s.strong)}>Architect decides</strong> to have Architect
+                handle those decisions.
               </p>
               <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>
-                  On-device Speech-to-Text, Text-to-Speech &amp; quick Q&amp;A:
-                </strong>{" "}
-                The ~2B multimodal{" "}
+                <strong {...stylex.props(s.strong)}>On-device dictation and read-aloud:</strong> The
+                ~2B multimodal{" "}
                 <a href={links.omni} {...stylex.props(t.inkLink)}>
                   LFM3-Omni-2B
                 </a>{" "}
-                model powers push-to-talk microphone dictation into the composer, spoken read-aloud
-                replies, and quick local questions. There is no Ollama daemon, no Python or llama
-                server, no local port, and no API key&mdash;and your coding workers still run as
-                full OpenCode sessions on the frontier models you route in <Code>/lz-models</Code>.
+                model handles push-to-talk microphone dictation into the composer and reads
+                completed replies aloud.
               </p>
               <p {...stylex.props(s.body)}>
-                <strong {...stylex.props(s.strong)}>Try it live right here:</strong> The chat beside
-                this text runs the real{" "}
+                <strong {...stylex.props(s.strong)}>Try the browser demo:</strong> The chat beside
+                this text runs{" "}
                 <a href={links.omni} {...stylex.props(t.inkLink)}>
                   LFM3-Omni-2B
                 </a>{" "}
@@ -1015,32 +1089,21 @@ export function Local() {
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>D1 (~625 MB)</dt>
-            <dd {...stylex.props(lc.factDef)}>
-              <a href={links.d1} {...stylex.props(t.inkLink)}>
-                Liquid D1-Omni-600M
-              </a>{" "}
-              powers typed System One decisions (yes/no, choice from a list, or score in a range)
-              and advisory pre-submit task review&mdash;never an execution blocker.
-            </dd>
-          </div>
-          <div {...stylex.props(lc.fact)}>
             <dt {...stylex.props(lc.factKey)}>Omni (~1.6 GB)</dt>
             <dd {...stylex.props(lc.factDef)}>
               <a href={links.omni} {...stylex.props(t.inkLink)}>
                 Liquid LFM3-Omni-2B
               </a>{" "}
-              powers Speech-to-Text microphone dictation, Text-to-Speech read-aloud, and quick local
-              questions. Each model downloads on first use into its own cache.
+              powers microphone dictation and read-aloud. Both features share one download and
+              cache.
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
-            <dt {...stylex.props(lc.factKey)}>Five switches</dt>
+            <dt {...stylex.props(lc.factKey)}>Audio controls</dt>
             <dd {...stylex.props(lc.factDef)}>
               Master switch{" "}
               <strong {...stylex.props(s.strong)}>Run local models on this device</strong> in
-              Settings &rarr; LAZERS (off by default), plus individual switches for local questions,
-              System One decisions, task review (needs decisions), dictation, and read aloud.
+              Settings &rarr; LAZERS, then choose Dictation, Read aloud, or both.
             </dd>
           </div>
           <div {...stylex.props(lc.fact)}>
@@ -1074,7 +1137,7 @@ export function Local() {
 /* ================================================================== */
 /* Install: the back cover                                             */
 /* ================================================================== */
-const INSTALL_SH = "opencode plugin add opencode-lazers@0.2.1"
+const INSTALL_SH = `opencode plugin add opencode-lazers@${releaseVersion}`
 
 const in_ = stylex.create({
   top: {
@@ -1250,9 +1313,9 @@ export function Install() {
       <BeamCanvas kit={kit} />
       <div {...stylex.props(s.inner)}>
         <div {...stylex.props(in_.top)}>
-          <Heading id="install-title">Install v0.2.1</Heading>
+          <Heading id="install-title">Install v{releaseVersion}</Heading>
           <ul aria-label="Requirements" {...stylex.props(in_.facts)}>
-            <li {...stylex.props(in_.fact)}>OpenCode Desktop</li>
+            <li {...stylex.props(in_.fact)}>OpenCode Desktop 2.4.2</li>
             <li {...stylex.props(in_.fact)}>No build step</li>
           </ul>
         </div>
@@ -1372,6 +1435,9 @@ export function Footer() {
           <a href={links.github} {...stylex.props(ft.link, t.inkLink)}>
             GitHub
           </a>
+          <a href={links.release} {...stylex.props(ft.link, t.inkLink)}>
+            Release notes
+          </a>
           <a href="#install" {...stylex.props(ft.link, t.inkLink)}>
             Install
           </a>
@@ -1380,8 +1446,8 @@ export function Footer() {
           </a>
         </nav>
         <p {...stylex.props(ft.note)}>
-          v0.2.1 &middot; Built for OpenCode Desktop &middot; Runs inside OpenCode with no separate
-          service.
+          v{releaseVersion} &middot; Built for OpenCode Desktop &middot; Runs inside OpenCode with
+          no separate service.
         </p>
       </div>
     </footer>
