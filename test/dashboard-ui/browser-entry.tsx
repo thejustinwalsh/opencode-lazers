@@ -92,21 +92,31 @@ async function probe() {
   const companion = find(".lazers-dashboard-companion", dialog)
   const toolbar = find('[role="tablist"][aria-label="Dashboard tabs"]', dialog)
   const scope = find<HTMLSelectElement>(
-    ".lazers-dashboard-toolbar label:nth-child(2) select",
+    ".lazers-dashboard-controls label:nth-child(2) select",
     dialog,
   )
   requireLayout(toolbar.parentElement?.contains(scope), "tabs must share the scope toolbar")
-  if (innerWidth >= 800) {
+  const aligned = () => {
     const toolbarBounds = toolbar.getBoundingClientRect()
     const scopeBounds = scope.getBoundingClientRect()
+    const paneBounds = companion.getBoundingClientRect()
+    near(toolbarBounds.left, paneBounds.left, "tabs align with the right pane")
+    near(toolbarBounds.right, paneBounds.right, "tab bar spans the right pane")
     requireLayout(
       scopeBounds.top < toolbarBounds.bottom && toolbarBounds.top < scopeBounds.bottom,
       "wide Dashboard tabs should share the scope row",
     )
   }
+  if (innerWidth >= 800) aligned()
   requireLayout(
     !dialog.querySelector('[aria-label="Radar view"], .lazers-radar-scope'),
     "Dashboard Radar must use global scope and Flow",
+  )
+  const selectedTab = find('[aria-selected="true"]', toolbar)
+  const tabStyle = getComputedStyle(selectedTab)
+  requireLayout(
+    parseFloat(tabStyle.paddingInlineStart) > 0 && parseFloat(tabStyle.borderBlockEndWidth) === 2,
+    "Dashboard tabs must render spacing and a selected underline",
   )
   const split = find(".lazers-dashboard-split", dialog)
   requireLayout(!dialog.querySelector('[aria-label="Checkout"]'), "Dashboard uses global Scope")
@@ -151,9 +161,11 @@ async function probe() {
     requireLayout(document.activeElement === divider, "splitter is not focusable")
     divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
     near(Number(divider.getAttribute("aria-valuenow")), 60, "LTR split")
+    aligned()
     document.documentElement.dir = "rtl"
     divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
     near(Number(divider.getAttribute("aria-valuenow")), 55, "RTL split")
+    aligned()
   }
   dialog
     .querySelector('[role="dialog"]')
