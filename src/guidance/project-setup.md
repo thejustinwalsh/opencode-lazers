@@ -20,7 +20,7 @@
 
 **Source.** Start from the legacy filter if `show` has one, else from the derived default. Include the project's own source; exclude tests, fixtures, vendored trees, generated output and records. Read the map preview in the result: a large token count or a folder of records means the filter is wrong.
 
-**Set.** Call `lz-project-profile` with `mode: "set"`, the profile, a reason, and `proofTargets` for test commands (one small test file each). The runtime runs every command once in a separate worktree and makes the result the active profile. Read every proof. A command whose proof failed is shown as failing, and a failing fix or install is not run unattended. Set a corrected profile until each command is proven, or tell the owner why one still fails.
+**Set.** Call `lz-project-profile` with `mode: "set"`, the profile, a reason, and `proofTargets` for test commands (one small test file each). Setup uses those files for the proof and saves the full verification commands. Read the returned proofs. Repair any failing setup, then reprove the corrected profile. Use `mode: "show"` from another project session to read the running step and its latest output.
 
 **Owner.** Tell the owner the profile is active and where to edit it: Settings, LAZERS, Projects, the project, Verification. List the commands it holds.
 

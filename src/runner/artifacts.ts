@@ -655,6 +655,7 @@ export type CheckRunOptions = {
   ownedUntrackedPaths?: string[]
   isolation?: unknown
   signal?: AbortSignal
+  onOutput?: (stream: "stdout" | "stderr", chunk: Uint8Array) => void
   /** Injectable native process-tree adapter, also used to exercise Windows semantics off-host. */
   processTreeAdapter?: WindowsProcessTreeAdapter
   /** Metadata required by consumers that may recover the durable receipt after restart. */
@@ -985,10 +986,14 @@ export async function runCheck(
   armInactivity()
   try {
     const [stdout, initialStderr, initialExitCode] = await Promise.all([
-      bounded(child.stdout, 32768, onProgress),
+      bounded(child.stdout, 32768, (chunk) => {
+        onProgress()
+        options.onOutput?.("stdout", chunk)
+      }),
       bounded(child.stderr, 32768, (chunk) => {
         onProgress()
         bunFailures?.append(chunk)
+        options.onOutput?.("stderr", chunk)
       }),
       child.exited,
     ])

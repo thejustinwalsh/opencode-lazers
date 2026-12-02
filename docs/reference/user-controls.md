@@ -62,6 +62,8 @@ Verification commands run from the project checkout under non-interactive `/bin/
 
 List `VOLTA_HOME`, `MISE_DATA_DIR`, or `NVM_DIR` in `env` when checks need the corresponding manager's installed tools. For nvm, source the installed `nvm.sh` and run `nvm use` in the same command as the package manager. For a Python virtual environment, create it during install and call the checkout-relative interpreter in checks.
 
+While an Architect is proving a profile, open another session in the same project and ask it to call `lz-project-profile` in `show` mode. `runningProofs` reports the current step, its start time, and the latest complete output line when the command has produced one. Stop the setup turn to cancel its command and clean up the temporary worktree. If the test suite is long, pass a small test file in `proofTargets` during setup. The saved verification command still runs the full suite.
+
 Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 
 Agents can use `lz-decide` from Code Mode for typed judgments over a short excerpt or a set of facts. Batch independent questions over the same facts in one call. Use the returned probabilities to decide when to check the source or ask for clarification.

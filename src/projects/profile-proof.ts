@@ -4,7 +4,7 @@ import { buildRepoMap, deriveSourceDefinition, sourceFiles } from "../context/re
 import { currentRepoMap } from "../context/repo-map-store.ts"
 import { fingerprint } from "../identity.ts"
 import { runCheck } from "../runner/artifacts.ts"
-import type { RunnerCheckReceipt } from "../runner/artifacts.ts"
+import type { CheckRunOptions, RunnerCheckReceipt } from "../runner/artifacts.ts"
 import { checkEnvironment, checkSucceeded } from "../runner/checks.ts"
 import {
   verificationCheckWithDefaults,
@@ -75,13 +75,21 @@ export async function proveProfile(input: {
   /** Compared against in the map preview; without it the derived default stands in. */
   repository?: Pick<TaskRepository, "read">
   signal?: AbortSignal
+  onPhase?: (phase: string, command?: string) => Promise<void>
+  onOutput?: CheckRunOptions["onOutput"]
 }): Promise<{
   proofs: ProofRecord[]
   mapPreview: MapPreview
   workspaceRemoved: boolean
   workspaceReason?: string
 }> {
-  const { profile } = input
+  const { profile, signal } = input
+  const phase = async (step: string, command?: string) => {
+    signal?.throwIfAborted()
+    await input.onPhase?.(step, command)
+    signal?.throwIfAborted()
+  }
+  await phase("Reading project revision")
   const head = await git(input.projectDirectory, ["rev-parse", "HEAD"])
   if (!head.ok) throw new Error("The project has no commit to prove the profile at")
   const identity = fingerprint(profile).slice(0, 8)
@@ -96,62 +104,18 @@ export async function proveProfile(input: {
   )
 
   const name = `profile-proof-${identity}-${Date.now().toString(36)}`
+  await phase("Creating verification worktree")
   const worktree = await input.workspace.create({ base: head.out, name })
   let workspaceRemoved = false
   let workspaceReason: string | undefined
   try {
-    for (const name of profile.toolchains) {
-      const facts = toolchainFacts(name)
-      const homes = facts.homes(environment, process.execPath)
-      const searched = [...(environment.PATH ?? "").split(delimiter).filter(Boolean), ...homes]
-      const started = Date.now()
-      const found = Bun.which(facts.executable, { PATH: environment.PATH ?? "" })
-      if (!found) {
-        proofs.push({
-          key: `tool:${name}`,
-          command: facts.executable,
-          outcome: "failed",
-          exitCode: null,
-          timedOut: false,
-          durationMs: Date.now() - started,
-          reason: `${facts.executable} not found on the service PATH (searched: ${searched.join(", ")})`,
-          stdoutTail: "",
-          stderrTail: "",
-          ranAt: started,
-        })
-        continue
-      }
-      const version = Bun.spawnSync([found, "--version"], {
-        cwd: worktree,
-        env: environment,
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      proofs.push({
-        key: `tool:${name}`,
-        command: `${facts.executable} --version`,
-        outcome: version.exitCode === 0 ? "proven" : "failed",
-        ...(version.exitCode === 0
-          ? {}
-          : { reason: `${facts.executable} --version exited with code ${version.exitCode}` }),
-        exitCode: version.exitCode,
-        timedOut: false,
-        durationMs: Date.now() - started,
-        stdoutTail: tail(version.stdout.toString()),
-        stderrTail: tail(version.stderr.toString()),
-        ...(version.exitCode === 0
-          ? { toolVersion: version.stdout.toString().split("\n")[0]!.trim() }
-          : {}),
-        ranAt: started,
-      })
-    }
-
     const run = async (
       key: string,
       command: string,
       effective?: string,
       hardTimeoutMs?: number,
     ): Promise<ProofRecord> => {
+      await phase(key, effective ?? command)
       const started = Date.now()
       const id = key.replace(/[^a-z0-9-]/g, "-")
       const check = verificationCheckWithDefaults(
@@ -163,9 +127,11 @@ export async function proveProfile(input: {
         receipt = await runCheck(worktree, head.out, check, join(receipts, `${id}.json`), {
           environment,
           profile: { toolchains: profile.toolchains },
-          ...(input.signal ? { signal: input.signal } : {}),
+          signal,
+          onOutput: input.onOutput,
         })
       } catch (error) {
+        signal?.throwIfAborted()
         return {
           key,
           command,
@@ -180,6 +146,7 @@ export async function proveProfile(input: {
           ranAt: started,
         }
       }
+      signal?.throwIfAborted()
       const ok = checkSucceeded(receipt)
       const reason = ok
         ? undefined
@@ -216,6 +183,37 @@ export async function proveProfile(input: {
       stderrTail: "",
       ranAt: Date.now(),
     })
+
+    for (const name of profile.toolchains) {
+      const facts = toolchainFacts(name)
+      const homes = facts.homes(environment, process.execPath)
+      const searched = [...(environment.PATH ?? "").split(delimiter).filter(Boolean), ...homes]
+      const started = Date.now()
+      const found = Bun.which(facts.executable, { PATH: environment.PATH ?? "" })
+      if (!found) {
+        proofs.push({
+          key: `tool:${name}`,
+          command: facts.executable,
+          outcome: "failed",
+          exitCode: null,
+          timedOut: false,
+          durationMs: Date.now() - started,
+          reason: `${facts.executable} not found on the service PATH (searched: ${searched.join(", ")})`,
+          stdoutTail: "",
+          stderrTail: "",
+          ranAt: started,
+        })
+        continue
+      }
+      const command = `${facts.executable} --version`
+      const proof = await run(`tool:${name}`, command, `${quote(found)} --version`)
+      proofs.push({
+        ...proof,
+        ...(proof.outcome === "proven"
+          ? { toolVersion: proof.stdoutTail.split("\n")[0]!.trim() }
+          : { reason: proof.reason ?? `${command} exited with code ${proof.exitCode}` }),
+      })
+    }
 
     // install
     let installFailed = false
@@ -277,6 +275,7 @@ export async function proveProfile(input: {
     }
 
     // map preview: the profile's source in the worktree against what the map is today
+    await phase("Previewing source map")
     const selected = await sourceFiles(worktree, profile.source, { anyExtension: true })
     const map = await buildRepoMap(worktree, profile.source, { anyExtension: true })
     const current = input.repository
@@ -302,6 +301,7 @@ export async function proveProfile(input: {
       currentFiles: current.files,
       currentTokens: current.tokens,
     }
+    await phase("Cleaning up verification worktree")
     return await finish(mapPreview)
   } catch (error) {
     await cleanup()

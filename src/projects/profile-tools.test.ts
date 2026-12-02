@@ -87,7 +87,7 @@ async function setup(options: { register?: boolean } = {}) {
     ),
   )
   const tool = tools.get("lz-project-profile")!
-  const invoke = async (input: unknown, sessionID = "ses_a") => {
+  const invoke = async (input: unknown, sessionID = "ses_a", cancel?: Effect.Effect<void>) => {
     const parsed = (tool.input as z.ZodType).parse(input)
     const result = await Effect.runPromise(
       tool.execute(parsed, {
@@ -96,6 +96,7 @@ async function setup(options: { register?: boolean } = {}) {
         messageID: "m",
         id: "c",
         progress: () => Effect.void,
+        cancel,
       } as never),
     )
     return result.output as Record<string, any>
@@ -108,6 +109,46 @@ const good = {
   toolchains: ["cargo"],
   source: { include: ["src/**/*.ts"] },
 }
+
+test("a second session can inspect running setup output and Stop settles the proof without saving", async () => {
+  const f = await setup()
+  const stop = Promise.withResolvers<void>()
+  const running = f.invoke(
+    {
+      mode: "set",
+      profile: {
+        ...good,
+        toolchains: [],
+        install: "printf 'install waiting token=example-secret\\n' >&2; sleep 60",
+      },
+    },
+    "ses_a",
+    Effect.promise(() => stop.promise),
+  )
+  const outcome = running.catch((error: unknown) => error)
+  try {
+    const deadline = Date.now() + 5000
+    let visible: unknown
+    while (Date.now() < deadline) {
+      const status = await f.invoke({ mode: "show" }, "ses_b")
+      visible = status.runningProofs
+      if (status.runningProofs?.[0]?.lastOutput) break
+      await Bun.sleep(20)
+    }
+    expect(visible).toMatchObject([
+      { sessionID: "ses_a", phase: "install:0", lastOutput: "install waiting token=[REDACTED]" },
+    ])
+  } finally {
+    stop.resolve()
+    expect(String(await outcome)).toContain("Profile setup stopped")
+  }
+  const show = await f.invoke({ mode: "show" }, "ses_b")
+  expect(show.runningProofs).toEqual([])
+  expect(show.active).toBeUndefined()
+  expect(
+    Bun.spawnSync(["git", "worktree", "list", "--porcelain"], { cwd: f.root }).stdout.toString(),
+  ).not.toContain("profile-proof-")
+})
 
 test("show on a fresh project lists the derived source and the hardened installs", async () => {
   const f = await setup()

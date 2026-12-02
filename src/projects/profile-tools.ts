@@ -12,6 +12,9 @@ import { parseProfile, profileDiff } from "./profile.ts"
 import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
 import { activeProfileForKey, activateRevision } from "./profile-store.ts"
+import { settledOnToolInterrupt } from "../tool-interruption.ts"
+import { redactCommand } from "../progress/tool-detail.ts"
+import { privacyStats, safeText } from "../trajectory/privacy.ts"
 import { profileViewOf } from "./rpc.ts"
 import { projectForDirectory } from "./registry.ts"
 import { projectKeyOfDirectory } from "./settings.ts"
@@ -19,6 +22,17 @@ import { toolchainFacts } from "./toolchains.ts"
 
 const REPO_FALLOW_CONFIGS = [".fallowrc.json", ".fallowrc.jsonc", "fallow.toml", ".fallow.toml"]
 const KNOWN_TOOLCHAINS = ["bun", "npm", "pnpm", "yarn", "cargo"]
+
+type RunningProof = {
+  sessionID: string
+  phase: string
+  command?: string
+  startedAt: number
+  lastOutputAt?: number
+  lastOutput?: string
+}
+
+const runningByProject = new WeakMap<TaskRepository, Set<RunningProof>>()
 
 /**
  * `lz-project-profile`: the Architect reads what a project's profile needs, then sets the profile
@@ -31,11 +45,13 @@ export function registerProfileTools(
   repository: TaskRepository,
   deps: { workspace: ProofWorkspace; dataDirectory: string },
 ) {
+  const running = runningByProject.get(repository) ?? new Set<RunningProof>()
+  runningByProject.set(repository, running)
   return ctx.tool.transform((editor) => {
     editor.add({
       name: "lz-project-profile",
       description:
-        "Show what this project's verification profile needs, or set it. Mode show returns the active profile, source filters and hardened installs; mode set (also accepted as propose) validates the profile JSON, runs each command once in a separate worktree and makes the result the active profile at once, which the owner can edit in Settings; mode guide returns the setup runbook. The first set of a session carries the runbook.",
+        "Show or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook.",
       input: z.strictObject({
         mode: z.enum(["show", "guide", "set", "propose"]).default("show"),
         profile: z.unknown().optional().describe("the profile JSON, for set"),
@@ -56,9 +72,9 @@ export function registerProfileTools(
             resources: [ctx.location.directory],
           })
           .pipe(
-            Effect.flatMap(() =>
-              Effect.tryPromise({
-                try: async (): Promise<{ content: string; output: Record<string, unknown> }> => {
+            Effect.flatMap(() => {
+              const work = settledOnToolInterrupt(
+                async (signal): Promise<{ content: string; output: Record<string, unknown> }> => {
                   const reply = (output: Record<string, unknown>) => ({
                     content: JSON.stringify(output),
                     output,
@@ -71,6 +87,7 @@ export function registerProfileTools(
                     const view = profileViewOf(repository, key)
                     return reply({
                       projectKey: key,
+                      runningProofs: [...running],
                       code: projectForDirectory(repository, directory)?.code ?? "",
                       ...(view.active ? { active: view.active } : {}),
                       ...(view.legacySource ? { legacySource: view.legacySource } : {}),
@@ -92,39 +109,97 @@ export function registerProfileTools(
                   const parsed = parseProfile(input.profile)
                   if (!parsed.ok)
                     return reply({ refused: "PROFILE_INVALID", issues: parsed.issues })
-                  const proof = await proveProfile({
-                    projectDirectory: directory,
-                    dataDirectory: deps.dataDirectory,
-                    profile: parsed.profile,
-                    ...(input.proofTargets ? { proofTargets: input.proofTargets } : {}),
-                    workspace: deps.workspace,
-                    repository,
-                  })
-                  const before = activeProfileForKey(repository, key)?.profile
-                  const row = activateRevision(repository, {
-                    projectKey: key,
-                    profile: parsed.profile,
-                    author: { kind: "architect", sessionID: call.sessionID, agent: call.agent },
-                    reason: input.reason ?? "Set by the Architect",
-                    proofs: proof.proofs,
-                    mapPreview: proof.mapPreview,
-                  })
-                  const delivery = new Delivery(call.sessionID, guidanceLedgerFor(repository))
-                  const output = {
-                    revision: row.revision,
-                    state: "active",
-                    proofs: row.proofs,
-                    mapPreview: proof.mapPreview,
-                    changes: profileDiff(before, parsed.profile),
-                    next: "This profile is active now. The owner can edit it in Settings, LAZERS, Projects, this project, Verification. A command whose proof failed is shown as failing, and a failing fix or install is not run unattended.",
-                    guidance: delivery.once("project-setup"),
+                  const status: RunningProof = {
+                    sessionID: call.sessionID,
+                    phase: "Preparing profile proof",
+                    startedAt: Date.now(),
                   }
-                  delivery.commit()
-                  return reply(output)
+                  const pending: Record<"stdout" | "stderr", string | null> = {
+                    stdout: "",
+                    stderr: "",
+                  }
+                  running.add(status)
+                  try {
+                    const proof = await proveProfile({
+                      projectDirectory: directory,
+                      dataDirectory: deps.dataDirectory,
+                      profile: parsed.profile,
+                      ...(input.proofTargets ? { proofTargets: input.proofTargets } : {}),
+                      workspace: deps.workspace,
+                      repository,
+                      signal,
+                      onPhase: async (phase, command) => {
+                        Object.assign(status, { phase, startedAt: Date.now() })
+                        if (command)
+                          status.command = safeText(redactCommand(command), privacyStats(), 400)
+                        else delete status.command
+                        delete status.lastOutput
+                        delete status.lastOutputAt
+                        pending.stdout = pending.stderr = ""
+                        await Effect.runPromise(
+                          call.progress({ title: `Profile setup · ${phase}` }),
+                          { signal },
+                        )
+                      },
+                      onOutput: (stream, chunk) => {
+                        status.lastOutputAt = Date.now()
+                        const decoded = Buffer.from(chunk).toString("utf8")
+                        if (pending[stream] === null && !decoded.includes("\n")) return
+                        const text =
+                          pending[stream] === null
+                            ? decoded.slice(decoded.indexOf("\n") + 1)
+                            : pending[stream] + decoded
+                        const lines = text.split(/\r?\n/)
+                        const partial = lines.pop()!
+                        pending[stream] = partial.length <= 4096 ? partial : null
+                        const line = lines.findLast((value) => value.trim() && value.length <= 4096)
+                        if (line)
+                          status.lastOutput = safeText(Bun.stripANSI(line), privacyStats(), 400)
+                      },
+                    })
+                    signal.throwIfAborted()
+                    const before = activeProfileForKey(repository, key)?.profile
+                    const row = activateRevision(repository, {
+                      projectKey: key,
+                      profile: parsed.profile,
+                      author: { kind: "architect", sessionID: call.sessionID, agent: call.agent },
+                      reason: input.reason ?? "Set by the Architect",
+                      proofs: proof.proofs,
+                      mapPreview: proof.mapPreview,
+                    })
+                    const delivery = new Delivery(call.sessionID, guidanceLedgerFor(repository))
+                    const output = {
+                      revision: row.revision,
+                      state: "active",
+                      proofs: row.proofs,
+                      mapPreview: proof.mapPreview,
+                      changes: profileDiff(before, parsed.profile),
+                      next: "This profile is active now. The owner can edit it in Settings, LAZERS, Projects, this project, Verification. A command whose proof failed is shown as failing, and a failing fix or install is not run unattended.",
+                      guidance: delivery.once("project-setup"),
+                    }
+                    delivery.commit()
+                    return reply(output)
+                  } finally {
+                    running.delete(status)
+                  }
                 },
-                catch: (error) => new Tool.Error({ message: String(error) }),
-              }),
-            ),
+              )
+              return call.cancel
+                ? Effect.raceFirst(
+                    work,
+                    call.cancel.pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new Tool.Error({
+                            message:
+                              "Profile setup stopped. Run lz-project-profile in show mode to see the active revision before retrying.",
+                          }),
+                        ),
+                      ),
+                    ),
+                  )
+                : work
+            }),
           ),
     })
   })

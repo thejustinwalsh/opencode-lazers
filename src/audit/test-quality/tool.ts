@@ -1,7 +1,8 @@
 import type { Plugin } from "@opencode/plugin/effect"
-import { Tool } from "@opencode/schema/tool"
+import type { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
 import { z } from "zod"
+import { settledOnToolInterrupt } from "../../tool-interruption.ts"
 import type { ProofWorkspace } from "../../projects/profile-proof.ts"
 import { activeProfile } from "../../projects/profile-store.ts"
 import type { TaskRepository } from "../../storage.ts"
@@ -28,27 +29,6 @@ const TestQualityToolInput = z.strictObject({
   baselineRunID: z.uuid().optional(),
 })
 
-/**
- * Runs `work` and, when the tool call is interrupted, aborts it and waits until it has settled:
- * the run's own `finally` stops the test processes, restores the sources, removes the worktree
- * and finishes the history record before the interruption completes. `Effect.tryPromise` alone
- * aborts the signal and returns at once, leaving that cleanup unobserved.
- */
-function settledOnInterrupt<A>(work: (signal: AbortSignal) => Promise<A>) {
-  return Effect.callback<A, Tool.Error>((resume) => {
-    const controller = new AbortController()
-    const running = Promise.resolve().then(() => work(controller.signal))
-    running.then(
-      (value) => resume(Effect.succeed(value)),
-      (error: unknown) => resume(Effect.fail(new Tool.Error({ message: String(error) }))),
-    )
-    return Effect.promise(async () => {
-      controller.abort(new Error("tool call interrupted"))
-      await running.catch(() => undefined)
-    })
-  })
-}
-
 /** `lz-test-quality`: the mutation audit through the project's own tests, saved in audit history. */
 export function testQualityTool(
   ctx: Pick<Plugin.Context, "permission" | "location">,
@@ -73,7 +53,7 @@ export function testQualityTool(
         })
         .pipe(
           Effect.flatMap(() =>
-            settledOnInterrupt(async (signal) => {
+            settledOnToolInterrupt(async (signal) => {
               if (!workspace) throw new Error("Native audit worktrees are unavailable here")
               const profile = activeProfile(repository, repository.projectDirectory)
               if (!profile)
