@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { CodeReviewComparison } from "../../src/code-review/contract.ts"
 import { prepareDatabase } from "../../src/core/load.ts"
 import { currentAdoptionInputFingerprint } from "../../src/runner/adoption-preparation.ts"
 import { IntegrationReviewStore } from "../../src/runner/integration-review/store.ts"
@@ -20,6 +21,7 @@ const taskID = "73000000-0000-4000-8000-000000000001"
 const attemptID = "73000000-0000-4000-8000-000000000002"
 const adoptionID = "73000000-0000-4000-8000-000000000003"
 const newColumns = ["candidate_index", "candidate_workspace"]
+const reviewIndex = "code_review_files_side_object"
 
 function runnerMarker(db: Database) {
   return db
@@ -27,6 +29,66 @@ function runnerMarker(db: Database) {
       "SELECT generation,installed_at,tables_json FROM schema_modules WHERE module='runner'",
     )
     .get()!
+}
+
+function codeReviewMarker(db: Database) {
+  return db
+    .query<{ generation: number; installed_at: number; tables_json: string }, []>(
+      "SELECT generation,installed_at,tables_json FROM schema_modules WHERE module='code-review'",
+    )
+    .get()!
+}
+
+function seedLegacyComparison(db: Database) {
+  // Populate the disposable generation-3 copy without a store that would upgrade it.
+  const identity = {
+    version: 1,
+    comparisonID: "a".repeat(64),
+    projectID,
+    taskID,
+    planID: null,
+    attemptID,
+    mode: "attempt",
+    baseRevision: "a".repeat(40),
+    headRevision: "b".repeat(40),
+    snapshotID: null,
+    capturedAt: null,
+    attribution: "committed",
+  } as const
+  const comparison: CodeReviewComparison = {
+    identity,
+    available: true,
+    unavailableReason: null,
+    fileCount: 1,
+    changedCount: 1,
+    sides: ["base", "head"],
+    sourceName: "codeReview.files",
+    taskReference: "SYN-1",
+    taskTitle: "Synthetic legacy comparison",
+    planContext: null,
+  }
+  db.query(
+    `INSERT INTO code_review_comparisons
+     VALUES (?,?,?,NULL,?,'attempt',?,?,0)`,
+  ).run(
+    projectDirectory,
+    identity.comparisonID,
+    taskID,
+    attemptID,
+    JSON.stringify(identity),
+    JSON.stringify(comparison),
+  )
+  db.query(
+    `INSERT INTO code_review_files
+     VALUES (?,?,'head','src/added.ts','100644',?,8,'text','added',1,'[]','[]')`,
+  ).run(projectDirectory, identity.comparisonID, "c".repeat(40))
+}
+
+function reviewRows(db: Database) {
+  return {
+    comparisons: db.query("SELECT * FROM code_review_comparisons ORDER BY rowid").all(),
+    files: db.query("SELECT * FROM code_review_files ORDER BY rowid").all(),
+  }
 }
 
 function adoptionColumns(db: Database) {
@@ -62,8 +124,10 @@ function legacyContents(db: Database) {
   return {
     schema: schema(db),
     marker: runnerMarker(db),
+    codeReviewMarker: codeReviewMarker(db),
     columns: adoptionColumns(db),
     history: history(db),
+    review: reviewRows(db),
     adoption: db
       .query<Omit<AdoptionRow, "candidate_index" | "candidate_workspace">, [string]>(
         "SELECT * FROM runner_adoptions WHERE id=?",
@@ -92,6 +156,8 @@ async function withLegacyDatabase(
     const original = new Database(path, { strict: true })
     let before: ReturnType<typeof legacyContents>
     try {
+      expect(codeReviewMarker(original).generation).toBe(3)
+      seedLegacyComparison(original)
       before = legacyContents(original)
     } finally {
       original.close()
@@ -109,6 +175,14 @@ async function withLegacyDatabase(
 function expectInstalled(repository: TaskRepository, before: ReturnType<typeof legacyContents>) {
   // Observe the schema before constructing any runtime reader (which also installs).
   repository.read((db) => {
+    expect(codeReviewMarker(db).generation).toBe(4)
+    expect(schema(db).find(({ name }) => name === reviewIndex)).toEqual({
+      type: "index",
+      name: reviewIndex,
+      sql: `CREATE INDEX code_review_files_side_object
+        ON code_review_files(project_directory,comparison_id,side,object_id,path)
+        WHERE object_id IS NOT NULL`,
+    })
     expect(runnerMarker(db)).toMatchObject({
       generation: 24,
       tables_json: before.marker.tables_json,
@@ -154,11 +228,14 @@ async function expectPreserved(
     const otherObjects = (objects: ReturnType<typeof schema>) =>
       objects.filter(({ name }) => name !== "runner_adoptions" && name !== trigger)
     const current = schema(db)
-    expect(otherObjects(current)).toEqual(otherObjects(before.schema))
+    expect(otherObjects(current).filter(({ name }) => name !== reviewIndex)).toEqual(
+      otherObjects(before.schema),
+    )
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
     expect(history(db)).toEqual(before.history)
+    expect(reviewRows(db)).toEqual(before.review)
   })
 }
 
