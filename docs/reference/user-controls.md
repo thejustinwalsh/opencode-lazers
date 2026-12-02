@@ -36,7 +36,7 @@ In a project session, select an agent in **Agents → Assignments**, then choose
 
 ## Automations
 
-In OpenCode Desktop 2.4.3 or later, open **Automations** from the sidebar. Create a schedule with OpenCode's `/automation` command. Use a Code Mode action for specific tool calls, or send a prompt to a session or subagent when the job needs model reasoning or a skill.
+In OpenCode Desktop 2.4.3 or later, open **Automations** from the sidebar. Create a schedule with OpenCode's `/automation` command. Use a Code Mode action for specific tool calls, or send a prompt to a session or subagent when the job needs model reasoning or a skill. For a new tool-only job, use OpenCode's tools to update an output file and use the automation's saved `state` for values the next run needs.
 
 To get a fresh Architect on every run, ask in the project chat, “Every weekday at 9 AM America/Detroit, start a fresh LAZERS Architect and ask it to review the backlog.” OpenCode schedules a Code Mode call to `lz-start-architect`. Each run opens its own top-level Architect session in the automation's project. For tool-only work, ask OpenCode to schedule the tool call directly.
 

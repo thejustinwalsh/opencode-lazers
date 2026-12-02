@@ -120,7 +120,9 @@ export function automataToolOperations(
     }
     const run = store.runOfSession(sessionID)
     const workflowID = input.automataID ?? run?.automata_id
-    if (!workflowID || !store.get(workflowID))
+    // A run can execute from its temporary workspace. Its session link already identifies
+    // its workflow, while get() is scoped to the project that opened this tool.
+    if (!workflowID || (run?.automata_id !== workflowID && !store.get(workflowID)))
       return {
         refused: "AUTOMATA_NOT_FOUND",
         message: "Use list to find the workflow and pass its ID with automataID.",
