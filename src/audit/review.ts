@@ -7,7 +7,7 @@ import { staleSuppressionsIntroduced, withExtraFindings } from "./suppression-fl
 import type { FallowFinding } from "./contract.ts"
 import { parseEngineAudit, type EngineAudit } from "./engine-audit.ts"
 import type { FallowAnalyzer } from "./analyzer.ts"
-import { defaultFallowAnalyzer } from "./wasm-analyzer.ts"
+import { defaultFallowAnalyzer, FALLOW_ANALYSIS_TIMEOUT_MS } from "./wasm-analyzer.ts"
 import {
   cleanupResolvedFallowConfig,
   resolveFallowConfig,
@@ -15,9 +15,6 @@ import {
   type ResolvedFallowConfig,
 } from "./config.ts"
 import { addedRangesForFiles, changedAuditFiles, materialiseBaseArchive } from "./review-git.ts"
-
-/** Two whole-project analyses (head and base) share one call; a large repository needs the time. */
-const AUDIT_TIMEOUT_MS = 180_000
 
 /** The typed review result: status, and the one `FallowPackage` of the audit (see contract.ts). */
 export type FallowReviewResult = FallowReviewOutput
@@ -67,7 +64,7 @@ async function auditReport(
           base: input.baseCommit,
           baseRoot: base.directory,
           signal: input.signal,
-          timeoutMs: AUDIT_TIMEOUT_MS,
+          timeoutMs: FALLOW_ANALYSIS_TIMEOUT_MS,
           // The runner's review gates a task: it waits behind tool calls only.
           priority: "verification",
           // The candidate starts from the project's cache and leaves its own there; the base tree
@@ -75,7 +72,7 @@ async function auditReport(
           cacheSeed: input.repository.projectDirectory,
           cachePublish: input.repository.projectDirectory,
         }),
-      AUDIT_TIMEOUT_MS + 5_000,
+      FALLOW_ANALYSIS_TIMEOUT_MS + 5_000,
     )
     const report = parseEngineAudit(raw)
     // Dead code stays on: the consumer of code added ahead of it must be told to drop the comment.
@@ -90,10 +87,10 @@ async function auditReport(
               configPath: resolved.configPath,
               cacheSeed: input.repository.projectDirectory,
               signal: input.signal,
-              timeoutMs: AUDIT_TIMEOUT_MS,
+              timeoutMs: FALLOW_ANALYSIS_TIMEOUT_MS,
               priority: "verification",
             }),
-          AUDIT_TIMEOUT_MS + 5_000,
+          FALLOW_ANALYSIS_TIMEOUT_MS + 5_000,
         )
     return { report, stale }
   } finally {

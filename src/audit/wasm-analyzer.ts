@@ -17,7 +17,7 @@ import type {
   HealthReport,
 } from "./fallow-types.ts"
 
-const REQUEST_TIMEOUT_MS = 60_000
+export const FALLOW_ANALYSIS_TIMEOUT_MS = 5 * 60_000
 
 type WasmFunction = {
   file: string
@@ -279,7 +279,7 @@ async function call(
     {
       priority: scope.priority ?? "interactive",
       signal: scope.signal,
-      timeoutMs: scope.timeoutMs ?? REQUEST_TIMEOUT_MS,
+      timeoutMs: scope.timeoutMs ?? FALLOW_ANALYSIS_TIMEOUT_MS,
     },
   )
   const response = await submitted.finally(() => {
