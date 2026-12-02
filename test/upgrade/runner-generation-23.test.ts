@@ -177,8 +177,9 @@ async function expectPreserved(
         ON code_review_files(project_directory,comparison_id,side,object_id,path)
         WHERE object_id IS NOT NULL`,
     })
-    expect(otherObjects(current).filter(({ name }) => name !== "code_review_files_side_object"))
-      .toEqual(otherObjects(before.schema))
+    expect(
+      otherObjects(current).filter(({ name }) => name !== "code_review_files_side_object"),
+    ).toEqual(otherObjects(before.schema))
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
