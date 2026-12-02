@@ -1,6 +1,7 @@
 import { render } from "solid-js/web"
 import { PanelContext } from "../../../node_modules/@opencode/plugin/dist/gui/internal.js"
 import { ReviewPanel } from "../../../src/code-review/ui/panel.tsx"
+import type { ReviewRequest } from "../../../src/code-review/ui/model/anchor.ts"
 import type { ReviewView } from "../../../src/code-review/ui/state.ts"
 import { createReactiveStore, createTestUI } from "../../models-panel/fixtures/dom-host.ts"
 
@@ -8,9 +9,9 @@ function mountFindings(input: {
   client: { rpc(contract: unknown): unknown }
   projectDirectory: string
   taskID: string
-  attemptID: string
+  request: ReviewRequest
 }) {
-  const { projectDirectory, taskID, attemptID } = input
+  const { projectDirectory, taskID, request } = input
   // Happy DOM has no layout engine; Pierre still needs a measured viewport.
   const measure = HTMLElement.prototype.getBoundingClientRect
   HTMLElement.prototype.getBoundingClientRect = function () {
@@ -20,7 +21,7 @@ function mountFindings(input: {
   }
   const store = createReactiveStore({
     projects: {
-      [projectDirectory]: { taskID, request: { mode: "attempt", attemptID } } as ReviewView,
+      [projectDirectory]: { taskID, request } as ReviewView,
     },
   })
   const lifetime = new AbortController()
@@ -61,10 +62,17 @@ function mountFindings(input: {
     ),
     document.body,
   )
-  return () => {
-    lifetime.abort()
-    dispose()
-    HTMLElement.prototype.getBoundingClientRect = measure
+  return {
+    dispose() {
+      lifetime.abort()
+      dispose()
+      HTMLElement.prototype.getBoundingClientRect = measure
+    },
+    updateReadingPosition(topPath: string) {
+      store.update((draft) => {
+        draft.projects[projectDirectory] = { ...draft.projects[projectDirectory]!, topPath }
+      })
+    },
   }
 }
 

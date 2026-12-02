@@ -12,6 +12,8 @@ import {
   type CodeReviewSectionPage,
 } from "../../../src/code-review/contract.ts"
 import type { CodeReviewFixtureResources } from "../../../src/code-review/analysis/test-fixture.ts"
+import { CodeReviewIntegrations } from "../../../src/code-review/integrations/contract.ts"
+import type { ReviewRequest } from "../../../src/code-review/ui/model/anchor.ts"
 import { ReviewSession } from "../../../src/code-review/ui/session.ts"
 import { toLineDiff } from "../../../src/code-review/ui/renderer/structural.ts"
 import type { ReviewItem } from "../../../src/code-review/ui/renderer/code-view.tsx"
@@ -325,15 +327,15 @@ test("a rendered base finding stays selected when late sections omit its line", 
         client: typeof client
         projectDirectory: string
         taskID: string
-        attemptID: string
-      }): () => void
+        request: ReviewRequest
+      }): { dispose(): void; updateReadingPosition(topPath: string): void }
     }
     dispose = host.mountFindings({
       client,
       projectDirectory: fixture.projectDirectory,
       taskID: fixture.taskID,
-      attemptID: fixture.secondAttemptID,
-    })
+      request: { mode: "attempt", attemptID: fixture.secondAttemptID },
+    }).dispose
     const disclosure = await waitFor(
       "Findings disclosure",
       () =>
@@ -397,6 +399,43 @@ test("a rendered base finding stays selected when late sections omit its line", 
     mode.click()
     expect(modeButton()?.textContent).toBe("Show full file")
     expect(selectedLine()).toBeUndefined()
+    dispose()
+    dispose = undefined
+    let planTargetReads = 0
+    const plan = host.mountFindings({
+      client: {
+        rpc(contract) {
+          const methods = client.rpc(contract) as Record<string, (...args: unknown[]) => unknown>
+          if ((contract as { id: string }).id !== CodeReviewIntegrations.id) return methods
+          return new Proxy(methods, {
+            get(target, key: string) {
+              if (key !== "planTarget") return target[key]
+              return (...args: unknown[]) => {
+                planTargetReads++
+                return target[key]!(...args)
+              }
+            },
+          })
+        },
+      },
+      projectDirectory: fixture.projectDirectory,
+      taskID: fixture.taskID,
+      request: { mode: "plan" },
+    })
+    dispose = plan.dispose
+    const scope = await waitFor("the resolved plan metadata", () => {
+      const details = dom.document.querySelector(".lz-review-scope")
+      return details?.textContent.includes("Plan home fallback") ? details : undefined
+    })
+    expect(scope.hasAttribute("open")).toBe(false)
+    expect(scope.querySelector("summary")?.textContent).toMatch(/^[a-f0-9]{7} → [a-f0-9]{7}$/)
+    const before = planTargetReads
+    plan.updateReadingPosition("src/copy-c.ts")
+    plan.updateReadingPosition("src/index.ts")
+    for (let frame = 0; frame < 4; frame++)
+      await new Promise<void>((resolve) => dom.requestAnimationFrame(() => resolve()))
+    expect(planTargetReads).toBe(before)
+    expect(dom.document.querySelector(".lz-review-scope")).toBe(scope)
   } finally {
     release()
     dispose?.()
