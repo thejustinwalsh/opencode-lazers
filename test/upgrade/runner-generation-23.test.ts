@@ -29,6 +29,18 @@ function runnerMarker(db: Database) {
     .get()!
 }
 
+function codeReviewMarker(db: Database) {
+  return db
+    .query<{ generation: number; installed_at: number; tables_json: string }, []>(
+      "SELECT generation,installed_at,tables_json FROM schema_modules WHERE module='code-review'",
+    )
+    .get()!
+}
+
+function comparisonRows(db: Database) {
+  return db.query("SELECT * FROM code_review_comparisons ORDER BY rowid").all()
+}
+
 function adoptionColumns(db: Database) {
   return db
     .query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>(
@@ -62,8 +74,10 @@ function legacyContents(db: Database) {
   return {
     schema: schema(db),
     marker: runnerMarker(db),
+    codeReviewMarker: codeReviewMarker(db),
     columns: adoptionColumns(db),
     history: history(db),
+    comparisons: comparisonRows(db),
     adoption: db
       .query<Omit<AdoptionRow, "candidate_index" | "candidate_workspace">, [string]>(
         "SELECT * FROM runner_adoptions WHERE id=?",
@@ -109,6 +123,7 @@ async function withLegacyDatabase(
 function expectInstalled(repository: TaskRepository, before: ReturnType<typeof legacyContents>) {
   // Observe the schema before constructing any runtime reader (which also installs).
   repository.read((db) => {
+    expect(codeReviewMarker(db).generation).toBe(4)
     expect(runnerMarker(db)).toMatchObject({
       generation: 24,
       tables_json: before.marker.tables_json,
@@ -154,11 +169,21 @@ async function expectPreserved(
     const otherObjects = (objects: ReturnType<typeof schema>) =>
       objects.filter(({ name }) => name !== "runner_adoptions" && name !== trigger)
     const current = schema(db)
-    expect(otherObjects(current)).toEqual(otherObjects(before.schema))
+    const addedIndex = current.find(({ name }) => name === "code_review_files_side_object")
+    expect(addedIndex).toEqual({
+      type: "index",
+      name: "code_review_files_side_object",
+      sql: `CREATE INDEX code_review_files_side_object
+        ON code_review_files(project_directory,comparison_id,side,object_id,path)
+        WHERE object_id IS NOT NULL`,
+    })
+    expect(otherObjects(current).filter(({ name }) => name !== "code_review_files_side_object"))
+      .toEqual(otherObjects(before.schema))
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
     expect(history(db)).toEqual(before.history)
+    expect(comparisonRows(db)).toEqual(before.comparisons)
   })
 }
 
