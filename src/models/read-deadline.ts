@@ -5,7 +5,7 @@ export const READ_DEADLINE_MS = 30_000
  * Runs `read` under a deadline. The request is aborted at the deadline and the returned promise
  * rejects with a timeout, even when the transport ignores the abort signal.
  */
-export function withReadDeadline<T>(
+export async function withReadDeadline<T>(
   parent: AbortSignal,
   read: (signal: AbortSignal) => Promise<T>,
   ms = READ_DEADLINE_MS,
@@ -20,5 +20,9 @@ export function withReadDeadline<T>(
       reject(error)
     }, ms)
   })
-  return Promise.race([read(signal), expired]).finally(() => clearTimeout(timer))
+  try {
+    return await Promise.race([read(signal), expired])
+  } finally {
+    clearTimeout(timer)
+  }
 }

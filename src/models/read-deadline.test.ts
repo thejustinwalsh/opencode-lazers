@@ -24,6 +24,21 @@ test("a read that answers in time returns its value", async () => {
   await expect(withReadDeadline(parent.signal, async () => 7, 50)).resolves.toBe(7)
 })
 
+test("a synchronous read failure retires its deadline", async () => {
+  let seen: AbortSignal | undefined
+  const result = withReadDeadline(
+    new AbortController().signal,
+    (signal) => {
+      seen = signal
+      throw new Error("transport unavailable")
+    },
+    5,
+  )
+  await expect(result).rejects.toThrow("transport unavailable")
+  await Bun.sleep(10)
+  expect(seen?.aborted).toBe(false)
+})
+
 test("aborting the parent aborts the read", async () => {
   const parent = new AbortController()
   let seen: AbortSignal | undefined
