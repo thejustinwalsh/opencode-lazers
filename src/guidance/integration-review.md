@@ -12,13 +12,13 @@ runtime runs the Auditor; you stage the candidate, read the report and make the 
 | Decline     | `reject`: findings, commits and worktree are kept; `resume` reopens it                          |
 | Final judge | Merge the final commit, then `lz-plan-command` `integrated` with your reason                    |
 
-An ordinary `integrated` retry while cleanup is blocked reuses its existing review receipt. To
-deliberately refresh a plan-level receipt, stage and complete another review of that same plan
-artifact on the branch named in the existing landing, then pass its exact `integrationReviewID`
-to `integrated`. The selected review must match the current plan scope, accepted artifact,
-participants and integration target, and its final commit must be contained in the current target
-head. An invalid selection never falls back to another review; earlier receipts remain readable.
-This option does not change task or batch landings.
+An ordinary `integrated` retry while cleanup is blocked reuses its matching review receipt. To
+deliberately record a new plan-level receipt, stage and complete a review for the current accepted
+artifact and intended target, then pass its exact `integrationReviewID` to `integrated`. The review
+must match the current plan scope, artifact, participants and command target. Its final commit
+must be contained in the current target head. Earlier receipts remain readable but do not authorize
+or veto a selection. An invalid selection never falls back to another review. This option does not
+change task or batch landings.
 
 Stage options:
 

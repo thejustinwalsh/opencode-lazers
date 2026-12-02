@@ -405,12 +405,17 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
   expect(landingReceipts(f, plan.id)).toEqual(receipts)
 })
 
-test("a selected review cannot redirect an existing cleanup-blocked landing to another branch", async () => {
-  const { f, plan, receiptsAfterRetry } = await cleanupBlockedLanding()
+test("explicit review selection follows the current target rather than the previous receipt", async () => {
+  const { f, plan, first, receiptsAfterRetry } = await cleanupBlockedLanding()
+  expect(receiptsAfterRetry.at(-1)).toMatchObject({
+    branch: "main",
+    integrationReviewID: first.reviewID,
+  })
   const otherBranch = "other-target"
   git(f.root, ["switch", "-c", otherBranch])
   const selected = await stage(f, plan.id, { targetBranch: otherBranch })
-  expect(await selected.round("start")).toMatchObject({ state: "reported", problems: [] })
+  const reported = await selected.round("start")
+  expect(reported).toMatchObject({ state: "reported", problems: [] })
   const refsBefore = git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])
 
   await expect(
@@ -418,14 +423,34 @@ test("a selected review cannot redirect an existing cleanup-blocked landing to a
       f,
       plan.id,
       plan.artifact!,
-      selected.reviewID,
-      "redirect-cleanup-refresh",
+      first.reviewID,
+      "wrong-target-cleanup-refresh",
       otherBranch,
     ),
-  ).rejects.toThrow("recorded plan landing")
+  ).rejects.toThrow("No complete Auditor review")
   expect(landingReceipts(f, plan.id)).toEqual(receiptsAfterRetry)
   expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
   expect(selected.current().state).toBe("reported")
+
+  expect(
+    await landWithReview(
+      f,
+      plan.id,
+      plan.artifact!,
+      selected.reviewID,
+      "current-target-cleanup-refresh",
+      otherBranch,
+    ),
+  ).toMatchObject({ status: "cleanup-requested" })
+  const receipts = landingReceipts(f, plan.id)
+  expect(receipts.slice(0, -1)).toEqual(receiptsAfterRetry)
+  expect(receipts.at(-1)).toMatchObject({
+    branch: otherBranch,
+    integrationReviewID: selected.reviewID,
+    auditorFinalCommit: reported.finalCommit,
+  })
+  expect(selected.current().state).toBe("landed")
+  expect(first.current().state).toBe("landed")
   expect(git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore)
 })
 

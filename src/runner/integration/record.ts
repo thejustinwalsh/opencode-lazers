@@ -383,14 +383,8 @@ function registeredTarget(input: IntegrationInput) {
 }
 
 function planLandingReview(input: IntegrationInput) {
-  const recorded = recordedPlanLanding(input)
-  if (!input.command.integrationReviewID)
-    return recorded ?? landReview(input, input.command.reason!)
-  if (!recorded)
-    throw new Error(
-      "A selected Auditor review must refresh the recorded plan landing on its target branch",
-    )
-  return landReview(input, input.command.reason!)
+  if (input.command.integrationReviewID) return landReview(input, input.command.reason!)
+  return recordedPlanLanding(input) ?? landReview(input, input.command.reason!)
 }
 
 function planIntegrationFacts(input: IntegrationInput) {
