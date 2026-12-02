@@ -27,7 +27,8 @@ The existing packer builds server/GUI, stages the pinned dependencies, packs and
 clean-installs with `--ignore-scripts`, then verifies the staged inventory and
 installed producer/upgrade contracts. It writes `qualification.json` beside the
 archive, including installed test output; a failed run records failure and does
-not deliver a newly qualified archive. Use a fresh output directory per run.
+not deliver a newly qualified archive. Use a fresh output directory per run:
+the packer refuses to reuse an existing archive or receipt.
 Neither a successful pack nor the receipt qualifies live Desktop/audio behavior.
 Record those observations separately before a release decision.
 
