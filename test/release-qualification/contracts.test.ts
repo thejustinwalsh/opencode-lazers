@@ -9,13 +9,27 @@ import {
 } from "../../scripts/release-qualification/inventory.ts"
 import { stageInstalledUpgradeContracts } from "../../scripts/release-qualification/installed-upgrade.ts"
 
-test("the release packer preserves prior archives and receipts when the destination collides", async () => {
+test("the release packer accepts alternate artifact versions but rejects bad tags and output collisions", async () => {
   const root = await mkdtemp(join(tmpdir(), "lazers-release-collision-"))
   const checkout = fileURLToPath(new URL("../../", import.meta.url))
   const script = join(checkout, "scripts/release-package.ts")
-  const version = (await Bun.file(join(checkout, "package.json")).json()).version
+  const manifestPath = join(checkout, "package.json")
+  const manifest = await readFile(manifestPath, "utf8")
+  const version = JSON.parse(manifest).version === "0.0.0" ? "0.0.1" : "0.0.0"
   const files = [`opencode-lazers-${version}.tgz`, "qualification.json"]
+  const run = async (tag: string, output: string) => {
+    const child = Bun.spawn([process.execPath, script, tag, output], {
+      stdout: "ignore",
+      stderr: "pipe",
+    })
+    const error = await new Response(child.stderr).text()
+    expect(await child.exited).not.toBe(0)
+    return error
+  }
   try {
+    const invalid = join(root, "invalid")
+    expect(await run("v00.0.0", invalid)).toContain("Usage: bun run package:release")
+    expect(await Bun.file(join(invalid, "qualification.json")).exists()).toBe(false)
     for (const [label, existing] of [
       ["success", files],
       ["archive-only", files.slice(0, 1)],
@@ -24,19 +38,16 @@ test("the release packer preserves prior archives and receipts when the destinat
       const output = join(root, label)
       await mkdir(output)
       for (const file of existing) await writeFile(join(output, file), `prior ${file}\n`)
-      const child = Bun.spawn([process.execPath, script, `v${version}`, output], {
-        stdout: "ignore",
-        stderr: "pipe",
-      })
-      const error = await new Response(child.stderr).text()
-      expect(await child.exited).not.toBe(0)
-      expect(error).toContain("Release output already exists; use a fresh destination")
+      expect(await run(`v${version}`, output)).toContain(
+        "Release output already exists; use a fresh destination",
+      )
       for (const file of files) {
         const artifact = Bun.file(join(output, file))
         if (existing.includes(file)) expect(await artifact.text()).toBe(`prior ${file}\n`)
         else expect(await artifact.exists()).toBe(false)
       }
     }
+    expect(await readFile(manifestPath, "utf8")).toBe(manifest)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -106,9 +106,8 @@ async function main() {
       "Usage: bun run package:release vMAJOR.MINOR.PATCH OUTPUT_DIRECTORY [CHANGELOG_FILE]",
     )
   const output = resolve(destination)
+  // Publishing checks the checkout manifest in CI; artifact-only builds stamp the requested version.
   const version = tag.slice(1)
-  const manifest = await Bun.file(join(root, "package.json")).json()
-  if (manifest.version !== version) throw Error("Release tag must match package.json version")
   await mkdir(output, { recursive: true })
   const filename = `opencode-lazers-${version}.tgz`
   const archive = join(output, filename)
