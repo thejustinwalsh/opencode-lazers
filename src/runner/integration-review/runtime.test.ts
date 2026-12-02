@@ -152,7 +152,11 @@ const land = (f: F, planID: string, artifact: string, taskID?: string) =>
     "owner",
   )
 
-async function stage(f: F, planID: string, options: { taskID?: string; candidate?: string } = {}) {
+async function stage(
+  f: F,
+  planID: string,
+  options: { taskID?: string; candidate?: string; targetBranch?: string } = {},
+) {
   const artifact = options.taskID
     ? f.store.nodes(planID).find((node) => node.task_id === options.taskID)!.artifact!
     : f.store.plan(planID)!.artifact!
@@ -161,9 +165,9 @@ async function stage(f: F, planID: string, options: { taskID?: string; candidate
     requestID: `stage-${crypto.randomUUID()}`,
     action: "stage",
     planID,
+    targetBranch: "main",
     ...options,
     artifact,
-    targetBranch: "main",
     reason: "Stage the accepted candidate.",
   })) as { review: { id: string } }
   const request = (action: string, reason?: string) =>
@@ -211,6 +215,7 @@ const landWithReview = (
   artifact: string,
   integrationReviewID: string,
   requestID: string,
+  targetBranch = "main",
 ) =>
   f.runtime.command(
     {
@@ -218,7 +223,7 @@ const landWithReview = (
       planID,
       action: "integrated",
       artifact,
-      targetBranch: "main",
+      targetBranch,
       reason: "Architect refreshes the cleanup-blocked landing receipt.",
       integrationReviewID,
     },
@@ -361,6 +366,12 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
     { cwd: f.root },
   )
   expect(firstReceiptAncestry.exitCode).toBe(1)
+  await expect(
+    landWithReview(f, plan.id, plan.artifact!, second.reviewID, "uncontained-cleanup-refresh"),
+  ).rejects.toThrow("is not on the target")
+  expect(landingReceipts(f, plan.id)).toEqual(receiptsAfterRetry)
+  expect(second.current().state).toBe("reported")
+
   git(f.root, ["merge", "--ff-only", reported.finalCommit!])
   expect(git(f.root, ["merge-base", "--is-ancestor", reported.finalCommit!, "HEAD"])).toBe("")
 
@@ -392,6 +403,30 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
     result,
   )
   expect(landingReceipts(f, plan.id)).toEqual(receipts)
+})
+
+test("a selected review cannot redirect an existing cleanup-blocked landing to another branch", async () => {
+  const { f, plan, receiptsAfterRetry } = await cleanupBlockedLanding()
+  const otherBranch = "other-target"
+  git(f.root, ["switch", "-c", otherBranch])
+  const selected = await stage(f, plan.id, { targetBranch: otherBranch })
+  expect(await selected.round("start")).toMatchObject({ state: "reported", problems: [] })
+  const refsBefore = git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])
+
+  await expect(
+    landWithReview(
+      f,
+      plan.id,
+      plan.artifact!,
+      selected.reviewID,
+      "redirect-cleanup-refresh",
+      otherBranch,
+    ),
+  ).rejects.toThrow("recorded plan landing")
+  expect(landingReceipts(f, plan.id)).toEqual(receiptsAfterRetry)
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(selected.current().state).toBe("reported")
+  expect(git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore)
 })
 
 for (const invalid of ["incomplete", "mismatched"] as const)

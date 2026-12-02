@@ -14,10 +14,11 @@ runtime runs the Auditor; you stage the candidate, read the report and make the 
 
 An ordinary `integrated` retry while cleanup is blocked reuses its existing review receipt. To
 deliberately refresh a plan-level receipt, stage and complete another review of that same plan
-artifact and target, then pass its exact `integrationReviewID` to `integrated`. The selected review
-must match the current plan scope, accepted artifact, participants and integration target, and its
-final commit must be contained in the current target. An invalid selection never falls back to
-another review; earlier receipts remain readable. This option does not change task or batch landings.
+artifact on the branch named in the existing landing, then pass its exact `integrationReviewID`
+to `integrated`. The selected review must match the current plan scope, accepted artifact,
+participants and integration target, and its final commit must be contained in the current target
+head. An invalid selection never falls back to another review; earlier receipts remain readable.
+This option does not change task or batch landings.
 
 Stage options:
 
