@@ -37,6 +37,7 @@ export type RefreshContext = {
   /** Active reservations per project and execution home, read once per drain. */
   reservations: Map<string, Reservation[]>
   plans: Map<string, PlanFacts | null>
+  retainedVerificationTable?: boolean
   enqueue(kind: DirtyKind, ref: string): void
 }
 
@@ -353,6 +354,7 @@ function taskEffectiveStatus(
   placement: TaskPlacement | null,
   plan: PlanFacts | null,
   adoption: { id: string; hold_reason: string | null } | null,
+  verificationActive: boolean,
   waitingOn: readonly string[],
   waits: readonly PlanWait[],
   pause: DispatchPause | undefined,
@@ -372,6 +374,7 @@ function taskEffectiveStatus(
     node: { state: placement.state, reason: placement.reason },
     plan: { state: plan.state, reason: plan.reason, workspaceKey: plan.workspaceKey },
     adoption: adoption ? { id: adoption.id, holdReason: adoption.hold_reason } : null,
+    verificationActive,
     waitingOn,
     waits,
     pause,
@@ -480,12 +483,30 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
   // Prerequisites, held-back reasons and reservations.
   const adoption = placement
     ? db
-        .query<{ id: string; hold_reason: string | null }, [string, string]>(
-          `SELECT id,hold_reason FROM runner_adoptions WHERE plan_id=? AND task_id=?
+        .query<{ id: string; state: string; hold_reason: string | null }, [string, string]>(
+          `SELECT id,state,hold_reason FROM runner_adoptions WHERE plan_id=? AND task_id=?
            AND state IN ('pending','task-checks','combined-checks') ORDER BY created_at DESC LIMIT 1`,
         )
         .get(placement.plan_id, taskID)
     : null
+  const checking = Boolean(
+    placement &&
+    (adoption?.state === "task-checks" ||
+      adoption?.state === "combined-checks" ||
+      ((ctx.retainedVerificationTable ??= Boolean(
+        db
+          .query(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_retained_verifications'",
+          )
+          .get(),
+      )) &&
+        db
+          .query(
+            `SELECT 1 FROM runner_retained_verifications
+          WHERE project_directory=? AND plan_id=? AND task_id=? AND state='task-checks' LIMIT 1`,
+          )
+          .get(project, placement.plan_id, taskID))),
+  )
   const waitingOn = placement
     ? db
         .query<{ prerequisite: string }, [string, string]>(
@@ -540,6 +561,7 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
     placement,
     plan,
     adoption,
+    checking,
     waitingOn,
     waits,
     pause,
@@ -554,7 +576,11 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
   const displayReason = status.reason ?? (disposition ? String(disposition.reason) : null)
 
   // Finish time: incremental from the newest transition already folded for this node.
-  const rank = rankOf({ nodeState: placement?.state ?? null, planState: plan?.state ?? null })
+  const verifyingCandidate = checking && status.status === "verifying"
+  const orderState = verifyingCandidate
+    ? { nodeState: "verifying", planState: "running" }
+    : { nodeState: placement?.state ?? null, planState: plan?.state ?? null }
+  const rank = rankOf(orderState)
   const mark = placement
     ? (db
         .query<{ id: number | null }, [string, string]>(
@@ -596,16 +622,16 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
     }
   }
   const paused = Boolean(status.dispatchPause)
-  const bucket = bucketOf({
-    nodeState: placement?.state ?? null,
-    planState: plan?.state ?? null,
-    status: status.status,
-    paused,
-  })
+  const bucket = verifyingCandidate
+    ? "running"
+    : bucketOf({
+        ...orderState,
+        status: status.status,
+        paused,
+      })
   const sortKey = encodeSortKey({
     planID: placement?.plan_id ?? null,
-    nodeState: placement?.state ?? null,
-    planState: plan?.state ?? null,
+    ...orderState,
     priority: plan?.priority ?? null,
     planSeq: placement?.plan_rowid ?? null,
     ordinal: placement?.ordinal ?? null,
@@ -878,12 +904,7 @@ export function refreshTask(db: Database, ctx: RefreshContext, taskID: string): 
     plan_state: plan?.state ?? null,
     rank,
     bucket,
-    owner_hold: ownerHoldOf({
-      nodeState: placement?.state ?? null,
-      planState: plan?.state ?? null,
-    })
-      ? 1
-      : 0,
+    owner_hold: ownerHoldOf(orderState) ? 1 : 0,
     priority_key: priorityKeyOf(plan?.priority),
     finished_at: finishedAt,
     finished_basis: basis,

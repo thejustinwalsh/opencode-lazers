@@ -64,9 +64,9 @@ unavailable tools and partial results. Do not use a score as an acceptance gate.
 
 For runtime audit tasks, finish the coherent change and commit; runtime runs the
 mechanical fixes, declared checks and follow-up scan. Use focused tests to diagnose
-concrete defects, not a full acceptance loop after each edit. For direct or managed
-integration reviews, run the assigned checks after the candidate is ready. Broaden
-only for changed behavior or unresolved risk; do not repeat unchanged broad checks.
+concrete defects, not a full acceptance loop after each edit. For integration
+reviews, use the runtime receipts for the candidate. Run assigned checks that
+still need evidence and checks affected by fixes you make during review.
 Exercise changed product behavior when needed and inspect the live UI for design judgments.
 For runtime audit tasks, the runtime records the follow-up report;
 record useful finding dispositions against the baseline with `lz-record-audit-finding`. Summarize

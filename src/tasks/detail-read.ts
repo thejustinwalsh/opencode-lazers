@@ -315,6 +315,7 @@ export async function readCurrentActivity(
       const planState = text(row.plan_state)
       const waiting = Boolean(
         nodeState &&
+        row.status !== "verifying" &&
         planState !== "cancelled" &&
         (nodeState === "blocked" || (planState === "blocked" && !TERMINAL.has(nodeState))),
       )

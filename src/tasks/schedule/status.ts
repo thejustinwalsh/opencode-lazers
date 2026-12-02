@@ -33,6 +33,8 @@ export type StatusFacts = {
   plan: { state: string; reason: string | null; workspaceKey?: string }
   /** A pending or held descendant adoption of this task. */
   adoption: { id: string; holdReason: string | null } | null
+  /** Runtime has entered checks for an adoption or retained verification of this task. */
+  verificationActive?: boolean
   /** Same-plan prerequisites not yet accepted and integrated. */
   waitingOn: readonly string[]
   /** Prerequisite plans not yet integrated, whole. */
@@ -104,6 +106,9 @@ export function effectiveStatus(facts: StatusFacts): EffectiveStatus {
     dispatchPause,
   })
   if (plan.state === "cancelled") return result("cancelled", reason ?? plan.reason)
+  if (node.state !== "cancelled" && facts.verificationActive)
+    return { ...result("verifying", null), dispatchPause: undefined }
+  if (node.state === "verifying" && plan.state === "blocked") return result("blocked", reason)
   if (
     plan.state !== "running" ||
     dispatchPause ||

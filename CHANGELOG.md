@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- Show active candidate rechecks in Tasks and distinguish a dependency install timeout from a check failure.
+- Use runtime check receipts during recovery and review, and run focused diagnostics when a new result guides the fix.
 - Inspect the running setup step and recent output through `lz-project-profile`. Stop cancels the command and cleans up its proof worktree.
 - Discover declared Volta and mise executables during project setup. Probe tool versions with the same checkout and environment as the profile commands.
 - Keep the renderer connected while Omni loads. Continue slow downloads and uploads while they make progress and show a retry control when loading fails.

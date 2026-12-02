@@ -70,6 +70,9 @@ Use focused test paths for changed flows and put shared broad checks at integrat
 when they cover the composed result. Runtime auto-fixes formatting and lint and
 runs the declared task checks after handoff. Runtime adds `--timeout 120000` to
 `bun test` checks without a timeout.
+Review runtime receipts for the candidate. Request a recheck through runtime
+recovery after correcting a failure. Run a focused diagnostic when a new result
+is needed to choose the correction.
 When a command needs a toolchain, prefer toolchain discovery in committed source or
 the project profile to unrecorded machine-local setup, in tasks and in advice.
 Call `lz-verify-task` with the original request and relevant findings before submission.
@@ -135,7 +138,7 @@ authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof; repair failures and rerun the affected check.
 Use workers or native reviewers for live product probes. Any live project Architect
 can command its plans and complete routine review or recovery.
-Retry a failed check after fixing its cause, without replaying implementation.
+Use runtime recovery to retry a failed check after fixing its cause.
 A passing variant, or a rerun with no cause corrected, does not resolve its failure.
 Checks have no default deadline; task/project settings supply explicit deadlines.
 Pause stops new dispatch while active workers finish; cancellation is an intentional

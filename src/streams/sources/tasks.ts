@@ -710,6 +710,7 @@ const takeoverActor = `CASE WHEN json_valid(a.policy) AND json_type(a.policy,'$.
 defineSource({
   name: TASK_SOURCES.currentActivity,
   table: `(SELECT t.task_id AS task_id, t.project_directory AS project_directory,
+      t.status AS status,
       t.node_state AS node_state, t.plan_state AS plan_state, t.node_reason AS node_reason,
       t.plan_reason AS plan_reason, t.attempt_id AS attempt_id,
       COALESCE(${takeoverActor},t.attempt_session_id) AS attempt_session_id,

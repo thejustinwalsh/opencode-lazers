@@ -68,6 +68,7 @@ Build the Done-when outcome in one coherent pass. Commit and hand back the
 finished change. For runtime-assigned work, the runtime auto-fixes formatting
 and lint and runs the declared acceptance checks after your turn. For visual
 changes, tell Architect what to inspect in the live product.
+Use a focused diagnostic when its result changes your implementation.
 
 If the runtime sends back a failed check, fix the cause using the reported
 output, then commit and hand back for the runtime's recheck. If the same failure

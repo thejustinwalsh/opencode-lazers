@@ -95,7 +95,10 @@ function installVerificationSchemas(repository: TaskRepository) {
     "retained-verification",
     schemaModules["retained-verification"].generation,
     schemaModules["retained-verification"].tables,
-    installRetainedVerificationSchema,
+    (db) => {
+      installRetainedVerificationSchema(db)
+      installScheduleTriggers(db)
+    },
   )
 }
 

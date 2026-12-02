@@ -6,11 +6,17 @@ import { join } from "node:path"
 import { validProposal } from "../../../test/proposal.ts"
 import { TaskRepository } from "../../storage.ts"
 import { RunnerStore } from "../../runner/store.ts"
+import { installRetainedVerificationSchema } from "../../runner/retained-verification/store.ts"
+import { installScheduleTriggers } from "./schema.ts"
 
 export function openFixture(project = "/project") {
   const directory = mkdtempSync(join(tmpdir(), "lazers-schedule-"))
   const repository = new TaskRepository(join(directory, "tasks.sqlite"), project)
   const reads = { repository, runner: new RunnerStore(repository) }
+  repository.atomic((db) => {
+    installRetainedVerificationSchema(db)
+    installScheduleTriggers(db)
+  })
   installExtensions(repository, [integrationReviewInstallationExtension])
   return {
     repository,

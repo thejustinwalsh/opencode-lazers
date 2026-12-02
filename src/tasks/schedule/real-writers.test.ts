@@ -2,6 +2,12 @@ import { expect, test } from "bun:test"
 import { setPause } from "../../projects/pause.ts"
 import { git } from "../../runner/artifacts.ts"
 import {
+  createRetainedVerification,
+  saveRetainedVerification,
+} from "../../runner/retained-verification/store.ts"
+import { listRowOf } from "../task-row.ts"
+import { taskRowPresentation } from "../row-presentation.ts"
+import {
   acceptIntegrationReview,
   cancelUnstartedPlan,
   drive,
@@ -192,10 +198,66 @@ test("a descendant adoption holds and releases a task through the real store", a
     combinedArtifact: "a".repeat(40),
   })
   check(f, "adoption created")
+  const shown = () =>
+    f.repository.read((db) => {
+      const row = db.query("SELECT * FROM task_schedule WHERE task_id=?").get(task.id) as Record<
+        string,
+        unknown
+      >
+      return { row, shown: taskRowPresentation(listRowOf((column) => row[column], task.id)) }
+    })
+  for (const state of ["task-checks", "combined-checks"] as const) {
+    f.store.setAdoptionState(adoption.id, state, null)
+    expect(shown()).toMatchObject({
+      row: { status: "verifying", bucket: "running", owner_hold: 0, rank: 0 },
+      shown: { label: "Verifying", tone: "running" },
+    })
+  }
   f.store.setAdoptionState(adoption.id, "held", "Waiting for review")
   check(f, "adoption held")
   f.store.cancelAdoptions(planID, "released")
   check(f, "adoption cancelled")
+
+  const attempt = f.store.attempts(planID)[0]!
+  const operation = f.repository.atomic((db) =>
+    createRetainedVerification(db, f.root, {
+      schemaVersion: 1,
+      id: crypto.randomUUID(),
+      projectID: task.provenance.projectID,
+      projectDirectory: f.root,
+      planID,
+      planRevision: plan.revision,
+      owner: plan.owner,
+      taskID: task.id,
+      taskRevision: task.revision,
+      attemptID: attempt.id,
+      originalSessionID: attempt.session_id,
+      originalMessageID: attempt.message_id,
+      originalWorkspace: attempt.workspace,
+      artifact: node.artifact ?? "a".repeat(40),
+      taskWorkspace: null,
+      taskWorkspaceState: null,
+      environmentIdentity: "env",
+      reason: "Retry checks",
+      state: "pending",
+      failureReason: null,
+      cleanupState: "pending",
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+  )
+  expect(shown().row.status).toBe(node.state)
+  f.repository.atomic((db) =>
+    saveRetainedVerification(db, { ...operation, state: "task-checks", updatedAt: 2 }),
+  )
+  expect(shown()).toMatchObject({
+    row: { status: "verifying", bucket: "running", owner_hold: 0, rank: 0 },
+    shown: { label: "Verifying", tone: "running" },
+  })
+  f.repository.atomic((db) =>
+    saveRetainedVerification(db, { ...operation, state: "failed", updatedAt: 3 }),
+  )
+  expect(shown().row.status).toBe(node.state)
 })
 
 test("a plan walked to integration and cleanup keeps the projection equal at every step", async () => {

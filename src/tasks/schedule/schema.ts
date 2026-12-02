@@ -313,6 +313,13 @@ export const SCHEDULE_TRIGGERS: readonly TriggerSpec[] = [
     ],
   },
   {
+    table: "runner_retained_verifications",
+    event: "UPDATE",
+    columns: ["state"],
+    when: "OLD.state IS NOT NEW.state",
+    queues: [["task", "NEW.task_id"]],
+  },
+  {
     table: "runner_transitions",
     event: "INSERT",
     // A recorded landing releases the successors of the task, which a plan refresh re-derives.
@@ -454,7 +461,21 @@ export function installScheduleTriggers(db: Database) {
       db.exec(`DROP TRIGGER IF EXISTS ${name}`)
       stored.delete(name)
     }
-  for (const [name, sql] of expected) if (!stored.has(name)) db.exec(sql)
+  for (const [name, sql] of expected) {
+    if (stored.has(name)) continue
+    db.exec(sql)
+    if (name === "task_schedule_q_runner_retained_verifications_update_task") {
+      db.exec(`
+        INSERT OR IGNORE INTO task_schedule_dirty(kind,ref)
+          SELECT 'task',task_id FROM runner_retained_verifications WHERE state='task-checks';
+      `)
+      if (hasTable(db, "runner_adoptions"))
+        db.exec(`
+          INSERT OR IGNORE INTO task_schedule_dirty(kind,ref)
+            SELECT 'task',task_id FROM runner_adoptions WHERE state IN ('task-checks','combined-checks');
+        `)
+    }
+  }
 }
 
 /** The projection tables, indexes and triggers, rebuilt from nothing; backfill refills them. */

@@ -141,6 +141,12 @@ export function taskRowPresentation(
     detail: string | null = null,
   ): TaskRowPresentation => ({ tone, icon, label, detail, blockers, blockerTotal })
   const attention = attentionLabel(activity)
+  if (status === "verifying" && !row.waiting)
+    return {
+      ...state("running", "ring-progress", "Verifying"),
+      blockers: [],
+      blockerTotal: 0,
+    }
   if (open && attention)
     return state(
       "attention",

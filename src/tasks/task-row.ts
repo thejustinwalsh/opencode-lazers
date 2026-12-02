@@ -80,10 +80,11 @@ export function listRowOf(
   const planState = (f("plan_state") as string | null) ?? null
   const effective = String(f("status") ?? "")
   const pause = (f("dispatch_pause") as ExecutionListRow["dispatchPause"] | null) ?? undefined
-  const status = nodeState ?? effective
+  const status = effective === "verifying" ? effective : (nodeState ?? effective)
   const dependencyWaiting = Boolean(f("dependency_waiting"))
   const waiting =
     nodeState !== null &&
+    effective !== "verifying" &&
     planState !== "cancelled" &&
     !TERMINAL.has(nodeState) &&
     (nodeState === "blocked" ||

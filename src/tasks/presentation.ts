@@ -62,6 +62,10 @@ const reasonMap: ReadonlyArray<readonly [RegExp, string]> = [
     "The worker was interrupted and the runtime could not resume it. Open Architect to resume or retry it.",
   ],
   [
+    /candidate dependency setup exceeded/i,
+    "Dependency setup reached its time limit before checks could run. Open Architect to retry with the project's install budget.",
+  ],
+  [
     /verification .*(exited with code|failed)|checks? failed/i,
     "A verification check failed. Architect handles recovery.",
   ],

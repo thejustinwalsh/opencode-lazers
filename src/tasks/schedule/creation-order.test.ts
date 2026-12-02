@@ -94,6 +94,10 @@ const CREATION_SITES: Record<string, string[]> = {
   runner_dependencies: ["src/runner/store.ts"],
   runner_attempts: ["src/runner/store.ts"],
   runner_adoptions: ["src/runner/store.ts"],
+  runner_retained_verifications: [
+    "src/runner/retire-gates.ts",
+    "src/runner/retained-verification/store.ts",
+  ],
   runner_transitions: ["src/runner/store.ts"],
   runner_dispatch_controls: ["src/runner/store.ts"],
   lazers_dispatch_pause: ["src/projects/settings.ts"],

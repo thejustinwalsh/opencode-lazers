@@ -205,6 +205,7 @@ test("every source table has its triggers", () => {
     "runner_dependencies",
     "runner_attempts",
     "runner_adoptions",
+    "runner_retained_verifications",
     "runner_transitions",
     "runner_dispatch_controls",
     "lazers_dispatch_pause",

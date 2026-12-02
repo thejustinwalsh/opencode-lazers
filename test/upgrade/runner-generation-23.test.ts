@@ -22,6 +22,7 @@ const attemptID = "73000000-0000-4000-8000-000000000002"
 const adoptionID = "73000000-0000-4000-8000-000000000003"
 const newColumns = ["candidate_index", "candidate_workspace"]
 const reviewIndex = "code_review_files_side_object"
+const retainedChecksTrigger = "task_schedule_q_runner_retained_verifications_update_task"
 const isRetiredTrigger = (name: string) => name.startsWith("automata_link_")
 
 function runnerMarker(db: Database) {
@@ -186,6 +187,7 @@ function expectInstalled(repository: TaskRepository, before: ReturnType<typeof l
         WHERE object_id IS NOT NULL`,
     })
     expect(schema(db).some(({ name }) => isRetiredTrigger(name))).toBe(false)
+    expect(schema(db).some(({ name }) => name === retainedChecksTrigger)).toBe(true)
     expect(
       db.query("SELECT name FROM sqlite_master WHERE name='automata_native_schedules'").get(),
     ).toBeNull()
@@ -234,9 +236,11 @@ async function expectPreserved(
     const otherObjects = (objects: ReturnType<typeof schema>) =>
       objects.filter(({ name }) => name !== "runner_adoptions" && name !== trigger)
     const current = schema(db)
-    expect(otherObjects(current).filter(({ name }) => name !== reviewIndex)).toEqual(
-      otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)),
-    )
+    expect(
+      otherObjects(current).filter(
+        ({ name }) => name !== reviewIndex && name !== retainedChecksTrigger,
+      ),
+    ).toEqual(otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)))
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)

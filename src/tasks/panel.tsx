@@ -922,7 +922,14 @@ export function TasksSurface(props: {
     selectedRow()?.status ??
     selectedExecution()?.state ??
     selectedTask()?.status
+  const selectedIsVerifying = () => {
+    const row = selectedRow()
+    return (
+      (row?.status === "verifying" && !row.waiting) || selectedExecution()?.state === "verifying"
+    )
+  }
   const selectedIsWaiting = () => {
+    if (selectedIsVerifying()) return false
     const recordedState = selectedRecordedState()
     if (recordedState && terminalLifecycleStates.has(recordedState)) return false
     return Boolean(
@@ -1343,12 +1350,17 @@ export function TasksSurface(props: {
   const selectedPresentation = () => {
     const row = selectedRow()
     const activity = selectedActivity()
-    if (row) return taskStateView(row, activity, relationLabel)
+    if (row)
+      return taskStateView(
+        selectedIsVerifying() ? { ...row, status: "verifying", waiting: false } : row,
+        activity,
+        relationLabel,
+      )
     return taskStateView(
       {
         taskID: visible()?.selectedID ?? "",
         title: "",
-        status: selectedRecordedState() ?? "submitted",
+        status: selectedIsVerifying() ? "verifying" : (selectedRecordedState() ?? "submitted"),
         reason: selectedExecution()?.reason ?? null,
         waiting: selectedIsWaiting(),
         holdReason: null,
@@ -1907,7 +1919,9 @@ export function TasksSurface(props: {
   }
   const progress = createMemo(() =>
     taskProgress({
-      state: selectedRecordedState() ?? selectedTask()?.status ?? "submitted",
+      state: selectedIsVerifying()
+        ? "verifying"
+        : (selectedRecordedState() ?? selectedTask()?.status ?? "submitted"),
       planState: facts()?.plan()?.state,
       held: selectedPresentation().explained && selectedPresentation().tone !== "failed",
       attemptState: latestAttempt()?.state,
