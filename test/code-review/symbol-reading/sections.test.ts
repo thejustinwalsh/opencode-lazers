@@ -176,7 +176,10 @@ test("registered comment cursor traverses descending indexed ties when a reply a
   try {
     const fixture = makeCodeReviewFixture(resources)
     const landed = await prepareLandedComparisons(fixture)
-    const { transport } = setupNativeConsumers(fixture, { pools, streamServices })
+    let refreshes = 0
+    const { transport } = setupNativeConsumers(fixture, { pools, streamServices }, () => {
+      refreshes++
+    })
     const signal = new AbortController().signal
     const source = fixture.resolver.sourceIdentity(landed.head.comparison, "head", "src/a.ts")
     const discussion = transport.discussions!
@@ -198,7 +201,11 @@ test("registered comment cursor traverses descending indexed ties when a reply a
     const reader = discussion.comments(thread.id, signal, 1)
     try {
       const first = await reader.next()
+      const afterFirst = refreshes
       const reply = await discussion.appendComment(thread.id, "reply", "cursor-reply", signal)
+      // Exercise the live head refresh before asking for the second page.
+      for (let n = 0; n < 100 && refreshes === afterFirst; n++) await Bun.sleep(10)
+      expect(refreshes).toBeGreaterThan(afterFirst)
       const second = await reader.next()
       const ids = [one.id, two.id].sort().reverse()
       expect(first.rows[0]?.comment_id).toBe(ids[0])
