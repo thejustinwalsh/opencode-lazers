@@ -213,6 +213,9 @@ export function ReviewPanel(
   // Narrow memos: saving the reader's scroll position must not refetch the task or comparison.
   const taskID = createMemo(() => view().taskID)
   const selectedIntegrationID = createMemo(() => view().integrationID)
+  const pinnedTarget = createMemo(() => view().target, undefined, {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  })
   const chosen = createMemo(() => view().request, undefined, {
     equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   })
@@ -284,7 +287,7 @@ export function ReviewPanel(
     return id && latest?.key === `${id}\u0000${retries()}` ? latest.comparison : undefined
   }
   const selectedComparisonResult = () => {
-    const integrationID = view().integrationID
+    const integrationID = selectedIntegrationID()
     if (integrationID) {
       const latest = integratedComparison.latest
       return latest?.key === `${taskID()}\u0000${integrationID}`
@@ -304,7 +307,7 @@ export function ReviewPanel(
       resolved: selectedComparisonResult(),
       projectID: current()?.projectID,
       taskID: taskID(),
-      integrationID: view().integrationID,
+      integrationID: selectedIntegrationID(),
       integrationKey: integratedComparison.latest?.key,
       request: request(),
       revisions: revisions(),
@@ -316,7 +319,7 @@ export function ReviewPanel(
       resolved: selectedComparisonResult(),
       projectID: current()?.projectID,
       taskID: taskID(),
-      integrationID: view().integrationID,
+      integrationID: selectedIntegrationID(),
       integrationKey: integratedComparison.latest?.key,
       request: request(),
       revisions: revisions(),
@@ -324,13 +327,13 @@ export function ReviewPanel(
     })
   }
   const comparisonLoading = () =>
-    view().integrationID
+    selectedIntegrationID()
       ? integratedComparison.loading
       : request()?.mode === "task" && !request()?.comparisonID
         ? latestTaskComparison.loading
         : comparison.loading
   const comparisonError = () =>
-    view().integrationID
+    selectedIntegrationID()
       ? integratedComparison.error
       : request()?.mode === "task" && !request()?.comparisonID
         ? latestTaskComparison.error
@@ -340,12 +343,12 @@ export function ReviewPanel(
       resolved: selectedComparisonResult(),
       projectID: current()?.projectID,
       taskID: taskID(),
-      integrationID: view().integrationID,
+      integrationID: selectedIntegrationID(),
       integrationKey: integratedComparison.latest?.key,
       request: request(),
       revisions: revisions(),
       baselines: choices.baselines(),
-      target: view().target,
+      target: pinnedTarget(),
       loading: comparisonLoading(),
     })
   }
@@ -376,26 +379,27 @@ export function ReviewPanel(
       result: await t.integrations!.resolve(id, integrationID, signal),
     }),
   )
-  const selectedPlanScopeComparison = () =>
+  const selectedPlanScopeComparison = createMemo(() =>
     planScopeComparison({
       resolved: selectedComparisonResult(),
       projectID: current()?.projectID,
       taskID: taskID(),
-      integrationID: view().integrationID,
+      integrationID: selectedIntegrationID(),
       integrationKey: integratedComparison.latest?.key,
       request: request(),
       revisions: revisions(),
       baselines: choices.baselines(),
       loading: comparisonLoading(),
       outdated: targetIsOutdated(),
-    })
+    }),
+  )
   const planScopeAssociation = createLatest(
     () => {
       const resolved = selectedPlanScopeComparison()
       const t = transport()
       const projectID = current()?.projectID
       return request()?.mode === "plan" &&
-        !view().integrationID &&
+        !selectedIntegrationID() &&
         resolved &&
         projectID &&
         t?.integrations
@@ -671,7 +675,7 @@ export function ReviewPanel(
   createEffect(() => {
     const s = session()
     const h = handle()
-    const target = view().target
+    const target = pinnedTarget()
     if (
       !s ||
       !h ||
@@ -873,12 +877,12 @@ export function ReviewPanel(
       implicitHeadAttemptID: latestRetainedAttemptID(),
     })
   const integrationOptions = () => {
-    return makeIntegrationOptions(integrationEntries(), view().integrationID)
+    return makeIntegrationOptions(integrationEntries(), selectedIntegrationID())
   }
   const chooseIntegration = (integrationID: string) =>
     save({ integrationID: integrationID || undefined, topPath: "", reading: undefined })
   const selectedIntegratedResult = () => {
-    const integrationID = view().integrationID
+    const integrationID = selectedIntegrationID()
     const latest = integratedComparison.latest
     return integrationID &&
       selectedComparison() &&
@@ -1106,7 +1110,7 @@ export function ReviewPanel(
               sinceHeadNotice={sinceHeadNotice()}
               sinceHeadValue={sinceHeadSelection()}
               integrationOptions={integrationOptions()}
-              integrationID={view().integrationID}
+              integrationID={selectedIntegrationID()}
               slideIntegrations={integrationCatalog.slide}
               currentSinceBaseValue={currentSinceBaseValue()}
               latestAttemptID={latestRetainedAttemptID()}
@@ -1125,6 +1129,22 @@ export function ReviewPanel(
               loadMoreBaselines={() => void choices.loadMoreBaselines()}
               markReviewed={() => void markReviewed()}
             />
+            <ScopeLine comparison={selectedComparison()} landed={Boolean(selectedIntegrationID())}>
+              <Show when={selectedIntegratedResult()}>
+                {(result) => <IntegratedTargetLine result={result()} />}
+              </Show>
+              <Show when={chosen().mode === "plan" && !selectedIntegrationID()}>
+                <PlanTargetLine
+                  association={currentPlanScopeAssociation()}
+                  loading={comparisonLoading() || planScopeAssociation.loading}
+                  error={planScopeError()}
+                  refresh={retry}
+                />
+              </Show>
+              <Show when={chosen().mode !== "plan" && !selectedIntegrationID() && lineage.latest}>
+                {(target) => <TargetLine target={target()} />}
+              </Show>
+            </ScopeLine>
             <span class="lz-review-spacer" />
             <Ui.Tooltip value="Previous change" keys={["K"]}>
               <Ui.IconButton
@@ -1147,21 +1167,6 @@ export function ReviewPanel(
               />
             </Ui.Tooltip>
           </div>
-          <ScopeLine comparison={selectedComparison()} landed={Boolean(view().integrationID)} />
-          <Show when={selectedIntegratedResult()}>
-            {(result) => <IntegratedTargetLine result={result()} />}
-          </Show>
-          <Show when={!view().integrationID && lineage.latest}>
-            {(target) => <TargetLine target={target()} />}
-          </Show>
-          <Show when={view().request.mode === "plan" && !view().integrationID}>
-            <PlanTargetLine
-              association={currentPlanScopeAssociation()}
-              loading={comparisonLoading() || planScopeAssociation.loading}
-              error={planScopeError()}
-              refresh={retry}
-            />
-          </Show>
         </Show>
       </header>
 
@@ -1229,6 +1234,9 @@ export function ReviewPanel(
               {selectedComparisonResult()?.unavailableReason ??
                 "This comparison has no source to show."}
             </p>
+            <Ui.Button variant="neutral" size="small" onClick={retry}>
+              Refresh comparison
+            </Ui.Button>
           </div>
         </Match>
         <Match when={true}>

@@ -114,7 +114,21 @@
 .lz-review-plan-target-summary {
   overflow-wrap: anywhere;
   white-space: normal;
-  flex: 1 1 100%;
+  flex: 1 1 16rem;
+}
+.lz-review-scope > summary {
+  cursor: pointer;
+  padding: 4px 2px;
+  white-space: nowrap;
+}
+.lz-review-scope[open] {
+  flex-basis: 100%;
+}
+.lz-review-scope-details {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border-inline-start: 1px solid var(--border-weak-base);
 }
 .lz-review-controls label,
 .lz-review-controls select {

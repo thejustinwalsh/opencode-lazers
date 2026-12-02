@@ -101,9 +101,9 @@ test("pinned scope, proven fallback and selectable integration render as visible
       },
     }
     const view = mount(root as unknown as HTMLElement, comparison, [integration, other])
-    expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
-      "plan source · aaaaaaa → bbbbbbb",
-    )
+    const initialScope = root.querySelector('[aria-label="Pinned comparison scope"]')!
+    expect(initialScope.querySelector("summary")?.textContent).toBe("aaaaaaa → bbbbbbb")
+    expect(initialScope.textContent).toContain("plan source")
     await view.resolve({ taskID: "wrong" })
     expect(root.textContent).not.toContain("Plan home fallback")
     await view.resolve({ planID: "wrong" })
@@ -139,9 +139,10 @@ test("pinned scope, proven fallback and selectable integration render as visible
     select.value = other.id
     select.dispatchEvent(new dom.Event("change"))
     expect(view.selected()).toBe(other.id)
-    expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
-      "Landed target · plan · eeeeeee → fffffff",
-    )
+    const scope = root.querySelector('[aria-label="Pinned comparison scope"]')!
+    expect(scope.hasAttribute("open")).toBe(false)
+    expect(scope.querySelector("summary")?.textContent).toBe("eeeeeee → fffffff")
+    expect(scope.textContent).toContain("Landed target · plan")
     select.selectedIndex = select.options.length - 1
     select.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
     expect(view.slides()).toBe(1)
@@ -169,9 +170,11 @@ test("pinned scope, proven fallback and selectable integration render as visible
           headRevision: head.repeat(40),
         },
       })
-      expect(root.querySelector('[aria-label="Pinned comparison scope"]')?.textContent).toContain(
-        `${mode} source · ${base.repeat(7)} → ${head.repeat(7)}`,
+      const scope = root.querySelector('[aria-label="Pinned comparison scope"]')!
+      expect(scope.querySelector("summary")?.textContent).toBe(
+        `${base.repeat(7)} → ${head.repeat(7)}`,
       )
+      expect(scope.textContent).toContain(`${mode} source`)
     }
     select.value = integration.id
     select.dispatchEvent(new dom.Event("change"))
