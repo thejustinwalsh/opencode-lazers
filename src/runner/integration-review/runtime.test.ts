@@ -353,10 +353,12 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
   })
   const reported = await second.round("start")
   expect(reported).toMatchObject({ state: "reported", problems: [] })
-  expect(reported.finalCommit).not.toBe(firstReceipt.head)
+  const firstHead = firstReceipt.head
+  if (typeof firstHead !== "string") throw new Error("The first landing receipt has no head")
+  expect(reported.finalCommit).not.toBe(firstHead)
   expect(
     Bun.spawnSync(
-      ["git", "merge-base", "--is-ancestor", reported.finalCommit!, firstReceipt.head],
+      ["git", "merge-base", "--is-ancestor", reported.finalCommit!, firstHead],
       { cwd: f.root },
     ).exitCode,
   ).toBe(1)
@@ -387,7 +389,9 @@ test("a cleanup-blocked plan can explicitly land a second review without replaci
   expect(new IntegrationReviewStore(f.repository).get(first.reviewID)?.id).toBe(first.reviewID)
   expect(new IntegrationReviewStore(f.repository).get(second.reviewID)?.id).toBe(second.reviewID)
 
-  expect(await landWithReview(f, plan.id, plan.artifact!, second.reviewID, requestID)).toEqual(result)
+  expect(await landWithReview(f, plan.id, plan.artifact!, second.reviewID, requestID)).toEqual(
+    result,
+  )
   expect(landingReceipts(f, plan.id)).toEqual(receipts)
 })
 
@@ -395,8 +399,7 @@ for (const invalid of ["incomplete", "mismatched"] as const)
   test(`an explicit ${invalid} review cannot replace a cleanup-blocked landing receipt`, async () => {
     const { f, plan, first, firstReceipt } = await cleanupBlockedLanding()
     expect(first.current().state).toBe("landed")
-    const candidate =
-      invalid === "incomplete" ? candidateWithoutReusableReceipts(f) : undefined
+    const candidate = invalid === "incomplete" ? candidateWithoutReusableReceipts(f) : undefined
     const selected =
       invalid === "mismatched"
         ? await stage(f, plan.id, { taskID: f.tasks[0]!.id })

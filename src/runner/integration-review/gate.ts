@@ -24,6 +24,8 @@ import {
 export type ReviewLanding =
   { reviewID: string; version: number; sources: AcceptedIntegrationSource[] } | { problem: string }
 
+type ProvenReviewLanding = Extract<ReviewLanding, { reviewID: string }>
+
 export type LandedReview = { integrationReviewID: string; auditorFinalCommit: string }
 
 async function reviewProblem(
@@ -169,7 +171,7 @@ function requireSelectedPlanReview(input: {
   store: RunnerStore
   plan: PlanRow
   command: CommandInput
-  landing: ReviewLanding
+  landing: ProvenReviewLanding
   review: IntegrationReviewRecord
   taskIDs: string[]
   projectID?: string

@@ -314,14 +314,16 @@ function integrationAttemptSelectionIssues(
           path: ["integrationAttempts"],
           message: "Integration attempt selections must identify every selected task exactly once",
         },
-    ]
+      ]
 }
 
 function integrationReviewSelectionIssues(
   input: IntegrationCommandFields,
 ): CommandValidationIssue[] {
   return input.integrationReviewID !== undefined &&
-    (input.action !== "integrated" || input.taskID !== undefined || input.batchTaskIDs !== undefined)
+    (input.action !== "integrated" ||
+      input.taskID !== undefined ||
+      input.batchTaskIDs !== undefined)
     ? [
         {
           path: ["integrationReviewID"],
