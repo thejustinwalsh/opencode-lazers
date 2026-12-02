@@ -165,6 +165,32 @@ function reviewTargetProblem(
   return undefined
 }
 
+function requireSelectedPlanReview(input: {
+  store: RunnerStore
+  plan: PlanRow
+  command: CommandInput
+  landing: ReviewLanding
+  review: IntegrationReviewRecord
+  taskIDs: string[]
+  projectID?: string
+}): void {
+  const { store, plan, command, landing, review, taskIDs, projectID } = input
+  if (!command.integrationReviewID) return
+  if (
+    plan.state !== "cleanup-blocked" ||
+    command.taskID ||
+    command.batchTaskIDs ||
+    landing.reviewID !== command.integrationReviewID ||
+    review.scope !== "plan" ||
+    review.taskID !== null
+  )
+    throw new Error("The selected Auditor review no longer matches this plan landing; retry")
+  if (!isDeepStrictEqual(review.taskIDs.toSorted(), [...taskIDs].toSorted()))
+    throw new Error("The selected Auditor review covers different plan participants")
+  const targetProblem = reviewTargetProblem(store, review, projectID)
+  if (targetProblem) throw new Error(`The selected Auditor review cannot land: ${targetProblem}`)
+}
+
 /** In the landing transaction: the same review, for exactly the attempts that land. */
 export function requireIntegrationReviewIn(
   db: Database,
@@ -186,21 +212,15 @@ export function requireIntegrationReviewIn(
   if (!review || review.version !== landing.version)
     throw new Error("The Auditor review changed while it was being proven; retry")
   const { taskIDs } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
-  if (command.integrationReviewID) {
-    if (
-      plan.state !== "cleanup-blocked" ||
-      command.taskID ||
-      command.batchTaskIDs ||
-      landing.reviewID !== command.integrationReviewID ||
-      review.scope !== "plan" ||
-      review.taskID !== null
-    )
-      throw new Error("The selected Auditor review no longer matches this plan landing; retry")
-    if (!isDeepStrictEqual(review.taskIDs.toSorted(), [...taskIDs].toSorted()))
-      throw new Error("The selected Auditor review covers different plan participants")
-    const targetProblem = reviewTargetProblem(store, review, input.projectID)
-    if (targetProblem) throw new Error(`The selected Auditor review cannot land: ${targetProblem}`)
-  }
+  requireSelectedPlanReview({
+    store,
+    plan,
+    command,
+    landing,
+    review,
+    taskIDs,
+    projectID: input.projectID,
+  })
   const sources = landingSources(store, review, taskIDs, command, input.projectID)
   if (
     sources.length !== landing.sources.length ||

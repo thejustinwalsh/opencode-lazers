@@ -201,6 +201,10 @@ function landingReceipts(f: F, planID: string) {
   )
 }
 
+// Runtime check receipts are artifact-bound; this candidate leaves the review with checks to cover.
+const candidateWithoutReusableReceipts = (f: F) =>
+  commit(f.root, "uncovered-review.txt", "Candidate without reusable checks")
+
 const landWithReview = (
   f: F,
   planID: string,
@@ -391,10 +395,12 @@ for (const invalid of ["incomplete", "mismatched"] as const)
   test(`an explicit ${invalid} review cannot replace a cleanup-blocked landing receipt`, async () => {
     const { f, plan, first, firstReceipt } = await cleanupBlockedLanding()
     expect(first.current().state).toBe("landed")
+    const candidate =
+      invalid === "incomplete" ? candidateWithoutReusableReceipts(f) : undefined
     const selected =
       invalid === "mismatched"
         ? await stage(f, plan.id, { taskID: f.tasks[0]!.id })
-        : await stage(f, plan.id)
+        : await stage(f, plan.id, candidate ? { candidate } : {})
     if (invalid === "incomplete") {
       f.auditor.report = (report) => ({
         ...report,
@@ -404,8 +410,13 @@ for (const invalid of ["incomplete", "mismatched"] as const)
     }
     const reported = await selected.round("start")
     expect(reported.state).toBe("reported")
-    if (invalid === "incomplete") expect(reported.problems.length).toBeGreaterThan(0)
-    else expect(reported.problems).toEqual([])
+    let expectedFailure = "No complete Auditor review"
+    if (invalid === "incomplete") {
+      const uncovered = selected.current().checks.filter(({ runtimeReceipt }) => !runtimeReceipt)
+      expect(uncovered.length).toBeGreaterThan(0)
+      expectedFailure = `Declared checks are not accounted for: ${uncovered.map(({ id }) => id).join(", ")}`
+      expect(reported.problems).toContain(expectedFailure)
+    } else expect(reported.problems).toEqual([])
 
     const receiptsBefore = landingReceipts(f, plan.id)
     const refsBefore = git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])
@@ -417,7 +428,7 @@ for (const invalid of ["incomplete", "mismatched"] as const)
         selected.reviewID,
         `reject-${invalid}-cleanup-refresh`,
       ),
-    ).rejects.toThrow("No complete Auditor review")
+    ).rejects.toThrow(expectedFailure)
     expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
     expect(selected.current().state).toBe("reported")
     expect(landingReceipts(f, plan.id)).toEqual(receiptsBefore)
@@ -430,7 +441,8 @@ for (const invalid of ["incomplete", "mismatched"] as const)
 
 test("an incomplete report is kept with its reasons and cannot land", async () => {
   const { f, plan } = await mergedCandidate()
-  const review = await stage(f, plan.id)
+  const candidate = candidateWithoutReusableReceipts(f)
+  const review = await stage(f, plan.id, { candidate })
   f.auditor.report = (report) => ({
     ...report,
     coverage: { selected: [], omitted: [], uncertain: [] },
@@ -438,8 +450,11 @@ test("an incomplete report is kept with its reasons and cannot land", async () =
   })
   const incomplete = await review.round("start")
   expect(incomplete.state).toBe("reported")
-  expect(incomplete.problems.join()).toContain("not accounted for")
-  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("not accounted for")
+  const uncovered = review.current().checks.filter(({ runtimeReceipt }) => !runtimeReceipt)
+  expect(uncovered.length).toBeGreaterThan(0)
+  const missingChecks = `Declared checks are not accounted for: ${uncovered.map(({ id }) => id).join(", ")}`
+  expect(incomplete.problems).toContain(missingChecks)
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow(missingChecks)
   // The Auditor corrects it in the same session; nothing is asked of the Architect.
   const checks = incomplete.checks.map(({ id }) => ({ id, exitCode: 0, evidence: "Passed" }))
   const report = {
