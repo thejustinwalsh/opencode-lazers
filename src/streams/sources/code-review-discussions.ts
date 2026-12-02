@@ -57,6 +57,7 @@ export const codeReviewCommentsSource = defineSource({
   name: CODE_REVIEW_DISCUSSION_SOURCES.comments,
   table: "code_review_discussion_comments",
   key: ["comment_id"],
+  keepKeyedAnchorAtEdges: true,
   orders: {
     created: [
       { column: "created_at", direction: "asc" },
