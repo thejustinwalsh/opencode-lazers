@@ -268,6 +268,27 @@ test("sessionless operator inventory and global task pages are registered-projec
   service.dispose()
 })
 
+test("Dashboard inventory offers current checkout scopes and retains same-name registered projects", () => {
+  db.exec(`
+    UPDATE lazers_projects SET name='Mobile' WHERE key IN ('alpha','beta');
+    INSERT INTO lazers_projects(key,code,name,created_at)
+    VALUES ('retired','OLD','Mobile','2025-01-01');
+  `)
+  const scope = resolveOperatorScope(repository, { kind: "all" }, () => [])
+  expect(scope.coverage.projects.map(({ key, name }) => ({ key, name }))).toEqual([
+    { key: "alpha", name: "Mobile" },
+    { key: "beta", name: "Mobile" },
+  ])
+  expect(scope.directories).toEqual([
+    directoryFor("alpha"),
+    directoryFor("alpha-wt"),
+    directoryFor("beta"),
+  ])
+  expect(db.query("SELECT code FROM lazers_projects WHERE key='retired'").get()).toEqual({
+    code: "OLD",
+  })
+})
+
 test("Dashboard source and owner bindings use registered scope and the loaded row owner", async () => {
   const { service } = makeService()
   const routedLocations: string[] = []

@@ -21,8 +21,12 @@ export function resolveOperatorScope(
   loaded: () => Iterable<string> = () => loadedProjectProviderDirectories(repository.path),
 ): OperatorScope {
   const registered = projects(repository)
+  // A checkout can be re-registered under a new key. Its earlier registry row
+  // retains history but has no paths to offer as a Dashboard scope.
   const selected =
-    target.kind === "all" ? registered : registered.filter((project) => project.key === target.key)
+    target.kind === "all"
+      ? registered.filter((project) => project.paths.length > 0)
+      : registered.filter((project) => project.key === target.key)
 
   if (target.kind === "project" && selected.length === 0)
     throw new Error("That operator project is not registered in this datastore.")
