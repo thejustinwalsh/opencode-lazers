@@ -99,6 +99,7 @@ export const runnerTransitions: Record<string, string> = {
   DISPATCH_PAUSED: "Dispatch paused",
   DISPATCH_UNPAUSED: "Dispatch resumed",
   EFFECT_COMPLETED: "Action completed",
+  EFFECT_FAILED: "Action failed",
   EFFECT_HOLD_RELEASED: "Hold released",
   EFFECT_INTENDED: "Action started",
   EFFECT_NOT_SENT: "Action not sent",

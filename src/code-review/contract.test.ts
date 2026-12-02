@@ -161,6 +161,7 @@ test("symbol and section operations accept only pinned, normalized, bounded requ
 test("shared review consumer RPC contracts publish the agreed operation names", () => {
   expect(CodeReview.id).toBe("lazers.codeReview")
   expect(Object.keys(CodeReview.methods)).toEqual([
+    "findings",
     "resolve",
     "history",
     "shape",

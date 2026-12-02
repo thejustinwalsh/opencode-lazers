@@ -115,6 +115,7 @@ test("row titles are words: raw names never reach the display", () => {
     ["MODEL_CHANGED", "Model changed"],
     ["MODEL_CHANGE_INTENDED", "Model change intended"],
     ["PLAN_MODEL_CHANGED", "Plan model changed"],
+    ["EFFECT_FAILED", "Action failed"],
   ] as const) {
     expect(runnerTransitions[name]).toBe(label)
     expect(transitionName(name)).toBe(label)
