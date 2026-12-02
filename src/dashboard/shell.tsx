@@ -43,7 +43,7 @@ type DashboardHost = Pick<
 
 const tabs = ["tasks", "automata", "models"] as const
 type DashboardTab = (typeof tabs)[number]
-const label = { tasks: "Tasks", automata: "Automata", models: "Models" }
+const label = { tasks: "Tasks", automata: "Automata", models: "Agents" }
 const all = { kind: "all" } as const
 
 type ShellProps = {

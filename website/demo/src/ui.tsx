@@ -265,9 +265,14 @@ export function createUi() {
     SettingsSection: (props: { title?: string; children: JSX.Element }) => (
       <section aria-label={props.title}>{props.children}</section>
     ),
-    SettingsRow: (props: { title: JSX.Element; children?: JSX.Element }) => (
+    SettingsRow: (props: {
+      title: JSX.Element
+      description?: JSX.Element
+      children?: JSX.Element
+    }) => (
       <div>
         <span>{props.title}</span>
+        {props.description}
         {props.children}
       </div>
     ),

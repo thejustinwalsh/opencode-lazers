@@ -22,13 +22,17 @@ Open **Radar** from the session panel menu, or run `/lz-radar`, to watch live se
 
 Open **Trajectory** from the session panel menu, or run `/lz-trajectory`, to inspect a task's attempts, tool calls, file activity and checks on one timeline. Long idle stretches are compressed into labelled breaks; hatched marks are recording gaps. Select a mark to see its command, timing and result. **Open task** shows the task in Tasks. Task links in other LAZERS panels can open the matching trajectory.
 
-## Models
+## Agents
 
-Open **Models** from the session panel menu, or run `/lz-models`.
+Open **Agents** from the session panel menu, or run `/lz-agents`. The `/lz-models` shortcut also opens Agents.
 
-**Compare** plots models by cost and tokens per accepted task from your runs, or by public benchmark and list price under **Benchmark**. Prices come from OpenRouter, OpenCode and models.dev in that order; models.dev needs no key. Public coding scores come from Epoch AI (no key) and, when connected, OpenRouter; the score in use is named on the chart. Epoch AI data is credited as "Epoch AI · CC BY 4.0" with its snapshot date wherever it is shown. Beside each score, "Public benchmark" in the selected model's details lists the benchmark rows and how many benchmark rows matched a catalog model; the names that did not match are one level down. Filter by persona or task kind. Select a model to see its price, results and an **Assign to** button; the estimate basis, runs and the chart's data table are in the disclosures below. A model catalog or price lookup does not start inference.
+**Compare** plots models by cost and tokens per accepted task from your runs, or by public benchmark and list price under **Benchmark**. Prices come from OpenRouter, OpenCode and models.dev in that order; models.dev needs no key. Public coding scores come from Epoch AI (no key). OpenRouter supplies the Artificial Analysis Engineering Index when connected. The chart names the selected score. Epoch AI data is credited as "Epoch AI · CC BY 4.0" with its snapshot date wherever it is shown. Beside each score, "Public benchmark" in the selected model's details lists the benchmark rows and how many benchmark rows matched a catalog model; the names that did not match are one level down. Filter by persona or task kind. Select a model to see its price, results and an **Assign to** button; the estimate basis, runs and the chart's data table are in the disclosures below. A model catalog or price lookup does not start inference.
+
+The **Benchmark** view shows models matched to published scores. LAZERS checks for newer scores daily when model evidence is used. Select **Refresh benchmarks** to check immediately, update prices, and rebuild the comparison. An empty OpenRouter response keeps any previously downloaded scores.
 
 **Assignments** lists the models LAZERS runs: **Architect**, **Implementor** (with its **UI**, **Systems** and **Small task / refactoring** kinds indented beneath it) **Auditor** and **Planning agents** (one route shared by the five hidden, read-only planning agents; unset, they use the Implementor's model). Select a row to change its model, effort and whether the choice applies to all projects or this project; a kind can also apply to one task. The word at the right of a row says whose model it is: `project`, `shared`, `OpenCode` (the agent's own OpenCode setting) or `default`. An agent route applies when LAZERS starts or continues an Architect session and to every Implementor and Auditor run, and takes effect on the next session without a restart; a model you pick yourself in the composer for a session you start still applies to that session. A kind with no route of its own uses the Implementor's model. New workers use the saved route; running workers keep theirs.
+
+In a project session, select an agent in **Agents → Assignments**, then choose **Edit instructions**. Add your text under **Project supplement** and select **Save**. Expand **Prompt layers** to see the combined saved instructions. The supplement applies to that agent's next turn in the project and its managed worktrees.
 
 ## Automata
 
@@ -44,7 +48,7 @@ An artifact run works in its new folder; an Architect works in the project and g
 
 ## Details pane
 
-Tasks, Trajectory, Models and Radar show the selected item in a pane at the bottom of the panel: it starts collapsed to one header line with the item and its actions. Choosing an item, the chevron, a double-click on that line, or dragging its top edge opens it at the height you last expanded it to; the header stays pinned while only the body scrolls.
+Tasks, Trajectory, Agents and Radar show the selected item in a pane at the bottom of the panel: it starts collapsed to one header line with the item and its actions. Choosing an item, the chevron, a double-click on that line, or dragging its top edge opens it at the height you last expanded it to; the header stays pinned while only the body scrolls.
 
 ## Loading and connection
 
@@ -56,7 +60,9 @@ Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panel
 
 Run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
 
-To add instructions for one project, open a session in that project and go to **Settings → LAZERS → Agents**. Choose the **Native agent**, enter instructions in **Project supplement**, and select **Save**. **Effective saved instructions** shows the combined prompt. The supplement applies to the agent's next turn in that project, including its managed worktrees. In the session's Models panel, **Assignments → Configure this agent** opens the same settings.
+In **Projects**, open a project's **Verification** group and edit **Profile JSON** to set the Fallow analysis budget. Set `"fallowTimeoutMs": 1800000` for 30 minutes or `"fallowTimeoutMs": null` to run until completion or cancellation. Leave the field out to use the default for each Fallow operation. This budget includes WebAssembly startup.
+
+In the same profile, set `"installTimeoutMs": 1800000` to give each dependency install 30 minutes. Omit it or set it to `null` to let installs run until completion or cancellation. Task and plan checks can set their own inactivity or hard limits.
 
 Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 

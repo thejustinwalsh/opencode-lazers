@@ -40,8 +40,7 @@ function savedDraft(
 export function setupAgents(
   ctx: Ctx,
   selectedSession: () => Session | undefined = () => ctx.sessions.current(),
-  openModels?: (session: Session, agentID: string) => void,
-  focusAgent?: () => { sessionKey: string; agentID: string; nonce: string } | undefined,
+  focusAgent?: () => string | undefined,
   openAttempt?: (
     session: Session,
     target: { projectDirectory: string; projectID: string; taskID: string; attemptID: string },
@@ -72,7 +71,8 @@ export function setupAgents(
   return bindPlugin(() => {
     const [project, setProject] = createSignal<{ key: string; code: string; directory: string }>()
     const [agents, setAgents] = createSignal<Agent[]>([])
-    const [selected, setSelected] = createSignal("")
+    const [selectedAgent, setSelected] = createSignal("")
+    const selected = () => focusAgent?.() ?? selectedAgent()
     const [draft, setDraft] = createSignal<Draft>()
     const [error, setError] = createSignal("")
     let epoch = 0
@@ -105,7 +105,9 @@ export function setupAgents(
           if (generation !== readEpoch) return
           const [status, inventory] = await Promise.all([
             s.server.client.rpc(Projects).setupStatus({ sessionID: s.id }, options(directory)),
-            s.server.client.agent.list({ location: { directory } }, { signal: ctx.signal }),
+            focusAgent
+              ? { data: [] }
+              : s.server.client.agent.list({ location: { directory } }, { signal: ctx.signal }),
           ])
           if (generation !== readEpoch) return
           if (!status.ok) return setError(status.message)
@@ -158,16 +160,6 @@ export function setupAgents(
       draftVersion()
       setDraft(drafts.get(identity()))
     })
-    createEffect(() => {
-      const target = focusAgent?.()
-      const s = session()
-      if (
-        target &&
-        s?.key === target.sessionKey &&
-        agents().some((agent) => agent.id === target.agentID)
-      )
-        setSelected(target.agentID)
-    })
     const update = (text: string) => {
       const current = draft()
       if (!current) return
@@ -212,44 +204,27 @@ export function setupAgents(
       }
     }
     return (
-      <Ui.SettingsSection title="Agents">
+      <Ui.SettingsSection title="Project instructions">
         <Ui.SettingsRow
           title={`Project: ${project()?.code ?? "Select a session"}`}
-          description={project()?.directory ?? "Open a project session to configure agents."}
+          description={
+            project()?.directory ??
+            (session()?.location
+              ? "Resolving project…"
+              : "Open a project session to configure agents.")
+          }
         />
         <Show when={agents().length}>
-          <Ui.SettingsRow title="Native agent">
-            <Ui.Select
-              label="Native agent"
-              value={selected()}
-              options={agents().map((a) => ({ value: a.id, label: `${a.name} (${a.id})` }))}
-              onChange={setSelected}
-            />
-          </Ui.SettingsRow>
-          <Show when={Boolean(session()?.location && session() && selected() && openAttempt)}>
-            <AgentAttempts
-              ctx={ctx}
-              session={session()!}
-              agentID={selected()}
-              open={openAttempt!}
-            />
+          <Show when={!focusAgent}>
+            <Ui.SettingsRow title="Native agent">
+              <Ui.Select
+                label="Native agent"
+                value={selected()}
+                options={agents().map((a) => ({ value: a.id, label: `${a.name} (${a.id})` }))}
+                onChange={setSelected}
+              />
+            </Ui.SettingsRow>
           </Show>
-          <Ui.SettingsRow
-            title="Related views"
-            description="Models owns route configuration; Trajectory shows recorded attempts."
-          >
-            <div>
-              <Ui.Button
-                size="small"
-                onClick={() => {
-                  const s = session()
-                  if (s) openModels?.(s, selected())
-                }}
-              >
-                Models
-              </Ui.Button>
-            </div>
-          </Ui.SettingsRow>
           <Show when={agents().find((a) => a.id === selected())}>
             {(agent) => (
               <Ui.SettingsRow
@@ -277,28 +252,12 @@ export function setupAgents(
             )}
           </Show>
         </Show>
+        <Show when={Boolean(session()?.location && session() && selected() && openAttempt)}>
+          <AgentAttempts ctx={ctx} session={session()!} agentID={selected()} open={openAttempt!} />
+        </Show>
         <Show when={draft()}>
           {(value) => (
             <>
-              <Ui.SettingsRow
-                title="Packaged base"
-                description={
-                  <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
-                    {value().view.packagedBase ?? "None"}
-                  </pre>
-                }
-              />
-              <Ui.SettingsRow
-                title="Native system"
-                description={
-                  <div>
-                    <p>{value().view.nativeProvenance.description}</p>
-                    <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
-                      {value().view.nativeSystem ?? "None"}
-                    </pre>
-                  </div>
-                }
-              />
               <Ui.SettingsRow
                 title="Project supplement"
                 description={
@@ -324,14 +283,36 @@ export function setupAgents(
                   </Ui.Button>
                 </div>
               </Ui.SettingsRow>
-              <Ui.SettingsRow
-                title="Effective saved instructions"
-                description={
-                  <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
-                    {value().view.effectiveInstructions}
-                  </pre>
-                }
-              />
+              <details>
+                <summary>Prompt layers</summary>
+                <Ui.SettingsRow
+                  title="Packaged base"
+                  description={
+                    <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
+                      {value().view.packagedBase ?? "None"}
+                    </pre>
+                  }
+                />
+                <Ui.SettingsRow
+                  title="Native system"
+                  description={
+                    <div>
+                      <p>{value().view.nativeProvenance.description}</p>
+                      <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
+                        {value().view.nativeSystem ?? "None"}
+                      </pre>
+                    </div>
+                  }
+                />
+                <Ui.SettingsRow
+                  title="Effective saved instructions"
+                  description={
+                    <pre style={{ "white-space": "pre-wrap", "overflow-wrap": "anywhere" }}>
+                      {value().view.effectiveInstructions}
+                    </pre>
+                  }
+                />
+              </details>
             </>
           )}
         </Show>

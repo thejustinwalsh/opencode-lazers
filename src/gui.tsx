@@ -29,8 +29,6 @@ import { automataStores } from "./automata/panel-stores.ts"
 import type { TaskTrajectoryOpener, TaskTrajectoryRequest } from "./tasks/panel.tsx"
 import type { SessionRef } from "@opencode/plugin/gui"
 import { setupModelsPanel, modelsStores } from "./models/comparison-panel.tsx"
-import { modelsInitialPreference } from "./models/panel-shared.ts"
-import { resolvePanelProject } from "./panel-project.ts"
 import { setupTrajectoryPanel, trajectoryStores } from "./trajectory-panel/panel.tsx"
 import { setupRadarPanel, radarStores } from "./radar/panel.tsx"
 import { GENERATION_RESULT_CONTRACT_REVISION, LocalInference } from "./webgpu/rpc.ts"
@@ -51,9 +49,7 @@ import { nativeBusyStyles } from "./native-busy-styles.ts"
 import { budgetStores, setupBudget } from "./budget/gui.tsx"
 import { registerProjectSetup } from "./projects/setup-notice.tsx"
 import { setupProjects } from "./projects/gui.tsx"
-import { setupAgents } from "./agents/gui/section.tsx"
 import { setupCapacity } from "./settings/capacity.tsx"
-import { setupSettingsSelection } from "./settings/selection.tsx"
 import { setupRetention } from "./retention/gui.tsx"
 import { setupGambits } from "./gambits/gui.tsx"
 import { globalStores, withSessionStores } from "./session-stores.ts"
@@ -126,51 +122,7 @@ export default Plugin.define({
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
-    const settingsSelection = setupSettingsSelection(ctx)
-    const [agentFocus, setAgentFocus] = createSignal<{
-      sessionKey: string
-      agentID: string
-      nonce: string
-    }>()
-    let modelsNavigation = 0
-    const AgentsSection = setupAgents(
-      ctx,
-      settingsSelection.session,
-      (session, agentID) => {
-        if (!session.location) return
-        const request = ++modelsNavigation
-        void resolvePanelProject(
-          session.server.client,
-          session.location.directory,
-          ctx.signal,
-          session.id,
-        )
-          .then(({ project }) => {
-            if (request !== modelsNavigation || settingsSelection.session()?.key !== session.key)
-              return
-            ctx.stores.modelsView(session).update((draft) => {
-              draft.projects[project] = {
-                ...(draft.projects[project] ?? modelsInitialPreference),
-                tab: "assignments",
-                assignmentAgentID: agentID,
-              }
-            })
-            ctx.layout.open(`${ctx.id}:models`, session, { tab: "select" })
-          })
-          .catch(() => {
-            if (request === modelsNavigation && settingsSelection.session()?.key === session.key)
-              ctx.toast.show({ title: "Could not open agent assignment", variant: "error" })
-          })
-      },
-      agentFocus,
-      (session, target) => {
-        openTaskTrajectory(session, {
-          ...target,
-          reference: target.taskID,
-        })
-      },
-    )
-    const CapacitySection = setupCapacity(ctx, settingsSelection.session)
+    const CapacitySection = setupCapacity(ctx)
     const RetentionSection = setupRetention(ctx)
     const GambitsSection = setupGambits(ctx)
     registerProjectSetup(ctx)
@@ -228,11 +180,7 @@ export default Plugin.define({
     setupTaskPanel(ctx, openTaskTrajectory, undefined, openReview)
     const openPlanning = setupPlanningPanel(ctx)
     setupAutomataPanel(ctx, { openTask, openPlanning })
-    setupModelsPanel(ctx, openTaskTrajectory, (session, agentID) => {
-      settingsSelection.selectSession(session.key)
-      setAgentFocus({ sessionKey: session.key, agentID, nonce: crypto.randomUUID() })
-      ctx.layout.settings(pageID)
-    })
+    setupModelsPanel(ctx, openTaskTrajectory)
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })
     setupDashboard(ctx, { trajectory: openTaskTrajectory, review: openReview, plan: openPlanning })
@@ -251,8 +199,6 @@ export default Plugin.define({
           >
             <BudgetSection />
             <ProjectsSection />
-            <settingsSelection.Selector />
-            <AgentsSection />
             <CapacitySection />
             <RetentionSection />
             <GambitsSection />
@@ -629,8 +575,6 @@ export default Plugin.define({
           </Ui.SettingsSection>
           <BudgetSection />
           <ProjectsSection />
-          <settingsSelection.Selector />
-          <AgentsSection />
           <CapacitySection />
           <RetentionSection />
           <GambitsSection />

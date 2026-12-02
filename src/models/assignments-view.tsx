@@ -36,6 +36,8 @@ export function AssignmentsView(props: {
   header: JSX.Element
   sharedOnly?: boolean
   openAgentSettings?: (agentID: string) => void
+  instructionsOpen?: boolean
+  agentInstructions?: JSX.Element
 }) {
   const ctl = props.ctl
   const {
@@ -113,19 +115,6 @@ export function AssignmentsView(props: {
         skeleton="rows"
       />
       <Show when={assignStatus.showContent()}>
-        <Show
-          when={
-            props.openAgentSettings &&
-            !props.sharedOnly &&
-            assignmentPersona() &&
-            assignmentPersona() !== "lazers-planning" &&
-            assignmentNative()
-          }
-        >
-          <button type="button" onClick={() => props.openAgentSettings?.(assignmentPersona()!)}>
-            Configure this agent
-          </button>
-        </Show>
         <div
           class="lazers-models-assignment-rows"
           role="group"
@@ -310,6 +299,30 @@ export function AssignmentsView(props: {
             </p>
           </Show>
           <div class="lazers-models-assignment-fields">
+            <Show
+              when={
+                props.openAgentSettings &&
+                !props.sharedOnly &&
+                assignmentNative() &&
+                assignmentPersona() !== "lazers-planning" &&
+                assignmentPersona()
+              }
+            >
+              {(agentID) => (
+                <div class="lazers-models-form-row">
+                  <span>Project instructions</span>
+                  <Ui.Button
+                    size="small"
+                    variant="ghost-muted"
+                    aria-expanded={props.instructionsOpen}
+                    onClick={() => props.openAgentSettings?.(agentID())}
+                  >
+                    {props.instructionsOpen ? "Close editor" : "Edit instructions"}
+                  </Ui.Button>
+                </div>
+              )}
+            </Show>
+            <Show when={props.instructionsOpen}>{props.agentInstructions}</Show>
             <div class="lazers-models-form-row lazers-models-assignment-choice">
               <span>Model</span>
               <Ui.Button

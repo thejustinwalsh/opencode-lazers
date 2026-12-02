@@ -2,17 +2,14 @@ import type { ModelCandidate } from "./comparison-presentation.ts"
 import { routeIdentityKey } from "./model-groups.ts"
 import { EPOCH_ATTRIBUTION } from "./source-schema.ts"
 
-/**
- * Which public score ranks the catalog. Two families exist and their scales differ, so one basis
- * is chosen for the whole set, never mixed row by row:
- *
- *   Artificial Analysis Coding Index   from OpenRouter benchmark access (exact slug or name match)
- *   Epoch AI benchmark                 keyless; one coding benchmark, the best covered
- *
- * The basis with the larger coverage among the loaded models wins; a tie keeps the Coding Index.
- */
+/** One public benchmark defines a comparison, with a single scale across all models. */
 export type ScoreBasis =
-  | { source: "artificial-analysis"; label: "Coding index"; caption: string; benchmarkID: null }
+  | {
+      source: "artificial-analysis"
+      label: "Coding index" | "Engineering index"
+      caption: string
+      benchmarkID: null
+    }
   | {
       source: "epoch"
       /** e.g. "SWE-bench Verified (%)": the axis and column title. */
@@ -42,8 +39,12 @@ export const AA_BASIS: ScoreBasis = {
   benchmarkID: null,
 }
 
-type Route = { providerID: string; modelID: string }
-const routeKey = (route: Route) => `${route.providerID}\u0000${route.modelID}`
+const AA_ENGINEERING_BASIS: ScoreBasis = {
+  source: "artificial-analysis",
+  label: "Engineering index",
+  caption: "Artificial Analysis Engineering Index",
+  benchmarkID: null,
+}
 
 /** The route's best score on one Epoch benchmark, as a percent; the rows behind it. */
 export function epochScore(candidate: ModelCandidate, benchmarkID: string) {
@@ -57,6 +58,7 @@ export type ScoreChoice = {
   basis: ScoreBasis
   /** Routes with an Artificial Analysis score. */
   aaRoutes: number
+  aaBasis: ScoreBasis
   /** Routes with a score, per Epoch benchmark. */
   epochRoutes: Record<string, number>
 }
@@ -93,7 +95,8 @@ export function scoreOptions(
     basis: epochBasis(id, names.get(id) ?? id),
     routes,
   }))
-  if (choice.aaRoutes > 0) options.push({ key: "aa", basis: AA_BASIS, routes: choice.aaRoutes })
+  if (choice.aaRoutes > 0)
+    options.push({ key: "aa", basis: choice.aaBasis, routes: choice.aaRoutes })
   return options.toSorted((a, b) => b.routes - a.routes || a.key.localeCompare(b.key))
 }
 
@@ -104,7 +107,8 @@ export function chooseScoreBasis(
   /** Scored public-catalog models: counted with the loaded routes, once per model. */
   external: readonly ScoredListing[] = [],
 ): ScoreChoice {
-  const aa = new Set<string>()
+  const engineering = new Set<string>()
+  const coding = new Set<string>()
   const epoch = new Map<string, Set<string>>()
   for (const listing of external) {
     const key = routeIdentityKey(listing)
@@ -113,24 +117,25 @@ export function chooseScoreBasis(
   }
   for (const candidate of candidates) {
     const key = routeIdentityKey(candidate.identity)
-    if (
-      candidate.benchmarkCorrespondence.status === "exact" &&
-      candidate.externalBenchmark?.codingIndex != null
-    )
-      aa.add(key)
+    if (candidate.benchmarkCorrespondence.status === "exact") {
+      if (candidate.externalBenchmark?.engineeringIndex != null) engineering.add(key)
+      if (candidate.externalBenchmark?.codingIndex != null) coding.add(key)
+    }
     for (const row of candidate.publicBenchmarks ?? [])
       epoch.set(row.benchmarkID, (epoch.get(row.benchmarkID) ?? new Set()).add(key))
   }
   const epochRoutes = Object.fromEntries([...epoch].map(([id, keys]) => [id, keys.size]))
+  const aaBasis = engineering.size ? AA_ENGINEERING_BASIS : AA_BASIS
+  const aaRoutes = engineering.size || coding.size
   if (picked) {
-    if (picked === "aa" && aa.size > 0) return { basis: AA_BASIS, aaRoutes: aa.size, epochRoutes }
+    if (picked === "aa" && aaRoutes > 0) return { basis: aaBasis, aaBasis, aaRoutes, epochRoutes }
     if (epochRoutes[picked]) {
       const name =
         [
           ...candidates.flatMap((c) => c.publicBenchmarks ?? []),
           ...external.flatMap((l) => l.benchmarks),
         ].find((row) => row.benchmarkID === picked)?.benchmark ?? picked
-      return { basis: epochBasis(picked, name), aaRoutes: aa.size, epochRoutes }
+      return { basis: epochBasis(picked, name), aaBasis, aaRoutes, epochRoutes }
     }
   }
   const order = (id: string) => {
@@ -147,7 +152,7 @@ export function chooseScoreBasis(
     preferred && preferred[1] >= (ranked[0]?.[1] ?? 0) * PREFERRED_COVERAGE_SHARE
       ? preferred
       : ranked[0]
-  if (best && best[1] > aa.size) {
+  if (best && best[1] > aaRoutes) {
     const name =
       [
         ...candidates.flatMap((c) => c.publicBenchmarks ?? []),
@@ -160,11 +165,12 @@ export function chooseScoreBasis(
         caption: `${name} · ${EPOCH_ATTRIBUTION}`,
         benchmarkID: best[0],
       },
-      aaRoutes: aa.size,
+      aaBasis,
+      aaRoutes,
       epochRoutes,
     }
   }
-  return { basis: AA_BASIS, aaRoutes: aa.size, epochRoutes }
+  return { basis: aaBasis, aaBasis, aaRoutes, epochRoutes }
 }
 
 /** A route's score on the chosen basis: the value, and what it is called. */
@@ -180,14 +186,12 @@ export function scoreOn(candidate: ModelCandidate, basis: ScoreBasis) {
       : null
   }
   const external = candidate.externalBenchmark
-  if (
-    candidate.benchmarkCorrespondence.status !== "exact" ||
-    !external ||
-    external.codingIndex === null
-  )
-    return null
+  if (candidate.benchmarkCorrespondence.status !== "exact" || !external) return null
+  const value =
+    basis.label === "Engineering index" ? external.engineeringIndex : external.codingIndex
+  if (value == null) return null
   return {
-    value: external.codingIndex,
+    value,
     displayName: external.displayName,
     permaslug: external.modelPermaslug,
   }

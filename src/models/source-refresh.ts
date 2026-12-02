@@ -25,7 +25,7 @@ import { EPOCH_ATTRIBUTION } from "./source-schema.ts"
 
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 const OPENROUTER_BENCHMARKS_URL =
-  "https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=coding"
+  "https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=engineering"
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 /** The keyless public sources are larger files: models.dev is about 7 MB, the Epoch archive 2 MB. */
 const MAX_MODELS_DEV_BYTES = 24 * 1024 * 1024
@@ -328,7 +328,7 @@ function benchmarkRecords(payload: unknown): {
   const root = object(payload)
   const meta = object(root.meta)
   if (!Array.isArray(root.data) || root.data.length > 2_000) return malformed()
-  if (meta.source !== "artificial-analysis" || meta.task_type !== "coding") return malformed()
+  if (meta.source !== "artificial-analysis" || meta.task_type !== "engineering") return malformed()
   const records = root.data.map((value) => {
     const row = object(value)
     if (row.source !== "artificial-analysis") return malformed()
@@ -336,11 +336,12 @@ function benchmarkRecords(payload: unknown): {
     return {
       kind: "openrouter-benchmark" as const,
       source: "artificial-analysis" as const,
-      taskType: "coding" as const,
+      taskType: "engineering" as const,
       modelPermaslug: requiredText(row.model_permaslug),
       displayName: optionalText(row.display_name),
       effort: null,
-      codingIndex: optionalFinite(row.coding_index),
+      codingIndex: null,
+      engineeringIndex: optionalFinite(row.engineering_index),
       agenticIndex: optionalFinite(row.agentic_index),
       intelligenceIndex: optionalFinite(row.intelligence_index),
       prices: pricing
@@ -352,6 +353,8 @@ function benchmarkRecords(payload: unknown): {
         : null,
     }
   })
+  if (!records.some((record) => record.engineeringIndex !== null))
+    throw new SourceFailure("no-benchmark-scores")
   return {
     asOf: isoDate(meta.as_of),
     version: optionalText(meta.version, 128),
@@ -485,15 +488,16 @@ function httpFailure(status: number): SourceFailure {
 }
 
 /**
- * What is cached, and for how long. Model info (identity, names, context windows, tool support
- * and the public benchmark rows) changes slowly and is kept for a week. Prices move faster and
- * are refreshed hourly. A source's list response carries both, so one fetch serves a price
+ * What is cached, and for how long. Model info (identity, names, context windows, tool support)
+ * changes slowly and is kept for a week. Benchmark rows refresh daily. Prices refresh hourly.
+ * A source's list response carries both info and prices, so one fetch serves a price
  * refresh: it replaces the rates on the cached records, adds models it newly lists, and keeps
  * the rest, leaving the info time (`asOf`) alone. Only an info refresh replaces the records and
  * so drops models a source no longer lists.
  */
 export const PRICE_TTL_MS = 60 * 60 * 1000
 export const INFO_TTL_MS = 7 * 24 * 60 * 60 * 1000
+export const BENCHMARK_TTL_MS = 24 * 60 * 60 * 1000
 /** After a failed refresh, wait this long before trying that source again on its own. */
 const FAILED_RETRY_MS = 5 * 60 * 1000
 /** A refresh row still "refreshing" after this long belongs to a crashed process. */
@@ -501,7 +505,7 @@ const STALE_REFRESHING_MS = 2 * 60 * 1000
 
 export type RefreshKind = "info" | "prices"
 
-/** Sources with no prices of their own: rows only, kept a week. */
+/** Sources with no prices of their own: refresh their benchmark rows daily. */
 const INFO_ONLY_SOURCES: ReadonlySet<ModelEvidenceSource> = new Set([
   "openrouter-benchmarks",
   "epoch-benchmarks",
@@ -541,7 +545,8 @@ export function dueSources(
       continue
     const retrieved = status.latestRetrievedAt ? Date.parse(status.latestRetrievedAt) : Number.NaN
     const info = Date.parse(infoAt[status.source] ?? status.latestRetrievedAt ?? "")
-    if (!Number.isFinite(retrieved) || !Number.isFinite(info) || now - info >= INFO_TTL_MS)
+    const ttl = INFO_ONLY_SOURCES.has(status.source) ? BENCHMARK_TTL_MS : INFO_TTL_MS
+    if (!Number.isFinite(retrieved) || !Number.isFinite(info) || now - info >= ttl)
       due.set(status.source, "info")
     // Benchmark rows are info only; the model lists also carry prices.
     else if (!INFO_ONLY_SOURCES.has(status.source) && now - retrieved >= PRICE_TTL_MS)

@@ -130,8 +130,8 @@ async function probe() {
     const pane = find(".lazers-dashboard-feature:not([hidden])", companion)
     requireLayout(pane.offsetHeight >= 100, `Collapsed ${button.textContent} pane`)
     requireLayout(pane.childElementCount > 0, `Missing ${button.textContent} surface`)
-    if (button.textContent === "Models") {
-      const modelsTabs = find('[aria-label="Models views"]', pane)
+    if (button.textContent === "Agents") {
+      const modelsTabs = find('[aria-label="Agents views"]', pane)
       const assignments = find<HTMLButtonElement>('[role="tab"]:nth-child(2)', modelsTabs)
       assignments.click()
       requireLayout(assignments.getAttribute("aria-selected") === "true", "Assignments tab opens")

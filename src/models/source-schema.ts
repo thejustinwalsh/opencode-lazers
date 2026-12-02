@@ -16,7 +16,7 @@ export const MODEL_EVIDENCE_QUERIES = {
   "native-catalog": "OpenCode model.list for the current project location",
   "openrouter-models": "GET https://openrouter.ai/api/v1/models",
   "openrouter-benchmarks":
-    "GET https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=coding",
+    "GET https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=engineering",
   "models-dev": "GET https://models.dev/api.json",
   "epoch-benchmarks": "GET https://epoch.ai/data/benchmark_data.zip",
 } as const satisfies Record<ModelEvidenceSource, string>
@@ -25,7 +25,7 @@ export const MODEL_EVIDENCE_SOURCE_URLS = {
   "native-catalog": "https://opencode.ai/v2/docs/models/",
   "openrouter-models": "https://openrouter.ai/api/v1/models",
   "openrouter-benchmarks":
-    "https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=coding",
+    "https://openrouter.ai/api/v1/benchmarks?source=artificial-analysis&task_type=engineering",
   "models-dev": "https://models.dev/api.json",
   "epoch-benchmarks": "https://epoch.ai/data/benchmark_data.zip",
 } as const satisfies Record<ModelEvidenceSource, string>
@@ -111,11 +111,12 @@ export const OpenRouterModelEvidenceRecordSchema = z.strictObject({
 export const OpenRouterBenchmarkEvidenceRecordSchema = z.strictObject({
   kind: z.literal("openrouter-benchmark"),
   source: z.literal("artificial-analysis"),
-  taskType: z.literal("coding"),
+  taskType: z.enum(["coding", "engineering"]),
   modelPermaslug: BoundedText,
   displayName: NullableText,
   effort: NullableText,
   codingIndex: FiniteNonnegative.nullable(),
+  engineeringIndex: FiniteNonnegative.nullable().optional(),
   agenticIndex: FiniteNonnegative.nullable(),
   intelligenceIndex: FiniteNonnegative.nullable(),
   prices: z
@@ -283,6 +284,7 @@ export const ModelEvidenceErrorCodeSchema = z.enum([
   "server-error",
   "http-error",
   "malformed-response",
+  "no-benchmark-scores",
   "response-too-large",
   "timeout",
   "network-error",

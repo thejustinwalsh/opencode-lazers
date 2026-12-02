@@ -1,7 +1,8 @@
 import { bindPlugin } from "@opencode/plugin/gui"
 import type { PanelProps } from "@opencode/plugin/gui"
-import { Show } from "solid-js"
+import { createSignal, Show, type JSX } from "solid-js"
 import type { TaskTrajectoryOpener } from "../tasks/panel.tsx"
+import { setupAgents } from "../agents/gui/section.tsx"
 import { registerModelsPanel } from "./registration.ts"
 import { createModelsController } from "./models-controller.ts"
 import { createModelsSessionBinding } from "./models-session-binding.ts"
@@ -72,8 +73,8 @@ function PanelHeader(props: { ctl: ModelsController; sharedAssignmentsOnly?: boo
       }}
     >
       <div class="lazers-models-title-row">
-        <h2>Models</h2>
-        <div class="lazers-models-tabs" role="tablist" aria-label="Models views">
+        <h2>Agents</h2>
+        <div class="lazers-models-tabs" role="tablist" aria-label="Agents views">
           {tab("compare", "Compare")}
           {tab("assignments", "Assignments")}
         </div>
@@ -125,14 +126,28 @@ function PanelHeader(props: { ctl: ModelsController; sharedAssignmentsOnly?: boo
             )}
           </Show>
         </Show>
-        <Ui.IconButton
-          icon="refresh"
-          label="Refresh"
-          size="small"
-          disabled={!visible() || visible()?.sourceRefresh === "refreshing"}
-          busy={visible()?.sourceRefresh === "refreshing"}
-          onClick={refreshAll}
-        />
+        <Show
+          when={compare() && compareMode() === "benchmark"}
+          fallback={
+            <Ui.IconButton
+              icon="refresh"
+              label="Refresh"
+              size="small"
+              disabled={!visible() || visible()?.sourceRefresh === "refreshing"}
+              busy={visible()?.sourceRefresh === "refreshing"}
+              onClick={refreshAll}
+            />
+          }
+        >
+          <Ui.Button
+            size="small"
+            variant="ghost-muted"
+            disabled={!visible() || visible()?.sourceRefresh === "refreshing"}
+            onClick={refreshAll}
+          >
+            {visible()?.sourceRefresh === "refreshing" ? "Refreshing…" : "Refresh benchmarks"}
+          </Ui.Button>
+        </Show>
       </div>
       <Show when={compare()}>
         <div class="lazers-models-controls">
@@ -222,14 +237,29 @@ function SessionModelPanel(
   props: PanelProps & {
     ctx: ModelsContext
     openTrajectory: TaskTrajectoryOpener
-    openAgentSettings?: (session: PanelProps["session"], agentID: string) => void
   },
 ) {
   const ctl = createModelsController({ ctx: props.ctx, binding: createModelsSessionBinding(props) })
+  const [editingAgent, setEditingAgent] = createSignal<string>()
+  const AgentInstructions = setupAgents(
+    props.ctx,
+    () => props.session,
+    editingAgent,
+    (_session, target) =>
+      props.openTrajectory(props.session, { ...target, reference: target.taskID }),
+  )
+  const instructionsOpen = () =>
+    Boolean(editingAgent()) && ctl.assignmentNative() && editingAgent() === ctl.assignmentPersona()
   return (
     <ModelsSurface
       ctl={ctl}
-      openAgentSettings={(id) => props.openAgentSettings?.(props.session, id)}
+      openAgentSettings={(id) => setEditingAgent((previous) => (previous === id ? undefined : id))}
+      instructionsOpen={instructionsOpen()}
+      agentInstructions={
+        <Show when={instructionsOpen()}>
+          <AgentInstructions />
+        </Show>
+      }
     />
   )
 }
@@ -238,7 +268,6 @@ function SessionModelPanel(
 export function DashboardModelsPanel(
   props: DashboardModelsOptions & {
     ctx: Pick<ModelsContext, "ui" | "layout" | "dialogs">
-    openAgentSettings?: (agentID: string) => void
     sharedAssignmentsOnly?: boolean
   },
 ) {
@@ -247,19 +276,15 @@ export function DashboardModelsPanel(
     binding: createDashboardModelsBinding(props),
     sharedAssignmentsOnly: props.sharedAssignmentsOnly,
   })
-  return (
-    <ModelsSurface
-      ctl={ctl}
-      openAgentSettings={props.openAgentSettings}
-      sharedAssignmentsOnly={props.sharedAssignmentsOnly}
-    />
-  )
+  return <ModelsSurface ctl={ctl} sharedAssignmentsOnly={props.sharedAssignmentsOnly} />
 }
 
 /** The full Models composition; its host supplies a controller and navigation binding. */
 function ModelsSurface(props: {
   ctl: ModelsController
   openAgentSettings?: (agentID: string) => void
+  agentInstructions?: JSX.Element
+  instructionsOpen?: boolean
   sharedAssignmentsOnly?: boolean
 }) {
   const { refs, prefs } = props.ctl
@@ -280,6 +305,8 @@ function ModelsSurface(props: {
           ctl={props.ctl}
           header={header}
           openAgentSettings={props.openAgentSettings}
+          instructionsOpen={props.instructionsOpen}
+          agentInstructions={props.agentInstructions}
           sharedOnly={props.sharedAssignmentsOnly}
         />
       </Show>
@@ -287,27 +314,18 @@ function ModelsSurface(props: {
   )
 }
 
-export function setupModelsPanel(
-  ctx: ModelsContext,
-  openTrajectory: TaskTrajectoryOpener,
-  openAgentSettings?: (session: PanelProps["session"], agentID: string) => void,
-) {
+export function setupModelsPanel(ctx: ModelsContext, openTrajectory: TaskTrajectoryOpener) {
   const Ui = ctx.ui
   registerModelsPanel(
     ctx,
     css,
     bindPlugin((props: PanelProps) => (
-      <SessionModelPanel
-        {...props}
-        ctx={ctx}
-        openTrajectory={openTrajectory}
-        openAgentSettings={openAgentSettings}
-      />
+      <SessionModelPanel {...props} ctx={ctx} openTrajectory={openTrajectory} />
     )),
     () => (
       <div class="flex min-w-0 items-center gap-1.5">
         <Ui.Icon name="models" size="small" class="shrink-0" />
-        <span>Models</span>
+        <span>Agents</span>
       </div>
     ),
   )

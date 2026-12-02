@@ -114,6 +114,27 @@ function candidate(
 
 const openRouterRate = [{ minPromptTokens: null, prompt: "0.000002", completion: "0.000008" }]
 
+test("the Engineering Index and the retired Coding Index are never combined in one plot", () => {
+  const legacy = candidate("legacy", { openRouter: openRouterRate, codingIndex: 99 })
+  const current = candidate("current", { openRouter: openRouterRate, codingIndex: null })
+  current.externalBenchmark = {
+    ...current.externalBenchmark!,
+    taskType: "engineering",
+    engineeringIndex: 64,
+  }
+  const result = benchmarkBaseline({
+    candidates: [legacy, current],
+    observedRoutes: new Set(),
+    priceSources: ["openrouter"],
+    sourceDates: dates,
+    label: (_route, entry) => entry.candidateID,
+  })
+  expect(result.scoreBasis.label).toBe("Engineering index")
+  expect(result.points.map((point) => [point.route.modelID, point.benchmark.codingIndex])).toEqual([
+    ["current", 64],
+  ])
+})
+
 test("price follows the configured source order and skips sources without an applicable rate", () => {
   const both = candidate("both", {
     openRouter: openRouterRate,

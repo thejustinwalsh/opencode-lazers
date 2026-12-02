@@ -458,6 +458,8 @@ function retrievedLabel(value: string | null | undefined) {
 }
 
 export function sourceState(source: ModelSource) {
+  const emptyBenchmarks = source.refresh?.errorCode === "no-benchmark-scores"
+  if (emptyBenchmarks && !source.snapshot?.recordCount) return "Latest refresh returned no scores"
   if (source.storage === "missing-both-tables") return "No snapshot or refresh history"
   if (source.storage === "missing-snapshot-table") return "No snapshot storage"
   if (source.snapshotState === "missing-table") return "No snapshot storage"
@@ -493,11 +495,13 @@ export function sourceState(source: ModelSource) {
       ? `refresh failed ${clock(source.refresh.completedAt)} · using ${day(source.snapshot.retrievedAt)} data`
       : undefined
   return joinSegments([
-    `${source.snapshot.recordCount.toLocaleString()} records`,
+    source.snapshot.recordCount === 0 && !isList
+      ? "No benchmark scores in this snapshot"
+      : `${source.snapshot.recordCount.toLocaleString()} records`,
     // CC BY 4.0 requires the source and authors wherever the data is shown.
     source.source === "epoch-benchmarks" ? EPOCH_ATTRIBUTION : undefined,
     ...times,
-    failed,
+    emptyBenchmarks ? "Latest refresh returned no scores · using cached data" : failed,
   ])
 }
 

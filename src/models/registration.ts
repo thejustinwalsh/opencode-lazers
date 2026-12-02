@@ -1,7 +1,7 @@
 import { Command, MenuItem, Panel, Style } from "@opencode/plugin/gui"
 import type { Context, Panel as PanelDefinition, PanelTab } from "@opencode/plugin/gui"
 
-/** Register the optional Models tab, slash command, and native panel-menu entry. */
+/** Register the optional Agents tab, slash commands, and native panel-menu entry. */
 export function registerModelsPanel(
   ctx: Pick<Context, "id" | "sessions" | "layout" | "add">,
   css: string,
@@ -10,7 +10,7 @@ export function registerModelsPanel(
 ) {
   const tab = {
     id: "models",
-    title: "Models",
+    title: "Agents",
     closable: "hover" as const,
     label,
   }
@@ -26,8 +26,15 @@ export function registerModelsPanel(
     render,
   })
   ctx.add(Command, {
+    id: "lz-agents",
+    title: "Open LAZERS Agents",
+    section: "session",
+    slash: { name: "lz-agents" },
+    run: open,
+  })
+  ctx.add(Command, {
     id: "lz-models",
-    title: "Open LAZERS models comparison",
+    title: "Open LAZERS Agents (legacy shortcut)",
     section: "session",
     slash: { name: "lz-models" },
     run: open,
@@ -35,7 +42,7 @@ export function registerModelsPanel(
   ctx.add(MenuItem, {
     id: "models.open",
     menu: "session.panel",
-    title: "Models",
+    title: "Agents",
     icon: "models",
     order: 70,
     run: open,

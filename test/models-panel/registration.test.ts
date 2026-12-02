@@ -47,17 +47,20 @@ test("Models registration opens a closable optional panel from /lz-models and th
     expect(panel.id).toBe("models")
     expect(panel.list({ open: [] })).toEqual([])
     expect(panel.list({ open: ["models"] })).toMatchObject([
-      { id: "models", title: "Models", closable: "hover" },
+      { id: "models", title: "Agents", closable: "hover" },
     ])
     expect(panel.list({ open: [] })).toEqual([])
     expect(typeof panel.render).toBe("function")
 
-    const command = find(Command)!
-    expect(command.id).toBe("lz-models")
-    expect(command.slash).toEqual({ name: "lz-models" })
-    ;(command.run as () => void)()
+    const commands = additions.filter((item) => item.token === Command).map((item) => item.value)
+    expect(commands.map((command) => command.slash)).toEqual([
+      { name: "lz-agents" },
+      { name: "lz-models" },
+    ])
+    for (const command of commands) (command.run as () => void)()
     ;(find(MenuItem)!.run as () => void)()
     expect(opened).toEqual([
+      ["lazers:models", session, { tab: "select" }],
       ["lazers:models", session, { tab: "select" }],
       ["lazers:models", session, { tab: "select" }],
     ])

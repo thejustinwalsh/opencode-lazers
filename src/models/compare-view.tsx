@@ -97,8 +97,8 @@ export function BenchmarkEmptyState(props: {
     <div class="lazers-models-empty-state">
       <h3>No benchmark source reachable</h3>
       <p>
-        Public coding scores load from Epoch AI, which needs no key, and from OpenRouter when it is
-        connected in OpenCode. Neither has answered yet: retry, or check the network.
+        Public benchmark scores load from Epoch AI, which needs no key, and from OpenRouter when it
+        is connected in OpenCode. Neither has answered yet: retry, or check the network.
       </p>
       <div>
         <Ui.Button size="small" onClick={props.onOpenSettings}>
@@ -263,6 +263,7 @@ function CompareTop(props: { ctl: ModelsController }) {
     benchmarkNeedsOpenRouter,
     benchmarkPoints,
     benchmarkPriceSourceLabel,
+    comparisonSource,
     catalogLoadingLine,
     compareMode,
     decisionChartReferences,
@@ -338,6 +339,13 @@ function CompareTop(props: { ctl: ModelsController }) {
               <ProjectedPlot ctl={ctl} />
             </Show>
             <Show when={compareMode() === "benchmark"}>
+              <Show when={comparisonSource("openrouter-benchmarks")}>
+                {(source) => (
+                  <p class="lazers-models-benchmark-coverage">
+                    OpenRouter benchmarks · {sourceState(source())}
+                  </p>
+                )}
+              </Show>
               <Show
                 when={!benchmarkNeedsOpenRouter()}
                 fallback={

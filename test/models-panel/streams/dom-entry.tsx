@@ -7,6 +7,7 @@ import { createUi } from "../../../website/demo/src/ui.tsx"
 import type { ModelsContext } from "../../../src/models/panel-shared.ts"
 import type { OperatorTarget } from "../../../src/projects/operator-contract.ts"
 import { modelsInitialPreference, type ModelsPreference } from "../../../src/models/panel-shared.ts"
+import { Projects } from "../../../src/projects/contract.ts"
 import { Models } from "../../../src/models/contract.ts"
 import { Streams } from "../../../src/streams/contract.ts"
 import { frameSize, writeFrame, type Columns } from "../../../src/streams/frame.ts"
@@ -259,7 +260,7 @@ export function harness(
   const sourceCalls: { method: string; input: Record<string, unknown> }[] = []
   /** What the panel handed its trajectory opener. */
   const trajectories: { session: unknown; target: Record<string, unknown> }[] = []
-  const agentSettings: { session: unknown; agentID: string }[] = []
+  const agentSettings: { sessionID: string; agentID: string; instructions: string }[] = []
   const known = new Map<string, OpenRecord>()
   let emit: ((type: string, data: unknown) => void) | undefined
   let heldFrames = 0
@@ -275,6 +276,31 @@ export function harness(
       ? { configurePriceSources: options.configurePriceSources }
       : {}),
   })
+  let supplement = "Existing project instructions"
+  let revision = 1
+  const instructionView = (agentID: string) => ({
+    projectKey: "models-fixture",
+    agentID,
+    revision,
+    packagedBase: null,
+    nativeSystem: null,
+    nativeProvenance: { kind: "none", description: "No native instructions" },
+    supplement,
+    effectiveInstructions: supplement,
+  })
+  table[Projects.id] = {
+    setupStatus: () => ({ ok: true, key: "models-fixture", code: "MOD" }),
+    agentInstructions: ({ agentID }: { agentID: string }) => ({
+      ok: true,
+      view: instructionView(agentID),
+    }),
+    setAgentInstructions: (input: (typeof agentSettings)[number]) => {
+      agentSettings.push(input)
+      supplement = input.instructions
+      revision++
+      return { ok: true, view: instructionView(input.agentID) }
+    },
+  } as never
   const inner = table[Streams.id] as unknown as Record<
     string,
     (input: never) => { seq: number; data: string }
@@ -363,14 +389,10 @@ export function harness(
     tabTitle: "Models",
     project: PROJECT,
     setup: (ctx, host) =>
-      setupModelsPanel(
-        ctx as never,
-        (session, target) => {
-          trajectories.push({ session, target: structuredClone(target) as never })
-          host.openPanel("trajectory")
-        },
-        (session, agentID) => agentSettings.push({ session, agentID }),
-      ),
+      setupModelsPanel(ctx as never, (session, target) => {
+        trajectories.push({ session, target: structuredClone(target) as never })
+        host.openPanel("trajectory")
+      }),
     rpc: () => table,
     changed: (_data, send) => {
       emit = send

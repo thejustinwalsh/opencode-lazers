@@ -451,7 +451,7 @@ function benchmarkFrontier(points: readonly BenchmarkBaselinePoint[]): Benchmark
 function benchmarkFrontierText(frontier: readonly BenchmarkBaselinePoint[]) {
   return frontier.length === 0
     ? ""
-    : ` Benchmark frontier, lowest list price for each higher Coding Index: ${frontier.map((point) => boundedModelLabel(point.label)).join(", ")}.`
+    : ` Benchmark frontier, lowest list price for each higher benchmark score: ${frontier.map((point) => boundedModelLabel(point.label)).join(", ")}.`
 }
 
 function benchmarkDescription(points: readonly BenchmarkBaselinePoint[]) {

@@ -230,24 +230,38 @@ test("an observation-only Models scope refreshes views without reporting a write
 
 test("agent assignment preference selects the exact native agent and returns its identity", async () => {
   const { host, root } = mount({
-    preferences: { tab: "assignments", assignmentAgentID: "auditor" },
+    preferences: { tab: "assignments", assignmentAgentID: "auditor", open: true },
   })
   await until(
     () => root.querySelector('[data-agent="auditor"]')?.getAttribute("aria-pressed") === "true",
     "requested agent assignment",
   )
   const button = [...root.querySelectorAll("button")].find(
-    (item) => item.textContent === "Configure this agent",
+    (item) => item.textContent === "Edit instructions",
   )
   expect(button).toBeDefined()
   click(button!)
-  expect(host.agentSettings[0]?.agentID).toBe("auditor")
+  const editor = () =>
+    root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Project supplement"]')
+  await until(() => editor()?.value === "Existing project instructions", "Auditor instructions")
+  editor()!.value = "Audit the canonical project"
+  editor()!.dispatchEvent(new dom.Event("input", { bubbles: true }) as never)
+  const save = [...root.querySelectorAll('section[aria-label="Project instructions"] button')].find(
+    (item) => item.textContent === "Save",
+  )
+  click(save!)
+  await until(() => host.agentSettings.length === 1, "Auditor instructions saved")
+  expect(host.agentSettings[0]).toMatchObject({
+    agentID: "auditor",
+    sessionID: "ses-demo",
+    instructions: "Audit the canonical project",
+  })
   expect(host.lastOpen("models.assignments")?.filter.agentID).toBe("auditor")
 })
 
 test("a selected custom native worker opens its assignment instead of a default persona", async () => {
   const { host, root } = mount({
-    preferences: { tab: "assignments", assignmentAgentID: "custom-worker" },
+    preferences: { tab: "assignments", assignmentAgentID: "custom-worker", open: true },
   })
   await until(
     () =>
@@ -256,10 +270,13 @@ test("a selected custom native worker opens its assignment instead of a default 
   )
   expect(host.lastOpen("models.assignments")?.filter.agentID).toBe("custom-worker")
   const button = [...root.querySelectorAll("button")].find(
-    (item) => item.textContent === "Configure this agent",
+    (item) => item.textContent === "Edit instructions",
   )
   click(button!)
-  expect(host.agentSettings[0]?.agentID).toBe("custom-worker")
+  await until(
+    () => Boolean(root.querySelector('textarea[aria-label="Project supplement"]')),
+    "custom worker instructions",
+  )
 })
 
 test("a native worker named ui does not select the UI persona", async () => {
@@ -596,6 +613,18 @@ test("benchmark: points come from models.benchmark, left-off models are named", 
   expect(text(root)).toContain("Muse Ember \u00b7 no price in any configured source")
   expect(text(root)).toContain("Artificial Analysis Coding Index")
   expect(text(root)).not.toMatch(/unknown/i)
+  const refresh = [...root.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "Refresh benchmarks",
+  )
+  expect(refresh).toBeDefined()
+  click(refresh!)
+  await until(
+    () =>
+      host.sourceCalls.some(
+        (call) => call.method === "refreshSources" && call.input.force === true,
+      ),
+    "the forced benchmark refresh",
+  )
 
   // Back on Your runs the plot is the task outcomes again.
   click(root.querySelector("[data-segment=observed]")!)

@@ -357,7 +357,7 @@ export function registerModelsServer(
     }
   }
   /**
-   * Fetch the sources past their staleness rule (`dueSources`: prices hourly, model info weekly,
+   * Fetch the sources past their staleness rule (hourly prices, daily benchmarks, weekly model info,
    * a failed source again after 5 minutes), once at a time. Unforced, it starts the fetch and
    * returns; forced (the header button), it waits for it. A failed fetch records its error code
    * on the source's refresh row, which the panel shows.

@@ -35,7 +35,7 @@ export type BenchmarkPrice = {
 }
 
 export type BenchmarkScores = {
-  /** What the score is called; the Coding Index unless an Epoch benchmark ranks the set. */
+  /** The name of the metric used to rank the comparison. */
   scoreName?: string
   /** Where the score is from, with attribution; the Artificial Analysis line when absent. */
   scoreCaption?: string
@@ -80,7 +80,7 @@ export type BenchmarkBaseline = {
   /** Loaded catalog routes whose benchmark match is ambiguous (several rows). */
   ambiguousRoutes: number
   priceSources: ModelPriceSource[]
-  /** Which public score the points carry: the Coding Index, or one Epoch benchmark. */
+  /** Which public score the points carry. */
   scoreBasis: ScoreBasis
 }
 
@@ -186,9 +186,11 @@ export function benchmarkBaseline(input: {
       modelID: representative.identity.modelID,
     }
     const scores: BenchmarkScores = {
+      scoreName: basis.label,
+      scoreCaption: basis.caption,
       displayName: benchmark.displayName,
       modelPermaslug: benchmark.modelPermaslug,
-      codingIndex: benchmark.codingIndex,
+      codingIndex: scoreOn(representative, basis)?.value ?? null,
       agenticIndex: benchmark.agenticIndex,
       intelligenceIndex: benchmark.intelligenceIndex,
     }

@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  BENCHMARK_TTL_MS,
   INFO_TTL_MS,
   ModelEvidenceRefresher,
   PRICE_TTL_MS,
@@ -22,7 +23,7 @@ const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures",
 type Listing = Array<{ id: string; name: string; prompt: string; completion: string }>
 
 /** A fetcher whose responses can be changed between refreshes; counts every request. */
-function harness(options: { failModels?: () => boolean } = {}) {
+function harness(options: { failModels?: () => boolean; emptyBenchmarks?: () => boolean } = {}) {
   const state = {
     models: [
       { id: "acme/alpha", name: "Alpha", prompt: "0.000002", completion: "0.000008" },
@@ -57,22 +58,25 @@ function harness(options: { failModels?: () => boolean } = {}) {
     if (url.includes("benchmarks"))
       return new Response(
         JSON.stringify({
-          data: [
-            {
-              source: "artificial-analysis",
-              model_permaslug: "acme/alpha",
-              display_name: "Alpha",
-              coding_index: 50,
-              agentic_index: null,
-              intelligence_index: null,
-              pricing: null,
-            },
-          ],
+          data: options.emptyBenchmarks?.()
+            ? []
+            : [
+                {
+                  source: "artificial-analysis",
+                  model_permaslug: "acme/alpha",
+                  display_name: "Alpha",
+                  coding_index: null,
+                  engineering_index: 50,
+                  agentic_index: null,
+                  intelligence_index: null,
+                  pricing: null,
+                },
+              ],
           meta: {
             as_of: "2026-11-02T12:00:00.000Z",
             version: "v1",
             source: "artificial-analysis",
-            task_type: "coding",
+            task_type: "engineering",
           },
         }),
       )
@@ -146,7 +150,7 @@ test("a cold start with a stored snapshot makes zero fetches and serves the full
   }
 })
 
-test("prices are due after an hour, benchmark rows and model info only after a week", async () => {
+test("prices refresh hourly, benchmarks daily, and model info weekly", async () => {
   const { store } = await seeded()
   try {
     const refresher = new ModelEvidenceRefresher(harness().native, store, harness().fetcher)
@@ -160,6 +164,10 @@ test("prices are due after an hour, benchmark rows and model info only after a w
         ["models-dev", "prices"],
       ]),
     )
+    const afterDay = refresher.due(false, now + BENCHMARK_TTL_MS + 1000)
+    expect(afterDay.get("openrouter-models")).toBe("prices")
+    expect(afterDay.get("openrouter-benchmarks")).toBe("info")
+    expect(afterDay.get("epoch-benchmarks")).toBe("info")
     expect(refresher.due(false, now + INFO_TTL_MS + 1000)).toEqual(
       new Map([
         ["native-catalog", "info"],
@@ -179,6 +187,28 @@ test("prices are due after an hour, benchmark rows and model info only after a w
         ["epoch-benchmarks", "info"],
       ]),
     )
+  } finally {
+    store.close()
+  }
+})
+
+test("an empty OpenRouter refresh retains the last available coding scores", async () => {
+  let empty = false
+  const { store, native, fetcher } = await seeded({ emptyBenchmarks: () => empty })
+  try {
+    const before = store.latestSnapshot("openrouter-benchmarks")
+    expect(before?.records).toHaveLength(1)
+    empty = true
+    const refresher = new ModelEvidenceRefresher(native, store, fetcher)
+    const result = await refresher.refresh(signal(), new Map([["openrouter-benchmarks", "info"]]))
+    expect(
+      result.sources.find((source) => source.source === "openrouter-benchmarks"),
+    ).toMatchObject({
+      state: "failed",
+      errorCode: "no-benchmark-scores",
+      latestSnapshotID: before?.snapshotID,
+    })
+    expect(store.latestSnapshot("openrouter-benchmarks")?.records).toHaveLength(1)
   } finally {
     store.close()
   }

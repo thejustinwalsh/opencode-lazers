@@ -328,7 +328,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       "Tasks suspends outside its tab",
       () => ![...actual.values()].includes("tasks.schedule"),
     )
-    named("Models")!.click()
+    named("Agents")!.click()
     await until("Models uses operator streams", () =>
       [...seen].some((source) => source.startsWith("models.")),
     )
@@ -347,7 +347,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       taskOwner.projectDirectory,
     )
     launcher.open()
-    await until("restored Models tab", () => selectedTab("Models"))
+    await until("restored Models tab", () => selectedTab("Agents"))
     expect(split()?.getAttribute("aria-valuenow")).toBe(savedSplit)
     expect(collapse()).toBeNull()
     expect(container.querySelector('button[aria-label="Expand details"]')).not.toBeNull()
@@ -356,7 +356,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     )[1]!
     scopePicker.value = origin.key
     scopePicker.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
-    await until("Models stays selected when Scope changes", () => selectedTab("Models"))
+    await until("Models stays selected when Scope changes", () => selectedTab("Agents"))
     named("Automata")!.click()
     const watch = () =>
       [...container.querySelectorAll<HTMLButtonElement>(".lz-automata-row")].find((button) =>
@@ -430,7 +430,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     reopenedScope.value = ""
     reopenedScope.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
     await until("Tasks stays selected when returning to all projects", () => selectedTab("Tasks"))
-    named("Models")!.click()
+    named("Agents")!.click()
     await until("active leases on the endpoint to retire", () => actual.size > 0)
     holdNextTaskOpen = true
     named("Tasks")!.click()
