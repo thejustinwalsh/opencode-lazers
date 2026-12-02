@@ -1,7 +1,6 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { z } from "zod"
-import { activeProfile } from "./projects/profile-store.ts"
 import { Tool } from "@opencode/schema/tool"
 import { TaskRepository } from "./storage.ts"
 import {
@@ -486,10 +485,7 @@ export function registerTaskTools(
                     })
                   if (outputFormat === "structured")
                     return { content: JSON.stringify(detail), output: detail }
-                  let instructions = taskInstructions(
-                    detail,
-                    activeProfile(repository, repository.projectDirectory),
-                  )
+                  let instructions = taskInstructions(detail)
                   if (detail.status === "found") {
                     const taskText = instructions
                     // One orientation map per plan, captured when the plan was submitted, so every

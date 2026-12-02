@@ -44,6 +44,15 @@ export const IntegrationReviewCheckSchema = z.object({
   scope: z.enum(["task", "combined"]),
   taskID: z.uuid().nullable(),
   command: z.string().min(1),
+  runtimeReceipt: z
+    .object({
+      source: z.enum(["task", "combined", "adoption", "retained"]),
+      checkID: CheckID,
+      runID: z.string().min(1),
+      startedAt: z.number(),
+      endedAt: z.number(),
+    })
+    .optional(),
 })
 export type IntegrationReviewCheck = z.infer<typeof IntegrationReviewCheckSchema>
 

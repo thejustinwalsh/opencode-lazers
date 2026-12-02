@@ -39,7 +39,9 @@ const verificationCheckIdentity = (check: unknown): unknown =>
 export const sameVerificationCheckIdentity = (left: unknown, right: unknown): boolean =>
   fingerprint(verificationCheckIdentity(left)) === fingerprint(verificationCheckIdentity(right))
 
-export function actualCheckResultFromEffect(effect: EffectRow): RunnerCheckReceipt | undefined {
+export function actualCheckResultFromEffect(
+  effect: Pick<EffectRow, "receipt">,
+): RunnerCheckReceipt | undefined {
   if (!effect.receipt) return undefined
   try {
     const envelope: unknown = JSON.parse(effect.receipt)

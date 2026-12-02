@@ -61,3 +61,34 @@ test("the integration runbook's registered control sequence can stage through la
   )
   expect(landed).toMatchObject({ status: "cleanup-requested" })
 })
+
+test("Auditor completes unchanged review using the runtime result without executing again", async () => {
+  const f = fixture({
+    commit: true,
+    auditorUseRuntimeReceipts: true,
+    taskFiles: [{ name: "checkout", path: "checkout.ts" }],
+  })
+  await runPlan(f)
+  await drive(f.runtime)
+  const plan = f.store.plan(f.receipt.planID)!
+  const control = await registeredIntegrationReview(f.runtime)
+  const stage = (await control.execute({
+    requestID: "runtime-receipts-stage",
+    action: "stage",
+    planID: plan.id,
+    artifact: plan.artifact!,
+    targetBranch: "main",
+    reason: "Review the exact verified candidate",
+  })) as { review: { id: string; checks: { runtimeReceipt?: unknown }[] } }
+  expect(stage.review.checks.length).toBeGreaterThan(0)
+  expect(stage.review.checks.every((check) => check.runtimeReceipt)).toBe(true)
+  await control.execute({
+    requestID: "runtime-receipts-start",
+    action: "start",
+    reviewID: stage.review.id,
+  })
+  await f.runtime.tick()
+  expect(await control.execute({ action: "inspect", reviewID: stage.review.id })).toMatchObject({
+    review: { state: "reported", problems: [], report: { checks: [], coverage: { selected: [] } } },
+  })
+})

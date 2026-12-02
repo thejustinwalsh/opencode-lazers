@@ -196,6 +196,7 @@ export function fixture(
     fallowConfig?: "none"
     fallowReviewRun?: FallowReview
     fallowPlanReviewRun?: FallowReview
+    auditorUseRuntimeReceipts?: boolean
     auditorReportRun?: AuditorReport
     takeover?: { handoffWindowMs: number; stopWaitMs: number; pollMs: number }
     workerSpendCeilingTokens?: number
@@ -510,17 +511,19 @@ export function fixture(
         session.directory = input.directory
       }
       events.push(`prompt-auditor:${input.id}`)
-      const checks = review.checks.map((check) => {
-        const result = spawnSync("sh", ["-c", check.command], {
-          cwd: input.directory,
-          encoding: "utf8",
+      const checks = review.checks
+        .filter((check) => !options.auditorUseRuntimeReceipts || !check.runtimeReceipt)
+        .map((check) => {
+          const result = spawnSync("sh", ["-c", check.command], {
+            cwd: input.directory,
+            encoding: "utf8",
+          })
+          return {
+            id: check.id,
+            exitCode: result.status ?? 1,
+            evidence: `${result.stdout}${result.stderr}`.trim() || "No output.",
+          }
         })
-        return {
-          id: check.id,
-          exitCode: result.status ?? 1,
-          evidence: `${result.stdout}${result.stderr}`.trim() || "No output.",
-        }
-      })
       session.messages.push({ id: input.id, text: input.text, type: "user" })
       session.turn = { inputID: input.id, state: "pending" }
       session.busy = true

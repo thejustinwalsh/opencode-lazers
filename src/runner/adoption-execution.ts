@@ -135,6 +135,17 @@ export class AdoptionExecution {
         state,
         planVersionChanged: changed === 1,
       })
+      if (state === "held" && reason.startsWith("Adoption profile setup failed"))
+        this.runtime.outcome(
+          plan.id,
+          {
+            status: "blocked",
+            taskID: current.task_id,
+            reason,
+            allowedActions: ["adopt-descendant", "cancel"],
+          },
+          true,
+        )
     })
   }
 
@@ -526,6 +537,7 @@ export class AdoptionExecution {
     fence: number,
     pinnedProfile?: RetainedCheckProfile,
     pinnedProfileRevisionID?: number,
+    reusable?: ReadonlyMap<string, RunnerCheckReceipt>,
   ): Promise<RunnerCheckReceipt[] | undefined> {
     const receipts: RunnerCheckReceipt[] = []
     for (const check of checks) {
@@ -646,6 +658,20 @@ export class AdoptionExecution {
         fence: { owner: this.runtime.owner, value: fence },
       })
       if (!this.adoptionIsLive(adoption.id)) return undefined
+      const source = reusable?.get(check.id)
+      if (source) {
+        const receipt: RunnerCheckReceipt = {
+          ...source,
+          id: check.id,
+          reusedFrom: { phase: "task", checkID: source.id },
+        }
+        this.runtime.store.completeAdoptionCheck(adoption.id, phase, check.id, receipt, {
+          owner: this.runtime.owner,
+          value: fence,
+        })
+        receipts.push(receipt)
+        continue
+      }
       try {
         const activityIdentity = {
           adoptionID: adoption.id,
@@ -730,8 +756,26 @@ export class AdoptionExecution {
     checks: TaskProposal["verification"],
     artifact: string,
     fence: number,
+    taskPhase?: { workspace: string; receipts: RunnerCheckReceipt[] },
   ) {
-    const workspace = await this.ensureAdoptionWorkspace(plan, adoption, phase, artifact, fence)
+    // Use the same prepared checkout when every combined command already ran on this commit.
+    // A phase that needs another command keeps its own workspace and dependency setup.
+    const reusable = new Map<string, RunnerCheckReceipt>()
+    if (
+      taskPhase &&
+      artifact === adoption.descendant_commit &&
+      (!adoption.combined_workspace || adoption.combined_workspace === taskPhase.workspace)
+    ) {
+      for (const check of checks) {
+        const source = taskPhase.receipts.find((receipt) => receipt.command === check.command)
+        if (source) reusable.set(check.id, source)
+      }
+    }
+    const reuseTask = taskPhase && checks.length > 0 && reusable.size === checks.length
+    if (!reuseTask) reusable.clear()
+    const workspace = reuseTask
+      ? taskPhase.workspace
+      : await this.ensureAdoptionWorkspace(plan, adoption, phase, artifact, fence)
     if (!workspace || !this.adoptionIsLive(adoption.id)) return undefined
     const setup = await this.prepareAdoptionProfile(
       plan,
@@ -742,6 +786,11 @@ export class AdoptionExecution {
       fence,
     )
     if (!setup || !this.adoptionIsLive(adoption.id)) return undefined
+    if (reuseTask && !adoption.combined_workspace)
+      this.runtime.store.setAdoptionWorkspace(adoption.id, "combined", workspace, {
+        owner: this.runtime.owner,
+        value: fence,
+      })
     this.runtime.store.setAdoptionState(adoption.id, `${phase}-checks`, null, {
       owner: this.runtime.owner,
       value: fence,
@@ -758,6 +807,7 @@ export class AdoptionExecution {
       fence,
       setup.profile,
       setup.revisionID,
+      reusable,
     )
     return receipts ? { workspace, receipts } : undefined
   }
@@ -815,6 +865,7 @@ export class AdoptionExecution {
       context.input.verification,
       adoption.combined_artifact,
       fence,
+      taskPhase,
     )
     if (!combinedPhase || !this.adoptionIsLive(adoption.id)) return
     const { workspace: combinedWorkspace, receipts: combinedReceipts } = combinedPhase

@@ -219,7 +219,11 @@ function failSetup(input: SetupInput, effect: EffectRow, error: unknown, fence: 
         error: message,
       })
   })
-  input.hold(`Adoption profile setup failed (${input.phase}): ${message}`, "pending", fence)
+  input.hold(
+    `Adoption profile setup failed (${input.phase}): ${message}. Fix the setup cause and retry adopt-descendant.`,
+    "held",
+    fence,
+  )
 }
 
 export async function prepareAdoptionProfile(
@@ -245,6 +249,17 @@ export async function prepareAdoptionProfile(
       input.fence,
     )
     return undefined
+  }
+  if (prior?.state === "failed" && prior.receipt) {
+    const failure = JSON.parse(prior.receipt) as { installed?: boolean; error?: string }
+    if (failure.installed === false) {
+      input.hold(
+        `Adoption profile setup failed (${input.phase}): ${failure.error ?? "Install failed"}. Fix the setup cause and retry adopt-descendant.`,
+        "held",
+        input.fence,
+      )
+      return undefined
+    }
   }
   if (!profile?.installs.length) return { profile, revisionID }
   const descriptor = setupDescriptor(input, profile, revisionID)

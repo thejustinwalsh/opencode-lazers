@@ -3,8 +3,6 @@ import { validProposal } from "../../test/proposal.ts"
 import { GetOutput } from "./contract.ts"
 import { taskInstructions } from "./instructions.ts"
 import { TaskAdviceRecord } from "./advice.ts"
-import { parseProfile } from "../projects/profile.ts"
-import type { ActiveProfile } from "../projects/profile-store.ts"
 import { effectiveScopeModel } from "../runner/scope-narrowing/model.ts"
 import { classifyChange } from "../runner/scope.ts"
 
@@ -101,7 +99,7 @@ test("task instructions preserve goal, acceptance, boundaries, guidance, verific
   expect(instructions).toContain("## Implementation guidance (advisory)")
   expect(instructions).toContain("keep advice advisory")
   expect(instructions).toContain(
-    "## Verification\n- tests: bun test (inactivity allowance: none unless the project sets one; hard backstop: none unless the project sets one)",
+    "## Runtime acceptance checks\n- tests: bun test (inactivity allowance: none unless the project sets one; hard backstop: none unless the project sets one)",
   )
   expect(instructions).toContain("## Context references\n- README.md (revision abc123)")
   expect(instructions).toContain("## Optional skill suggestions")
@@ -431,72 +429,14 @@ test.each([
   expect(taskInstructions(current)).toBe(taskInstructions(detail))
 })
 
-function activeCargoProfile(unprovenFix = false): ActiveProfile {
-  const parsed = parseProfile({
-    toolchains: ["cargo"],
-    verify: [
-      { id: "fmt", command: "cargo fmt --check" },
-      { id: "tests", command: "cargo test --locked" },
-    ],
-    fix: [{ command: "cargo fmt --", files: ["**/*.rs"] }],
-    source: { include: ["src/**/*.rs"] },
-  })
-  if (!parsed.ok) throw new Error("fixture profile is invalid")
-  const proof = (key: string, outcome: "proven" | "failed", exitCode: number) =>
-    [
-      key,
-      {
-        key,
-        command: "x",
-        outcome,
-        exitCode,
-        timedOut: false,
-        durationMs: 1,
-        stdoutTail: "",
-        stderrTail: "",
-        ranAt: 1,
-      },
-    ] as const
-  return {
-    revisionID: 1,
-    revision: 1,
-    projectKey: "k",
-    profile: parsed.profile,
-    activatedAt: 1,
-    proofs: new Map([
-      proof("verify:fmt", "proven", 0),
-      proof("verify:tests", unprovenFix ? "failed" : "proven", unprovenFix ? 101 : 0),
-      proof("fix:0", "proven", 0),
-    ]),
-  }
-}
-
-test("with no profile the instructions are unchanged, and with one they name the profile's commands", () => {
-  const without = taskInstructions(detail)
-  expect(taskInstructions(detail, undefined)).toBe(without)
-  expect(without).toContain("After you finish and commit, runtime auto-fixes")
-  const withProfile = taskInstructions(detail, activeCargoProfile())
-  expect(withProfile).toContain("## Project verification (profile revision 1)")
-  expect(withProfile).toContain("- tests: cargo test --locked")
-  expect(withProfile).toContain("cargo fmt --")
-  expect(withProfile).not.toContain("bun run verify")
-  expect(withProfile.startsWith(without.split("\n\nAfter you finish and commit")[0]!)).toBe(true)
-})
-
-test("an unproven verify command is marked with its exit code", () => {
-  expect(taskInstructions(detail, activeCargoProfile(true))).toContain(
-    "- tests: cargo test --locked (unproven: exit 101)",
-  )
-})
-
-test("task instructions do not invite dropping a check failure that a later run passed", () => {
+test("task guidance assigns acceptance to runtime before listing the checks", () => {
   const instructions = taskInstructions(detail)
-  expect(instructions).not.toContain("Report only failures")
-  expect(instructions).toContain(
-    "After you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks",
+  expect(
+    instructions.indexOf("Runtime applies mechanical fixes and runs acceptance"),
+  ).toBeGreaterThan(0)
+  expect(instructions.indexOf("Runtime applies mechanical fixes and runs acceptance")).toBeLessThan(
+    instructions.indexOf("## Runtime acceptance checks"),
   )
-  expect(instructions).toContain("Hand back the finished change for acceptance")
-  expect(taskInstructions(detail, activeCargoProfile())).toContain(
-    "Hand back the finished change for acceptance",
-  )
+  expect(instructions).toContain("end your turn with a concise handoff")
+  expect(instructions).not.toContain("Available project commands")
 })

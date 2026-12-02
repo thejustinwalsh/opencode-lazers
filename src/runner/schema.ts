@@ -230,14 +230,6 @@ const INTEGRATION_TARGET_REQUIRED_FIELDS = [
   "reason",
 ] as const
 
-function requiredIntegrationTargetIssues(
-  input: IntegrationCommandFields,
-): CommandValidationIssue[] {
-  return INTEGRATION_TARGET_REQUIRED_FIELDS.flatMap((field) =>
-    input[field] ? [] : [{ path: [field], message: `Integration target setup requires ${field}` }],
-  )
-}
-
 function targetReconciliationIssues(input: IntegrationCommandFields): CommandValidationIssue[] {
   return input.reconcileTargetHead && input.targetPullRequest !== undefined
     ? [
@@ -260,8 +252,7 @@ function hasTargetMetadata(input: IntegrationCommandFields): boolean {
 }
 
 function integrationTargetIssues(input: IntegrationCommandFields): CommandValidationIssue[] {
-  if (input.action === "integration-target")
-    return [...requiredIntegrationTargetIssues(input), ...targetReconciliationIssues(input)]
+  if (input.action === "integration-target") return targetReconciliationIssues(input)
   return hasTargetMetadata(input)
     ? [
         {
@@ -340,6 +331,35 @@ export const DispatchPause = z.strictObject({
   level: z.enum(["project", "global"]).optional(),
 })
 export type DispatchPause = z.infer<typeof DispatchPause>
+
+export const planCommandRequiredFields = {
+  integrated: ["targetBranch", "artifact", "reason"],
+  "integration-target": INTEGRATION_TARGET_REQUIRED_FIELDS,
+  "adopt-descendant": [
+    "taskID",
+    "attemptID",
+    "artifact",
+    "descendantCommit",
+    "targetBranch",
+    "reason",
+  ],
+  "verify-retained": [
+    "projectID",
+    "planRevision",
+    "taskRevision",
+    "taskID",
+    "attemptID",
+    "artifact",
+    "reason",
+  ],
+  "retained-repair": ["taskID", "attemptID", "artifact", "reason"],
+  "settle-startup": ["taskID", "attemptID", "reason"],
+  "takeover-submit": ["taskID", "reason"],
+  "change-model": ["model", "expectedModel", "reason"],
+  "amend-scope": ["taskID", "reason"],
+  reassign: ["targetSessionID"],
+  resume: ["reason"],
+} as const
 
 export const CommandInput = z
   .strictObject({
@@ -527,18 +547,27 @@ export const CommandInput = z
       .describe("Current task revision for retained verification."),
   })
   .superRefine((input, context) => {
+    const required =
+      Object.entries(planCommandRequiredFields).find(([action]) => action === input.action)?.[1] ??
+      []
+    for (const field of required) {
+      const value = input[field]
+      if (value === undefined || (typeof value === "string" && !value.trim()))
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message:
+            input.action === "integrated" && field === "targetBranch"
+              ? "Integration requires a reviewed target branch (targetBranch)"
+              : `${input.action} requires ${field}`,
+        })
+    }
     if (input.action === "change-model") {
-      if (
-        !input.model ||
-        !input.expectedModel ||
-        !input.reason?.trim() ||
-        Boolean(input.taskID) !== Boolean(input.attemptID)
-      )
+      if (Boolean(input.taskID) !== Boolean(input.attemptID))
         context.addIssue({
           code: "custom",
           path: ["action"],
-          message:
-            "change-model requires model, expectedModel, explicit authorization reason and either both taskID/attemptID or neither",
+          message: "For task-scoped change-model, supply taskID and attemptID together",
         })
     } else if (input.model || input.expectedModel)
       context.addIssue({
@@ -566,13 +595,6 @@ export const CommandInput = z
         message: "A scope replacement is its own amend-scope, without additions or removals",
       })
     if (input.action === "retained-repair") {
-      if (!input.taskID || !input.attemptID || !input.artifact || !input.reason?.trim())
-        context.addIssue({
-          code: "custom",
-          path: ["action"],
-          message:
-            "Retained repair requires taskID, attemptID, exact artifact and concrete defect reason",
-        })
       if (input.artifact && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.artifact))
         context.addIssue({
           code: "custom",
@@ -604,12 +626,6 @@ export const CommandInput = z
         message: "candidateWorkspace is only supported by adopt-descendant",
       })
     if (command.action === "resume" && !command.taskID) {
-      if (!command.reason?.trim())
-        context.addIssue({
-          code: "custom",
-          path: ["reason"],
-          message: "Plan-level combined verification resume requires a reason",
-        })
       for (const field of ["attemptID", "workspaceMode", "baseCommit"] as const)
         if (command[field] !== undefined)
           context.addIssue({
@@ -618,30 +634,7 @@ export const CommandInput = z
             message: "Plan-level combined verification resume cannot change task controls",
           })
     }
-    if (command.action === "settle-startup")
-      for (const field of ["taskID", "attemptID", "reason"] as const)
-        if (!command[field])
-          context.addIssue({
-            code: "custom",
-            path: [field],
-            message: `Startup settlement requires ${field}`,
-          })
     if (command.action === "verify-retained") {
-      for (const field of [
-        "projectID",
-        "planRevision",
-        "taskRevision",
-        "taskID",
-        "attemptID",
-        "artifact",
-        "reason",
-      ] as const)
-        if (!command[field])
-          context.addIssue({
-            code: "custom",
-            path: [field],
-            message: `Retained verification requires ${field}`,
-          })
       if (command.artifact && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(command.artifact))
         context.addIssue({
           code: "custom",

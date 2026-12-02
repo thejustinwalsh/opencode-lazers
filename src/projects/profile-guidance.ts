@@ -51,19 +51,6 @@ function profileGuidanceText(active: ActiveProfile): string {
   ].join("\n")
 }
 
-/** Available project commands for diagnosis and the runtime's automatic fix commands. */
-export function workerVerificationSection(active: ActiveProfile): string {
-  return [
-    "",
-    "",
-    `## Project verification (profile revision ${active.revision})`,
-    "Available project commands for reference:",
-    ...verifyLines(active),
-    "",
-    `The runtime runs these automatic fixes on your changed files before your checks: ${fixList(active)}.`,
-  ].join("\n")
-}
-
 /**
  * Install the profile guidance as a keyed session instruction on an Architect session, once, as
  * `ensureArchitectMap` does for the map. Nothing is installed without an active profile.

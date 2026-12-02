@@ -5,7 +5,12 @@ import { z } from "zod"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
 import { nativeWorkerOptions } from "./catalog.ts"
 import { InspectPlanInput, inspectPlan } from "./inspection.ts"
-import { ArchitectContinuityInput, CommandInput, PlanSubmissionInput } from "./schema.ts"
+import {
+  ArchitectContinuityInput,
+  CommandInput,
+  PlanSubmissionInput,
+  planCommandRequiredFields,
+} from "./schema.ts"
 import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
 import {
@@ -35,6 +40,14 @@ export function registerRunnerTools(
   /** Captures the plan's repository map, so its workers share the map as of submission. */
   onPlanSubmitted?: (planID: string, sessionID: string) => Promise<unknown>,
 ) {
+  const commandInput = tolerantJsonSchema(CommandInput)
+  commandInput.allOf = Object.entries(planCommandRequiredFields).map(([action, required]) => ({
+    if: { properties: { action: { const: action } }, required: ["action"] },
+    then: { required },
+  }))
+  const actionUsage = Object.entries(planCommandRequiredFields)
+    .map(([action, fields]) => `${action} (${fields.join(", ")})`)
+    .join("; ")
   return ctx.tool.transform((editor) => {
     for (const definition of [
       {
@@ -47,8 +60,7 @@ export function registerRunnerTools(
       },
       {
         name: "lz-plan-command",
-        description:
-          "Use stable requestID; refusals list actions. Resume without taskID re-runs the combined check. adopt-descendant: candidateWorkspace, exact same-repository native isolated checkout; fresh task/combined checks preserve candidate and plan home. Omit for legacy clean-home adoption. Task/project deadlines only. reason: diagnosis, work to preserve, full correction, expected outcome. retained-repair: runtime-fenced retained repair; user cancellation is excluded. verify-retained: temporary worktree without an implementation turn, pass/fail; rerun after failure. See schema for startup settlement.",
+        description: `Control a plan using a stable requestID, planID and action. Required fields by action: ${actionUsage}. Task resume uses taskID and the latest attemptID; resume without taskID re-runs the combined check. For amend-scope supply the intended scope additions, removals or replacement. Read current IDs, artifact and available actions with lz-inspect-plan.`,
         schema: CommandInput,
         run: (input: unknown, sessionID: string) => runtime.command(input, sessionID),
       },
@@ -120,7 +132,10 @@ export function registerRunnerTools(
       editor.add({
         name: definition.name,
         description: definition.description,
-        input: tolerantJsonSchema(definition.schema),
+        input:
+          definition.name === "lz-plan-command"
+            ? commandInput
+            : tolerantJsonSchema(definition.schema),
         options: { codemode: true, permission: definition.name },
         execute: (input, call) =>
           ctx.permission

@@ -135,10 +135,10 @@ to runtime checks and review. Use the live product for visual approval.
 Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
-receipts do not require historical proof; repair failures and rerun the affected check.
+receipts do not require historical proof.
 Use workers or native reviewers for live product probes. Any live project Architect
 can command its plans and complete routine review or recovery.
-Use runtime recovery to retry a failed check after fixing its cause.
+Use runtime recovery to run the affected acceptance check after fixing its cause. Review the runtime result before ordering another run.
 A passing variant, or a rerun with no cause corrected, does not resolve its failure.
 Checks have no default deadline; task/project settings supply explicit deadlines.
 Pause stops new dispatch while active workers finish; cancellation is an intentional

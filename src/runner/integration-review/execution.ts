@@ -82,9 +82,9 @@ function reviewPrompt(
     `Declared task and combined checks:\n${JSON.stringify(review.checks, null, 2)}`,
     review.report
       ? `Prior report. Its findings and fixes stay recorded; report what changes, and rerun affected checks:\n${JSON.stringify(review.report, null, 2)}${review.problems.length ? `\nIncomplete because:\n- ${review.problems.join("\n- ")}` : ""}`
-      : "This is the initial review. Do not assume earlier review or verification.",
+      : "This is the initial code review. The listed runtime receipts cover the staged commit.",
     "Inspect the code and its behavior, not just the prior report. Keep work in this review worktree. Append fix commits; never rewrite, amend or rebase history.",
-    "Select at least one declared check per participant that has any, and one combined check when any are declared. Mark every other declared check omitted with a reason, or uncertain. Claim a result only for a command you ran.",
+    "Use the listed runtime receipts when the final commit is the staged commit. The runtime accounts for those checks automatically. For remaining checks, cover each participant and the combined scope when they declare checks. Account for other uncovered checks with an omission reason or as uncertain. Report results for commands you run, and check behavior affected by your fixes.",
     "Finish by calling `lz-report-integration-review` once the worktree is committed, then end your turn. Its reply lists anything that keeps the report incomplete; fix that and report again in the same turn.",
   ].join("\n\n")
 }

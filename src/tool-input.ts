@@ -463,7 +463,18 @@ export function explainInvalidInput(
   const parsed = schema.safeParse(args)
   if (parsed.success) return undefined
   const json = jsonInput(input, schema)
-  const usage = usageFor(name, input)
+  const action = at(args, ["action"])
+  const conditional = json?.allOf as
+    | { if?: { properties?: { action?: { const?: unknown } } }; then?: { required?: string[] } }[]
+    | undefined
+  const required =
+    typeof action === "string"
+      ? conditional?.find((condition) => condition.if?.properties?.action?.const === action)?.then
+          ?.required
+      : undefined
+  const usage = required
+    ? `Required for ${action}: ${[...((json?.required as string[] | undefined) ?? []), ...required].join(", ")}.`
+    : usageFor(name, input)
   return [
     `${name} was called with arguments that do not match its input:`,
     ...plainIssues(parsed.error.issues, args, json).map((line) => `- ${line}`),

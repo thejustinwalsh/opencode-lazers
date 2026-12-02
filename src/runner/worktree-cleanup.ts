@@ -187,34 +187,47 @@ export class WorktreeCleanup {
       )
     if (unsettledSetup)
       throw new Error("Adoption profile setup has not conclusively settled; preserve the worktree")
+    const phases: readonly ("task" | "combined")[] =
+      adoption.task_workspace === adoption.combined_workspace
+        ? (["task", "combined"] as const)
+        : [phase]
     const task = this.runtime.store.repository.get(adoption.task_id)
-    const checks =
-      phase === "task"
-        ? task?.proposal.verification
-        : PlanInput.parse(JSON.parse(plan.body)).verification
-    if (!checks) throw new Error("Adoption check procedure is missing; preserve the workspace")
-    const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
-    if (rows.length !== checks.length)
-      throw new Error("Adoption worktree has no complete receipt for every check; preserve it")
-    const artifact = phase === "task" ? adoption.descendant_commit : adoption.combined_artifact
-    for (const check of checks) {
-      const row = rows.find((item) => item.check_id === check.id)
-      let receipt: RunnerCheckReceipt | undefined
-      try {
-        if (row?.receipt) receipt = JSON.parse(row.receipt) as RunnerCheckReceipt
-      } catch {
-        receipt = undefined
-      }
-      if (
-        !row ||
-        row.state !== "completed" ||
-        !this.runtime.adoptionCheckInputMatches(adoption, phase, check, row, workspace, artifact) ||
-        !receipt ||
-        !this.runtime.adoptionCheckReceiptMatches(receipt, row, check)
-      )
-        throw new Error(
-          "Adoption worktree check activity is not conclusively complete; preserve it",
+    for (const phase of phases) {
+      const checks =
+        phase === "task"
+          ? task?.proposal.verification
+          : PlanInput.parse(JSON.parse(plan.body)).verification
+      if (!checks) throw new Error("Adoption check procedure is missing; preserve the workspace")
+      const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
+      if (rows.length !== checks.length)
+        throw new Error("Adoption worktree has no complete receipt for every check; preserve it")
+      const artifact = phase === "task" ? adoption.descendant_commit : adoption.combined_artifact
+      for (const check of checks) {
+        const row = rows.find((item) => item.check_id === check.id)
+        let receipt: RunnerCheckReceipt | undefined
+        try {
+          if (row?.receipt) receipt = JSON.parse(row.receipt) as RunnerCheckReceipt
+        } catch {
+          receipt = undefined
+        }
+        if (
+          !row ||
+          row.state !== "completed" ||
+          !this.runtime.adoptionCheckInputMatches(
+            adoption,
+            phase,
+            check,
+            row,
+            workspace,
+            artifact,
+          ) ||
+          !receipt ||
+          !this.runtime.adoptionCheckReceiptMatches(receipt, row, check)
         )
+          throw new Error(
+            "Adoption worktree check activity is not conclusively complete; preserve it",
+          )
+      }
     }
   }
 

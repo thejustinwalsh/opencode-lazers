@@ -1,3 +1,4 @@
+import { attachRuntimeReceipts } from "./runtime-receipts.ts"
 import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { gitRun, isObjectID } from "../integration/git.ts"
@@ -209,7 +210,13 @@ export async function prepareIntegrationReview(
     targetBranch: input.targetBranch,
     baselineHead,
     candidateHead,
-    checks: declaredChecks(store, planInput, scope, taskIDs),
+    checks: attachRuntimeReceipts(
+      store,
+      plan.id,
+      candidateHead,
+      participants,
+      declaredChecks(store, planInput, scope, taskIDs),
+    ),
     participants,
     reason: input.reason,
   }

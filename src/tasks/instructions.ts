@@ -1,11 +1,9 @@
 import type { TaskDetail } from "./contract.ts"
-import { workerVerificationSection } from "../projects/profile-guidance.ts"
-import type { ActiveProfile } from "../projects/profile-store.ts"
 import { taskPersonaInstructions } from "./persona-instructions.ts"
 import { scopeInstructions, section } from "./instruction-sections.ts"
 
 /** Human-readable task instructions for the implementor's readable fetch path. */
-export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): string {
+export function taskInstructions(detail: TaskDetail): string {
   if (detail.status !== "found") return `Task ${detail.status}.`
   const { task } = detail,
     proposal = task.proposal
@@ -57,6 +55,7 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
   return (
     `# Task ${task.id} (${detail.reference}), revision ${task.revision}\n\n${proposal.objective}` +
     taskPersonaInstructions(proposal.persona) +
+    "\n\nImplement and commit the change, then end your turn with a concise handoff. Runtime applies mechanical fixes and runs acceptance. Run a focused diagnostic when its result changes your next edit. For UI work, name the interaction to verify in Desktop." +
     (detail.disposition
       ? `\n\n## Disposition\n${detail.disposition.disposition}: ${detail.disposition.reason}\nEvidence: ${detail.disposition.evidence.map((item) => item.reference).join("; ")}`
       : "") +
@@ -77,7 +76,7 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
       ? `\n\n## Audit history\n${detail.auditHistory.runCount} saved runs; latest ${detail.auditHistory.latestRunID}. Use lz-query-audits with taskID ${task.id}, then lz-get-audit for relevant findings and decisions.`
       : "") +
     section(
-      "Verification",
+      "Runtime acceptance checks",
       proposal.verification.map((check) => {
         const timing = (value: number | undefined) =>
           value === undefined ? "none unless the project sets one" : `${value}ms (authored)`
@@ -88,8 +87,6 @@ export function taskInstructions(detail: TaskDetail, profile?: ActiveProfile): s
         return `${check.id}: ${check.command} (${values.join("; ")})`
       }),
     ) +
-    (profile ? workerVerificationSection(profile) : "") +
-    "\n\nAfter you finish and commit, runtime auto-fixes formatting/lint and runs the declared checks. Hand back the finished change for acceptance." +
     section(
       "Context references",
       proposal.context.map((ref) =>

@@ -13,6 +13,8 @@ import { acceptedIntegrationSource } from "./integration/accepted-source.ts"
 import { integrationTaskSources } from "./integration/task-sources.ts"
 import { prepareReviewLanding } from "./integration-review/gate.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { activateRevision } from "../projects/profile-store.ts"
+import { parseProfile } from "../projects/profile.ts"
 import { registerProject, sameProject } from "../project-key.ts"
 import { RetainedVerificationSchema } from "./retained-verification/schema.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
@@ -1672,4 +1674,84 @@ test("a cancelled sibling without an artifact does not block descendant adoption
   expect(f.store.adoption(requested.adoptionID)?.state).toBe("accepted")
   expect(f.store.nodes(f.planID).map((n) => n.state)).toEqual(["accepted", "cancelled"])
   expect(f.store.attempts(f.planID)).toHaveLength(1)
+})
+
+test("identical adoption checks reuse the task execution and its prepared worktree", async () => {
+  const command = 'test "$(cat result.txt)" = good'
+  const f = fixture("failed-task", undefined, { taskCommand: command, combinedCommand: command })
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const result = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, result.adoptionID, "accepted")
+  const adoption = f.store.adoption(result.adoptionID)!
+  expect(adoption.combined_workspace).toBe(adoption.task_workspace)
+  const [taskCheck] = f.store.adoptionChecks(adoption.id, "task")
+  const [combinedCheck] = f.store.adoptionChecks(adoption.id, "combined")
+  expect(JSON.parse(combinedCheck!.receipt!)).toMatchObject({
+    id: "combined-check",
+    reusedFrom: { phase: "task", checkID: "task-check" },
+    startedAt: JSON.parse(taskCheck!.receipt!).startedAt,
+  })
+  expect(existsSync(combinedCheck!.receipt_path)).toBe(false)
+  await integratePlan(f)
+  expect(f.store.plan(f.planID)?.state).toBe("integrated")
+})
+
+test("conclusive adoption setup failure notifies Architect once and stops retrying", async () => {
+  let installs = 0
+  const f = fixture("failed-task", undefined, {
+    retainedDependencyInstaller: async () => {
+      installs++
+      throw new Error("installer cannot resolve configured package")
+    },
+  })
+  const { node, attempt } = await strand(f)
+  const candidate = landCandidate(f, node.artifact!)
+  const project = await registerProject(f.store.repository, {
+    directory: f.root,
+    opencodeProjectID: "project",
+  })
+  const parsed = parseProfile({
+    toolchains: ["bun"],
+    install: "bun install",
+    verify: [{ id: "task-check", command: "test -s result.txt" }],
+    source: { include: ["**"] },
+  })
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  activateRevision(f.store.repository, {
+    projectKey: project.key,
+    profile: parsed.profile,
+    author: { kind: "architect", sessionID: "owner", agent: "architect" },
+    reason: "Configure adoption installer",
+    proofs: [
+      {
+        key: "install:0",
+        command: "bun install",
+        outcome: "proven",
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 1,
+        stdoutTail: "",
+        stderrTail: "",
+        ranAt: Date.now(),
+      },
+    ],
+  })
+  const result = (await f.runtime.command(
+    adoptionCommand(f, attempt.id, node.artifact!, candidate),
+    "owner",
+  )) as { adoptionID: string }
+  await waitForAdoptionState(f, result.adoptionID, "held")
+  await drive(f.runtime)
+  expect(installs).toBe(1)
+  expect(f.store.adoption(result.adoptionID)?.hold_reason).toContain(
+    "installer cannot resolve configured package",
+  )
+  expect(JSON.stringify(outboxHistory(f))).toContain(
+    "Fix the setup cause and retry adopt-descendant",
+  )
+  expect(f.store.adoptionChecks(result.adoptionID)).toHaveLength(0)
 })

@@ -25,27 +25,35 @@ export function mergeReviewReport(
 function coverageProblems(record: IntegrationReviewRecord, report: IntegrationReviewReport) {
   const { selected, uncertain } = report.coverage
   const omitted = report.coverage.omitted.map(({ id }) => id)
+  const reused = new Set(
+    report.finalCommit === record.candidateHead
+      ? record.checks.filter((check) => check.runtimeReceipt).map((check) => check.id)
+      : [],
+  )
+  const reports = report.checks.map(({ id }) => id)
   const accounted = [...selected, ...omitted, ...uncertain]
   const declared = record.checks.map(({ id }) => id)
   const results = new Map(report.checks.map((check) => [check.id, check]))
-  const missing = declared.filter((id) => !accounted.includes(id))
+  const missing = declared.filter((id) => !accounted.includes(id) && !reused.has(id))
   const unknown = accounted.filter((id) => !declared.includes(id))
   const repeated = accounted.filter((id, index) => accounted.indexOf(id) !== index)
-  const unreported = selected.filter((id) => !results.has(id))
+  const unreported = selected.filter((id) => !results.has(id) && !reused.has(id))
   const problems: string[] = []
   if (missing.length) problems.push(`Declared checks are not accounted for: ${missing.join(", ")}`)
   if (unknown.length) problems.push(`Checks were not declared: ${unknown.join(", ")}`)
   if (repeated.length) problems.push(`Checks are covered more than once: ${repeated.join(", ")}`)
   if (unreported.length) problems.push(`Selected checks have no result: ${unreported.join(", ")}`)
-  if (uncertain.length) problems.push(`Check coverage is uncertain: ${uncertain.join(", ")}`)
+  const unresolved = uncertain.filter((id) => !reused.has(id) || reports.includes(id))
+  if (unresolved.length) problems.push(`Check coverage is uncertain: ${unresolved.join(", ")}`)
+  const covered = (id: string) => selected.includes(id) || reused.has(id)
   for (const taskID of record.taskIDs) {
     const checks = record.checks.filter((check) => check.taskID === taskID)
-    if (checks.length && !checks.some(({ id }) => selected.includes(id)))
-      problems.push(`Select at least one declared behavior check for participant ${taskID}`)
+    if (checks.length && !checks.some(({ id }) => covered(id)))
+      problems.push(`Cover at least one declared behavior check for participant ${taskID}`)
   }
   const combined = record.checks.filter(({ scope }) => scope === "combined")
-  if (combined.length && !combined.some(({ id }) => selected.includes(id)))
-    problems.push("Select at least one declared combined check")
+  if (combined.length && !combined.some(({ id }) => covered(id)))
+    problems.push("Cover at least one declared combined check")
   return problems
 }
 

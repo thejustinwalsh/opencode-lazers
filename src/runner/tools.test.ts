@@ -98,8 +98,6 @@ test("authorized callers read native catalog advice; only orchestration requires
   await Effect.runPromise(Effect.scoped(registerRunnerTools(ctx, runtime)))
   for (const tool of tools.values()) expect(tool.options?.codemode).toBe(true)
   expect(tools.get("lz-plan-command")?.description).toContain("retained-repair")
-  expect(tools.get("lz-plan-command")?.description).toContain("runtime-fenced retained repair")
-  expect(tools.get("lz-plan-command")?.description).toContain("user cancellation is excluded")
 
   const catalog = tools.get("lz-worker-catalog")!
   expect(catalog.options).toMatchObject({ codemode: true, permission: "lz-worker-catalog" })
@@ -140,24 +138,20 @@ test("authorized callers read native catalog advice; only orchestration requires
   expect(continuityCalls).toEqual([{ sessionID: "ses_test", input: checkpoint }])
   const planCommandDescription = tools.get("lz-plan-command")!.description
   expect(planCommandDescription).toContain("stable requestID")
-  expect(planCommandDescription).toContain("refusals list actions")
-  expect(planCommandDescription).not.toContain("expectedVersion")
-  expect(planCommandDescription).toContain("without taskID")
-  expect(planCommandDescription).toContain("re-runs the combined check")
-  expect(planCommandDescription).not.toContain("extend-verification-deadline")
-  expect(planCommandDescription).not.toContain("retained-check")
-  expect(planCommandDescription).toContain("verify-retained")
-  expect(planCommandDescription).toContain("without an implementation turn")
-  expect(planCommandDescription).toContain("startup settlement")
-  expect(planCommandDescription).toContain("candidateWorkspace")
-  expect(planCommandDescription).toContain("same-repository native isolated checkout")
-  expect(planCommandDescription).toContain("fresh task/combined checks")
-  expect(planCommandDescription).toContain("preserve candidate and plan home")
+  expect(planCommandDescription).toContain("integrated (targetBranch, artifact, reason)")
   expect(planCommandDescription).toContain(
-    "reason: diagnosis, work to preserve, full correction, expected outcome",
+    "adopt-descendant (taskID, attemptID, artifact, descendantCommit, targetBranch, reason)",
   )
-  expect(planCommandDescription).toContain("Omit for legacy clean-home adoption")
-  expect(planCommandDescription.length).toBeLessThan(600)
+  expect(planCommandDescription).toContain("resume without taskID re-runs the combined check")
+  expect(planCommandDescription).not.toContain("expectedVersion")
+  expect(tools.get("lz-plan-command")!.input).toMatchObject({
+    allOf: expect.arrayContaining([
+      {
+        if: { properties: { action: { const: "integrated" } }, required: ["action"] },
+        then: { required: ["targetBranch", "artifact", "reason"] },
+      },
+    ]),
+  })
   await expect(
     Effect.runPromise(continuity.execute(checkpoint, callContext("lazers-implementor"))),
   ).rejects.toThrow("Plan orchestration is restricted to Architect")

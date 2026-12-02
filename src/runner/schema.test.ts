@@ -121,6 +121,9 @@ test("managed integration attempt selections disambiguate every batch task", () 
   const secondTaskID = crypto.randomUUID()
   const batch = {
     requestID: "integrate-selected-attempts",
+    targetBranch: "main",
+    artifact: "a".repeat(40),
+    reason: "Record the reviewed batch",
     planID: crypto.randomUUID(),
     action: "integrated" as const,
     taskID,

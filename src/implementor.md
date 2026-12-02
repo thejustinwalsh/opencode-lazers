@@ -64,8 +64,8 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Build the Done-when outcome in one coherent pass. Commit and hand back the
-finished change. For runtime-assigned work, the runtime auto-fixes formatting
+Build the Done-when outcome in one coherent pass. Commit the finished change,
+then end your turn with a concise handoff. For runtime-assigned work, the runtime auto-fixes formatting
 and lint and runs the declared acceptance checks after your turn. For visual
 changes, tell Architect what to inspect in the live product.
 Use a focused diagnostic when its result changes your implementation.

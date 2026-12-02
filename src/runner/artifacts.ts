@@ -594,6 +594,8 @@ export type RunnerCheckReceipt = {
   command: string
   /** What actually ran, present only when the runtime added a Bun verification default. */
   effectiveCommand?: string
+  /** The original execution when a second declared check consumes its result. */
+  reusedFrom?: { phase: "task"; checkID: string }
   cwd: string
   artifact: string
   inputIdentity: string

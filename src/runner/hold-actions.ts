@@ -39,6 +39,11 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
     actions: ["retained-repair", "reconcile", "cancel"],
   },
   {
+    name: "adoption-profile-setup",
+    match: /^Adoption profile setup failed/,
+    actions: ["adopt-descendant", "cancel"],
+  },
+  {
     name: "mechanical-preparation",
     match: /^Mechanical candidate/,
     actions: ["reconcile", "resume", "cancel"],
