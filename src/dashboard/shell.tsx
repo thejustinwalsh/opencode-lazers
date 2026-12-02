@@ -1,13 +1,11 @@
 import {
   For,
   Show,
-  batch,
   createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   onCleanup,
-  untrack,
 } from "solid-js"
 import type { Accessor } from "solid-js"
 import type { ServerRef, SetupContext } from "@opencode/plugin/gui"
@@ -15,7 +13,6 @@ import { RadarSurface } from "../radar/panel.tsx"
 import type { RadarConnection, RadarSurfaceBinding } from "../radar/surface-binding.ts"
 import { TasksSurface, type TaskContext } from "../tasks/panel.tsx"
 import { createDashboardTasksBinding } from "../tasks/dashboard-binding.ts"
-import { DashboardAutomataPanel } from "../automata/dashboard-panel.tsx"
 import { DashboardModelsPanel } from "../models/comparison-panel.tsx"
 import type { OperatorScope, OperatorTarget } from "../projects/operator-contract.ts"
 import { taskDetailRef } from "../streams/sources/tasks-ref.ts"
@@ -41,9 +38,9 @@ type DashboardHost = Pick<
   | "toast"
 >
 
-const tabs = ["tasks", "automata", "models"] as const
+const tabs = ["tasks", "models"] as const
 type DashboardTab = (typeof tabs)[number]
-const label = { tasks: "Tasks", automata: "Automata", models: "Agents" }
+const label = { tasks: "Tasks", models: "Agents" }
 const all = { kind: "all" } as const
 
 type ShellProps = {
@@ -95,7 +92,7 @@ export function DashboardShell(props: ShellProps) {
   const split = () => prefs.read()?.split ?? 55
   const tabsID = createUniqueId()
   const [selectedTab, setSelectedTab] = createSignal<DashboardTab>()
-  const tab = () => selectedTab() ?? prefs.read()?.tab ?? "tasks"
+  const tab = () => selectedTab() ?? (prefs.read()?.tab === "models" ? "models" : "tasks")
   const selectTab = (id: DashboardTab) => {
     setSelectedTab(id)
     prefs.save({ tab: id })
@@ -213,7 +210,6 @@ export function DashboardShell(props: ShellProps) {
             selectTab={selectTab}
             tabsID={tabsID}
             split={split}
-            selectProject={selectProject}
           />
         )}
       </Show>
@@ -232,7 +228,6 @@ function DashboardContent(
     selectTab(id: DashboardTab): void
     tabsID: string
     split: Accessor<number>
-    selectProject(key: string): void
   },
 ) {
   const { endpoint, prefs, ctx } = props
@@ -324,7 +319,6 @@ function DashboardContent(
     if (operator && project?.directory === operator.directory)
       return { operator, projectID: project.id }
   }
-  const [taskReveal, setTaskReveal] = createSignal<{ key: string; taskID: string }>()
   const selectTask = (taskID: string) => {
     props.selectTab("tasks")
     tasks.preferences.update({ selectedID: taskID, revealTaskID: taskID, search: "" })
@@ -360,35 +354,6 @@ function DashboardContent(
         }),
     },
   })
-  createEffect(() => {
-    const reveal = taskReveal()
-    if (!reveal) return
-    const target = props.target()
-    if (target.kind !== "project" || target.key !== reveal.key) {
-      setTaskReveal(undefined)
-      return
-    }
-    const scope = props.scope()?.target
-    if (scope?.kind !== "project" || scope.key !== reveal.key) return
-    setTaskReveal(undefined)
-    untrack(() => selectTask(reveal.taskID))
-  })
-  const revealLinkedTask = (taskID: string, directory: string) => {
-    if (props.scope()?.directories.includes(directory)) return selectTask(taskID)
-    let destination: ReturnType<typeof dashboard.navigation.targetForLink>
-    try {
-      destination = dashboard.navigation.targetForLink(endpoint.registry, {
-        owner_directory: directory,
-      })
-    } catch {
-      ctx.toast.show({ title: "The linked task is outside this Dashboard", variant: "error" })
-      return
-    }
-    batch(() => {
-      props.selectProject(destination.key)
-      setTaskReveal({ key: destination.key, taskID })
-    })
-  }
   const radarConnection = createMemo((): RadarConnection | undefined => {
     const scope = props.scope()
     if (!scope) return
@@ -454,29 +419,6 @@ function DashboardContent(
         <section class="lazers-dashboard-companion" aria-label="Dashboard panels">
           <div class="lazers-dashboard-feature" {...panelAttributes("tasks")}>
             <TasksSurface ctx={ctx} binding={tasks} clientIdentity={() => client} />
-          </div>
-          <div class="lazers-dashboard-feature" {...panelAttributes("automata")}>
-            <DashboardAutomataPanel
-              ctx={ctx}
-              dashboard={dashboard}
-              client={() => client}
-              server={server}
-              target={props.target}
-              scope={props.scope}
-              active={() => tab() === "automata" && Boolean(props.scope())}
-              connected={online}
-              preferences={prefs.automata}
-              savePreferences={(change) =>
-                prefs.save({ automata: { ...prefs.automata(), ...change } })
-              }
-              createTarget={owner}
-              openSession={(id, _directory, signal) => void nav.openAutomataSession(id, signal)}
-              openLink={(target, signal) => {
-                if (target.kind === "planning")
-                  nav.plan(target.ownerDirectory, target.targetID, target.ownerSession, signal)
-                else if (target.taskID) revealLinkedTask(target.taskID, target.ownerDirectory)
-              }}
-            />
           </div>
           <div class="lazers-dashboard-feature" {...panelAttributes("models")}>
             <DashboardModelsPanel

@@ -66,6 +66,7 @@ export function projectsToWake(path: string): { directory: string; at: number }[
       `SELECT directory, min(at) AS at FROM (
          SELECT project_directory AS directory, next_due_at AS at FROM automata
            WHERE next_due_at IS NOT NULL AND project_directory>?
+             AND id NOT IN(SELECT automata_id FROM automata_native_schedules WHERE native_id IS NOT NULL)
          UNION ALL
          SELECT project_directory, 0 FROM automata_runs
            WHERE state IN ('queued','launching','running','waiting','stopping')

@@ -81,6 +81,29 @@ test("a database from before Automata gains the tables and keeps its rows", () =
   ])
 })
 
+test("schedule handover keeps an earlier run and admits a due occurrence only once", async () => {
+  const f = fixture()
+  const id = await f.create()
+  const prior = f.store.claimManual({ id, requestID: "previous", now: START })
+  if (!("run" in prior)) throw Error("Expected the previous run")
+  f.store.move(prior.run.id, "queued", "skipped", { ended_at: START })
+  f.repository.atomic((db) => {
+    db.exec("DROP TABLE automata_native_schedules")
+    db.exec("UPDATE schema_modules SET generation=1 WHERE module='automata'")
+  })
+  installAutomataSchema(f.repository)
+  const session = f.store.reserveNativeSchedule(id)
+  expect(f.store.claimNativeDue(id, session, NINE)).toBeUndefined()
+  expect(f.store.adoptNativeSchedule(id, 1, "aut_native")).toBe(true)
+  expect(f.store.nextDueAt()).toBeUndefined()
+  expect(f.store.claimDue(NINE)).toEqual([])
+  expect(f.store.claimNativeDue(id, "ses_unrelated", NINE)).toBeUndefined()
+  expect(f.store.claimNativeDue(id, session, NINE)?.occurrence).toBe(`due:${NINE}`)
+  expect(f.store.claimNativeDue(id, session, NINE)).toBeUndefined()
+  expect(f.runs(id).map((run) => run.id)).toContain(prior.run.id)
+  expect(f.runs(id)).toHaveLength(2)
+})
+
 test("a newer stored generation is refused rather than rewritten", () => {
   const f = fixture()
   f.repository.atomic((db) =>

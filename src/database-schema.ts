@@ -406,7 +406,7 @@ export const schemaModules = {
     tables: ["observation_revisions"],
   },
   automata: {
-    generation: 1,
+    generation: 2,
     source: "src/automata/schema.ts",
     tables: [
       "automata",
@@ -419,6 +419,7 @@ export const schemaModules = {
       "automata_artifact_chunks",
       "automata_artifact_uploads",
       "automata_links",
+      "automata_native_schedules",
     ],
   },
   retention: {

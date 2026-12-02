@@ -259,13 +259,119 @@ export class AutomataStore {
     })
   }
 
+  historyPresets(before: number, limit: number) {
+    return this.repository.read((db) =>
+      db
+        .query<
+          { id: string; name: string; kind: AutomataRow["kind"]; seq: number },
+          [string, number, number]
+        >(
+          `SELECT id,name,kind,seq FROM automata
+          WHERE project_directory=? AND seq<? ORDER BY seq DESC LIMIT ?`,
+        )
+        .all(this.project, before, limit),
+    )
+  }
+
+  /** A preset needs a native trigger while it has no confirmed native owner. */
+  nativeMigrationCandidates(): AutomataRow[] {
+    return this.repository.read((db) =>
+      db
+        .query<AutomataRow, [string]>(
+          `SELECT ${AUTOMATA_COLUMNS} FROM automata
+         WHERE project_directory=? AND state<>'archived' AND id NOT IN (
+           SELECT automata_id FROM automata_native_schedules WHERE native_id IS NOT NULL
+         ) ORDER BY seq LIMIT ${PAGE}`,
+        )
+        .all(this.project),
+    )
+  }
+
+  nativeSchedule(id: string) {
+    return this.repository.read((db) =>
+      db
+        .query<{ session_id: string; native_id: string | null }, [string]>(
+          "SELECT session_id,native_id FROM automata_native_schedules WHERE automata_id=?",
+        )
+        .get(id),
+    )
+  }
+
+  reserveNativeSchedule(id: string): string {
+    return this.write((db) => {
+      const existing = db
+        .query<{ session_id: string }, [string]>(
+          `SELECT n.session_id FROM automata_native_schedules n JOIN automata a ON a.id=n.automata_id
+         WHERE a.project_directory=? ORDER BY a.seq LIMIT 1`,
+        )
+        .get(this.project)?.session_id
+      db.query(
+        "INSERT OR IGNORE INTO automata_native_schedules(automata_id,session_id) VALUES(?,?)",
+      ).run(id, existing ?? Session.ID.create())
+      return db
+        .query<{ session_id: string }, [string]>(
+          "SELECT session_id FROM automata_native_schedules WHERE automata_id=?",
+        )
+        .get(id)!.session_id
+    })
+  }
+
+  adoptNativeSchedule(id: string, revision: number, nativeID: string): boolean {
+    return this.write((db) => {
+      const row = automataIn(db, this.project, id)
+      if (!row || row.revision !== revision || row.state === "archived") return false
+      return (
+        db
+          .query(
+            "UPDATE automata_native_schedules SET native_id=? WHERE automata_id=? AND native_id IS NULL",
+          )
+          .run(nativeID, id).changes === 1
+      )
+    })
+  }
+
+  claimNativeDue(id: string, sessionID: string, now: number): AutomataRunRow | undefined {
+    return this.write((db) => {
+      const binding = db
+        .query<{ session_id: string }, [string]>(
+          "SELECT session_id FROM automata_native_schedules WHERE automata_id=? AND native_id IS NOT NULL",
+        )
+        .get(id)
+      if (binding?.session_id !== sessionID || outerPauseIn(db, this.project)) return undefined
+      const row = automataIn(db, this.project, id)
+      if (!row || row.state === "archived") return undefined
+      // OpenCode owns pause/resume. A migrated paused preset has no accumulated due time.
+      if (row.next_due_at === null) {
+        const schedule = AutomataSchedule.parse(JSON.parse(row.schedule_json))
+        row.next_due_at = nextOccurrence(schedule, row.timezone, now - 60_000)
+        db.query("UPDATE automata SET next_due_at=? WHERE id=?").run(row.next_due_at, id)
+      }
+      return this.claimScheduled(db, row, now)
+    })
+  }
+
+  private claimScheduled(db: Database, row: AutomataRow, now: number) {
+    if (row.next_due_at === null || row.next_due_at > now) return undefined
+    const schedule = AutomataSchedule.parse(JSON.parse(row.schedule_json))
+    const { latest, missed, next } = coalesceMissed(schedule, row.timezone, row.next_due_at, now)
+    db.query("UPDATE automata SET next_due_at=?,updated_at=? WHERE id=?").run(next, now, row.id)
+    return this.claim(db, row, {
+      occurrence: `due:${latest}`,
+      trigger: "scheduled",
+      dueAt: latest,
+      missed,
+      now,
+    })
+  }
+
   /** The earliest due time of this project's active Automata. */
   nextDueAt(): number | undefined {
     return (
       this.repository.read((db) =>
         db
           .query<{ due: number | null }, [string]>(
-            "SELECT min(next_due_at) AS due FROM automata WHERE next_due_at IS NOT NULL AND project_directory=?",
+            `SELECT min(next_due_at) AS due FROM automata WHERE next_due_at IS NOT NULL AND project_directory=?
+                AND id NOT IN(SELECT automata_id FROM automata_native_schedules WHERE native_id IS NOT NULL)`,
           )
           .get(this.project),
       )?.due ?? undefined
@@ -286,6 +392,7 @@ export class AutomataStore {
           .query<{ id: string; due: number; seq: number }, [string, number, number, number]>(
             `SELECT id,next_due_at AS due,seq FROM automata
              WHERE project_directory=? AND state='active' AND next_due_at<=? AND (next_due_at,seq)>(?,?)
+               AND id NOT IN(SELECT automata_id FROM automata_native_schedules WHERE native_id IS NOT NULL)
              ORDER BY next_due_at,seq LIMIT ${PAGE}`,
           )
           .all(this.project, now, last?.due ?? -1, last?.seq ?? 0)
@@ -298,23 +405,16 @@ export class AutomataStore {
       const run = this.write((db) => {
         if (outerPauseIn(db, this.project)) return undefined
         const row = automataIn(db, this.project, id)
-        if (!row || row.state !== "active" || row.next_due_at === null || row.next_due_at > now)
-          return undefined
-        const schedule = AutomataSchedule.parse(JSON.parse(row.schedule_json))
-        const { latest, missed, next } = coalesceMissed(
-          schedule,
-          row.timezone,
-          row.next_due_at,
-          now,
+        if (!row || row.state !== "active") return undefined
+        if (
+          db
+            .query(
+              "SELECT 1 FROM automata_native_schedules WHERE automata_id=? AND native_id IS NOT NULL",
+            )
+            .get(id)
         )
-        db.query("UPDATE automata SET next_due_at=?,updated_at=? WHERE id=?").run(next, now, id)
-        return this.claim(db, row, {
-          occurrence: `due:${latest}`,
-          trigger: "scheduled",
-          dueAt: latest,
-          missed,
-          now,
-        })
+          return undefined
+        return this.claimScheduled(db, row, now)
       })
       if (run) claimed.push(run)
     }

@@ -2,6 +2,10 @@
 
 ## 0.3.1
 
+### Changed
+
+- Manage schedules in OpenCode Automations. Preserve existing LAZERS run history and artifact revisions, available through `lz-automata`.
+
 ### Fixed
 
 - Configure the Fallow analysis budget per project, including runs that continue until completion or cancellation.

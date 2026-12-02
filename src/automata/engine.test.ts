@@ -570,9 +570,21 @@ describe("prior runs and artifacts", () => {
     expect(await call({ mode: "runs", before: second.seq }, second.session_id)).toMatchObject({
       runs: [{ id: first.id, result: "Two packages are outdated." }],
     })
-    expect(await call({ mode: "artifacts" }, "ses_elsewhere")).toMatchObject({
-      refused: "NOT_AN_AUTOMATA_SESSION",
+    expect(await call({ mode: "list" }, "ses_project")).toMatchObject({
+      workflows: [{ id }],
     })
+    expect(
+      await call(
+        { mode: "read-artifact", automataID: id, name: "report.md", revision: 1 },
+        "ses_project",
+      ),
+    ).toMatchObject({ content: "# One\n" })
+    expect(
+      await call(
+        { mode: "save-artifact", automataID: id, name: "report.md", content: "x" },
+        "ses_project",
+      ),
+    ).toMatchObject({ refused: "NOT_AN_AUTOMATA_SESSION" })
   })
 
   test("a file outside the run's folder is refused", async () => {

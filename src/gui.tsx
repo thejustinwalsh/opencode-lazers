@@ -24,8 +24,6 @@ import { DEFAULT_VOICE, VOICES, voiceKeys } from "./webgpu/speech.ts"
 import { registerReadAloud } from "./webgpu/read-aloud.tsx"
 import { setupTaskPanel, taskStores } from "./tasks/panel.tsx"
 import { setupPlanningPanel } from "./planning/panel.tsx"
-import { setupAutomataPanel } from "./automata/panel.tsx"
-import { automataStores } from "./automata/panel-stores.ts"
 import type { TaskTrajectoryOpener, TaskTrajectoryRequest } from "./tasks/panel.tsx"
 import type { SessionRef } from "@opencode/plugin/gui"
 import { setupModelsPanel, modelsStores } from "./models/comparison-panel.tsx"
@@ -73,7 +71,6 @@ const stores = {
   ...trajectoryStores,
   ...radarStores,
   ...reviewStores,
-  ...automataStores,
   ...dashboardStores,
   runtime: Store.global(
     Schema.Struct({
@@ -179,7 +176,6 @@ export default Plugin.define({
     })
     setupTaskPanel(ctx, openTaskTrajectory, undefined, openReview)
     const openPlanning = setupPlanningPanel(ctx)
-    setupAutomataPanel(ctx, { openTask, openPlanning })
     setupModelsPanel(ctx, openTaskTrajectory)
     setupTrajectoryPanel(ctx, { openTask, openReview })
     setupRadarPanel(ctx, { openTrajectory: openTaskTrajectory, openTask, openReview })

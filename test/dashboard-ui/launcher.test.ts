@@ -16,9 +16,6 @@ import { createStreamsService } from "../../src/streams/rpc.ts"
 import { readerPool } from "../../src/streams/pool.ts"
 import { Streams } from "../../src/streams/contract.ts"
 import { Tasks } from "../../src/tasks/contract.ts"
-import { AutomataStore } from "../../src/automata/store.ts"
-import { config } from "../../src/automata/automata.fixture.ts"
-import { installAutomataSchema } from "../../src/automata/schema.ts"
 import { installTasksLayout } from "../observation-panels/virtual-layout.ts"
 import "../../src/streams/sources/index.ts"
 import type * as Launcher from "./launcher-entry.tsx"
@@ -235,26 +232,6 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       opencodeProjectID: "task-owner",
     })
     const task = insertTask(taskOwner, "Live launch task from stored projection")
-    installAutomataSchema(repository)
-    const automata = new AutomataStore(repository)
-    const id = crypto.randomUUID()
-    const now = Date.now()
-    automata.save({
-      id,
-      expectedRevision: 0,
-      config: config({ name: "Cross-project watch" }),
-      now,
-      projectID: "dashboard",
-    })
-    const run = automata.claimManual({ id, requestID: crypto.randomUUID(), now })
-    if (!("run" in run)) throw new Error("Expected the first run")
-    repository.atomic((db) =>
-      db.run("INSERT INTO automata_links(run_id,kind,target_id,created_at) VALUES(?,'task',?,?)", [
-        run.run.id,
-        task,
-        now,
-      ]),
-    )
     owner.start()
     await until("schedule projection", () =>
       repository.read(
@@ -320,15 +297,12 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     )
     expect(split()?.getAttribute("aria-valuenow")).not.toBe("55")
     const savedSplit = split()?.getAttribute("aria-valuenow")
-    named("Automata")!.click()
-    await until("Automata uses operator streams", () =>
-      [...seen].some((source) => source.startsWith("automata.")),
-    )
+    expect(named("Automata")).toBeUndefined()
+    named("Agents")!.click()
     await until(
       "Tasks suspends outside its tab",
       () => ![...actual.values()].includes("tasks.schedule"),
     )
-    named("Agents")!.click()
     await until("Models uses operator streams", () =>
       [...seen].some((source) => source.startsWith("models.")),
     )
@@ -357,25 +331,12 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     scopePicker.value = origin.key
     scopePicker.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
     await until("Models stays selected when Scope changes", () => selectedTab("Agents"))
-    named("Automata")!.click()
-    const watch = () =>
-      [...container.querySelectorAll<HTMLButtonElement>(".lz-automata-row")].find((button) =>
-        button.textContent?.includes("Cross-project watch"),
-      )
-    await until("Automata in the originating project", () => Boolean(watch()))
-    watch()!.click()
-    const runRow = () => container.querySelector<HTMLButtonElement>(".lz-automata-run")
-    await until("Automata run listed", () => Boolean(runRow()))
-    if (runRow()!.getAttribute("aria-expanded") !== "true") runRow()!.click()
-    const link = () =>
-      [...container.querySelectorAll<HTMLButtonElement>(".lazers-kit-row")].find((button) =>
-        button.textContent?.includes("Live launch task from stored projection"),
-      )
-    await until("produced task in a different project", () => Boolean(link()))
-    link()!.click()
-    await until("scoped task present", () =>
-      Boolean(container.querySelector(`[data-task-id="${task}"][aria-selected="true"]`)),
-    )
+    scopePicker.value = project.key
+    scopePicker.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
+    named("Tasks")!.click()
+    const linkedTask = () => container.querySelector<HTMLButtonElement>(`[data-task-id="${task}"]`)
+    await until("scoped task present", () => Boolean(linkedTask()))
+    linkedTask()!.click()
     expect(scopePicker.value).toBe(project.key)
     container.querySelector<HTMLButtonElement>('button[aria-label="Show details"]')?.click()
     const more = () =>
@@ -463,7 +424,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     for (const stream of actual.keys()) service.close({ stream })
     actual.clear()
     missedShutdown = true
-    named("Automata")!.click()
+    named("Agents")!.click()
     await until("missing endpoint surfaced", () =>
       Boolean(container.textContent?.includes("No loaded LAZERS endpoint")),
     )

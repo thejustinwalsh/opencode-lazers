@@ -118,6 +118,11 @@ function installAutomataTables(db: Database) {
       target_id TEXT NOT NULL, created_at INTEGER NOT NULL,
       UNIQUE(run_id, kind, target_id)
     );
+    CREATE TABLE IF NOT EXISTS automata_native_schedules (
+      automata_id TEXT PRIMARY KEY REFERENCES automata(id),
+      session_id TEXT NOT NULL,
+      native_id TEXT UNIQUE
+    );
     CREATE INDEX IF NOT EXISTS automata_links_target ON automata_links(kind, target_id);
   `)
 }

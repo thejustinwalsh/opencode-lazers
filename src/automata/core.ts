@@ -18,6 +18,7 @@ import { automataRoot } from "./location.ts"
 import { automataOperations, type AutomataOperations } from "./operations.ts"
 import { installAutomataSchema } from "./schema.ts"
 import { AutomataStore } from "./store.ts"
+import { migrateNativeSchedules } from "./native-schedule.ts"
 import { automataWake, bootLocation } from "./wake.ts"
 
 /** Host events that can move a run of one of this project's Automata. */
@@ -72,9 +73,15 @@ export function startAutomata(input: {
   const store = new AutomataStore(repository)
   const warn = (message: string) => (error: unknown, context: string) =>
     void Effect.runPromise(Effect.logWarning(message, { context, error: String(error) }))
+  const host = automataHost(
+    input.ctx,
+    input.host,
+    input.host.messages,
+    delegatedSessions(repository),
+  )
   const engine = new AutomataEngine({
     store,
-    host: automataHost(input.ctx, input.host, input.host.messages, delegatedSessions(repository)),
+    host,
     now: Date.now,
     projectDirectory: repository.projectDirectory,
     root: automataRoot(repository.path),
@@ -111,6 +118,9 @@ export function startAutomata(input: {
           return
         }
         await engine.tick()
+        await migrateNativeSchedules(store, host).catch((error) =>
+          warn("LAZERS could not migrate Automata schedules")(error, repository.projectDirectory),
+        )
         watched = new Set(engine.watched())
         const due = store.nextDueAt()
         const wait = due === undefined ? Infinity : due - Date.now()

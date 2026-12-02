@@ -10,9 +10,10 @@ import { modelOf, type AutomataRunRow, type AutomataStore } from "./store.ts"
 
 const Input = z.strictObject({
   mode: z
-    .enum(["runs", "artifacts", "read-artifact", "save-artifact"])
+    .enum(["list", "runs", "artifacts", "read-artifact", "save-artifact"])
     .describe("what to read or write for this session's Automata"),
-  before: z.int().optional().describe("runs: the `next` of the page before"),
+  automataID: z.uuid().optional().describe("a workflow ID from list, for reading its history"),
+  before: z.int().optional().describe("the next cursor returned by list or runs"),
   limit: z.int().min(1).max(100).default(20).describe("runs: how many"),
   name: z.string().min(1).optional().describe("the artifact's name, such as report.md"),
   revision: z.int().min(1).optional().describe("read-artifact: an older revision"),
@@ -112,18 +113,27 @@ export function automataToolOperations(
     return [...new Set([current, held].flatMap((folder) => folder ?? []))]
   }
   return async (input: Input, sessionID: string): Promise<Record<string, unknown>> => {
+    const before = input.before ?? Number.MAX_SAFE_INTEGER
+    if (input.mode === "list") {
+      const rows = store.historyPresets(before, input.limit)
+      return { workflows: rows, ...(rows.length === input.limit ? { next: rows.at(-1)!.seq } : {}) }
+    }
     const run = store.runOfSession(sessionID)
-    if (!run)
+    const workflowID = input.automataID ?? run?.automata_id
+    if (!workflowID || !store.get(workflowID))
       return {
-        refused: "NOT_AN_AUTOMATA_SESSION",
-        message: "This session is not a run of an Automata.",
+        refused: "AUTOMATA_NOT_FOUND",
+        message: "Use list to find the workflow and pass its ID with automataID.",
       }
+    if (input.mode === "save-artifact" || input.path) {
+      if (run?.automata_id !== workflowID)
+        return {
+          refused: "NOT_AN_AUTOMATA_SESSION",
+          message: "Open a run session for this workflow to save artifacts or export a file.",
+        }
+    }
     if (input.mode === "runs") {
-      const rows = store.runsBefore(
-        run.automata_id,
-        input.before ?? Number.MAX_SAFE_INTEGER,
-        input.limit,
-      )
+      const rows = store.runsBefore(workflowID, before, input.limit)
       return {
         runs: rows.map((row) => ({
           ...runView(row),
@@ -132,21 +142,21 @@ export function automataToolOperations(
         ...(rows.length === input.limit ? { next: rows.at(-1)!.seq } : {}),
       }
     }
-    if (input.mode === "artifacts") return { artifacts: store.artifacts(run.automata_id) }
+    if (input.mode === "artifacts") return { artifacts: store.artifacts(workflowID) }
     const name = input.name
     if (!name) return { refused: "NAME_REQUIRED", message: "Name the artifact." }
     if (input.mode === "read-artifact") {
-      const artifact = store.artifact(run.automata_id, name)
+      const artifact = store.artifact(workflowID, name)
       const revision = input.revision ?? artifact?.revision
       if (!artifact || !revision || !store.hasRevision(artifact.id, revision))
         return {
           refused: "NO_SUCH_ARTIFACT",
           message: `No artifact ${name}${input.revision ? ` at revision ${input.revision}` : ""}.`,
-          artifacts: store.artifacts(run.automata_id).map((row) => row.name),
+          artifacts: store.artifacts(workflowID).map((row) => row.name),
         }
       const facts = { name, revision, mediaType: artifact.media_type, taskID: artifact.task_id }
       if (input.path) {
-        const target = await inside(await folders(run, sessionID), input.path, true)
+        const target = await inside(await folders(run!, sessionID), input.path, true)
         await replaceFile(target, store.artifactContent(artifact.id, revision))
         return { ...facts, written: target }
       }
@@ -167,17 +177,17 @@ export function automataToolOperations(
         message: "Give either `content` (text) or `path` (a file in this run's folder).",
       }
     const sourcePath = input.path
-      ? await inside(await folders(run, sessionID), input.path, false)
+      ? await inside(await folders(run!, sessionID), input.path, false)
       : undefined
     const content = sourcePath ? { path: sourcePath } : new TextEncoder().encode(input.content)
     const saved = await store.saveArtifact({
-      run,
+      run: run!,
       sessionID,
       name,
       mediaType: input.mediaType ?? mediaTypeOf(name),
       content,
       expectedRevision: input.expectedRevision ?? 0,
-      taskID: input.taskID ?? store.config(run.automata_id, run.revision).taskID,
+      taskID: input.taskID ?? store.config(workflowID, run!.revision).taskID,
       ...(sourcePath ? { sourcePath } : {}),
       ...(input.note ? { note: input.note } : {}),
       now: now(),
@@ -208,7 +218,7 @@ export function registerAutomataTool(
     editor.add({
       name: "lz-automata",
       description:
-        "For a session started by an Automata: read its earlier runs and the plans, tasks and drafts they produced (runs), list its artifacts (artifacts), read one (read-artifact) or save one (save-artifact). An artifact is kept by name with every revision; saving needs the revision you read, and unchanged content is not a new revision.",
+        "List this project’s LAZERS workflows, read a workflow’s runs and their linked plans and tasks, or read its versioned artifacts. Use the workflow ID from list to read history from a project session. A workflow run can save its own artifacts using the revision it read.",
       input: Input,
       output: z.record(z.string(), z.unknown()),
       options: { codemode: true, pinned: true, permission: "lz-automata" },

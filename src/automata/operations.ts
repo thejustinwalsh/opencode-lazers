@@ -81,6 +81,8 @@ export function automataOperations(deps: {
       }
     },
     async save(input: { id: string; expectedRevision: number; config: unknown }) {
+      if (store.nativeSchedule(input.id)?.native_id)
+        return refuse("INVALID", "Manage this schedule in OpenCode Automations.")
       const parsed = AutomataConfig.safeParse(input.config)
       if (!parsed.success) {
         const [issue] = parsed.error.issues
@@ -106,6 +108,8 @@ export function automataOperations(deps: {
       }
     },
     setState(input: { id: string; state: "active" | "paused" | "archived" }) {
+      if (store.nativeSchedule(input.id)?.native_id)
+        return refuse("INVALID", "Pause, resume or delete this schedule in OpenCode Automations.")
       try {
         store.setState(input.id, input.state, now())
         deps.wake()

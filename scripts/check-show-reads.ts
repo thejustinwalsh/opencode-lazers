@@ -30,12 +30,6 @@ export const ALLOWED: Record<string, string> = {
   "Projects.clearRootCapacity": "write: restore inheritance for one physical root",
   "Budget.read":
     "budget widget status: today's spend and ceiling of one project, a few counter rows",
-  "AutomataRpc.save": "write: create or edit one Automata",
-  "AutomataRpc.materialize": "command: materialize one selected artifact revision on demand",
-  "AutomataRpc.setState": "write: pause, resume, archive or restore one Automata",
-  "AutomataRpc.run": "command: start one run, answered by its identity",
-  "AutomataRpc.stop": "command: stop one run",
-  "AutomataRpc.discardLocation": "command: delete one retained run folder",
   "LocalInference.settings": "local-inference settings toggles: one small settings record",
   "LocalInference.configure": "write: local-inference settings",
   "LocalInference.speak": "command: one speech request, answered by its result",

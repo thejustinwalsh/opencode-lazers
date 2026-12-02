@@ -112,6 +112,11 @@ async function probe() {
     !dialog.querySelector('[aria-label="Radar view"], .lazers-radar-scope'),
     "Dashboard Radar must use global scope and Flow",
   )
+  requireLayout(
+    [...toolbar.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent).join(",") ===
+      "Tasks,Agents",
+    "Only Tasks and Agents are Dashboard tabs",
+  )
   const selectedTab = find('[aria-selected="true"]', toolbar)
   const tabStyle = getComputedStyle(selectedTab)
   requireLayout(
