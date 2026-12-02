@@ -22,7 +22,35 @@
 
 **Set.** Call `lz-project-profile` with `mode: "set"`, the profile, a reason, and `proofTargets` for test commands (one small test file each). Setup uses those files for the proof and saves the full verification commands. Read the returned proofs. Repair any failing setup, then reprove the corrected profile. Use `mode: "show"` from another project session to read the running step and its latest output.
 
-**Agent instructions.** Keep automated commands in the profile. Runtime runs acceptance after the Implementor commits and ends its turn. For a project with a runnable product, seed `agentInstructions["lazers-verifier"]` with the actual launch procedure or existing environment, target device or browser, exact interaction and capture tools or MCPs, safe test data or login flow, and where to save screenshots or video. Read the repository or ask for missing environment details. Add instructions for Architect, Implementor, or Auditor only when the project has a specific rule for that role. Keep each supplement short and put only project facts in it. Supply `agentInstructions` with `set`, or use `mode: "agent-instructions"` to seed them without running profile proofs again. A nonzero `agentInstructionRevisions` entry in `show` belongs to the user. Edit existing supplements and select an inexpensive Verifier model in Agents → Assignments.
+**Customize agent prompts.** In `show`, check `agentInstructionRevisions`.
+For each role with an unset supplement, use the project docs and tool catalog to
+identify a project-specific workflow, tool or handoff. Write a short supplement
+that tells the role what it needs to do in this project. Keep automated commands
+and their timing in the profile. Preserve owner-edited supplements.
+
+- **Architect:** Select focused profile checks as task acceptance. Use
+  `lz-submit-plan` to dispatch, inspect runtime receipts before retrying, and
+  use `lz-integration-review` to stage and start Auditor review. Name the
+  project's relevant check categories and when a live Verifier pass is needed.
+- **Implementor:** Name the local development convention that matters for
+  handoff. Commit, give a short handoff, and end the turn. Use
+  `lz-report-progress` when Architect needs a progress update or blocker.
+  Runtime applies the profile's fixes and runs declared acceptance after the
+  turn. A focused diagnostic is useful when it affects the next edit.
+- **Auditor:** Name the project constraints worth adversarial review. Use
+  runtime receipts for the staged commit. Run an uncovered check or one affected
+  by a review fix. In a managed review, submit `lz-report-integration-review`.
+- **Verifier:** Record how to reach the running product, the device or browser,
+  exact MCP tool/skill names, safe test data, and where to save screenshots or
+  recordings. In a native child, use the project's configured MCP tools. To use
+  OpenCode's browser pane, select Verifier in a visible session and attach the
+  browser there. For native app controls, identify the available desktop or
+  device MCP. Ask about missing project setup facts that affect the probe.
+
+Save project facts in `agentInstructions` with `set`, or use
+`mode: "agent-instructions"` to seed them without running profile proofs
+again. Edit existing supplements and select a Verifier model in Agents →
+Assignments.
 
 **Owner.** Tell the owner the profile is active and where to edit it: Settings, LAZERS, Projects, the project, Verification. List the commands it holds.
 

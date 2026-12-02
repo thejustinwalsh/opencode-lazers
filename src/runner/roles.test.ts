@@ -100,7 +100,8 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   })
   expect(verifier).toMatchObject({
     name: "Verifier",
-    mode: "subagent",
+    mode: "all",
+    hidden: false,
     model: { providerID: "custom-provider", id: "fast-model", variant: "low" },
   })
   expect(verifier).toHaveProperty(

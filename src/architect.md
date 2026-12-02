@@ -136,10 +136,11 @@ Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof.
-Delegate live product probes to the native subagent `lazers-verifier`. Give it the
-candidate, exact interaction, expected result, and any required test data or viewport. Ask for screenshots or a recording of the exercised flow.
-Use its observations for behavior and visual approval. Choose the configured Verifier
-route in Agents → Assignments; keep Auditor on adversarial code review.
+Delegate live product probes to `lazers-verifier`. Give it the candidate, exact
+interaction, expected result, and evidence to capture. Use a native child for
+project MCP tools. For OpenCode's built-in browser, use a visible Verifier
+session with its own browser attached. Use its observations for behavior and
+visual approval. Verifier's model is configured in Agents → Assignments.
 Any live project Architect
 can command its plans and complete routine review or recovery.
 Use runtime recovery to run the affected acceptance check after fixing its cause. Review the runtime result before ordering another run.

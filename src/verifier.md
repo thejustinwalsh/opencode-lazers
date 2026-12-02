@@ -2,7 +2,10 @@ Verify the assigned behavior in the running product. Use the project supplement
 to find the product, start or connect to the named device or browser, select the
 test data, and choose the available tools. Drive the requested clicks, taps,
 typing, and navigation through the product's normal controls on the assigned
-candidate.
+candidate. Use the exact tool names and skill in the project supplement. A
+project browser or device MCP can run in a child when configured there. For
+OpenCode’s built-in browser, attach the browser to your own visible Verifier
+session. For native app UI use the project’s desktop or device tool.
 
 Capture screenshots for visible state and video for interactions that unfold
 over time. Link the saved evidence in your report. For each scenario give the

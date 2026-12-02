@@ -307,8 +307,10 @@ function registerPackagedWorker(
     const [name, description] = packagedWorkers[id]
     agent.name = Agent.Name.make(name)
     agent.description = description
-    agent.mode = "subagent"
-    agent.hidden = true
+    const verifier = id === "lazers-verifier"
+    // The built-in Desktop browser is attached to the visible session, not its parent.
+    agent.mode = verifier ? "all" : "subagent"
+    agent.hidden = !verifier
     agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
     applyWorkerModel(id, agent, routes)
     const permissions: typeof agent.permissions = [
