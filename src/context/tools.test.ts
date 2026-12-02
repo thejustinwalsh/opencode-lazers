@@ -194,7 +194,7 @@ test("one canonical worker fetch delivers task, the plan's map, then the named s
   const result = await fetchAs(f, taskID, "worker-1")
   const text = String(result.output)
   expect(text).toContain("## Done when")
-  expect(text).toContain("## Verification")
+  expect(text).toContain("## Runtime acceptance checks")
   expect(text).toContain("## Implementation guidance")
   expect(text).not.toContain('"proposal"')
   expect(text).toContain("## Repository map")

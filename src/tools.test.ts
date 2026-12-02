@@ -967,7 +967,7 @@ test("registered Code Mode implementor fetch yields readable instructions before
   const prose = value
   expect(prose).toContain(`# Task ${taskID}`)
   expect(prose).toContain("## Done when")
-  expect(prose).toContain("## Verification")
+  expect(prose).toContain("## Runtime acceptance checks\n- tests: bun test")
   expect(prose.indexOf("## Done when")).toBeLessThan(prose.indexOf("## Constraints"))
   expect(prose).toContain("## Implementation guidance (advisory)")
   expect(prose).toContain(proposal.guidance)

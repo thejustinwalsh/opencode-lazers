@@ -214,7 +214,7 @@ test("superseded task instructions retrieve the sole replacement without present
   expect(historicalInstructions).not.toContain("Keep submitted tasks after the plugin restarts")
   expect(historicalInstructions).not.toContain("## Done when")
   expect(historicalInstructions).not.toContain("## Constraints")
-  expect(historicalInstructions).not.toContain("## Verification")
+  expect(historicalInstructions).not.toContain("## Runtime acceptance checks")
 
   const currentObjective =
     "Complete the preserved repair under one current contract without retired baseline gates."
