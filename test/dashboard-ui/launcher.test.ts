@@ -286,6 +286,10 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     dom.document.body.append(container as never)
     const named = (text: string) =>
       [...container.querySelectorAll("button")].find((button) => button.textContent === text)
+    const selectedTab = (label: string) =>
+      [...container.querySelectorAll('[aria-label="Dashboard tabs"] [role="tab"]')].some(
+        (tab) => tab.textContent === label && tab.getAttribute("aria-selected") === "true",
+      )
     const collapse = () =>
       container.querySelector<HTMLButtonElement>('button[aria-label="Collapse details"]')
     const split = () =>
@@ -343,10 +347,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
       taskOwner.projectDirectory,
     )
     launcher.open()
-    await until(
-      "restored Models tab",
-      () => named("Models")?.getAttribute("aria-pressed") === "true",
-    )
+    await until("restored Models tab", () => selectedTab("Models"))
     expect(split()?.getAttribute("aria-valuenow")).toBe(savedSplit)
     expect(collapse()).toBeNull()
     expect(container.querySelector('button[aria-label="Expand details"]')).not.toBeNull()
@@ -355,10 +356,7 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     )[1]!
     scopePicker.value = origin.key
     scopePicker.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
-    await until(
-      "another scope has separate choices",
-      () => named("Tasks")?.getAttribute("aria-pressed") === "true",
-    )
+    await until("Models stays selected when Scope changes", () => selectedTab("Models"))
     named("Automata")!.click()
     const watch = () =>
       [...container.querySelectorAll<HTMLButtonElement>(".lz-automata-row")].find((button) =>
@@ -431,10 +429,8 @@ test("dashboard.open negotiates a loaded endpoint, mounts live tabs, and restore
     )[1]!
     reopenedScope.value = ""
     reopenedScope.dispatchEvent(new dom.Event("change", { bubbles: true }) as never)
-    await until(
-      "all-project tab choice restored",
-      () => named("Models")?.getAttribute("aria-pressed") === "true",
-    )
+    await until("Tasks stays selected when returning to all projects", () => selectedTab("Tasks"))
+    named("Models")!.click()
     await until("active leases on the endpoint to retire", () => actual.size > 0)
     holdNextTaskOpen = true
     named("Tasks")!.click()
