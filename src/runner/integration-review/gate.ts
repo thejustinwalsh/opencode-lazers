@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import type { Database } from "bun:sqlite"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { isAncestorAsync } from "../integration/git.ts"
 import type { ManagedTargetIntegration } from "../integration/target.ts"
 import type { CommandInput } from "../schema.ts"
@@ -34,6 +35,8 @@ async function reviewProblem(
   if (!["reported", "landed"].includes(review.state)) return `it is ${review.state}`
   if (review.problems.length) return review.problems.join("; ")
   if (!review.report || !review.finalCommit) return "it has no report"
+  if (review.report.finalCommit !== review.finalCommit)
+    return "its report does not match its final commit"
   // A commit this repository no longer has is in no target.
   const contains = (ancestor: string, descendant: string) =>
     isAncestorAsync(directory, ancestor, descendant).catch(() => false)
@@ -64,6 +67,13 @@ export async function prepareReviewLanding(input: {
     command.taskID,
     command.batchTaskIDs,
   )
+  if (
+    command.integrationReviewID &&
+    (plan.state !== "cleanup-blocked" || scope !== "plan" || taskID || command.batchTaskIDs)
+  )
+    return {
+      problem: "Explicit Auditor review selection is limited to a cleanup-blocked plan landing",
+    }
   const artifact = command.artifact
   const reviews = store.repository
     .read((db) =>
@@ -74,9 +84,24 @@ export async function prepareReviewLanding(input: {
         targetBranch: command.targetBranch ?? "",
       }),
     )
-    .filter((review) => review.artifact === artifact)
+    .filter(
+      (review) =>
+        review.artifact === artifact &&
+        (!command.integrationReviewID || review.id === command.integrationReviewID),
+    )
   let problem: string | undefined
   for (const review of reviews) {
+    if (command.integrationReviewID) {
+      const targetProblem = reviewTargetProblem(store, review, input.projectID)
+      if (targetProblem) {
+        problem ??= `Review ${review.id}: ${targetProblem}`
+        continue
+      }
+      if (!isDeepStrictEqual(review.taskIDs.toSorted(), [...taskIDs].toSorted())) {
+        problem ??= `Review ${review.id} covers different plan participants`
+        continue
+      }
+    }
     const sources = landingSources(store, review, taskIDs, command, input.projectID)
     const found = await reviewProblem(review, input.directory, input.head, input.before)
     if (!found) return { reviewID: review.id, version: review.version, sources }
@@ -125,6 +150,21 @@ function participantIdentity(
     .toSorted((left, right) => left.taskID.localeCompare(right.taskID))
 }
 
+function reviewTargetProblem(
+  store: RunnerStore,
+  review: IntegrationReviewRecord,
+  projectID?: string,
+): string | undefined {
+  const target = new CodeReviewIntegrationTargetStore(store.repository).targetByBranch(
+    review.targetBranch,
+  )
+  if (target && projectID && target.target.projectID !== projectID)
+    return "the selected target belongs to another OpenCode project"
+  if (review.targetID !== (target?.target.id ?? null))
+    return "the review is not bound to the current integration target"
+  return undefined
+}
+
 /** In the landing transaction: the same review, for exactly the attempts that land. */
 export function requireIntegrationReviewIn(
   db: Database,
@@ -146,6 +186,21 @@ export function requireIntegrationReviewIn(
   if (!review || review.version !== landing.version)
     throw new Error("The Auditor review changed while it was being proven; retry")
   const { taskIDs } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
+  if (command.integrationReviewID) {
+    if (
+      plan.state !== "cleanup-blocked" ||
+      command.taskID ||
+      command.batchTaskIDs ||
+      landing.reviewID !== command.integrationReviewID ||
+      review.scope !== "plan" ||
+      review.taskID !== null
+    )
+      throw new Error("The selected Auditor review no longer matches this plan landing; retry")
+    if (!isDeepStrictEqual(review.taskIDs.toSorted(), [...taskIDs].toSorted()))
+      throw new Error("The selected Auditor review covers different plan participants")
+    const targetProblem = reviewTargetProblem(store, review, input.projectID)
+    if (targetProblem) throw new Error(`The selected Auditor review cannot land: ${targetProblem}`)
+  }
   const sources = landingSources(store, review, taskIDs, command, input.projectID)
   if (
     sources.length !== landing.sources.length ||

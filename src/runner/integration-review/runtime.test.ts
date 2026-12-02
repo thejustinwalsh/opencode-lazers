@@ -189,6 +189,61 @@ async function stage(f: F, planID: string, options: { taskID?: string; candidate
 
 const prompts = (f: F) => f.events.filter((event) => event.startsWith("prompt-auditor:"))
 
+function landingReceipts(f: F, planID: string) {
+  return f.repository.read((db) =>
+    db
+      .query<{ payload: string }, [string]>(
+        `SELECT payload FROM runner_transitions
+         WHERE plan_id=? AND task_id IS NULL AND event='INTEGRATION_RECORDED' ORDER BY id`,
+      )
+      .all(planID)
+      .map(({ payload }) => JSON.parse(payload) as Record<string, unknown>),
+  )
+}
+
+const landWithReview = (
+  f: F,
+  planID: string,
+  artifact: string,
+  integrationReviewID: string,
+  requestID: string,
+) =>
+  f.runtime.command(
+    {
+      requestID,
+      planID,
+      action: "integrated",
+      artifact,
+      targetBranch: "main",
+      reason: "Architect refreshes the cleanup-blocked landing receipt.",
+      integrationReviewID,
+    },
+    "owner",
+  )
+
+async function cleanupBlockedLanding() {
+  const { f, plan } = await mergedCandidate()
+  const first = await stage(f, plan.id)
+  await first.round("start")
+  const auditor = f.sessions.get(first.current().sessionID!)!
+  auditor.busy = true
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  const firstReceipt = landingReceipts(f, plan.id).at(-1)!
+
+  // Plain cleanup retries keep the original review receipt.
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  const receiptsAfterRetry = landingReceipts(f, plan.id)
+  expect(receiptsAfterRetry.at(-1)).toMatchObject({
+    integrationReviewID: first.reviewID,
+    auditorFinalCommit: firstReceipt.auditorFinalCommit,
+  })
+  return { f, plan, first, auditor, firstReceipt, receiptsAfterRetry }
+}
+
 test("a landing needs the review of its own candidate and scope", async () => {
   const { f, plan } = await mergedCandidate()
   const node = f.store.nodes(plan.id)[0]!
@@ -282,6 +337,96 @@ test("a review runs on ticks to its report, is readable everywhere, and holds cl
   expect(f.store.plan(plan.id)?.state).toBe("integrated")
   expect(await f.host.worktrees()).toEqual([f.root])
 })
+
+test("a cleanup-blocked plan can explicitly land a second review without replacing its first receipt", async () => {
+  const { f, plan, first, firstReceipt, receiptsAfterRetry } = await cleanupBlockedLanding()
+  expect(first.current().state).toBe("landed")
+
+  const second = await stage(f, plan.id)
+  f.auditor.report = (report, input) => ({
+    ...report,
+    finalCommit: commit(input.directory, "refresh.txt", "Auditor refresh"),
+  })
+  const reported = await second.round("start")
+  expect(reported).toMatchObject({ state: "reported", problems: [] })
+  expect(reported.finalCommit).not.toBe(firstReceipt.head)
+  expect(
+    Bun.spawnSync(
+      ["git", "merge-base", "--is-ancestor", reported.finalCommit!, firstReceipt.head],
+      { cwd: f.root },
+    ).exitCode,
+  ).toBe(1)
+  git(f.root, ["merge", "--ff-only", reported.finalCommit!])
+  expect(git(f.root, ["merge-base", "--is-ancestor", reported.finalCommit!, "HEAD"])).toBe("")
+
+  const refsBefore = git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])
+  const requestID = "refresh-cleanup-blocked-landing"
+  const result = await landWithReview(f, plan.id, plan.artifact!, second.reviewID, requestID)
+  expect(result).toMatchObject({ status: "cleanup-requested" })
+  expect(git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore)
+  expect(second.current().state).toBe("landed")
+  expect(first.current().state).toBe("landed")
+
+  const receipts = landingReceipts(f, plan.id)
+  expect(receipts.slice(0, receiptsAfterRetry.length)).toEqual(receiptsAfterRetry)
+  expect(receipts).toHaveLength(receiptsAfterRetry.length + 1)
+  expect(receipts.at(-1)).toMatchObject({
+    integrationReviewID: second.reviewID,
+    auditorFinalCommit: reported.finalCommit,
+    head: reported.finalCommit,
+  })
+  expect(receipts.map(({ integrationReviewID }) => integrationReviewID)).toEqual([
+    first.reviewID,
+    first.reviewID,
+    second.reviewID,
+  ])
+  expect(new IntegrationReviewStore(f.repository).get(first.reviewID)?.id).toBe(first.reviewID)
+  expect(new IntegrationReviewStore(f.repository).get(second.reviewID)?.id).toBe(second.reviewID)
+
+  expect(await landWithReview(f, plan.id, plan.artifact!, second.reviewID, requestID)).toEqual(result)
+  expect(landingReceipts(f, plan.id)).toEqual(receipts)
+})
+
+for (const invalid of ["incomplete", "mismatched"] as const)
+  test(`an explicit ${invalid} review cannot replace a cleanup-blocked landing receipt`, async () => {
+    const { f, plan, first, firstReceipt } = await cleanupBlockedLanding()
+    expect(first.current().state).toBe("landed")
+    const selected =
+      invalid === "mismatched"
+        ? await stage(f, plan.id, { taskID: f.tasks[0]!.id })
+        : await stage(f, plan.id)
+    if (invalid === "incomplete") {
+      f.auditor.report = (report) => ({
+        ...report,
+        coverage: { selected: [], omitted: [], uncertain: [] },
+        checks: [],
+      })
+    }
+    const reported = await selected.round("start")
+    expect(reported.state).toBe("reported")
+    if (invalid === "incomplete") expect(reported.problems.length).toBeGreaterThan(0)
+    else expect(reported.problems).toEqual([])
+
+    const receiptsBefore = landingReceipts(f, plan.id)
+    const refsBefore = git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])
+    await expect(
+      landWithReview(
+        f,
+        plan.id,
+        plan.artifact!,
+        selected.reviewID,
+        `reject-${invalid}-cleanup-refresh`,
+      ),
+    ).rejects.toThrow("No complete Auditor review")
+    expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+    expect(selected.current().state).toBe("reported")
+    expect(landingReceipts(f, plan.id)).toEqual(receiptsBefore)
+    expect(landingReceipts(f, plan.id).at(-1)).toMatchObject({
+      integrationReviewID: first.reviewID,
+      auditorFinalCommit: firstReceipt.auditorFinalCommit,
+    })
+    expect(git(f.root, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore)
+  })
 
 test("an incomplete report is kept with its reasons and cannot land", async () => {
   const { f, plan } = await mergedCandidate()

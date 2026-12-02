@@ -215,6 +215,7 @@ type IntegrationCommandFields = {
   reconcileTargetHead?: boolean
   batchTaskIDs?: string[]
   integrationAttempts?: { taskID: string; attemptID: string }[]
+  integrationReviewID?: string
   taskID?: string
   reason?: string
 }
@@ -313,7 +314,21 @@ function integrationAttemptSelectionIssues(
           path: ["integrationAttempts"],
           message: "Integration attempt selections must identify every selected task exactly once",
         },
+    ]
+}
+
+function integrationReviewSelectionIssues(
+  input: IntegrationCommandFields,
+): CommandValidationIssue[] {
+  return input.integrationReviewID !== undefined &&
+    (input.action !== "integrated" || input.taskID !== undefined || input.batchTaskIDs !== undefined)
+    ? [
+        {
+          path: ["integrationReviewID"],
+          message: "Explicit Auditor review selection requires plan-scoped integrated",
+        },
       ]
+    : []
 }
 
 function integrationCommandIssues(input: IntegrationCommandFields): CommandValidationIssue[] {
@@ -321,6 +336,7 @@ function integrationCommandIssues(input: IntegrationCommandFields): CommandValid
     ...integrationTargetIssues(input),
     ...batchIntegrationIssues(input),
     ...integrationAttemptSelectionIssues(input),
+    ...integrationReviewSelectionIssues(input),
   ]
 }
 
@@ -528,6 +544,12 @@ export const CommandInput = z
       .optional()
       .describe(
         "Exact accepted source attempt for every selected task when an artifact matches multiple attempts.",
+      ),
+    integrationReviewID: z
+      .uuid()
+      .optional()
+      .describe(
+        "Cleanup-blocked plan landing only: explicitly select a completed Auditor review to append a receipt. The exact review must match the current plan scope, artifact, participants and target, and its final commit must be contained in the current target; an invalid selection never falls back.",
       ),
     projectID: z
       .string()
