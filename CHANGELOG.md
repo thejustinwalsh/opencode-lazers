@@ -5,6 +5,7 @@
 ### Changed
 
 - Manage schedules in OpenCode Automations. Preserve existing LAZERS run history and artifact revisions, available through `lz-automata`.
+- Ask OpenCode Automations to start a fresh LAZERS Architect session on each run.
 
 ### Fixed
 

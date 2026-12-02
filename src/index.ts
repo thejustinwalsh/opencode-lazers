@@ -16,6 +16,7 @@ import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
 import { registerPlanningAgents } from "./planning/register.ts"
+import { registerArchitectAutomation } from "./automata/architect-action.ts"
 import { registerNativeAutomataTrigger } from "./automata/native-schedule.ts"
 import { registerAutomataAgent } from "./automata/agent.ts"
 import { registerRunLocation, runOfLocation } from "./automata/run-location.ts"
@@ -457,6 +458,7 @@ export default Plugin.define({
           yield* registerAutomataAgent(ctx)
           yield* registerStoppedTurns(ctx, repository, core.host.messages)
           yield* registerAutomataTool(ctx, core.automata.store)
+          yield* registerArchitectAutomation(ctx)
           yield* registerNativeAutomataTrigger(ctx, core.automata.store, () => core.automata.wake())
           yield* registerAutomataRpc(ctx, core.automata.operations, {
             id: projectID,
