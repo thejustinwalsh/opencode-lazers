@@ -88,9 +88,9 @@ const quietWorker = async () => ({
 })
 
 test("native worktree observation settles only after a stable quiet inventory", async () => {
-  expect(
-    await observeNativeWorktreeActivity(activityClient({}), directory, quietWorker),
-  ).toEqual({ state: "settled" })
+  expect(await observeNativeWorktreeActivity(activityClient({}), directory, quietWorker)).toEqual({
+    state: "settled",
+  })
 
   let reads = 0
   const changing = activityClient({
@@ -138,12 +138,12 @@ test("native worktree observation blocks active descendants and pending location
   })
 
   const pendingRequest = activityClient({ permissions: [{ id: "request-1" }] })
-  expect(
-    await observeNativeWorktreeActivity(pendingRequest, directory, quietWorker),
-  ).toMatchObject({
-    state: "unsettled",
-    reason: "worktree has pending permission requests",
-  })
+  expect(await observeNativeWorktreeActivity(pendingRequest, directory, quietWorker)).toMatchObject(
+    {
+      state: "unsettled",
+      reason: "worktree has pending permission requests",
+    },
+  )
 })
 
 test("native worktree observation blocks pending worker input, forms, shells, and jobs", async () => {
@@ -163,7 +163,10 @@ test("native worktree observation blocks pending worker input, forms, shells, an
     directory,
     async () => ({ ...(await quietWorker()), pendingInput: true }),
   )
-  expect(pendingInput).toMatchObject({ state: "unsettled", reason: "native session has pending input" })
+  expect(pendingInput).toMatchObject({
+    state: "unsettled",
+    reason: "native session has pending input",
+  })
 
   const pendingForm = await observeNativeWorktreeActivity(
     activityClient({ forms: [{ id: "form-1" }] }),
@@ -210,7 +213,7 @@ test("native worktree observation does not infer idleness from unavailable inven
   client.session.list = async () => {
     throw new Error("native session listing unavailable")
   }
-  await expect(
-    observeNativeWorktreeActivity(client, directory, quietWorker),
-  ).rejects.toThrow("native session listing unavailable")
+  await expect(observeNativeWorktreeActivity(client, directory, quietWorker)).rejects.toThrow(
+    "native session listing unavailable",
+  )
 })

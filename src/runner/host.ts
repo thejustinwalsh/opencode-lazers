@@ -136,8 +136,7 @@ export type WorkerInstruction = {
 export type WorktreeLocationRetirement =
   "evicted" | "not-loaded" | "active-session" | "current-location" | "unavailable"
 export type WorktreeActivityObservation =
-  | { state: "settled" }
-  | { state: "unsettled"; reason: string }
+  { state: "settled" } | { state: "unsettled"; reason: string }
 export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
 /** Host uncertainty is an error unless the operation explicitly reports a pending observation. */

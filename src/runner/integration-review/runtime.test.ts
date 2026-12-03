@@ -882,10 +882,11 @@ test("superseded review activity is preserved as pending cleanup while its unmer
     },
   })
   expect(
-    git(f.root, ["rev-parse", `refs/lazers/integration-reviews/${superseded.reviewID}/${finalCommit}`]),
-  ).toBe(
-    finalCommit,
-  )
+    git(f.root, [
+      "rev-parse",
+      `refs/lazers/integration-reviews/${superseded.reviewID}/${finalCommit}`,
+    ]),
+  ).toBe(finalCommit)
   expect(landingReceipts(f, plan.id)).toEqual(receiptsAtLanding)
   collectGarbage(f)
   expect(resolvable(f, finalCommit)).toBe(true)

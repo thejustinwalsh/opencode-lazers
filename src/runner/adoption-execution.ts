@@ -693,8 +693,6 @@ export class AdoptionExecution {
             adoptionID: adoption.id,
             phase,
             checkID: check.id,
-            workspace,
-            artifact,
           },
           run: (signal) =>
             runDeclaredCheck(

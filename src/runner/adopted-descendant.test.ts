@@ -273,10 +273,12 @@ async function landedAdoptionForCleanup() {
       base: JSON.parse(creation.payload).base,
     })
     expect(created).toBe(workspace)
-    const removal = f.store.effects(f.planID).find(
-      (effect) =>
-        effect.kind === "worktree-remove" && JSON.parse(effect.payload).workspace === workspace,
-    )
+    const removal = f.store
+      .effects(f.planID)
+      .find(
+        (effect) =>
+          effect.kind === "worktree-remove" && JSON.parse(effect.payload).workspace === workspace,
+      )
     if (!removal) throw new Error("Fixture adoption worktree has no removal effect")
     f.store.atomic((db) => {
       db.query("DELETE FROM runner_effect_observations WHERE effect_id=?").run(removal.id)
@@ -331,9 +333,9 @@ function seedHeldAdoption(f: TestFixture, adoptionID: string) {
 }
 
 function seedSettledFailureAndUnstartedCheck(f: TestFixture, adoptionID: string) {
-  const taskCheck = f.store.adoptionChecks(adoptionID, "task").find(
-    (row) => row.check_id === "task-check",
-  )
+  const taskCheck = f.store
+    .adoptionChecks(adoptionID, "task")
+    .find((row) => row.check_id === "task-check")
   if (!taskCheck?.receipt) throw new Error("Fixture task check has no completed receipt")
   const failedReceipt = { ...JSON.parse(taskCheck.receipt), exitCode: 7 }
   f.store.atomic((db) => {
@@ -357,46 +359,67 @@ async function retryIntegratedCleanup(f: TestFixture) {
   await drive(f.runtime, 4)
 }
 
-test("post-landing cleanup removes held adoption worktrees after settled failures and preserves outcomes", async () => {
-  const {
-    f,
-    adoptionID,
-    workspaces,
-    removeCalls,
-    landingReceipts,
-    observationByWorkspace,
-  } = await landedAdoptionForCleanup()
-  const target = workspaces[0]
+type HeldCleanupScenario = Awaited<ReturnType<typeof landedAdoptionForCleanup>> & {
+  target: string
+  removalCount: () => number
+  adoptionBeforeCleanup: ReturnType<RunnerStore["adoption"]>
+  checkRowsBeforeCleanup: ReturnType<RunnerStore["adoptionChecks"]>
+  nodeRowsBeforeCleanup: Array<
+    Pick<ReturnType<RunnerStore["nodes"]>[number], "task_id" | "state" | "artifact">
+  >
+  taskCheckCount: number
+  combinedCheckCount: number
+  failedReceipt: RunnerCheckReceipt
+}
+
+function logLength(path: string) {
+  return existsSync(path) ? readFileSync(path, "utf8").length : 0
+}
+
+async function heldCleanupScenario(): Promise<HeldCleanupScenario> {
+  const context = await landedAdoptionForCleanup()
+  const { f, adoptionID, workspaces, removeCalls } = context
   seedHeldAdoption(f, adoptionID)
   seedSettledFailureAndUnstartedCheck(f, adoptionID)
-  const adoptionBeforeCleanup = f.store.adoption(adoptionID)
+  const target = workspaces[0]
   const checkRowsBeforeCleanup = f.store.adoptionChecks(adoptionID)
-  const nodesBeforeCleanup = f.store.nodes(f.planID).map(({ task_id, state, artifact }) => ({
-    task_id,
-    state,
-    artifact,
-  }))
-  const taskCheckCountBeforeCleanup = existsSync(f.taskLog)
-    ? readFileSync(f.taskLog, "utf8").length
-    : 0
-  const combinedCheckCountBeforeCleanup = existsSync(f.graphLog)
-    ? readFileSync(f.graphLog, "utf8").length
-    : 0
-  const removalCount = () => removeCalls.filter((workspace) => workspace === target).length
-  const failedTaskCheck = checkRowsBeforeCleanup.find((row) => row.check_id === "task-check")!
-  const failedReceipt = { ...JSON.parse(failedTaskCheck.receipt!), exitCode: 7 }
+  const taskRow = checkRowsBeforeCleanup.find((row) => row.check_id === "task-check")!
+  const failedReceipt = { ...JSON.parse(taskRow.receipt!), exitCode: 7 }
+  return {
+    ...context,
+    target,
+    removalCount: () => removeCalls.filter((workspace) => workspace === target).length,
+    adoptionBeforeCleanup: f.store.adoption(adoptionID),
+    checkRowsBeforeCleanup,
+    nodeRowsBeforeCleanup: f.store.nodes(f.planID).map(({ task_id, state, artifact }) => ({
+      task_id,
+      state,
+      artifact,
+    })),
+    taskCheckCount: logLength(f.taskLog),
+    combinedCheckCount: logLength(f.graphLog),
+    failedReceipt,
+  }
+}
 
-  observationByWorkspace.set(target, {
+async function expectCleanupBlocked(scenario: HeldCleanupScenario, reason: string) {
+  scenario.removeCalls.length = 0
+  await retryIntegratedCleanup(scenario.f)
+  expect(scenario.removalCount()).toBe(0)
+  expect(scenario.f.store.plan(scenario.f.planID)?.reason).toContain(reason)
+  expect(existsSync(scenario.target)).toBe(true)
+}
+
+async function assertNativeActivityBlocksCleanup(scenario: HeldCleanupScenario) {
+  scenario.observationByWorkspace.set(scenario.target, {
     state: "unsettled",
     reason: "native session is still active in the adoption worktree",
   })
-  removeCalls.length = 0
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("native session")
-  expect(existsSync(target)).toBe(true)
+  await expectCleanupBlocked(scenario, "native session")
+}
 
-  const checkActivities = (
+function checkActivitiesFor(f: TestFixture) {
+  return (
     f.runtime as unknown as {
       checkActivities: {
         checkActivity(id: string, identity: unknown): unknown
@@ -404,186 +427,289 @@ test("post-landing cleanup removes held adoption worktrees after settled failure
       }
     }
   ).checkActivities
-  const observeCheckActivity = checkActivities.checkActivity
-  checkActivities.checkActivity = (id, identity) =>
-    id === `adoption:${adoptionID}:task:task-check`
-      ? { state: "running" }
-      : observeCheckActivity.call(checkActivities, id, identity)
-  try {
-    await retryIntegratedCleanup(f)
-    expect(removalCount()).toBe(0)
-    expect(f.store.plan(f.planID)?.reason).toContain("live check activity")
-    expect(existsSync(target)).toBe(true)
-  } finally {
-    checkActivities.checkActivity = observeCheckActivity
-  }
+}
 
-  observationByWorkspace.set(target, { state: "settled" })
-  f.store.atomic((db) =>
+async function assertRunningCheckActivityBlocksCleanup(scenario: HeldCleanupScenario) {
+  scenario.observationByWorkspace.set(scenario.target, { state: "settled" })
+  const activities = checkActivitiesFor(scenario.f)
+  const observe = activities.checkActivity
+  activities.checkActivity = (id, identity) =>
+    id === `adoption:${scenario.adoptionID}:task:task-check`
+      ? { state: "running" }
+      : observe.call(activities, id, identity)
+  try {
+    await expectCleanupBlocked(scenario, "live check activity")
+  } finally {
+    activities.checkActivity = observe
+  }
+}
+
+async function assertUncertainCheckRowBlocksCleanup(scenario: HeldCleanupScenario) {
+  scenario.f.store.atomic((db) =>
     db
       .query(
         "UPDATE runner_adoption_checks SET state='uncertain',receipt=NULL WHERE adoption_id=? AND phase='task' AND check_id='task-check'",
       )
-      .run(adoptionID),
+      .run(scenario.adoptionID),
   )
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("uncertain")
-  expect(existsSync(target)).toBe(true)
-
-  f.store.atomic((db) =>
+  await expectCleanupBlocked(scenario, "uncertain")
+  scenario.f.store.atomic((db) =>
     db
       .query(
         "UPDATE runner_adoption_checks SET state='completed',receipt=? WHERE adoption_id=? AND phase='task' AND check_id='task-check'",
       )
-      .run(JSON.stringify(failedReceipt), adoptionID),
+      .run(JSON.stringify(scenario.failedReceipt), scenario.adoptionID),
   )
+}
 
-  const adoption = f.store.adoption(adoptionID)!
-  const setupEffectID = crypto.randomUUID()
-  f.store.atomic((db) =>
-    db
-      .query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'uncertain',?,?,1)")
-      .run(
-        setupEffectID,
-        f.planID,
-        f.task.id,
-        null,
-        "adoption-profile-setup",
-        JSON.stringify({
-          adoptionID,
-          workspace: target,
-          artifact:
-            target === adoption.task_workspace
-              ? adoption.descendant_commit
-              : adoption.combined_artifact,
-          identity: "uncertain-setup",
-          environmentIdentity: "uncertain-setup",
-          check: { id: "adoption-profile-setup", command: "true" },
-        }),
-        null,
-      ),
-  )
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("setup")
-  expect(existsSync(target)).toBe(true)
-  f.store.atomic((db) => db.query("DELETE FROM runner_effects WHERE id=?").run(setupEffectID))
-
-  const activeSetupEffectID = crypto.randomUUID()
-  const activeSetupPayload = {
-    adoptionID,
-    workspace: target,
+function setupPayload(scenario: HeldCleanupScenario, identity: string) {
+  const adoption = scenario.f.store.adoption(scenario.adoptionID)!
+  return {
+    adoptionID: scenario.adoptionID,
+    workspace: scenario.target,
     artifact:
-      target === adoption.task_workspace
+      scenario.target === adoption.task_workspace
         ? adoption.descendant_commit
         : adoption.combined_artifact,
-    identity: "active-setup",
-    environmentIdentity: "active-setup",
+    identity,
+    environmentIdentity: identity,
     check: { id: "adoption-profile-setup", command: "true" },
   }
-  const activeSetupReceipt = {
+}
+
+function insertSetupEffect(
+  scenario: HeldCleanupScenario,
+  effectID: string,
+  state: "uncertain" | "completed",
+  payload: unknown,
+  receipt: unknown,
+) {
+  scenario.f.store.atomic((db) =>
+    db
+      .query("INSERT INTO runner_effects VALUES(?,?,?,?,?,?,?,?,1)")
+      .run(
+        effectID,
+        scenario.f.planID,
+        scenario.f.task.id,
+        null,
+        "adoption-profile-setup",
+        state,
+        JSON.stringify(payload),
+        receipt === null ? null : JSON.stringify(receipt),
+      ),
+  )
+}
+
+function deleteSetupEffect(scenario: HeldCleanupScenario, effectID: string) {
+  scenario.f.store.atomic((db) => db.query("DELETE FROM runner_effects WHERE id=?").run(effectID))
+}
+
+async function assertUncertainSetupBlocksCleanup(scenario: HeldCleanupScenario) {
+  const effectID = crypto.randomUUID()
+  insertSetupEffect(scenario, effectID, "uncertain", setupPayload(scenario, "uncertain"), null)
+  await expectCleanupBlocked(scenario, "setup")
+  deleteSetupEffect(scenario, effectID)
+}
+
+async function assertRunningSetupActivityBlocksCleanup(scenario: HeldCleanupScenario) {
+  const effectID = crypto.randomUUID()
+  const payload = setupPayload(scenario, "active")
+  const receipt = {
     check: {
-      id: activeSetupPayload.check.id,
-      command: activeSetupPayload.check.command,
-      cwd: target,
-      artifact: activeSetupPayload.artifact,
-      inputIdentity: activeSetupPayload.identity,
-      environmentIdentity: activeSetupPayload.environmentIdentity,
+      id: payload.check.id,
+      command: payload.check.command,
+      cwd: scenario.target,
+      artifact: payload.artifact,
+      inputIdentity: payload.identity,
+      environmentIdentity: payload.environmentIdentity,
       timedOut: false,
       exitCode: 0,
     },
   }
-  f.store.atomic((db) =>
-    db
-      .query("INSERT INTO runner_effects VALUES(?,?,?,?,?,'completed',?,?,1)")
-      .run(
-        activeSetupEffectID,
-        f.planID,
-        f.task.id,
-        null,
-        "adoption-profile-setup",
-        JSON.stringify(activeSetupPayload),
-        JSON.stringify(activeSetupReceipt),
-      ),
-  )
-  const observeCheckEffectActivity = checkActivities.checkEffectActivity
-  checkActivities.checkEffectActivity = (effect) =>
-    effect.id === activeSetupEffectID
-      ? { state: "running" }
-      : observeCheckEffectActivity.call(checkActivities, effect)
+  insertSetupEffect(scenario, effectID, "completed", payload, receipt)
+  const activities = checkActivitiesFor(scenario.f)
+  const observe = activities.checkEffectActivity
+  activities.checkEffectActivity = (effect) =>
+    effect.id === effectID ? { state: "running" } : observe.call(activities, effect)
   try {
-    await retryIntegratedCleanup(f)
-    expect(removalCount()).toBe(0)
-    expect(f.store.plan(f.planID)?.reason).toContain("live activity")
-    expect(existsSync(target)).toBe(true)
+    await expectCleanupBlocked(scenario, "live activity")
   } finally {
-    checkActivities.checkEffectActivity = observeCheckEffectActivity
+    activities.checkEffectActivity = observe
+    deleteSetupEffect(scenario, effectID)
   }
-  f.store.atomic((db) =>
-    db.query("DELETE FROM runner_effects WHERE id=?").run(activeSetupEffectID),
-  )
+}
 
-  const dirtyFile = join(target, "unreviewed-cleanup.txt")
+async function assertDirtyWorkspaceBlocksCleanup(scenario: HeldCleanupScenario) {
+  const dirtyFile = join(scenario.target, "unreviewed-cleanup.txt")
   writeFileSync(dirtyFile, "preserve dirty adoption work")
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("dirty")
-  expect(readFileSync(dirtyFile, "utf8")).toBe("preserve dirty adoption work")
-  rmSync(dirtyFile)
-
-  const workspaceColumn = target === adoption.task_workspace ? "task_workspace" : "combined_workspace"
-  f.store.atomic((db) =>
-    db
-      .query(`UPDATE runner_adoptions SET ${workspaceColumn}=? WHERE id=?`)
-      .run(`${target}.wrong-owner`, adoptionID),
-  )
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("eligible adoption")
-  expect(existsSync(target)).toBe(true)
-  f.store.atomic((db) =>
-    db
-      .query(`UPDATE runner_adoptions SET ${workspaceColumn}=? WHERE id=?`)
-      .run(target, adoptionID),
-  )
-
-  const workspaceHead = git(target, ["rev-parse", "HEAD"])
-  const landing = JSON.parse(landingReceipts.at(-1)!) as {
-    branch: string
-    head: string
+  try {
+    await expectCleanupBlocked(scenario, "dirty")
+    expect(readFileSync(dirtyFile, "utf8")).toBe("preserve dirty adoption work")
+  } finally {
+    rmSync(dirtyFile)
   }
+}
+
+async function assertWrongWorkspaceOwnerBlocksCleanup(scenario: HeldCleanupScenario) {
+  const adoption = scenario.f.store.adoption(scenario.adoptionID)!
+  const workspaceColumn =
+    scenario.target === adoption.task_workspace ? "task_workspace" : "combined_workspace"
+  scenario.f.store.atomic((db) =>
+    db
+      .query(`UPDATE runner_adoptions SET ${workspaceColumn}=? WHERE id=?`)
+      .run(`${scenario.target}.wrong-owner`, scenario.adoptionID),
+  )
+  try {
+    await expectCleanupBlocked(scenario, "eligible adoption")
+  } finally {
+    scenario.f.store.atomic((db) =>
+      db
+        .query(`UPDATE runner_adoptions SET ${workspaceColumn}=? WHERE id=?`)
+        .run(scenario.target, scenario.adoptionID),
+    )
+  }
+}
+
+async function assertUncontainedTargetHeadBlocksCleanup(scenario: HeldCleanupScenario) {
+  const workspaceHead = git(scenario.target, ["rev-parse", "HEAD"])
+  const landing = JSON.parse(scenario.landingReceipts.at(-1)!) as { branch: string; head: string }
   const targetRef = `refs/heads/${landing.branch}`
-  const currentTargetHead = git(f.root, ["rev-parse", "--verify", targetRef])
-  const displacedTargetHead = git(f.root, ["rev-parse", "--verify", `${landing.head}^`])
-  expect(git(f.root, ["merge-base", "--is-ancestor", workspaceHead, landing.head])).toBe("")
+  const currentTargetHead = git(scenario.f.root, ["rev-parse", "--verify", targetRef])
+  const displacedTargetHead = git(scenario.f.root, ["rev-parse", "--verify", `${landing.head}^`])
+  expect(git(scenario.f.root, ["merge-base", "--is-ancestor", workspaceHead, landing.head])).toBe(
+    "",
+  )
   expect(() =>
-    git(f.root, ["merge-base", "--is-ancestor", workspaceHead, displacedTargetHead]),
+    git(scenario.f.root, ["merge-base", "--is-ancestor", workspaceHead, displacedTargetHead]),
   ).toThrow()
-  expect(currentTargetHead).toBe(landing.head)
-  git(f.root, ["update-ref", targetRef, displacedTargetHead])
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("unmerged commits")
-  expect(existsSync(target)).toBe(true)
-  git(f.root, ["update-ref", targetRef, currentTargetHead])
+  git(scenario.f.root, ["update-ref", targetRef, displacedTargetHead])
+  try {
+    await expectCleanupBlocked(scenario, "unmerged commits")
+  } finally {
+    git(scenario.f.root, ["update-ref", targetRef, currentTargetHead])
+  }
+}
 
-  writeFileSync(join(target, "uncontained-cleanup.txt"), "unmerged content")
-  git(target, ["add", "uncontained-cleanup.txt"])
-  git(target, ["commit", "-m", "Uncontained adoption cleanup fixture"])
-  await retryIntegratedCleanup(f)
-  expect(removalCount()).toBe(0)
-  expect(f.store.plan(f.planID)?.reason).toContain("unmerged commits")
-  expect(existsSync(target)).toBe(true)
-  git(target, ["reset", "--hard", workspaceHead])
+async function assertUnmergedWorkspaceBlocksCleanup(scenario: HeldCleanupScenario) {
+  const workspaceHead = git(scenario.target, ["rev-parse", "HEAD"])
+  writeFileSync(join(scenario.target, "uncontained-cleanup.txt"), "unmerged content")
+  git(scenario.target, ["add", "uncontained-cleanup.txt"])
+  git(scenario.target, ["commit", "-m", "Uncontained adoption cleanup fixture"])
+  try {
+    await expectCleanupBlocked(scenario, "unmerged commits")
+  } finally {
+    git(scenario.target, ["reset", "--hard", workspaceHead])
+  }
+}
 
-  await retryIntegratedCleanup(f)
+function expectHeldCleanupOutcomePreserved(scenario: HeldCleanupScenario) {
+  const { f, adoptionID, workspaces, landingReceipts } = scenario
   expect(f.store.plan(f.planID)?.state).toBe("integrated")
-  expect(f.store.adoption(adoptionID)).toEqual(adoptionBeforeCleanup)
-  expect(f.store.adoptionChecks(adoptionID)).toEqual(checkRowsBeforeCleanup)
+  expect(f.store.adoption(adoptionID)).toEqual(scenario.adoptionBeforeCleanup)
+  expect(f.store.adoptionChecks(adoptionID)).toEqual(scenario.checkRowsBeforeCleanup)
   expect(
     f.store.nodes(f.planID).map(({ task_id, state, artifact }) => ({ task_id, state, artifact })),
-  ).toEqual(nodesBeforeCleanup)
+  ).toEqual(scenario.nodeRowsBeforeCleanup)
+  expect(
+    f.store.repository.read((db) =>
+      db
+        .query<{ payload: string }, [string]>(
+          "SELECT payload FROM runner_transitions WHERE plan_id=? AND task_id IS NULL AND event='INTEGRATION_RECORDED' ORDER BY id",
+        )
+        .all(f.planID)
+        .map((entry) => entry.payload),
+    ),
+  ).toEqual(landingReceipts)
+  expect(existsSync(scenario.target)).toBe(false)
+  expect(existsSync(workspaces[1]) && !scenario.removeCalls.includes(workspaces[1])).toBe(false)
+  expect(
+    f.store.adoptionChecks(adoptionID, "combined").some((row) => row.check_id === "combined-check"),
+  ).toBe(false)
+  expect(logLength(f.taskLog)).toBe(scenario.taskCheckCount)
+  expect(logLength(f.graphLog)).toBe(scenario.combinedCheckCount)
+}
+
+test("post-landing cleanup removes held adoption worktrees after settled failures and preserves outcomes", async () => {
+  const scenario = await heldCleanupScenario()
+  await assertNativeActivityBlocksCleanup(scenario)
+  await assertRunningCheckActivityBlocksCleanup(scenario)
+  await assertUncertainCheckRowBlocksCleanup(scenario)
+  await assertUncertainSetupBlocksCleanup(scenario)
+  await assertRunningSetupActivityBlocksCleanup(scenario)
+  await assertDirtyWorkspaceBlocksCleanup(scenario)
+  await assertWrongWorkspaceOwnerBlocksCleanup(scenario)
+  await assertUncontainedTargetHeadBlocksCleanup(scenario)
+  await assertUnmergedWorkspaceBlocksCleanup(scenario)
+  await retryIntegratedCleanup(scenario.f)
+  expectHeldCleanupOutcomePreserved(scenario)
+})
+
+test("post-landing cleanup recovers an intended adoption check from its exact settled receipt file", async () => {
+  const { f, adoptionID, workspaces, removeCalls, landingReceipts } =
+    await landedAdoptionForCleanup()
+  seedHeldAdoption(f, adoptionID)
+  const target = workspaces[0]
+  const row = f.store
+    .adoptionChecks(adoptionID, "task")
+    .find((check) => check.check_id === "task-check")
+  if (!row?.receipt) throw new Error("Fixture task check has no stored receipt")
+  const receipt = JSON.parse(readFileSync(row.receipt_path, "utf8")) as RunnerCheckReceipt
+  const expectedPath = join(
+    f.runtime.dataDirectory,
+    "receipts",
+    "adoptions",
+    adoptionID,
+    "task-task-check.json",
+  )
+  expect(row.receipt_path).toBe(expectedPath)
+  expect(receipt.processCleanup).toMatchObject({ state: "settled", capability: "process-group" })
+
+  const adoptionBeforeCleanup = f.store.adoption(adoptionID)
+  const nodeRowsBeforeCleanup = f.store.nodes(f.planID).map(({ task_id, state, artifact }) => ({
+    task_id,
+    state,
+    artifact,
+  }))
+  const taskCheckCount = readFileSync(f.taskLog, "utf8").length
+  f.store.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_adoption_checks SET state='intended',receipt=NULL WHERE adoption_id=? AND phase='task' AND check_id='task-check'",
+      )
+      .run(adoptionID),
+  )
+  const intendedRows = f.store.adoptionChecks(adoptionID)
+
+  const unprovenReceipt = {
+    ...receipt,
+    processCleanup: undefined,
+    ...(receipt.phases
+      ? {
+          phases: receipt.phases.map((phase) => ({
+            ...phase,
+            processCleanup: undefined,
+          })),
+        }
+      : {}),
+  }
+  writeFileSync(row.receipt_path, JSON.stringify(unprovenReceipt))
+  removeCalls.length = 0
+  await retryIntegratedCleanup(f)
+  expect(removeCalls).not.toContain(target)
+  expect(existsSync(target)).toBe(true)
+  expect(f.store.plan(f.planID)?.reason).toContain("process settlement is unproven")
+  expect(f.store.adoption(adoptionID)).toEqual(adoptionBeforeCleanup)
+  expect(f.store.adoptionChecks(adoptionID)).toEqual(intendedRows)
+
+  writeFileSync(row.receipt_path, JSON.stringify(receipt))
+  await retryIntegratedCleanup(f)
+
+  expect(f.store.plan(f.planID)?.state).toBe("integrated")
+  expect(f.store.adoption(adoptionID)).toEqual(adoptionBeforeCleanup)
+  expect(f.store.adoptionChecks(adoptionID)).toEqual(intendedRows)
+  expect(
+    f.store.nodes(f.planID).map(({ task_id, state, artifact }) => ({ task_id, state, artifact })),
+  ).toEqual(nodeRowsBeforeCleanup)
   expect(
     f.store.repository.read((db) =>
       db
@@ -595,27 +721,13 @@ test("post-landing cleanup removes held adoption worktrees after settled failure
     ),
   ).toEqual(landingReceipts)
   expect(existsSync(target)).toBe(false)
-  expect(
-    existsSync(workspaces[1]) && !removeCalls.includes(workspaces[1]),
-  ).toBe(false)
-  expect(
-    f.store.adoptionChecks(adoptionID, "combined").some(
-      (row) => row.check_id === "combined-check",
-    ),
-  ).toBe(false)
-  expect(existsSync(f.taskLog) ? readFileSync(f.taskLog, "utf8").length : 0).toBe(
-    taskCheckCountBeforeCleanup,
-  )
-  expect(existsSync(f.graphLog) ? readFileSync(f.graphLog, "utf8").length : 0).toBe(
-    combinedCheckCountBeforeCleanup,
-  )
+  expect(readFileSync(f.taskLog, "utf8").length).toBe(taskCheckCount)
 })
 
 test("post-landing held adoption cleanup waits for an active check whose row is missing", async () => {
   const { f, adoptionID, workspaces, removeCalls } = await landedAdoptionForCleanup()
   seedHeldAdoption(f, adoptionID)
   const target = workspaces[0]
-  const adoption = f.store.adoption(adoptionID)!
   const startedCheck = f.store
     .adoptionChecks(adoptionID, "task")
     .find((row) => row.check_id === "task-check")
@@ -655,8 +767,6 @@ test("post-landing held adoption cleanup waits for an active check whose row is 
       adoptionID,
       phase: "task",
       checkID: "task-check",
-      workspace: target,
-      artifact: adoption.descendant_commit,
     },
     run: () =>
       new Promise((resolve) => {
@@ -669,7 +779,7 @@ test("post-landing held adoption cleanup waits for an active check whose row is 
   try {
     await retryIntegratedCleanup(f)
     expect(removeCalls.includes(target)).toBe(false)
-  expect(existsSync(target)).toBe(true)
+    expect(existsSync(target)).toBe(true)
 
     completeActivity(receipt)
     await activity.settled
