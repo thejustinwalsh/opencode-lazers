@@ -8,9 +8,7 @@ console.log(`Visualiser bridge: ${process.env.PORTLESS_URL ?? `http://localhost:
 console.log(`Stately visualiser: https://stately.ai/inspect`)
 console.log(`Watcher WebSocket: ws://localhost:${port}`)
 if (process.env.PORTLESS_URL)
-  console.log(
-    `Secure watcher WebSocket: ${process.env.PORTLESS_URL.replace(/^http/, "ws")}`,
-  )
+  console.log(`Secure watcher WebSocket: ${process.env.PORTLESS_URL.replace(/^http/, "ws")}`)
 process.once("SIGINT", () => {
   server.stop()
   process.exit(0)

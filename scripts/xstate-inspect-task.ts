@@ -14,8 +14,13 @@ import {
   sanitizeInspectionContext,
   sanitizeInspectionEvent,
   inspectionContext,
+  completionActorID,
+  integrationCompletionActorID,
+  integrationActorID,
   integrationReviewDefinition,
+  legacyCompletionActorID,
   routedCompletionDefinition,
+  taskPhaseActorID,
   taskPhaseDefinition,
   type CompletionInspection,
 } from "../src/runner/xstate-inspector.ts"
@@ -28,10 +33,7 @@ const taskID = argument("--task")
 const project = argument("--project")
 const databasePath = argument("--db") ?? taskDatabasePath()
 const relayURL =
-  argument("--relay-url") ??
-  process.env.LAZERS_STATELY_RELAY ??
-  process.env.LAZERS_STATALEY_RELAY ??
-  "ws://localhost:8080"
+  argument("--relay-url") ?? process.env.LAZERS_STATELY_RELAY ?? process.env.LAZERS_STATALEY_RELAY
 const once = Bun.argv.includes("--once")
 if (!taskID)
   throw new Error("Usage: bun scripts/xstate-inspect-task.ts --db <tasks.sqlite> --task <task-id>")
@@ -136,7 +138,7 @@ const readTargets = (): DurableTarget[] => {
   const completion = readRoutedCompletion()
   if (completion)
     targets.push({
-      id: `completion:${completion.attemptID}:${completion.inputID}`,
+      id: completionActorID(completion.attemptID, completion.inputID),
       kind: "completion",
       value: completion.routeState,
       context: inspectionContext(completion),
@@ -145,7 +147,7 @@ const readTargets = (): DurableTarget[] => {
     const legacy = readLegacyCompletion()
     if (legacy)
       targets.push({
-        id: `legacy-completion:${legacy.attemptID}:${legacy.inputID}`,
+        id: legacyCompletionActorID(legacy.attemptID, legacy.inputID),
         kind: "legacy-completion",
         value: legacy.state,
         context: {
@@ -165,7 +167,7 @@ const readTargets = (): DurableTarget[] => {
       .get(resolvedTaskID)
     if (phase)
       targets.push({
-        id: `task-phase:${resolvedTaskID}`,
+        id: taskPhaseActorID(resolvedTaskID),
         kind: "task-phase",
         value: phase.phase,
         context: {
@@ -192,6 +194,12 @@ const readTargets = (): DurableTarget[] => {
     const completionLimit = reviewColumns.has("completion_failure_limit")
       ? "completion_failure_limit AS completion_failure_limit"
       : "5 AS completion_failure_limit"
+    const taskIDsJSON = reviewColumns.has("task_ids_json")
+      ? "task_ids_json AS task_ids_json"
+      : "NULL AS task_ids_json"
+    const scopePredicate = reviewColumns.has("task_ids_json")
+      ? "task_id=? OR EXISTS (SELECT 1 FROM json_each(task_ids_json) WHERE value=?) OR id=?"
+      : "task_id=? OR id=?"
     const review = database
       .query<
         {
@@ -205,29 +213,24 @@ const readTargets = (): DurableTarget[] => {
           task_ids_json: string | null
           completion_json: string | null
         },
-        []
+        (string | null)[]
       >(
-        `SELECT id,state,session_id,task_id,task_ids_json,
+        `SELECT id,state,session_id,task_id,${taskIDsJSON},
           ${completionJSON},${completionState},${completionFailures},${completionLimit}
-         FROM runner_integration_reviews ORDER BY updated_at DESC LIMIT 100`,
+         FROM runner_integration_reviews
+         WHERE ${scopePredicate}
+         ORDER BY updated_at DESC LIMIT 1`,
       )
-      .all()
-      .find((candidate) => {
-        if (candidate.id === phaseOperationID || candidate.task_id === resolvedTaskID) return true
-        if (typeof candidate.task_ids_json !== "string") return false
-        try {
-          return (JSON.parse(candidate.task_ids_json) as unknown[]).includes(resolvedTaskID)
-        } catch {
-          return candidate.task_ids_json.includes(`"${resolvedTaskID}"`)
-        }
-      })
+      .get(
+        ...(reviewColumns.has("task_ids_json")
+          ? [resolvedTaskID, resolvedTaskID, phaseOperationID]
+          : [resolvedTaskID, phaseOperationID]),
+      )
     const persistedCompletion = (() => {
       if (!review?.completion_json) return null
       try {
         const value: unknown = JSON.parse(review.completion_json)
-        return value && typeof value === "object"
-          ? (value as Record<string, unknown>)
-          : null
+        return value && typeof value === "object" ? (value as Record<string, unknown>) : null
       } catch {
         return null
       }
@@ -235,7 +238,7 @@ const readTargets = (): DurableTarget[] => {
     const routeState =
       typeof persistedCompletion?.routeState === "string"
         ? persistedCompletion.routeState
-        : review?.completion_state ?? null
+        : (review?.completion_state ?? null)
     const failureCount =
       typeof persistedCompletion?.failureCount === "number"
         ? persistedCompletion.failureCount
@@ -246,7 +249,7 @@ const readTargets = (): DurableTarget[] => {
         : (review?.completion_failure_limit ?? 5)
     if (review)
       targets.push({
-        id: `integration:${review.id}`,
+        id: integrationActorID(review.id),
         kind: "integration",
         value: review.state,
         context: {
@@ -259,17 +262,82 @@ const readTargets = (): DurableTarget[] => {
           failureLimit,
         },
       })
+    if (review && routeState)
+      targets.push({
+        id: integrationCompletionActorID(review.id),
+        kind: "completion",
+        value: routeState,
+        context: {
+          reviewID: review.id,
+          taskID: review.task_id,
+          sessionID: review.session_id,
+          failures: failureCount,
+          failureLimit,
+        },
+      })
   } catch {
     // The integration-review table is introduced after the base task runtime.
   }
   return targets
 }
 
+type CompletionTransitionRecord = {
+  actorID: string
+  eventType: string
+  taskIDs: string[]
+  routeState: CompletionInspection["routeState"]
+  failureCount: number
+  failureLimit: number
+}
+
+const completionStates = new Set<CompletionInspection["routeState"]>([
+  "awaiting_work",
+  "checking",
+  "awaiting_packet",
+  "judging",
+  "passed",
+  "failed",
+])
+
+const decodeCompletionTransition = (payload: string): CompletionTransitionRecord | undefined => {
+  try {
+    const value: unknown = JSON.parse(payload)
+    if (!value || typeof value !== "object") return undefined
+    const actorID = Reflect.get(value, "actorID")
+    const eventType = Reflect.get(value, "eventType")
+    const taskIDs = Reflect.get(value, "taskIDs")
+    const routeState = Reflect.get(value, "routeState")
+    const failureCount = Reflect.get(value, "failureCount")
+    const failureLimit = Reflect.get(value, "failureLimit")
+    if (
+      typeof actorID !== "string" ||
+      typeof eventType !== "string" ||
+      !Array.isArray(taskIDs) ||
+      !taskIDs.every((taskID) => typeof taskID === "string") ||
+      typeof routeState !== "string" ||
+      !completionStates.has(routeState as CompletionInspection["routeState"]) ||
+      !Number.isSafeInteger(failureCount) ||
+      !Number.isSafeInteger(failureLimit)
+    )
+      return undefined
+    return {
+      actorID,
+      eventType,
+      taskIDs,
+      routeState: routeState as CompletionInspection["routeState"],
+      failureCount,
+      failureLimit,
+    }
+  } catch {
+    return undefined
+  }
+}
+
 const readTransitionRows = (after: number) => {
   try {
     return database
-      .query<{ id: number; event: string }, [string, number]>(
-        "SELECT id,event FROM runner_transitions WHERE task_id=? AND id>? ORDER BY id LIMIT 500",
+      .query<{ id: number; event: string; payload: string }, [string, number]>(
+        "SELECT id,event,payload FROM runner_transitions WHERE task_id=? AND id>? ORDER BY id LIMIT 500",
       )
       .all(resolvedTaskID, after)
   } catch {
@@ -284,8 +352,11 @@ const taskExists = (() => {
     return false
   }
 })()
-if (!taskExists)
-  throw new Error(`No durable runtime state exists for task ${taskID}`)
+if (!taskExists) throw new Error(`No durable runtime state exists for task ${taskID}`)
+if (!once && !relayURL)
+  throw new Error(
+    "Pass --relay-url with the watcher WebSocket printed by xstate-inspector-server.ts (or set LAZERS_STATELY_RELAY)",
+  )
 if (once) {
   console.log(
     JSON.stringify({
@@ -298,7 +369,7 @@ if (once) {
 }
 
 const inspector = createWebSocketInspector({
-  url: relayURL,
+  url: relayURL!,
   sanitizeEvent: sanitizeInspectionEvent,
   sanitizeContext: sanitizeInspectionContext,
 })
@@ -309,7 +380,7 @@ const targetStatus = (target: DurableTarget) =>
     ["reported", "landed", "stopped", "rejected", "superseded"].includes(target.value))
     ? "done"
     : "active"
-const emitTargets = (targets: DurableTarget[]) => {
+const emitTargets = (targets: DurableTarget[], skipSnapshots = new Set<string>()) => {
   for (const target of targets) {
     if (!actorIDs.has(target.id)) {
       inspector.actor(
@@ -326,7 +397,7 @@ const emitTargets = (targets: DurableTarget[]) => {
         },
       )
       actorIDs.add(target.id)
-    } else {
+    } else if (!skipSnapshots.has(target.id)) {
       inspector.snapshot(target.id, {
         status: targetStatus(target),
         value: target.value,
@@ -354,16 +425,48 @@ console.log(JSON.stringify({ taskID: resolvedTaskID, targets: initialTargets }))
 let previousTargetFingerprint = JSON.stringify(initialTargets)
 const timer = setInterval(() => {
   const nextTargets = readTargets()
-  emitTargets(nextTargets)
+  const newTargets = nextTargets.filter((target) => !actorIDs.has(target.id))
+  emitTargets(newTargets)
+  const pairedSnapshots = new Set<string>()
   for (const transition of readTransitionRows(transitionCursor)) {
-    const actorID =
-      transition.event === "INTEGRATION_REVIEW"
-        ? nextTargets.find((target) => target.kind === "integration")?.id
-        : nextTargets.find((target) => target.kind === "task-phase")?.id
-    if (actorID && actorIDs.has(actorID))
-      inspector.event(actorID, { type: transition.event }, { source: "lazers-runtime" })
+    if (transition.event === "ROUTED_COMPLETION_TRANSITION") {
+      const routed = decodeCompletionTransition(transition.payload)
+      const target = routed
+        ? nextTargets.find(
+            (candidate) =>
+              candidate.id === routed.actorID &&
+              candidate.kind === "completion" &&
+              routed.taskIDs.includes(resolvedTaskID),
+          )
+        : undefined
+      if (routed && target && actorIDs.has(target.id)) {
+        inspector.event(target.id, { type: routed.eventType }, { source: "lazers-runtime" })
+        inspector.snapshot(
+          target.id,
+          {
+            status: targetStatus({ ...target, value: routed.routeState }),
+            value: routed.routeState,
+            context: {
+              ...target.context,
+              failures: routed.failureCount,
+              failureLimit: routed.failureLimit,
+            },
+          },
+          { event: { type: routed.eventType } },
+        )
+        pairedSnapshots.add(target.id)
+      }
+    } else {
+      const target =
+        transition.event === "INTEGRATION_REVIEW"
+          ? nextTargets.find((candidate) => candidate.kind === "integration")
+          : nextTargets.find((candidate) => candidate.kind === "task-phase")
+      if (target && actorIDs.has(target.id))
+        inspector.event(target.id, { type: transition.event }, { source: "lazers-runtime" })
+    }
     transitionCursor = transition.id
   }
+  emitTargets(nextTargets, pairedSnapshots)
   const nextTargetFingerprint = JSON.stringify(nextTargets)
   if (nextTargetFingerprint !== previousTargetFingerprint)
     console.log(JSON.stringify({ taskID: resolvedTaskID, targets: nextTargets }))

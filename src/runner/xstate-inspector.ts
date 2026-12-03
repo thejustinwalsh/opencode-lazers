@@ -6,6 +6,14 @@ import {
 } from "./routed-completion.ts"
 import { lifecycleMachines } from "./lifecycle-machines.ts"
 
+export {
+  completionActorID,
+  integrationActorID,
+  integrationCompletionActorID,
+  legacyCompletionActorID,
+  taskPhaseActorID,
+} from "./completion-transition.ts"
+
 /** Data safe to send to a local Stately Inspector. Never include authored packets or diagnostics. */
 export type CompletionInspection = {
   taskID: string

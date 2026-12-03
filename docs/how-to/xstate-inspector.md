@@ -15,7 +15,8 @@ Run the task watcher in another terminal. Use the exact task ID shown in Tasks.
 
 ```sh
 bun scripts/xstate-inspect-task.ts \
-  --task PROJ-20
+  --task PROJ-20 \
+  --relay-url ws://localhost:<port-printed-by-relay>
 ```
 
 The default database is the same `taskDatabasePath()` used by the plugin: `$XDG_DATA_HOME` when
@@ -27,8 +28,9 @@ embeds the actual Stately visualiser at `https://stately.ai/inspect`. The instal
 browser transport is the local `ws://localhost:<port>` URL it prints; this is the URL passed to
 `--relay-url` when the browser is on the same machine. Portless also forwards the relay as the
 printed `wss://<name>.localhost` URL, which is useful for a remote watcher. Use the printed URL,
-not a guessed port. For a one-shot, sanitized durable snapshot that does not start a relay, add
-`--once`.
+not a guessed port. Live mode requires that explicit URL; it does not guess `8080` because Portless
+allocates the service port. For a one-shot, sanitized durable snapshot that does not start a relay,
+omit `--relay-url` and add `--once`.
 
 The relay is a project-owned listening process, so the Portless command above gives it a stable
 HTTPS `.localhost` address. OpenCode Desktop itself remains outside that convention.
@@ -38,7 +40,8 @@ these actors from the runtime definitions:
 
 - `lazers-routed-completion` for the per-route completion loop;
 - `lazers-task-phase` for the durable task phase; and
-- `lazers-integration-review` for the landing/integration review lifecycle.
+- `lazers-integration-review` for the landing/integration review lifecycle, with a separate
+  `lazers-routed-completion` actor for an integration review's completion loop.
 
 It also exposes a legacy completion row without pretending it is a routed state. A task that exists
 before its first result is valid: the watcher starts with no completion actor and adds actors when
