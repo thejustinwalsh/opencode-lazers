@@ -14,7 +14,7 @@ import {
   nativeTaskProposal,
   nativePlanInput,
   codeModeCall,
-  writeAndReport,
+  implementationResult,
   resultOf,
   waitFor,
 } from "./native-scheduler-support.ts"
@@ -53,6 +53,7 @@ test("only the bound Architect wakes for a settled review across a native restar
     const startBranch = (await $`git -C ${fixture.root} branch --show-current`.text()).trim()
     const prompts = new Map<string, (() => ScriptedReply | Promise<ScriptedReply>)[]>()
     const auditorReport = fixture.provider.deferReply()
+    const correctedReport = fixture.provider.deferReply()
     const endTurn = fixture.provider.deferReply()
     let auditorCalls = 0
     let workerCalls = 0
@@ -62,11 +63,24 @@ test("only the bound Architect wakes for a settled review across a native restar
     try {
       fixture.provider.respondWith((request) => {
         if (request.kind !== "primary") return finished
+        if (request.agent === "auditor" && !review()) {
+          if (++workerCalls === 1)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "write-audit-evidence",
+              input: {
+                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-audit"](${JSON.stringify({ ...implementationResult, findings: [] })});`,
+              },
+            }
+          return finished
+        }
         if (request.agent === "auditor") {
           auditorCalls++
           if (auditorCalls === 1) return auditorReport.promise
-          if (auditorCalls === 2 || auditorCalls === 4) return endTurn.promise
-          if (auditorCalls === 3)
+          if (auditorCalls === 2) return correctedReport.promise
+          if (auditorCalls === 3 || auditorCalls === 5) return endTurn.promise
+          if (auditorCalls === 4)
             return call(
               "lz-report-integration-review",
               {
@@ -81,13 +95,6 @@ test("only the bound Architect wakes for a settled review across a native restar
             )
           return finished
         }
-        if (request.agent === "lazers-implementor" && ++workerCalls === 1)
-          return {
-            kind: "tool",
-            name: EXECUTE_TOOL,
-            id: "write",
-            input: writeAndReport(WRITE_TOOL, { content: "reviewed" }),
-          }
         return prompts.get(request.sessionID)?.shift()?.() ?? finished
       })
       prompts.set(planner.id, [
@@ -106,13 +113,16 @@ test("only the bound Architect wakes for a settled review across a native restar
         () =>
           call(
             PLAN_TOOL,
-            nativePlanInput({
-              requestID: "review-plan",
-              title: "Candidate review",
-              objective: "Review the native receipt",
-              taskIDs: [resultOf(fixture.provider, TASK_TOOL).taskID!],
-              verificationID: "combined",
-            }),
+            {
+              ...nativePlanInput({
+                requestID: "review-plan",
+                title: "Candidate review",
+                objective: "Review the native receipt",
+                taskIDs: [resultOf(fixture.provider, TASK_TOOL).taskID!],
+                verificationID: "combined",
+              }),
+              workerAgent: "auditor",
+            },
             "plan",
           ),
       ])
@@ -218,6 +228,31 @@ test("only the bound Architect wakes for a settled review across a native restar
           {
             findings: [],
             fixes: [],
+            coverage: { selected: ["undeclared"], omitted: [], uncertain: [] },
+            checks: [],
+            finalCommit: plan.artifact,
+            concerns: [],
+          },
+          "incomplete-audit",
+        ),
+      )
+      await waitFor(() => auditorCalls === 2 || undefined, "Auditor reading its check failure")
+      const auditorPrompt = fixture.provider.requests
+        .filter(
+          (r) => r.agent === "auditor" && r.sessionID === round.session_id && r.kind === "primary",
+        )
+        .at(-1)
+      expect(JSON.stringify(auditorPrompt?.prompt)).toContain("Checks were not declared")
+      expect(review()?.state).toBe("running")
+      expect(phase()).toEqual({ phase: "audit", session_id: round.session_id })
+      await reconcile()
+      expect(wakes()).toEqual([])
+      correctedReport.settle(
+        call(
+          "lz-report-integration-review",
+          {
+            findings: [],
+            fixes: [],
             coverage: { selected: [], omitted: [], uncertain: [] },
             checks: [],
             finalCommit: plan.artifact,
@@ -227,7 +262,7 @@ test("only the bound Architect wakes for a settled review across a native restar
         ),
       )
       await waitFor(
-        () => auditorCalls === 2 || undefined,
+        () => auditorCalls === 3 || undefined,
         "reported Auditor still in its native turn",
       )
       expect(review()?.state).toBe("reported")
@@ -281,6 +316,7 @@ test("only the bound Architect wakes for a settled review across a native restar
         ),
       ).toHaveLength(1)
     } finally {
+      correctedReport.settle(finished)
       auditorReport.settle(finished)
       endTurn.settle(finished)
       Date.now = realNow

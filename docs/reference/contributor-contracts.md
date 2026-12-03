@@ -36,6 +36,8 @@ The runtime keeps versioned task specifications and plan dependency edges. Rejec
 
 Each runner task has one current execution assignment in SQLite. Compact plan inspection exposes its phase, operation and native session. Admission and phase changes commit together. A worker moves through assignment, implementation and runtime checks. Retained verification, descendant adoption and combined checks must acquire their participating tasks before running work. A runtime check needs no agent session.
 
+Each agent assigned a task calls its role’s completion tool. The runtime runs scoped preparation and acceptance checks during that call and returns the first actionable failure. The agent corrects and resubmits in the same turn. A passing result belongs to its native input. Settlement of that input releases the handoff. The idle hook and restart reconciler recover a missing submission on the same assignment.
+
 An integration review claims all participating tasks before it can create a worktree or prompt its Auditor. The Auditor's report and the end of its native turn are separate events. The scheduler observes the bound session across restarts, including queued input, permissions and background work. A settled report gives the bound Architect the decision. A stopped round stays visible with resume and reject actions. The runtime can reuse the Auditor or bind a replacement on resume.
 
 Retained verification can take over its own quiet worker attempt. When a check finishes, the task returns to the unfinished attempt or pending review decision that yielded to it. A settled task review allows the plan's combined checks to run. If the bound Architect has been archived, delivery binds the decision to the current plan owner before sending it.

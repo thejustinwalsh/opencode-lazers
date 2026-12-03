@@ -55,8 +55,8 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 30: join authored results to native settlement for each assigned input.
-    generation: 30,
+    // 31: persist the completion tool check verdict until its own native input settles.
+    generation: 31,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",

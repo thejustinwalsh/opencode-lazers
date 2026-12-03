@@ -319,7 +319,9 @@ export function reviseReview(
     if (patch.state === "running" || patch.state === "reported" || patch.state === "stopped") {
       const phase =
         patch.state === "running"
-          ? "auditAssigned"
+          ? patch.promptSent
+            ? "audit"
+            : "auditAssigned"
           : patch.state === "reported"
             ? "settling"
             : "auditWaiting"

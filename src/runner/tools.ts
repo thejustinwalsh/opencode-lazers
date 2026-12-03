@@ -55,9 +55,22 @@ export function registerRunnerTools(
         name,
         schema,
         description:
-          "Submit the assigned task result for this role, then end the turn. Include the observed outcome, evidence and your self-evaluation.",
-        run: (input: unknown, sessionID: string, agent: string, assistantID: string) =>
-          runtime.submitTaskResult(name as CompletionTool, input, sessionID, agent, assistantID),
+          "Submit the assigned result with your self-evaluation and evidence. Read the check result. Fix the first failure and call again in this turn. End the turn after checks pass.",
+        run: (
+          input: unknown,
+          sessionID: string,
+          agent: string,
+          assistantID: string,
+          signal: AbortSignal,
+        ) =>
+          runtime.submitTaskResult(
+            name as CompletionTool,
+            input,
+            sessionID,
+            agent,
+            assistantID,
+            signal,
+          ),
       })),
       {
         name: "lz-submit-plan",
@@ -157,7 +170,7 @@ export function registerRunnerTools(
             .pipe(
               Effect.flatMap(() =>
                 Effect.tryPromise({
-                  try: async () => {
+                  try: async (signal) => {
                     if (
                       call.agent !== "architect" &&
                       [
@@ -174,6 +187,7 @@ export function registerRunnerTools(
                       call.sessionID,
                       call.agent,
                       call.messageID,
+                      signal,
                     )
                     return { content: JSON.stringify(output) }
                   },

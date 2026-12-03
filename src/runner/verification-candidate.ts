@@ -1,3 +1,8 @@
+import {
+  rejectCheckingSubmission,
+  finishSubmissionChecks,
+  type CheckedSubmission,
+} from "./task-completion.ts"
 import { attemptPhase } from "./task-phase.ts"
 import {
   effectSuperseded,
@@ -20,6 +25,7 @@ import {
   artifactUnchanged,
   changedPaths,
   checkFailureHolds,
+  checkResourcesSettled,
   commitArtifact,
   gitAsync,
   reviewedScopeBase,
@@ -188,10 +194,9 @@ export class VerificationCandidate {
       this.store.isPlanHomeWorkspace(plan.id, attempt.workspace) &&
       (await changedPaths(attempt.workspace)).length
     ) {
-      this.hold(
-        plan,
-        "Commit task edits before verification; shared checkout has uncommitted changes",
-      )
+      const reason =
+        "Commit task edits before verification; shared checkout has uncommitted changes"
+      if (!rejectCheckingSubmission(this.core, attempt, fence, reason)) this.hold(plan, reason)
       return "held"
     }
     const check = verificationCheckWithDefaults(
@@ -326,6 +331,18 @@ export class VerificationCandidate {
     if (!covering) return { previous: own.at(-1) }
     const receipt = preparationReceipt(covering)!
     if (!checkSucceeded(receipt)) {
+      if (
+        checkResourcesSettled(receipt) &&
+        rejectCheckingSubmission(
+          this.core,
+          attempt,
+          fence,
+          [`Mechanical preparation failed: ${receipt.command}`, receipt.stdout, receipt.stderr]
+            .filter(Boolean)
+            .join("\n"),
+        )
+      )
+        return { result: "held" }
       this.hold(
         plan,
         `Mechanical candidate preparation failed (${receipt.command}, exit ${receipt.exitCode ?? "unknown"}); the original attempt was preserved without a worker repair`,
@@ -626,7 +643,8 @@ export class VerificationCandidate {
       } catch {
         // The task state machine remains authoritative if annotation storage is unavailable.
       }
-      this.failAttempt(plan, attempt, errorText(error))
+      if (!rejectCheckingSubmission(this.core, attempt, fence, errorText(error)))
+        this.failAttempt(plan, attempt, errorText(error))
       return undefined
     }
   }
@@ -645,10 +663,12 @@ export class VerificationCandidate {
     verificationEpoch: number,
   ) {
     const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
-    const feedback = this.store.hasActivity(plan.id, attempt.task_id, {
-      events: ["ATTEMPT_RESUMED"],
-      payload: { kind: "check-feedback", attemptID: attempt.id, messageID: attempt.message_id },
-    })
+    const feedback =
+      Boolean(JSON.parse(attempt.policy).inlineChecks) ||
+      this.store.hasActivity(plan.id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { kind: "check-feedback", attemptID: attempt.id, messageID: attempt.message_id },
+      })
     const profile = feedback ? this.activeProfile() : undefined
     const environment = feedback
       ? verificationEnvironmentIdentity(profile ? checkRunProfile(profile).identity : undefined)
@@ -936,30 +956,56 @@ export class VerificationCandidate {
     verificationCurrent: () => boolean,
     scope: ScopeReport,
   ) {
-    this.store.fenced(this.owner, fence, (db) => {
-      if (!verificationCurrent()) return
+    const checked = {
+      artifact,
+      outcome: {
+        status: "task-accepted",
+        taskID: attempt.task_id,
+        attemptID: attempt.id,
+        artifact: artifact.commit,
+        evidence: receipts.map((r) => r.id),
+        ...fallowAcceptance(review, this.fallowDispositions(attempt, review)),
+        ...(scopeReportEmpty(scope) ? {} : { scope: boundedScopeReport(scope) }),
+      },
+    }
+    this.publishVerifiedAttempt(plan, attempt, checked, repairID, fence, verificationCurrent)
+  }
+
+  publishSettledSubmission(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    checked: CheckedSubmission,
+    fence: number,
+  ) {
+    const repairID = this.retainedRepairGeneration(plan.id, attempt.task_id)
+    const current = this.verificationCurrentGuard(plan, attempt, repairID)
+    if (!current()) throw new Error("The assignment changed before its checked result settled")
+    this.publishVerifiedAttempt(plan, attempt, checked, repairID, fence, current)
+  }
+
+  private publishVerifiedAttempt(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    checked: CheckedSubmission,
+    repairID: string | undefined,
+    fence: number,
+    verificationCurrent: () => boolean,
+  ) {
+    const accepted = this.store.fencedAtomic(this.owner, fence, (db) => {
+      if (!verificationCurrent()) return false
+      if (finishSubmissionChecks(this.store, db, attempt, checked)) return false
       db.query(
         "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'accepted') WHERE id=?",
       ).run(attempt.id)
       this.store.move(plan.id, attempt.task_id, "ACCEPT")
       this.store.record(plan.id, attempt.task_id, "ARTIFACT_ACCEPTED", {
-        ...artifact,
+        ...checked.artifact,
         ...(repairID ? { sourceGeneration: repairID } : {}),
       })
-      this.outcome(
-        plan.id,
-        {
-          status: "task-accepted",
-          taskID: attempt.task_id,
-          attemptID: attempt.id,
-          artifact: artifact.commit,
-          evidence: receipts.map((r) => r.id),
-          ...fallowAcceptance(review, this.fallowDispositions(attempt, review)),
-          ...(scopeReportEmpty(scope) ? {} : { scope: boundedScopeReport(scope) }),
-        },
-        true,
-      )
+      this.outcome(plan.id, checked.outcome, true)
+      return true
     })
+    if (!accepted) return
     this.startAuditorReport(attempt, "follow-up")
     try {
       this.progress.recordAttemptOutcome(attempt.id, "accepted")
@@ -976,10 +1022,15 @@ export class VerificationCandidate {
     review: FallowReviewResult | undefined,
   ): FallowDisposition[] | undefined {
     if (!review?.package) return undefined
-    const feedback = this.store.hasActivity(attempt.plan_id, attempt.task_id, {
-      events: ["ATTEMPT_RESUMED"],
-      payload: { attemptID: attempt.id, kind: "check-feedback", source: "audit" },
-    })
+    const feedback =
+      this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+        events: ["INLINE_AUDIT_FEEDBACK"],
+        payload: { attemptID: attempt.id },
+      }) ||
+      this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { attemptID: attempt.id, kind: "check-feedback", source: "audit" },
+      })
     const previous = feedback
       ? attempt
       : JSON.parse(attempt.policy).repairAttempt

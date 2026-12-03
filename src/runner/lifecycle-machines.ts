@@ -26,6 +26,7 @@ const attemptStates = {
   },
   verifying: {
     on: {
+      running: "running",
       preparing: "preparing",
       accepted: "accepted",
       failed: "failed",
@@ -120,7 +121,15 @@ const taskPhases = {
   combinedChecks: phase("runCombinedChecks", "available"),
   retiring: phase("retireReview", "available"),
   verification: phase("verifyRetained", "available"),
-  audit: phase("observeAuditor", "auditWaiting", "retiring", "settling", "decision", "available"),
+  audit: phase(
+    "observeAuditor",
+    "auditAssigned",
+    "auditWaiting",
+    "retiring",
+    "settling",
+    "decision",
+    "available",
+  ),
   settling: phase("settleReview", "auditWaiting", "retiring", "decision", "available", "audit"),
   decision: phase(
     "askArchitect",
@@ -341,8 +350,12 @@ export const lifecycleMachines = {
     id: "lazers-task-completion",
     initial: "awaiting",
     states: {
-      awaiting: { on: { SUBMIT: "submitted", SETTLE: "settled" } },
-      submitted: { on: { SUBMIT: "submitted", SETTLE: "complete" } },
+      checking: { on: { PASS: "submitted", FAIL: "rejected" } },
+      rejected: { on: { CHECK: "checking", SETTLE: "settled" } },
+      awaiting: { on: { CHECK: "checking", SUBMIT: "submitted", SETTLE: "settled" } },
+      submitted: {
+        on: { CHECK: "checking", FAIL: "rejected", SUBMIT: "submitted", SETTLE: "complete" },
+      },
       settled: { on: { SETTLE: "settled", SUBMIT: "complete" } },
       complete: { type: "final" },
     },

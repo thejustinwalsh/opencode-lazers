@@ -1,7 +1,16 @@
+import type { VerificationCandidate } from "./verification-candidate.ts"
 import { taskPhaseAction } from "./lifecycle-machines.ts"
 import { attemptPhase, taskPhase } from "./task-phase.ts"
-import { observeCompletion } from "./task-completion.ts"
-import { messageID } from "./runtime-helpers.ts"
+import { artifactUnchanged } from "./artifacts.ts"
+import {
+  rejectCheckingSubmission,
+  alreadyReminded,
+  missingResultReason,
+  remindMissingResult,
+  checkingInput,
+  completionRow,
+  observeCompletion,
+} from "./task-completion.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { nativeSessionHasActivity, workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
@@ -32,6 +41,7 @@ export type AttemptAdvanceDeps = {
   workerNoProgressWindowMs: number
   command: TaskRuntime["command"]
   prepareWorker: (plan: PlanRow, attempt: AttemptRow, fence: number) => Promise<void>
+  publishSettledSubmission: VerificationCandidate["publishSettledSubmission"]
   verify: VerificationReview["verify"]
   failAttempt: VerificationReview["failAttempt"]
   validArchitect: ArchitectOwnership["validArchitect"]
@@ -77,6 +87,7 @@ export class AttemptAdvance {
   private readonly autoResumeInterrupted: boolean
   private readonly command: AttemptAdvanceDeps["command"]
   private readonly prepareWorker: AttemptAdvanceDeps["prepareWorker"]
+  private readonly publishSettledSubmission: AttemptAdvanceDeps["publishSettledSubmission"]
   private readonly verify: AttemptAdvanceDeps["verify"]
   private readonly failAttempt: AttemptAdvanceDeps["failAttempt"]
   private readonly validArchitect: ArchitectOwnership["validArchitect"]
@@ -105,6 +116,7 @@ export class AttemptAdvance {
     this.autoResumeInterrupted = deps.autoResumeInterrupted
     this.command = (...args) => deps.command(...args)
     this.prepareWorker = (...args) => deps.prepareWorker(...args)
+    this.publishSettledSubmission = deps.publishSettledSubmission
     this.verify = (...args) => deps.verify(...args)
     this.failAttempt = (...args) => deps.failAttempt(...args)
     this.validArchitect = (session): session is HostSession => deps.validArchitect(session)
@@ -452,9 +464,53 @@ export class AttemptAdvance {
       return
     }
     if (!new Set(["running", "blocked"]).has(plan.state)) return
-    if (action === "runChecks") {
-      const worker = await this.host.session(attempt.session_id)
-      if (worker && nativeSessionHasActivity(worker)) return
+    const pending =
+      JSON.parse(attempt.policy).inlineChecks && this.store.read((db) => checkingInput(db, attempt))
+    if (pending && action === "observeWorker") {
+      const started = this.store.fencedAtomic(this.owner, fence, (db) => {
+        if (attemptPhase(this.store, attempt) !== "implementation" || !checkingInput(db, attempt))
+          return
+        this.store.move(plan.id, attempt.task_id, "VERIFY")
+        db.query(
+          "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying'),artifact=NULL WHERE id=?",
+        ).run(attempt.id)
+        return this.store.attempt(attempt.id)
+      })
+      if (!started) return
+      attempt = started
+    }
+    if (action === "runChecks" || pending) {
+      const worker = await this.host.session(
+        attempt.session_id,
+        pending ? { messages: true } : undefined,
+      )
+      if (pending) {
+        if (worker?.observationUnstable) return
+        if (
+          !worker ||
+          worker.archived ||
+          (worker.turn?.inputID && worker.turn.inputID !== pending) ||
+          worker.outcome === "interrupted" ||
+          worker.outcome === "failed"
+        ) {
+          rejectCheckingSubmission(
+            this.core,
+            attempt,
+            fence,
+            "The submitting native turn stopped or was replaced. Submit from the active assignment.",
+          )
+          return
+        }
+        if (workerHasBackgroundWork(worker) || worker.pendingForms || worker.pendingPermissions) {
+          rejectCheckingSubmission(
+            this.core,
+            attempt,
+            fence,
+            "Finish pending background work and resolve outstanding permissions or forms before submitting.",
+          )
+          return
+        }
+      } else if (worker && nativeSessionHasActivity(worker)) return
       await this.verify(plan, attempt, this.store.repository.get(attempt.task_id)!.proposal, fence)
       return
     }
@@ -721,23 +777,32 @@ export class AttemptAdvance {
     }
     const task = this.store.repository.get(attempt.task_id)!
     if (attempt.state === "running") {
+      const input = session.turn!.inputID!
+      const passed =
+        JSON.parse(attempt.policy).inlineChecks &&
+        this.store.read((db) => completionRow(db, attempt, input))?.state === "submitted"
+      const changed =
+        passed &&
+        (!attempt.artifact || !(await artifactUnchanged(attempt.workspace, attempt.artifact)))
       const advance = this.store.fencedAtomic(this.owner, fence, (db) => {
         if (!this.workerObservationCurrent(observation)) return false
+        if (changed)
+          db.query(
+            "UPDATE runner_task_results SET state=lz_runner_transition('completion',state,'FAIL'),verdict=? WHERE attempt_id=? AND assignment_id=? AND input_id=? AND state='submitted'",
+          ).run(
+            JSON.stringify("Workspace changed after checks passed"),
+            attempt.id,
+            attempt.message_id,
+            input,
+          )
         const tool = JSON.parse(attempt.policy).completionTool
         if (
           tool &&
           observeCompletion(db, attempt, session.turn!.inputID!, { type: "SETTLE" }) !== "complete"
         ) {
-          const reason = `Submit the missing task result using ${tool}, including selfEvaluation and evidence, then end the turn.`
-          const reminded = this.store.hasActivity(plan.id, task.id, {
-            events: ["ATTEMPT_RESUMED"],
-            payload: {
-              attemptID: attempt.id,
-              kind: "missing-result",
-              messageID: attempt.message_id,
-            },
-          })
-          if (reminded) {
+          const reason =
+            (changed ? "Workspace changed after checks passed. " : "") + missingResultReason(tool)
+          if (alreadyReminded(this.store, attempt)) {
             this.hold(
               plan,
               reason,
@@ -747,29 +812,19 @@ export class AttemptAdvance {
             )
             return false
           }
-          const nextInput = messageID()
-          db.query(
-            "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=? WHERE id=?",
-          ).run(nextInput, attempt.id)
-          this.capacity.requeueRunnerInTransaction(
-            db,
-            { planID: plan.id, taskID: task.id, attemptNumber: attempt.number },
-            attempt.id,
-          )
-          this.store.record(plan.id, task.id, "ATTEMPT_RESUMED", {
-            attemptID: attempt.id,
-            previousMessageID: attempt.message_id,
-            messageID: nextInput,
-            reason,
-            kind: "missing-result",
-            usageRetained: true,
-          })
+          remindMissingResult(this.store, this.capacity, attempt, reason)
           return false
         }
         if (observation.nodeState !== "verifying") this.store.move(plan.id, task.id, "VERIFY")
         db.query(
           "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying') WHERE id=?",
         ).run(attempt.id)
+        if (JSON.parse(attempt.policy).inlineChecks) {
+          const verdict = completionRow(db, attempt, input)?.verdict
+          if (!verdict) throw new Error("The settled result has no check verdict")
+          this.publishSettledSubmission(plan, attempt, JSON.parse(verdict), fence)
+          return false
+        }
         return true
       })
       if (!advance) return

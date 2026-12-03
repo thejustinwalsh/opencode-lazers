@@ -171,6 +171,6 @@ export const implementationResult = {
 /** The worker writes, then submits its own result in the same native Code Mode call. */
 export function writeAndReport(tool: string, input: unknown) {
   return {
-    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return receipt;`,
+    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { receipt, result };`,
   }
 }

@@ -1195,6 +1195,12 @@ export class RunnerStore {
       );
     `)
         installPlanWaitContext(db)
+        if (
+          !db
+            .query("SELECT 1 FROM pragma_table_info('runner_task_results') WHERE name='verdict'")
+            .get()
+        )
+          db.exec("ALTER TABLE runner_task_results ADD COLUMN verdict TEXT")
         const toolCallColumns = new Set(
           db
             .query<{ name: string }, []>("PRAGMA table_info(native_tool_calls)")

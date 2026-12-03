@@ -1,3 +1,8 @@
+import {
+  finishedSubmissionInput,
+  assignedSubmissionInput,
+  submissionReply,
+} from "../task-completion.ts"
 import { taskPhaseAction } from "../lifecycle-machines.ts"
 import { taskSessionTitle } from "../session-title.ts"
 import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
@@ -308,41 +313,47 @@ export class IntegrationReviewExecution {
       record.sessionID === caller && ["running", "reported", "stopped"].includes(record.state)
     if (!review || !open(review))
       throw new Error("No open integration review belongs to this session; end your turn")
-    const native = assistantID && (await this.core.host.completionInput?.(caller, assistantID))
-    if (
-      this.core.host.completionInput &&
-      (!native ||
-        !review.promptID ||
-        (native.inputID !== review.promptID && !native.restartInputs.includes(review.promptID)))
-    )
+    const native = assistantID
+      ? await this.core.host.completionInput?.(caller, assistantID)
+      : undefined
+    if (this.core.host.completionInput && !assignedSubmissionInput(native, review.promptID))
       throw new Error("Submit this review from the assigned Auditor round")
     if (review.state === "running" && !review.promptSent && !(await this.promptSeen(review)))
       throw new Error("The Architect requested a new round; end this turn and wait for its prompt")
     const report = mergeReviewReport(review.report, submitted)
-    const problems = await reviewReportProblems(review, report)
+    const { problems, validation } = await reviewReportProblems(review, report)
+    const feedback = submissionReply(validation[0])
+    const retry = native && feedback.status === "failed"
     this.store.atomic(() => {
-      const updated = this.revise(review.id, caller, "reported", (current) =>
-        open(current) && current.round === review.round && current.promptID === review.promptID
-          ? {
-              state: "reported",
-              ...(native ? { promptID: native.inputID } : {}),
-              report,
-              problems,
-              finalCommit: report.finalCommit,
-              promptSent: true,
-              detail: null,
-            }
-          : undefined,
+      const updated = this.revise(
+        review.id,
+        caller,
+        retry ? "report-feedback" : "reported",
+        (current) =>
+          open(current) && current.version === review.version
+            ? {
+                ...(retry && current.state === "running"
+                  ? {}
+                  : { state: retry ? "running" : "reported" }),
+                ...(native ? { promptID: native.inputID } : {}),
+                report,
+                problems,
+                finalCommit: report.finalCommit,
+                promptSent: true,
+                detail: null,
+              }
+            : undefined,
       )
       if (!updated) throw new Error("The integration review moved on; end your turn")
-      this.notify(updated)
+      if (!retry) this.notify(updated)
     })
     return {
-      status: problems.length ? "report-incomplete" : "report-complete",
+      ...feedback,
+      status: (native ? retry : problems.length) ? "report-incomplete" : "report-complete",
       problems,
-      next: problems.length
-        ? "Resolve what you can, report again in this turn, then end it. The Architect decides the rest."
-        : "Recorded. End your turn; the Architect makes the final judgment.",
+      next: retry
+        ? feedback.next
+        : "End this turn. The Architect receives the settled audit verdict.",
     }
   }
 
@@ -451,6 +462,14 @@ export class IntegrationReviewExecution {
     const seen = session ? await this.promptSeen(prepared, session) : false
     if (seen && !prepared.promptSent) this.markSent(prepared, fence)
     if (session && reviewTurnUnsettled(prepared, session)) return
+    if (
+      seen &&
+      this.core.host.completionInput &&
+      session?.outcome === "succeeded" &&
+      finishedSubmissionInput(session, prepared.promptID) &&
+      this.reserveReportReminder(prepared)
+    )
+      return
     if (seen)
       return this.stop(prepared, "The Auditor's turn ended without a report for this round", fence)
     if (prepared.promptSent)
@@ -462,6 +481,37 @@ export class IntegrationReviewExecution {
     // Nothing shows this round's prompt: send it. The host admits one prompt ID once.
     const slot = await this.admitSlot(prepared, Boolean(session))
     if (slot) await this.send(prepared, session, slot, fence)
+  }
+
+  async checkIdleSubmission(sessionID: string) {
+    if (!this.core.host.completionInput) return
+    const review = this.reviews.forSession(sessionID)
+    if (review?.state !== "running" || !review.promptSent || !this.ownsAuditorTurn(review)) return
+    const session = await this.core.host.session(sessionID, { messages: true })
+    if (finishedSubmissionInput(session, review.promptID)) return this.reserveReportReminder(review)
+  }
+
+  private reserveReportReminder(review: IntegrationReviewRecord) {
+    return this.store.atomic(() => {
+      if (
+        this.store.hasActivity(review.planID, review.taskIDs[0]!, {
+          events: ["AUDITOR_REPORT_REMINDER"],
+          payload: { reviewID: review.id, round: review.round },
+        })
+      )
+        return false
+      const updated = this.revise(review.id, RUNTIME_ACTOR, "report-reminder", (current) =>
+        current.version === review.version && current.state === "running"
+          ? { state: "running", promptSent: false, promptID: messageID() }
+          : undefined,
+      )
+      if (!updated) return false
+      this.store.record(review.planID, review.taskIDs[0]!, "AUDITOR_REPORT_REMINDER", {
+        reviewID: review.id,
+        round: review.round,
+      })
+      return true
+    })
   }
 
   private async promptSeen(review: IntegrationReviewRecord, session?: HostSession) {
@@ -618,7 +668,7 @@ export class IntegrationReviewExecution {
     this.fenced(fence, () =>
       this.store.atomic(() => {
         const stopped = this.revise(review.id, RUNTIME_ACTOR, "stopped", (current) =>
-          current.state === "running" && current.round === review.round
+          current.state === "running" && current.version === review.version
             ? { state: "stopped", detail: reason }
             : undefined,
         )

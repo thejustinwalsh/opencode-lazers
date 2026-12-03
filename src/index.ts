@@ -321,8 +321,13 @@ export default Plugin.define({
       yield* registerDispatchCache(ctx, runtime.store)
       yield* registerColdDispatch(ctx, runtime.store, runtime.host)
       yield* sectionEffect("setup:Worker", () =>
-        registerWorker(ctx, runtime.store, agentRoutes, runtime.delegatedAgentCapacity, () =>
-          core.wake(),
+        registerWorker(
+          ctx,
+          runtime.store,
+          agentRoutes,
+          runtime.delegatedAgentCapacity,
+          () => core.wake(),
+          (sessionID) => runtime.checkIdleSubmission(sessionID),
         ),
       )
       yield* sectionEffect("setup:PlanningAgents", () => registerPlanningAgents(ctx, agentRoutes))

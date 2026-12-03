@@ -449,7 +449,9 @@ export class Dispatch {
     })
     const policy = {
       agent: selectedAgent,
-      ...(this.host.completionInput ? { completionTool: completionTool(selectedAgent) } : {}),
+      ...(this.host.completionInput
+        ? { completionTool: completionTool(selectedAgent), inlineChecks: true }
+        : {}),
       workspaceMode: input.workspaceMode,
       model,
       ...(routeDecision ? { routeDecision } : {}),

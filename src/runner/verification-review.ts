@@ -1,3 +1,4 @@
+import { checkingInput, rejectCheckingSubmission } from "./task-completion.ts"
 import {
   actualCheckResultFromEffect,
   errorText,
@@ -13,6 +14,7 @@ import {
   artifactExists,
   ArtifactScopeViolation,
   checkFailureHolds,
+  checkResourcesSettled,
   reviewedScopeBase,
   verificationEnvironmentIdentity,
   writeCheckReceipt,
@@ -178,7 +180,11 @@ export class VerificationReview {
       await this.verifyCandidate(plan, attempt, proposal, fence, repairID, verificationCurrent)
     } catch (error) {
       if (error instanceof ArtifactScopeViolation) {
-        if (verificationCurrent()) this.holdProtectedScope(plan, attempt, error, fence)
+        if (
+          verificationCurrent() &&
+          !rejectCheckingSubmission(this.core, attempt, fence, error.message)
+        )
+          this.holdProtectedScope(plan, attempt, error, fence)
         return
       }
       if (!(error instanceof VerificationReviewBasisError)) throw error
@@ -254,6 +260,18 @@ export class VerificationReview {
     )
     if (!receipts) return
     const failures = receipts.filter((r) => !checkSucceeded(r))
+    const inline = this.store.read((db) => checkingInput(db, attempt))
+    const reject = (message: string) =>
+      verificationCurrent() && rejectCheckingSubmission(this.core, attempt, fence, message)
+    const first = failures[0]
+    if (inline && first && checkResourcesSettled(first)) {
+      reject(
+        [checkFailureReason(first), first.command, first.stdout.trim(), first.stderr.trim()]
+          .filter(Boolean)
+          .join("\n"),
+      )
+      return
+    }
     const held = failures.find(checkFailureHolds)
     if (held) {
       this.hold(plan, checkFailureReason(held), ["reconcile", "resume", "audit", "cancel"])
@@ -263,7 +281,17 @@ export class VerificationReview {
       ? undefined
       : await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
-    if (this.verificationReasons(attempt, failures, review, scope).length) {
+    const reasons = this.verificationReasons(attempt, failures, review, scope)
+    if (reasons.length) {
+      if (inline) {
+        this.store.fencedAtomic(this.owner, fence, () => {
+          if (reject(reasons.join("\n")) && review?.package)
+            this.store.record(plan.id, attempt.task_id, "INLINE_AUDIT_FEEDBACK", {
+              attemptID: attempt.id,
+            })
+        })
+        return
+      }
       const late = await this.captureFailedWorkspace(plan, attempt, artifact)
       if (!verificationCurrent()) return
       this.store.fenced(this.owner, fence, () => {
@@ -274,11 +302,21 @@ export class VerificationReview {
     }
     if (this.decideVerification(plan, attempt, failures, review, scope)) return
     // No repair is left to carry the divergence, so the Architect decides it before acceptance.
-    if (scope.divergences.length) return this.holdScopeDivergence(plan, attempt, scope, fence)
+    if (scope.divergences.length) {
+      if (inline) {
+        reject(scopeRepairText(scope))
+        return
+      }
+      return this.holdScopeDivergence(plan, attempt, scope, fence)
+    }
     artifact = await this.captureAutomaticFixes(plan, attempt, artifact, fence, verificationCurrent)
     if (!artifact) return
     const missing = await this.missingEvidence(attempt.workspace, proposal.acceptance, receipts)
     if (missing.length) {
+      if (inline) {
+        reject(`Required evidence missing: ${missing.join(", ")}`)
+        return
+      }
       this.hold(plan, `Required evidence missing: ${missing.join(", ")}`)
       return
     }
@@ -341,6 +379,10 @@ export class VerificationReview {
         ? reportsChange(reviewed)
         : needsRepair(reviewed) &&
           this.feedbackAvailable(attempt) &&
+          !this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+            events: ["INLINE_AUDIT_FEEDBACK"],
+            payload: { attemptID: attempt.id },
+          }) &&
           !this.store.hasActivity(attempt.plan_id, attempt.task_id, {
             events: ["ATTEMPT_RESUMED"],
             payload: { attemptID: attempt.id, kind: "check-feedback" },
@@ -581,7 +623,8 @@ export class VerificationReview {
    * restart replay the stored run instead of scanning again.
    */
   startAuditorReport(attempt: AttemptRow, phase: "baseline" | "follow-up") {
-    if (workerAgent(JSON.parse(attempt.policy).agent) !== "auditor") return
+    if (!this.fallowReviewEnabled || workerAgent(JSON.parse(attempt.policy).agent) !== "auditor")
+      return
     const requestID = `runtime-${phase === "baseline" ? "baseline" : "follow-up"}:${attempt.id}`
     if (this.startedAuditorReports.has(requestID)) return
     this.startedAuditorReports.add(requestID)

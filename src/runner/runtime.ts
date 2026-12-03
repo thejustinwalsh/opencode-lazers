@@ -1,4 +1,12 @@
 import {
+  finishedSubmissionInput,
+  assignedSubmissionInput,
+  awaitSubmissionChecks,
+  alreadyReminded,
+  missingResultReason,
+  remindMissingResult,
+  checkingInput,
+  completionRow,
   completionAssignment,
   completionContracts,
   observeCompletion,
@@ -803,6 +811,8 @@ export class TaskRuntime {
       workerNoProgressWindowMs: this.workerNoProgressWindowMs,
       command: (...args) => this.command(...args),
       prepareWorker: (...args) => this.workerPreparation.prepareWorker(...args),
+      publishSettledSubmission: (...args) =>
+        this.verificationCandidate.publishSettledSubmission(...args),
       verify: (...args) => this.verificationReview.verify(...args),
       failAttempt: (...args) => this.verificationReview.failAttempt(...args),
       validArchitect: this.validArchitect.bind(this),
@@ -822,17 +832,48 @@ export class TaskRuntime {
       renewalEvent: (...args) => this.renewal.renewalEvent(...args),
     })
   }
+  async checkIdleSubmission(sessionID: string) {
+    const bound = completionAssignment(this.store, sessionID)
+    if (!bound) return this.integrationReviews.checkIdleSubmission(sessionID)
+    if (!JSON.parse(bound.policy).inlineChecks || bound.state !== "running") return
+    const worker = await this.host.session(sessionID, { messages: true })
+    const inputID = finishedSubmissionInput(worker, bound.message_id, (id) =>
+      this.workerObservation.matchesWorkerInput(bound, id),
+    )
+    if (!inputID) return
+    this.store.atomic((db) => {
+      const current = completionAssignment(this.store, sessionID)
+      if (
+        current?.id !== bound.id ||
+        current.state !== "running" ||
+        current.message_id !== bound.message_id ||
+        this.store.plan(current.plan_id)?.state !== "running"
+      )
+        return
+      const result = completionRow(db, current, inputID)
+      if (result && result.state !== "rejected") return
+      if (alreadyReminded(this.store, current)) return
+      remindMissingResult(
+        this.store,
+        this.delegatedAgentCapacity,
+        current,
+        missingResultReason(JSON.parse(current.policy).completionTool),
+      )
+    })
+  }
+
   async submitTaskResult(
     tool: CompletionTool,
     input: unknown,
     sessionID: string,
     agent: string,
     assistantID: string,
+    signal?: AbortSignal,
   ) {
     const result = completionContracts[tool].parse(input)
     const bound = completionAssignment(this.store, sessionID)
     const nativeInput = bound && (await this.host.completionInput?.(sessionID, assistantID))
-    this.store.atomic((db) => {
+    const inline = this.store.atomic((db) => {
       const attempt = completionAssignment(this.store, sessionID)
       if (
         !bound ||
@@ -843,18 +884,38 @@ export class TaskRuntime {
         attempt.message_id !== bound.message_id ||
         JSON.parse(attempt.policy).agent !== agent ||
         JSON.parse(attempt.policy).completionTool !== tool ||
-        (nativeInput.inputID !== attempt.message_id &&
-          !nativeInput.restartInputs.includes(attempt.message_id) &&
-          !this.workerObservation.matchesWorkerInput(attempt, nativeInput.inputID))
+        !assignedSubmissionInput(nativeInput, attempt.message_id, (id) =>
+          this.workerObservation.matchesWorkerInput(attempt, id),
+        )
       )
         throw new Error("This result requires the current assigned agent, task and native turn")
+      const inline = Boolean(JSON.parse(attempt.policy).inlineChecks)
+      if (inline && checkingInput(db, attempt))
+        throw new Error("A submission is already checking this assignment")
       observeCompletion(db, attempt, nativeInput.inputID, {
-        type: "SUBMIT",
+        type: inline ? "CHECK" : "SUBMIT",
         result: JSON.stringify(result),
         assistantID,
       })
+      if (inline)
+        this.store.record(attempt.plan_id, attempt.task_id, "SUBMISSION_CHECKS_STARTED", {
+          attemptID: attempt.id,
+          messageID: attempt.message_id,
+          inputID: nativeInput.inputID,
+          assistantID,
+        })
+      return inline
     })
     this.wakeScheduler?.()
+    if (inline && bound && nativeInput)
+      return awaitSubmissionChecks(
+        this.store,
+        bound,
+        nativeInput.inputID,
+        assistantID,
+        () => this.stopped,
+        signal,
+      )
     return {
       status: "submitted",
       next: "End the turn. Runtime will observe settlement and run acceptance checks.",

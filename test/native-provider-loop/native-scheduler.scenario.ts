@@ -34,7 +34,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         content: RECEIPT,
       }),
     }
-    proposal.limits.maxRepairAttempts = 1
+    proposal.verification[0]!.command += " || { echo wrong-receipt-content >&2; exit 1; }"
     proposal.acceptance[0]!.assertion = "The final receipt has the expected content"
     const finalReply = fixture.provider.deferReply()
     let architectRequests = 0
@@ -84,7 +84,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             message: "temporary scripted provider failure",
             retryable: true,
           }
-        if (count === 2 || count === 4)
+        if (count === 2 || count === 3)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,
@@ -93,16 +93,15 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
               content: count === 2 ? "incorrect receipt" : RECEIPT,
             }),
           }
-        if (count === 5) return finalReply.promise
-        if (count === 6)
+        if (count === 4) return finalReply.promise
+        if (count === 5)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,
             id: "call-report-after-restart",
             input: codeModeCall(IMPLEMENTATION_TOOL, implementationResult),
           }
-        if (count === 7) return { kind: "text", text: "The retained work is ready for checks." }
-        if (count === 3) return { kind: "text", text: "The scoped receipt is written." }
+        if (count === 6) return { kind: "text", text: "The retained work is ready for checks." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -137,7 +136,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       "the scheduled native worker model request",
     )
     await waitFor(
-      () => workerRequests.get(worker) === 5 || undefined,
+      () => workerRequests.get(worker) === 4 || undefined,
       "submitted result with native turn still open",
     )
     const database = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
@@ -169,6 +168,24 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )
         .get(taskID)!
       expect(before.state).toBe("submitted")
+      const responses = fixture.provider.toolExecutions
+        .filter((e) => e.tool === IMPLEMENTATION_TOOL && e.sessionID === worker)
+        .map((e) => JSON.parse(JSON.parse(e.content!)[0].text))
+      expect(responses).toEqual([
+        expect.objectContaining({
+          status: "failed",
+          feedback: expect.stringContaining("wrong-receipt-content"),
+        }),
+        expect.objectContaining({ status: "passed" }),
+      ])
+      expect(
+        database
+          .query(
+            "SELECT count(DISTINCT json_extract(payload,'$.inputID')) AS inputs FROM runner_transitions WHERE plan_id=? AND event='SUBMISSION_CHECKS_STARTED'",
+          )
+          .get(planID),
+      ).toEqual({ inputs: 1 })
+
       expect(JSON.parse(before.result).summary).toBe("Wrote the scoped receipt")
       expect(database.query("SELECT state FROM runner_nodes WHERE task_id=?").get(taskID)).toEqual({
         state: "running",
@@ -186,7 +203,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             "SELECT count(*) AS n FROM runner_effects WHERE kind='verify:receipt-content' AND json_extract(payload,'$.messageID')=?",
           )
           .get(before.input_id),
-      ).toEqual({ n: 0 })
+      ).toEqual({ n: 2 })
       finalReply.settle({ kind: "text", text: "The scoped receipt is written." })
       await client.experimental.session.wait({ sessionID: worker })
       plan = await waitFor(
@@ -311,12 +328,12 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     expect(workerToolParts.map((p) => p.id)).toContain("call-scheduled-native-write")
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(7)
-    expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain("Runtime check feedback")
+    expect(workerRequestRecords).toHaveLength(6)
+    expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain("wrong-receipt-content")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),
     )
-    expect(JSON.stringify(workerRequestRecords[4]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,

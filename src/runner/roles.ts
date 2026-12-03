@@ -354,6 +354,7 @@ export function registerWorker(
   routes?: AgentRouteReader,
   capacity?: DelegatedAgentCapacity,
   wakeScheduler?: () => void,
+  checkIdleSubmission?: (sessionID: string) => Promise<boolean | void>,
 ) {
   return Effect.gen(function* () {
     yield* ctx.agent.transform((editor) => {
@@ -409,8 +410,17 @@ export function registerWorker(
             const owned = attempt(idle.sessionID)
             if (owned && !idle.background.some((work) => work.sessionID === idle.sessionID)) {
               await capacity?.releaseRunnerSlot(owned.id, idle.sessionID)
+              try {
+                if (idle.background.length === 0) await checkIdleSubmission?.(idle.sessionID)
+              } finally {
+                wakeScheduler?.()
+              }
+            } else if (
+              !owned &&
+              !idle.background.length &&
+              (await checkIdleSubmission?.(idle.sessionID))
+            )
               wakeScheduler?.()
-            }
             for (const background of idle.background) {
               if (background.kind !== "subagent") continue
               const request = await capacity?.nativeRequestForChild(

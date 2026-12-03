@@ -293,7 +293,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       )
     expect(states()).toEqual([{ state: "submitted", input_id: beforeInterrupt.message_id }])
     expect(effectsForPlan(interruptedPlanID).some((e) => e.kind === "verify:restart-receipt")).toBe(
-      false,
+      true,
     )
     await client.session.interrupt({ sessionID: interruptedSession })
     blockedReply.settle({ kind: "text", text: "The native turn was interrupted." })
@@ -311,7 +311,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       workspace: bindings.interrupted.workspace,
       base_commit: bindings.interrupted.base_commit,
       state: "running",
-      artifact: null,
+      artifact: expect.any(String),
     })
     await assertNativeWorkerBinding(client, retainedAttempt, owner.projectID)
     expect(attemptForTask(independentPlanID, independentTask)).toMatchObject({
@@ -349,8 +349,10 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       `receipt written: ${RECEIPT}`,
     )
     expect(
-      effectsForPlan(interruptedPlanID).some((effect) => effect.kind === "verify:restart-receipt"),
-    ).toBe(false)
+      effectsForPlan(interruptedPlanID).filter(
+        (effect) => effect.kind === "verify:restart-receipt",
+      ),
+    ).toHaveLength(1)
     expect(
       fixture.provider.requests.filter((request) => request.sessionID === interruptedSession),
     ).toHaveLength(2)
@@ -396,7 +398,20 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     })
     await assertNativeWorkerBinding(client, acceptedAttempt, owner.projectID)
 
-    expect(states().map((row) => row.state)).toEqual(["submitted", "settled", "complete"])
+    expect(
+      states()
+        .map((row) => row.state)
+        .filter((state) => state !== "settled"),
+    ).toEqual(["submitted", "complete"])
+    expect(
+      withDatabase((db) =>
+        db
+          .query(
+            "SELECT count(*) AS n FROM runner_transitions WHERE plan_id=? AND event='ATTEMPT_RESUMED' AND json_extract(payload,'$.kind')='missing-result'",
+          )
+          .get(interruptedPlanID),
+      ),
+    ).toEqual({ n: 1 })
     expect(states().at(-1)?.input_id).toBe(acceptedAttempt.message_id)
     const interruptedEffects = effectsForPlan(interruptedPlanID)
     expect(interruptedEffects).toContainEqual(

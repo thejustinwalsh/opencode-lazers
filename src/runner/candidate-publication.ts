@@ -16,12 +16,12 @@ type Publication = {
 /** The existing transition journal also covers the Git/SQLite publication boundary. */
 function latestPublication(core: RuntimeCore, attempt: AttemptRow, repairID?: string) {
   const event = core.store.activityEvents(attempt.plan_id, attempt.task_id, {
-    events: ["CANDIDATE_CAPTURED"],
+    events: ["CANDIDATE_CAPTURED", "SUBMISSION_CHECKS_STARTED"],
     payload: { attemptID: attempt.id, messageID: attempt.message_id },
     newest: true,
     limit: 1,
   })[0]
-  if (!event) return undefined
+  if (event?.event !== "CANDIDATE_CAPTURED") return undefined
   const publication = JSON.parse(event.payload) as Publication
   return publication.repairID === repairID ? { event, publication } : undefined
 }

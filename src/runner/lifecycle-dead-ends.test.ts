@@ -16,7 +16,11 @@ type Classification = {
 }
 
 const classification: Record<keyof typeof lifecycleMachines, Classification> = {
-  completion: { observable: ["SUBMIT", "SETTLE"], architect: [], terminal: ["complete"] },
+  completion: {
+    observable: ["SUBMIT", "SETTLE", "CHECK", "PASS", "FAIL"],
+    architect: [],
+    terminal: ["complete"],
+  },
   taskPhase: {
     observable: [
       "assigned",

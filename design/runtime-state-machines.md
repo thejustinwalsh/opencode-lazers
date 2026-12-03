@@ -29,17 +29,20 @@ A dispatched native task freezes its role's tool in the attempt policy. The `com
 ```mermaid
 stateDiagram-v2
   [*] --> awaiting
-  awaiting --> submitted: SUBMIT
-  awaiting --> settled: SETTLE
-  submitted --> submitted: SUBMIT
-  submitted --> complete: SETTLE
-  settled --> complete: SUBMIT
+  awaiting --> checking: CHECK
+  checking --> rejected: FAIL
+  rejected --> checking: CHECK
+  checking --> submitted: PASS
+  submitted --> checking: revised submission
+  submitted --> complete: exact native input settles
   complete --> [*]
 ```
 
-The scheduler observes successful settlement after outstanding native work, forms and permissions clear. It commits the joined result and the transition to verification together. A missing result reserves one input on the same session. A second omission gives the bound Architect a recovery decision. An OpenCode restart notice is a new native input. The runtime can associate that notice with the assignment across consecutive restart messages, but its completion requires a result authored in that new input. A submitted result on an interrupted input stays available as historical context. Attempts admitted before generation 30 keep their recorded contract.
+The role’s completion tool starts scoped preparation and the task’s checks. Its call stays open until the runtime returns a verdict. The first actionable failure goes directly to the agent, which can edit and resubmit on the same native input. A pass stores the reviewed candidate and the acceptance outcome. After that input settles and background work, forms and permissions clear, the scheduler publishes the outcome. Changed work needs another submission. Service restart reuses the durable verdict and receipts.
 
-The integration-review Auditor uses its existing typed report. It can report again on a native restart input belonging to its round. The scheduler releases the landing decision only when that report's own input completes successfully. A lost or interrupted round preserves the report and exposes the resume action.
+The pre-idle hook checks for a missing submission. It and the startup reconciler share a single reminder reservation for that worker. A second omission gives the bound Architect a recovery decision. A native restart notice has its own input ID and must submit its own result. Earlier admitted attempts keep their frozen policy. Generation 30 workers receive checks after settlement.
+
+The integration-review Auditor uses the same submit, correct and settle protocol with its typed report. The report tool validates the candidate, findings and check coverage. Incomplete native reports retain the Auditor assignment and return feedback immediately. A valid open finding blocks landing and reaches the Architect after settlement. It can report again on a native restart input belonging to its round. The scheduler releases the landing decision only when that report's own input completes successfully. A lost or interrupted round preserves the report and exposes the resume action.
 
 ## Runtime lifecycle registry
 
@@ -85,7 +88,7 @@ completed command to become uncertain when subprocess settlement changes;
 command results and cleanup are retained separately. There is no
 `retry-authorized` check state: a check is re-run by a new retained verification.
 
-For a failed authored task check, the runtime records `CHECK_FEEDBACK` from verifying to running. It reserves the next input on the same attempt, session and checkout in the same transaction. On restart the scheduler reconciles that prompt against its native input ID. A passing check advances to the next check. The first failure returns immediately, before later checks or the task’s WASM scan. Explicit task limits still apply. Previously queued repairs continue through their recorded dispatch or retained-recovery path.
+For a failed authored task check, the runtime records `CHECK_FEEDBACK` from verifying to running. For an inline completion call, the tool returns feedback on the current input. An older admitted worker keeps its reserved feedback prompt and restart reconciliation. A passing check advances to the next check. The first failure returns immediately, before later checks or the task’s WASM scan. Explicit task limits still apply. Previously queued repairs continue through their recorded dispatch or retained-recovery path.
 
 Run `bun scripts/inspect-state-machines.ts` to print a statechart for every registered machine and compare transitions before and after restoring snapshots.
 
