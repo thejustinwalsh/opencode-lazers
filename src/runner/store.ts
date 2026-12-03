@@ -1016,6 +1016,10 @@ export class RunnerStore {
       );
       CREATE INDEX IF NOT EXISTS runner_effects_plan ON runner_effects(plan_id);
       CREATE INDEX IF NOT EXISTS runner_attempts_plan ON runner_attempts(plan_id);
+      CREATE VIEW IF NOT EXISTS runner_task_bindings AS
+        SELECT a.* FROM runner_attempts a
+        WHERE NOT EXISTS (SELECT 1 FROM runner_attempts newer
+                          WHERE newer.task_id=a.task_id AND newer.number>a.number);
       CREATE TABLE IF NOT EXISTS runner_adoptions (
         id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES runner_plans(id),
         task_id TEXT NOT NULL, request_id TEXT NOT NULL, owner TEXT NOT NULL,
@@ -4588,6 +4592,18 @@ export class RunnerStore {
           "SELECT * FROM runner_attempts WHERE plan_id=? ORDER BY started_at,number",
         )
         .all(planID),
+    )
+  }
+  /** The latest assigned session and input for this task, including stopped work on upgrade. */
+  currentTaskAttempt(planID: string, taskID: string): AttemptRow | undefined {
+    return this.read(
+      (db) =>
+        db
+          .query<AttemptRow, [string, string, string]>(
+            `SELECT ${columnList("a", ATTEMPT_COLUMNS)} FROM runner_task_bindings a JOIN runner_plans p ON p.id=a.plan_id
+         WHERE a.plan_id=? AND a.task_id=? AND p.project_directory=? LIMIT 1`,
+          )
+          .get(planID, taskID, this.repository.projectDirectory) ?? undefined,
     )
   }
   /** Read one attempt from the current project without loading the plan history. */

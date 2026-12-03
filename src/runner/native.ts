@@ -982,9 +982,16 @@ export function nativeHost(
       | Parameters<RunnerHost["prompt"]>[0]
       | Parameters<NonNullable<RunnerHost["promptIntegrationReview"]>>[0],
   ) => {
-    const attemptPolicy =
+    const currentPolicy = () =>
       "attemptID" in input && input.attemptID !== undefined
-        ? recordedWorkerPolicy(input.attemptID, input.sessionID)
+        ? repository.read(
+            (db) =>
+              db
+                .query<{ policy: string }, [string, string, string]>(
+                  "SELECT policy FROM runner_task_bindings WHERE id=? AND session_id=? AND message_id=? AND state='preparing'",
+                )
+                .get(input.attemptID!, input.sessionID, input.id)?.policy,
+          )
         : undefined
     const review = "reviewID" in input
     const sessionID = await placeNativeSession(ctx, {
@@ -999,7 +1006,7 @@ export function nativeHost(
             session.time.archived === undefined &&
             sameNativeModel(session.model, input.model)
           : input.attemptID === undefined ||
-            promptMatchesAttempt(session, input, ctx.location.project.id, attemptPolicy),
+            promptMatchesAttempt(session, input, ctx.location.project.id, currentPolicy()),
       identityError: review
         ? "Integration review prompt target is not the exact registered Auditor session"
         : "Worker prompt target is not the exact assigned session and route",
@@ -1016,6 +1023,8 @@ export function nativeHost(
         ctx.session.instructions.entry.remove({ sessionID, key: "lazers-required-skills" }),
       )
     }
+    if (!review && input.attemptID !== undefined && !currentPolicy())
+      throw new Error("Worker prompt binding changed before admission")
     await Effect.runPromise(
       ctx.session.prompt({
         sessionID,

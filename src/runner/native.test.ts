@@ -35,6 +35,21 @@ function assignedWorkerRepository(sessionID = "ses_worker", agent = "lazers-impl
   } as unknown as TaskRepository
 }
 
+test("task binding follows the latest assignment and keeps the predecessor readable", () => {
+  const f = makeTrajectoryFixture()
+  try {
+    const previous = f.attempts[0]!
+    const current = f.attempts[1]!
+    expect(f.store.currentTaskAttempt(current.plan_id, current.task_id)?.session_id).toBe(
+      current.session_id,
+    )
+    expect(f.store.attempt(previous.id)?.session_id).toBe(previous.session_id)
+    expect(f.store.currentTaskAttempt("other-plan", current.task_id)).toBeUndefined()
+  } finally {
+    f.close()
+  }
+})
+
 test("native worker routing consumes a configured custom mapping at the canonical location", async () => {
   const f = makeTrajectoryFixture()
   const model = { providerID: "native", id: "configured", variant: "native-effort" }

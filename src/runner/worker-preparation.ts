@@ -146,11 +146,10 @@ export class WorkerPreparation {
     return adopted
   }
   private placementCurrent(plan: PlanRow, attempt: AttemptRow) {
-    const current = this.store.attempt(attempt.id)
+    const current = this.store.currentTaskAttempt(plan.id, attempt.task_id)
     return (
       this.store.plan(plan.id)?.state === "running" &&
-      current?.plan_id === plan.id &&
-      current.task_id === attempt.task_id &&
+      current?.id === attempt.id &&
       current.state === "preparing" &&
       current.session_id === attempt.session_id &&
       current.workspace === attempt.workspace &&
