@@ -7,7 +7,7 @@ import type { RuntimeJournal } from "./runtime-journal.ts"
 import type { WorkerObservation } from "./worker-observation.ts"
 import type { Dispatch } from "./dispatch.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
-import { TASK_CANCEL_SETTLED } from "./task-cancel.ts"
+import { pendingTaskCancel, TASK_CANCEL_SETTLED } from "./task-cancel.ts"
 
 /** What cancellation reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CancellationDeps = {
@@ -172,8 +172,7 @@ export class Cancellation {
     const blocked = this.cancelBlock(session)
     if (blocked) return !this.cancelWait(plan, attempt, fence, blocked)
     if (backgroundReason) {
-      this.backgroundWait(plan, attempt, session, backgroundReason, fence)
-      return !this.cancelWait(plan, attempt, fence, { cause: "background-activity", bounded: true })
+      return this.cancelBackgroundWorker(plan, attempt, session, backgroundReason, fence)
     }
     session = await this.host.session(attempt.session_id, { messages: true })
     if (!session) return !this.cancelMissingWorker(plan, attempt, fence)
@@ -185,10 +184,36 @@ export class Cancellation {
     if (detailedBlocked) return !this.cancelWait(plan, attempt, fence, detailedBlocked)
     const detailedBackgroundReason = this.backgroundBlockReason(session)
     if (detailedBackgroundReason) {
-      this.backgroundWait(plan, attempt, session, detailedBackgroundReason, fence)
-      return !this.cancelWait(plan, attempt, fence, { cause: "background-activity", bounded: true })
+      return this.cancelBackgroundWorker(plan, attempt, session, detailedBackgroundReason, fence)
     }
     return this.settleStoppedWorker(plan, attempt, fence, session, promptCompleted)
+  }
+
+  private async cancelBackgroundWorker(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    session: HostSession,
+    reason: string,
+    fence: number,
+  ) {
+    if ((session.runningShells ?? 0) > 0 || (session.pendingJobs ?? 0) > 0)
+      await this.host.cancelWorkerShellJobs?.({
+        sessionID: attempt.session_id,
+        attemptID: attempt.id,
+        directory: attempt.workspace,
+        confirm: () =>
+          this.store.fenced(this.owner, fence, () => {
+            const current = this.store.attempt(attempt.id)
+            return (
+              current?.session_id === attempt.session_id &&
+              current.message_id === attempt.message_id &&
+              (this.store.plan(plan.id)?.state === "cancelling" ||
+                pendingTaskCancel(this.store, plan.id, attempt.task_id)?.attemptID === attempt.id)
+            )
+          }),
+      })
+    this.backgroundWait(plan, attempt, session, reason, fence)
+    return !this.cancelWait(plan, attempt, fence, { cause: "background-activity", bounded: true })
   }
 
   /** A busy worker is interrupted; true (still waiting) unless the bounded wait already elapsed. */

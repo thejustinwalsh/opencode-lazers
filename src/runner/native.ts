@@ -976,10 +976,11 @@ export function nativeHost(
           )
           .get(attemptID, sessionID)?.policy,
     )
-  /** The attempt's own unarchived worker session in its assigned worktree, or the given refusal. */
+  /** The attempt's own worker session in its assigned worktree, or the given refusal. */
   const assertOwnedWorker = async (
     input: { sessionID: string; attemptID: string; directory: string; agent?: string },
     refusal: string,
+    allowArchived = false,
   ) => {
     const sessionID = Session.ID.make(input.sessionID)
     const session = await Effect.runPromise(ctx.session.get({ sessionID }))
@@ -992,7 +993,7 @@ export function nativeHost(
       session.projectID !== ctx.location.project.id ||
       session.location.directory !== input.directory ||
       session.metadata?.lazersAttemptID !== input.attemptID ||
-      session.time.archived !== undefined
+      (!allowArchived && session.time.archived !== undefined)
     )
       throw new Error(refusal)
     return sessionID
@@ -1783,6 +1784,26 @@ export function nativeHost(
     },
     async interrupt(id) {
       await Effect.runPromise(ctx.session.interrupt({ sessionID: Session.ID.make(id) }))
+    },
+    async cancelWorkerShellJobs(input) {
+      const sessionID = await assertOwnedWorker(
+        input,
+        "Shell cancellation target is not the owned worker attempt",
+        true,
+      )
+      await host.connected(async (client) => {
+        const jobs = await client.experimental.job.list({
+          sessionID,
+          kind: "shell",
+          status: "running",
+        })
+        for (const job of jobs) {
+          if (job.sessionID === sessionID && job.kind === "shell" && job.status === "running") {
+            if (!input.confirm()) return
+            await client.experimental.job.cancel({ id: job.id })
+          }
+        }
+      })
     },
   }
   return host

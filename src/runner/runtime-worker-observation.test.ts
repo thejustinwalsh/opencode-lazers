@@ -821,6 +821,28 @@ test("a stuck uncertain effect is superseded after the bounded wait and the canc
   expect(countTransitions(f, f.receipt.planID, "CANCEL_WAIT")).toBe(1)
 })
 
+test("cancelling an idle worker requests shell stop and observes settlement separately", async () => {
+  const { f, attempt, session } = await idleCancelFixture({ now: 1_000_000 })
+  session.runningShells = 1
+  const stops: string[] = []
+  f.host.cancelWorkerShellJobs = async (binding) => {
+    expect(binding).toMatchObject({
+      sessionID: attempt.session_id,
+      attemptID: attempt.id,
+      directory: attempt.workspace,
+    })
+    expect(binding.confirm()).toBe(true)
+    stops.push(binding.sessionID)
+  }
+  await cancelRunningPlan(f, "cancel-owned-shell")
+  await f.runtime.tick()
+  expect(stops).toContain(attempt.session_id)
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("cancelling")
+  session.runningShells = 0
+  for (let tick = 0; tick < 3; tick++) await f.runtime.tick()
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("cancelled")
+})
+
 test.each([
   ["observation-unstable", true],
   ["turn-input-mismatch", true],
