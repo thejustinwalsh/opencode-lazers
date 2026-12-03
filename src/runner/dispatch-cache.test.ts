@@ -17,8 +17,12 @@ test("extended retention follows the actual route", () => {
   expect(
     cacheFamily("openai", "gpt-6.2-sol", new URL("https://example.org/v1/responses")),
   ).toBeUndefined()
-  const body: Record<string, unknown> = { prompt_cache_options: { mode: "explicit" } }
+  const body: Record<string, unknown> = {
+    prompt_cache_retention: "24h",
+    prompt_cache_options: { mode: "explicit" },
+  }
   setArchitectRetention(body, "responses")
+  expect(body).not.toHaveProperty("prompt_cache_retention")
   expect(body.prompt_cache_options).toEqual({ mode: "explicit", ttl: "12h" })
 })
 
@@ -91,6 +95,50 @@ test("the persisted cache clock follows the last successful primary request's se
     expect(
       managedCacheObservation(restored, sessionID, { ...model, id: "different-model" }),
     ).toBeNull()
+
+    const worker = f.attempts[1]!
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(worker.id),
+    )
+    for (const [route, url, body, ttlMs] of [
+      [
+        model,
+        "https://api.anthropic.com/v1/messages",
+        {
+          system: [
+            { type: "text", text: "session", cache_control: { type: "ephemeral", ttl: "1h" } },
+          ],
+        },
+        3600000,
+      ],
+      [
+        { providerID: "openai", id: "gpt-5.5" },
+        "https://api.openai.com/v1/responses",
+        { prompt_cache_retention: "24h" },
+        86400000,
+      ],
+      [
+        { providerID: "openai", id: "gpt-6.2-sol" },
+        "https://api.openai.com/v1/responses",
+        { prompt_cache_options: { ttl: "12h" } },
+        43200000,
+      ],
+    ] as const) {
+      const request = new Request(url, { method: "POST", body: JSON.stringify(body) })
+      const event = {
+        sessionID: worker.session_id,
+        model: route,
+        kind: "primary",
+        agent: "lazers-implementor",
+        request,
+      }
+      await Effect.runPromise(hooks.get("http.request")!(event))
+      expect(event.request).toBe(request)
+      await Effect.runPromise(
+        hooks.get("http.response")!({ ...event, response: new Response(null, { status: 200 }) }),
+      )
+      expect(managedCacheObservation(restored, worker.session_id, route)?.ttl_ms).toBe(ttlMs)
+    }
   } finally {
     f.close()
   }

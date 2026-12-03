@@ -32,12 +32,7 @@ export function cacheFamily(provider: string, model: string, url: URL): Family |
     return "responses"
 }
 
-export function setArchitectRetention(body: Record<string, unknown>, family: Family) {
-  if (family === "responses") {
-    const options = isRecord(body.prompt_cache_options) ? body.prompt_cache_options : {}
-    body.prompt_cache_options = { ...options, ttl: "12h" }
-    return
-  }
+function claudeMarkers(body: Record<string, unknown>) {
   // Edit only provider cache breakpoint positions. Tool schemas and tool results are user data.
   const markers: Record<string, unknown>[] = []
   const visit = (block: unknown) => {
@@ -53,13 +48,43 @@ export function setArchitectRetention(body: Record<string, unknown>, family: Fam
   if (Array.isArray(body.messages))
     for (const message of body.messages)
       if (isRecord(message) && Array.isArray(message.content)) message.content.forEach(visit)
+  return markers
+}
+
+export function setArchitectRetention(body: Record<string, unknown>, family: Family) {
+  if (family === "responses") {
+    // OpenCode lowers a configured 24h window to the legacy field. Submit one retention choice.
+    delete body.prompt_cache_retention
+    const options = isRecord(body.prompt_cache_options) ? body.prompt_cache_options : {}
+    body.prompt_cache_options = { ...options, ttl: "12h" }
+    return
+  }
+  const markers = claudeMarkers(body)
   if (!markers.length) body.cache_control = { type: "ephemeral", ttl: "1h" }
   else for (const marker of markers) marker.ttl = "1h"
 }
 
-function lifetime(family: Family | undefined, extended: boolean): Lifetime {
-  if (extended && family)
-    return { ttlMs: (family === "claude" ? 60 : 720) * minute, source: "requested" }
+function durationMs(value: unknown) {
+  const match = typeof value === "string" && /^(\d+)(ms|s|m|h|d)$/.exec(value)
+  if (!match) return undefined
+  const unit = { ms: 1, s: 1000, m: minute, h: 60 * minute, d: 24 * 60 * minute }[match[2]!]
+  const ms = Number(match[1]) * (unit ?? 0)
+  return ms > 0 && Number.isSafeInteger(ms) ? ms : undefined
+}
+
+function lifetime(family: Family | undefined, body?: Record<string, unknown>): Lifetime {
+  if (body) {
+    const values =
+      family === "claude"
+        ? claudeMarkers(body).map((marker) => marker.ttl)
+        : [
+            isRecord(body.prompt_cache_options) && body.prompt_cache_options.ttl,
+            body.prompt_cache_retention,
+          ]
+    // Mixed Claude breakpoints can retain a useful prefix until the longest expiry.
+    const longest = values.reduce<number>((value, ttl) => Math.max(value, durationMs(ttl) ?? 0), 0)
+    if (longest) return { ttlMs: longest, source: "requested" }
+  }
   return {
     ttlMs: (family === "responses" ? 30 : 5) * minute,
     source: family ? "default" : "estimate",
@@ -102,21 +127,26 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
         if (event.kind !== "primary" || event.request.method !== "POST") return
         const architect = event.agent === "architect"
         if (!managed(event.sessionID, architect)) return
-        const family = cacheFamily(
-          event.model.providerID,
-          event.model.id,
-          new URL(event.request.url),
-        )
-        if (architect && family) {
+        const url = new URL(event.request.url)
+        const family = cacheFamily(event.model.providerID, event.model.id, url)
+        const directResponses =
+          event.model.providerID === "openai" &&
+          url.origin === "https://api.openai.com" &&
+          url.pathname === "/v1/responses"
+        let sentLifetime = lifetime(family)
+        if (family || directResponses) {
           const body: unknown = await event.request.clone().json()
           if (!isRecord(body)) return
-          setArchitectRetention(body, family)
-          const headers = new Headers(event.request.headers)
-          headers.delete("content-length")
-          event.request = new Request(event.request, { body: JSON.stringify(body), headers })
+          if (architect && family) {
+            setArchitectRetention(body, family)
+            const headers = new Headers(event.request.headers)
+            headers.delete("content-length")
+            event.request = new Request(event.request, { body: JSON.stringify(body), headers })
+          }
+          sentLifetime = lifetime(family, body)
         }
         pending.set(event.request, {
-          ...lifetime(family, architect),
+          ...sentLifetime,
           startedAt: now(),
         })
       }),
