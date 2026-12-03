@@ -38,7 +38,9 @@ Each runner task has one current execution assignment in SQLite. Compact plan in
 
 An integration review claims all participating tasks before it can create a worktree or prompt its Auditor. The Auditor's report and the end of its native turn are separate events. The scheduler observes the bound session across restarts, including queued input, permissions and background work. A settled report gives the bound Architect the decision. A stopped round stays visible with resume and reject actions. The runtime can reuse the Auditor or bind a replacement on resume.
 
-During upgrade, already-admitted checks drain before a conflicting review can send another prompt. Its existing Auditor can still record a report. Cleanup retries a superseded Auditor's occupied worktree when its activity settles. A stale-task timer or a second Architect session supplies no authority to reroute that work.
+Retained verification can take over its own quiet worker attempt. When a check finishes, the task returns to the unfinished attempt or pending review decision that yielded to it. A settled task review allows the plan's combined checks to run. If the bound Architect has been archived, delivery binds the decision to the current plan owner before sending it.
+
+During upgrade, already-admitted checks drain before a conflicting review can send another prompt. Its existing Auditor can still record a report. Cleanup retries a superseded Auditor's occupied worktree when its activity settles and preserves a newer review's pending decision. A stale-task timer or a second Architect session supplies no authority to reroute that work.
 
 [`lifecycleMachines`](../../src/runner/lifecycle-machines.ts) defines the XState lifecycle registry. Use those machines for workflow transitions. Do not add SQL-only transitions or implicit states.
 

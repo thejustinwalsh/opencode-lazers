@@ -47,7 +47,7 @@ import { assignTaskPhase, releaseTaskPhase, taskPhase } from "./task-phase.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
-import { reviewSessionUnsettled } from "./integration-review/execution.ts"
+import { nativeSessionHasActivity } from "./host.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
 /** What one owned worktree's removal carries between its steps and into its failure record. */
@@ -311,7 +311,7 @@ export class WorktreeCleanup {
     review: ReturnType<IntegrationReviewStore["get"]>,
     session: Awaited<ReturnType<TaskRuntime["host"]["session"]>>,
   ) {
-    if (!session || !reviewSessionUnsettled(session)) return
+    if (!session || !nativeSessionHasActivity(session)) return
     if (review?.state === "superseded") throw new SupersededReviewActivityBlockedError(review.id)
     throw new LiveActivityBlockedError(
       "Auditor session still has unsettled native activity; preserve its review worktree",
@@ -1073,7 +1073,11 @@ export class WorktreeCleanup {
         if (cleanupOnly) {
           for (const node of this.runtime.store.nodes(plan.id)) {
             const phase = taskPhase(db, node.task_id)
-            if (!phase || ["available", "decision", "cleanup"].includes(phase.phase))
+            if (
+              !phase ||
+              phase.phase === "available" ||
+              (phase.phase === "cleanup" && phase.operation_id === plan.id)
+            )
               assignTaskPhase(db, plan.id, node.task_id, "cleanup", plan.id, null)
           }
         } else releaseTaskPhase(db, plan.id)

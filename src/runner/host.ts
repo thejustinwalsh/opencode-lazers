@@ -349,3 +349,15 @@ export function workerHasBackgroundWork(
     (session.pendingJobs ?? 0) > 0
   )
 }
+
+/** Native activity which still belongs to a session even after it submits a result. */
+export function nativeSessionHasActivity(session: HostSession) {
+  return Boolean(
+    session.busy ||
+    session.pendingInput ||
+    session.pendingPermissions ||
+    session.pendingForms ||
+    session.observationUnstable ||
+    workerHasBackgroundWork(session),
+  )
+}

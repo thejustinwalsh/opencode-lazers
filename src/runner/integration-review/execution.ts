@@ -1,5 +1,5 @@
 import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
-import { workerHasBackgroundWork } from "../host.ts"
+import { nativeSessionHasActivity } from "../host.ts"
 import { changeReviewModel } from "./model-change.ts"
 import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { existsSync } from "node:fs"
@@ -45,18 +45,6 @@ const title = (review: IntegrationReviewRecord) => `LAZERS Auditor integration r
 const slotCall = (review: IntegrationReviewRecord) =>
   `integration-review:${review.id}:${review.round}`
 
-/** Native activity a review session still owns; its worktree and round wait for it. */
-export function reviewSessionUnsettled(session: HostSession) {
-  return Boolean(
-    session.busy ||
-    session.pendingInput ||
-    session.pendingPermissions ||
-    session.pendingForms ||
-    session.observationUnstable ||
-    workerHasBackgroundWork(session),
-  )
-}
-
 export async function observeReviewSettlement(
   store: RuntimeCore["store"],
   host: RuntimeCore["host"],
@@ -83,7 +71,7 @@ export async function observeReviewSettlement(
 }
 export function reviewTurnUnsettled(review: IntegrationReviewRecord, session: HostSession) {
   return (
-    reviewSessionUnsettled(session) ||
+    nativeSessionHasActivity(session) ||
     (session.turn?.inputID === review.promptID && session.turn?.state === "pending")
   )
 }

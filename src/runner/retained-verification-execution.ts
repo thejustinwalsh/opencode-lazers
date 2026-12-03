@@ -1,3 +1,4 @@
+import { nativeSessionHasActivity } from "./host.ts"
 import { acquireCheckPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
@@ -2365,6 +2366,25 @@ export class RetainedVerificationExecution {
     try {
       if (!this.retainedVerificationLive(operation.id))
         throw new Error("Retained verification plan, task or attempt changed")
+      // A migrated operation may already own the check while its source turn is
+      // draining. Native observation must succeed before starting new check work.
+      const sourceWorker = this.runtime.store.read((db) =>
+        db
+          .query(
+            "SELECT 1 FROM runner_task_phase_returns WHERE task_id=? AND check_id=? AND operation_id=? AND phase IN ('implementation','checks')",
+          )
+          .get(initial.taskID, initial.id, initial.attemptID),
+      )
+      if (sourceWorker && !operation.repair) {
+        const worker = await this.runtime.host
+          .session(initial.originalSessionID, { messages: true })
+          .catch(() => undefined)
+        if (
+          worker === undefined ||
+          (worker && (nativeSessionHasActivity(worker) || worker.turn?.state === "pending"))
+        )
+          return
+      }
       if (operation.repair) {
         const operationAttemptID = operation.attemptID
         const attempt = this.runtime.store

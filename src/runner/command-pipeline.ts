@@ -1,3 +1,5 @@
+import { nativeSessionHasActivity } from "./host.ts"
+import { taskPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
 import {
   changeDispatchPause,
@@ -459,7 +461,17 @@ export class CommandPipeline {
       const latest = this.store.attempts(old.id).find((a) => a.id === seed.attemptID)
       if (!latest) throw new Error("Retained repair attempt disappeared before reservation")
       await this.observeRetainedRepairCandidate(currentPlan, latest, seed.repair, observeOwner)
-    } else await observeOwner()
+    } else {
+      await observeOwner()
+      const source = this.store.read((db) => taskPhase(db, seed.taskID))
+      if (source?.operation_id === seed.attemptID && source.session_id === seed.originalSessionID) {
+        const worker = await this.host.session(seed.originalSessionID, { messages: true })
+        if (worker && (nativeSessionHasActivity(worker) || worker.turn?.state === "pending"))
+          throw new Error(
+            "Wait for the original worker turn to settle before retained verification",
+          )
+      }
+    }
     return observed
   }
   async revalidateRetainedRepair(

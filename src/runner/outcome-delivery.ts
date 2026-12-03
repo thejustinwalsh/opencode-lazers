@@ -1,5 +1,5 @@
 import { IntegrationReviewStore } from "./integration-review/store.ts"
-import { reviewSessionUnsettled } from "./integration-review/execution.ts"
+import { reviewTurnUnsettled } from "./integration-review/execution.ts"
 import { taskPhase, phaseOwnsNextAction } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
@@ -186,9 +186,14 @@ export class OutcomeDelivery {
       Boolean(
         db
           .query(
-            "SELECT 1 FROM runner_task_phases WHERE operation_id=? AND phase IN ('decision','auditWaiting') AND session_id=? LIMIT 1",
+            `SELECT 1 FROM runner_integration_reviews r
+             WHERE r.id=? AND r.plan_id=? AND r.round=? AND r.state=?
+               AND NOT EXISTS (SELECT 1 FROM json_each(r.task_ids_json) t WHERE NOT EXISTS
+                 (SELECT 1 FROM runner_task_phases a WHERE a.task_id=t.value AND a.operation_id=r.id
+                   AND a.phase=CASE r.state WHEN 'stopped' THEN 'auditWaiting' ELSE 'decision' END
+                   AND a.session_id=?))`,
           )
-          .get(payload.reviewID, sessionID),
+          .get(payload.reviewID, row.plan_id, payload.round, payload.state, sessionID),
       ),
     )
   }
@@ -695,11 +700,7 @@ export class OutcomeDelivery {
         const auditor =
           review.sessionID &&
           (await this.runtime.host.session(review.sessionID, { messages: true }))
-        if (
-          auditor &&
-          (reviewSessionUnsettled(auditor) ||
-            (auditor.turn?.inputID === review.promptID && auditor.turn?.state === "pending"))
-        ) {
+        if (auditor && reviewTurnUnsettled(review, auditor)) {
           batch.retry = true
           continue
         }
@@ -710,7 +711,9 @@ export class OutcomeDelivery {
           if (
             this.runtime.store.read((db) =>
               db
-                .query("SELECT 1 FROM runner_phase_upgrade_reviews WHERE review_id=?")
+                .query(
+                  "SELECT 1 FROM runner_phase_upgrade_reviews WHERE review_id=?1 UNION ALL SELECT 1 FROM runner_task_phase_returns WHERE operation_id=?1 LIMIT 1",
+                )
                 .get(review.id),
             )
           ) {
@@ -734,11 +737,7 @@ export class OutcomeDelivery {
         const boundID = assignments[0]?.session_id ?? review.architectSessionID
         const bound = await this.runtime.host.session(boundID)
         const plan = this.runtime.store.plan(row.plan_id)!
-        const recipient = this.runtime.validArchitect(bound)
-          ? bound
-          : plan.owner === boundID
-            ? await this.architect(plan)
-            : undefined
+        const recipient = this.runtime.validArchitect(bound) ? bound : await this.architect(plan)
         if (!recipient) {
           this.hold(
             [row],
@@ -747,7 +746,7 @@ export class OutcomeDelivery {
               reviewID: review.id,
               sessionID: boundID,
               reason:
-                "Bound review Architect unavailable. Resume the review from the replacement Architect to bind its decision.",
+                "Bound review Architect unavailable. Delivery will retry the current plan owner.",
             },
             fence,
           )

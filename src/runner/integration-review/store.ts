@@ -307,6 +307,8 @@ export function reviseReview(
       current.taskIDs.some((id) => taskPhase(db, id)?.operation_id !== current.id)
     )
       throw new Error("The task has moved to another assignment; end this Auditor turn")
+    if (patch.state && ["landed", "rejected", "superseded"].includes(patch.state))
+      db.query("DELETE FROM runner_task_phase_returns WHERE operation_id=?").run(current.id)
     if (upgrading && patch.state && ["landed", "rejected", "superseded"].includes(patch.state))
       db.query("DELETE FROM runner_phase_upgrade_reviews WHERE review_id=?").run(current.id)
     if (upgrading && patch.state !== "running") {

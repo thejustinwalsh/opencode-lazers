@@ -55,14 +55,15 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 28: one phase and execution binding per task.
-    generation: 28,
+    // 29: resume the previous task assignment after scoped runtime checks.
+    generation: 29,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
       "runner_plans",
       "cleanup_revisions",
       "runner_task_phases",
+      "runner_task_phase_returns",
       "runner_phase_upgrade_reviews",
       "runner_dispatch_resets",
       "runner_dispatch_cache",

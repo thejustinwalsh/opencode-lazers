@@ -188,7 +188,7 @@ export class PlanFinish {
           const assignment = taskPhase(db, id)
           return (
             assignment &&
-            assignment.phase !== "available" &&
+            !["available", "decision"].includes(assignment.phase) &&
             !(assignment.phase === "combinedChecks" && assignment.operation_id === plan.id)
           )
         })

@@ -83,15 +83,27 @@ export function phaseOwnsNextAction(
     )
   }
   if (!taskID && !["accepted", "cleanup-blocked"].includes(plan.state)) return false
-  return store.read((db) =>
-    Boolean(
+  return store.read((db) => {
+    const assignment = db
+      .query<{ phase: TaskPhase }, [string, string | null]>(
+        `SELECT phase FROM runner_task_phases WHERE plan_id=?1 AND (?2 IS NULL OR task_id=?2)
+         AND phase IN ('auditAssigned','auditWaiting','audit','retiring','settling','decision','verification','combinedChecks','cleanup')
+         ORDER BY phase='decision' LIMIT 1`,
+      )
+      .get(plan.id, taskID ?? null)
+    if (!assignment) return false
+    if (taskID || assignment.phase !== "decision") return true
+    // A decision on one task cannot land the combined plan candidate.
+    return Boolean(
       db
         .query(
-          `SELECT 1 FROM runner_task_phases WHERE plan_id=? AND phase IN ('auditAssigned','auditWaiting','audit','retiring','settling','decision','verification','combinedChecks','cleanup') AND (? IS NULL OR task_id=?) LIMIT 1`,
+          `SELECT 1 FROM runner_task_phases a
+      JOIN runner_integration_reviews r ON r.id=a.operation_id
+      WHERE a.plan_id=? AND a.phase='decision' AND r.scope='plan' LIMIT 1`,
         )
-        .get(plan.id, taskID ?? null, taskID ?? null),
-    ),
-  )
+        .get(plan.id),
+    )
+  })
 }
 
 /** Only review operations waiting on native settlement are visited by the scheduler. */
@@ -122,6 +134,29 @@ export function installTaskPhases(db: Database) {
   );
   CREATE INDEX IF NOT EXISTS runner_task_phases_plan ON runner_task_phases(plan_id,phase);
   CREATE INDEX IF NOT EXISTS runner_task_phases_operation ON runner_task_phases(operation_id);
+  CREATE TABLE IF NOT EXISTS runner_task_phase_returns(
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    plan_id TEXT NOT NULL REFERENCES runner_plans(id) ON DELETE CASCADE,
+    check_id TEXT NOT NULL, phase TEXT NOT NULL, operation_id TEXT NOT NULL, session_id TEXT
+  );
+  CREATE INDEX IF NOT EXISTS runner_task_phase_returns_operation ON runner_task_phase_returns(operation_id);
+  CREATE TRIGGER IF NOT EXISTS runner_task_phase_save_return AFTER UPDATE OF phase ON runner_task_phases
+    WHEN NEW.phase IN ('verification','combinedChecks') AND OLD.phase IN ('decision','implementation','checks')
+    BEGIN INSERT INTO runner_task_phase_returns(task_id,plan_id,check_id,phase,operation_id,session_id)
+      VALUES(OLD.task_id,OLD.plan_id,NEW.operation_id,OLD.phase,OLD.operation_id,OLD.session_id); END;
+  CREATE TRIGGER IF NOT EXISTS runner_task_phase_return AFTER UPDATE OF phase ON runner_task_phases
+    WHEN OLD.phase IN ('verification','combinedChecks') AND NEW.phase='available'
+    BEGIN
+      UPDATE runner_task_phases SET
+        (plan_id,phase,operation_id,session_id)=(SELECT plan_id,lz_runner_transition('taskPhase','available',phase),operation_id,session_id
+          FROM runner_task_phase_returns WHERE task_id=NEW.task_id AND check_id=OLD.operation_id)
+        WHERE task_id=NEW.task_id AND EXISTS(SELECT 1 FROM runner_task_phase_returns r JOIN runner_plans p ON p.id=r.plan_id
+          WHERE r.task_id=NEW.task_id AND r.check_id=OLD.operation_id AND p.state NOT IN ('cancelled','integrated'));
+      DELETE FROM runner_task_phase_returns WHERE task_id=NEW.task_id AND check_id=OLD.operation_id;
+    END;
+  CREATE TRIGGER IF NOT EXISTS runner_task_phase_retire_attempt_return AFTER UPDATE OF state ON runner_attempts
+    WHEN NEW.state IN ('accepted','failed','cancelled','exhausted')
+    BEGIN DELETE FROM runner_task_phase_returns WHERE operation_id=NEW.id; END;
     CREATE TRIGGER IF NOT EXISTS runner_task_phase_plan_changed AFTER UPDATE OF state ON runner_plans
     WHEN NEW.state <> OLD.state
     BEGIN UPDATE runner_task_phases SET phase=lz_runner_transition('taskPhase',phase,'available'),operation_id=NULL,session_id=NULL
@@ -169,7 +204,15 @@ export function installTaskPhases(db: Database) {
   installCheckPhaseBinding(db, "runner_adoptions", ["held", "accepted", "failed", "cancelled"])
   db.exec(`INSERT OR IGNORE INTO runner_task_phases(task_id,plan_id,phase,operation_id,session_id)
     SELECT task_id,plan_id,'verification',id,NULL FROM runner_adoptions WHERE state IN ('pending','task-checks','combined-checks')`)
-  if (exists("runner_retained_verifications")) installVerificationPhaseBinding(db)
+  if (exists("runner_retained_verifications")) {
+    // Replace the generation-28 admission trigger once, inside the schema migration.
+    db.exec("DROP TRIGGER IF EXISTS runner_retained_verifications_phase_start")
+    installVerificationPhaseBinding(db)
+    db.exec(`UPDATE runner_task_phases SET phase=lz_runner_transition('taskPhase',phase,'verification'),
+      operation_id=v.id,session_id=NULL FROM runner_retained_verifications v
+      WHERE runner_task_phases.task_id=v.task_id AND v.state IN ('pending','task-checks')
+        AND ${retainedSourceBinding("v", "runner_task_phases")}`)
+  }
   if (exists("runner_retained_verifications"))
     db.exec(`INSERT OR IGNORE INTO runner_task_phases(task_id,plan_id,phase,operation_id,session_id)
       SELECT task_id,plan_id,'verification',id,NULL FROM runner_retained_verifications WHERE state IN ('pending','task-checks')`)
@@ -190,6 +233,13 @@ export function installVerificationPhaseBinding(db: Database) {
   installCheckPhaseBinding(db, "runner_retained_verifications", ["accepted", "failed", "cancelled"])
 }
 
+// A retained check may take over only its own previously admitted worker.
+function retainedSourceBinding(check: string, owner: string) {
+  return `${owner}.phase IN ('implementation','checks') AND ${owner}.plan_id=${check}.plan_id
+    AND ${owner}.operation_id=json_extract(${check}.payload,'$.attemptID')
+    AND ${owner}.session_id=json_extract(${check}.payload,'$.originalSessionID')`
+}
+
 function installCheckPhaseBinding(
   db: Database,
   table: "runner_adoptions" | "runner_retained_verifications",
@@ -199,7 +249,8 @@ function installCheckPhaseBinding(
     WHEN NEW.state IN ('pending','task-checks','combined-checks')
     BEGIN
       SELECT RAISE(ABORT,'Task already has an active execution phase') WHERE EXISTS
-        (SELECT 1 FROM runner_task_phases WHERE task_id=NEW.task_id AND phase NOT IN ('available','decision'));
+        (SELECT 1 FROM runner_task_phases WHERE task_id=NEW.task_id AND phase NOT IN ('available','decision')
+         ${table === "runner_retained_verifications" ? `AND NOT coalesce((${retainedSourceBinding("NEW", "runner_task_phases")}),0)` : ""});
       INSERT INTO runner_task_phases(task_id,plan_id,phase,operation_id,session_id)
       VALUES(NEW.task_id,NEW.plan_id,lz_runner_transition('taskPhase','available','verification'),NEW.id,NULL)
       ON CONFLICT(task_id) DO UPDATE SET plan_id=NEW.plan_id,phase=lz_runner_transition('taskPhase',phase,'verification'),operation_id=NEW.id,session_id=NULL;
@@ -225,7 +276,9 @@ export function queueUpgradeReviews(db: Database) {
     return
   db.exec(`INSERT OR IGNORE INTO runner_phase_upgrade_reviews(review_id,plan_id)
     SELECT r.id,r.plan_id FROM runner_integration_reviews r JOIN runner_plans p ON p.id=r.plan_id
-    WHERE r.state IN ('running','reported','stopped') AND p.state NOT IN ('integrated','cancelled')`)
+    WHERE r.state IN ('running','reported','stopped') AND p.state NOT IN ('integrated','cancelled')
+      AND EXISTS (SELECT 1 FROM json_each(r.task_ids_json) t WHERE NOT EXISTS
+        (SELECT 1 FROM runner_task_phases a WHERE a.task_id=t.value AND a.operation_id=r.id))`)
 }
 
 export function acquireCheckPhase(
