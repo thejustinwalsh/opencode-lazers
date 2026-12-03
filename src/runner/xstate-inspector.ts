@@ -4,6 +4,7 @@ import {
   type RoutedCompletionRow,
   type RoutedCompletionState,
 } from "./routed-completion.ts"
+import { lifecycleMachines } from "./lifecycle-machines.ts"
 
 /** Data safe to send to a local Stately Inspector. Never include authored packets or diagnostics. */
 export type CompletionInspection = {
@@ -42,6 +43,11 @@ export function sanitizeInspectionContext(context: unknown) {
 export type CompletionSnapshot = SnapshotFrom<typeof routedCompletionMachine>
 
 export const routedCompletionDefinition = JSON.stringify(routedCompletionMachine.toJSON())
+/** The diagrams used by the runtime, rather than a hand-maintained inspector-only copy. */
+export const taskPhaseDefinition = JSON.stringify(lifecycleMachines.taskPhase.toJSON())
+export const integrationReviewDefinition = JSON.stringify(
+  lifecycleMachines.integrationReview.toJSON(),
+)
 
 export function completionSnapshot(row: RoutedCompletionRow): CompletionSnapshot {
   return routedCompletionMachine.resolveState({

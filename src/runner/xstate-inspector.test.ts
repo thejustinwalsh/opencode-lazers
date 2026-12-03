@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test"
 import {
   inspectionSnapshot,
+  integrationReviewDefinition,
   sanitizeInspectionContext,
   sanitizeInspectionEvent,
+  taskPhaseDefinition,
 } from "./xstate-inspector.ts"
 
 const row = (
@@ -32,4 +34,9 @@ test("inspection payload strips authored packet and diagnostic values", () => {
     failures: 2,
     failureLimit: 5,
   })
+})
+
+test("inspection exposes the runtime task and integration machines", () => {
+  expect(JSON.parse(taskPhaseDefinition).id).toBe("lazers-task-phase")
+  expect(JSON.parse(integrationReviewDefinition).id).toBe("lazers-integration-review")
 })
