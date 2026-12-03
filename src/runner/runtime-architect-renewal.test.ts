@@ -97,7 +97,7 @@ test("the registered scheduler reuses recent/busy Architects and renews at the d
   expect(createInputs[0]).toMatchObject({
     planID: f.receipt.planID,
     sourceSessionID: "owner",
-    title: expect.stringMatching(/^ONS · .*Implement a/),
+    title: `🧭 ${f.repository.referenceFor(attempt.task_id)} · ${f.repository.get(attempt.task_id)!.proposal.objective}`,
     model: owner.model,
   })
   expect(f.store.attempts(f.receipt.planID)[0]?.session_id).toBe(attempt.session_id)
@@ -258,7 +258,9 @@ test("production stream routing preserves independent Architect affinity within 
   ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
   const created = await ownership.createArchitectStream(plan, owner, stream(taskA, "delivery-a"))
   expect(created?.model).toEqual(configured)
-  expect(created?.metadata?.lazersTitle).toContain(f.repository.referenceFor(taskA))
+  expect(created?.metadata?.lazersTitle).toBe(
+    `🧭 ${f.repository.referenceFor(taskA)} · ${f.repository.get(taskA)!.proposal.objective}`,
+  )
   expect(created?.metadata?.lazersStreamTaskIDs).toEqual([taskA])
   const retryRoute = await ownership.architectRouteForPlan(
     plan,

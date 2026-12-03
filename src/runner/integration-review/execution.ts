@@ -1,3 +1,4 @@
+import { taskSessionTitle } from "../session-title.ts"
 import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
 import { nativeSessionHasActivity } from "../host.ts"
 import { changeReviewModel } from "./model-change.ts"
@@ -522,7 +523,7 @@ export class IntegrationReviewExecution {
           // The review stores its Architect. Native child completion would independently wake it.
           model,
           directory,
-          title: title(review),
+          title: taskSessionTitle(this.store, "auditor", review.planID, review.taskIDs),
           reviewID: review.id,
         })
       // A slot lost to a restart is requested again on the next tick.

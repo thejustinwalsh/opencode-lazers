@@ -378,7 +378,7 @@ export class ArchitectRenewal {
                 id: renewal.successor_session_id,
                 directory: renewal.directory,
                 model: JSON.parse(renewal.model),
-                title: this.sessionTitle(knownLabel ?? this.renewalLabel(renewal)),
+                title: this.sessionTitle("architect", renewal.anchor_plan_id),
                 planID: renewal.anchor_plan_id,
                 planIDs,
                 sourceSessionID: renewal.previous_session_id,

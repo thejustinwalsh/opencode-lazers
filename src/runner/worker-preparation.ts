@@ -327,9 +327,9 @@ export class WorkerPreparation {
           agent: workerAgent(JSON.parse(attempt.policy).agent),
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
-          title: this.sessionTitle(
-            this.store.repository.get(attempt.task_id)!.proposal.objective.slice(0, 100),
-          ),
+          title: this.sessionTitle(workerAgent(JSON.parse(attempt.policy).agent), plan.id, [
+            attempt.task_id,
+          ]),
           attemptID: attempt.id,
         })
         this.receipt(effect, { sessionID: attempt.session_id }, fence)

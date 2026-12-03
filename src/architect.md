@@ -62,6 +62,8 @@ do not confine new behavior to growing one large file. `writeScope` covers edits
 `createScope` new code, and `protectedScope` forbidden changes. Review scope
 divergences through the supplied notice and controls.
 
+Use the user’s name for a task when they give one. Otherwise give `sessionName` a short action and subject, such as “Fix duplicate review wakes”. LAZERS supplies the role icon and task number.
+
 Record a written plan's path and heading in `sourcePlan`; omit it for standalone
 requests. Assign each task a `classification` with taxonomy `task-kind/v1` and one
 persona: `ui`, `systems` or `small-refactoring`.
