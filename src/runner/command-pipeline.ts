@@ -1,3 +1,5 @@
+import { nativeSessionHasActivity } from "./host.ts"
+import { taskPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
 import {
   changeDispatchPause,
@@ -253,6 +255,7 @@ export class CommandPipeline {
         })
       : undefined
     const review = await prepareReviewLanding({
+      host: this.host,
       store: this.store,
       plan,
       command,
@@ -390,19 +393,23 @@ export class CommandPipeline {
       await this.requestTick()
     return result
   }
-  /** The plan a command may act on, with its owner adopted by the commanding Architect. */
+  /** Authorize the caller before applying any legacy plan routing. */
   async admitCommandPlan(command: PlanCommand, caller: string, admission: boolean) {
     let old = this.store.plan(command.planID)
     if (!old) throw new Error("Plan not found")
     // The recorded state decides legality; reject before any asynchronous owner recovery effect.
     const unavailable = planCommandProblem(old.state, command)
     if (unavailable) throw new Error(unavailable)
-    // The owner is advisory. Any live Architect of this project may command the
-    // plan and is adopted as its owner; reading (audit) needs no Architect.
     if (command.action !== "audit" && !admission) {
       if (!this.validArchitect(await this.host.session(caller)))
         throw new Error("A live Architect session of this project must command the plan")
-      if (caller !== old.owner && this.store.adoptPlanOwner(old.id, old.owner, caller))
+      // Editing scope or recording a reviewed landing does not transfer future wakes.
+      if (
+        command.action !== "amend-scope" &&
+        command.action !== "integrated" &&
+        caller !== old.owner &&
+        this.store.adoptPlanOwner(old.id, old.owner, caller)
+      )
         old = this.store.plan(command.planID)!
     }
     return old
@@ -458,7 +465,17 @@ export class CommandPipeline {
       const latest = this.store.attempts(old.id).find((a) => a.id === seed.attemptID)
       if (!latest) throw new Error("Retained repair attempt disappeared before reservation")
       await this.observeRetainedRepairCandidate(currentPlan, latest, seed.repair, observeOwner)
-    } else await observeOwner()
+    } else {
+      await observeOwner()
+      const source = this.store.read((db) => taskPhase(db, seed.taskID))
+      if (source?.operation_id === seed.attemptID && source.session_id === seed.originalSessionID) {
+        const worker = await this.host.session(seed.originalSessionID, { messages: true })
+        if (worker && (nativeSessionHasActivity(worker) || worker.turn?.state === "pending"))
+          throw new Error(
+            "Wait for the original worker turn to settle before retained verification",
+          )
+      }
+    }
     return observed
   }
   async revalidateRetainedRepair(
@@ -593,6 +610,7 @@ export class CommandPipeline {
       db,
       plan,
       command,
+      ctx.caller,
       obs.git(directory, ["branch", "--show-current"]),
       currentHead,
       targetHead,

@@ -43,10 +43,11 @@ import {
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
 import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-adoption-revalidation.ts"
+import { assignTaskPhase, releaseTaskPhase, taskPhase } from "./task-phase.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
-import { reviewSessionUnsettled } from "./integration-review/execution.ts"
+import { nativeSessionHasActivity } from "./host.ts"
 
 /** A cleanup blocker that the host can observe directly, so a short poll re-checks it. */
 /** What one owned worktree's removal carries between its steps and into its failure record. */
@@ -310,7 +311,7 @@ export class WorktreeCleanup {
     review: ReturnType<IntegrationReviewStore["get"]>,
     session: Awaited<ReturnType<TaskRuntime["host"]["session"]>>,
   ) {
-    if (!session || !reviewSessionUnsettled(session)) return
+    if (!session || !nativeSessionHasActivity(session)) return
     if (review?.state === "superseded") throw new SupersededReviewActivityBlockedError(review.id)
     throw new LiveActivityBlockedError(
       "Auditor session still has unsettled native activity; preserve its review worktree",
@@ -712,6 +713,7 @@ export class WorktreeCleanup {
       ),
     ]
     const blockers = new Map<string, string>()
+    const waitingOnAuditor = new Set<string>()
     for (const workspace of owned) {
       if (this.isCanonicalOrPlanHome(plan.id, workspace))
         throw new Error("Refusing to remove the canonical or user-owned plan home checkout")
@@ -743,6 +745,8 @@ export class WorktreeCleanup {
           if (!cleanupCurrent()) return
           const pending = this.runtime.store.effects(plan.id).find((e) => e.id === effect.id)
           const receipt = pending?.receipt ? JSON.parse(pending.receipt) : {}
+          if (receipt.liveBlocker === true && receipt.maintenance?.kind === "superseded-review")
+            waitingOnAuditor.add(workspace)
           blockers.set(
             workspace,
             receipt.lastObservation?.error ??
@@ -753,11 +757,14 @@ export class WorktreeCleanup {
       } catch (error) {
         const reason = await this.recordCleanupFailure(run, error)
         if (!cleanupCurrent()) return
-        if (reason) blockers.set(workspace, reason)
+        if (reason) {
+          blockers.set(workspace, reason)
+          if (error instanceof SupersededReviewActivityBlockedError) waitingOnAuditor.add(workspace)
+        }
       }
     }
     if (blockers.size) {
-      this.recordCleanupHold(plan, fence, mode, blockers)
+      this.recordCleanupHold(plan, fence, mode, blockers, waitingOnAuditor.size === blockers.size)
       return
     }
     this.settleCleanedPlan(plan, fence, mode, owned)
@@ -1045,6 +1052,7 @@ export class WorktreeCleanup {
     fence: number,
     mode: "integration" | "cancellation",
     blockers: Map<string, string>,
+    cleanupOnly: boolean,
   ) {
     const entries = [...blockers.entries()].sort(([a], [b]) => a.localeCompare(b))
     const [workspace, first] = entries[0]!
@@ -1060,6 +1068,20 @@ export class WorktreeCleanup {
               : "UPDATE runner_plans SET reason=?,version=version+1 WHERE id=? AND state='cancelled' AND (reason IS NULL OR reason<>?)",
           )
           .run(reason, plan.id, reason).changes === 1
+      if (mode === "integration") {
+        // A changed blocker may now need an Architect. Only pure Auditor waits are automatic.
+        if (cleanupOnly) {
+          for (const node of this.runtime.store.nodes(plan.id)) {
+            const phase = taskPhase(db, node.task_id)
+            if (
+              !phase ||
+              phase.phase === "available" ||
+              (phase.phase === "cleanup" && phase.operation_id === plan.id)
+            )
+              assignTaskPhase(db, plan.id, node.task_id, "cleanup", plan.id, null)
+          }
+        } else releaseTaskPhase(db, plan.id)
+      }
       if (blocked)
         this.runtime.store.record(
           plan.id,
@@ -1176,6 +1198,7 @@ export class WorktreeCleanup {
             "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'integrated'),reason=NULL,version=version+1 WHERE id=? AND state IN ('cleaning','cleanup-blocked')",
           )
           .run(plan.id).changes === 1
+      if (integrated) releaseTaskPhase(db, plan.id)
       if (integrated)
         this.runtime.store.record(plan.id, null, "WORKTREES_RECONCILED", {
           directories: owned,

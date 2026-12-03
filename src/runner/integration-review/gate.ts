@@ -1,3 +1,6 @@
+import { observeReviewSettlement } from "./execution.ts"
+import { taskPhase } from "../task-phase.ts"
+import type { RunnerHost } from "../host.ts"
 import { isDeepStrictEqual } from "node:util"
 import type { Database } from "bun:sqlite"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
@@ -54,6 +57,7 @@ async function reviewProblem(
  * commit is in the target. The Architect's `integrated` reason is the recorded final judgment.
  */
 export async function prepareReviewLanding(input: {
+  host: RunnerHost
   store: RunnerStore
   plan: PlanRow
   command: CommandInput
@@ -106,6 +110,13 @@ export async function prepareReviewLanding(input: {
     }
     const sources = landingSources(store, review, taskIDs, command, input.projectID)
     const found = await reviewProblem(review, input.directory, input.head, input.before)
+    if (
+      !found &&
+      review.state !== "landed" &&
+      store.read((db) => review.taskIDs.some((id) => taskPhase(db, id)?.phase === "settling"))
+    ) {
+      await observeReviewSettlement(store, input.host, review)
+    }
     if (!found) return { reviewID: review.id, version: review.version, sources }
     problem ??= `Review ${review.id}: ${found}`
   }
@@ -213,6 +224,14 @@ export function requireIntegrationReviewIn(
   const review = integrationReviewIn(db, store.repository.projectDirectory, landing.reviewID)
   if (!review || review.version !== landing.version)
     throw new Error("The Auditor review changed while it was being proven; retry")
+  if (
+    review.state !== "landed" &&
+    review.taskIDs.some((id) => {
+      const owner = taskPhase(db, id)
+      return owner?.operation_id !== review.id || owner.phase !== "decision"
+    })
+  )
+    throw new Error("Wait for the assigned Auditor turn to settle before landing")
   const { taskIDs } = integrationScope(store, plan, command.taskID, command.batchTaskIDs)
   requireSelectedPlanReview({
     store,

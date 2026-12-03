@@ -211,7 +211,6 @@ export interface RunnerHost {
   }): Promise<void>
   createIntegrationReview?(input: {
     id: string
-    parentID: string
     model: ModelPolicy
     directory: string
     title: string
@@ -348,5 +347,17 @@ export function workerHasBackgroundWork(
     (session.runningShells ?? 0) > 0 ||
     (session.activeChildren ?? 0) > 0 ||
     (session.pendingJobs ?? 0) > 0
+  )
+}
+
+/** Native activity which still belongs to a session even after it submits a result. */
+export function nativeSessionHasActivity(session: HostSession) {
+  return Boolean(
+    session.busy ||
+    session.pendingInput ||
+    session.pendingPermissions ||
+    session.pendingForms ||
+    session.observationUnstable ||
+    workerHasBackgroundWork(session),
   )
 }

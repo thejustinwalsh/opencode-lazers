@@ -1,3 +1,4 @@
+import { queueUpgradeReviews } from "../task-phase.ts"
 import type { Database } from "bun:sqlite"
 import { schemaModules } from "../../database-schema.ts"
 import { planKey } from "../identity-keys.ts"
@@ -124,6 +125,8 @@ export function installIntegrationReviewSchema(db: Database): void {
       "SELECT 1 FROM pragma_table_info('runner_integration_reviews') WHERE name='identity_key'",
     )
     .get()
-  if (first) convertFirstGeneration(db)
-  else createTable(db)
+  if (first) {
+    convertFirstGeneration(db)
+    queueUpgradeReviews(db)
+  } else createTable(db)
 }

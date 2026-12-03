@@ -1,3 +1,4 @@
+import { phaseOwnsNextAction } from "./task-phase.ts"
 import type { OutboxRow } from "./store.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
@@ -86,7 +87,7 @@ export class QueueReview {
         "accepted",
         "cleanup-blocked",
       ])) {
-        if (!this.store.effectiveDispatchPause(plan.id))
+        if (!this.store.effectiveDispatchPause(plan.id) && !phaseOwnsNextAction(this.store, plan))
           waiting.set(plan.id, {
             wait: { planID: plan.id, state: plan.state },
             owner: plan.owner,

@@ -16,6 +16,23 @@ type Classification = {
 }
 
 const classification: Record<keyof typeof lifecycleMachines, Classification> = {
+  taskPhase: {
+    observable: [
+      "assigned",
+      "auditAssigned",
+      "auditWaiting",
+      "implementation",
+      "checks",
+      "combinedChecks",
+      "settling",
+      "retiring",
+      "decision",
+      "cleanup",
+      "available",
+    ],
+    architect: ["verification", "audit"],
+    terminal: [],
+  },
   task: {
     observable: [
       "READY",

@@ -47,8 +47,14 @@ test("active scope amendments durably update the same worker after it fetched ol
     scopeAdditions: ["escape.txt"],
     reason: "Keep the reviewed legitimate dependency test.",
   }
-  const result = await f.runtime.command(command, "owner")
-  expect(await f.runtime.command(command, "owner")).toEqual(result)
+  f.sessions.set("second", { ...f.sessions.get("owner")!, id: "second" })
+  await expect(f.runtime.command(command, attempt.session_id)).rejects.toThrow("live Architect")
+  const result = await f.runtime.command(command, "second")
+  expect(await f.runtime.command(command, "second")).toEqual(result)
+  expect(f.store.plan(planID)?.owner).toBe("owner")
+  expect(f.store.latestTransition(planID, attempt.task_id, "SCOPE_AMENDED")).toMatchObject({
+    caller: "second",
+  })
   const effects = f.store.effects(planID).filter((effect) => effect.kind === "scope-instruction")
   expect(effects).toHaveLength(2)
   expect(effects[0]!.state).toBe("completed")

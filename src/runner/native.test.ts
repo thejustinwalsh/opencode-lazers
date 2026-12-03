@@ -2235,7 +2235,7 @@ function inheritingReviewHost() {
               model: { ...input.model, variant: input.model.variant ?? "default" },
               metadata: input.metadata,
               time: {},
-              location: { directory: sessions.get(input.parentID)!.location.directory },
+              location: input.parentID ? sessions.get(input.parentID)!.location : input.location,
             })
           }),
         get: (input: { sessionID: string }) => Effect.sync(() => sessions.get(input.sessionID)!),
@@ -2265,7 +2265,6 @@ function inheritingReviewHost() {
   const create = () =>
     host.createIntegrationReview!({
       id: "ses_review",
-      parentID: "ses_architect",
       model,
       directory: "/review",
       title: "Review",
@@ -2276,7 +2275,14 @@ function inheritingReviewHost() {
     calls,
     model,
     prompt,
-    create,
+    // Preserve the inherited-location case for upgraded 0.3.1 children.
+    create: async () => {
+      await create()
+      const session = sessions.get("ses_review")!
+      expect(session.parentID).toBeUndefined()
+      session.location = { directory: "/canonical" }
+      session.parentID = "ses_architect"
+    },
     session: () => sessions.get("ses_review")!,
     land: (next: (directory: string) => string) => {
       landing = next

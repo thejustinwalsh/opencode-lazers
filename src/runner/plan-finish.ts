@@ -1,3 +1,4 @@
+import { assignTaskPhase, taskPhase } from "./task-phase.ts"
 import { cancelledSharedSources } from "./plan-shared-sources.ts"
 import {
   sameVerificationCheckIdentity,
@@ -181,6 +182,23 @@ export class PlanFinish {
       input.integrationOrder,
       planWorkNodes(this.store, plan.id),
     )
+    const claimed = this.store.atomic((db) => {
+      if (
+        input.integrationOrder.some((id) => {
+          const assignment = taskPhase(db, id)
+          return (
+            assignment &&
+            !["available", "decision"].includes(assignment.phase) &&
+            !(assignment.phase === "combinedChecks" && assignment.operation_id === plan.id)
+          )
+        })
+      )
+        return false
+      for (const id of input.integrationOrder)
+        assignTaskPhase(db, plan.id, id, "combinedChecks", plan.id, null)
+      return true
+    })
+    if (!claimed) return undefined
     const finishInputs = await this.prepareFinishInputs(plan, input)
     if (!finishInputs) return undefined
     return { verificationPlanVersion, sourceGeneration, input, ...finishInputs }

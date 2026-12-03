@@ -1,3 +1,4 @@
+import { acquireCheckPhase } from "./task-phase.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
@@ -815,6 +816,12 @@ export class AdoptionExecution {
   async advanceAdoption(plan: PlanRow, initial: AdoptionRow, fence: number) {
     const adoption = this.runtime.store.adoption(initial.id)
     if (!adoption || !this.adoptionIsLive(adoption.id)) return
+    if (
+      !this.runtime.store.atomic((db) =>
+        acquireCheckPhase(db, plan.id, initial.task_id, initial.id),
+      )
+    )
+      return
     let context: Awaited<ReturnType<AdoptionExecution["validateAdoption"]>>
     try {
       context = await this.validateAdoption(plan.id, adoption)

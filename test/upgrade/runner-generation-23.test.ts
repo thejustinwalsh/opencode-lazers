@@ -14,6 +14,7 @@ import {
   requiredDatabaseSteps,
 } from "../../src/storage/installation/required.ts"
 import { TaskRepository, taskDatabasePath } from "../../src/storage.ts"
+import { schemaModules } from "../../src/database-schema.ts"
 
 const projectDirectory = "/synthetic/lazers-runner-g23"
 const projectID = "synthetic-runner-g23"
@@ -191,10 +192,11 @@ function expectInstalled(repository: TaskRepository, before: ReturnType<typeof l
     expect(
       db.query("SELECT name FROM sqlite_master WHERE name='automata_native_schedules'").get(),
     ).toBeNull()
-    expect(runnerMarker(db)).toMatchObject({
-      generation: 24,
-      tables_json: before.marker.tables_json,
-    })
+    const marker = runnerMarker(db)
+    expect(marker.generation).toBe(schemaModules.runner.generation)
+    const installedTables = new Set(JSON.parse(marker.tables_json) as string[])
+    for (const table of JSON.parse(before.marker.tables_json) as string[])
+      expect(installedTables.has(table)).toBe(true)
     expect(adoptionColumns(db)).toEqual([
       ...before.columns,
       ...newColumns.map((name) => ({ name, type: "TEXT", notnull: 1, dflt_value: "''" })),
@@ -236,11 +238,13 @@ async function expectPreserved(
     const otherObjects = (objects: ReturnType<typeof schema>) =>
       objects.filter(({ name }) => name !== "runner_adoptions" && name !== trigger)
     const current = schema(db)
-    expect(
-      otherObjects(current).filter(
-        ({ name }) => name !== reviewIndex && name !== retainedChecksTrigger,
-      ),
-    ).toEqual(otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)))
+    const currentByName = new Map(
+      otherObjects(current)
+        .filter(({ name }) => name !== reviewIndex && name !== retainedChecksTrigger)
+        .map((object) => [object.name, object]),
+    )
+    for (const object of otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)))
+      expect(currentByName.get(object.name)).toEqual(object)
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
@@ -282,11 +286,11 @@ test("a late startup failure rolls back the generation-23 upgrade and retry inst
             name: "fail-after-runner-upgrade",
             install(repo: TaskRepository) {
               expectInstalled(repo, before)
-              throw new Error("injected after generation 24 install")
+              throw new Error("injected after runner upgrade")
             },
           },
         ]),
-      ).toThrow("injected after generation 24 install")
+      ).toThrow("injected after runner upgrade")
       expect(repository.read(legacyContents)).toEqual(before)
       const persisted = new Database(path, { readonly: true, strict: true })
       try {

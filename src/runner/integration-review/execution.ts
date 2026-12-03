@@ -1,4 +1,5 @@
-import { workerHasBackgroundWork } from "../host.ts"
+import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
+import { nativeSessionHasActivity } from "../host.ts"
 import { changeReviewModel } from "./model-change.ts"
 import { cancelledSharedSources } from "../plan-shared-sources.ts"
 import { existsSync } from "node:fs"
@@ -44,15 +45,34 @@ const title = (review: IntegrationReviewRecord) => `LAZERS Auditor integration r
 const slotCall = (review: IntegrationReviewRecord) =>
   `integration-review:${review.id}:${review.round}`
 
-/** Native activity a review session still owns; its worktree and round wait for it. */
-export function reviewSessionUnsettled(session: HostSession) {
-  return Boolean(
-    session.busy ||
-    session.pendingInput ||
-    session.pendingPermissions ||
-    session.pendingForms ||
-    session.observationUnstable ||
-    workerHasBackgroundWork(session),
+export async function observeReviewSettlement(
+  store: RuntimeCore["store"],
+  host: RuntimeCore["host"],
+  review: IntegrationReviewRecord,
+) {
+  const session = review.sessionID
+    ? await host.session(review.sessionID, { messages: true }).catch(() => undefined)
+    : null
+  if (session === undefined || (session && reviewTurnUnsettled(review, session))) return
+  store.atomic((db) => {
+    const current = new IntegrationReviewStore(store.repository).get(review.id)
+    if (!current || current.version !== review.version) return
+    if (["superseded", "rejected", "landed"].includes(current.state)) {
+      releaseTaskPhase(db, review.id)
+      return
+    }
+    if (current.state !== "reported") return
+    for (const id of current.taskIDs) {
+      const assignment = taskPhase(db, id)
+      if (assignment?.operation_id === review.id && assignment.phase === "settling")
+        assignTaskPhase(db, review.planID, id, "decision", review.id, current.architectSessionID)
+    }
+  })
+}
+export function reviewTurnUnsettled(review: IntegrationReviewRecord, session: HostSession) {
+  return (
+    nativeSessionHasActivity(session) ||
+    (session.turn?.inputID === review.promptID && session.turn?.state === "pending")
   )
 }
 
@@ -179,10 +199,25 @@ export class IntegrationReviewExecution {
     request: unknown,
   ) {
     const review = this.response(input.reviewID).review
+    const previous = this.store.read(
+      (db) =>
+        new Set(
+          review.taskIDs
+            .map((id) => taskPhase(db, id))
+            .filter((a) => a?.phase === "retiring" || a?.phase === "settling")
+            .map((a) => a!.operation_id!),
+        ),
+    )
+    for (const id of previous) await this.observePhaseSettlement(id)
     const session = review.sessionID ? await this.core.host.session(review.sessionID) : null
     const workspace = review.workspace && existsSync(review.workspace) ? review.workspace : null
+    if (session && reviewTurnUnsettled(review, session))
+      throw new Error("Wait for the assigned Auditor turn to settle before starting another round")
     const usable = Boolean(
-      session && workspace && (await this.reusableSession(review, session, workspace)),
+      session &&
+      (!session.parentID || session.parentID === caller) &&
+      workspace &&
+      (await this.reusableSession(review, session, workspace)),
     )
     // A session keeps its route; a replacement uses the current Auditor assignment.
     const model = usable ? review.model : await this.auditorRoute()
@@ -276,6 +311,7 @@ export class IntegrationReviewExecution {
 
   /** One pass over every review that can move. Called first in a tick, before plans are stepped. */
   async advanceAll(fence: number) {
+    this.restoreUpgradeReviews(fence)
     for (const review of this.reviews.needingAdvance())
       try {
         await this.advance(review, fence)
@@ -292,11 +328,75 @@ export class IntegrationReviewExecution {
           },
         )
       }
+    for (const reviewID of unsettledReviewIDs(this.store))
+      await this.observePhaseSettlement(reviewID)
+  }
+
+  private restoreUpgradeReviews(fence: number) {
+    this.store.fencedAtomic(this.core.owner, fence, (db) => {
+      const query = db.query<
+        { review_id: string },
+        [string, string]
+      >(`SELECT u.review_id FROM runner_phase_upgrade_reviews u
+        JOIN runner_plans p ON p.id=u.plan_id WHERE p.project_directory=? AND u.review_id>? ORDER BY u.review_id LIMIT 64`)
+      let after = ""
+      for (;;) {
+        const page = query.all(this.store.repository.projectDirectory, after)
+        for (const { review_id } of page) {
+          after = review_id
+          const review = this.reviews.get(review_id)
+          if (review && ["running", "reported", "stopped"].includes(review.state)) {
+            if (
+              review.taskIDs.some((id) => {
+                const owner = taskPhase(db, id)
+                return owner && owner.phase !== "available" && owner.operation_id !== review.id
+              })
+            )
+              continue
+            const phase =
+              review.state === "running"
+                ? review.promptSent
+                  ? "audit"
+                  : "auditAssigned"
+                : review.state === "reported"
+                  ? "settling"
+                  : "auditWaiting"
+            for (const id of review.taskIDs)
+              assignTaskPhase(
+                db,
+                review.planID,
+                id,
+                phase,
+                review.id,
+                phase === "auditWaiting" ? review.architectSessionID : review.sessionID,
+              )
+          }
+          db.query("DELETE FROM runner_phase_upgrade_reviews WHERE review_id=?").run(review_id)
+        }
+        if (page.length < 64) break
+      }
+    })
+  }
+
+  private async observePhaseSettlement(reviewID: string) {
+    const review = this.reviews.get(reviewID)
+    if (review) await observeReviewSettlement(this.store, this.core.host, review)
   }
 
   private async advance(review: IntegrationReviewRecord, fence: number) {
     if (review.state !== "running") return this.settle(review, fence)
     if (this.store.plan(review.planID)?.state === "cancelled") return this.settle(review, fence)
+    if (
+      !this.store.read((db) =>
+        review.taskIDs.every((id) => {
+          const owner = taskPhase(db, id)
+          return (
+            owner?.operation_id === review.id && ["auditAssigned", "audit"].includes(owner.phase)
+          )
+        }),
+      )
+    )
+      return
     const prepared = await this.ensureWorktree(review, fence)
     if (!prepared?.sessionID || !prepared.promptID) return
     const session = await this.core.host.session(prepared.sessionID, { messages: true })
@@ -305,19 +405,12 @@ export class IntegrationReviewExecution {
       return this.stop(prepared, "The Auditor session no longer exists", fence)
     const seen = session ? await this.promptSeen(prepared, session) : false
     if (seen && !prepared.promptSent) this.markSent(prepared, fence)
-    if (session && this.unsettled(prepared, session)) return
+    if (session && reviewTurnUnsettled(prepared, session)) return
     if (seen)
       return this.stop(prepared, "The Auditor's turn ended without a report for this round", fence)
     // Nothing shows this round's prompt: send it. The host admits one prompt ID once.
     const slot = await this.admitSlot(prepared, Boolean(session))
     if (slot) await this.send(prepared, session, slot, fence)
-  }
-
-  private unsettled(review: IntegrationReviewRecord, session: HostSession) {
-    return (
-      reviewSessionUnsettled(session) ||
-      (session.turn?.inputID === review.promptID && session.turn?.state === "pending")
-    )
   }
 
   private async promptSeen(review: IntegrationReviewRecord, session?: HostSession) {
@@ -426,7 +519,7 @@ export class IntegrationReviewExecution {
       if (!session)
         await host.createIntegrationReview({
           id,
-          parentID: review.architectSessionID,
+          // The review stores its Architect. Native child completion would independently wake it.
           model,
           directory,
           title: title(review),
@@ -449,7 +542,7 @@ export class IntegrationReviewExecution {
       if (observed && !session) return
       if (
         observed &&
-        (this.unsettled(review, observed) || (await this.promptSeen(review, observed)))
+        (reviewTurnUnsettled(review, observed) || (await this.promptSeen(review, observed)))
       )
         return
       await this.stop(review, `Auditor start failed: ${errorText(error)}`, fence)

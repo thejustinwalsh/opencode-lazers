@@ -24,6 +24,7 @@ type IntegrationInput = {
   db: Database
   plan: PlanRow
   command: CommandInput
+  caller: string
   currentBranch: string
   currentHead: string
   targetHead: string
@@ -294,7 +295,7 @@ function landReview(input: IntegrationInput, reason: string): LandedReview {
     projectID: input.projectID,
     ...(input.managed ? { managed: input.managed } : {}),
   })
-  return landIntegrationReviewIn(db, store, review, plan.owner, reason)
+  return landIntegrationReviewIn(db, store, review, input.caller, reason)
 }
 
 /** Recording the same landing again (a cleanup retry) keeps its review; one is never synthesized. */
@@ -422,6 +423,7 @@ export function recordIntegration(
   db: Database,
   plan: PlanRow,
   command: CommandInput,
+  caller: string,
   currentBranch: string,
   currentHead: string,
   targetHead: string,
@@ -435,6 +437,7 @@ export function recordIntegration(
     db,
     plan,
     command,
+    caller,
     currentBranch,
     currentHead,
     targetHead,

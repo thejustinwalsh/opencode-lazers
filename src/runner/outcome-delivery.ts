@@ -1,3 +1,6 @@
+import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { reviewTurnUnsettled } from "./integration-review/execution.ts"
+import { taskPhase, phaseOwnsNextAction } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
@@ -176,6 +179,25 @@ export class OutcomeDelivery {
     })
   }
 
+  private reviewDecisionBound(row: OutboxRow, sessionID: string) {
+    const payload = JSON.parse(row.payload)
+    if (payload.status !== "integration-review") return false
+    return this.runtime.store.read((db) =>
+      Boolean(
+        db
+          .query(
+            `SELECT 1 FROM runner_integration_reviews r
+             WHERE r.id=? AND r.plan_id=? AND r.round=? AND r.state=?
+               AND NOT EXISTS (SELECT 1 FROM json_each(r.task_ids_json) t WHERE NOT EXISTS
+                 (SELECT 1 FROM runner_task_phases a WHERE a.task_id=t.value AND a.operation_id=r.id
+                   AND a.phase=CASE r.state WHEN 'stopped' THEN 'auditWaiting' ELSE 'decision' END
+                   AND a.session_id=?))`,
+          )
+          .get(payload.reviewID, row.plan_id, payload.round, payload.state, sessionID),
+      ),
+    )
+  }
+
   /** Where a notice stands in the native inbox or transcript. Read-only. */
   async outcomeObservation(
     message: OutboxRow,
@@ -208,6 +230,28 @@ export class OutcomeDelivery {
    * replaces an earlier one; handoffs, queue reviews and holds are decisions
    * that a later outcome does not answer, so they stay.
    */
+  private obsoleteReviewReminder(plan: PlanRow, payload: Record<string, unknown>) {
+    const { store } = this.runtime
+    if (payload.status === "recovery-bundle" && Array.isArray(payload.items))
+      return payload.items.some((item) => {
+        if (item.kind !== "accepted-unintegrated" && item.kind !== "cleanup-blocked") return false
+        const current = store.plan(item.planID)
+        return current && phaseOwnsNextAction(store, current)
+      })
+    if (payload.status === "queue-review" && Array.isArray(payload.waiting))
+      return payload.waiting.some((wait) => {
+        const current = store.plan(wait.planID)
+        return current && phaseOwnsNextAction(store, current)
+      })
+    if (!["task-accepted", "accepted", "cleanup-blocked"].includes(String(payload.status)))
+      return false
+    return phaseOwnsNextAction(
+      store,
+      plan,
+      typeof payload.taskID === "string" ? payload.taskID : undefined,
+    )
+  }
+
   private async currentRows(ordered: OutboxRow[], plan: PlanRow, fence: number) {
     const current: OutboxRow[] = []
     for (const [index, message] of ordered.entries()) {
@@ -215,6 +259,16 @@ export class OutcomeDelivery {
       try {
         older = JSON.parse(message.payload) as Record<string, unknown>
       } catch {
+        continue
+      }
+      if (this.obsoleteReviewReminder(plan, older)) {
+        this.outcomeState(
+          message,
+          "superseded",
+          { kind: "review-owns-next-action" },
+          "OUTCOME_SUPERSEDED",
+          fence,
+        )
         continue
       }
       // Once all task artifacts are accepted the next actionable outcome is
@@ -338,6 +392,7 @@ export class OutcomeDelivery {
         continue
       }
       for (const row of oldRows) {
+        if (this.reviewDecisionBound(row, oldSession)) continue
         const ownership = this.ownership(row)
         const entry = queued.find((item) => item.id === row.message_id)
         let cancelled = false
@@ -495,7 +550,8 @@ export class OutcomeDelivery {
               rows.every(
                 (row) =>
                   (!coldRows.has(row.id) ||
-                    this.runtime.store.plan(row.plan_id)?.owner === session.id) &&
+                    this.runtime.store.plan(row.plan_id)?.owner === session.id ||
+                    this.reviewDecisionBound(row, session.id)) &&
                   this.runtime.store.outboxRowByMessage(session.id, row.message_id)?.state ===
                     "pending",
               )
@@ -518,6 +574,18 @@ export class OutcomeDelivery {
         return true
       }
       if (this.runtime.store.architectContactPaused()) return false
+      if (
+        rows.some((row) => {
+          const payload = JSON.parse(row.payload)
+          const plan = this.runtime.store.plan(row.plan_id)
+          return (
+            !plan ||
+            this.obsoleteReviewReminder(plan, payload) ||
+            (payload.status === "integration-review" && !this.reviewDecisionBound(row, sessionID))
+          )
+        })
+      )
+        return true
       if (dispatch === "compacted") {
         const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
           const plan = this.runtime.store.plan(group[0]!.plan_id)
@@ -609,6 +677,134 @@ export class OutcomeDelivery {
   ) {
     const current: OutboxRow[] = []
     for (const row of partition) {
+      const payload = JSON.parse(row.payload)
+      if (payload.status === "integration-review") {
+        const review = new IntegrationReviewStore(this.runtime.store.repository).get(
+          payload.reviewID,
+        )
+        if (
+          !review ||
+          review.planID !== row.plan_id ||
+          review.round !== payload.round ||
+          review.state !== payload.state
+        ) {
+          this.outcomeState(
+            row,
+            "superseded",
+            { kind: "review-moved-on" },
+            "OUTCOME_SUPERSEDED",
+            fence,
+          )
+          continue
+        }
+        const auditor =
+          review.sessionID &&
+          (await this.runtime.host.session(review.sessionID, { messages: true }))
+        if (auditor && reviewTurnUnsettled(review, auditor)) {
+          batch.retry = true
+          continue
+        }
+        const assignments = this.runtime.store.read((db) =>
+          review.taskIDs.map((id) => taskPhase(db, id)),
+        )
+        if (assignments.some((a) => !a || a.operation_id !== review.id)) {
+          if (
+            this.runtime.store.read((db) =>
+              db
+                .query(
+                  "SELECT 1 FROM runner_phase_upgrade_reviews WHERE review_id=?1 UNION ALL SELECT 1 FROM runner_task_phase_returns WHERE operation_id=?1 LIMIT 1",
+                )
+                .get(review.id),
+            )
+          ) {
+            batch.retry = true
+            continue
+          }
+          this.outcomeState(
+            row,
+            "superseded",
+            { kind: "task-reassigned" },
+            "OUTCOME_SUPERSEDED",
+            fence,
+          )
+          continue
+        }
+        const decisionPhase = review.state === "stopped" ? "auditWaiting" : "decision"
+        if (assignments.some((a) => a?.phase !== decisionPhase)) {
+          batch.retry = true
+          continue
+        }
+        const boundID = assignments[0]?.session_id ?? review.architectSessionID
+        const bound = await this.runtime.host.session(boundID)
+        const plan = this.runtime.store.plan(row.plan_id)!
+        const recipient = this.runtime.validArchitect(bound) ? bound : await this.architect(plan)
+        if (!recipient) {
+          this.hold(
+            [row],
+            "OUTCOME_NO_ARCHITECT",
+            {
+              reviewID: review.id,
+              sessionID: boundID,
+              reason:
+                "Bound review Architect unavailable. Delivery will retry the current plan owner.",
+            },
+            fence,
+          )
+          batch.retry = true
+          continue
+        }
+        const stillAssigned = this.runtime.store.fencedAtomic(this.runtime.owner, fence, (db) => {
+          if (
+            !review.taskIDs.every((id) => {
+              const a = taskPhase(db, id)
+              return (
+                a?.operation_id === review.id &&
+                a.phase === decisionPhase &&
+                a.session_id === boundID
+              )
+            })
+          )
+            return false
+          if (recipient.id !== boundID)
+            db.query(
+              "UPDATE runner_task_phases SET session_id=? WHERE operation_id=? AND phase IN ('decision','auditWaiting')",
+            ).run(recipient.id, review.id)
+          return true
+        })
+        if (!stillAssigned) {
+          batch.retry = true
+          continue
+        }
+        // Existing 0.3.1 children finish by delivering a native background result to their parent.
+        // A round that never admitted its prompt still needs the runtime's stopped notice.
+        if (
+          auditor &&
+          auditor.parentID === recipient.id &&
+          review.promptSent &&
+          auditor.turn?.inputID === review.promptID &&
+          (auditor.turn.state === "completed" || auditor.turn.state === "interrupted")
+        ) {
+          this.outcomeState(
+            row,
+            "delivered",
+            { kind: "native-child-completion", sessionID: recipient.id },
+            "OUTCOME_HOST_DELIVERED",
+            fence,
+          )
+          continue
+        }
+        const pinned = this.retarget([row], recipient.id)
+        if (
+          this.runtime.architectRoute(recipient).reason === "cache-cold" &&
+          this.runtime.host.requestCompaction &&
+          this.runtime.store
+            .architectStreamTaskIDs(recipient.id)
+            .some((id) => review.taskIDs.includes(id))
+        )
+          for (const notice of pinned) batch.coldRows.add(notice.id)
+        addSessionRows(batch, recipient.id, pinned)
+        continue
+      }
       if (!isRecoveryBundleRow(row)) {
         current.push(row)
         continue

@@ -1,3 +1,4 @@
+import { installVerificationPhaseBinding } from "../task-phase.ts"
 import { lifecycleTransition, registerLifecycleTransitions } from "../lifecycle-machines.ts"
 import type { Database } from "bun:sqlite"
 import { fingerprint } from "../../identity.ts"
@@ -229,6 +230,7 @@ export function installRetainedVerificationSchema(db: Database): void {
       environment_identity,state,receipt,created_at
     FROM runner_retained_verification_checks WHERE state='completed' AND receipt IS NOT NULL
   `)
+  installVerificationPhaseBinding(db)
 }
 
 export function ensureRetainedVerificationTables(db: Database): void {

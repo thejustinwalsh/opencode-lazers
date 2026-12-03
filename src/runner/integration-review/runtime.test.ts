@@ -1,3 +1,4 @@
+import { installTaskPhases, taskPhase } from "../task-phase.ts"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
@@ -266,6 +267,27 @@ test("a landing needs the review of its own candidate and scope", async () => {
   })
   expect(new IntegrationReviewStore(f.repository).get(review.id)?.state).toBe("landed")
   await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
+})
+
+test("another project Architect can record a settled landing without taking over plan delivery", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  f.sessions.set("second", { ...f.sessions.get("owner")!, id: "second" })
+  await f.runtime.command(
+    {
+      requestID: "land-by-second",
+      planID: plan.id,
+      action: "integrated",
+      artifact: plan.artifact!,
+      targetBranch: "main",
+      reason: "I reviewed the candidate and accept it.",
+    },
+    "second",
+  )
+  expect(f.store.plan(plan.id)?.owner).toBe("owner")
+  const history = new IntegrationReviewStore(f.repository).history(review.current())
+  expect(history.items.find((entry) => entry.event === "landed")).toMatchObject({ actor: "second" })
 })
 
 test("a candidate is reviewed before it is on the target and lands after unrelated movement", async () => {
@@ -574,6 +596,9 @@ const creations = (f: F) => f.events.filter((event) => event.startsWith("create-
 
 test("a resumed review keeps its Auditor at the inherited location and default effort, moving it before the prompt", async () => {
   const { f, review, sessionID, session } = await strandedRound()
+  // Model the retained 0.3.1 child on upgrade.
+  session.parentID = "owner"
+  session.directory = f.root
   // Native child creation kept the Architect's location and read the omitted effort as default.
   expect(session.directory).toBe(f.root)
   expect(review.current().model?.variant).toBeUndefined()
@@ -684,6 +709,26 @@ test("a task review on a running plan neither holds the plan nor stops its other
   expect(
     f.store.attempts(f.receipt.planID).find(({ id }) => id === second?.id)?.state ?? "running",
   ).toBe("running")
+  expect(f.store.read((db) => taskPhase(db, first!.task_id))).toMatchObject({
+    phase: "decision",
+    operation_id: review.reviewID,
+  })
+  f.completeWorker(second!.session_id)
+  await drive(f.runtime)
+  expect(f.store.plan(f.receipt.planID)?.state).toBe("accepted")
+  expect(
+    f.store.read((db) =>
+      db
+        .query(
+          "SELECT state FROM runner_outbox WHERE plan_id=? AND json_extract(payload,'$.status')='accepted' ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(f.receipt.planID),
+    ),
+  ).toEqual({ state: "delivered" })
+  expect(f.store.read((db) => taskPhase(db, first!.task_id))).toMatchObject({
+    phase: "decision",
+    operation_id: review.reviewID,
+  })
 })
 
 test("a missing session stops the round; resume keeps findings and delivers its instructions", async () => {
@@ -805,6 +850,34 @@ test("a rejected and a superseded review release their worktrees when another ca
   expect(await f.host.worktrees()).toEqual([f.root])
 })
 
+test("cleanup of a superseded Auditor preserves a newer review's landing decision", async () => {
+  let now = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => now })
+  const old = await stage(f, plan.id)
+  const oldSession = f.sessions.get((await old.round("start")).sessionID!)!
+  const landed = await stage(f, plan.id, { candidate: commit(f.root, "second.txt", "Second") })
+  const landedSession = f.sessions.get((await landed.round("start")).sessionID!)!
+  expect(old.current().state).toBe("superseded")
+  oldSession.busy = true
+  landedSession.busy = true
+  await land(f, plan.id, plan.artifact!)
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+
+  const refresh = await stage(f, plan.id, { candidate: commit(f.root, "refresh.txt", "Refresh") })
+  expect((await refresh.round("start")).state).toBe("reported")
+  landedSession.busy = false
+  now += WORKTREE_CLEANUP_FALLBACK_MS
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(f.store.read((db) => taskPhase(db, f.tasks[0]!.id))).toMatchObject({
+    phase: "decision",
+    operation_id: refresh.reviewID,
+  })
+  await landWithReview(f, plan.id, plan.artifact!, refresh.reviewID, "land-refresh")
+  expect(landingReceipts(f, plan.id).at(-1)?.integrationReviewID).toBe(refresh.reviewID)
+})
+
 test("superseded review activity is preserved as pending cleanup while its unmerged head stays retained", async () => {
   let now = Date.now()
   const { f, plan } = await mergedCandidate({ now: () => now })
@@ -854,6 +927,17 @@ test("superseded review activity is preserved as pending cleanup while its unmer
     },
   })
   expect(landingReceipts(f, plan.id)).toEqual(receiptsAtLanding)
+
+  const messages = f.notifications.length
+  const architects = [...f.sessions.values()]
+    .filter((s) => s.agent === "architect")
+    .map((s) => s.id)
+  now += 3 * 60 * 60 * 1000
+  await f.runtime.tick()
+  expect(f.notifications.slice(messages).filter((n) => n.resume)).toEqual([])
+  expect([...f.sessions.values()].filter((s) => s.agent === "architect").map((s) => s.id)).toEqual(
+    architects,
+  )
 
   auditor.busy = false
   now += WORKTREE_CLEANUP_FALLBACK_MS
@@ -1068,4 +1152,237 @@ test("a review head that cannot be retained keeps its worktree until retention s
   expect(f.store.plan(plan.id)?.state).toBe("integrated")
   expect(existsSync(workspace)).toBe(false)
   expect(git(f.root, ["rev-parse", ref])).toBe(fix)
+})
+
+test("audit and retained verification cannot claim the same task in either order", async () => {
+  for (const first of ["audit", "verification"] as const) {
+    const { f, plan } = await mergedCandidate()
+    const task = f.tasks[0]!
+    const attempt = f.store.attempts(plan.id)[0]!
+    const review = await stage(f, plan.id)
+    const verify = () =>
+      f.runtime.command(
+        {
+          requestID: "exclusive-verification",
+          planID: plan.id,
+          action: "verify-retained",
+          projectID: "project",
+          planRevision: plan.revision,
+          taskID: task.id,
+          taskRevision: task.revision,
+          attemptID: attempt.id,
+          artifact: attempt.artifact!,
+          reason: "Check the retained candidate.",
+        },
+        "owner",
+      )
+    const phase = () => f.store.read((db) => taskPhase(db, task.id))
+    if (first === "audit") {
+      await review.request("start")
+      const assigned = phase()
+      expect(assigned).toMatchObject({
+        operation_id: review.reviewID,
+        session_id: review.current().sessionID,
+      })
+      await expect(verify()).rejects.toThrow(/phase/)
+      expect(phase()).toEqual(assigned)
+    } else {
+      await verify()
+      const assigned = phase()
+      expect(assigned?.phase).toBe("verification")
+      await expect(review.request("start")).rejects.toThrow(/verification/)
+      expect(review.current().state).toBe("staged")
+      expect(phase()).toEqual(assigned)
+    }
+  }
+})
+
+test("an upgrade preserves a live Auditor's report while an older verification drains", async () => {
+  const { f, plan } = await mergedCandidate()
+  const task = f.tasks[0]!
+  const attempt = f.store.attempts(plan.id)[0]!
+  const review = await stage(f, plan.id)
+  f.auditor.report = () => undefined
+  const round = await review.round("start")
+  const auditor = f.sessions.get(round.sessionID!)!
+  auditor.busy = true
+  // Reproduce the 0.3.1 working set, which could admit both operations independently.
+  f.store.atomic((db) => db.query("DELETE FROM runner_task_phases WHERE task_id=?").run(task.id))
+  await f.runtime.command(
+    {
+      requestID: "legacy-verification",
+      planID: plan.id,
+      action: "verify-retained",
+      projectID: "project",
+      planRevision: plan.revision,
+      taskID: task.id,
+      taskRevision: task.revision,
+      attemptID: attempt.id,
+      artifact: attempt.artifact!,
+      reason: "Verify retained changes.",
+    },
+    "owner",
+  )
+  f.store.atomic((db) => {
+    db.exec("DROP TABLE runner_task_phases")
+    installTaskPhases(db)
+  })
+  const phase = () => f.store.read((db) => taskPhase(db, task.id))
+  expect(phase()?.phase).toBe("verification")
+  const checks = round.checks.map(({ id }) => ({ id, exitCode: 0, evidence: "Passed" }))
+  await f.runtime.integrationReviewReport(
+    {
+      findings: [],
+      fixes: [],
+      coverage: { selected: checks.map((c) => c.id), omitted: [], uncertain: [] },
+      checks,
+      finalCommit: plan.artifact,
+      concerns: [],
+    },
+    auditor.id,
+  )
+  await advanceIntegrationReviews(f)
+  expect(phase()?.phase).toBe("verification")
+  expect(review.current().state).toBe("reported")
+  f.store.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_retained_verifications SET state=lz_runner_transition('retained',state,'cancelled') WHERE id=?",
+      )
+      .run(phase()!.operation_id),
+  )
+  await advanceIntegrationReviews(f)
+  expect(phase()).toMatchObject({ phase: "settling", session_id: auditor.id })
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("settle")
+  auditor.busy = false
+  await advanceIntegrationReviews(f)
+  expect(phase()).toMatchObject({ phase: "decision", session_id: round.architectSessionID })
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test("retained checks keep the settled review and its pending decision through completion", async () => {
+  const { f, plan } = await mergedCandidate()
+  const task = f.tasks[0]!
+  const attempt = f.store.attempts(plan.id)[0]!
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  const phase = () => f.store.read((db) => taskPhase(db, task.id))
+  expect(phase()).toMatchObject({ phase: "decision", operation_id: review.reviewID })
+  await f.runtime.command(
+    {
+      requestID: "verify-reviewed",
+      action: "verify-retained",
+      planID: plan.id,
+      planRevision: plan.revision,
+      projectID: "project",
+      taskID: task.id,
+      taskRevision: task.revision,
+      attemptID: attempt.id,
+      artifact: attempt.artifact!,
+      reason: "Verify the reviewed candidate.",
+    },
+    "owner",
+  )
+  expect(phase()?.phase).toBe("verification")
+  await drive(f.runtime, 16)
+  expect(phase()).toMatchObject({
+    phase: "decision",
+    operation_id: review.reviewID,
+    session_id: "owner",
+  })
+  expect(f.notifications.some((n) => n.text.includes(review.reviewID) && n.resume)).toBe(true)
+  await expect(land(f, plan.id, plan.artifact!)).resolves.toBeDefined()
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test.each(["reported", "stopped"])(
+  "a %s decision rebinds to the current plan owner when its Architect has been archived",
+  async (state) => {
+    const { f, plan } = await mergedCandidate()
+    const review = await stage(f, plan.id)
+    if (state === "stopped") f.auditor.report = () => undefined
+    await review.round("start")
+    await advanceIntegrationReviews(f)
+    expect(review.current().state).toBe(state)
+    const original = f.sessions.get("owner")!
+    f.sessions.set("successor", { ...original, id: "successor", messages: [] })
+    f.sessions.set("unrelated", { ...original, id: "unrelated", messages: [] })
+    original.archived = true
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_plans SET owner='successor' WHERE id=?").run(plan.id),
+    )
+    await f.runtime.tick()
+    await f.runtime.tick()
+    expect(f.store.read((db) => taskPhase(db, f.tasks[0]!.id))).toMatchObject({
+      session_id: "successor",
+      operation_id: review.reviewID,
+    })
+    expect(
+      f.notifications
+        .filter((n) => n.resume && n.text.includes(review.reviewID))
+        .map((n) => n.sessionID),
+    ).toEqual(["successor"])
+  },
+)
+
+test("retained verification takes only its quiet source attempt and restores it on failure, including on upgrade", async () => {
+  const { f, plan } = await mergedCandidate()
+  // Stop between command admission and its scheduler pass to exercise migration.
+  f.runtime.tick = async () => {}
+  const task = f.tasks[0]!
+  const attempt = f.store.attempts(plan.id)[0]!
+  const worker = f.sessions.get(attempt.session_id)!
+  const phase = () => f.store.read((db) => taskPhase(db, task.id))
+  // Durable working set of an evidence-blocked task. Its own attempt remains verifying.
+  f.store.atomic((db) => {
+    db.query(
+      "UPDATE runner_plans SET state='blocked',reason='Required evidence missing: output' WHERE id=?",
+    ).run(plan.id)
+    db.query("UPDATE runner_nodes SET state='verifying' WHERE task_id=? AND plan_id=?").run(
+      task.id,
+      plan.id,
+    )
+    db.query("UPDATE runner_attempts SET state='verifying' WHERE id=?").run(attempt.id)
+  })
+  const verify = (requestID: string) =>
+    f.runtime.command(
+      {
+        requestID,
+        action: "verify-retained",
+        planID: plan.id,
+        planRevision: plan.revision,
+        projectID: "project",
+        taskID: task.id,
+        taskRevision: task.revision,
+        attemptID: attempt.id,
+        artifact: attempt.artifact!,
+        reason: "Check the original worker's retained candidate.",
+      },
+      "owner",
+    )
+  expect(phase()).toMatchObject({ phase: "checks", operation_id: attempt.id })
+  worker.busy = true
+  await expect(verify("busy-source")).rejects.toThrow("original worker")
+  worker.busy = false
+  await verify("quiet-source")
+  const check = phase()
+  expect(check?.phase).toBe("verification")
+  f.store.atomic((db) => {
+    // Generation 27 has the attempt and the active verification, but no assignment.
+    db.exec("DELETE FROM runner_task_phase_returns; DROP TABLE runner_task_phases")
+    installTaskPhases(db)
+  })
+  expect(phase()).toEqual(check)
+  f.store.atomic((db) =>
+    db
+      .query(
+        "UPDATE runner_retained_verifications SET state=lz_runner_transition('retained',state,'failed') WHERE id=?",
+      )
+      .run(check!.operation_id),
+  )
+  expect(phase()).toMatchObject({
+    phase: "checks",
+    operation_id: attempt.id,
+    session_id: attempt.session_id,
+  })
 })
