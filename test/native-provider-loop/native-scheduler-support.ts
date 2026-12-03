@@ -159,3 +159,17 @@ export function codeModeCall(tool: string, input: unknown) {
     code: `return await tools["${tool}"](${JSON.stringify(input)});`,
   }
 }
+
+export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
+export const implementationResult = {
+  summary: "Wrote the scoped receipt",
+  selfEvaluation: "The file is ready for runtime checks",
+  evidence: ["Observed the write tool confirmation in the assigned worktree"],
+}
+
+/** The worker writes, then submits its own result in the same native Code Mode call. */
+export function writeAndReport(tool: string, input: unknown) {
+  return {
+    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return receipt;`,
+  }
+}

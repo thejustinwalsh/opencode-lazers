@@ -12,6 +12,9 @@ import { withNativeServer } from "./native-server.fixture.ts"
 import {
   assertNativeWorkerBinding,
   codeModeCall,
+  writeAndReport,
+  IMPLEMENTATION_TOOL,
+  implementationResult,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
@@ -195,11 +198,9 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-native-write",
-              input: {
-                code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({
-                  content: RECEIPT,
-                })});`,
-              },
+              input: writeAndReport(WRITE_TOOL, {
+                content: RECEIPT,
+              }),
             }
           if (count === 2) {
             signalBlocked()
@@ -207,6 +208,15 @@ test("native restart recovers the exact interrupted attempt without replay or cr
           }
           if (count === 3)
             return { kind: "text", text: "The retained receipt is present after recovery." }
+          if (count === 4)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "call-resubmit",
+              input: codeModeCall(IMPLEMENTATION_TOOL, implementationResult),
+            }
+          if (count === 5)
+            return { kind: "text", text: "Submitted the result for the resumed input." }
           throw new Error(
             `The interrupted worker received an unapproved or duplicate request; retries=${JSON.stringify(fixture.provider.retries)}`,
           )
@@ -219,12 +229,10 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-independent-write",
-              input: {
-                code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({
-                  content: INDEPENDENT_CONTENT,
-                  file: INDEPENDENT_FILE,
-                })});`,
-              },
+              input: writeAndReport(WRITE_TOOL, {
+                content: INDEPENDENT_CONTENT,
+                file: INDEPENDENT_FILE,
+              }),
             }
           if (count === 2) return { kind: "text", text: "The independent receipt is complete." }
         }
@@ -275,6 +283,18 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     if (!beforeInterrupt) throw new Error("The interrupted attempt disappeared before interruption")
     expect(existsSync(`${beforeInterrupt.workspace}/${RECEIPT_PATH}`)).toBe(true)
     expect(readFileSync(`${beforeInterrupt.workspace}/${RECEIPT_PATH}`, "utf8")).toBe(RECEIPT)
+    const states = () =>
+      withDatabase((db) =>
+        db
+          .query<{ state: string; input_id: string }, [string]>(
+            "SELECT state,input_id FROM runner_task_results WHERE attempt_id=? ORDER BY rowid",
+          )
+          .all(beforeInterrupt.id),
+      )
+    expect(states()).toEqual([{ state: "submitted", input_id: beforeInterrupt.message_id }])
+    expect(effectsForPlan(interruptedPlanID).some((e) => e.kind === "verify:restart-receipt")).toBe(
+      false,
+    )
     await client.session.interrupt({ sessionID: interruptedSession })
     blockedReply.settle({ kind: "text", text: "The native turn was interrupted." })
     await client.experimental.session.wait({ sessionID: interruptedSession })
@@ -346,7 +366,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     })
     const recoveredRequests = await waitFor(() => {
       const requests = workerRequests.get(interruptedSession) ?? []
-      return requests.length === 3 ? requests : undefined
+      return requests.length >= 3 ? requests : undefined
     }, "the native recovery request on the original worker session")
     expect(JSON.stringify(recoveredRequests[2]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
     const recoveredAttempt = attemptForTask(interruptedPlanID, interruptedTask)
@@ -376,6 +396,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     })
     await assertNativeWorkerBinding(client, acceptedAttempt, owner.projectID)
 
+    expect(states().map((row) => row.state)).toEqual(["submitted", "settled", "complete"])
+    expect(states().at(-1)?.input_id).toBe(acceptedAttempt.message_id)
     const interruptedEffects = effectsForPlan(interruptedPlanID)
     expect(interruptedEffects).toContainEqual(
       expect.objectContaining({
@@ -416,7 +438,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toHaveLength(1)
     expect(
       fixture.provider.requests.filter((request) => request.sessionID === interruptedSession),
-    ).toHaveLength(3)
+    ).toHaveLength(5)
     expect(
       fixture.provider.requests
         .filter(
@@ -434,11 +456,11 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     const finalInterruptedToolParts = interruptedMessages.data.flatMap((message) =>
       message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
     )
-    expect(finalInterruptedToolParts).toHaveLength(1)
-    expect(finalInterruptedToolParts[0]).toMatchObject({
-      id: "call-restart-native-write",
-      state: { status: "completed" },
-    })
+    expect(finalInterruptedToolParts).toHaveLength(2)
+    expect(finalInterruptedToolParts.map((part) => [part.id, part.state.status]).sort()).toEqual([
+      ["call-restart-native-write", "completed"],
+      ["call-resubmit", "completed"],
+    ])
     expect(
       fixture.provider.toolExecutions.filter((execution) => execution.tool === WRITE_TOOL),
     ).toHaveLength(2)

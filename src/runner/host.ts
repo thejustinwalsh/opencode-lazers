@@ -78,6 +78,7 @@ export type HostSession = {
   observationUnstable?: boolean
   /** Detail-read lineage for the most recent admitted native input. */
   turn?: {
+    restartInputs?: readonly string[]
     inputID: string | null
     state: "pending" | "completed" | "interrupted" | "unknown"
   }
@@ -178,6 +179,11 @@ export interface RunnerHost {
    * session holds. Absent means the host has no such message. Older injected hosts without it
    * can still be asked through the current turn that `session(..., { messages: true })` returns.
    */
+  /** Native input containing this exact assistant tool call. */
+  completionInput?(
+    sessionID: string,
+    assistantID: string,
+  ): Promise<{ inputID: string; restartInputs: string[] } | undefined>
   message?(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
   /**
    * Text of the newest assistant message that precedes the current turn: one assistant-only

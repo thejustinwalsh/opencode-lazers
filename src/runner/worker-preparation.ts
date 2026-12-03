@@ -431,15 +431,16 @@ export class WorkerPreparation {
         }
       }
       const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
+      const missingResult = this.store.hasActivity(plan.id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { attemptID: attempt.id, messageID: attempt.message_id, kind: "missing-result" },
+      })
       const failureBrief = this.repairFailureBrief(attempt, evidence)
       // Optional source/token work must precede the final admission and journal claim.
       // In particular, retained repair must re-observe native input after this await.
-      const prepareGambits = await this.repairGambits(
-        attempt,
-        retainedRepair,
-        failureBrief,
-        evidence,
-      )
+      const prepareGambits = missingResult
+        ? undefined
+        : await this.repairGambits(attempt, retainedRepair, failureBrief, evidence)
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
       // An amendment may have superseded the delivered entry during any of the awaits above.
@@ -475,12 +476,13 @@ export class WorkerPreparation {
       )
       try {
         const gambits = prepareGambits?.() ?? ""
-        const selectedPersona = WorkerPersona.safeParse(JSON.parse(attempt.policy).persona)
+        const policy = JSON.parse(attempt.policy)
+        const selectedPersona = WorkerPersona.safeParse(policy.persona)
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
         const assignment = workerTaskAssignment(
-          workerAgent(JSON.parse(attempt.policy).agent),
+          workerAgent(policy.agent),
           attempt.task_id,
           attempt.workspace,
           retainedRepair && {
@@ -497,12 +499,16 @@ export class WorkerPreparation {
           attemptID: attempt.id,
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
-          text:
-            assignment +
-            failureBrief +
-            this.repairWarningBrief(attempt) +
-            personaGuidance +
-            gambits,
+          text: missingResult
+            ? `Finish task ${attempt.task_id} in ${attempt.workspace}. Use lz-get-task if you need the task contract. ${failureBrief.trim()}`
+            : assignment +
+              (policy.completionTool
+                ? `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks.`
+                : "") +
+              failureBrief +
+              this.repairWarningBrief(attempt) +
+              personaGuidance +
+              gambits,
         })
         this.receipt(
           effect,

@@ -1,3 +1,9 @@
+import {
+  completionAssignment,
+  completionContracts,
+  observeCompletion,
+  type CompletionTool,
+} from "./task-completion.ts"
 import { section, sectionAsync } from "../diagnostics/stall-probe.ts"
 import { ArchivedSessionError } from "../session-archived.ts"
 import { terminalPlanStates as terminal } from "./plan-control.ts"
@@ -790,6 +796,7 @@ export class TaskRuntime {
     })
     this.cleanupAudit = new CleanupAudit(this.core)
     this.attemptAdvance = new AttemptAdvance(this.core, {
+      capacity: this.delegatedAgentCapacity,
       releaseWorkerSlot: (attemptID, sessionID) =>
         this.delegatedAgentCapacity.releaseRunnerSlot(attemptID, sessionID),
       autoResumeInterrupted: this.autoResumeInterrupted,
@@ -815,6 +822,45 @@ export class TaskRuntime {
       renewalEvent: (...args) => this.renewal.renewalEvent(...args),
     })
   }
+  async submitTaskResult(
+    tool: CompletionTool,
+    input: unknown,
+    sessionID: string,
+    agent: string,
+    assistantID: string,
+  ) {
+    const result = completionContracts[tool].parse(input)
+    const bound = completionAssignment(this.store, sessionID)
+    const nativeInput = bound && (await this.host.completionInput?.(sessionID, assistantID))
+    this.store.atomic((db) => {
+      const attempt = completionAssignment(this.store, sessionID)
+      if (
+        !bound ||
+        !attempt ||
+        !nativeInput ||
+        attempt.session_id !== sessionID ||
+        attempt.id !== bound.id ||
+        attempt.message_id !== bound.message_id ||
+        JSON.parse(attempt.policy).agent !== agent ||
+        JSON.parse(attempt.policy).completionTool !== tool ||
+        (nativeInput.inputID !== attempt.message_id &&
+          !nativeInput.restartInputs.includes(attempt.message_id) &&
+          !this.workerObservation.matchesWorkerInput(attempt, nativeInput.inputID))
+      )
+        throw new Error("This result requires the current assigned agent, task and native turn")
+      observeCompletion(db, attempt, nativeInput.inputID, {
+        type: "SUBMIT",
+        result: JSON.stringify(result),
+        assistantID,
+      })
+    })
+    this.wakeScheduler?.()
+    return {
+      status: "submitted",
+      next: "End the turn. Runtime will observe settlement and run acceptance checks.",
+    }
+  }
+
   get directory() {
     return this.store.repository.projectDirectory
   }
@@ -875,8 +921,12 @@ export class TaskRuntime {
   }
 
   /** `lz-report-integration-review`: the typed report of a managed review session. */
-  async integrationReviewReport(input: unknown, sessionID: string): Promise<unknown> {
-    const result = await this.integrationReviews.report(input, sessionID)
+  async integrationReviewReport(
+    input: unknown,
+    sessionID: string,
+    assistantID?: string,
+  ): Promise<unknown> {
+    const result = await this.integrationReviews.report(input, sessionID, assistantID)
     this.wakeScheduler?.()
     return result
   }

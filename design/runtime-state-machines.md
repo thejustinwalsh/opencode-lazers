@@ -5,6 +5,27 @@ It contains the existing task, dispatch-control, project/global dispatch-pause a
 the persisted runner lifecycle machines below. State values remain compatible
 with existing records. No task snapshots or attempt history are replaced.
 
+## Managed task completion
+
+A dispatched native task freezes its role's tool in the attempt policy. The `completion` XState machine joins two facts for one assignment and one native input. The host supplies the assistant message ID for the tool call. The runtime resolves it within that input's actual message range. Each result row preserves the agent's authored evidence and self-evaluation.
+
+```mermaid
+stateDiagram-v2
+  [*] --> awaiting
+  awaiting --> submitted: SUBMIT
+  awaiting --> settled: SETTLE
+  submitted --> submitted: SUBMIT
+  submitted --> complete: SETTLE
+  settled --> complete: SUBMIT
+  complete --> [*]
+```
+
+The scheduler observes successful settlement after outstanding native work, forms and permissions clear. It commits the joined result and the transition to verification together. A missing result reserves one input on the same session. A second omission gives the bound Architect a recovery decision. An OpenCode restart notice is a new native input. The runtime can associate that notice with the assignment across consecutive restart messages, but its completion requires a result authored in that new input. A submitted result on an interrupted input stays available as historical context. Attempts admitted before generation 30 keep their recorded contract.
+
+The integration-review Auditor uses its existing typed report. It can report again on a native restart input belonging to its round. The scheduler releases the landing decision only when that report's own input completes successfully. A lost or interrupted round preserves the report and exposes the resume action.
+
+## Runtime lifecycle registry
+
 | Domain                | XState definition             | Persisted update path                                     | Recovery / completion                                                                                                                                                                                                                                      |
 | --------------------- | ----------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Task                  | `taskMachine`                 | `RunnerStore.move()`                                      | Reconcile, resume, retry, retained repair/acceptance, cancellation or incorporation                                                                                                                                                                        |

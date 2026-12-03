@@ -50,6 +50,7 @@ export async function observeReviewSettlement(
   store: RuntimeCore["store"],
   host: RuntimeCore["host"],
   review: IntegrationReviewRecord,
+  onStopped?: (review: IntegrationReviewRecord) => void,
 ) {
   const session = review.sessionID
     ? await host.session(review.sessionID, { messages: true }).catch(() => undefined)
@@ -63,6 +64,28 @@ export async function observeReviewSettlement(
       return
     }
     if (current.state !== "reported") return
+    if (
+      host.completionInput &&
+      (!session ||
+        session.outcome !== "succeeded" ||
+        session.turn?.inputID !== current.promptID ||
+        session.turn?.state !== "completed")
+    ) {
+      // Landing may observe this first. The scheduler owns the recovery notice.
+      if (!onStopped) return
+      const stopped = reviseReview(
+        store,
+        current.id,
+        { actor: RUNTIME_ACTOR, event: "stopped", now: Date.now() },
+        () => ({
+          state: "stopped",
+          detail:
+            "The reported Auditor round did not settle successfully on its assigned input. Resume the review using its retained report.",
+        }),
+      )
+      if (stopped) onStopped(stopped)
+      return
+    }
     for (const id of current.taskIDs) {
       const assignment = taskPhase(db, id)
       if (assignment?.operation_id === review.id && assignment.phase === "settling")
@@ -73,7 +96,10 @@ export async function observeReviewSettlement(
 export function reviewTurnUnsettled(review: IntegrationReviewRecord, session: HostSession) {
   return (
     nativeSessionHasActivity(session) ||
-    (session.turn?.inputID === review.promptID && session.turn?.state === "pending")
+    (session.turn?.state === "pending" &&
+      (session.turn.inputID === review.promptID ||
+        (review.promptID !== null &&
+          session.turn.restartInputs?.includes(review.promptID) === true)))
   )
 }
 
@@ -274,22 +300,31 @@ export class IntegrationReviewExecution {
   }
 
   /** `lz-report-integration-review`: the review session's own typed report. */
-  async report(raw: unknown, caller: string) {
+  async report(raw: unknown, caller: string, assistantID?: string) {
     const submitted = IntegrationReviewReportSchema.parse(raw)
     const review = this.reviews.forSession(caller)
     const open = (record: IntegrationReviewRecord) =>
       record.sessionID === caller && ["running", "reported", "stopped"].includes(record.state)
     if (!review || !open(review))
       throw new Error("No open integration review belongs to this session; end your turn")
+    const native = assistantID && (await this.core.host.completionInput?.(caller, assistantID))
+    if (
+      this.core.host.completionInput &&
+      (!native ||
+        !review.promptID ||
+        (native.inputID !== review.promptID && !native.restartInputs.includes(review.promptID)))
+    )
+      throw new Error("Submit this review from the assigned Auditor round")
     if (review.state === "running" && !review.promptSent && !(await this.promptSeen(review)))
       throw new Error("The Architect requested a new round; end this turn and wait for its prompt")
     const report = mergeReviewReport(review.report, submitted)
     const problems = await reviewReportProblems(review, report)
     this.store.atomic(() => {
       const updated = this.revise(review.id, caller, "reported", (current) =>
-        open(current) && current.round === review.round
+        open(current) && current.round === review.round && current.promptID === review.promptID
           ? {
               state: "reported",
+              ...(native ? { promptID: native.inputID } : {}),
               report,
               problems,
               finalCommit: report.finalCommit,
@@ -381,7 +416,10 @@ export class IntegrationReviewExecution {
 
   private async observePhaseSettlement(reviewID: string) {
     const review = this.reviews.get(reviewID)
-    if (review) await observeReviewSettlement(this.store, this.core.host, review)
+    if (review)
+      await observeReviewSettlement(this.store, this.core.host, review, (stopped) =>
+        this.notify(stopped),
+      )
   }
 
   private async advance(review: IntegrationReviewRecord, fence: number) {

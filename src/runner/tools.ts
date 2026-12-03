@@ -1,3 +1,4 @@
+import { completionContracts, type CompletionTool } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -50,6 +51,14 @@ export function registerRunnerTools(
     .join("; ")
   return ctx.tool.transform((editor) => {
     for (const definition of [
+      ...Object.entries(completionContracts).map(([name, schema]) => ({
+        name,
+        schema,
+        description:
+          "Submit the assigned task result for this role, then end the turn. Include the observed outcome, evidence and your self-evaluation.",
+        run: (input: unknown, sessionID: string, agent: string, assistantID: string) =>
+          runtime.submitTaskResult(name as CompletionTool, input, sessionID, agent, assistantID),
+      })),
       {
         name: "lz-submit-plan",
         description:
@@ -76,8 +85,8 @@ export function registerRunnerTools(
         description:
           "Auditor only, in a managed integration review session: record this round's findings, fixes, check results and final commit. Earlier rounds' findings and fixes stay recorded; report what changed.",
         schema: IntegrationReviewReportSchema,
-        run: (input: unknown, sessionID: string) =>
-          runtime.integrationReviewReport(input, sessionID),
+        run: (input: unknown, sessionID: string, _agent: string, assistantID: string) =>
+          runtime.integrationReviewReport(input, sessionID, assistantID),
       },
       {
         name: "lz-request-handoff",
@@ -160,7 +169,12 @@ export function registerRunnerTools(
                       ].includes(definition.name)
                     )
                       throw new Error("Plan orchestration is restricted to Architect")
-                    const output = await definition.run(input, call.sessionID)
+                    const output = await definition.run(
+                      input,
+                      call.sessionID,
+                      call.agent,
+                      call.messageID,
+                    )
                     return { content: JSON.stringify(output) }
                   },
                   catch: (error) =>

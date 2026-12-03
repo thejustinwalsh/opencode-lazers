@@ -14,6 +14,7 @@ import {
   nativeTaskProposal,
   nativePlanInput,
   codeModeCall,
+  writeAndReport,
   resultOf,
   waitFor,
 } from "./native-scheduler-support.ts"
@@ -64,11 +65,29 @@ test("only the bound Architect wakes for a settled review across a native restar
         if (request.agent === "auditor") {
           auditorCalls++
           if (auditorCalls === 1) return auditorReport.promise
-          if (auditorCalls === 2) return endTurn.promise
+          if (auditorCalls === 2 || auditorCalls === 4) return endTurn.promise
+          if (auditorCalls === 3)
+            return call(
+              "lz-report-integration-review",
+              {
+                findings: [],
+                fixes: [],
+                coverage: { selected: [], omitted: [], uncertain: [] },
+                checks: [],
+                finalCommit: readPlan()!.artifact,
+                concerns: [],
+              },
+              "report-after-host-restart",
+            )
           return finished
         }
         if (request.agent === "lazers-implementor" && ++workerCalls === 1)
-          return call(WRITE_TOOL, { content: "reviewed" }, "write")
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "write",
+            input: writeAndReport(WRITE_TOOL, { content: "reviewed" }),
+          }
         return prompts.get(request.sessionID)?.shift()?.() ?? finished
       })
       prompts.set(planner.id, [

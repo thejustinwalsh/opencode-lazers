@@ -1,3 +1,4 @@
+import { requireTaskResult } from "./task-completion.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import { remainingIntegrationOrder, settledPlanWorkStates } from "./plan-machine.ts"
 import type { AdoptionSeed } from "./runtime-helpers.ts"
@@ -306,6 +307,7 @@ export class AdoptionPreparation {
     const latest = attempts.at(-1)
     if (!node || !task || !latest || latest.id !== command.attemptID)
       throw new Error("Descendant adoption must name the exact latest task attempt")
+    requireTaskResult(this.store, latest)
     if (
       task.revision !== 1 ||
       task.revision !== input.nodes.find((entry) => entry.taskID === task.id)?.revision

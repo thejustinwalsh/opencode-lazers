@@ -38,6 +38,7 @@ test("every task state has a path to acceptance or recorded incorporation", () =
 test("runner lifecycle graphs have no accidental sink states", () => {
   for (const [domain, machine] of Object.entries(lifecycleMachines)) {
     const goals: Record<keyof typeof lifecycleMachines, string[]> = {
+      completion: ["complete"],
       taskPhase: ["available"],
       task: ["accepted", "incorporated"],
       dispatch: ["enabled"],

@@ -1,3 +1,4 @@
+import { completionTool } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
@@ -446,6 +447,7 @@ export class Dispatch {
     })
     const policy = {
       agent: selectedAgent,
+      ...(this.host.completionInput ? { completionTool: completionTool(selectedAgent) } : {}),
       workspaceMode: input.workspaceMode,
       model,
       ...(routeDecision ? { routeDecision } : {}),

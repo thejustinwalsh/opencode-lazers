@@ -834,9 +834,11 @@ export class VerificationReview {
       messageID?: string
       reason?: string
       source?: string
+      kind?: string
       failedCheckID?: string
     }>(attempt.plan_id, attempt.task_id, "ATTEMPT_RESUMED")
     const continuing = resumed?.attemptID === attempt.id && resumed.messageID === attempt.message_id
+    if (continuing && resumed.kind === "missing-result") return "\n\n" + resumed.reason
     const preceding = this.store
       .attempts(attempt.plan_id)
       .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)

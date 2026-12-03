@@ -212,7 +212,7 @@ const codeReviewDiscussionMachine = defineLifecycle("lazers-code-review-discussi
 const integrationReviewMachine = defineLifecycle("lazers-integration-review", "staged", {
   staged: ["running", "rejected", "superseded"],
   running: ["reported", "stopped", "rejected", "superseded"],
-  reported: ["running", "rejected", "superseded", "landed"],
+  reported: ["stopped", "running", "rejected", "superseded", "landed"],
   stopped: ["running", "reported", "rejected", "superseded"],
   rejected: ["running", "superseded"],
   superseded: [],
@@ -257,6 +257,16 @@ const projectionMachine = defineLifecycle("lazers-projection", "backfilling", {
 })
 export const lifecycleMachines = {
   task: taskMachine,
+  completion: createMachine({
+    id: "lazers-task-completion",
+    initial: "awaiting",
+    states: {
+      awaiting: { on: { SUBMIT: "submitted", SETTLE: "settled" } },
+      submitted: { on: { SUBMIT: "submitted", SETTLE: "complete" } },
+      settled: { on: { SETTLE: "settled", SUBMIT: "complete" } },
+      complete: { type: "final" },
+    },
+  }),
   taskPhase: defineLifecycle("lazers-task-phase", "available", {
     available: [
       "assigned",
@@ -280,7 +290,7 @@ export const lifecycleMachines = {
     retiring: ["available"],
     verification: ["available"],
     audit: ["auditWaiting", "retiring", "settling", "decision", "available"],
-    settling: ["retiring", "decision", "available", "audit"],
+    settling: ["auditWaiting", "retiring", "decision", "available", "audit"],
     decision: [
       "combinedChecks",
       "assigned",

@@ -1021,6 +1021,11 @@ export class RunnerStore {
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, input_id TEXT NOT NULL, compact_id TEXT NOT NULL,
         PRIMARY KEY(project_directory,session_id)
       );
+      CREATE TABLE IF NOT EXISTS runner_task_results (
+        attempt_id TEXT NOT NULL REFERENCES runner_attempts(id) ON DELETE CASCADE,
+        assignment_id TEXT NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL,
+        result TEXT, assistant_id TEXT, PRIMARY KEY(attempt_id,assignment_id,input_id)
+      );
       CREATE TABLE IF NOT EXISTS runner_dispatch_cache (
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
         started_at INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_at INTEGER NOT NULL, source TEXT NOT NULL,

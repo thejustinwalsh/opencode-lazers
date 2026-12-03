@@ -132,6 +132,7 @@ export function installTaskPhases(db: Database) {
     plan_id TEXT NOT NULL REFERENCES runner_plans(id) ON DELETE CASCADE,
     phase TEXT NOT NULL,operation_id TEXT,session_id TEXT
   );
+  CREATE INDEX IF NOT EXISTS runner_task_phases_session ON runner_task_phases(session_id) WHERE session_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS runner_task_phases_plan ON runner_task_phases(plan_id,phase);
   CREATE INDEX IF NOT EXISTS runner_task_phases_operation ON runner_task_phases(operation_id);
   CREATE TABLE IF NOT EXISTS runner_task_phase_returns(

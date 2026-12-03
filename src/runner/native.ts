@@ -784,13 +784,13 @@ function hostMessages(messages: readonly NativeMessage[]) {
 }
 
 /**
- * The current turn: the newest native input and every message after it, oldest first. Read
- * newest page first and stop at the input, so a turn costs its own pages, never the
- * conversation. Message cursors keep the durable order across compaction, so the input is found
- * even when a compacted context window no longer lists it.
+ * Read only the current turn's messages. OpenCode emits a new synthetic input when it restarts;
+ * track which assignment that input continues without retaining prior turns' message bodies.
  */
 async function currentTurn(client: NativeInboxClient, sessionID: string) {
   const newestFirst: NativeMessage[] = []
+  const restartInputs: string[] = []
+  let foundInput = false
   const seen = new Set<string>()
   let cursor: string | undefined
   for (;;) {
@@ -800,11 +800,15 @@ async function currentTurn(client: NativeInboxClient, sessionID: string) {
       ...hostPage("desc", cursor),
     })
     for (const message of page.data) {
-      newestFirst.push(message)
-      if (isNativeInput(message)) return newestFirst.reverse()
+      if (!foundInput) newestFirst.push(message)
+      if (!isNativeInput(message)) continue
+      if (foundInput) restartInputs.push(message.id)
+      if (message.type !== "synthetic" || message.metadata?.notice !== "restart")
+        return { messages: newestFirst.reverse(), restartInputs }
+      foundInput = true
     }
     const next = page.cursor.next
-    if (!next || seen.has(next)) return newestFirst.reverse()
+    if (!next || seen.has(next)) return { messages: newestFirst.reverse(), restartInputs }
     seen.add(next)
     cursor = next
   }
@@ -935,18 +939,21 @@ function hostSessionView(input: {
   }
 }
 
+type NativeRunnerHost = RunnerHost &
+  Required<Pick<RunnerHost, "completionInput">> & {
+    connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
+    retainedInputID(sessionID: string): Promise<string | undefined>
+    nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
+    messages: HostMessageClient
+    message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
+  }
+
 export function nativeHost(
   ctx: Plugin.Context,
   repository: TaskRepository,
   dependencies: NativeInboxDependencies = nativeInboxDependencies,
   workerAgentSetup?: WorkerAgentWorktreeSetup,
-): RunnerHost & {
-  connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
-  retainedInputID(sessionID: string): Promise<string | undefined>
-  nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
-  messages: HostMessageClient
-  message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
-} {
+): NativeRunnerHost {
   let connected: NativeInboxClient | undefined
   let connecting: Promise<NativeInboxClient> | undefined
   const invalidate = (client: NativeInboxClient) => {
@@ -1094,13 +1101,7 @@ export function nativeHost(
       },
     },
   }
-  const host: RunnerHost & {
-    connected<A>(operation: (client: NativeInboxClient) => Promise<A>): Promise<A>
-    retainedInputID(sessionID: string): Promise<string | undefined>
-    nativeProjectCanonicalDirectory(projectID: string): Promise<string | undefined>
-    messages: HostMessageClient
-    message(sessionID: string, messageID: string): Promise<RunnerHostMessage | undefined>
-  } = {
+  const host: NativeRunnerHost = {
     async connected(operation) {
       const client = await connectedClient()
       return runNative(client, () => operation(client))
@@ -1269,7 +1270,8 @@ export function nativeHost(
       const after = detailed ? await observeWorker(client, id, middle.location.directory) : before
       // One bounded read serves the whole observation: the session reads and the two worker
       // inventories around it already expose a change of input, execution or ownership.
-      const messages = detailed ? await runNative(client, () => currentTurn(client, id)) : []
+      const history = detailed ? await runNative(client, () => currentTurn(client, id)) : undefined
+      const messages = history?.messages ?? []
       const currentInputID = messages.find(isNativeInput)?.id
       // Cumulative across turns: the tool tally keeps its own cursor, so a quiet session costs
       // its tail page and a restart resumes from the stored count.
@@ -1360,6 +1362,7 @@ export function nativeHost(
       const turn = options?.messages
         ? {
             inputID: currentInputID ?? null,
+            ...(history?.restartInputs.length ? { restartInputs: history.restartInputs } : {}),
             state: nativeTurnState({
               currentInputID,
               interrupted,
@@ -1403,6 +1406,16 @@ export function nativeHost(
         tools,
         detailed,
       })
+    },
+    async completionInput(sessionID, assistantID) {
+      const client = await connectedClient()
+      const turn = await runNative(client, () => currentTurn(client, sessionID))
+      const inputID = turn.messages.find(isNativeInput)?.id
+      if (
+        inputID &&
+        turn.messages.some((message) => message.type === "assistant" && message.id === assistantID)
+      )
+        return { inputID, restartInputs: turn.restartInputs }
     },
     async earlierAssistantText(sessionID, skip) {
       const client = await connectedClient()

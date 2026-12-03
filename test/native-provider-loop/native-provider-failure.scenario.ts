@@ -11,6 +11,7 @@ import { withNativeServer } from "./native-server.fixture.ts"
 import {
   assertNativeWorkerBinding,
   codeModeCall,
+  writeAndReport,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
@@ -157,12 +158,10 @@ test("a terminal native provider failure stays failed while an independent eligi
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-independent-native-write",
-              input: {
-                code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({
-                  content: SUCCESS_CONTENT,
-                  file: INDEPENDENT_RECEIPT_PATH,
-                })});`,
-              },
+              input: writeAndReport(WRITE_TOOL, {
+                content: SUCCESS_CONTENT,
+                file: INDEPENDENT_RECEIPT_PATH,
+              }),
             }
           if (count === 2) return { kind: "text", text: "The independent receipt is written." }
         }

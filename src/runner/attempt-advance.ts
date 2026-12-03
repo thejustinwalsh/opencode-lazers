@@ -1,3 +1,6 @@
+import { observeCompletion } from "./task-completion.ts"
+import { messageID } from "./runtime-helpers.ts"
+import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { runnerAdmissionIn } from "./capacity/admissions.ts"
@@ -22,6 +25,7 @@ import type { TaskRuntime } from "./runtime.ts"
 /** What the attempt advance reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type AttemptAdvanceDeps = {
   autoResumeInterrupted: boolean
+  capacity: DelegatedAgentCapacity
   releaseWorkerSlot: (attemptID: string, sessionID: string) => Promise<boolean>
   workerNoProgressWindowMs: number
   command: TaskRuntime["command"]
@@ -65,6 +69,7 @@ type AdvanceContext = {
  * member bodies identical to what they were.
  */
 export class AttemptAdvance {
+  private readonly capacity: DelegatedAgentCapacity
   private readonly releaseWorkerSlot: AttemptAdvanceDeps["releaseWorkerSlot"]
   private readonly workerNoProgressWindowMs: number
   private readonly autoResumeInterrupted: boolean
@@ -92,6 +97,7 @@ export class AttemptAdvance {
     private readonly core: RuntimeCore,
     deps: AttemptAdvanceDeps,
   ) {
+    this.capacity = deps.capacity
     this.releaseWorkerSlot = deps.releaseWorkerSlot
     this.workerNoProgressWindowMs = deps.workerNoProgressWindowMs
     this.autoResumeInterrupted = deps.autoResumeInterrupted
@@ -655,7 +661,11 @@ export class AttemptAdvance {
     if (
       session.outcome === "succeeded" &&
       (!session.turn ||
-        !this.matchesWorkerInput(attempt, session.turn.inputID) ||
+        (!this.matchesWorkerInput(attempt, session.turn.inputID) &&
+          !(
+            JSON.parse(attempt.policy).completionTool &&
+            session.turn.restartInputs?.includes(attempt.message_id)
+          )) ||
         session.turn.state !== "completed")
     ) {
       this.settleUnconfirmedSuccess(plan, attempt, session, observation)
@@ -684,14 +694,58 @@ export class AttemptAdvance {
     }
     const task = this.store.repository.get(attempt.task_id)!
     if (attempt.state === "running") {
-      this.store.move(plan.id, task.id, "VERIFY")
-      this.store.atomic((db) =>
-        db
-          .query(
-            "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying') WHERE id=?",
+      const advance = this.store.fencedAtomic(this.owner, fence, (db) => {
+        if (!this.workerObservationCurrent(observation)) return false
+        const tool = JSON.parse(attempt.policy).completionTool
+        if (
+          tool &&
+          observeCompletion(db, attempt, session.turn!.inputID!, { type: "SETTLE" }) !== "complete"
+        ) {
+          const reason = `Submit the missing task result using ${tool}, including selfEvaluation and evidence, then end the turn.`
+          const reminded = this.store.hasActivity(plan.id, task.id, {
+            events: ["ATTEMPT_RESUMED"],
+            payload: {
+              attemptID: attempt.id,
+              kind: "missing-result",
+              messageID: attempt.message_id,
+            },
+          })
+          if (reminded) {
+            this.hold(
+              plan,
+              reason,
+              ["resume", "audit", "cancel"],
+              this.terminalWorkerObservation(attempt, session),
+              observation,
+            )
+            return false
+          }
+          const nextInput = messageID()
+          db.query(
+            "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=? WHERE id=?",
+          ).run(nextInput, attempt.id)
+          this.capacity.requeueRunnerInTransaction(
+            db,
+            { planID: plan.id, taskID: task.id, attemptNumber: attempt.number },
+            attempt.id,
           )
-          .run(attempt.id),
-      )
+          this.store.record(plan.id, task.id, "ATTEMPT_RESUMED", {
+            attemptID: attempt.id,
+            previousMessageID: attempt.message_id,
+            messageID: nextInput,
+            reason,
+            kind: "missing-result",
+            usageRetained: true,
+          })
+          return false
+        }
+        if (observation.nodeState !== "verifying") this.store.move(plan.id, task.id, "VERIFY")
+        db.query(
+          "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying') WHERE id=?",
+        ).run(attempt.id)
+        return true
+      })
+      if (!advance) return
     }
     await this.verify(plan, attempt, task.proposal, fence)
   }

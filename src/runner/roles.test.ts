@@ -317,7 +317,8 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
       run({
         query: (sql: string) => ({
           get: (...params: string[]) =>
-            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "scheduled-worker"
+            sql.includes("runner_task_bindings WHERE session_id=?") &&
+            params[0] === "scheduled-worker"
               ? { id: "attempt", task_id: "task", tool_count: 0, retry_count: 0 }
               : null,
         }),

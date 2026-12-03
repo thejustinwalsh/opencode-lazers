@@ -7,6 +7,9 @@ import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fi
 import {
   assertNativeWorkerBinding,
   codeModeCall,
+  IMPLEMENTATION_TOOL,
+  implementationResult,
+  writeAndReport,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
@@ -20,7 +23,7 @@ import {
 const RECEIPT = "written by the scheduled native worker"
 
 test("native LAZERS plan dispatches a bound worker session and verifies its actual terminal result", async () => {
-  await withNativeServer(async (client, fixture) => {
+  await withNativeServer(async (client, fixture, lifecycle) => {
     const proposal = {
       sessionName: "Fix receipt delivery",
       ...nativeTaskProposal({
@@ -33,6 +36,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     }
     proposal.limits.maxRepairAttempts = 1
     proposal.acceptance[0]!.assertion = "The final receipt has the expected content"
+    const finalReply = fixture.provider.deferReply()
     let architectRequests = 0
     const workerRequests = new Map<string, number>()
     const workerRequestRecords: CapturedRequest[] = []
@@ -84,12 +88,20 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: count === 2 ? "call-incomplete-write" : "call-scheduled-native-write",
-            input: {
-              code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })});`,
-            },
+            input: writeAndReport(WRITE_TOOL, {
+              content: count === 2 ? "incorrect receipt" : RECEIPT,
+            }),
           }
-        if (count === 3 || count === 5)
-          return { kind: "text", text: "The scoped receipt is written." }
+        if (count === 5) return finalReply.promise
+        if (count === 6)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-report-after-restart",
+            input: codeModeCall(IMPLEMENTATION_TOOL, implementationResult),
+          }
+        if (count === 7) return { kind: "text", text: "The retained work is ready for checks." }
+        if (count === 3) return { kind: "text", text: "The scoped receipt is written." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -123,8 +135,10 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )?.sessionID,
       "the scheduled native worker model request",
     )
-    await client.experimental.session.wait({ sessionID: worker })
-
+    await waitFor(
+      () => workerRequests.get(worker) === 5 || undefined,
+      "submitted result with native turn still open",
+    )
     const database = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
       readonly: true,
       strict: true,
@@ -148,6 +162,32 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       payload: string
     }>
     try {
+      const before = database
+        .query<{ input_id: string; state: string; result: string }, [string]>(
+          "SELECT r.input_id,r.state,r.result FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND r.assignment_id=a.message_id",
+        )
+        .get(taskID)!
+      expect(before.state).toBe("submitted")
+      expect(JSON.parse(before.result).summary).toBe("Wrote the scoped receipt")
+      expect(database.query("SELECT state FROM runner_nodes WHERE task_id=?").get(taskID)).toEqual({
+        state: "running",
+      })
+      await lifecycle.restart()
+      await client.agent.list({ location: { directory: fixture.root } })
+      expect(
+        database
+          .query("SELECT state FROM runner_task_results WHERE input_id=?")
+          .get(before.input_id),
+      ).toEqual({ state: "submitted" })
+      expect(
+        database
+          .query(
+            "SELECT count(*) AS n FROM runner_effects WHERE kind='verify:receipt-content' AND json_extract(payload,'$.messageID')=?",
+          )
+          .get(before.input_id),
+      ).toEqual({ n: 0 })
+      finalReply.settle({ kind: "text", text: "The scoped receipt is written." })
+      await client.experimental.session.wait({ sessionID: worker })
       plan = await waitFor(
         () => {
           const row = database
@@ -160,6 +200,16 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         "the admitted plan's terminal runtime state",
         30_000,
       )
+      const records = database
+        .query<{ input_id: string; state: string }, [string]>(
+          "SELECT r.input_id,r.state FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND a.message_id=r.assignment_id ORDER BY r.rowid",
+        )
+        .all(taskID)
+      expect(records).toEqual([
+        { input_id: before.input_id, state: "submitted" },
+        { input_id: expect.any(String), state: "complete" },
+      ])
+      expect(records[1]!.input_id).not.toBe(before.input_id)
       nodes = database
         .query<{ task_id: string; state: string; reason: string | null }, [string]>(
           "SELECT task_id, state, reason FROM runner_nodes WHERE plan_id=? ORDER BY ordinal",
@@ -196,6 +246,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )
         .all(planID)
     } finally {
+      finalReply.settle({ kind: "text", text: "End the turn." })
       database.close()
     }
 
@@ -255,11 +306,11 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
         ),
     )
-    expect(workerToolParts).toHaveLength(2)
+    expect(workerToolParts).toHaveLength(3)
     expect(workerToolParts.map((p) => p.id)).toContain("call-scheduled-native-write")
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(5)
+    expect(workerRequestRecords).toHaveLength(7)
     expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain("Runtime check feedback")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),

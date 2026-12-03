@@ -1,3 +1,4 @@
+import { completionContracts, completionTool } from "./task-completion.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
@@ -316,6 +317,9 @@ function registerPackagedWorker(
     const permissions: typeof agent.permissions = [
       ...Agent.Info.default(Agent.ID.make(id)).permissions,
       ...agent.permissions,
+      ...Object.keys(completionContracts)
+        .filter((tool) => tool !== completionTool(id))
+        .map((action) => ({ action, resource: "*", effect: "deny" as const })),
       { action: "subagent", resource: "*", effect: "deny" },
       { action: "lz-research", resource: "*", effect: "deny" },
       { action: "lz-submit-plan", resource: "*", effect: "deny" },
@@ -398,22 +402,23 @@ export function registerWorker(
       yield* timedHooks(ctx.tool, "tool").hook("execute.after", (call) =>
         settleNativeTool(call, capacity, nativeChildren, wakeScheduler),
       )
-    if (capacity)
+    if (capacity || wakeScheduler)
       yield* timedHooks(ctx.session, "session").hook("experimental.idle", (idle) =>
         Effect.promise(async () => {
           try {
             const owned = attempt(idle.sessionID)
             if (owned && !idle.background.some((work) => work.sessionID === idle.sessionID)) {
-              if (await capacity.releaseRunnerSlot(owned.id, idle.sessionID)) wakeScheduler?.()
+              await capacity?.releaseRunnerSlot(owned.id, idle.sessionID)
+              wakeScheduler?.()
             }
             for (const background of idle.background) {
               if (background.kind !== "subagent") continue
-              const request = await capacity.nativeRequestForChild(
+              const request = await capacity?.nativeRequestForChild(
                 background.sessionID,
                 background.agent,
                 background.description,
               )
-              if (!request) continue
+              if (!request || !capacity) continue
               await capacity.bindNativeChild(request.id, background.childSessionID)
             }
             if (nativeChildren) await Effect.runPromise(nativeChildren.watch(idle.sessionID))
