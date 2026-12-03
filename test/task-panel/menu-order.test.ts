@@ -39,14 +39,14 @@ test("every LAZERS side-panel menu item lists after OpenCode's own and has an ic
       ),
     ),
   ]
-  expect(items.map((item) => item.title)).toEqual(["Models", "Trajectory", "Radar"])
+  expect(items.map((item) => item.title)).toEqual(["Agents", "Trajectory", "Radar"])
   for (const item of items) {
     expect(item.menu).toBe("session.panel")
     expect(item.order as number).toBeGreaterThan(NATIVE_LAST)
     expect(typeof item.icon).toBe("string")
   }
-  // Tasks is 40. Models is settings-like, so it closes the list.
+  // Tasks is 40. Agents closes the list.
   const byOrder = items.toSorted((a, b) => (a.order as number) - (b.order as number))
-  expect(byOrder.map((item) => item.title)).toEqual(["Trajectory", "Radar", "Models"])
+  expect(byOrder.map((item) => item.title)).toEqual(["Trajectory", "Radar", "Agents"])
   expect(byOrder[0]!.order as number).toBeGreaterThan(40)
 })
