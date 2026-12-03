@@ -1,4 +1,4 @@
-import { hasColdDispatch, prepareColdDispatch } from "./cold-dispatch.ts"
+import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -35,7 +35,7 @@ const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
 
 type DeliveryBatch = {
   retry: boolean
-  coldSessions: Set<string>
+  coldRows: Set<string>
   renewed: boolean
   freshStreamContexts: Map<string, string>
   sessions: Map<string, OutboxRow[]>
@@ -377,7 +377,7 @@ export class OutcomeDelivery {
     sessionID: string,
     pendingRows: OutboxRow[],
     fence: number,
-    cold: boolean,
+    coldRows: Set<string>,
     freshStreamContext?: string,
   ): Promise<boolean> {
     const host = this.runtime.host
@@ -482,11 +482,25 @@ export class OutcomeDelivery {
       await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
     const guidance = new Delivery(sessionID, ledger)
     try {
-      if (
-        !(await prepareColdDispatch(this.runtime.store, host, sessionID, carrier.message_id, cold))
+      const dispatch = await prepareColdDispatch(
+        this.runtime.store,
+        host,
+        sessionID,
+        carrier.message_id,
+        rows.every((row) => coldRows.has(row.id))
+          ? (session) =>
+              session.agent === "architect" &&
+              !this.runtime.store.architectContactPaused() &&
+              rows.every(
+                (row) =>
+                  this.runtime.store.plan(row.plan_id)?.owner === session.id &&
+                  this.runtime.store.outboxRowByMessage(session.id, row.message_id)?.state ===
+                    "pending",
+              )
+          : undefined,
       )
-        return true
-      if (hasColdDispatch(this.runtime.store, sessionID, carrier.message_id)) {
+      if (dispatch === "wait") return true
+      if (dispatch === "compacted") {
         const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
           const plan = this.runtime.store.plan(group[0]!.plan_id)
           if (!plan) return []
@@ -622,7 +636,29 @@ export class OutcomeDelivery {
     const stream = outcomeStream(plan, current)
     let { target, route } = await this.reuseStreamTarget(plan, initial, stream)
     let streamCreated = false
-    if (route.action === "reuse" && route.reason === "cache-cold") batch.coldSessions.add(target.id)
+    if (
+      stream &&
+      route.action === "reuse" &&
+      route.reason === "cache-cold" &&
+      route.sessionID === initial.id &&
+      initial.id === plan.owner
+    ) {
+      const previouslyDelivered = new Set(this.runtime.store.architectStreamTaskIDs(initial.id))
+      for (const row of current) {
+        const payload = JSON.parse(row.payload)
+        if (
+          row.resume &&
+          previouslyDelivered.has(payload.taskID) &&
+          [
+            "takeover-ready",
+            "takeover-continued",
+            "task-accepted",
+            "retained-verification-failed",
+          ].includes(payload.status)
+        )
+          batch.coldRows.add(row.id)
+      }
+    }
     if (route.action === "fresh" && stream) {
       const created = await this.runtime.createArchitectStream(plan, target, stream)
       if (created) {
@@ -640,7 +676,8 @@ export class OutcomeDelivery {
       route.action === "reuse" &&
       route.reason === "initial" &&
       stream &&
-      target.metadata?.lazersStreamTaskIDs
+      (target.metadata?.lazersStreamTaskIDs ||
+        this.runtime.store.continuation(plan.id)?.session_id === target.id)
     )
       batch.freshStreamContexts.set(
         target.id,
@@ -737,7 +774,7 @@ export class OutcomeDelivery {
     if (this.runtime.store.architectContactPaused()) return false
     const batch: DeliveryBatch = {
       retry: false,
-      coldSessions: new Set(),
+      coldRows: new Set(),
       renewed: false,
       freshStreamContexts: new Map(),
       sessions: new Map(),
@@ -750,7 +787,7 @@ export class OutcomeDelivery {
           sessionID,
           rows,
           fence,
-          batch.coldSessions.has(sessionID),
+          batch.coldRows,
           batch.freshStreamContexts.get(sessionID),
         )
       )
