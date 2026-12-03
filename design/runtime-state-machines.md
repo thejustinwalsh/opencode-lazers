@@ -40,6 +40,8 @@ stateDiagram-v2
 
 The role’s completion tool starts scoped preparation and the task’s checks. Its call stays open until the runtime returns a verdict. The first actionable failure goes directly to the agent, which can edit and resubmit on the same native input. A pass stores the reviewed candidate and the acceptance outcome. After that input settles and background work, forms and permissions clear, the scheduler publishes the outcome. Changed work needs another submission. Service restart reuses the durable verdict and receipts.
 
+The next contract adds an explicit packet request after mechanical success and a shared failure counter. See the [proposed completion machine](phase-execution-delivery.md#routed-completion-state-machine).
+
 The pre-idle hook checks for a missing submission. It and the startup reconciler share a single reminder reservation for that worker. A second omission gives the bound Architect a recovery decision. A native restart notice has its own input ID and must submit its own result. Earlier admitted attempts keep their frozen policy. Generation 30 workers receive checks after settlement.
 
 The integration-review Auditor uses the same submit, correct and settle protocol with its typed report. The report tool validates the candidate, findings and check coverage. Incomplete native reports retain the Auditor assignment and return feedback immediately. A valid open finding blocks landing and reaches the Architect after settlement. It can report again on a native restart input belonging to its round. The scheduler releases the landing decision only when that report's own input completes successfully. A lost or interrupted round preserves the report and exposes the resume action.
