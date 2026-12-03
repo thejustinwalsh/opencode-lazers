@@ -1,6 +1,7 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
 import { ModelPolicy } from "../runner/schema.ts"
+import { MODEL_ASSIGNMENT_SUBJECTS } from "./agent-ids.ts"
 import {
   ModelMappingRecordSchema,
   ModelMappingResolutionSchema,
@@ -61,8 +62,11 @@ const ModelPersonaSettingsSchema = z.strictObject({
 export const ModelSettingsOutputSchema = z.strictObject({
   projectDirectory: z.string().min(1),
   taskID: z.uuid().nullable(),
-  // The three personas and five built-ins, plus one exact custom agent when requested.
-  personas: z.array(ModelPersonaSettingsSchema).min(3).max(9),
+  // Fixed assignment subjects plus one exact custom agent when requested.
+  personas: z
+    .array(ModelPersonaSettingsSchema)
+    .min(3)
+    .max(MODEL_ASSIGNMENT_SUBJECTS.length + 1),
   /**
    * Every agent LAZERS starts, with the model native OpenCode resolves for it: a LAZERS route
    * (project, then all projects) when one is set, else the agent's native configuration, else
