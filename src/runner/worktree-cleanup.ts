@@ -7,9 +7,7 @@ import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/ta
 import { cleanupRevisionStamp } from "../observability/cleanup-revision.ts"
 import { gitAsync, registeredWorktreePaths } from "./artifacts.ts"
 import { planIs } from "./identity-read.ts"
-import type { RunnerCheckReceipt } from "./artifacts.ts"
 import type { WorktreeLocationRetirement } from "./host.ts"
-import { PlanInput } from "./schema.ts"
 import { containmentReason, headContained, proofForArtifact } from "./integration-proof.ts"
 import type { PlanRow, AttemptRow, EffectRow } from "./store.ts"
 import {
@@ -21,7 +19,6 @@ import {
 import type { TaskRuntime } from "./runtime.ts"
 import {
   checkSettlementProblem,
-  effectSuperseded,
   errorText,
   isRecord,
   isCommitID,
@@ -30,6 +27,9 @@ import {
 } from "./runtime-helpers.ts"
 import type { AdoptionExecution } from "./adoption-execution.ts"
 import type { CheckActivities } from "./check-activities.ts"
+import { assertAdoptionWorkspaceQuiescent as assertAdoptionWorkspaceQuiescentByEvidence } from "./cleanup/adoption-workspace.ts"
+import { heldAdoptionAfterLanding } from "./cleanup/adoption-workspace.ts"
+import { assertHeldAdoptionHeadContained } from "./cleanup/adoption-target.ts"
 import {
   cleanupAttemptWorkerOwnership,
   cleanupWorkerActivityBlockers,
@@ -42,6 +42,8 @@ import {
   type CleanupFacts,
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
+import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-adoption-revalidation.ts"
+import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
 import { reviewSessionUnsettled } from "./integration-review/execution.ts"
@@ -65,6 +67,12 @@ type WorktreeCleanupRun = {
 }
 
 type RecordedTargetPayload = { targetID: string; branch: string; head: string }
+type RetiredLocationResult = WorktreeLocationRetirement | "unsupported" | "not-loaded" | "evicted"
+type ReviewMaintenance = ReturnType<typeof supersededReviewMaintenance>
+
+function maintenanceField(maintenance: ReviewMaintenance) {
+  return maintenance ? { maintenance } : {}
+}
 
 function integrationTargetPayload(
   store: TaskRuntime["store"],
@@ -108,6 +116,13 @@ function resolveRecordedTarget(
 }
 
 class LiveActivityBlockedError extends Error {}
+class SupersededReviewActivityBlockedError extends LiveActivityBlockedError {
+  constructor(reviewID: string) {
+    super(
+      `Superseded review ${reviewID} is intentionally preserved while Auditor activity remains unsettled; worktree cleanup is pending`,
+    )
+  }
+}
 
 export class WorktreeCleanup {
   private readonly cleanupFactsCache: CleanupFactsCache
@@ -119,7 +134,9 @@ export class WorktreeCleanup {
       backgroundBlockReason: TaskRuntime["backgroundBlockReason"]
       checkEffectActivity: CheckActivities["checkEffectActivity"]
       checkEffectActivityIdentity: CheckActivities["checkEffectActivityIdentity"]
+      checkActivity: CheckActivities["checkActivity"]
       directory: TaskRuntime["directory"]
+      dataDirectory: TaskRuntime["dataDirectory"]
       effect: RuntimeJournal["effect"]
       host: TaskRuntime["host"]
       now: TaskRuntime["now"]
@@ -156,79 +173,20 @@ export class WorktreeCleanup {
     this.cleanupFactsCache.clear()
   }
 
-  private assertAdoptionWorkspaceQuiescent(
+  private async assertAdoptionWorkspaceQuiescent(
     plan: PlanRow,
     effect: EffectRow,
     workspace: string,
     allowCancelled = false,
-  ) {
-    const payload = JSON.parse(effect.payload) as { adoptionID?: unknown }
-    if (typeof payload.adoptionID !== "string")
-      throw new Error("Adoption worktree ownership is missing; preserve the workspace")
-    const adoption = this.runtime.store.adoption(payload.adoptionID)
-    const phase = effect.kind === "adoption-task-worktree" ? "task" : "combined"
-    const expectedWorkspace =
-      phase === "task" ? adoption?.task_workspace : adoption?.combined_workspace
-    if (
-      !adoption ||
-      adoption.plan_id !== plan.id ||
-      (adoption.state !== "accepted" && !(allowCancelled && adoption.state === "cancelled")) ||
-      expectedWorkspace !== workspace
-    )
-      throw new Error("Adoption worktree is not owned by an accepted adoption; preserve it")
-    // Setup can own the checkout even when this phase declares no checks.
-    const unsettledSetup = this.runtime.store
-      .effects(plan.id)
-      .some(
-        (entry) =>
-          entry.kind === "adoption-profile-setup" &&
-          (["intended", "uncertain", "held"].includes(entry.state) || effectSuperseded(entry)) &&
-          JSON.parse(entry.payload).workspace === workspace,
-      )
-    if (unsettledSetup)
-      throw new Error("Adoption profile setup has not conclusively settled; preserve the worktree")
-    const phases: readonly ("task" | "combined")[] =
-      adoption.task_workspace === adoption.combined_workspace
-        ? (["task", "combined"] as const)
-        : [phase]
-    const task = this.runtime.store.repository.get(adoption.task_id)
-    for (const phase of phases) {
-      const checks =
-        phase === "task"
-          ? task?.proposal.verification
-          : PlanInput.parse(JSON.parse(plan.body)).verification
-      if (!checks) throw new Error("Adoption check procedure is missing; preserve the workspace")
-      const rows = this.runtime.store.adoptionChecks(adoption.id, phase)
-      if (rows.length !== checks.length)
-        throw new Error("Adoption worktree has no complete receipt for every check; preserve it")
-      const artifact = phase === "task" ? adoption.descendant_commit : adoption.combined_artifact
-      for (const check of checks) {
-        const row = rows.find((item) => item.check_id === check.id)
-        let receipt: RunnerCheckReceipt | undefined
-        try {
-          if (row?.receipt) receipt = JSON.parse(row.receipt) as RunnerCheckReceipt
-        } catch {
-          receipt = undefined
-        }
-        if (
-          !row ||
-          row.state !== "completed" ||
-          !this.runtime.adoptionCheckInputMatches(
-            adoption,
-            phase,
-            check,
-            row,
-            workspace,
-            artifact,
-          ) ||
-          !receipt ||
-          !this.runtime.adoptionCheckReceiptMatches(receipt, row, check)
-        )
-          throw new Error(
-            "Adoption worktree check activity is not conclusively complete; preserve it",
-          )
-      }
-    }
+  ): Promise<void> {
+    await assertAdoptionWorkspaceQuiescentByEvidence({
+      runtime: this.runtime,
+      plan,
+      effect,
+      workspace,
+      allowCancelled,
+      liveActivityError: (message) => new LiveActivityBlockedError(message),
+    })
   }
 
   private assertGraphWorktreeQuiescent(plan: PlanRow, workspace: string): void {
@@ -315,7 +273,7 @@ export class WorktreeCleanup {
     if (effect.kind.startsWith("adoption-")) {
       if (this.runtime.store.attempts(plan.id).some((attempt) => attempt.workspace === workspace))
         throw new Error("Adoption worktree unexpectedly has an attempt owner; preserve it")
-      this.assertAdoptionWorkspaceQuiescent(plan, effect, workspace, allowCancelled)
+      await this.assertAdoptionWorkspaceQuiescent(plan, effect, workspace, allowCancelled)
       return true
     }
     if (effect.kind === "graph-worktree") {
@@ -332,15 +290,31 @@ export class WorktreeCleanup {
   private async assertIntegrationReviewQuiescent(effect: EffectRow, allowCancelled: boolean) {
     const { reviewID } = JSON.parse(effect.payload) as { reviewID: string }
     const review = new IntegrationReviewStore(this.runtime.store.repository).get(reviewID)
-    if (review && !allowCancelled && !["landed", "rejected", "superseded"].includes(review.state))
-      throw new Error(`Auditor review ${reviewID} is ${review.state}; preserve its worktree`)
+    this.assertIntegrationReviewEligible(review, reviewID, allowCancelled)
     const session = review?.sessionID
       ? await this.runtime.host.session(review.sessionID, { messages: true })
       : null
-    if (session && reviewSessionUnsettled(session))
-      throw new LiveActivityBlockedError(
-        "Auditor session still has unsettled native activity; preserve its review worktree",
-      )
+    this.assertIntegrationReviewSessionSettled(review, session)
+  }
+
+  private assertIntegrationReviewEligible(
+    review: ReturnType<IntegrationReviewStore["get"]>,
+    reviewID: string,
+    allowCancelled: boolean,
+  ) {
+    if (review && !allowCancelled && !["landed", "rejected", "superseded"].includes(review.state))
+      throw new Error(`Auditor review ${reviewID} is ${review.state}; preserve its worktree`)
+  }
+
+  private assertIntegrationReviewSessionSettled(
+    review: ReturnType<IntegrationReviewStore["get"]>,
+    session: Awaited<ReturnType<TaskRuntime["host"]["session"]>>,
+  ) {
+    if (!session || !reviewSessionUnsettled(session)) return
+    if (review?.state === "superseded") throw new SupersededReviewActivityBlockedError(review.id)
+    throw new LiveActivityBlockedError(
+      "Auditor session still has unsettled native activity; preserve its review worktree",
+    )
   }
 
   private assertWorktreeQuiescentForRun(
@@ -363,7 +337,49 @@ export class WorktreeCleanup {
     run: WorktreeCleanupRun,
     effect: EffectRow,
   ): Promise<"stop" | "ready"> {
+    if (
+      heldAdoptionAfterLanding({
+        mode: run.mode,
+        planID: run.plan.id,
+        source: effect,
+        store: this.runtime.store,
+      })
+    ) {
+      const status = await this.runtime.timed("cleanup:git.status", () =>
+        gitAsync(run.workspace, ["status", "--porcelain"]),
+      )
+      if (status)
+        throw new Error(`Owned worktree became dirty before removal; preserve ${run.workspace}`)
+      const head = await this.runtime.timed("cleanup:git.rev-parse", () =>
+        gitAsync(run.workspace, ["rev-parse", "HEAD"]),
+      )
+      await this.runtime.timed("cleanup:assertHeadMerged", () =>
+        this.assertHeadKept(run, effect, head),
+      )
+    }
     await this.assertWorktreeQuiescentForRun(run, effect, false)
+    if (this.abandonIfStale(run)) return "stop"
+    const heldRevalidation = await revalidateHeldAdoptionAfterNativeObservation({
+      mode: run.mode,
+      planID: run.plan.id,
+      source: effect,
+      workspace: run.workspace,
+      store: this.runtime.store,
+      isCurrent: () => !this.abandonIfStale(run),
+      readStatus: () =>
+        this.runtime.timed("cleanup:git.status", () =>
+          gitAsync(run.workspace, ["status", "--porcelain"]),
+        ),
+      readHead: () =>
+        this.runtime.timed("cleanup:git.rev-parse", () =>
+          gitAsync(run.workspace, ["rev-parse", "HEAD"]),
+        ),
+      assertHeadContained: (head) =>
+        this.runtime.timed("cleanup:assertHeadMerged", () =>
+          this.assertHeadKept(run, effect, head),
+        ),
+    })
+    if (heldRevalidation === "stop") return "stop"
     return this.abandonIfStale(run) ? "stop" : "ready"
   }
 
@@ -442,7 +458,16 @@ export class WorktreeCleanup {
    */
   private async assertHeadKept(run: WorktreeCleanupRun, source: EffectRow, head: string) {
     try {
-      await this.assertHeadMerged(run.plan.id, run.workspace, head)
+      if (
+        heldAdoptionAfterLanding({
+          mode: run.mode,
+          planID: run.plan.id,
+          source,
+          store: this.runtime.store,
+        })
+      )
+        await assertHeldAdoptionHeadContained(this.runtime, run.plan.id, run.workspace, head)
+      else await this.assertHeadMerged(run.plan.id, run.workspace, head)
     } catch (unmerged) {
       if (source.kind !== "integration-review-worktree") throw unmerged
       const { reviewID } = JSON.parse(source.payload) as { reviewID: string }
@@ -900,7 +925,21 @@ export class WorktreeCleanup {
     run: WorktreeCleanupRun,
     target: string,
   ): Promise<"stop" | "done"> {
-    const { plan, workspace, effect, fence, cleanupCurrent } = run
+    const { workspace, effect, fence, cleanupCurrent } = run
+    await this.assertRemovalConfirmedAbsent(run, target)
+    const cacheRetirement = await this.retireRemovedWorktreeLocation(run)
+    if (cacheRetirement === undefined) return "stop"
+    const maintenance = supersededReviewMaintenance(run, this.runtime.store, undefined, true)
+    this.completeWorktreeRemoval(
+      effect,
+      this.removedWorktreeReceipt(run, cacheRetirement, maintenance),
+      fence,
+    )
+    return cleanupCurrent() ? "done" : "stop"
+  }
+
+  private async assertRemovalConfirmedAbsent(run: WorktreeCleanupRun, target: string) {
+    const { workspace } = run
     const remainingNative = await this.runtime.timed("cleanup:host.worktrees", () =>
       this.runtime.host.worktrees(),
     )
@@ -911,25 +950,39 @@ export class WorktreeCleanup {
       existsSync(workspace)
     )
       throw new Error(`Native worktree removal is not confirmed absent: ${workspace}`)
+  }
+
+  private async retireRemovedWorktreeLocation(
+    run: WorktreeCleanupRun,
+  ): Promise<RetiredLocationResult | undefined> {
+    const { plan, workspace, cleanupCurrent } = run
     if (this.runtime.host.retireWorktreeLocation) this.beginCleanup(run)
     const cacheRetirement = await this.runtime.timed("cleanup:retireWorktreeLocation", () =>
       this.retireCleanedWorktreeLocation(plan, workspace, cleanupCurrent),
     )
-    if (!cleanupCurrent()) return "stop"
-    if (!(["unsupported", "not-loaded", "evicted"] as string[]).includes(cacheRetirement))
-      throw new Error(`Native worktree location retirement is ${cacheRetirement}`)
-    this.completeWorktreeRemoval(
-      effect,
-      {
-        workspace,
-        removed: true,
-        native: true,
-        cacheRetirement,
-        ...(run.retainedHead ? { retainedHead: run.retainedHead } : {}),
-      },
-      fence,
+    if (!cleanupCurrent()) return undefined
+    if (
+      cacheRetirement === "unsupported" ||
+      cacheRetirement === "not-loaded" ||
+      cacheRetirement === "evicted"
     )
-    return cleanupCurrent() ? "done" : "stop"
+      return cacheRetirement
+    throw new Error(`Native worktree location retirement is ${cacheRetirement}`)
+  }
+
+  private removedWorktreeReceipt(
+    run: WorktreeCleanupRun,
+    cacheRetirement: RetiredLocationResult,
+    maintenance: ReviewMaintenance,
+  ) {
+    return {
+      workspace: run.workspace,
+      removed: true,
+      native: true,
+      cacheRetirement,
+      ...(run.retainedHead ? { retainedHead: run.retainedHead } : {}),
+      ...maintenanceField(maintenance),
+    }
   }
 
   /** A removal that could not be proven safe: record why, and block or hold the plan. */
@@ -949,6 +1002,7 @@ export class WorktreeCleanup {
       this.abandonCleanupEffect(effect, fence)
       return
     }
+    const maintenance = supersededReviewMaintenance(run, this.runtime.store, error)
     this.runtime.store.fenced(this.runtime.owner, fence, (db) => {
       const held = !run.removalStarted && (!run.previous || run.previous.state === "held")
       const current = db
@@ -965,6 +1019,7 @@ export class WorktreeCleanup {
         held,
         run,
         error,
+        maintenance,
       )
       const recorded = db
         .query(
@@ -1031,6 +1086,7 @@ export class WorktreeCleanup {
     held: boolean,
     run: WorktreeCleanupRun,
     error: unknown,
+    maintenance: ReviewMaintenance,
   ) {
     let previousError: string | undefined
     try {
@@ -1066,6 +1122,7 @@ export class WorktreeCleanup {
         schema: CLEANUP_OBSERVATION_SCHEMA,
         error: reason,
         ...(held ? { notSent: true } : {}),
+        ...maintenanceField(maintenance),
         ...(retryFacts ? { retryFacts } : {}),
         retryCheckedAt: checkedAt,
       })
@@ -1077,6 +1134,7 @@ export class WorktreeCleanup {
       observationCount,
       error: previousError ?? reason,
       ...(held ? { notSent: true } : {}),
+      ...maintenanceField(maintenance),
       ...(retryFacts ? { retryFacts } : {}),
       retryCheckedAt: checkedAt,
       liveBlocker: live,
