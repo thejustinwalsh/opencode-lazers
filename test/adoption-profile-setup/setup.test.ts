@@ -738,7 +738,7 @@ test("cancelled cleanup preserves unsettled combined setup even without authored
   expect(existsSync(workspace)).toBe(true)
 })
 
-test("TaskRuntime retries a settled partial install without replacing its failed setup receipt", async () => {
+test("an explicit adoption retry preserves the failed setup receipt", async () => {
   let installAttempts = 0
   let releaseRetry!: () => void
   const retryGate = new Promise<void>((resolve) => (releaseRetry = resolve))
@@ -767,19 +767,17 @@ test("TaskRuntime retries a settled partial install without replacing its failed
     const candidate = await isolatedCandidate(f, node.artifact!)
     const homeHead = git(f.root, ["rev-parse", "HEAD"])
     await enableAdoptionInstall(f, "bun install --cwd website --no-save --ignore-scripts")
-    const command = (await f.runtime.command(
-      {
-        ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
-        candidateWorkspace: candidate.directory,
-      },
-      "owner",
-    )) as { adoptionID: string }
+    const input = {
+      ...adoptionCommand(f, attempt.id, node.artifact!, candidate.commit),
+      candidateWorkspace: candidate.directory,
+    }
+    const command = (await f.runtime.command(input, "owner")) as { adoptionID: string }
     await waitForAdoptionCondition(
       f,
       command.adoptionID,
-      "settled failure and started retry",
+      "settled failure",
       () =>
-        installAttempts >= 2 &&
+        f.store.adoption(command.adoptionID)?.state === "held" &&
         f.store
           .effects(f.planID)
           .some((effect) => effect.kind === "adoption-profile-setup" && effect.state === "failed"),
@@ -789,8 +787,16 @@ test("TaskRuntime retries a settled partial install without replacing its failed
       .find((effect) => effect.kind === "adoption-profile-setup" && effect.state === "failed")
     expect(failed?.receipt).toContain("partial dependency install")
     expect(f.store.adoptionChecks(command.adoptionID, "task")).toHaveLength(0)
+    await f.runtime.tick()
+    expect(installAttempts).toBe(1)
+    const retry = (await f.runtime.command(
+      { ...input, requestID: "retry-after-partial-install" },
+      "owner",
+    )) as { adoptionID: string }
+    expect(retry.adoptionID).not.toBe(command.adoptionID)
     releaseRetry()
-    await waitForAdoptionState(f, command.adoptionID, "accepted")
+    await waitForAdoptionState(f, retry.adoptionID, "accepted")
+    expect(f.store.effects(f.planID).find((effect) => effect.id === failed?.id)).toEqual(failed)
     expect(
       f.store
         .effects(f.planID)
