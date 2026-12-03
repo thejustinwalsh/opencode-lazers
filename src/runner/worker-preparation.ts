@@ -1,6 +1,6 @@
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { sameNativeModel } from "./model-route.ts"
-import { workerAgent } from "./worker-agent.ts"
+import { workerAgent, workerTaskAssignment } from "./worker-agent.ts"
 import {
   prepareScopeInstruction,
   scopeInstructionConfirmed,
@@ -467,10 +467,17 @@ export class WorkerPreparation {
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
-        const repairInstruction =
-          retainedRepair?.continued && retainedRepair.terminalOutcome === "interrupted"
-            ? `Continue the interrupted repair of task ${attempt.task_id}.`
-            : `Repair task ${attempt.task_id}`
+        const assignment = workerTaskAssignment(
+          workerAgent(JSON.parse(attempt.policy).agent),
+          attempt.task_id,
+          attempt.workspace,
+          retainedRepair && {
+            defect: retainedRepair.defect,
+            interrupted: Boolean(
+              retainedRepair.continued && retainedRepair.terminalOutcome === "interrupted",
+            ),
+          },
+        )
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -478,9 +485,12 @@ export class WorkerPreparation {
           attemptID: attempt.id,
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
-          text: retainedRepair
-            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and hand it back for runtime checks.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Use the task's code-grounded guidance to deliver its Done-when outcome. Commit the result and hand it back for runtime checks. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
+          text:
+            assignment +
+            failureBrief +
+            this.repairWarningBrief(attempt) +
+            personaGuidance +
+            gambits,
         })
         this.receipt(
           effect,

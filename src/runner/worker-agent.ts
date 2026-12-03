@@ -50,3 +50,27 @@ export function matchesAttemptWorkerAgent(
 ): boolean {
   return typeof agent === "string" && attemptWorkerAgent(policy, planBody) === agent
 }
+
+export function workerTaskAssignment(
+  agent: string,
+  taskID: string,
+  workspace: string,
+  repair?: { defect: string; interrupted: boolean } | null,
+) {
+  const task = `task ${taskID} in ${workspace}`
+  const read =
+    "Fetch the task and source bundle with lz-get-task. Preserve useful work in the assigned workspace."
+  const defect = repair
+    ? ` ${repair.interrupted ? "Continue the interrupted repair. " : ""}Reported defect: ${repair.defect}.`
+    : ""
+  switch (agent) {
+    case "auditor":
+      return `Audit ${task}. ${read}${defect} Check the assigned behavior against its contract. Report demonstrated findings with evidence. Commit any in-scope fixes and hand the result back for runtime checks.`
+    case "lazers-verifier":
+      return `Verify ${task} in the running product. ${read}${defect} Exercise the assigned scenarios and report expected and observed behavior with evidence.`
+    case "lazers-implementor":
+      return `${repair ? "Repair" : "Implement"} ${task}. ${read}${defect} Deliver the task's Done-when outcome. Commit the result and hand it back for runtime checks.`
+    default:
+      return `Carry out ${task} as ${agent}. ${read}${defect} Follow your role instructions and return the result required by the task contract.`
+  }
+}

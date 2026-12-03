@@ -855,6 +855,13 @@ test("Auditor dispatch retains its role and selected model and waits for Archite
   expect(requested).toContain("auditor")
   const attempt = f.store.attempts(f.receipt.planID)[0]!
   expect(f.sessions.get(attempt.session_id)!.agent).toBe("auditor")
+  const prompt = f.sessions
+    .get(attempt.session_id)!
+    .messages.find((m) => m.id === attempt.message_id)?.text
+  expect(prompt).toStartWith(`Audit task ${attempt.task_id} in ${attempt.workspace}`)
+  expect(prompt).toContain("Report demonstrated findings with evidence")
+  expect(prompt).not.toContain("lz-report-integration-review")
+
   expect(JSON.parse(attempt.policy)).toMatchObject({ agent: "auditor", model })
   expect(f.store.plan(f.receipt.planID)!.state).toBe("blocked")
   expect(f.store.plan(f.receipt.planID)!.reason).toContain("correct:evidence/never-produced.md")

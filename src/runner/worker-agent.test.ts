@@ -1,3 +1,4 @@
+import { workerTaskAssignment } from "./worker-agent.ts"
 import { expect, test } from "bun:test"
 import { attemptWorkerAgent, matchesAttemptWorkerAgent } from "./worker-agent.ts"
 
@@ -51,5 +52,20 @@ test("malformed policies and explicit invalid selections never fall back", () =>
   for (const policy of invalidPolicies) {
     expect(attemptWorkerAgent(policy, "{}")).toBeUndefined()
     expect(matchesAttemptWorkerAgent("lazers-implementor", policy, "{}")).toBe(false)
+  }
+})
+
+test("a brief follows both the bound role and its repair phase", () => {
+  const repair = { interrupted: true, defect: "Delimiter handling loses the final field" }
+  for (const [agent, action] of [
+    ["auditor", "Audit"],
+    ["lazers-implementor", "Repair"],
+    ["lazers-verifier", "Verify"],
+  ]) {
+    const text = workerTaskAssignment(agent!, "LZ-4", "/task", repair)
+    expect(text).toStartWith(`${action} task LZ-4 in /task`)
+    expect(text).toContain("Continue the interrupted repair")
+    expect(text).toContain(repair.defect)
+    expect(text).toContain("lz-get-task")
   }
 })
