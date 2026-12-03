@@ -314,7 +314,9 @@ test("a missing task owner gets a same-project continuation without foreign pare
   const continuation = f.store.continuation(plan.id)!
   const owner = f.sessions.get(continuation.session_id)!
   expect(result).toMatchObject({ status: "started", state: "running" })
-  expect(nativeInput?.title).toStartWith("ONS · continue ")
+  expect(nativeInput?.title).toBe(
+    `🧭 ${f.store.repository.referenceFor(f.tasks[0]!.id)} · Write a.txt`,
+  )
   expect(nativeInput?.parentID).toBeUndefined()
   expect(nativeInput?.model).toBeUndefined()
   expect(continuation.parent_id).toBeNull()
@@ -1144,7 +1146,7 @@ test("Start rejects stale, foreign and ended work without changing runtime state
   expect(allPlans(f.store)).toHaveLength(1) // the fixture plan only
 })
 
-test("worker sessions are titled with the project code", async () => {
+test("worker sessions are titled with the public reference of their task", async () => {
   const f = fixture({ delayed: true })
   codeProject(f, "ONS")
   const titles: string[] = []
@@ -1156,7 +1158,10 @@ test("worker sessions are titled with the project code", async () => {
   await runPlan(f)
   await f.runtime.tick()
   expect(titles.length).toBeGreaterThan(0)
-  for (const title of titles) expect(title).toStartWith("ONS · ")
+  for (const title of titles)
+    expect(
+      f.tasks.some((task) => title.startsWith(`🛠️ ${f.store.repository.referenceFor(task.id)} · `)),
+    ).toBe(true)
 })
 
 test("F-S4-1 admission and dispatch do not invoke the full project audit", async () => {

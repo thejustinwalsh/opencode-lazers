@@ -178,12 +178,12 @@ export class IntegrationReviewStore {
    */
   needingAdvance() {
     return this.select(
-      `(review.state='running'
+      `(EXISTS (SELECT 1 FROM runner_task_phases a WHERE a.operation_id=review.id AND a.phase IN ('auditAssigned','audit'))
         OR EXISTS (SELECT 1 FROM runner_effects effect
           WHERE effect.plan_id=review.plan_id AND effect.kind='integration-review-worktree'
             AND effect.state IN ('intended','uncertain')
             AND json_extract(effect.payload,'$.reviewID')=review.id)
-        OR (plan.state='cancelled' AND review.state IN ('staged','reported','stopped','rejected'))
+        OR (plan.state='cancelled' AND review.state IN ('running','staged','reported','stopped','rejected'))
         OR (review.state IN ('rejected','superseded')
           AND EXISTS (SELECT 1 FROM delegated_agent_admissions admission
             WHERE admission.kind='native' AND admission.state='queued'

@@ -16,6 +16,10 @@ export function workerAgent(value?: unknown): WorkerAgent {
   return value === undefined ? DEFAULT_WORKER_AGENT : WorkerAgent.parse(value)
 }
 
+export function plannedWorkerAgent(plan: { workerAgent?: string }, node: { workerAgent?: string }) {
+  return workerAgent(node.workerAgent ?? plan.workerAgent)
+}
+
 function readObject(json: string): Record<string, unknown> | undefined {
   try {
     const value: unknown = JSON.parse(json)

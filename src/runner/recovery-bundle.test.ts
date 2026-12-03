@@ -335,19 +335,37 @@ test("a pending bundle is superseded by its replacement instead of piling up", a
   expect(f.sent).toHaveLength(1)
 })
 
-test("the bundle goes to a live Architect even when the plans are owned by an archived session", async () => {
+test("an archived owner gets a bound continuation while another live Architect keeps its own work", async () => {
   const f = fixture()
   f.sessions.set("old-owner", architect("old-owner", true))
   const { planID } = f.plan({ state: "blocked", reason: "Dispatch failed", owner: "old-owner" })
   const a = f.reconciler("scheduler")
   await a.bundles.reconcile(a.fence)
   await a.delivery.deliver(a.fence)
-  // No handover is needed: the live Architect is addressed, and its command adopts the plan.
-  expect(f.sent.map((message) => message.sessionID)).toEqual(["architect-1"])
-  expect(f.store.plan(planID)!.owner).toBe("old-owner")
-  expect(f.store.adoptPlanOwner(planID, "old-owner", "architect-1")).toBe(true)
-  expect(f.store.plan(planID)!.owner).toBe("architect-1")
+  expect(f.sent.map((message) => message.sessionID)).toEqual(["created-1"])
+  expect(f.store.plan(planID)!.owner).toBe("created-1")
   expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeDefined()
+})
+
+test("each Architect receives only its own stale decisions after restart", async () => {
+  const f = fixture()
+  f.sessions.set("second", architect("second"))
+  const first = f.plan({ state: "blocked", reason: "Dispatch failed" })
+  const second = f.plan({ state: "blocked", reason: "Dispatch failed", owner: "second" })
+  const a = f.reconciler("scheduler")
+  await a.bundles.reconcile(a.fence)
+  await a.delivery.deliver(a.fence)
+  expect(f.sent.map((row) => row.sessionID).sort()).toEqual(["architect-1", "second"])
+  for (const notice of f.sent) {
+    const mine = notice.sessionID === "second" ? second : first
+    const other = mine === first ? second : first
+    expect(notice.text).toContain(mine.planID)
+    expect(notice.text).not.toContain(other.planID)
+  }
+  const restarted = f.reconciler("scheduler")
+  await restarted.bundles.reconcile(restarted.fence)
+  await restarted.delivery.deliver(restarted.fence)
+  expect(f.sent).toHaveLength(2)
 })
 
 test("with no live Architect the existing continuation path creates one", async () => {

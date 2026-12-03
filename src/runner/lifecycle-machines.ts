@@ -76,6 +76,86 @@ function defineLifecycle(id: string, initial: string, edges: Record<string, read
   })
 }
 
+// The next action is an XState tag. Admission resolves the planned role. Once
+// assigned, each action uses the operation and native session in the phase row.
+function phase<const A extends string, const T extends string[]>(action: A, ...next: T) {
+  return { action, next }
+}
+
+const taskPhases = {
+  available: phase(
+    "admitWorker",
+    "assigned",
+    "auditAssigned",
+    "auditWaiting",
+    "settling",
+    "combinedChecks",
+    "implementation",
+    "checks",
+    "audit",
+    "verification",
+    "cleanup",
+    "decision",
+  ),
+  assigned: phase("promptWorker", "implementation", "checks", "available"),
+  auditWaiting: phase(
+    "askArchitect",
+    "auditAssigned",
+    "audit",
+    "settling",
+    "available",
+    "retiring",
+  ),
+  auditAssigned: phase(
+    "promptAuditor",
+    "auditWaiting",
+    "audit",
+    "settling",
+    "decision",
+    "retiring",
+    "available",
+  ),
+  implementation: phase("observeWorker", "assigned", "checks", "verification", "available"),
+  checks: phase("runChecks", "assigned", "implementation", "verification", "available"),
+  combinedChecks: phase("runCombinedChecks", "available"),
+  retiring: phase("retireReview", "available"),
+  verification: phase("verifyRetained", "available"),
+  audit: phase("observeAuditor", "auditWaiting", "retiring", "settling", "decision", "available"),
+  settling: phase("settleReview", "auditWaiting", "retiring", "decision", "available", "audit"),
+  decision: phase(
+    "askArchitect",
+    "combinedChecks",
+    "assigned",
+    "auditAssigned",
+    "auditWaiting",
+    "settling",
+    "implementation",
+    "checks",
+    "audit",
+    "verification",
+    "cleanup",
+    "available",
+  ),
+  cleanup: phase("cleanWorkspace", "available"),
+} as const
+
+export type TaskPhase = keyof typeof taskPhases
+
+export function taskPhaseAction(state: TaskPhase | undefined) {
+  return state && taskPhases[state].action
+}
+
+const taskPhaseMachine = createMachine({
+  id: "lazers-task-phase",
+  initial: "available",
+  states: Object.fromEntries(
+    Object.entries(taskPhases).map(([state, { action, next }]) => [
+      state,
+      { tags: action, on: Object.fromEntries([state, ...next].map((target) => [target, target])) },
+    ]),
+  ),
+})
+
 /**
  * A notice is queued until the Architect session's inbox holds it, then delivered.
  * A queued notice replaced by a newer outcome for the same plan, or one retired
@@ -267,45 +347,7 @@ export const lifecycleMachines = {
       complete: { type: "final" },
     },
   }),
-  taskPhase: defineLifecycle("lazers-task-phase", "available", {
-    available: [
-      "assigned",
-      "auditAssigned",
-      "auditWaiting",
-      "settling",
-      "combinedChecks",
-      "implementation",
-      "checks",
-      "audit",
-      "verification",
-      "cleanup",
-      "decision",
-    ],
-    assigned: ["implementation", "checks", "available"],
-    auditWaiting: ["auditAssigned", "audit", "settling", "available", "retiring"],
-    auditAssigned: ["auditWaiting", "audit", "settling", "decision", "retiring", "available"],
-    implementation: ["assigned", "checks", "verification", "available"],
-    checks: ["assigned", "implementation", "verification", "available"],
-    combinedChecks: ["available"],
-    retiring: ["available"],
-    verification: ["available"],
-    audit: ["auditWaiting", "retiring", "settling", "decision", "available"],
-    settling: ["auditWaiting", "retiring", "decision", "available", "audit"],
-    decision: [
-      "combinedChecks",
-      "assigned",
-      "auditAssigned",
-      "auditWaiting",
-      "settling",
-      "implementation",
-      "checks",
-      "audit",
-      "verification",
-      "cleanup",
-      "available",
-    ],
-    cleanup: ["available"],
-  }),
+  taskPhase: taskPhaseMachine,
   dispatch: dispatchControlMachine,
   source: architectSourceMachine,
   contact: architectContactMachine,

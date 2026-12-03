@@ -1,6 +1,7 @@
+import { taskPhaseAction } from "./lifecycle-machines.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { reviewTurnUnsettled } from "./integration-review/execution.ts"
-import { taskPhase, phaseOwnsNextAction } from "./task-phase.ts"
+import { taskPhase, phaseOwnsNextAction, queueWaitHasPhaseOwner } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
@@ -230,19 +231,35 @@ export class OutcomeDelivery {
    * replaces an earlier one; handoffs, queue reviews and holds are decisions
    * that a later outcome does not answer, so they stay.
    */
-  private obsoleteReviewReminder(plan: PlanRow, payload: Record<string, unknown>) {
+  private obsoleteReviewReminder(
+    plan: PlanRow,
+    payload: Record<string, unknown>,
+    recipient: string,
+  ) {
     const { store } = this.runtime
     if (payload.status === "recovery-bundle" && Array.isArray(payload.items))
       return payload.items.some((item) => {
-        if (item.kind !== "accepted-unintegrated" && item.kind !== "cleanup-blocked") return false
+        if (typeof item.planID !== "string") return false
         const current = store.plan(item.planID)
-        return current && phaseOwnsNextAction(store, current)
+        return (
+          !current ||
+          current.owner !== recipient ||
+          phaseOwnsNextAction(store, current, item.taskID ?? undefined)
+        )
       })
+    if (payload.status === HEALTH_CHECK_STATUS && typeof payload.taskID === "string")
+      return phaseOwnsNextAction(store, plan, payload.taskID)
     if (payload.status === "queue-review" && Array.isArray(payload.waiting))
       return payload.waiting.some((wait) => {
         const current = store.plan(wait.planID)
-        return current && phaseOwnsNextAction(store, current)
+        return (
+          current &&
+          (queueWaitHasPhaseOwner(store, wait) ||
+            (wait.state !== "running" && phaseOwnsNextAction(store, current)))
+        )
       })
+    if (payload.status === "blocked" && plan.state === "blocked" && plan.wait_context)
+      return phaseOwnsNextAction(store, plan)
     if (!["task-accepted", "accepted", "cleanup-blocked"].includes(String(payload.status)))
       return false
     return phaseOwnsNextAction(
@@ -261,7 +278,7 @@ export class OutcomeDelivery {
       } catch {
         continue
       }
-      if (this.obsoleteReviewReminder(plan, older)) {
+      if (this.obsoleteReviewReminder(plan, older, message.session_id)) {
         this.outcomeState(
           message,
           "superseded",
@@ -580,7 +597,7 @@ export class OutcomeDelivery {
           const plan = this.runtime.store.plan(row.plan_id)
           return (
             !plan ||
-            this.obsoleteReviewReminder(plan, payload) ||
+            this.obsoleteReviewReminder(plan, payload, sessionID) ||
             (payload.status === "integration-review" && !this.reviewDecisionBound(row, sessionID))
           )
         })
@@ -730,7 +747,11 @@ export class OutcomeDelivery {
           continue
         }
         const decisionPhase = review.state === "stopped" ? "auditWaiting" : "decision"
-        if (assignments.some((a) => a?.phase !== decisionPhase)) {
+        if (
+          assignments.some(
+            (a) => taskPhaseAction(a?.phase) !== "askArchitect" || a?.phase !== decisionPhase,
+          )
+        ) {
           batch.retry = true
           continue
         }

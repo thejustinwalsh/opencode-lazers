@@ -783,7 +783,7 @@ export class TaskRuntime {
       modelMappingResolver: this.modelMappingResolver,
       fallowReviewEnabled: this.fallowReviewEnabled,
       fallowGate: () => this.fallowGate(),
-      prepareWorker: (...args) => this.workerPreparation.prepareWorker(...args),
+      advanceAttempt: (...args) => this.attemptAdvance.advanceAttempt(...args),
       startupRecoveryAuthorization: (...args) =>
         this.startupSettlement.startupRecoveryAuthorization(...args),
       startupRecoveryAuthorityCurrent: (...args) =>

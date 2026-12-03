@@ -1,21 +1,8 @@
 import type { Database } from "bun:sqlite"
-import { lifecycleTransition } from "./lifecycle-machines.ts"
-import type { RunnerStore } from "./store.ts"
+import { lifecycleTransition, type TaskPhase } from "./lifecycle-machines.ts"
+import type { AttemptRow, RunnerStore } from "./store.ts"
 
-export type TaskPhase =
-  | "available"
-  | "assigned"
-  | "auditAssigned"
-  | "auditWaiting"
-  | "implementation"
-  | "checks"
-  | "verification"
-  | "combinedChecks"
-  | "retiring"
-  | "audit"
-  | "settling"
-  | "decision"
-  | "cleanup"
+export type { TaskPhase } from "./lifecycle-machines.ts"
 type Assignment = {
   task_id: string
   plan_id: string
@@ -29,6 +16,25 @@ export function taskPhase(db: Database, taskID: string) {
       "SELECT task_id,plan_id,phase,operation_id,session_id FROM runner_task_phases WHERE task_id=?",
     )
     .get(taskID)
+}
+
+/** A native worker or a runtime check can advance only its own current assignment.
+ * A takeover's synthetic attempt session resolves to its Architect in the phase row. */
+export function attemptPhase(store: RunnerStore, attempt: AttemptRow) {
+  const assignment = store.read((db) => taskPhase(db, attempt.task_id))
+  if (assignment?.operation_id !== attempt.id || assignment.plan_id !== attempt.plan_id) return
+  if (
+    assignment.session_id !== attempt.session_id &&
+    !store.read((db) =>
+      db
+        .query(
+          "SELECT 1 FROM runner_takeovers WHERE 'lazers-takeover:' || id=? AND task_id=? AND architect_session_id=?",
+        )
+        .get(attempt.session_id, attempt.task_id, assignment.session_id),
+    )
+  )
+    return
+  return assignment.phase
 }
 
 /** A claim and the operation it admits are committed by the caller in one SQLite transaction. */
@@ -61,12 +67,26 @@ export function releaseTaskPhase(db: Database, operation: string) {
   ).run(operation)
 }
 
-/** An accepted candidate with an active assignment already has a next action and recipient. */
+/** True when a phase already owns the work this generic reminder would ask about. */
 export function phaseOwnsNextAction(
   store: RunnerStore,
   plan: { id: string; state: string },
   taskID?: string,
 ) {
+  if (
+    plan.state === "blocked" &&
+    store.read((db) =>
+      db
+        .query(
+          `SELECT 1 FROM runner_plans p JOIN runner_task_phases a ON a.plan_id=p.id
+      AND a.operation_id=json_extract(p.wait_context,'$.attemptID')
+     WHERE p.id=? AND json_extract(p.wait_context,'$.kind')='worker-background'
+       AND a.phase='implementation' AND (?2 IS NULL OR a.task_id=?2)`,
+        )
+        .get(plan.id, taskID ?? null),
+    )
+  )
+    return true
   if (plan.state === "cleanup-blocked" && !taskID) {
     // Cleanup can have independent human-actionable blockers beside a draining
     // Auditor. Every pending removal must agree before suppressing a plan wake.
@@ -82,6 +102,23 @@ export function phaseOwnsNextAction(
       ),
     )
   }
+  // A managed worker keeps its turn between native requests. A quiet session
+  // and an expired timer cannot make its task eligible for an Architect wake.
+  if (
+    plan.state === "running" &&
+    store.read((db) =>
+      db
+        .query(
+          `SELECT 1 FROM runner_task_phases a LEFT JOIN runner_attempts w ON w.id=a.operation_id
+     WHERE a.plan_id=?1 AND (?2 IS NULL OR a.task_id=?2)
+       AND (a.phase IN ('auditAssigned','audit','settling','retiring','verification','combinedChecks')
+         OR (a.phase IN ('assigned','implementation','checks') AND json_extract(w.policy,'$.completionTool') IS NOT NULL))
+     LIMIT 1`,
+        )
+        .get(plan.id, taskID ?? null),
+    )
+  )
+    return true
   if (!taskID && !["accepted", "cleanup-blocked"].includes(plan.state)) return false
   return store.read((db) => {
     const assignment = db
@@ -104,6 +141,25 @@ export function phaseOwnsNextAction(
         .get(plan.id),
     )
   })
+}
+
+/** Reservations and dependencies already have a scheduler wake when their holder settles. */
+export function queueWaitHasPhaseOwner(
+  store: RunnerStore,
+  wait: { state?: string; reservationTaskIDs?: string[]; prerequisitePlanIDs?: string[] },
+) {
+  if (wait.state) return false // an explicit takeover or queue decision
+  return (
+    (wait.reservationTaskIDs ?? []).some((id) => {
+      const holder = store.read((db) => taskPhase(db, id))
+      const plan = holder && store.planStatus(holder.plan_id)
+      return plan && phaseOwnsNextAction(store, plan, id)
+    }) ||
+    (wait.prerequisitePlanIDs ?? []).some((id) => {
+      const plan = store.planStatus(id)
+      return plan && phaseOwnsNextAction(store, plan)
+    })
+  )
 }
 
 /** Only review operations waiting on native settlement are visited by the scheduler. */

@@ -223,7 +223,7 @@ export type CommandContext = {
   caller: string
   baseVersion: number
   continuedOwner: string | undefined
-  configuredWorker: ModelPolicy | undefined
+  configuredWorkers: ReadonlyMap<string, ModelPolicy | undefined>
   ownerSession: HostSession | null | undefined
   preflight: {
     bases: Map<string, BaseReach>

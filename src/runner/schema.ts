@@ -113,6 +113,9 @@ const StrictPlanInput = z
         z.strictObject({
           taskID: z.uuid(),
           revision: z.literal(1),
+          workerAgent: WorkerAgent.optional().describe(
+            "Native agent for this task. Overrides the plan workerAgent.",
+          ),
           persona: TaskPersonaSchema.optional().describe(
             "Optional model-independent worker guidance for this task.",
           ),

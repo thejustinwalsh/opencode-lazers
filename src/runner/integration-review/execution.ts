@@ -1,3 +1,4 @@
+import { taskPhaseAction } from "../lifecycle-machines.ts"
 import { taskSessionTitle } from "../session-title.ts"
 import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
 import { nativeSessionHasActivity } from "../host.ts"
@@ -422,20 +423,25 @@ export class IntegrationReviewExecution {
       )
   }
 
+  private ownsAuditorTurn(review: IntegrationReviewRecord, forPrompt = false) {
+    if (forPrompt && this.reviews.get(review.id)?.promptID !== review.promptID) return false
+    return this.store.read((db) =>
+      review.taskIDs.every((id) => {
+        const assignment = taskPhase(db, id)
+        const action = taskPhaseAction(assignment?.phase)
+        return (
+          assignment?.operation_id === review.id &&
+          assignment.session_id === review.sessionID &&
+          (action === "promptAuditor" || (!forPrompt && action === "observeAuditor"))
+        )
+      }),
+    )
+  }
+
   private async advance(review: IntegrationReviewRecord, fence: number) {
     if (review.state !== "running") return this.settle(review, fence)
     if (this.store.plan(review.planID)?.state === "cancelled") return this.settle(review, fence)
-    if (
-      !this.store.read((db) =>
-        review.taskIDs.every((id) => {
-          const owner = taskPhase(db, id)
-          return (
-            owner?.operation_id === review.id && ["auditAssigned", "audit"].includes(owner.phase)
-          )
-        }),
-      )
-    )
-      return
+    if (!this.ownsAuditorTurn(review)) return
     const prepared = await this.ensureWorktree(review, fence)
     if (!prepared?.sessionID || !prepared.promptID) return
     const session = await this.core.host.session(prepared.sessionID, { messages: true })
@@ -447,6 +453,12 @@ export class IntegrationReviewExecution {
     if (session && reviewTurnUnsettled(prepared, session)) return
     if (seen)
       return this.stop(prepared, "The Auditor's turn ended without a report for this round", fence)
+    if (prepared.promptSent)
+      return this.stop(
+        prepared,
+        "The settled Auditor session no longer contains its assigned input",
+        fence,
+      )
     // Nothing shows this round's prompt: send it. The host admits one prompt ID once.
     const slot = await this.admitSlot(prepared, Boolean(session))
     if (slot) await this.send(prepared, session, slot, fence)
@@ -555,6 +567,7 @@ export class IntegrationReviewExecution {
     try {
       if (!host.createIntegrationReview || !host.promptIntegrationReview)
         throw new Error("The native host cannot run a registered Auditor review session")
+      if (!this.ownsAuditorTurn(review, true)) return
       if (!session)
         await host.createIntegrationReview({
           id,
@@ -566,6 +579,7 @@ export class IntegrationReviewExecution {
         })
       // A slot lost to a restart is requested again on the next tick.
       if (!(await this.deps.capacity.bindNativeChild(slot, id))) return
+      if (!this.ownsAuditorTurn(review, true)) return
       await host.promptIntegrationReview({
         sessionID: id,
         id: review.promptID!,

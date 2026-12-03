@@ -212,6 +212,7 @@ export class PlanTasker {
       nodes: body.tasks.map((draft) => ({
         taskID: taskID(draft.draftID),
         revision: 1 as const,
+        ...(draft.workerAgent ? { workerAgent: draft.workerAgent } : {}),
         ...(draft.persona ? { persona: draft.persona } : {}),
       })),
       dependencies: body.tasks.flatMap((draft) =>

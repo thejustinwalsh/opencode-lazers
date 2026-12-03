@@ -59,16 +59,17 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: "call-native-submit-plan",
-            input: codeModeCall(
-              PLAN_TOOL,
-              nativePlanInput({
+            input: codeModeCall(PLAN_TOOL, {
+              workerAgent: "auditor",
+              ...nativePlanInput({
                 requestID: "native-provider-loop-plan",
                 title: "Native provider-loop scheduling",
                 objective: "Dispatch and verify the real native worker execution",
                 taskIDs: [taskID],
                 verificationID: "plan-worktree",
               }),
-            ),
+              nodes: [{ taskID, revision: 1, workerAgent: "lazers-implementor" }],
+            }),
           }
         }
         return { kind: "text", text: "The plan was admitted to the native scheduler." }

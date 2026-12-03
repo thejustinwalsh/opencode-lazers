@@ -1,7 +1,9 @@
 import { completionTool } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
-import { isWorkerAgent, workerAgent } from "./worker-agent.ts"
+import { taskPhaseAction } from "./lifecycle-machines.ts"
+import { attemptPhase, taskPhase } from "./task-phase.ts"
+import { isWorkerAgent, plannedWorkerAgent } from "./worker-agent.ts"
 import type { WorkerAgent } from "./worker-agent.ts"
 import {
   evaluatePrerequisiteIntegration,
@@ -52,7 +54,7 @@ export type DispatchDeps = {
   modelMappingResolver: ModelMappingResolver
   fallowReviewEnabled: boolean
   fallowGate: () => ReturnType<typeof fallowConfigGate>
-  prepareWorker: (plan: PlanRow, attempt: AttemptRow, fence: number) => Promise<void>
+  advanceAttempt: (plan: PlanRow, attempt: AttemptRow, fence: number) => Promise<void>
   startupRecoveryAuthorization: JournalDeps["startupRecoveryAuthorization"]
   startupRecoveryAuthorityCurrent: JournalDeps["startupRecoveryAuthorityCurrent"]
   journal: {
@@ -73,7 +75,7 @@ export class Dispatch {
   private readonly modelMappingResolver: ModelMappingResolver
   private readonly fallowReviewEnabled: boolean
   private readonly fallowGate: DispatchDeps["fallowGate"]
-  private readonly prepareWorker: DispatchDeps["prepareWorker"]
+  private readonly advanceAttempt: DispatchDeps["advanceAttempt"]
   private readonly startupRecoveryAuthorization: DispatchDeps["startupRecoveryAuthorization"]
   private readonly startupRecoveryAuthorityCurrent: DispatchDeps["startupRecoveryAuthorityCurrent"]
   private readonly hold: RuntimeJournal["hold"]
@@ -89,7 +91,7 @@ export class Dispatch {
     this.modelMappingResolver = deps.modelMappingResolver
     this.fallowReviewEnabled = deps.fallowReviewEnabled
     this.fallowGate = () => deps.fallowGate()
-    this.prepareWorker = (...args) => deps.prepareWorker(...args)
+    this.advanceAttempt = (...args) => deps.advanceAttempt(...args)
     this.startupRecoveryAuthorization = (...args) => deps.startupRecoveryAuthorization(...args)
     this.startupRecoveryAuthorityCurrent = (...args) =>
       deps.startupRecoveryAuthorityCurrent(...args)
@@ -488,6 +490,7 @@ export class Dispatch {
         this.store.effectiveDispatchPause(plan.id) !== undefined ||
         current.revision !== plan.revision ||
         current.body !== plan.body ||
+        taskPhaseAction(taskPhase(db, node.task_id)?.phase) !== "admitWorker" ||
         currentNode?.state !== node.state
       )
         return "stale" as const
@@ -539,7 +542,7 @@ export class Dispatch {
     )
       return "admitted"
     if (this.isAdmissionOwner(plan.id, admissionOwner))
-      await this.prepareWorker(plan, attempt, fence)
+      await this.advanceAttempt(plan, attempt, fence)
     return "admitted"
   }
 
@@ -616,6 +619,9 @@ export class Dispatch {
     if (
       plan?.state !== "running" ||
       currentAttempt?.state !== "preparing" ||
+      currentAttempt.message_id !== attempt.message_id ||
+      currentAttempt.session_id !== attempt.session_id ||
+      attemptPhase(this.store, currentAttempt) !== "assigned" ||
       !this.preparationAllowed(currentAttempt)
     ) {
       if (currentAttempt)
@@ -806,9 +812,10 @@ export class Dispatch {
     taskID: string,
     input: PlanInput,
   ): Promise<WorkerDispatchRoute | undefined> {
-    const selectedAgent = workerAgent(input.workerAgent)
+    const node = input.nodes.find((candidate) => candidate.taskID === taskID)!
+    const selectedAgent = plannedWorkerAgent(input, node)
     if (!(await this.selectedAgentAvailable(plan, selectedAgent))) return undefined
-    const persona = input.nodes.find((candidate) => candidate.taskID === taskID)?.persona
+    const persona = node.persona
     const configuredAgent = await this.currentAgentRoute(plan, selectedAgent, input.workerModel)
     if (configuredAgent === undefined) return undefined
     const routeDecision = this.workerRouteDecision(

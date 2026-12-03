@@ -5,6 +5,23 @@ It contains the existing task, dispatch-control, project/global dispatch-pause a
 the persisted runner lifecycle machines below. State values remain compatible
 with existing records. No task snapshots or attempt history are replaced.
 
+## Task phase dispatch
+
+Each state in the XState task phase machine labels its next action with a tag. The scheduler reads the persisted phase and its operation on initial dispatch and after restart. The worker's attempt holds its frozen agent, native input and worktree. Each row below names what causes the next scheduler pass to make progress.
+
+| Phase                                       | Next action                                                                                                       | Wake                                                                                 |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `available`                                 | Admit an eligible queued task. Use its node's `workerAgent`, then the plan default, then Implementor.             | Dependency settlement, capacity release, resume or startup                           |
+| `assigned`                                  | Place the bound worker and admit its reserved input once.                                                         | Capacity, placement, native acknowledgement or reconciliation                        |
+| `implementation`                            | Observe the assigned worker, including an Auditor or project agent. A takeover observes its bound Architect.      | Native settlement, outstanding approvals or background completion, or reconciliation |
+| `checks`                                    | Runtime verifies the candidate after the worker hands back the turn. An actionable failure returns to `assigned`. | Check receipt, feedback, or startup                                                  |
+| `auditAssigned`, `audit`                    | Prepare the managed integration Auditor and observe its round.                                                    | Capacity, report, native settlement or reconciliation                                |
+| `settling`, `retiring`                      | Observe the exact review session until its turn and background work settle.                                       | Native activity or reconciliation                                                    |
+| `auditWaiting`, `decision`                  | Address the recorded Architect for review recovery or landing.                                                    | Durable review notice and Architect command                                          |
+| `verification`, `combinedChecks`, `cleanup` | Advance the operation holding the task. Retained verification releases or restores its prior assignment.          | Check or cleanup settlement, changed resource facts or explicit recovery             |
+
+New managed worker sessions have no native parent. LAZERS delivers the next turn through the task assignment. Existing native sessions keep their topology and completion contract across upgrade. A plan-wide hold with an actionable decision still uses its recorded plan Architect. Automatic worker-account requests and hour-based Architect notices drain for workers admitted under the legacy contract.
+
 ## Managed task completion
 
 A dispatched native task freezes its role's tool in the attempt policy. The `completion` XState machine joins two facts for one assignment and one native input. The host supplies the assistant message ID for the tool call. The runtime resolves it within that input's actual message range. Each result row preserves the agent's authored evidence and self-evaluation.

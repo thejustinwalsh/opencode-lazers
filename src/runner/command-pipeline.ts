@@ -13,7 +13,7 @@ import type {
   RetainedRepairSeed,
   RetainedVerificationSeed,
 } from "./runtime-helpers.ts"
-import { workerAgent } from "./worker-agent.ts"
+import { plannedWorkerAgent } from "./worker-agent.ts"
 import { changePlanModel } from "./plan-model-change.ts"
 import {
   baseReachable,
@@ -29,7 +29,7 @@ import {
 import { localTargetRef, resolveLocalTargetHead } from "./integration/target-ref.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import type { HostSession } from "./host.ts"
-import { CommandInput } from "./schema.ts"
+import { CommandInput, PlanInput, type ModelPolicy } from "./schema.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import {
   PlanMovedDuringCommand,
@@ -304,10 +304,18 @@ export class CommandPipeline {
     // Only moving an attempt into the shared home reads that home's checkout as its source.
     if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)
     let continuedOwner: string | undefined
-    const configuredWorker =
-      command.action === "run" && !JSON.parse(old.body).workerModel
-        ? await this.host.workerModel?.(workerAgent(JSON.parse(old.body).workerAgent))
-        : undefined
+    const configuredWorkers = new Map<string, ModelPolicy | undefined>()
+    if (command.action === "run") {
+      const proposal = PlanInput.parse(JSON.parse(old.body))
+      if (!proposal.workerModel) {
+        const agents = new Set(proposal.nodes.map((node) => plannedWorkerAgent(proposal, node)))
+        await Promise.all(
+          Array.from(agents, async (agent) => {
+            configuredWorkers.set(agent, await this.host.workerModel?.(agent))
+          }),
+        )
+      }
+    }
     let ownerSession = await this.commandOwnerSession(command, old)
     // Integration and baseline proofs run before the transaction (they read Git
     // asynchronously) and are consumed, never recomputed, inside it.
@@ -364,7 +372,7 @@ export class CommandPipeline {
       caller,
       baseVersion,
       continuedOwner,
-      configuredWorker,
+      configuredWorkers,
       ownerSession,
       preflight,
       terminalContinuation: resumption?.terminalContinuation,

@@ -297,7 +297,7 @@ test("stale attempts of blocked plans and accepted nodes stop holding dispatch r
   }
 })
 
-test("reopening verification reruns only the interrupted check", async () => {
+test("reopening the checks phase after its worker disappears reruns only the interrupted check", async () => {
   const invocationDirectory = mkdtempSync(join(tmpdir(), "lazers-check-reuse-"))
   const beforeInvocations = join(invocationDirectory, "before.log")
   const contentInvocations = join(invocationDirectory, "content.log")
@@ -337,6 +337,7 @@ test("reopening verification reruns only the interrupted check", async () => {
   )
   await waitForPath(join(f.root, "check-started"), 3_000)
   await f.runtime.stop()
+  f.sessions.delete(attempt.session_id)
 
   const reopened = reopenRuntime(f, {
     inactivityTimeoutMs: 15_000,

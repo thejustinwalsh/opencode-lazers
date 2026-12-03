@@ -10,7 +10,9 @@ The session-title change in PR 14 only runs at native session creation. A task t
 
 During restart testing, OpenCode interrupted an active turn and delivered a new synthetic input marked `notice: restart`. The original result remained in SQLite. The replacement turn reported for itself before checks ran. A separate interrupted worker omitted the completion call on return and received exactly one request to submit it. The same worker, attempt and worktree continued. Two-Architect review exercised the same restart boundary.
 
-**Next on durable task state.** Consolidate phase selection, role dispatch and recovery behind the task's current assignment. Migrate Architect planning and landing, then connect structured results to the shared Jev progression and the durable task brief. Task-owned targets, PR Watch, stack landing and project-local learning follow their dependency edges below. Scoped check selection and bounded Fallow can proceed independently of the role migration.
+**Phase dispatch above PR 17.** A plan node can name its worker agent. The admitted attempt freezes that selection. Initial dispatch and restart both read the exclusive task phase before sending input, observing the worker or running checks. Integration review selects runnable Auditor assignments from the same table. Recovery groups decisions by their bound Architect. See the [phase dispatch and wake table](runtime-state-machines.md#task-phase-dispatch).
+
+**Next on durable task state.** Migrate Architect planning and landing, then connect structured results to the shared Jev progression and the durable task brief. Task-owned targets, PR Watch, stack landing and project-local learning follow their dependency edges below. Scoped check selection and bounded Fallow can proceed independently of the role migration.
 
 ## Delivery graph
 
@@ -24,8 +26,9 @@ flowchart TD
   B --> C[Scoped verification and reuse]
   A --> F[Bounded WASM Fallow]
   B --> D[Worker completion and exact settlement]
-  D --> E[Role completion and Jev]
-  D --> M[Durable task brief]
+  D --> Q[Task phase dispatch and recovery]
+  Q --> E[Role completion and Jev]
+  Q --> M[Durable task brief]
   A --> T[Task target and dependencies]
   A --> H[Host setup and doctor]
   T --> P[Publish reviewed commit]

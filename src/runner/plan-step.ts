@@ -5,6 +5,8 @@ import {
   errorText,
   isRerunnableEffect,
 } from "./runtime-helpers.ts"
+import { taskPhaseAction } from "./lifecycle-machines.ts"
+import { attemptPhase, taskPhase, phaseOwnsNextAction } from "./task-phase.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { checkResourcesSettled } from "./artifacts.ts"
 import { PlanInput } from "./schema.ts"
@@ -438,10 +440,12 @@ export class PlanStep {
       )
       return
     }
-    // Routing always reaches a live Architect: the owner is advisory, so a
-    // missing or archived one is replaced before any branch can return early.
-    const owner = await this.timed("step:host.session", () => this.host.session(plan!.owner))
-    if (!this.validArchitect(owner) && !contactPaused) {
+    // An active phase can finish without creating an Architect just to observe it.
+    const phaseOwned = phaseOwnsNextAction(this.store, plan)
+    const owner = phaseOwned
+      ? undefined
+      : await this.timed("step:host.session", () => this.host.session(plan!.owner))
+    if (!phaseOwned && !this.validArchitect(owner) && !contactPaused) {
       this.recordArchitectRoute(plan, this.architectRoute(owner), owner)
       await this.timed("step:ensureArchitectOwner", () => this.ensureArchitectOwner(plan!, owner))
       plan = this.store.plan(plan.id)!
@@ -510,10 +514,14 @@ export class PlanStep {
     }
     plan = this.store.plan(plan.id)!
     const heldByTakeover = this.takeovers.heldAttempts(plan.id)
-    const active = this.store
-      .attempts(plan.id)
-      .filter((a) => ["preparing", "running", "verifying"].includes(a.state))
-      .filter((a) => !heldByTakeover.has(a.id))
+    const active = this.store.nodes(plan.id).flatMap((node) => {
+      const attempt = this.store.currentTaskAttempt(initialPlan.id, node.task_id)
+      return attempt &&
+        ["preparing", "running", "verifying"].includes(attempt.state) &&
+        !heldByTakeover.has(attempt.id)
+        ? [attempt]
+        : []
+    })
     if (active.length) {
       await Promise.all(
         active.map((attempt) => {
@@ -522,9 +530,11 @@ export class PlanStep {
             return this.timed("step:cancelTaskAttempt", () =>
               this.cancelTaskAttempt(this.store.plan(plan!.id)!, attempt, fence),
             )
+          const phase = attemptPhase(this.store, attempt)
+          if (phase !== "assigned" && phase !== "implementation" && phase !== "checks") return
           // The Architect works its own attempt; it is verified once submitted.
           if (isTakeoverAttempt(attempt.policy)) {
-            if (attempt.state !== "verifying")
+            if (phase !== "checks")
               return this.timed("step:takeoverLiveness", () =>
                 this.holdAbandonedTakeover(this.store.plan(plan!.id)!, attempt),
               )
@@ -655,6 +665,7 @@ export class PlanStep {
     // A project or global pause holds new dispatch whatever the plan's own pause says.
     const held = this.store.effectiveDispatchPause(plan.id)
     const ready: NodeRow[] = []
+    const phaseReservations: string[] = []
     for (const node of nodes) {
       if (
         held ||
@@ -662,6 +673,13 @@ export class PlanStep {
         this.store.execution(node.task_id)!.waitingOn.length > 0
       )
         continue
+      if (
+        this.store.read((db) => taskPhaseAction(taskPhase(db, node.task_id)?.phase)) !==
+        "admitWorker"
+      ) {
+        phaseReservations.push(node.task_id)
+        continue
+      }
       const prerequisites = this.taskDependencyIDs(input, node)
       if (
         prerequisites.length === 0 ||
@@ -694,7 +712,7 @@ export class PlanStep {
         nodes: planWorkNodes(this.store, plan.id),
         selected: selected.length,
         outstanding: outstanding.length,
-        reservations: selection.holds.size,
+        reservations: selection.holds.size + phaseReservations.length,
         paused: Boolean(held),
       },
       plan.state,
@@ -753,7 +771,7 @@ export class PlanStep {
         outstanding: this.store
           .attempts(plan.id)
           .filter((a) => ["preparing", "running", "verifying"].includes(a.state)).length,
-        reservations: selection.holds.size,
+        reservations: selection.holds.size + phaseReservations.length,
         paused: Boolean(this.store.effectiveDispatchPause(plan.id)),
       },
       current.state,
@@ -769,7 +787,9 @@ export class PlanStep {
           planID: plan.id,
           // Its Architect is asked whatever unrelated workers are doing.
           ...(takenOver ? { state: plan.state } : {}),
-          reservationTaskIDs: [...new Set(outstanding.map((attempt) => attempt.task_id))].sort(),
+          reservationTaskIDs: [
+            ...new Set([...phaseReservations, ...outstanding.map((attempt) => attempt.task_id)]),
+          ].sort(),
         }
       return
     }
@@ -797,7 +817,10 @@ export class PlanStep {
       const reservationTaskIDs = [...selection.holds.values()].flatMap(
         (hold) => hold.reservationTaskIDs,
       )
-      return { planID: plan.id, reservationTaskIDs: [...new Set(reservationTaskIDs)].sort() }
+      return {
+        planID: plan.id,
+        reservationTaskIDs: [...new Set([...phaseReservations, ...reservationTaskIDs])].sort(),
+      }
     }
     if (decision.kind === "wait" && decision.wake === "queue-review")
       return { planID: plan.id, state: plan.state }

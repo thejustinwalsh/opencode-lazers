@@ -105,10 +105,11 @@ export class WorkerAccounts {
       const attempt = store.read((db) =>
         db
           .query<RunningAttempt, [string, string]>(
-            `SELECT a.id,a.plan_id,a.task_id,a.session_id,a.policy FROM runner_attempts a
+            `SELECT a.id,a.plan_id,a.task_id,a.session_id,a.policy FROM runner_task_phases phase
+               JOIN runner_attempts a ON a.id=phase.operation_id AND a.session_id=phase.session_id
                JOIN runner_plans p ON p.id=a.plan_id
-              WHERE a.task_id=? AND p.project_directory=? AND p.state='running' AND a.state='running'
-              ORDER BY a.started_at DESC,a.number DESC LIMIT 1`,
+              WHERE phase.task_id=? AND phase.phase='implementation' AND p.project_directory=? AND p.state='running'
+                AND json_extract(a.policy,'$.completionTool') IS NULL`,
           )
           .get(taskID, this.project),
       )

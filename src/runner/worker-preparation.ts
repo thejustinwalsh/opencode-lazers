@@ -1,3 +1,4 @@
+import { attemptPhase } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { workerAgent, workerTaskAssignment } from "./worker-agent.ts"
@@ -155,6 +156,7 @@ export class WorkerPreparation {
     return (
       this.store.plan(plan.id)?.state === "running" &&
       current?.id === attempt.id &&
+      attemptPhase(this.store, current) === "assigned" &&
       current.state === "preparing" &&
       current.session_id === attempt.session_id &&
       current.workspace === attempt.workspace &&
@@ -280,7 +282,12 @@ export class WorkerPreparation {
 
   async prepareWorker(plan: PlanRow, attempt: AttemptRow, fence: number) {
     const admissionPlan = this.store.plan(plan.id)
-    if (!admissionPlan || admissionPlan.state !== "running") return
+    if (
+      !admissionPlan ||
+      admissionPlan.state !== "running" ||
+      attemptPhase(this.store, attempt) !== "assigned"
+    )
+      return
     if (!(await this.startupWorkspaceReady(admissionPlan, attempt, fence))) return
     if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
     const retainedRepair = this.retainedRepairForAttempt(attempt)
@@ -312,6 +319,7 @@ export class WorkerPreparation {
       !existing.some((e) => e.attempt_id === attempt.id && e.kind === "session")
     ) {
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
+      if (!this.placementCurrent(plan, attempt)) return
       const effect = this.effect(
         plan.id,
         attempt.task_id,
@@ -323,7 +331,8 @@ export class WorkerPreparation {
       try {
         await this.host.create({
           id: attempt.session_id,
-          parentID: plan.owner,
+          // Managed completion is delivered by the task phase. Native children also notify their parent.
+          ...(JSON.parse(attempt.policy).completionTool ? {} : { parentID: plan.owner }),
           agent: workerAgent(JSON.parse(attempt.policy).agent),
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
@@ -444,7 +453,8 @@ export class WorkerPreparation {
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!(await this.preparePromptScope(plan, attempt, retainedRepair, fence))) return
       // An amendment may have superseded the delivered entry during any of the awaits above.
-      if (!scopeInstructionConfirmed(this.core, attempt)) return
+      if (!this.placementCurrent(plan, attempt) || !scopeInstructionConfirmed(this.core, attempt))
+        return
       const effect = this.effect(
         plan.id,
         attempt.task_id,

@@ -72,9 +72,10 @@ export function fixture() {
   const validArchitect = (session: HostSession | null | undefined): session is HostSession =>
     Boolean(session && !session.archived && session.agent === "architect")
   let created = 0
-  const ensureArchitectOwner = async () => {
+  const ensureArchitectOwner = async (plan: { id: string; owner: string }) => {
     const id = `created-${++created}`
     sessions.set(id, architect(id))
+    store.adoptPlanOwner(plan.id, plan.owner, id)
     return sessions.get(id)!
   }
   const reconciler = (owner: string) => {

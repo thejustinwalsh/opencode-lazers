@@ -12,7 +12,11 @@ function inspect(machine: AnyStateMachine) {
   const reachable = new Set(paths.map((path) => path.state.value))
   const states = Object.keys(machine.states)
   const aliases = new Map(states.map((state, index) => [state, `s${index}`]))
-  const lines = states.map((state) => `  state "${state}" as ${aliases.get(state)}`)
+  const lines = states.map((state) => {
+    const tags = [...machine.states[state]!.tags]
+    const label = [state, ...tags].join(" · ")
+    return `  state "${label}" as ${aliases.get(state)}`
+  })
   const actor = createActor(machine)
   lines.push(`  [*] --> ${aliases.get(String(actor.getSnapshot().value))}`)
   let exercised = 0

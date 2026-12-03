@@ -14,6 +14,7 @@ export const DraftID = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
 const TaskDraft = z.strictObject({
   draftID: DraftID,
   dependsOn: z.array(DraftID).max(100).default([]),
+  workerAgent: PlanSubmissionInput.shape.workerAgent,
   persona: WorkerPersona.optional(),
   proposal: z.unknown().optional(),
 })
@@ -160,11 +161,13 @@ export function fieldHashes(body: PlanningBody): Hashes {
     for (const [key, value] of Object.entries(proposal))
       if (value !== undefined) entry[key] = hash(value)
     entry.dependsOn = hash([...task.dependsOn].sort())
+    if (task.workerAgent !== undefined) entry.workerAgent = hash(task.workerAgent)
     if (task.persona !== undefined) entry.persona = hash(task.persona)
     entry["*"] = hash({
       proposal: task.proposal,
       dependsOn: [...task.dependsOn].sort(),
       persona: task.persona,
+      ...(task.workerAgent ? { workerAgent: task.workerAgent } : {}),
     })
     out[task.draftID] = entry
   }

@@ -1,3 +1,4 @@
+import { attemptPhase } from "./task-phase.ts"
 import {
   effectSuperseded,
   fallowAcceptance,
@@ -423,16 +424,13 @@ export class VerificationCandidate {
   verificationCurrentGuard(plan: PlanRow, attempt: AttemptRow, repairID: string | undefined) {
     return () => {
       const currentPlan = this.store.plan(plan.id)
-      const currentAttempt = this.store
-        .attempts(plan.id)
-        .find((candidate) => candidate.id === attempt.id)
-      const currentNode = this.store
-        .nodes(plan.id)
-        .find((candidate) => candidate.task_id === attempt.task_id)
+      const currentAttempt = this.store.attempt(attempt.id)
+      const currentNode = this.store.node(plan.id, attempt.task_id)
       return Boolean(
         currentPlan &&
         ["running", "blocked"].includes(currentPlan.state) &&
         currentAttempt?.state === "verifying" &&
+        attemptPhase(this.store, currentAttempt) === "checks" &&
         currentAttempt.message_id === attempt.message_id &&
         currentNode?.state === "verifying" &&
         this.retainedRepairGeneration(plan.id, attempt.task_id) === repairID,

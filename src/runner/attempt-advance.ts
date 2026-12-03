@@ -1,7 +1,9 @@
+import { taskPhaseAction } from "./lifecycle-machines.ts"
+import { attemptPhase, taskPhase } from "./task-phase.ts"
 import { observeCompletion } from "./task-completion.ts"
 import { messageID } from "./runtime-helpers.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
-import { workerHasBackgroundWork } from "./host.ts"
+import { nativeSessionHasActivity, workerHasBackgroundWork } from "./host.ts"
 import type { WorkerObservationFence } from "./runtime-helpers.ts"
 import { runnerAdmissionIn } from "./capacity/admissions.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
@@ -165,7 +167,14 @@ export class AttemptAdvance {
         )
       )
         continue
-      if (this.store.hasOpenEffect(plan.id, attempt.id)) continue
+      // A terminal node may have released this attempt already. A different live
+      // operation owns its own recovery, including a retained verification.
+      const ownsOrReleased = () =>
+        this.store.read((db) => {
+          const phase = taskPhase(db, attempt.task_id)
+          return phase?.phase === "available" || phase?.operation_id === attempt.id
+        })
+      if (!ownsOrReleased() || this.store.hasOpenEffect(plan.id, attempt.id)) continue
       const node = this.store.node(plan.id, attempt.task_id)
       let target: "accepted" | "failed" | "cancelled" | undefined
       let cause: string
@@ -179,6 +188,12 @@ export class AttemptAdvance {
         ["running", "verifying"].includes(attempt.state) &&
         ["blocked", "cancelled", "failed", "exhausted"].includes(plan.state)
       ) {
+        if (
+          plan.state === "blocked" &&
+          JSON.parse(attempt.policy).completionTool &&
+          attemptPhase(this.store, attempt)
+        )
+          continue
         // Give the ordinary worker observation time to settle the attempt first, then probe the
         // host at most once per window so a held plan costs no extra read on every tick.
         const now = this.now()
@@ -235,7 +250,11 @@ export class AttemptAdvance {
         } else continue
       } else continue
       this.store.fenced(this.owner, fence, (db) => {
-        if (hasOpenTakeoverForAttempt(db, this.core.directory, plan.id, attempt.id)) return
+        if (
+          !ownsOrReleased() ||
+          hasOpenTakeoverForAttempt(db, this.core.directory, plan.id, attempt.id)
+        )
+          return
         if (this.store.planStatus(plan.id)?.version !== plan.version) return
         if (observationFence) {
           const currentPlan = this.store.plan(plan.id)
@@ -427,11 +446,19 @@ export class AttemptAdvance {
   }
 
   async advanceAttempt(plan: PlanRow, attempt: AttemptRow, fence: number) {
-    if (attempt.state === "preparing") {
+    const action = taskPhaseAction(attemptPhase(this.store, attempt))
+    if (action === "promptWorker") {
       await this.prepareWorker(plan, attempt, fence)
       return
     }
     if (!new Set(["running", "blocked"]).has(plan.state)) return
+    if (action === "runChecks") {
+      const worker = await this.host.session(attempt.session_id)
+      if (worker && nativeSessionHasActivity(worker)) return
+      await this.verify(plan, attempt, this.store.repository.get(attempt.task_id)!.proposal, fence)
+      return
+    }
+    if (action !== "observeWorker") return
     const observation = this.workerObservationFence(plan, attempt)
     if (!observation) return
     const session = await this.observeAdvancedSession(plan, attempt, fence, observation)

@@ -234,6 +234,21 @@ test("only the bound Architect wakes for a settled review across a native restar
       await reconcile()
       expect(wakes()).toEqual([])
       expect(phase()).toEqual({ phase: "settling", session_id: round.session_id })
+      // Replay an undelivered worker-watchdog notice with a different recipient.
+      database
+        .query(
+          `INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume)
+        VALUES('legacy-health',?,?,'msg_legacy_health',?,'pending',1)`,
+        )
+        .run(
+          plan.id,
+          planner.id,
+          JSON.stringify({
+            status: "worker-health-check",
+            taskID: resultOf(fixture.provider, TASK_TOOL).taskID,
+            version: 1,
+          }),
+        )
       await lifecycle.restart()
       await waitFor(async () => {
         await client.agent.list({ location })
@@ -242,6 +257,9 @@ test("only the bound Architect wakes for a settled review across a native restar
       await reconcile()
       expect(wakes()).toEqual([])
       expect(phase()).toEqual({ phase: "settling", session_id: round.session_id })
+      expect(
+        database.query("SELECT state FROM runner_outbox WHERE id='legacy-health'").get(),
+      ).toEqual({ state: "superseded" })
       endTurn.settle(finished)
       await client.experimental.session.wait({ sessionID: round.session_id })
       await reconcile()

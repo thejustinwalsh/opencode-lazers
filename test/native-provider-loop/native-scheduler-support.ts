@@ -20,6 +20,7 @@ export async function assertNativeWorkerBinding(
   projectID: string,
 ) {
   const session = await client.session.get({ sessionID: attempt.session_id })
+  expect(session.parentID).toBeUndefined()
   expect(session).toMatchObject({
     id: attempt.session_id,
     projectID,

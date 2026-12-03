@@ -208,7 +208,7 @@ export interface RunnerHost {
   }): Promise<void>
   create(input: {
     id: string
-    parentID: string
+    parentID?: string
     agent: string
     model: ModelPolicy
     directory: string
