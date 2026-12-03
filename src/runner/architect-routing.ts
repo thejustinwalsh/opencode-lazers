@@ -28,6 +28,8 @@ export type ArchitectTaskStream = {
   directory: string
   taskIDs: readonly string[]
   dependentTaskIDs?: readonly string[]
+  /** The current plan owner has a recorded assignment covering this stream. */
+  boundSessionID?: string
   model?: ModelPolicy
 }
 
@@ -56,11 +58,14 @@ export function architectContextTokens(session: HostSession): number | null {
   return session.contextTokens ?? null
 }
 
+/** Estimated expiry of the session's measured model activity under the configured window. */
+export function sessionCacheExpiresAt(session: HostSession, cacheWindowMs: number) {
+  return session.activityAt === undefined ? undefined : session.activityAt + cacheWindowMs
+}
+
 function cacheWarm(session: HostSession, now: number, cacheWindowMs: number) {
-  // `idleAt` is a lifecycle/control timestamp. It is not evidence that a model request
-  // refreshed the provider cache. Active requests are handled as `active` by the caller;
-  // only the native assistant activity timestamp establishes reusable warmth.
-  return session.activityAt !== undefined && now - session.activityAt < cacheWindowMs
+  const expiresAt = sessionCacheExpiresAt(session, cacheWindowMs)
+  return expiresAt !== undefined && now < expiresAt
 }
 
 function streamInitial(session: HostSession) {
@@ -115,6 +120,19 @@ export function routeArchitectStream(
       ),
     }))
     .filter(({ direct, dependent }) => direct > 0 || dependent > 0)
+
+  // A current assignment wins over a warm neighbour. Eligibility (role, project,
+  // directory and model) was already checked above. A missing binding uses discovery.
+  const bound = matching.find(({ session }) => session.id === stream.boundSessionID)
+  if (bound) {
+    if (
+      !bound.session.busy &&
+      !bound.session.providerFailure &&
+      (bound.initial || streamInitial(bound.session))
+    )
+      return { action: "reuse", sessionID: bound.session.id, reason: "initial" }
+    return routeArchitect(bound.session, now, options)
+  }
 
   const warm = matching
     .filter(

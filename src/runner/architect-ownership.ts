@@ -4,6 +4,7 @@ import {
   architectContextTokens,
   routeArchitect,
   routeArchitectStream,
+  sessionCacheExpiresAt,
   type ArchitectRoute,
 } from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
@@ -288,18 +289,26 @@ export class ArchitectOwnership {
               initial: session.activityAt === undefined && session.outcome === undefined,
             }
           : recordedTaskIDs.length
-            ? { session, taskIDs: recordedTaskIDs, dependentTaskIDs }
+            ? { session, taskIDs: recordedTaskIDs, dependentTaskIDs, recorded: true }
             : undefined
       }),
     )
+    const candidates = observed.flatMap((result) =>
+      result.status === "fulfilled" && result.value ? [result.value] : [],
+    )
+    const bound = candidates.find(
+      (candidate) =>
+        candidate.session.id === owner.id &&
+        candidate.recorded &&
+        stream.taskIDs.every((id) => candidate.taskIDs.includes(id)),
+    )
     return routeArchitectStream(
-      observed.flatMap((result) =>
-        result.status === "fulfilled" && result.value ? [result.value] : [],
-      ),
+      candidates,
       {
         projectID: this.projectID,
         directory: owner.directory,
         taskIDs: stream.taskIDs,
+        boundSessionID: bound?.session.id,
         dependentTaskIDs: stream.dependentTaskIDs,
         model: this.architectSessionModel(owner.model),
       },
@@ -362,12 +371,20 @@ export class ArchitectOwnership {
     route: ArchitectRoute,
     session: HostSession | null | undefined,
   ) {
-    const previous = this.store.latestTransition<{ sessionID: string | null; reason: string }>(
-      plan.id,
-      null,
-      "ARCHITECT_ROUTED",
+    const cacheExpiresAt = session
+      ? sessionCacheExpiresAt(session, this.architectRouting.architectCacheWindowMs)
+      : undefined
+    const previous = this.store.latestTransition<{
+      sessionID: string | null
+      reason: string
+      cacheExpiresAt?: number
+    }>(plan.id, null, "ARCHITECT_ROUTED")
+    if (
+      previous?.sessionID === route.sessionID &&
+      previous.reason === route.reason &&
+      previous.cacheExpiresAt === cacheExpiresAt
     )
-    if (previous?.sessionID === route.sessionID && previous.reason === route.reason) return
+      return
     this.store.record(plan.id, null, "ARCHITECT_ROUTED", {
       action: route.action,
       reason: route.reason,
@@ -375,6 +392,7 @@ export class ArchitectOwnership {
       owner: plan.owner,
       contextTokens: session ? architectContextTokens(session) : null,
       cacheWindowMs: this.architectRouting.architectCacheWindowMs,
+      cacheExpiresAt,
       ...(session?.providerFailure ? { providerFailure: session.providerFailure } : {}),
     })
   }
