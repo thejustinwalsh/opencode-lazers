@@ -450,6 +450,7 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.workerPreparation = new WorkerPreparation(this.core, {
+      wakeScheduler: this.wakeScheduler,
       effect: (...args) => this.journal.effect(...args),
       hold: (...args) => this.journal.hold(...args),
       receipt: (...args) => this.journal.receipt(...args),
@@ -467,6 +468,7 @@ export class TaskRuntime {
       parseTransitionPayload: this.repairRecords.parseTransitionPayload.bind(this.repairRecords),
     })
     this.outcomeDelivery = new OutcomeDelivery({
+      now: this.now,
       directory: this.directory,
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       architectRoute: (...args) => this.ownership.architectRoute(...args),

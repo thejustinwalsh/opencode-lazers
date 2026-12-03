@@ -25,19 +25,35 @@ export async function prepareColdDispatch(
   inputID: string,
   retained: ((session: HostSession) => boolean) | undefined,
   now = Date.now,
-): Promise<"send" | "compacted" | "wait"> {
+): Promise<"send" | "compacted" | "wait" | "failed"> {
   if (!host.requestCompaction || !host.message) return "send"
   let reset = latestReset(store, sessionID)
-  const previous =
-    reset?.input_id === inputID ? await host.message(sessionID, reset.compact_id) : undefined
-  if (previous?.compaction === "completed") return "compacted"
+  if (!reset && !retained) return "send"
+  const previous = reset && (await host.message(sessionID, reset.compact_id))
   if (previous?.compaction === "running") return "wait"
-  if (!retained && reset?.input_id !== inputID) return "send"
+  if (previous?.compaction === "completed" && reset?.input_id === inputID) return "compacted"
   const session = await host.session(sessionID)
   if (!session || session.archived || session.id !== sessionID || !session.model) return "send"
-  // An admitted control can still be queued and absent from the transcript on restart.
-  if (reset?.input_id === inputID && !previous && (session.pendingInput || session.busy))
-    return "wait"
+  // A native control can still be queued and absent from the transcript on restart.
+  if (reset && !previous && (session.pendingInput || session.busy)) return "wait"
+  if (reset && previous?.compaction === "completed" && reset.input_id !== inputID) {
+    const prior = store.outboxRowByMessage(sessionID, reset.input_id)
+    if (prior?.state !== "delivered" && !(await host.message(sessionID, reset.input_id))) {
+      // A new carrier can supersede the input while its reset is running. Deliver the brief once.
+      if (session.pendingInput || session.busy) return "wait"
+      const { compact_id, input_id } = reset
+      const moved = store.atomic(
+        (db) =>
+          db
+            .query(
+              "UPDATE runner_dispatch_resets SET input_id=? WHERE project_directory=? AND session_id=? AND compact_id=? AND input_id=?",
+            )
+            .run(inputID, store.repository.projectDirectory, sessionID, compact_id, input_id)
+            .changes,
+      )
+      return moved ? "compacted" : "wait"
+    }
+  }
   if (!retained) return "send"
   const model = session.model
   const eligible = () => {
@@ -59,6 +75,7 @@ export async function prepareColdDispatch(
     session.observationUnstable
   )
     return "wait"
+  if (previous?.compaction === "failed" && reset?.input_id === inputID) return "failed"
   if (reset?.input_id !== inputID) {
     reset = store.atomic((db) =>
       db
@@ -82,17 +99,7 @@ export async function prepareColdDispatch(
   const control = await host.message(sessionID, reset.compact_id)
   if (control?.compaction === "completed") return "compacted"
   if (control?.compaction === "running") return "wait"
-  if (control?.compaction === "failed") {
-    // Leave the routed input owed. A subsequent tick can admit a new control.
-    store.atomic((db) =>
-      db
-        .query(
-          "DELETE FROM runner_dispatch_resets WHERE project_directory=? AND session_id=? AND compact_id=?",
-        )
-        .run(store.repository.projectDirectory, sessionID, reset.compact_id),
-    )
-    return "wait"
-  }
+  if (control?.compaction === "failed") return "failed"
   if (control) throw new Error("Cold dispatch control ID belongs to a different native input")
   const controlID = reset.compact_id
   const stillEligible = () => eligible() && latestReset(store, sessionID)?.compact_id === controlID
@@ -106,20 +113,32 @@ export function registerColdDispatch(ctx: Plugin.Context, store: RunnerStore, ho
       Effect.promise(async () => {
         const reset = latestReset(store, event.sessionID)
         if (!reset || !host.message) return
-        const control = await host.message(event.sessionID, reset.compact_id)
-        if (control?.compaction === "running") event.result = { summary: "" }
+        const control = await host.message(event.sessionID, reset.compact_id).catch((error) => {
+          // An unresolved runtime reset must never silently buy a provider-generated summary.
+          const owed =
+            store.outboxRowByMessage(event.sessionID, reset.input_id)?.state === "pending" ||
+            store.read((db) =>
+              db
+                .query(
+                  "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND message_id=? AND state='preparing' LIMIT 1",
+                )
+                .get(event.sessionID, reset.input_id),
+            )
+          if (owed) throw error
+          return undefined
+        })
+        if (control?.compaction === "running")
+          event.result = { summary: "", metadata: { keepID: reset.compact_id } }
       }),
     )
     yield* ctx.session.hook("context", (event) =>
-      Effect.promise(async () => {
+      Effect.sync(() => {
         const reset = latestReset(store, event.sessionID)
         if (!reset) return
-        const boundary = event.messages.findIndex((message) => message.id === reset.input_id)
-        if (
-          boundary > 0 &&
-          (await host.message?.(event.sessionID, reset.compact_id))?.compaction === "completed"
-        )
-          event.messages.splice(0, boundary)
+        // OpenCode projects retained history as a single checkpoint with the native control ID.
+        // Later user and synthetic messages are independent inputs, even before our brief.
+        const checkpoint = event.messages.findIndex((message) => message.id === reset.compact_id)
+        if (checkpoint >= 0) event.messages.splice(checkpoint, 1)
       }),
     )
   })

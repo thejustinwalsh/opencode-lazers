@@ -119,6 +119,7 @@ export class ArchitectOwnership {
     adopt = true,
   ): Promise<HostSession> {
     const current = await this.host.session(plan.owner)
+    if (!current || current.archived) this.store.forgetDispatchSession(plan.owner)
     if (this.validArchitect(current)) return current
     // A user-set pause: never create, resume or fork an Architect session.
     if (this.store.architectContactPaused()) throw new Error("Architect contact is paused")
@@ -251,7 +252,9 @@ export class ArchitectOwnership {
   private withDispatchCache(session: HostSession) {
     const observation =
       session.model && managedCacheObservation(this.store, session.id, session.model)
-    return observation
+    return observation &&
+      session.createdAt !== undefined &&
+      observation.started_at >= session.createdAt
       ? {
           ...session,
           dispatchCache: { expiresAt: observation.expires_at, ttlMs: observation.ttl_ms },

@@ -96,6 +96,19 @@ test("the persisted cache clock follows the last successful primary request's se
       managedCacheObservation(restored, sessionID, { ...model, id: "different-model" }),
     ).toBeNull()
 
+    const invalid = {
+      sessionID,
+      model,
+      kind: "primary",
+      agent: "architect",
+      request: new Request("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: "invalid JSON",
+      }),
+    }
+    const original = invalid.request
+    await Effect.runPromise(hooks.get("http.request")!(invalid))
+    expect(invalid.request).toBe(original)
     const worker = f.attempts[1]!
     f.store.atomic((db) =>
       db.query("UPDATE runner_attempts SET state='running' WHERE id=?").run(worker.id),
@@ -111,6 +124,7 @@ test("the persisted cache clock follows the last successful primary request's se
         },
         3600000,
       ],
+      [{ providerID: "openai", id: "gpt-5.5" }, "https://api.openai.com/v1/responses", {}, 1800000],
       [
         { providerID: "openai", id: "gpt-5.5" },
         "https://api.openai.com/v1/responses",

@@ -204,7 +204,7 @@ try {
       .query(
         `INSERT INTO runner_attempts
     (id,plan_id,task_id,number,session_id,message_id,workspace,base_commit,policy,state,started_at)
-    VALUES(?,?,?,1,?,'original-input',?,'base','{"agent":"lazers-implementor"}','preparing',1)`,
+    VALUES(?,?,?,1,?,'msg_worker_scope',?,'base','{"agent":"lazers-implementor"}','preparing',1)`,
       )
       .run(attemptID, planID, task.id, sessionID, directory),
   )
@@ -290,7 +290,7 @@ try {
   await host.updateInstruction(initial)
   await host.prompt({
     sessionID,
-    id: `msg_${crypto.randomUUID().replaceAll("-", "")}`,
+    id: "msg_worker_scope",
     directory,
     attemptID,
     text: "Read probe.txt, then finish.",

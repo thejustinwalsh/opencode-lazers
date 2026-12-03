@@ -8,6 +8,8 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { nativeHost } from "../../src/runner/native.ts"
+import { registerColdDispatch } from "../../src/runner/cold-dispatch.ts"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { registerWorker } from "../../src/runner/roles.ts"
 import { WorkerAgentWorktreeSetup } from "../../src/runner/agents/worktree-setup.ts"
 import { RunnerStore } from "../../src/runner/store.ts"
@@ -55,6 +57,7 @@ function config(directory: string, system: string, effect: "ask" | "deny" = "ask
 config(project, "canonical-1")
 
 const requests: string[] = []
+const workerRequests: string[] = []
 const fetch = Object.assign(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(input, init)
@@ -88,7 +91,7 @@ const repository = new TaskRepository(join(root, "tasks.sqlite"), project)
 const store = new RunnerStore(repository)
 const setup = new WorkerAgentWorktreeSetup()
 const contextByLocation = new Map<string, Plugin.Context>()
-const sdk = await Effect.runPromise(
+const sdk: Effect.Success<ReturnType<typeof OpenCode.create>> = await Effect.runPromise(
   OpenCode.create({
     database: { path: join(root, "native.sqlite") },
     config: {
@@ -125,6 +128,21 @@ const sdk = await Effect.runPromise(
                   }
                 }),
               )
+            yield* registerColdDispatch(
+              ctx,
+              store,
+              nativeHost(
+                ctx,
+                repository,
+                embeddedPlacementDependencies(sdk, ctx.app.version),
+                setup,
+              ),
+            )
+            yield* ctx.session.hook("http.request", (event) =>
+              Effect.sync(() => {
+                if (event.sessionID === sessionID) workerRequests.push(event.kind)
+              }),
+            )
             yield* registerWorker(ctx, store)
             contextByLocation.set(ctx.location.directory, ctx)
           }),
@@ -297,6 +315,9 @@ try {
   }
   const promptAndObserve = async (id: string, system: string) => {
     const text = `Follow the managed worker instructions in ${id}.`
+    store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET message_id=? WHERE id=?").run(id, attemptID),
+    )
     await host.prompt({ ...binding, id, text })
     await Effect.runPromise(sdk.experimental.session.wait({ sessionID }))
     assert.ok(
@@ -317,6 +338,38 @@ try {
   await prepare({ ...binding, moveIfNeeded: false })
   await assertEffectiveDefinition("canonical-2")
   await promptAndObserve("msg_worker_continuation", "canonical-2")
+  const controlID = SessionMessage.ID.make("msg_dispatch_checkpoint")
+  const coldInput = "msg_return_after_checkpoint"
+  store.atomic((db) =>
+    db
+      .query(
+        "INSERT INTO runner_dispatch_resets(project_directory,session_id,input_id,compact_id) VALUES(?,?,?,?)",
+      )
+      .run(project, sessionID, coldInput, controlID),
+  )
+  const beforeReset = workerRequests.length
+  await host.requestCompaction!(sessionID, controlID, () => true)
+  await Effect.runPromise(sdk.experimental.session.wait({ sessionID }))
+  assert.equal((await host.message!(sessionID, controlID))?.compaction, "completed")
+  assert.equal(
+    workerRequests.length,
+    beforeReset,
+    "the worker makes no provider request for the owned reset",
+  )
+  await Effect.runPromise(
+    loaded.session.synthetic({
+      sessionID,
+      id: SessionMessage.ID.make("msg_intervening_instruction"),
+      text: "INTERVENING_USER_INSTRUCTION",
+      resume: false,
+      delivery: "queue",
+    }),
+  )
+  await promptAndObserve(coldInput, "canonical-2")
+  const coldBody = requests.findLast((body) => body.includes(coldInput))!
+  assert.ok(coldBody.includes("INTERVENING_USER_INSTRUCTION"))
+  assert.ok(!coldBody.includes("msg_worker_continuation"))
+  assert.ok(!coldBody.includes("msg_worker_first"))
   const continued = await Effect.runPromise(sdk.sessions.get({ sessionID }))
   assert.equal(continued.metadata?.lazersAttemptID, attemptID)
   assert.equal(continued.agent, agentID)

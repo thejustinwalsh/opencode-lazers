@@ -12,7 +12,7 @@ import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
-import { outcomeStream, partitionOutcomeRows } from "./outcome-streams.ts"
+import { outcomeStream, outcomeTaskIDs, partitionOutcomeRows } from "./outcome-streams.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
@@ -78,6 +78,7 @@ function replaceable(row: OutboxRow) {
 export class OutcomeDelivery {
   constructor(
     private readonly runtime: {
+      now: () => number
       directory: TaskRuntime["directory"]
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
@@ -487,19 +488,36 @@ export class OutcomeDelivery {
         host,
         sessionID,
         carrier.message_id,
-        rows.every((row) => coldRows.has(row.id))
+        rows.some((row) => coldRows.has(row.id))
           ? (session) =>
               session.agent === "architect" &&
               !this.runtime.store.architectContactPaused() &&
               rows.every(
                 (row) =>
-                  this.runtime.store.plan(row.plan_id)?.owner === session.id &&
+                  (!coldRows.has(row.id) ||
+                    this.runtime.store.plan(row.plan_id)?.owner === session.id) &&
                   this.runtime.store.outboxRowByMessage(session.id, row.message_id)?.state ===
                     "pending",
               )
           : undefined,
+        this.runtime.now,
       )
       if (dispatch === "wait") return true
+      if (dispatch === "failed") {
+        this.hold(
+          rows,
+          "OUTCOME_COMPACTION_FAILED",
+          {
+            sessionID,
+            messageID: carrier.message_id,
+            reason:
+              "Inspect the failed native compaction. Archive the unavailable Architect to deliver the pending brief to a replacement, or resume the existing session to refresh its cache.",
+          },
+          fence,
+        )
+        return true
+      }
+      if (this.runtime.store.architectContactPaused()) return false
       if (dispatch === "compacted") {
         const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
           const plan = this.runtime.store.plan(group[0]!.plan_id)
@@ -637,7 +655,6 @@ export class OutcomeDelivery {
     let { target, route } = await this.reuseStreamTarget(plan, initial, stream)
     let streamCreated = false
     if (
-      stream &&
       route.action === "reuse" &&
       route.reason === "cache-cold" &&
       route.sessionID === initial.id &&
@@ -645,18 +662,18 @@ export class OutcomeDelivery {
     ) {
       const previouslyDelivered = new Set(this.runtime.store.architectStreamTaskIDs(initial.id))
       for (const row of current) {
-        const payload = JSON.parse(row.payload)
-        if (
-          row.resume &&
-          previouslyDelivered.has(payload.taskID) &&
-          [
-            "takeover-ready",
-            "takeover-continued",
-            "task-accepted",
-            "retained-verification-failed",
-          ].includes(payload.status)
-        )
-          batch.coldRows.add(row.id)
+        const taskIDs = outcomeTaskIDs(row)
+        // Plan-wide judgement is also a return when this session has received work for this plan.
+        const returning = taskIDs.length
+          ? taskIDs.some((id) => previouslyDelivered.has(id))
+          : this.runtime.store.read((db) =>
+              db
+                .query(
+                  "SELECT 1 FROM runner_outbox WHERE plan_id=? AND session_id=? AND state='delivered' AND resume=1 LIMIT 1",
+                )
+                .get(plan.id, initial.id),
+            )
+        if (row.resume && returning) batch.coldRows.add(row.id)
       }
     }
     if (route.action === "fresh" && stream) {

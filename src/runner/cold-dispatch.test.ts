@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
+import { Model } from "@opencode/schema/model"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import type { Plugin } from "@opencode/plugin/effect"
 import { makeFixture } from "../../test/trajectory/fixture.ts"
 import { prepareColdDispatch, registerColdDispatch } from "./cold-dispatch.ts"
@@ -92,25 +95,52 @@ test("a returning input waits for its own manual compaction and survives a sched
     await Effect.runPromise(
       Effect.scoped(registerColdDispatch(ctx as unknown as Plugin.Context, restart, host)),
     )
-    const compact: { sessionID: string; result?: { summary: string } } = { sessionID }
+    const compact: {
+      sessionID: string
+      result?: { summary: string; metadata?: { keepID: string } }
+    } = { sessionID }
     await Effect.runPromise(hooks.get("compaction")!(compact))
-    expect(compact.result).toEqual({ summary: "" })
+    const controlID = [...controls.keys()][0]!
+    expect(compact.result).toEqual({ summary: "", metadata: { keepID: controlID } })
+    expect(
+      await prepareColdDispatch(restart, host, sessionID, "msg_coalesced", undefined, clock),
+    ).toBe("wait")
     controls.values().next().value!.compaction = "completed"
-    expect(await prepareColdDispatch(restart, host, sessionID, "next", undefined, clock)).toBe(
-      "compacted",
-    )
+    expect(
+      await prepareColdDispatch(restart, host, sessionID, "msg_coalesced", undefined, clock),
+    ).toBe("compacted")
+    const nativeMessages = [
+      {
+        type: "compaction",
+        id: controlID,
+        reason: "manual",
+        status: "completed",
+        summary: "",
+        metadata: { recent: "x".repeat(750_000) },
+      },
+      { type: "user", id: "msg_human", text: "new instruction" },
+      { type: "synthetic", id: "msg_coalesced", text: "task brief" },
+    ].map((msg) => Schema.decodeUnknownSync(SessionMessage.Info)({ ...msg, time: { created: 1 } }))
     const context = {
       sessionID,
-      messages: [
-        { id: "old", text: "x".repeat(750_000) },
-        { id: "next", text: "task brief" },
-      ],
+      messages: toLLMMessages(nativeMessages, Schema.decodeUnknownSync(Model.Ref)(model)),
     }
+    expect(JSON.stringify(context.messages).length).toBeGreaterThan(750_000)
     await Effect.runPromise(hooks.get("context")!(context))
-    expect(context.messages).toEqual([{ id: "next", text: "task brief" }])
+    expect(context.messages.map((m) => m.id)).toEqual(["msg_human", "msg_coalesced"])
+    expect(JSON.stringify(context.messages)).toContain("new instruction")
     const unrelated = { sessionID, result: undefined }
     await Effect.runPromise(hooks.get("compaction")!(unrelated))
     expect(unrelated.result).toBeUndefined()
+    controls.set("msg_coalesced", { id: "msg_coalesced", text: "admitted brief" })
+    expect(await route("another")).toBe("wait")
+    const failed = [...controls.values()].at(-1)!
+    failed.compaction = "failed"
+    expect(await route("another")).toBe("failed")
+    expect(await route("another")).toBe("failed")
+    expect(controls.size).toBe(3)
+    storeExpiry(200)
+    expect(await route("another")).toBe("send")
   } finally {
     f.close()
   }

@@ -1560,6 +1560,19 @@ export class RunnerStore {
    * the pause's: an enabled contact stores none, so it never reads like a pause (2026-11-19 live:
    * an enable's text describing a held queue stayed on the enabled row).
    */
+  forgetDispatchSession(sessionID: string) {
+    this.atomic((db) => {
+      db.query("DELETE FROM runner_dispatch_resets WHERE project_directory=? AND session_id=?").run(
+        this.repository.projectDirectory,
+        sessionID,
+      )
+      db.query("DELETE FROM runner_dispatch_cache WHERE project_directory=? AND session_id=?").run(
+        this.repository.projectDirectory,
+        sessionID,
+      )
+    })
+  }
+
   setArchitectContact(state: ArchitectContactState, reason: string) {
     return this.atomic((db) => {
       const current = this.architectContact()

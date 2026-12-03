@@ -91,11 +91,14 @@ test("a missing owner is replaced by a fresh Architect and the routing reason is
 
 test("an adopted session that disappears gets a new binding and first ask without a second compaction", async () => {
   const compacted: string[] = []
+  let control: import("./host.ts").RunnerHostMessage | undefined
   const f = fixture({
     delayed: true,
     compactionHost: {
-      message: async () => undefined,
-      requestCompaction: async (id) => {
+      message: async (sessionID, controlID) =>
+        compacted.includes(sessionID) && controlID === control?.id ? control : undefined,
+      requestCompaction: async (id, controlID) => {
+        control = { id: controlID, text: "", compaction: "running" }
         compacted.push(id)
       },
     },
@@ -138,23 +141,43 @@ test("an adopted session that disappears gets a new binding and first ask withou
   )
   queue("passive", retained, "takeover-ready", 0)
   await f.runtime.tick()
-  queue("unrelated", retained, "queue-review")
-  await f.runtime.tick()
   expect(compacted).toEqual([])
-  queue("return", retained, "takeover-continued")
+  queue("review-return", retained, "queue-review")
   await f.runtime.tick()
   expect(compacted).toEqual([retained])
+  const sentBeforeCoalescing = f.notifications.length
+  queue("new-carrier", retained, "takeover-continued", 0)
+  await f.runtime.tick()
+  expect(f.notifications).toHaveLength(sentBeforeCoalescing)
+  control!.compaction = "completed"
+  await f.runtime.tick()
+  expect(f.notifications.at(-1)?.text).toContain("LAZERS fresh Architect stream")
+  expect(f.notifications.at(-1)?.text).toContain(taskID)
+  expect(compacted).toEqual([retained])
+  queue("return", retained, "takeover-continued")
+  await f.runtime.tick()
+  expect(compacted).toEqual([retained, retained])
 
   f.sessions.delete(retained)
   await f.runtime.tick()
   const replacement = f.store.plan(planID)!.owner
   expect(replacement).not.toBe(retained)
+  expect(
+    f.store.read((db) =>
+      db.query("SELECT 1 FROM runner_dispatch_cache WHERE session_id=?").get(retained),
+    ),
+  ).toBeNull()
+  expect(
+    f.store.read((db) =>
+      db.query("SELECT 1 FROM runner_dispatch_resets WHERE session_id=?").get(retained),
+    ),
+  ).toBeNull()
   expect(f.store.continuation(planID)?.session_id).toBe(replacement)
   expect(f.notifications.some((n) => n.sessionID === replacement && n.text.includes(taskID))).toBe(
     true,
   )
   await f.runtime.tick()
-  expect(compacted).toEqual([retained])
+  expect(compacted).toEqual([retained, retained])
 })
 
 test("a cancelled prerequisite plan drops its edge, notifies the Architect and does not hold dependents", async () => {

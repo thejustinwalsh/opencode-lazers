@@ -2,6 +2,7 @@ import type { OpenCode } from "@opencode/sdk/effect"
 import { Effect } from "effect"
 import type { NativeInboxDependencies } from "../../src/runner/native.ts"
 import type { RunnerHost, WorkerPlacementObservation } from "../../src/runner/host.ts"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Session } from "@opencode/schema/session"
 import assert from "node:assert/strict"
 
@@ -15,6 +16,10 @@ export function embeddedPlacementDependencies(sdk: EmbeddedHost, version: string
     make: () => ({
       server: { info: async () => ({ pid: process.pid, version }) },
       session: {
+        message: {
+          get: (input: { sessionID: Session.ID; messageID: SessionMessage.ID }) =>
+            Effect.runPromise(sdk.session.message.get(input)),
+        },
         active: () => Effect.runPromise(sdk.session.active()),
         inbox: {
           list: ({ sessionID }: { sessionID: Session.ID }) =>

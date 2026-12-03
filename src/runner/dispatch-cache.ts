@@ -1,3 +1,4 @@
+import { architectCacheWindowMs } from "./architect-routing.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import { isRecord } from "./runtime-helpers.ts"
@@ -135,7 +136,13 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
           url.pathname === "/v1/responses"
         let sentLifetime = lifetime(family)
         if (family || directResponses) {
-          const body: unknown = await event.request.clone().json()
+          let body: unknown
+          try {
+            body = await event.request.clone().json()
+          } catch {
+            // A consumed or non-JSON request stays under the transport's control.
+            return
+          }
           if (!isRecord(body)) return
           if (architect && family) {
             setArchitectRetention(body, family)
@@ -143,8 +150,12 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
             headers.delete("content-length")
             event.request = new Request(event.request, { body: JSON.stringify(body), headers })
           }
-          sentLifetime = lifetime(family, body)
+          sentLifetime = lifetime(family ?? (directResponses ? "responses" : undefined), body)
         }
+        if (architect && sentLifetime.source === "estimate")
+          sentLifetime.ttlMs = architectCacheWindowMs(
+            ctx.options?.architectCacheWindowMs ?? ctx.options?.architectIdleWindowMs,
+          )
         pending.set(event.request, {
           ...sentLifetime,
           startedAt: now(),
@@ -155,7 +166,8 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
       Effect.sync(() => {
         const sent = pending.get(event.request)
         pending.delete(event.request)
-        if (!sent || !event.response.ok) return
+        if (!sent || !event.response.ok || !managed(event.sessionID, event.agent === "architect"))
+          return
         const deadline = sent.startedAt + sent.ttlMs
         store.atomic((db) =>
           db

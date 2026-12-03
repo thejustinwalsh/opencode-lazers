@@ -80,6 +80,11 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
     actions: ["reconcile", "cancel"],
   },
   {
+    name: "cold-dispatch",
+    match: /^Native cold-dispatch compaction failed/,
+    actions: ["resume", "retry", "cancel"],
+  },
+  {
     name: "native-input",
     match: /pending permission|pending form|waiting for human/i,
     actions: ["reconcile", "cancel"],

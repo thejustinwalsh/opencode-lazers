@@ -74,7 +74,7 @@ export async function cleanupWorkerActivityBlockers(input: {
     ...workerActivityBlockers(input.runtime, input.session, agentID),
   ]
   if (!agentID) blockers.push("recorded worker agent is unavailable")
-  if (agentID && shouldRetireIntegratedWorker({ ...input, blockers }))
+  if (agentID && shouldRetireIntegratedWorker({ ...input, blockers })) {
     await input.runtime.host.retireIntegratedWorker!({
       projectID: input.runtime.projectID,
       attemptID: input.attempt.id,
@@ -82,6 +82,8 @@ export async function cleanupWorkerActivityBlockers(input: {
       sessionID: input.attempt.session_id,
       workspace: input.workspace,
     })
+    input.runtime.store.forgetDispatchSession(input.attempt.session_id)
+  }
   return blockers
 }
 

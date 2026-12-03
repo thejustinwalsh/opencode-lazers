@@ -24,6 +24,7 @@ const placementEvent = "WORKER_PLACEMENT_OBSERVED"
 
 /** What `WorkerPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type WorkerPreparationDeps = {
+  wakeScheduler?: (delayMs: number) => void
   effect: RuntimeJournal["effect"]
   hold: RuntimeJournal["hold"]
   receipt: RuntimeJournal["receipt"]
@@ -46,6 +47,7 @@ export type WorkerPreparationDeps = {
  * keep the member bodies identical to what they were.
  */
 export class WorkerPreparation {
+  private readonly wakeScheduler: WorkerPreparationDeps["wakeScheduler"]
   private readonly effect: WorkerPreparationDeps["effect"]
   private readonly hold: WorkerPreparationDeps["hold"]
   private readonly receipt: WorkerPreparationDeps["receipt"]
@@ -65,6 +67,7 @@ export class WorkerPreparation {
     private readonly core: RuntimeCore,
     deps: WorkerPreparationDeps,
   ) {
+    this.wakeScheduler = deps.wakeScheduler
     this.effect = (...args) => deps.effect(...args)
     this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
@@ -405,18 +408,27 @@ export class WorkerPreparation {
       )
       if (returning && this.host.requestCompaction) {
         const model = attemptModel(this.store, attempt)
-        if (
-          (await prepareColdDispatch(
-            this.store,
-            this.host,
-            attempt.session_id,
-            attempt.message_id,
-            (session) =>
-              this.placementCurrent(plan, attempt) && sameNativeModel(session.model, model),
-            this.core.now,
-          )) === "wait"
+        const dispatch = await prepareColdDispatch(
+          this.store,
+          this.host,
+          attempt.session_id,
+          attempt.message_id,
+          (session) =>
+            this.placementCurrent(plan, attempt) && sameNativeModel(session.model, model),
+          this.core.now,
         )
+        if (dispatch === "wait") {
+          this.wakeScheduler?.(15_000)
           return
+        }
+        if (dispatch === "failed") {
+          this.hold(
+            plan,
+            "Native cold-dispatch compaction failed. Inspect the session and resume the task to retry with a fresh input.",
+            ["resume", "retry"],
+          )
+          return
+        }
       }
       const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
       const failureBrief = this.repairFailureBrief(attempt, evidence)
