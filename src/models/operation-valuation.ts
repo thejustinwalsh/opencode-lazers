@@ -25,9 +25,26 @@ export async function valueOwnedOperation(
 ) {
   const calls = read.messages.filter((message) => message.type === "assistant")
   const effort = read.issues.length ? null : operationEffort(read.messages)
+  // The pinned host combines short and long Claude cache writes into one token count.
+  // An Architect report may contain both. Its current market pin has only one cache-write rate.
+  const ambiguousCachePrice =
+    read.operation.reportChildren &&
+    read.coverage.native?.agent === "architect" &&
+    calls.some(
+      ({ route, categories }) =>
+        (categories?.cacheWrite.tokens ?? 0) > 0 &&
+        ((route?.providerID === "anthropic" && route.modelID.startsWith("claude-")) ||
+          (route?.providerID === "openrouter" && route.modelID.startsWith("anthropic/claude-"))),
+    )
+  const issues = ambiguousCachePrice
+    ? [
+        ...read.issues,
+        "Claude Architect cache-write tokens have no retention-tier breakdown and matching market rates.",
+      ]
+    : read.issues
   let prices: Awaited<ReturnType<typeof valueMeasuredCalls>> = []
   try {
-    if (!read.issues.length)
+    if (!issues.length)
       prices = await valueMeasuredCalls(
         calls.map((call) => ({
           route: call.route,
@@ -41,7 +58,7 @@ export async function valueOwnedOperation(
     signal.throwIfAborted()
   }
   const money =
-    read.issues.length || !calls.length || prices.length !== calls.length
+    issues.length || !calls.length || prices.length !== calls.length
       ? null
       : sumMeasured(prices.map((price) => price.quote.valueUSD))
   return {
@@ -50,7 +67,7 @@ export async function valueOwnedOperation(
     source: {
       operation: read.operation,
       measurement: read.source,
-      issues: read.issues,
+      issues,
       coverage: read.coverage as typeof read.coverage | null,
       prices,
       calls: read.messages,

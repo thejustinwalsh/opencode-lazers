@@ -160,6 +160,25 @@ test("native parent-report generations are measured only when their entire histo
       new AbortController().signal,
     ),
   ).toMatchObject({ money: 12, effort: 8 })
+  const claude = read()
+  claude.coverage.native!.agent = "architect"
+  for (const message of claude.messages.filter((message) => message.type === "assistant")) {
+    message.route = { providerID: "anthropic", modelID: "claude-opus", variant: null }
+    message.categories!.cacheWrite = { tokens: 40, status: "observed" }
+  }
+  expect(
+    await valueOwnedOperation(
+      claude,
+      async () => {
+        throw new Error("no tier-specific quotation")
+      },
+      new AbortController().signal,
+    ),
+  ).toMatchObject({
+    money: null,
+    effort: 8,
+    source: { issues: [expect.stringContaining("retention-tier")] },
+  })
   nativeMeasurements(f.repository, operation.sessionID, "reports", {
     input: 2,
     duration: 4,
