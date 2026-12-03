@@ -106,6 +106,7 @@ test("the demo's assignment rows compose to the settings the panel shows", () =>
     "architect",
     "lazers-implementor",
     "auditor",
+    "lazers-verifier",
     "lazers-planning",
     "gambit-builder",
   ])
