@@ -1,3 +1,4 @@
+import { managedCacheObservation } from "./dispatch-cache.ts"
 import { sessionTitle } from "./session-title.ts"
 import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
 import {
@@ -237,10 +238,20 @@ export class ArchitectOwnership {
   sessionTitle(text: string): string {
     return sessionTitle(this.store.repository.projectCode() ?? "LAZERS", text)
   }
+  private withDispatchCache(session: HostSession) {
+    const observation =
+      session.model && managedCacheObservation(this.store, session.id, session.model)
+    return observation
+      ? {
+          ...session,
+          dispatchCache: { expiresAt: observation.expires_at, ttlMs: observation.ttl_ms },
+        }
+      : session
+  }
   /** The single routing decision: reuse a warm Architect, otherwise create a fresh one. */
   architectRoute(session: HostSession | null | undefined): ArchitectRoute {
     return routeArchitect(
-      this.validArchitect(session) ? session : null,
+      this.validArchitect(session) ? this.withDispatchCache(session) : null,
       this.now(),
       this.architectRouting,
     )
@@ -272,8 +283,9 @@ export class ArchitectOwnership {
     ])
     const observed = await Promise.allSettled(
       [...candidateIDs].map(async (sessionID) => {
-        const session = sessionID === owner.id ? owner : await this.host.session(sessionID)
-        if (!session || session.archived || session.agent !== "architect") return undefined
+        const native = sessionID === owner.id ? owner : await this.host.session(sessionID)
+        if (!native || native.archived || native.agent !== "architect") return undefined
+        const session = this.withDispatchCache(native)
         const taskIDs = metadataIDs(session.metadata?.lazersStreamTaskIDs)
         const dependentTaskIDs = metadataIDs(session.metadata?.lazersStreamDependentTaskIDs)
         const recordedTaskIDs = taskIDs.length
@@ -371,6 +383,7 @@ export class ArchitectOwnership {
     route: ArchitectRoute,
     session: HostSession | null | undefined,
   ) {
+    if (session) session = this.withDispatchCache(session)
     const cacheExpiresAt = session
       ? sessionCacheExpiresAt(session, this.architectRouting.architectCacheWindowMs)
       : undefined
@@ -391,7 +404,7 @@ export class ArchitectOwnership {
       sessionID: route.sessionID,
       owner: plan.owner,
       contextTokens: session ? architectContextTokens(session) : null,
-      cacheWindowMs: this.architectRouting.architectCacheWindowMs,
+      cacheWindowMs: session?.dispatchCache?.ttlMs ?? this.architectRouting.architectCacheWindowMs,
       cacheExpiresAt,
       ...(session?.providerFailure ? { providerFailure: session.providerFailure } : {}),
     })

@@ -55,13 +55,14 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 25: project current task bindings from existing attempts on upgrade.
-    generation: 25,
+    // 26: retain the latest managed request cache estimate per session.
+    generation: 26,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
       "runner_plans",
       "cleanup_revisions",
+      "runner_dispatch_cache",
       "runner_dispatch_controls",
       "runner_architect_contact",
       "runner_plan_revisions",

@@ -1,0 +1,153 @@
+import type { Plugin } from "@opencode/plugin/effect"
+import { Effect } from "effect"
+import { isRecord } from "./runtime-helpers.ts"
+import type { RunnerStore } from "./store.ts"
+import type { ModelPolicy } from "./schema.ts"
+
+const minute = 60_000
+type Family = "claude" | "responses"
+type Lifetime = { ttlMs: number; source: "requested" | "default" | "estimate" }
+
+export function cacheFamily(provider: string, model: string, url: URL): Family | undefined {
+  const router = provider === "openrouter" && url.hostname === "openrouter.ai"
+  const claude = router ? model.startsWith("anthropic/claude-") : model.startsWith("claude-")
+  if (
+    claude &&
+    ((provider === "anthropic" &&
+      url.hostname === "api.anthropic.com" &&
+      url.pathname === "/v1/messages") ||
+      (router && ["/api/v1/messages", "/api/v1/chat/completions"].includes(url.pathname)))
+  )
+    return "claude"
+  const name = router ? model.replace(/^openai\//, "") : model
+  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(name)
+  if (
+    version &&
+    (+version[1]! > 5 || (+version[1]! === 5 && Number(version[2]) >= 6)) &&
+    ((provider === "openai" &&
+      url.hostname === "api.openai.com" &&
+      url.pathname === "/v1/responses") ||
+      (router && model.startsWith("openai/") && url.pathname === "/api/v1/responses"))
+  )
+    return "responses"
+}
+
+export function setArchitectRetention(body: Record<string, unknown>, family: Family) {
+  if (family === "responses") {
+    const options = isRecord(body.prompt_cache_options) ? body.prompt_cache_options : {}
+    body.prompt_cache_options = { ...options, ttl: "12h" }
+    return
+  }
+  // Edit only provider cache breakpoint positions. Tool schemas and tool results are user data.
+  const markers: Record<string, unknown>[] = []
+  const visit = (block: unknown) => {
+    if (
+      isRecord(block) &&
+      isRecord(block.cache_control) &&
+      block.cache_control.type === "ephemeral"
+    )
+      markers.push(block.cache_control)
+  }
+  visit(body)
+  for (const group of [body.tools, body.system]) if (Array.isArray(group)) group.forEach(visit)
+  if (Array.isArray(body.messages))
+    for (const message of body.messages)
+      if (isRecord(message) && Array.isArray(message.content)) message.content.forEach(visit)
+  if (!markers.length) body.cache_control = { type: "ephemeral", ttl: "1h" }
+  else for (const marker of markers) marker.ttl = "1h"
+}
+
+function lifetime(family: Family | undefined, extended: boolean): Lifetime {
+  if (extended && family)
+    return { ttlMs: (family === "claude" ? 60 : 720) * minute, source: "requested" }
+  return {
+    ttlMs: (family === "responses" ? 30 : 5) * minute,
+    source: family ? "default" : "estimate",
+  }
+}
+
+export function managedCacheObservation(store: RunnerStore, sessionID: string, model: ModelPolicy) {
+  return store.read((db) =>
+    db
+      .query<
+        { expires_at: number; started_at: number; ttl_ms: number },
+        [string, string, string, string]
+      >(
+        "SELECT expires_at,started_at,ttl_ms FROM runner_dispatch_cache WHERE project_directory=? AND session_id=? AND provider=? AND model=?",
+      )
+      .get(store.repository.projectDirectory, sessionID, model.providerID, model.id),
+  )
+}
+
+export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore) {
+  type Observation = Lifetime & { startedAt: number }
+  const pending = new WeakMap<Request, Observation>()
+  const managed = (sessionID: string, architect: boolean) =>
+    store.read((db) =>
+      architect
+        ? db
+            .query(
+              "SELECT 1 FROM runner_plans WHERE project_directory=? AND owner=? AND state NOT IN ('integrated','incorporated','cancelled') LIMIT 1",
+            )
+            .get(store.repository.projectDirectory, sessionID)
+        : db
+            .query(
+              "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying') LIMIT 1",
+            )
+            .get(sessionID),
+    )
+  return Effect.gen(function* () {
+    yield* ctx.session.hook("http.request", (event) =>
+      Effect.promise(async () => {
+        if (event.kind !== "primary" || event.request.method !== "POST") return
+        const architect = event.agent === "architect"
+        if (!managed(event.sessionID, architect)) return
+        const family = cacheFamily(
+          event.model.providerID,
+          event.model.id,
+          new URL(event.request.url),
+        )
+        if (architect && family) {
+          const body: unknown = await event.request.clone().json()
+          if (!isRecord(body)) return
+          setArchitectRetention(body, family)
+          const headers = new Headers(event.request.headers)
+          headers.delete("content-length")
+          event.request = new Request(event.request, { body: JSON.stringify(body), headers })
+        }
+        pending.set(event.request, {
+          ...lifetime(family, architect),
+          startedAt: Date.now(),
+        })
+      }),
+    )
+    yield* ctx.session.hook("http.response", (event) =>
+      Effect.sync(() => {
+        const sent = pending.get(event.request)
+        pending.delete(event.request)
+        if (!sent || !event.response.ok) return
+        const deadline = sent.startedAt + sent.ttlMs
+        store.atomic((db) =>
+          db
+            .query(
+              `INSERT INTO runner_dispatch_cache
+        (project_directory,session_id,provider,model,started_at,ttl_ms,expires_at,source) VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(project_directory,session_id) DO UPDATE SET provider=excluded.provider,model=excluded.model,
+        started_at=excluded.started_at,ttl_ms=excluded.ttl_ms,source=excluded.source,expires_at=excluded.expires_at
+        WHERE excluded.started_at>=runner_dispatch_cache.started_at`,
+            )
+            .run(
+              store.repository.projectDirectory,
+              event.sessionID,
+              event.model.providerID,
+              event.model.id,
+              sent.startedAt,
+              sent.ttlMs,
+              deadline,
+              sent.source,
+            ),
+        )
+      }),
+    )
+  })
+}

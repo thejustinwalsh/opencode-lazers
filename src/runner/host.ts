@@ -96,6 +96,8 @@ export type HostSession = {
   idleAt?: number
   /** Last model activity: assistant completion or request start. Preferred over `idleAt` for cache warmth. */
   activityAt?: number
+  /** Deadline estimated from a routed provider request. */
+  dispatchCache?: { expiresAt: number; ttlMs: number }
   outcome?: "succeeded" | "failed" | "interrupted"
   /** Latest native provider admission/connection failure, cleared by a later successful turn. */
   providerFailure?: NativeProviderFailure

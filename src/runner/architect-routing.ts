@@ -60,7 +60,10 @@ export function architectContextTokens(session: HostSession): number | null {
 
 /** Estimated expiry of the session's measured model activity under the configured window. */
 export function sessionCacheExpiresAt(session: HostSession, cacheWindowMs: number) {
-  return session.activityAt === undefined ? undefined : session.activityAt + cacheWindowMs
+  return (
+    session.dispatchCache?.expiresAt ??
+    (session.activityAt === undefined ? undefined : session.activityAt + cacheWindowMs)
+  )
 }
 
 function cacheWarm(session: HostSession, now: number, cacheWindowMs: number) {

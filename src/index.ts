@@ -1,3 +1,4 @@
+import { registerDispatchCache } from "./runner/dispatch-cache.ts"
 import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
@@ -316,6 +317,7 @@ export default Plugin.define({
           )
         }),
       )
+      yield* registerDispatchCache(ctx, runtime.store)
       yield* sectionEffect("setup:Worker", () =>
         registerWorker(ctx, runtime.store, agentRoutes, runtime.delegatedAgentCapacity, () =>
           core.wake(),
