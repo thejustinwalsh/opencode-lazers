@@ -548,7 +548,6 @@ try {
   const runnerHost = nativeHost(ctx, repository)
   await runnerHost.createIntegrationReview!({
     id: reviewer,
-    parentID: String(parent.id),
     model: route,
     directory,
     title: "Exact review input probe",
@@ -612,7 +611,7 @@ try {
     ...hostPage("desc"),
   })
   assert.ok(
-    delivered.data.some(
+    !delivered.data.some(
       (message) =>
         message.type === "synthetic" &&
         message.metadata?.source === "subagent" &&

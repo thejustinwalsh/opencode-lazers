@@ -271,6 +271,7 @@ test("plan-scoped landing accepts the qualified null participant without relabel
     target: f.artifact,
   })
   const landing = await prepareReviewLanding({
+    host: f.runtime.host,
     store: f.store,
     plan,
     command,
@@ -481,6 +482,7 @@ test("landing transaction rechecks qualification and native source, rolling back
     proof,
   }))!
   const landing = await prepareReviewLanding({
+    host: f.runtime.host,
     store: f.store,
     plan,
     command: f.command,

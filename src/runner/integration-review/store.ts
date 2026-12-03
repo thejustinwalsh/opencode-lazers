@@ -1,3 +1,4 @@
+import { taskPhase, assignTaskPhase } from "../task-phase.ts"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
 import { planIs } from "../identity-read.ts"
@@ -297,6 +298,52 @@ export function reviseReview(
       `UPDATE runner_integration_reviews SET ${[...assignments, "updated_at=?", "version=version+1"].join(",")}
        WHERE id=?`,
     ).run(...values, input.now, reviewID)
+    const upgrading = db
+      .query("SELECT 1 FROM runner_phase_upgrade_reviews WHERE review_id=?")
+      .get(current.id)
+    if (
+      patch.state === "reported" &&
+      !upgrading &&
+      current.taskIDs.some((id) => taskPhase(db, id)?.operation_id !== current.id)
+    )
+      throw new Error("The task has moved to another assignment; end this Auditor turn")
+    if (upgrading && patch.state && ["landed", "rejected", "superseded"].includes(patch.state))
+      db.query("DELETE FROM runner_phase_upgrade_reviews WHERE review_id=?").run(current.id)
+    if (upgrading && patch.state !== "running") {
+      // Keep a native submission even when its upgraded check still owns the task.
+      recordReviewEvent(store, current, input.actor, input.event, patch)
+      return integrationReviewIn(db, directory, reviewID)!
+    }
+    if (patch.state === "running" || patch.state === "reported" || patch.state === "stopped") {
+      const phase =
+        patch.state === "running"
+          ? "auditAssigned"
+          : patch.state === "reported"
+            ? "settling"
+            : "auditWaiting"
+      const session =
+        phase === "auditWaiting"
+          ? current.architectSessionID
+          : (patch.sessionID ?? current.sessionID)
+      for (const taskID of current.taskIDs)
+        assignTaskPhase(db, current.planID, taskID, phase, current.id, session)
+    } else if (patch.promptSent && current.state === "running") {
+      for (const id of current.taskIDs)
+        assignTaskPhase(db, current.planID, id, "audit", current.id, current.sessionID)
+    } else if (patch.state && ["landed", "rejected", "superseded"].includes(patch.state)) {
+      for (const taskID of current.taskIDs) {
+        const assignment = taskPhase(db, taskID)
+        if (assignment?.operation_id !== current.id) continue
+        const draining =
+          current.sessionID && ["auditAssigned", "audit", "settling"].includes(assignment.phase)
+        if (draining)
+          assignTaskPhase(db, current.planID, taskID, "retiring", current.id, current.sessionID)
+        else assignTaskPhase(db, current.planID, taskID, "available", current.id, null)
+      }
+      db.query(
+        "UPDATE runner_task_phases SET operation_id=NULL WHERE phase='available' AND operation_id=?",
+      ).run(current.id)
+    }
     recordReviewEvent(store, current, input.actor, input.event, patch)
     return integrationReviewIn(db, directory, reviewID)!
   })

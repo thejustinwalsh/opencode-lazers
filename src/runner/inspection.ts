@@ -1,3 +1,4 @@
+import { taskPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
 import { z } from "zod"
 import { planPrioritySortSQL } from "./priority.ts"
@@ -62,6 +63,7 @@ export type InspectPlanInput = z.infer<typeof InspectPlanInput>
 
 export type CompactWaitingPlan = ExecutionPlanWait
 export type CompactNode = {
+  execution: ReturnType<typeof taskPhase>
   taskID: string
   ordinal: number
   state: string
@@ -495,6 +497,10 @@ function compactPlan(store: RunnerStore, plan: PlanRow, capacity?: DelegatedAgen
       const taskAttempts = attemptsByTask.get(node.task_id) ?? []
       const latestAttempt = taskAttempts.at(-1)
       return {
+        execution: store.read((db) => {
+          const phase = taskPhase(db, node.task_id)
+          return phase?.plan_id === plan.id ? phase : null
+        }),
         taskID: node.task_id,
         ordinal: node.ordinal,
         state:

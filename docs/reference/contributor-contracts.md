@@ -34,6 +34,12 @@ The runtime keeps versioned task specifications and plan dependency edges. Rejec
 
 ## Runtime authority
 
+Each runner task has one current execution assignment in SQLite. Compact plan inspection exposes its phase, operation and native session. Admission and phase changes commit together. A worker moves through assignment, implementation and runtime checks. Retained verification, descendant adoption and combined checks must acquire their participating tasks before running work. A runtime check needs no agent session.
+
+An integration review claims all participating tasks before it can create a worktree or prompt its Auditor. The Auditor's report and the end of its native turn are separate events. The scheduler observes the bound session across restarts, including queued input, permissions and background work. A settled report gives the bound Architect the decision. A stopped round stays visible with resume and reject actions. The runtime can reuse the Auditor or bind a replacement on resume.
+
+During upgrade, already-admitted checks drain before a conflicting review can send another prompt. Its existing Auditor can still record a report. Cleanup retries a superseded Auditor's occupied worktree when its activity settles. A stale-task timer or a second Architect session supplies no authority to reroute that work.
+
 [`lifecycleMachines`](../../src/runner/lifecycle-machines.ts) defines the XState lifecycle registry. Use those machines for workflow transitions. Do not add SQL-only transitions or implicit states.
 
 The runtime owns plan admission, dispatch, dependencies, verification, configured retry behavior, usage accounting, outcome delivery, and cleanup. A worker report does not accept a task. Architect reviews returned evidence and decides integration. Before any task, plan, batch, managed-target or legacy-trunk landing can release dependencies or cleanup, the Architect stages the exact accepted candidate with the registered `lz-integration-review` control, obtains a complete native Auditor report (including selected participating and combined checks), and records its final judgment as the `integrated` reason. Target selection or reconciliation is not review completion. See the [integration-review runbook](../../src/guidance/integration-review.md) and [consumer contract](../../design/integration-review/README.md).

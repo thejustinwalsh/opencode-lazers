@@ -211,7 +211,6 @@ export interface RunnerHost {
   }): Promise<void>
   createIntegrationReview?(input: {
     id: string
-    parentID: string
     model: ModelPolicy
     directory: string
     title: string

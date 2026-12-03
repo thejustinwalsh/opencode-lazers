@@ -1,3 +1,4 @@
+import { phaseOwnsNextAction } from "./task-phase.ts"
 import { existsSync } from "node:fs"
 import { z } from "zod"
 import { fingerprint } from "../identity.ts"
@@ -765,7 +766,13 @@ export class RecoveryBundles {
       let planItem: RecoveryItem | undefined
       const reason = plan.reason ?? null
       const family = reason ? holdFamily(reason)?.name : undefined
-      if (stale && planKind && family !== "native-input" && !(await this.live(attempts))) {
+      if (
+        stale &&
+        planKind &&
+        !phaseOwnsNextAction(store, plan) &&
+        family !== "native-input" &&
+        !(await this.live(attempts))
+      ) {
         const reuse = await this.reuse(plan, undefined, undefined, head)
         const actions = this.legalActions(
           plan,

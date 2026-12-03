@@ -382,15 +382,10 @@ export function fixture(
     },
     createIntegrationReview: async (input) => {
       events.push(`create-auditor:${input.id}`)
-      // Native child creation keeps the parent's location, whatever directory was requested,
-      // and reads an omitted effort back as its explicit default.
-      const parent = sessions.get(input.parentID)
-      if (!parent) throw new Error("Fixture Auditor parent session is missing")
       sessions.set(input.id, {
         id: input.id,
-        parentID: input.parentID,
         projectID: "project",
-        directory: parent.directory,
+        directory: input.directory,
         agent: "auditor",
         model: { ...input.model, variant: input.model.variant ?? "default" },
         metadata: { lazersIntegrationReviewID: input.reviewID },

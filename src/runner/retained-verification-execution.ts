@@ -1,3 +1,4 @@
+import { acquireCheckPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
 import type { RetainedVerificationPreparation } from "./retained-verification-preparation.ts"
 import type { RuntimeJournal } from "./runtime-journal.ts"
@@ -2353,6 +2354,12 @@ export class RetainedVerificationExecution {
     if (signal?.aborted) return
     let operation = this.runtime.store.atomic((db) => retainedVerification(db, initial.id))
     if (!operation || !["pending", "task-checks"].includes(operation.state)) return
+    if (
+      !this.runtime.store.atomic((db) =>
+        acquireCheckPhase(db, initial.planID, initial.taskID, initial.id),
+      )
+    )
+      return
     const plan = this.runtime.store.plan(operation.planID)
     if (!plan) return
     try {

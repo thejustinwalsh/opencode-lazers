@@ -31,6 +31,7 @@ import { progressRecencySQL } from "../progress/recency.ts"
 import { ensureCleanupRevisions } from "../observability/cleanup-revision.ts"
 import { ensureObservationRevision } from "../observability/source-revision.ts"
 import type { Database } from "bun:sqlite"
+import { installTaskPhases } from "./task-phase.ts"
 import { schemaModules } from "../database-schema.ts"
 import {
   retireHumanEvidenceGate,
@@ -1438,6 +1439,7 @@ export class RunnerStore {
         retireStaleHolds(db)
         // Generation 12: retained verification is one call; its generations and bindings are gone.
         retireRetainedVerificationGates(db)
+        installTaskPhases(db)
       },
     )
     installPrioritySchema(repository)

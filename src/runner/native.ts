@@ -104,7 +104,7 @@ async function createNativeRunnerSession(
   ctx: Plugin.Context,
   input: {
     id: string
-    parentID: string
+    parentID?: string
     agent: string
     model: ModelPolicy
     directory: string
@@ -122,7 +122,7 @@ async function createNativeRunnerSession(
   await Effect.runPromise(
     ctx.session.create({
       id: Session.ID.make(input.id),
-      parentID: Session.ID.make(input.parentID),
+      ...(input.parentID ? { parentID: Session.ID.make(input.parentID) } : {}),
       agent: Agent.ID.make(input.agent),
       model,
       location: { directory: AbsolutePath.make(input.directory) },

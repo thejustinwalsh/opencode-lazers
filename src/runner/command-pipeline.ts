@@ -253,6 +253,7 @@ export class CommandPipeline {
         })
       : undefined
     const review = await prepareReviewLanding({
+      host: this.host,
       store: this.store,
       plan,
       command,

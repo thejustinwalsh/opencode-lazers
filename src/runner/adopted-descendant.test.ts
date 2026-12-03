@@ -1193,6 +1193,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
   updateCheck(taskCheck, "receipt", JSON.stringify(failed))
   await expect(
     prepareReviewLanding({
+      host: f.runtime.host,
       store: f.store,
       plan,
       command,
@@ -1208,6 +1209,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
     target: candidate,
   })
   const landing = await prepareReviewLanding({
+    host: f.runtime.host,
     store: f.store,
     plan,
     command,

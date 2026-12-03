@@ -55,13 +55,15 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 27: retain native compaction and input IDs across cold redispatch.
-    generation: 27,
+    // 28: one phase and execution binding per task.
+    generation: 28,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
       "runner_plans",
       "cleanup_revisions",
+      "runner_task_phases",
+      "runner_phase_upgrade_reviews",
       "runner_dispatch_resets",
       "runner_dispatch_cache",
       "runner_dispatch_controls",
