@@ -14,6 +14,7 @@
 ### Fixed
 
 - Stop a cancelled worker’s running shell jobs even if its turn has already ended. Wait for the jobs to exit before cleaning up its worktree.
+- Preserve held adoption worktrees while a detached OpenCode shell is running or the service cannot report its activity.
 - Refresh integration review receipts on the recorded landing branch and exclude receipts for other targets during cleanup.
 - Show active candidate rechecks in Tasks and distinguish a dependency install timeout from a check failure.
 - Use runtime check receipts during recovery and review, and run focused diagnostics when a new result guides the fix.
