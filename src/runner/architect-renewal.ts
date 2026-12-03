@@ -424,7 +424,8 @@ export class ArchitectRenewal {
 
           const predecessor = await this.host.session(renewal.previous_session_id)
           const tooRecent =
-            predecessor?.idleAt === undefined || this.architectRoute(predecessor).action !== "fresh"
+            predecessor?.idleAt === undefined ||
+            this.architectRoute(predecessor).reason !== "cache-cold"
           if (
             !this.validArchitect(predecessor) ||
             predecessor.busy ||
@@ -551,7 +552,7 @@ export class ArchitectRenewal {
           predecessorBeforeArchive.busy ||
           this.architectWaitingForHuman(predecessorBeforeArchive) ||
           predecessorBeforeArchive.idleAt === undefined ||
-          this.architectRoute(predecessorBeforeArchive).action !== "fresh"
+          this.architectRoute(predecessorBeforeArchive).reason !== "cache-cold"
         ) {
           this.renewalEvent(
             renewal,

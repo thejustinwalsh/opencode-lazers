@@ -755,6 +755,9 @@ function hostMessage(message: NativeMessage): RunnerHostMessage {
   return {
     id: message.id,
     ...(message.type === "synthetic" ? { type: "synthetic" } : {}),
+    ...(message.type === "compaction" && message.reason === "manual"
+      ? { compaction: message.status }
+      : {}),
     ...(message.metadata ? { metadata: message.metadata } : {}),
     text:
       message.type === "user" || message.type === "synthetic"
@@ -1405,6 +1408,18 @@ export function nativeHost(
           return undefined
         throw error
       }
+    },
+    async requestCompaction(sessionID, controlID) {
+      const client = await connectedClient()
+      const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
+      if (inbox.some((entry) => entry.id === controlID && entry.type === "compaction")) return
+      await Effect.runPromise(
+        ctx.session.compact({
+          sessionID: Session.ID.make(sessionID),
+          id: SessionMessage.ID.make(controlID),
+          delivery: "queue",
+        }),
+      )
     },
     async retireIntegratedWorker(input) {
       if (

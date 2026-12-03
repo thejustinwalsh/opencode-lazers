@@ -1,3 +1,5 @@
+import { prepareColdDispatch } from "./cold-dispatch.ts"
+import { managedCacheObservation } from "./dispatch-cache.ts"
 import { workerAgent } from "./worker-agent.ts"
 import {
   prepareScopeInstruction,
@@ -394,6 +396,24 @@ export class WorkerPreparation {
           JSON.parse(e.payload).messageID === attempt.message_id,
       )
     ) {
+      const returning = existing.some(
+        (e) => e.attempt_id === attempt.id && e.kind === "prompt" && e.state === "completed",
+      )
+      if (returning && this.host.requestCompaction) {
+        const model = attemptModel(this.store, attempt)
+        const expiry =
+          model && managedCacheObservation(this.store, attempt.session_id, model)?.expires_at
+        if (
+          !(await prepareColdDispatch(
+            this.store,
+            this.host,
+            attempt.session_id,
+            attempt.message_id,
+            expiry === undefined || this.core.now() >= expiry,
+          ))
+        )
+          return
+      }
       const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
       const failureBrief = this.repairFailureBrief(attempt, evidence)
       // Optional source/token work must precede the final admission and journal claim.

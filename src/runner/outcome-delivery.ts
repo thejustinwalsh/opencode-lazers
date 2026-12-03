@@ -1,3 +1,4 @@
+import { hasColdDispatch, prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -34,6 +35,7 @@ const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
 
 type DeliveryBatch = {
   retry: boolean
+  coldSessions: Set<string>
   renewed: boolean
   freshStreamContexts: Map<string, string>
   sessions: Map<string, OutboxRow[]>
@@ -375,6 +377,7 @@ export class OutcomeDelivery {
     sessionID: string,
     pendingRows: OutboxRow[],
     fence: number,
+    cold: boolean,
     freshStreamContext?: string,
   ): Promise<boolean> {
     const host = this.runtime.host
@@ -479,6 +482,23 @@ export class OutcomeDelivery {
       await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
     const guidance = new Delivery(sessionID, ledger)
     try {
+      if (
+        !(await prepareColdDispatch(this.runtime.store, host, sessionID, carrier.message_id, cold))
+      )
+        return true
+      if (hasColdDispatch(this.runtime.store, sessionID, carrier.message_id)) {
+        const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
+          const plan = this.runtime.store.plan(group[0]!.plan_id)
+          if (!plan) return []
+          return partitionOutcomeRows(plan, group).map((partition) => {
+            const stream = outcomeStream(plan, partition)
+            return stream
+              ? this.freshArchitectStreamContext(plan, stream.taskIDs)
+              : `Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`
+          })
+        })
+        freshStreamContext = [...new Set(briefs)].join("\n\n")
+      }
       await host.notify({
         sessionID,
         id: carrier.message_id,
@@ -602,6 +622,7 @@ export class OutcomeDelivery {
     const stream = outcomeStream(plan, current)
     let { target, route } = await this.reuseStreamTarget(plan, initial, stream)
     let streamCreated = false
+    if (route.action === "reuse" && route.reason === "cache-cold") batch.coldSessions.add(target.id)
     if (route.action === "fresh" && stream) {
       const created = await this.runtime.createArchitectStream(plan, target, stream)
       if (created) {
@@ -716,6 +737,7 @@ export class OutcomeDelivery {
     if (this.runtime.store.architectContactPaused()) return false
     const batch: DeliveryBatch = {
       retry: false,
+      coldSessions: new Set(),
       renewed: false,
       freshStreamContexts: new Map(),
       sessions: new Map(),
@@ -724,7 +746,13 @@ export class OutcomeDelivery {
     await this.collectPlanGroups(batch, fence, closeoutOnly)
     for (const [sessionID, rows] of batch.sessions)
       if (
-        await this.deliverSession(sessionID, rows, fence, batch.freshStreamContexts.get(sessionID))
+        await this.deliverSession(
+          sessionID,
+          rows,
+          fence,
+          batch.coldSessions.has(sessionID),
+          batch.freshStreamContexts.get(sessionID),
+        )
       )
         batch.retry = true
     // A renewal queued its handoff and moved the plan's notices: deliver them to the successor

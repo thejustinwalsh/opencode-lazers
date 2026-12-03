@@ -14,10 +14,11 @@ export const DEFAULT_ARCHITECT_CACHE_WINDOW_MS = 5 * 60_000
 
 export type ArchitectRoutingOptions = {
   architectCacheWindowMs: number
+  reuseCold?: boolean
 }
 
 export type ArchitectRoute =
-  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" }
+  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" | "cache-cold" }
   | { action: "reuse"; sessionID: string; reason: "initial" }
   | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
@@ -213,6 +214,8 @@ export function routeArchitect(
   if (owner.providerFailure !== undefined)
     return { action: "reuse", sessionID: owner.id, reason: "provider-failure" }
   if (!cacheWarm(owner, now, options.architectCacheWindowMs))
-    return { action: "fresh", sessionID: null, reason: "cache-cold" }
+    return options.reuseCold
+      ? { action: "reuse", sessionID: owner.id, reason: "cache-cold" }
+      : { action: "fresh", sessionID: null, reason: "cache-cold" }
   return { action: "reuse", sessionID: owner.id, reason: "warm" }
 }

@@ -6,6 +6,7 @@ import type { HostMessageClient } from "../core/host-messages.ts"
 import type { NativeWorkerAgentDefinition } from "./agents/native.ts"
 
 export type RunnerHostMessage = {
+  compaction?: "running" | "completed" | "failed"
   id: string
   text: string
   type?: string
@@ -141,6 +142,7 @@ export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
 /** Host uncertainty is an error unless the operation explicitly reports a pending observation. */
 export interface RunnerHost {
+  requestCompaction?(sessionID: string, controlID: string): Promise<void>
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
   /** Current native agent selection; IDs and model/effort are preserved exactly. */

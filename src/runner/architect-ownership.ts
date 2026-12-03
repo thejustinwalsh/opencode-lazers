@@ -78,7 +78,10 @@ export class ArchitectOwnership {
     private readonly core: RuntimeCore,
     deps: ArchitectOwnershipDeps,
   ) {
-    this.architectRouting = deps.architectRouting
+    this.architectRouting = {
+      ...deps.architectRouting,
+      reuseCold: Boolean(core.host.requestCompaction && core.host.message),
+    }
     this.outcome = (...args) => deps.journal.outcome(...args)
   }
 

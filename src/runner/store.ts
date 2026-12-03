@@ -1016,6 +1016,10 @@ export class RunnerStore {
       );
       CREATE INDEX IF NOT EXISTS runner_effects_plan ON runner_effects(plan_id);
       CREATE INDEX IF NOT EXISTS runner_attempts_plan ON runner_attempts(plan_id);
+      CREATE TABLE IF NOT EXISTS runner_dispatch_resets (
+        project_directory TEXT NOT NULL, session_id TEXT NOT NULL, input_id TEXT NOT NULL, compact_id TEXT NOT NULL,
+        PRIMARY KEY(project_directory,session_id)
+      );
       CREATE TABLE IF NOT EXISTS runner_dispatch_cache (
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
         started_at INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_at INTEGER NOT NULL, source TEXT NOT NULL,

@@ -326,3 +326,20 @@ test("a busy Architect already bound to a task keeps its next notice despite a w
     reason: "active",
   })
 })
+
+test("a bound cold Architect keeps its native ID when the host supports compaction", () => {
+  const owner = architect({ activityAt: 1 })
+  expect(
+    routeArchitectStream(
+      [{ session: owner, taskIDs: ["task"] }],
+      {
+        taskIDs: ["task"],
+        projectID: owner.projectID,
+        directory: owner.directory,
+        boundSessionID: owner.id,
+      },
+      now,
+      { ...options, reuseCold: true },
+    ),
+  ).toEqual({ action: "reuse", sessionID: owner.id, reason: "cache-cold" })
+})
