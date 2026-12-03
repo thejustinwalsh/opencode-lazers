@@ -180,6 +180,7 @@ export function fixture(
     loseWorktreeResponse?: boolean | "empty-error"
     architectIdleWindowMs?: number
     autoResume?: boolean
+    compactionHost?: Pick<RunnerHost, "requestCompaction" | "message">
     architectPromptHook?: boolean
     wakeScheduler?: () => void
     now?: () => number
@@ -326,6 +327,7 @@ export function fixture(
   } = { report: (report) => report }
   const admissionOwners = new Map<string, string>()
   const host: RunnerHost = {
+    ...options.compactionHost,
     workerModel: async () => options.workerModel ?? { providerID: "openai", id: "test-model" },
     workerAgentDefinition: async (agentID) => {
       if (

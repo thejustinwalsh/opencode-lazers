@@ -1,5 +1,5 @@
 import { prepareColdDispatch } from "./cold-dispatch.ts"
-import { managedCacheObservation } from "./dispatch-cache.ts"
+import { sameNativeModel } from "./model-route.ts"
 import { workerAgent } from "./worker-agent.ts"
 import {
   prepareScopeInstruction,
@@ -397,20 +397,24 @@ export class WorkerPreparation {
       )
     ) {
       const returning = existing.some(
-        (e) => e.attempt_id === attempt.id && e.kind === "prompt" && e.state === "completed",
+        (e) =>
+          e.attempt_id === attempt.id &&
+          e.kind === "prompt" &&
+          e.state === "completed" &&
+          JSON.parse(e.payload).sessionID === attempt.session_id,
       )
       if (returning && this.host.requestCompaction) {
         const model = attemptModel(this.store, attempt)
-        const expiry =
-          model && managedCacheObservation(this.store, attempt.session_id, model)?.expires_at
         if (
-          !(await prepareColdDispatch(
+          (await prepareColdDispatch(
             this.store,
             this.host,
             attempt.session_id,
             attempt.message_id,
-            expiry === undefined || this.core.now() >= expiry,
-          ))
+            (session) =>
+              this.placementCurrent(plan, attempt) && sameNativeModel(session.model, model),
+            this.core.now,
+          )) === "wait"
         )
           return
       }

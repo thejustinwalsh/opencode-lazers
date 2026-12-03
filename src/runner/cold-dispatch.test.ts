@@ -10,23 +10,75 @@ test("a returning input waits for its own manual compaction and survives a sched
   const f = makeFixture()
   try {
     const sessionID = f.attempts[1]!.session_id
-    let busy = true
+    const model = { providerID: "provider", id: "model" }
+    let createdAt: number | undefined = 0
+    let busy = false
+    let activityAt = 0
+    let time = 100
+    let duringAdmission = () => {}
+    const clock = () => time
+    const retained = () => true
+    const storeExpiry = (start: number) =>
+      f.store.atomic((db) =>
+        db
+          .query(
+            `INSERT OR REPLACE INTO runner_dispatch_cache(project_directory,session_id,provider,model,started_at,ttl_ms,expires_at,source)
+       VALUES(?,?,?,?,?,100,?, 'default')`,
+          )
+          .run(
+            f.repository.projectDirectory,
+            sessionID,
+            model.providerID,
+            model.id,
+            start,
+            start + 100,
+          ),
+      )
     const controls = new Map<string, RunnerHostMessage>()
     const host = {
-      session: async () => ({ busy }),
+      session: async () => ({ id: sessionID, model, busy, activityAt, createdAt }),
       message: async (_session: string, id: string) => controls.get(id),
-      requestCompaction: async (session: string, id: string) => {
+      requestCompaction: async (session: string, id: string, stillEligible: () => boolean) => {
+        duringAdmission()
+        if (!stillEligible()) return
         expect(session).toBe(sessionID)
         controls.set(id, { id, text: "", compaction: "running" })
       },
     } as unknown as RunnerHost
-    expect(await prepareColdDispatch(f.store, host, sessionID, "warm", false)).toBe(true)
-    expect(await prepareColdDispatch(f.store, host, sessionID, "next", true)).toBe(false)
+    const route = (id: string) => prepareColdDispatch(f.store, host, sessionID, id, retained, clock)
+    expect(await route("missing-observation")).toBe("send")
+    storeExpiry(1)
+    expect(await route("warm")).toBe("send")
+    time = 101
+    createdAt = 50
+    expect(await route("recreated-at-reserved-id")).toBe("send")
+    createdAt = undefined
+    expect(await route("unknown-birth")).toBe("send")
+    createdAt = 0
+    expect(await prepareColdDispatch(f.store, host, sessionID, "first", undefined, clock)).toBe(
+      "send",
+    )
+    expect(
+      await prepareColdDispatch(f.store, host, sessionID, "reassigned", () => false, clock),
+    ).toBe("send")
+    activityAt = 50
+    expect(await route("more-recent-activity")).toBe("send")
+    activityAt = 0
+    busy = true
+    expect(await route("next")).toBe("wait")
     expect(controls.size).toBe(0)
     busy = false
-    expect(await prepareColdDispatch(f.store, host, sessionID, "next", true)).toBe(false)
+    duringAdmission = () => storeExpiry(100)
+    expect(await route("refreshed-in-flight")).toBe("wait")
+    expect(await route("refreshed-in-flight")).toBe("send")
+    expect(controls.size).toBe(0)
+    duringAdmission = () => {}
+    time = 200
+    expect(await route("next")).toBe("wait")
     const restart = new RunnerStore(f.repository)
-    expect(await prepareColdDispatch(restart, host, sessionID, "next", false)).toBe(false)
+    expect(await prepareColdDispatch(restart, host, sessionID, "next", undefined, clock)).toBe(
+      "wait",
+    )
     expect(controls.size).toBe(1)
     const hooks = new Map<string, (event: unknown) => Effect.Effect<void>>()
     const ctx = {
@@ -44,7 +96,9 @@ test("a returning input waits for its own manual compaction and survives a sched
     await Effect.runPromise(hooks.get("compaction")!(compact))
     expect(compact.result).toEqual({ summary: "" })
     controls.values().next().value!.compaction = "completed"
-    expect(await prepareColdDispatch(restart, host, sessionID, "next", false)).toBe(true)
+    expect(await prepareColdDispatch(restart, host, sessionID, "next", undefined, clock)).toBe(
+      "compacted",
+    )
     const context = {
       sessionID,
       messages: [

@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test"
-import { cacheFamily, setArchitectRetention } from "./dispatch-cache.ts"
+import { Effect } from "effect"
+import type { Plugin } from "@opencode/plugin/effect"
+import { makeFixture } from "../../test/trajectory/fixture.ts"
+import { RunnerStore } from "./store.ts"
+import {
+  cacheFamily,
+  setArchitectRetention,
+  managedCacheObservation,
+  registerDispatchCache,
+} from "./dispatch-cache.ts"
 
 test("extended retention follows the actual route", () => {
   const url = new URL("https://api.openai.com/v1/responses")
@@ -22,4 +31,67 @@ test("Claude extends native cache breakpoints without editing user tool argument
   expect(message.cache_control.ttl).toBe("1h")
   expect(tool.input.cache_control.ttl).toBe("5m")
   expect(body).not.toHaveProperty("cache_control")
+})
+
+test("the persisted cache clock follows the last successful primary request's send time", async () => {
+  const f = makeFixture()
+  try {
+    let time = 10
+    const hooks = new Map<string, (event: unknown) => Effect.Effect<void>>()
+    const ctx = {
+      session: {
+        hook: (name: string, fn: (event: unknown) => Effect.Effect<void>) =>
+          Effect.sync(() => {
+            hooks.set(name, fn)
+          }),
+      },
+    }
+    await Effect.runPromise(
+      Effect.scoped(registerDispatchCache(ctx as unknown as Plugin.Context, f.store, () => time)),
+    )
+    const sessionID = "ses-owner"
+    const model = { providerID: "anthropic", id: "claude-opus" }
+    const send = async (kind: string) => {
+      const event = {
+        sessionID,
+        model,
+        kind,
+        agent: "architect",
+        request: new Request("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          body: "{}",
+        }),
+      }
+      await Effect.runPromise(hooks.get("http.request")!(event))
+      return (status: number) =>
+        Effect.runPromise(
+          hooks.get("http.response")!({ ...event, response: new Response(null, { status }) }),
+        )
+    }
+    const early = await send("primary")
+    expect(managedCacheObservation(f.store, sessionID, model)).toBeNull()
+    time = 20
+    const later = await send("primary")
+    time = 1000
+    await later(200)
+    await early(200)
+    await (
+      await send("primary")
+    )(429)
+    await (
+      await send("compaction")
+    )(200)
+    const restored = new RunnerStore(f.repository)
+    expect(managedCacheObservation(restored, sessionID, model)).toEqual({
+      started_at: 20,
+      ttl_ms: 3600000,
+      expires_at: 3600020,
+    })
+    expect(managedCacheObservation(restored, "replacement", model)).toBeNull()
+    expect(
+      managedCacheObservation(restored, sessionID, { ...model, id: "different-model" }),
+    ).toBeNull()
+  } finally {
+    f.close()
+  }
 })

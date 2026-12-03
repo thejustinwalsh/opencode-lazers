@@ -79,7 +79,7 @@ export function managedCacheObservation(store: RunnerStore, sessionID: string, m
   )
 }
 
-export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore) {
+export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, now = Date.now) {
   type Observation = Lifetime & { startedAt: number }
   const pending = new WeakMap<Request, Observation>()
   const managed = (sessionID: string, architect: boolean) =>
@@ -117,7 +117,7 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore) {
         }
         pending.set(event.request, {
           ...lifetime(family, architect),
-          startedAt: Date.now(),
+          startedAt: now(),
         })
       }),
     )

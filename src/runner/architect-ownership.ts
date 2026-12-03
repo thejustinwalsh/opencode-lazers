@@ -143,7 +143,14 @@ export class ArchitectOwnership {
     let next:
       | { session_id: string; parent_id: string | null; directory: string; model: string | null }
       | undefined
-    if (!continuation || priorContinuation || !existsSync(continuation.directory)) {
+    // Only an unadopted creation intent may retry its reserved native ID. An adopted
+    // continuation that disappeared gets a new ID, isolating its cache and pending inputs.
+    if (
+      !continuation ||
+      priorContinuation ||
+      continuation.session_id === plan.owner ||
+      !existsSync(continuation.directory)
+    ) {
       const source = previous?.projectID === this.projectID ? previous : current
       const model = source?.projectID === this.projectID ? source.model : undefined
       next = {

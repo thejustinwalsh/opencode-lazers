@@ -898,6 +898,7 @@ function hostSessionView(input: {
   const { pendingPermissions, pendingForms, turn, idleAt, busyAt } = input
   return {
     id: latest.id,
+    createdAt: latest.time.created && DateTime.toEpochMillis(latest.time.created),
     parentID: latest.parentID,
     projectID: latest.projectID,
     directory: latest.location.directory,
@@ -1430,10 +1431,10 @@ export function nativeHost(
         throw error
       }
     },
-    async requestCompaction(sessionID, controlID) {
+    async requestCompaction(sessionID, controlID, stillEligible) {
       const client = await connectedClient()
       const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
-      if (inbox.some((entry) => entry.id === controlID && entry.type === "compaction")) return
+      if (inbox.length || !stillEligible()) return
       await Effect.runPromise(
         ctx.session.compact({
           sessionID: Session.ID.make(sessionID),

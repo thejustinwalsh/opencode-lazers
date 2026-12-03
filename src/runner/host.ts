@@ -57,6 +57,8 @@ export type HostSession = {
   agent?: string
   metadata?: Record<string, unknown>
   archived: boolean
+  /** Birth time of this native session, including a recreation at a previously reserved ID. */
+  createdAt?: number
   /** Native `time.updated` of the session, when the host reports it. Moves with any change to it. */
   updatedAt?: number
   /** Current native foreground execution; absence is not a background-quiescence claim. */
@@ -144,7 +146,11 @@ export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
 /** Host uncertainty is an error unless the operation explicitly reports a pending observation. */
 export interface RunnerHost {
-  requestCompaction?(sessionID: string, controlID: string): Promise<void>
+  requestCompaction?(
+    sessionID: string,
+    controlID: string,
+    stillEligible: () => boolean,
+  ): Promise<void>
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
   /** Current native agent selection; IDs and model/effort are preserved exactly. */
