@@ -5,6 +5,7 @@ import type { NativeInboxClient } from "../native.ts"
 import type { WorktreeActivityObservation } from "../host.ts"
 
 const PAGE_SIZE = 100
+const LOCATION_BATCH_SIZE = 16
 
 type NativeSession = Awaited<ReturnType<NativeInboxClient["session"]["get"]>>
 type WorkerActivity = {
@@ -23,9 +24,15 @@ type ActiveWorkspaceSession = {
   ancestry: string[]
 }
 type WorkspaceActivity = {
+  loadedLocations: string[]
   permissions: string[]
   forms: string[]
-  shells: Array<{ id: string; status: string; cwd: string; started: number }>
+  shells: Array<{ location: string; id: string; status: string; cwd: string; started: number }>
+}
+type NativeLocations = {
+  target: string
+  directories: string[]
+  targetLoaded: boolean
 }
 
 function pathInside(path: string, directory: string) {
@@ -169,35 +176,50 @@ async function activeSessionsAtWorkspace(
   return relevant
 }
 
-async function workspaceLocationLoaded(client: NativeInboxClient, directory: string) {
-  const locations = await client.debug.location.list()
-  requireArray(locations, "loaded-location")
-  const target = resolve(directory)
-  const loaded = locations.some(
-    (location) =>
-      location &&
-      typeof location === "object" &&
-      typeof location.directory === "string" &&
-      resolve(location.directory) === target,
-  )
-  return { target, loaded }
+function locationDirectories(value: unknown): string[] {
+  requireArray(value, "loaded-location")
+  const directories = value.map((location) => {
+    if (!isRecord(location) || typeof location.directory !== "string")
+      throw new Error("Native worktree loaded-location inventory is malformed")
+    return resolve(location.directory)
+  })
+  const unique = new Set(directories)
+  if (unique.size !== directories.length)
+    throw new Error("Native worktree loaded-location inventory is contradictory")
+  return [...unique].sort()
 }
 
-function validateLocationInventory(
+async function nativeLocationsAtWorkspace(
+  client: NativeInboxClient,
+  directory: string,
+): Promise<NativeLocations> {
+  const locations = await client.debug.location.list()
+  const target = resolve(directory)
+  const directories = locationDirectories(locations)
+  return { target, directories, targetLoaded: directories.includes(target) }
+}
+
+function validateTargetRequestInventory(
   permissionPage: Awaited<ReturnType<NativeInboxClient["permission"]["request"]["list"]>>,
   formPage: Awaited<ReturnType<NativeInboxClient["form"]["list"]>>,
-  shellPage: Awaited<ReturnType<NativeInboxClient["shell"]["list"]>>,
   target: string,
 ) {
   requireArray(permissionPage?.data, "permission")
   requireArray(formPage?.data, "form")
-  requireArray(shellPage?.data, "shell")
   if (
     resolve(permissionPage.location.directory) !== target ||
-    resolve(formPage.location.directory) !== target ||
-    resolve(shellPage.location.directory) !== target
+    resolve(formPage.location.directory) !== target
   )
     throw new Error("Native worktree location inventory returned another directory")
+}
+
+function validateShellLocationInventory(
+  page: Awaited<ReturnType<NativeInboxClient["shell"]["list"]>>,
+  location: string,
+) {
+  requireArray(page?.data, "shell")
+  if (resolve(page.location.directory) !== location)
+    throw new Error("Native worktree shell inventory returned another directory")
 }
 
 function permissionIDs(page: { data: unknown[] }) {
@@ -227,7 +249,7 @@ function shellStartedAt(value: unknown) {
   return typeof value.time.started === "number" ? value.time.started : undefined
 }
 
-function shellEntry(value: unknown): WorkspaceActivity["shells"][number] {
+function shellEntry(value: unknown, location: string): WorkspaceActivity["shells"][number] {
   const started = shellStartedAt(value)
   if (
     !hasStringField(value, "id") ||
@@ -237,6 +259,7 @@ function shellEntry(value: unknown): WorkspaceActivity["shells"][number] {
   )
     throw new Error("Native worktree shell inventory is malformed")
   return {
+    location,
     id: value.id as string,
     status: value.status as string,
     cwd: value.cwd as string,
@@ -244,27 +267,56 @@ function shellEntry(value: unknown): WorkspaceActivity["shells"][number] {
   }
 }
 
-function shellEntries(page: { data: unknown[] }): WorkspaceActivity["shells"] {
-  return page.data.map(shellEntry)
+function shellEntries(page: { data: unknown[] }, location: string): WorkspaceActivity["shells"] {
+  return page.data.map((entry) => shellEntry(entry, location))
 }
 
-async function workspaceActivityAtLoadedLocation(
-  client: NativeInboxClient,
-  directory: string,
-  target: string,
-  loaded: boolean,
-): Promise<WorkspaceActivity> {
-  if (!loaded) return { permissions: [], forms: [], shells: [] }
-  const [permissionPage, formPage, shellPage] = await Promise.all([
-    client.permission.request.list({ location: { directory } }),
-    client.form.list({ location: { directory } }),
-    client.shell.list({ location: { directory } }),
+async function targetRequestActivity(client: NativeInboxClient, target: string, loaded: boolean) {
+  if (!loaded) return { permissions: [], forms: [] }
+  const [permissionPage, formPage] = await Promise.all([
+    client.permission.request.list({ location: { directory: target } }),
+    client.form.list({ location: { directory: target } }),
   ])
-  validateLocationInventory(permissionPage, formPage, shellPage, target)
+  validateTargetRequestInventory(permissionPage, formPage, target)
   return {
     permissions: permissionIDs(permissionPage),
     forms: formIDs(formPage),
-    shells: shellEntries(shellPage),
+  }
+}
+
+async function shellsAtLocation(client: NativeInboxClient, location: string, target: string) {
+  const page = await client.shell.list({ location: { directory: location } })
+  validateShellLocationInventory(page, location)
+  return shellEntries(page, location).filter((shell) => pathInside(shell.cwd, target))
+}
+
+async function shellsAtLoadedLocations(client: NativeInboxClient, locations: NativeLocations) {
+  const shells: WorkspaceActivity["shells"] = []
+  for (let offset = 0; offset < locations.directories.length; offset += LOCATION_BATCH_SIZE) {
+    const batch = locations.directories.slice(offset, offset + LOCATION_BATCH_SIZE)
+    const entries = await Promise.all(
+      batch.map((location) => shellsAtLocation(client, location, locations.target)),
+    )
+    for (const locationShells of entries) shells.push(...locationShells)
+  }
+  return shells.sort(
+    (left, right) => left.location.localeCompare(right.location) || left.id.localeCompare(right.id),
+  )
+}
+
+async function workspaceActivityAtLoadedLocations(
+  client: NativeInboxClient,
+  locations: NativeLocations,
+): Promise<WorkspaceActivity> {
+  const [requests, shells] = await Promise.all([
+    targetRequestActivity(client, locations.target, locations.targetLoaded),
+    shellsAtLoadedLocations(client, locations),
+  ])
+  return {
+    loadedLocations: locations.directories,
+    permissions: requests.permissions,
+    forms: requests.forms,
+    shells,
   }
 }
 
@@ -287,13 +339,11 @@ function workerActivityBlockers(workers: WorkerActivity[]) {
   return blockers
 }
 
-function locationActivityBlockers(activity: WorkspaceActivity, directory: string) {
+function locationActivityBlockers(activity: WorkspaceActivity) {
   const blockers: string[] = []
   if (activity.permissions.length) blockers.push("worktree has pending permission requests")
   if (activity.forms.length) blockers.push("worktree has pending forms")
-  if (
-    activity.shells.some((shell) => shell.status === "running" && pathInside(shell.cwd, directory))
-  )
+  if (activity.shells.some((shell) => shell.status === "running"))
     blockers.push("native shell is running in the worktree")
   return blockers
 }
@@ -302,27 +352,25 @@ function activityBlockers(
   activeSessions: ActiveWorkspaceSession[],
   workers: WorkerActivity[],
   locationActivity: WorkspaceActivity,
-  directory: string,
 ) {
   return [
     ...new Set([
       ...(activeSessions.length ? ["native session or descendant is active in the worktree"] : []),
       ...workerActivityBlockers(workers),
-      ...locationActivityBlockers(locationActivity, directory),
+      ...locationActivityBlockers(locationActivity),
     ]),
   ]
 }
 
 function observationIdentity(input: {
-  loaded: boolean
   sessions: NativeSession[]
   activeSessions: ActiveWorkspaceSession[]
   workers: WorkerActivity[]
   locationActivity: WorkspaceActivity
 }) {
-  const { loaded, sessions, activeSessions, workers, locationActivity } = input
+  const { sessions, activeSessions, workers, locationActivity } = input
   return fingerprint({
-    loaded,
+    loadedLocations: locationActivity.loadedLocations,
     sessions: sessions.map((session) => ({
       id: session.id,
       parentID: session.parentID ?? null,
@@ -333,7 +381,7 @@ function observationIdentity(input: {
     workers,
     permissions: locationActivity.permissions.sort(),
     forms: locationActivity.forms.sort(),
-    shells: locationActivity.shells.sort((left, right) => left.id.localeCompare(right.id)),
+    shells: locationActivity.shells,
   })
 }
 
@@ -342,25 +390,24 @@ async function observeOnce(
   directory: string,
   observeWorker: (sessionID: string, directory: string) => Promise<WorkerActivity>,
 ) {
-  const [location, sessions] = await Promise.all([
-    workspaceLocationLoaded(client, directory),
+  const [locations, sessions] = await Promise.all([
+    nativeLocationsAtWorkspace(client, directory),
     sessionsAtWorkspace(client, directory),
   ])
   const sessionIDs = new Set(sessions.map((session) => session.id))
   const [activeSessions, workers, locationActivity] = await Promise.all([
     activeSessionsAtWorkspace(client, directory, sessionIDs),
     Promise.all(sessions.map((session) => observeWorker(session.id, directory))),
-    workspaceActivityAtLoadedLocation(client, directory, location.target, location.loaded),
+    workspaceActivityAtLoadedLocations(client, locations),
   ])
   return {
     identity: observationIdentity({
-      loaded: location.loaded,
       sessions,
       activeSessions,
       workers,
       locationActivity,
     }),
-    blockers: activityBlockers(activeSessions, workers, locationActivity, directory),
+    blockers: activityBlockers(activeSessions, workers, locationActivity),
   }
 }
 

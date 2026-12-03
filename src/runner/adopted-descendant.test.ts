@@ -242,10 +242,22 @@ async function integratePlan(f: TestFixture) {
   return review
 }
 
-async function landedAdoptionForCleanup() {
+async function landedAdoptionForCleanup(options: { collisionAdjusted?: boolean } = {}) {
   const f = fixture("failed-task")
   const { node, attempt } = await strand(f)
   const candidate = landCandidate(f, node.artifact!)
+  const requestedWorkspaces = new Map<string, string>()
+  if (options.collisionAdjusted) {
+    const createWorktree = f.host.worktree.bind(f.host)
+    f.host.worktree = async ({ directory, base }) => {
+      if (!directory.includes("adoption-") || [...requestedWorkspaces.values()].includes(directory))
+        return createWorktree({ directory, base })
+      const collisionAdjusted = `${directory}-native-collision`
+      const actual = await createWorktree({ directory: collisionAdjusted, base })
+      requestedWorkspaces.set(directory, actual)
+      return actual
+    }
+  }
   const requested = (await f.runtime.command(
     adoptionCommand(f, attempt.id, node.artifact!, candidate),
     "owner",
@@ -262,15 +274,16 @@ async function landedAdoptionForCleanup() {
     const creation = f.store.effects(f.planID).find((effect) => {
       if (!effect.kind.startsWith("adoption-")) return false
       try {
-        return JSON.parse(effect.payload).workspace === workspace
+        return JSON.parse(effect.receipt ?? "null").workspace === workspace
       } catch {
         return false
       }
     })
     if (!creation) throw new Error("Fixture adoption worktree has no creation effect")
+    const receipt = JSON.parse(creation.receipt!) as { base: string }
     const created = await f.host.worktree({
       directory: workspace,
-      base: JSON.parse(creation.payload).base,
+      base: receipt.base,
     })
     expect(created).toBe(workspace)
     const removal = f.store
@@ -319,6 +332,7 @@ async function landedAdoptionForCleanup() {
     removeCalls,
     landingReceipts,
     observationByWorkspace,
+    requestedWorkspaces,
   }
 }
 
@@ -376,8 +390,10 @@ function logLength(path: string) {
   return existsSync(path) ? readFileSync(path, "utf8").length : 0
 }
 
-async function heldCleanupScenario(): Promise<HeldCleanupScenario> {
-  const context = await landedAdoptionForCleanup()
+async function heldCleanupScenario(
+  options: { collisionAdjusted?: boolean } = {},
+): Promise<HeldCleanupScenario> {
+  const context = await landedAdoptionForCleanup(options)
   const { f, adoptionID, workspaces, removeCalls } = context
   seedHeldAdoption(f, adoptionID)
   seedSettledFailureAndUnstartedCheck(f, adoptionID)
@@ -590,6 +606,29 @@ async function assertUncontainedTargetHeadBlocksCleanup(scenario: HeldCleanupSce
   }
 }
 
+async function assertFinalObservationRewindBlocksCleanup(scenario: HeldCleanupScenario) {
+  const landing = JSON.parse(scenario.landingReceipts.at(-1)!) as { branch: string; head: string }
+  const targetRef = `refs/heads/${landing.branch}`
+  const originalTargetHead = git(scenario.f.root, ["rev-parse", "--verify", targetRef])
+  const rewoundTargetHead = git(scenario.f.root, ["rev-parse", "--verify", `${landing.head}^`])
+  const observe = scenario.f.host.observeWorktreeActivity
+  if (!observe) throw new Error("Fixture has no native worktree observer")
+  let targetObservations = 0
+  scenario.f.host.observeWorktreeActivity = async (workspace) => {
+    if (workspace === scenario.target && ++targetObservations === 3)
+      git(scenario.f.root, ["update-ref", targetRef, rewoundTargetHead])
+    return observe.call(scenario.f.host, workspace)
+  }
+  try {
+    await expectCleanupBlocked(scenario, "unmerged commits")
+    expect(targetObservations).toBe(3)
+    expect(git(scenario.f.root, ["rev-parse", "--verify", targetRef])).toBe(rewoundTargetHead)
+  } finally {
+    git(scenario.f.root, ["update-ref", targetRef, originalTargetHead])
+    scenario.f.host.observeWorktreeActivity = observe
+  }
+}
+
 async function assertUnmergedWorkspaceBlocksCleanup(scenario: HeldCleanupScenario) {
   const workspaceHead = git(scenario.target, ["rev-parse", "HEAD"])
   writeFileSync(join(scenario.target, "uncontained-cleanup.txt"), "unmerged content")
@@ -642,6 +681,38 @@ test("post-landing cleanup removes held adoption worktrees after settled failure
   await assertUnmergedWorkspaceBlocksCleanup(scenario)
   await retryIntegratedCleanup(scenario.f)
   expectHeldCleanupOutcomePreserved(scenario)
+})
+
+test("held adoption cleanup rechecks current containment after its final native observation", async () => {
+  const scenario = await heldCleanupScenario()
+  await assertFinalObservationRewindBlocksCleanup(scenario)
+  await retryIntegratedCleanup(scenario.f)
+  expectHeldCleanupOutcomePreserved(scenario)
+})
+
+test("held adoption cleanup removes the native-returned collision-adjusted workspaces", async () => {
+  const scenario = await heldCleanupScenario({ collisionAdjusted: true })
+  await retryIntegratedCleanup(scenario.f)
+
+  expect(scenario.requestedWorkspaces.size).toBe(2)
+  for (const [requested, returned] of scenario.requestedWorkspaces) {
+    const creation = scenario.f.store.effects(scenario.f.planID).find((effect) => {
+      if (!effect.kind.startsWith("adoption-")) return false
+      try {
+        return JSON.parse(effect.receipt ?? "null").workspace === returned
+      } catch {
+        return false
+      }
+    })
+    if (!creation) throw new Error("Collision-adjusted workspace has no creation receipt")
+    expect(JSON.parse(creation.payload).workspace).toBe(requested)
+    expect(JSON.parse(creation.receipt!).workspace).toBe(returned)
+    expect(scenario.removeCalls).toContain(returned)
+    expect(scenario.f.events).toContain(`remove:${returned}`)
+    expect(scenario.f.events).not.toContain(`remove:${requested}`)
+  }
+  expect(scenario.f.store.plan(scenario.f.planID)?.state).toBe("integrated")
+  expect(scenario.f.store.adoption(scenario.adoptionID)?.state).toBe("held")
 })
 
 test("post-landing cleanup recovers an intended adoption check from its exact settled receipt file", async () => {

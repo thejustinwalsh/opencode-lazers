@@ -1,5 +1,6 @@
 import { PlanInput } from "../schema.ts"
 import type { TaskProposal } from "../../task.ts"
+import { isRecord } from "../runtime-helpers.ts"
 import type { AdoptionExecution } from "../adoption-execution.ts"
 import type { CheckActivities } from "../check-activities.ts"
 import type { TaskRuntime } from "../runtime.ts"
@@ -54,9 +55,32 @@ export function heldAdoptionAfterLanding(input: {
 function creationPayload(effect: EffectRow) {
   return JSON.parse(effect.payload) as {
     adoptionID?: unknown
-    workspace?: unknown
     base?: unknown
   }
+}
+
+function parseCreationReceipt(effect: EffectRow): unknown {
+  try {
+    return JSON.parse(effect.receipt ?? "null") as unknown
+  } catch {
+    throw new Error("Adoption worktree has no completed creation receipt; preserve it")
+  }
+}
+
+function hasCreationReceiptFields(
+  value: Record<string, unknown>,
+): value is Record<"workspace" | "base", string> {
+  return typeof value.workspace === "string" && typeof value.base === "string"
+}
+
+function validatedCreationReceipt(value: unknown) {
+  if (!isRecord(value) || !hasCreationReceiptFields(value))
+    throw new Error("Adoption worktree has no completed creation receipt; preserve it")
+  return { workspace: value.workspace, base: value.base }
+}
+
+function creationReceipt(effect: EffectRow) {
+  return validatedCreationReceipt(parseCreationReceipt(effect))
 }
 
 function isHeldAfterLanding(
@@ -105,20 +129,63 @@ function assertAdoptionWorkspaceMatches(
   workspace: string,
   phase: CheckPhase,
   artifact: unknown,
-  payload: ReturnType<typeof creationPayload>,
+  receipt: ReturnType<typeof creationReceipt>,
 ) {
   const expectedWorkspace = phase === "task" ? adoption.task_workspace : adoption.combined_workspace
   const expectedArtifact =
     phase === "task" ? adoption.descendant_commit : adoption.combined_artifact
-  if (
-    expectedWorkspace !== workspace ||
-    expectedArtifact !== artifact ||
-    payload.workspace !== workspace
-  )
+  if (expectedWorkspace !== workspace || expectedArtifact !== artifact || receipt.base !== artifact)
     throw new Error("Adoption worktree is not owned by an eligible adoption; preserve it")
 }
 
+function assertCreationRowIdentity(
+  effect: EffectRow,
+  plan: PlanRow,
+  adoption: AdoptionRow,
+  phase: CheckPhase,
+) {
+  const expectedTaskID = phase === "task" ? adoption.task_id : null
+  if (
+    effect.state !== "completed" ||
+    effect.plan_id !== plan.id ||
+    effect.task_id !== expectedTaskID ||
+    effect.attempt_id !== null ||
+    effect.kind !== `adoption-${phase}-worktree`
+  )
+    throw new Error("Adoption worktree creation receipt does not own this workspace; preserve it")
+}
+
+function assertCreationReceiptOwner(
+  receipt: ReturnType<typeof creationReceipt>,
+  workspace: string,
+  adoption: AdoptionRow,
+  payload: ReturnType<typeof creationPayload>,
+) {
+  if (
+    payload.adoptionID !== adoption.id ||
+    typeof payload.base !== "string" ||
+    receipt.workspace !== workspace ||
+    receipt.base !== payload.base
+  )
+    throw new Error("Adoption worktree creation receipt does not own this workspace; preserve it")
+}
+
+function assertCreationEffectOwnership(
+  effect: EffectRow,
+  plan: PlanRow,
+  adoption: AdoptionRow,
+  workspace: string,
+  phase: CheckPhase,
+  payload: ReturnType<typeof creationPayload>,
+) {
+  const receipt = creationReceipt(effect)
+  assertCreationRowIdentity(effect, plan, adoption, phase)
+  assertCreationReceiptOwner(receipt, workspace, adoption, payload)
+  return receipt
+}
+
 function assertAdoptionOwner(
+  effect: EffectRow,
   adoption: AdoptionRow | undefined,
   plan: PlanRow,
   workspace: string,
@@ -131,7 +198,8 @@ function assertAdoptionOwner(
   requireAdoption(adoption)
   assertAdoptionPlanOwner(adoption, plan)
   assertAdoptionStateEligible(adoption, allowCancelled, heldAfterLanding)
-  assertAdoptionWorkspaceMatches(adoption, workspace, phase, artifact, payload)
+  const receipt = assertCreationEffectOwnership(effect, plan, adoption, workspace, phase, payload)
+  assertAdoptionWorkspaceMatches(adoption, workspace, phase, artifact, receipt)
 }
 
 function checkPhases(runtime: Runtime, plan: PlanRow, adoption: AdoptionRow, phase: CheckPhase) {
@@ -182,6 +250,7 @@ export async function assertAdoptionWorkspaceQuiescent(input: {
     ? isHeldAfterLanding(input.runtime, input.plan, adoption, input.allowCancelled)
     : false
   assertAdoptionOwner(
+    input.effect,
     adoption,
     input.plan,
     input.workspace,

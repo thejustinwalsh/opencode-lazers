@@ -14,15 +14,20 @@ function activityClient(input: {
   active?: Record<string, { type: string }>
   activeReads?: () => Record<string, { type: string }>
   loaded?: boolean
+  loadedLocations?: string[]
   permissions?: unknown[]
   forms?: unknown[]
   shells?: unknown[]
+  shellsByLocation?: Record<string, unknown[]>
 }) {
   const sessions = input.sessions ?? []
   const client = {
     debug: {
       location: {
-        list: async () => (input.loaded === false ? [] : [{ directory }]),
+        list: async () =>
+          (input.loadedLocations ?? (input.loaded === false ? [] : [directory])).map(
+            (loadedDirectory) => ({ directory: loadedDirectory }),
+          ),
       },
     },
     session: {
@@ -69,7 +74,9 @@ function activityClient(input: {
     shell: {
       list: async ({ location }: { location: { directory: string } }) => ({
         location,
-        data: input.shells ?? [],
+        data:
+          input.shellsByLocation?.[location.directory] ??
+          (location.directory === directory ? (input.shells ?? []) : []),
       }),
     },
   }
@@ -206,6 +213,38 @@ test("native worktree observation blocks pending worker input, forms, shells, an
     state: "unsettled",
     reason: "native session has pending jobs",
   })
+})
+
+test("native worktree observation finds shells launched from another loaded location", async () => {
+  const origin = "/work/canonical-origin"
+  const client = activityClient({
+    loadedLocations: [directory, origin],
+    shellsByLocation: {
+      [origin]: [
+        {
+          id: "origin-shell",
+          status: "running",
+          cwd: `${directory}/nested`,
+          time: { started: 1 },
+        },
+      ],
+    },
+  })
+  expect(await observeNativeWorktreeActivity(client, directory, quietWorker)).toMatchObject({
+    state: "unsettled",
+    reason: "native shell is running in the worktree",
+  })
+
+  client.shell.list = async (input) => {
+    const directory = input?.location?.directory
+    if (typeof directory !== "string") throw new Error("shell location is unavailable")
+    const location = { directory }
+    if (location.directory === origin) throw new Error("origin shell inventory unavailable")
+    return { location, data: [] }
+  }
+  await expect(observeNativeWorktreeActivity(client, directory, quietWorker)).rejects.toThrow(
+    "origin shell inventory unavailable",
+  )
 })
 
 test("native worktree observation does not infer idleness from unavailable inventory", async () => {

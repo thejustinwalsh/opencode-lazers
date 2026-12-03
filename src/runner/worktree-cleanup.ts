@@ -42,6 +42,7 @@ import {
   type CleanupFacts,
   WORKTREE_CREATION_KINDS,
 } from "./cleanup/facts.ts"
+import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-adoption-revalidation.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
@@ -357,6 +358,28 @@ export class WorktreeCleanup {
       )
     }
     await this.assertWorktreeQuiescentForRun(run, effect, false)
+    if (this.abandonIfStale(run)) return "stop"
+    const heldRevalidation = await revalidateHeldAdoptionAfterNativeObservation({
+      mode: run.mode,
+      planID: run.plan.id,
+      source: effect,
+      workspace: run.workspace,
+      store: this.runtime.store,
+      isCurrent: () => !this.abandonIfStale(run),
+      readStatus: () =>
+        this.runtime.timed("cleanup:git.status", () =>
+          gitAsync(run.workspace, ["status", "--porcelain"]),
+        ),
+      readHead: () =>
+        this.runtime.timed("cleanup:git.rev-parse", () =>
+          gitAsync(run.workspace, ["rev-parse", "HEAD"]),
+        ),
+      assertHeadContained: (head) =>
+        this.runtime.timed("cleanup:assertHeadMerged", () =>
+          this.assertHeadKept(run, effect, head),
+        ),
+    })
+    if (heldRevalidation === "stop") return "stop"
     return this.abandonIfStale(run) ? "stop" : "ready"
   }
 
