@@ -861,6 +861,15 @@ export class WorktreeCleanup {
       await this.runtime.timed("cleanup:assertWorktreeQuiescent", () =>
         this.assertWorktreeQuiescent(plan, sourceEffect, workspace, mode === "cancellation"),
       )
+      if (this.abandonIfStale(run)) return "stop"
+      // A restored checkout is no longer just an orphan registration. Prove it
+      // clean and contained before asking the non-forced native strategy to remove it.
+      if (
+        existsSync(workspace) &&
+        (await this.verifyOwnedWorktreeRemovable(run, sourceEffect, target)) === "stop"
+      )
+        return "stop"
+      if (!run.cleanupCurrent()) return "stop"
       this.beginCleanup(run)
       await this.runtime.timed("cleanup:removeWorktree", () =>
         this.runtime.host.removeWorktree(workspace),

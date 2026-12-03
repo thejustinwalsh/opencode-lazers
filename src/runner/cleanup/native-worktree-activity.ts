@@ -1,5 +1,6 @@
 import { fingerprint } from "../../identity.ts"
 import { Session } from "@opencode/schema/session"
+import { realpathSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import type { NativeInboxClient } from "../native.ts"
 import type { WorktreeActivityObservation } from "../host.ts"
@@ -31,6 +32,7 @@ type WorkspaceActivity = {
 }
 type NativeLocations = {
   target: string
+  physicalTarget: string
   directories: string[]
   targetLoaded: boolean
 }
@@ -43,6 +45,16 @@ function pathInside(path: string, directory: string) {
     fromBase === "" ||
     (fromBase !== ".." && !fromBase.startsWith(`..${sep}`) && !isAbsolute(fromBase))
   )
+}
+
+function physicalPath(path: string) {
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    if (isRecord(error) && (error.code === "ENOENT" || error.code === "ENOTDIR"))
+      return resolve(path)
+    throw error
+  }
 }
 
 function requireArray(value: unknown, detail: string): asserts value is unknown[] {
@@ -196,7 +208,12 @@ async function nativeLocationsAtWorkspace(
   const locations = await client.debug.location.list()
   const target = resolve(directory)
   const directories = locationDirectories(locations)
-  return { target, directories, targetLoaded: directories.includes(target) }
+  return {
+    target,
+    physicalTarget: physicalPath(target),
+    directories,
+    targetLoaded: directories.includes(target),
+  }
 }
 
 function validateTargetRequestInventory(
@@ -284,10 +301,19 @@ async function targetRequestActivity(client: NativeInboxClient, target: string, 
   }
 }
 
-async function shellsAtLocation(client: NativeInboxClient, location: string, target: string) {
+async function shellsAtLocation(
+  client: NativeInboxClient,
+  location: string,
+  { target, physicalTarget }: NativeLocations,
+) {
   const page = await client.shell.list({ location: { directory: location } })
   validateShellLocationInventory(page, location)
-  return shellEntries(page, location).filter((shell) => pathInside(shell.cwd, target))
+  // The native shell records the requested cwd, which can traverse a symlink.
+  return shellEntries(page, location).filter(
+    (shell) =>
+      pathInside(shell.cwd, target) ||
+      (shell.status === "running" && pathInside(physicalPath(shell.cwd), physicalTarget)),
+  )
 }
 
 async function shellsAtLoadedLocations(client: NativeInboxClient, locations: NativeLocations) {
@@ -295,7 +321,7 @@ async function shellsAtLoadedLocations(client: NativeInboxClient, locations: Nat
   for (let offset = 0; offset < locations.directories.length; offset += LOCATION_BATCH_SIZE) {
     const batch = locations.directories.slice(offset, offset + LOCATION_BATCH_SIZE)
     const entries = await Promise.all(
-      batch.map((location) => shellsAtLocation(client, location, locations.target)),
+      batch.map((location) => shellsAtLocation(client, location, locations)),
     )
     for (const locationShells of entries) shells.push(...locationShells)
   }

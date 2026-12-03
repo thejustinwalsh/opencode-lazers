@@ -1,6 +1,6 @@
 import { recordCompletedReview } from "../../test/integration-review/fixture.ts"
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { fingerprint } from "../identity.ts"
@@ -688,6 +688,28 @@ test("held adoption cleanup rechecks current containment after its final native 
   await assertFinalObservationRewindBlocksCleanup(scenario)
   await retryIntegratedCleanup(scenario.f)
   expectHeldCleanupOutcomePreserved(scenario)
+})
+
+test("held adoption cleanup does not remove a checkout restored during missing-path reconciliation", async () => {
+  const scenario = await heldCleanupScenario()
+  const { f, target } = scenario
+  writeFileSync(join(target, "restored.txt"), "unmerged work")
+  git(target, ["add", "restored.txt"])
+  git(target, ["commit", "-m", "Uncontained work in restored checkout"])
+  const moved = `${target}.temporarily-moved`
+  renameSync(target, moved)
+  const observe = f.host.observeWorktreeActivity!
+  f.host.observeWorktreeActivity = async (workspace) => {
+    if (workspace === target && existsSync(moved)) renameSync(moved, target)
+    return observe.call(f.host, workspace)
+  }
+  try {
+    await expectCleanupBlocked(scenario, "unmerged commits")
+    expect(readFileSync(join(target, "restored.txt"), "utf8")).toBe("unmerged work")
+  } finally {
+    if (existsSync(moved)) renameSync(moved, target)
+    f.host.observeWorktreeActivity = observe
+  }
 })
 
 test("held adoption cleanup removes the native-returned collision-adjusted workspaces", async () => {

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import type { NativeInboxClient } from "../native.ts"
 import { observeNativeWorktreeActivity } from "./native-worktree-activity.ts"
 
@@ -255,4 +258,35 @@ test("native worktree observation does not infer idleness from unavailable inven
   await expect(observeNativeWorktreeActivity(client, directory, quietWorker)).rejects.toThrow(
     "native session listing unavailable",
   )
+})
+
+test("a cross-location shell can use a symlink to enter the owned checkout", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-shell-cwd-"))
+  try {
+    const workspace = join(root, "workspace")
+    const origin = join(root, "origin")
+    const alias = join(origin, "alias")
+    mkdirSync(join(workspace, "nested"), { recursive: true })
+    mkdirSync(origin)
+    symlinkSync(workspace, alias, "junction")
+    const client = activityClient({
+      loadedLocations: [origin],
+      shellsByLocation: {
+        [origin]: [
+          {
+            id: "aliased-shell",
+            status: "running",
+            cwd: join(alias, "nested"),
+            time: { started: 1 },
+          },
+        ],
+      },
+    })
+    expect(await observeNativeWorktreeActivity(client, workspace, quietWorker)).toMatchObject({
+      state: "unsettled",
+      reason: "native shell is running in the worktree",
+    })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
