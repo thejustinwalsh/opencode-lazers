@@ -55,8 +55,8 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 24: persist the adoption candidate index and workspace on existing databases.
-    generation: 24,
+    // 25: project current task bindings from existing attempts on upgrade.
+    generation: 25,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
