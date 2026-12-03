@@ -393,19 +393,23 @@ export class CommandPipeline {
       await this.requestTick()
     return result
   }
-  /** The plan a command may act on, with its owner adopted by the commanding Architect. */
+  /** Authorize the caller before applying any legacy plan routing. */
   async admitCommandPlan(command: PlanCommand, caller: string, admission: boolean) {
     let old = this.store.plan(command.planID)
     if (!old) throw new Error("Plan not found")
     // The recorded state decides legality; reject before any asynchronous owner recovery effect.
     const unavailable = planCommandProblem(old.state, command)
     if (unavailable) throw new Error(unavailable)
-    // The owner is advisory. Any live Architect of this project may command the
-    // plan and is adopted as its owner; reading (audit) needs no Architect.
     if (command.action !== "audit" && !admission) {
       if (!this.validArchitect(await this.host.session(caller)))
         throw new Error("A live Architect session of this project must command the plan")
-      if (caller !== old.owner && this.store.adoptPlanOwner(old.id, old.owner, caller))
+      // Editing scope or recording a reviewed landing does not transfer future wakes.
+      if (
+        command.action !== "amend-scope" &&
+        command.action !== "integrated" &&
+        caller !== old.owner &&
+        this.store.adoptPlanOwner(old.id, old.owner, caller)
+      )
         old = this.store.plan(command.planID)!
     }
     return old
@@ -606,6 +610,7 @@ export class CommandPipeline {
       db,
       plan,
       command,
+      ctx.caller,
       obs.git(directory, ["branch", "--show-current"]),
       currentHead,
       targetHead,

@@ -269,6 +269,27 @@ test("a landing needs the review of its own candidate and scope", async () => {
   await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
 })
 
+test("another project Architect can record a settled landing without taking over plan delivery", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  await review.round("start")
+  f.sessions.set("second", { ...f.sessions.get("owner")!, id: "second" })
+  await f.runtime.command(
+    {
+      requestID: "land-by-second",
+      planID: plan.id,
+      action: "integrated",
+      artifact: plan.artifact!,
+      targetBranch: "main",
+      reason: "I reviewed the candidate and accept it.",
+    },
+    "second",
+  )
+  expect(f.store.plan(plan.id)?.owner).toBe("owner")
+  const history = new IntegrationReviewStore(f.repository).history(review.current())
+  expect(history.items.find((entry) => entry.event === "landed")).toMatchObject({ actor: "second" })
+})
+
 test("a candidate is reviewed before it is on the target and lands after unrelated movement", async () => {
   const { f, plan } = await acceptedCandidate()
   const review = await stage(f, plan.id)

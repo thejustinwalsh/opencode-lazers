@@ -1226,6 +1226,7 @@ test("adoption evidence is rechecked at review staging and transactionally at la
         db,
         plan,
         command,
+        "owner",
         "main",
         candidate,
         candidate,
