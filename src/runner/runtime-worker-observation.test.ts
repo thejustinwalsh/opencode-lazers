@@ -881,6 +881,12 @@ test.each([
           planID,
           action,
           reason: "Not legal from this state",
+          ...(action === "integrated"
+            ? {
+                artifact: git(f.root, ["rev-parse", "HEAD"]),
+                targetBranch: git(f.root, ["branch", "--show-current"]),
+              }
+            : {}),
         },
         "owner",
       ),
