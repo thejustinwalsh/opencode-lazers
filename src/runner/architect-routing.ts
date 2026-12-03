@@ -14,10 +14,11 @@ export const DEFAULT_ARCHITECT_CACHE_WINDOW_MS = 5 * 60_000
 
 export type ArchitectRoutingOptions = {
   architectCacheWindowMs: number
+  reuseCold?: boolean
 }
 
 export type ArchitectRoute =
-  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" }
+  | { action: "reuse"; sessionID: string; reason: "warm" | "provider-failure" | "cache-cold" }
   | { action: "reuse"; sessionID: string; reason: "initial" }
   | { action: "queue"; sessionID: string; reason: "active" }
   | { action: "fresh"; sessionID: null; reason: "cache-cold" | "missing" }
@@ -28,6 +29,8 @@ export type ArchitectTaskStream = {
   directory: string
   taskIDs: readonly string[]
   dependentTaskIDs?: readonly string[]
+  /** The current plan owner has a recorded assignment covering this stream. */
+  boundSessionID?: string
   model?: ModelPolicy
 }
 
@@ -56,11 +59,17 @@ export function architectContextTokens(session: HostSession): number | null {
   return session.contextTokens ?? null
 }
 
+/** Estimated expiry of the session's measured model activity under the configured window. */
+export function sessionCacheExpiresAt(session: HostSession, cacheWindowMs: number) {
+  return (
+    session.dispatchCache?.expiresAt ??
+    (session.activityAt === undefined ? undefined : session.activityAt + cacheWindowMs)
+  )
+}
+
 function cacheWarm(session: HostSession, now: number, cacheWindowMs: number) {
-  // `idleAt` is a lifecycle/control timestamp. It is not evidence that a model request
-  // refreshed the provider cache. Active requests are handled as `active` by the caller;
-  // only the native assistant activity timestamp establishes reusable warmth.
-  return session.activityAt !== undefined && now - session.activityAt < cacheWindowMs
+  const expiresAt = sessionCacheExpiresAt(session, cacheWindowMs)
+  return expiresAt !== undefined && now < expiresAt
 }
 
 function streamInitial(session: HostSession) {
@@ -115,6 +124,19 @@ export function routeArchitectStream(
       ),
     }))
     .filter(({ direct, dependent }) => direct > 0 || dependent > 0)
+
+  // A current assignment wins over a warm neighbour. Eligibility (role, project,
+  // directory and model) was already checked above. A missing binding uses discovery.
+  const bound = matching.find(({ session }) => session.id === stream.boundSessionID)
+  if (bound) {
+    if (
+      !bound.session.busy &&
+      !bound.session.providerFailure &&
+      (bound.initial || streamInitial(bound.session))
+    )
+      return { action: "reuse", sessionID: bound.session.id, reason: "initial" }
+    return routeArchitect(bound.session, now, options)
+  }
 
   const warm = matching
     .filter(
@@ -192,6 +214,8 @@ export function routeArchitect(
   if (owner.providerFailure !== undefined)
     return { action: "reuse", sessionID: owner.id, reason: "provider-failure" }
   if (!cacheWarm(owner, now, options.architectCacheWindowMs))
-    return { action: "fresh", sessionID: null, reason: "cache-cold" }
+    return options.reuseCold
+      ? { action: "reuse", sessionID: owner.id, reason: "cache-cold" }
+      : { action: "fresh", sessionID: null, reason: "cache-cold" }
   return { action: "reuse", sessionID: owner.id, reason: "warm" }
 }

@@ -27,6 +27,7 @@ export type OwnedOperation = {
 }
 
 type NativeTotals = {
+  agent: string | null
   directory: string | null
   busy: number
   pending_input: number
@@ -171,7 +172,7 @@ export function readOwnedOperation(db: Database, project: string, operation: Own
     .map((row) => JSON.parse(row.measurement_json) as TranscriptMeasurement)
   const native = db
     .query<NativeTotals, [string, string]>(
-      `SELECT directory,busy,pending_input,pending_permissions,pending_forms,
+      `SELECT agent,directory,busy,pending_input,pending_permissions,pending_forms,
      tokens_in,tokens_out,tokens_reasoning,tokens_cache_read,tokens_cache_write
      FROM host_session_state WHERE project_directory=? AND session_id=?`,
     )

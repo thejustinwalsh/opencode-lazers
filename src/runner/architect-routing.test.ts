@@ -308,3 +308,38 @@ test("stream routing does not reuse another model or project", () => {
     ),
   ).toEqual({ action: "fresh", sessionID: null, reason: "missing" })
 })
+
+test("a busy Architect already bound to a task keeps its next notice despite a warm neighbour", () => {
+  const stream = {
+    projectID: "project",
+    directory: "/project",
+    taskIDs: ["task-1"],
+    boundSessionID: "owner",
+  }
+  const candidates = [
+    { session: architect({ id: "owner", busy: true }), taskIDs: ["task-1"] },
+    { session: architect({ id: "neighbour" }), taskIDs: ["task-2"], dependentTaskIDs: ["task-1"] },
+  ]
+  expect(routeArchitectStream(candidates, stream, now, options)).toEqual({
+    action: "queue",
+    sessionID: "owner",
+    reason: "active",
+  })
+})
+
+test("a bound cold Architect keeps its native ID when the host supports compaction", () => {
+  const owner = architect({ activityAt: 1 })
+  expect(
+    routeArchitectStream(
+      [{ session: owner, taskIDs: ["task"] }],
+      {
+        taskIDs: ["task"],
+        projectID: owner.projectID,
+        directory: owner.directory,
+        boundSessionID: owner.id,
+      },
+      now,
+      { ...options, reuseCold: true },
+    ),
+  ).toEqual({ action: "reuse", sessionID: owner.id, reason: "cache-cold" })
+})

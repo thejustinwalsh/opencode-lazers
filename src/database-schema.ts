@@ -55,13 +55,15 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 24: persist the adoption candidate index and workspace on existing databases.
-    generation: 24,
+    // 27: retain native compaction and input IDs across cold redispatch.
+    generation: 27,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
       "runner_plans",
       "cleanup_revisions",
+      "runner_dispatch_resets",
+      "runner_dispatch_cache",
       "runner_dispatch_controls",
       "runner_architect_contact",
       "runner_plan_revisions",

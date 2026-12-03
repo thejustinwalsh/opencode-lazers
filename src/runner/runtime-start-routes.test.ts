@@ -666,6 +666,13 @@ test("a selected native custom agent keeps its exact identity and dispatch-time 
 
   const attempt = f.store.attempts(f.receipt.planID)[0]!
   expect(f.sessions.get(attempt.session_id)?.agent).toBe("project-reviewer")
+  await drive(f.runtime, 3)
+  const prompt = f.sessions
+    .get(attempt.session_id)
+    ?.messages.find((m) => m.id === attempt.message_id)?.text
+  expect(prompt).toContain(
+    `Carry out task ${attempt.task_id} in ${attempt.workspace} as project-reviewer`,
+  )
   expect(nativeRoutes).toEqual([currentRoute])
   expect(JSON.parse(attempt.policy)).toMatchObject({
     agent: "project-reviewer",

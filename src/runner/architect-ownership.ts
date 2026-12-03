@@ -1,9 +1,11 @@
+import { managedCacheObservation } from "./dispatch-cache.ts"
 import { sessionTitle } from "./session-title.ts"
 import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
 import {
   architectContextTokens,
   routeArchitect,
   routeArchitectStream,
+  sessionCacheExpiresAt,
   type ArchitectRoute,
 } from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
@@ -76,7 +78,10 @@ export class ArchitectOwnership {
     private readonly core: RuntimeCore,
     deps: ArchitectOwnershipDeps,
   ) {
-    this.architectRouting = deps.architectRouting
+    this.architectRouting = {
+      ...deps.architectRouting,
+      reuseCold: Boolean(core.host.requestCompaction && core.host.message),
+    }
     this.outcome = (...args) => deps.journal.outcome(...args)
   }
 
@@ -114,6 +119,7 @@ export class ArchitectOwnership {
     adopt = true,
   ): Promise<HostSession> {
     const current = await this.host.session(plan.owner)
+    if (!current || current.archived) this.store.forgetDispatchSession(plan.owner)
     if (this.validArchitect(current)) return current
     // A user-set pause: never create, resume or fork an Architect session.
     if (this.store.architectContactPaused()) throw new Error("Architect contact is paused")
@@ -138,7 +144,14 @@ export class ArchitectOwnership {
     let next:
       | { session_id: string; parent_id: string | null; directory: string; model: string | null }
       | undefined
-    if (!continuation || priorContinuation || !existsSync(continuation.directory)) {
+    // Only an unadopted creation intent may retry its reserved native ID. An adopted
+    // continuation that disappeared gets a new ID, isolating its cache and pending inputs.
+    if (
+      !continuation ||
+      priorContinuation ||
+      continuation.session_id === plan.owner ||
+      !existsSync(continuation.directory)
+    ) {
       const source = previous?.projectID === this.projectID ? previous : current
       const model = source?.projectID === this.projectID ? source.model : undefined
       next = {
@@ -236,10 +249,22 @@ export class ArchitectOwnership {
   sessionTitle(text: string): string {
     return sessionTitle(this.store.repository.projectCode() ?? "LAZERS", text)
   }
+  private withDispatchCache(session: HostSession) {
+    const observation =
+      session.model && managedCacheObservation(this.store, session.id, session.model)
+    return observation &&
+      session.createdAt !== undefined &&
+      observation.started_at >= session.createdAt
+      ? {
+          ...session,
+          dispatchCache: { expiresAt: observation.expires_at, ttlMs: observation.ttl_ms },
+        }
+      : session
+  }
   /** The single routing decision: reuse a warm Architect, otherwise create a fresh one. */
   architectRoute(session: HostSession | null | undefined): ArchitectRoute {
     return routeArchitect(
-      this.validArchitect(session) ? session : null,
+      this.validArchitect(session) ? this.withDispatchCache(session) : null,
       this.now(),
       this.architectRouting,
     )
@@ -271,8 +296,9 @@ export class ArchitectOwnership {
     ])
     const observed = await Promise.allSettled(
       [...candidateIDs].map(async (sessionID) => {
-        const session = sessionID === owner.id ? owner : await this.host.session(sessionID)
-        if (!session || session.archived || session.agent !== "architect") return undefined
+        const native = sessionID === owner.id ? owner : await this.host.session(sessionID)
+        if (!native || native.archived || native.agent !== "architect") return undefined
+        const session = this.withDispatchCache(native)
         const taskIDs = metadataIDs(session.metadata?.lazersStreamTaskIDs)
         const dependentTaskIDs = metadataIDs(session.metadata?.lazersStreamDependentTaskIDs)
         const recordedTaskIDs = taskIDs.length
@@ -288,18 +314,26 @@ export class ArchitectOwnership {
               initial: session.activityAt === undefined && session.outcome === undefined,
             }
           : recordedTaskIDs.length
-            ? { session, taskIDs: recordedTaskIDs, dependentTaskIDs }
+            ? { session, taskIDs: recordedTaskIDs, dependentTaskIDs, recorded: true }
             : undefined
       }),
     )
+    const candidates = observed.flatMap((result) =>
+      result.status === "fulfilled" && result.value ? [result.value] : [],
+    )
+    const bound = candidates.find(
+      (candidate) =>
+        candidate.session.id === owner.id &&
+        candidate.recorded &&
+        stream.taskIDs.every((id) => candidate.taskIDs.includes(id)),
+    )
     return routeArchitectStream(
-      observed.flatMap((result) =>
-        result.status === "fulfilled" && result.value ? [result.value] : [],
-      ),
+      candidates,
       {
         projectID: this.projectID,
         directory: owner.directory,
         taskIDs: stream.taskIDs,
+        boundSessionID: bound?.session.id,
         dependentTaskIDs: stream.dependentTaskIDs,
         model: this.architectSessionModel(owner.model),
       },
@@ -362,19 +396,29 @@ export class ArchitectOwnership {
     route: ArchitectRoute,
     session: HostSession | null | undefined,
   ) {
-    const previous = this.store.latestTransition<{ sessionID: string | null; reason: string }>(
-      plan.id,
-      null,
-      "ARCHITECT_ROUTED",
+    if (session) session = this.withDispatchCache(session)
+    const cacheExpiresAt = session
+      ? sessionCacheExpiresAt(session, this.architectRouting.architectCacheWindowMs)
+      : undefined
+    const previous = this.store.latestTransition<{
+      sessionID: string | null
+      reason: string
+      cacheExpiresAt?: number
+    }>(plan.id, null, "ARCHITECT_ROUTED")
+    if (
+      previous?.sessionID === route.sessionID &&
+      previous.reason === route.reason &&
+      previous.cacheExpiresAt === cacheExpiresAt
     )
-    if (previous?.sessionID === route.sessionID && previous.reason === route.reason) return
+      return
     this.store.record(plan.id, null, "ARCHITECT_ROUTED", {
       action: route.action,
       reason: route.reason,
       sessionID: route.sessionID,
       owner: plan.owner,
       contextTokens: session ? architectContextTokens(session) : null,
-      cacheWindowMs: this.architectRouting.architectCacheWindowMs,
+      cacheWindowMs: session?.dispatchCache?.ttlMs ?? this.architectRouting.architectCacheWindowMs,
+      cacheExpiresAt,
       ...(session?.providerFailure ? { providerFailure: session.providerFailure } : {}),
     })
   }

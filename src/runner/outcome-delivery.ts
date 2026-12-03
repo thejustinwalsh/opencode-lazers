@@ -1,3 +1,4 @@
+import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { planWorkSettled } from "./plan-machine.ts"
 import { planWorkNodes } from "./task-cancel.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -11,7 +12,7 @@ import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
-import { outcomeStream, partitionOutcomeRows } from "./outcome-streams.ts"
+import { outcomeStream, outcomeTaskIDs, partitionOutcomeRows } from "./outcome-streams.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
@@ -34,6 +35,7 @@ const STANDING_STATUSES: ReadonlySet<unknown> = new Set([
 
 type DeliveryBatch = {
   retry: boolean
+  coldRows: Set<string>
   renewed: boolean
   freshStreamContexts: Map<string, string>
   sessions: Map<string, OutboxRow[]>
@@ -76,6 +78,7 @@ function replaceable(row: OutboxRow) {
 export class OutcomeDelivery {
   constructor(
     private readonly runtime: {
+      now: () => number
       directory: TaskRuntime["directory"]
       ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
       architectRoute: ArchitectOwnership["architectRoute"]
@@ -375,6 +378,7 @@ export class OutcomeDelivery {
     sessionID: string,
     pendingRows: OutboxRow[],
     fence: number,
+    coldRows: Set<string>,
     freshStreamContext?: string,
   ): Promise<boolean> {
     const host = this.runtime.host
@@ -479,6 +483,54 @@ export class OutcomeDelivery {
       await ledger.refreshNativeBoundary(this.runtime.host.messages, sessionID)
     const guidance = new Delivery(sessionID, ledger)
     try {
+      const dispatch = await prepareColdDispatch(
+        this.runtime.store,
+        host,
+        sessionID,
+        carrier.message_id,
+        rows.some((row) => coldRows.has(row.id))
+          ? (session) =>
+              session.agent === "architect" &&
+              !this.runtime.store.architectContactPaused() &&
+              rows.every(
+                (row) =>
+                  (!coldRows.has(row.id) ||
+                    this.runtime.store.plan(row.plan_id)?.owner === session.id) &&
+                  this.runtime.store.outboxRowByMessage(session.id, row.message_id)?.state ===
+                    "pending",
+              )
+          : undefined,
+        this.runtime.now,
+      )
+      if (dispatch === "wait") return true
+      if (dispatch === "failed") {
+        this.hold(
+          rows,
+          "OUTCOME_COMPACTION_FAILED",
+          {
+            sessionID,
+            messageID: carrier.message_id,
+            reason:
+              "Inspect the failed native compaction. Archive the unavailable Architect to deliver the pending brief to a replacement, or resume the existing session to refresh its cache.",
+          },
+          fence,
+        )
+        return true
+      }
+      if (this.runtime.store.architectContactPaused()) return false
+      if (dispatch === "compacted") {
+        const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
+          const plan = this.runtime.store.plan(group[0]!.plan_id)
+          if (!plan) return []
+          return partitionOutcomeRows(plan, group).map((partition) => {
+            const stream = outcomeStream(plan, partition)
+            return stream
+              ? this.freshArchitectStreamContext(plan, stream.taskIDs)
+              : `Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`
+          })
+        })
+        freshStreamContext = [...new Set(briefs)].join("\n\n")
+      }
       await host.notify({
         sessionID,
         id: carrier.message_id,
@@ -602,6 +654,28 @@ export class OutcomeDelivery {
     const stream = outcomeStream(plan, current)
     let { target, route } = await this.reuseStreamTarget(plan, initial, stream)
     let streamCreated = false
+    if (
+      route.action === "reuse" &&
+      route.reason === "cache-cold" &&
+      route.sessionID === initial.id &&
+      initial.id === plan.owner
+    ) {
+      const previouslyDelivered = new Set(this.runtime.store.architectStreamTaskIDs(initial.id))
+      for (const row of current) {
+        const taskIDs = outcomeTaskIDs(row)
+        // Plan-wide judgement is also a return when this session has received work for this plan.
+        const returning = taskIDs.length
+          ? taskIDs.some((id) => previouslyDelivered.has(id))
+          : this.runtime.store.read((db) =>
+              db
+                .query(
+                  "SELECT 1 FROM runner_outbox WHERE plan_id=? AND session_id=? AND state='delivered' AND resume=1 LIMIT 1",
+                )
+                .get(plan.id, initial.id),
+            )
+        if (row.resume && returning) batch.coldRows.add(row.id)
+      }
+    }
     if (route.action === "fresh" && stream) {
       const created = await this.runtime.createArchitectStream(plan, target, stream)
       if (created) {
@@ -619,7 +693,8 @@ export class OutcomeDelivery {
       route.action === "reuse" &&
       route.reason === "initial" &&
       stream &&
-      target.metadata?.lazersStreamTaskIDs
+      (target.metadata?.lazersStreamTaskIDs ||
+        this.runtime.store.continuation(plan.id)?.session_id === target.id)
     )
       batch.freshStreamContexts.set(
         target.id,
@@ -716,6 +791,7 @@ export class OutcomeDelivery {
     if (this.runtime.store.architectContactPaused()) return false
     const batch: DeliveryBatch = {
       retry: false,
+      coldRows: new Set(),
       renewed: false,
       freshStreamContexts: new Map(),
       sessions: new Map(),
@@ -724,7 +800,13 @@ export class OutcomeDelivery {
     await this.collectPlanGroups(batch, fence, closeoutOnly)
     for (const [sessionID, rows] of batch.sessions)
       if (
-        await this.deliverSession(sessionID, rows, fence, batch.freshStreamContexts.get(sessionID))
+        await this.deliverSession(
+          sessionID,
+          rows,
+          fence,
+          batch.coldRows,
+          batch.freshStreamContexts.get(sessionID),
+        )
       )
         batch.retry = true
     // A renewal queued its handoff and moved the plan's notices: deliver them to the successor

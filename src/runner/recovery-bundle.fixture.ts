@@ -89,6 +89,7 @@ export function fixture() {
       ensureArchitectOwner,
     })
     const delivery = new OutcomeDelivery({
+      now: () => clock.at,
       directory: root,
       ensureArchitectOwner,
       host: host as never,

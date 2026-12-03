@@ -361,7 +361,7 @@ export function registerWorker(
       store.atomic((db) =>
         db
           .query<OwnedAttempt, [string]>(
-            "SELECT id,task_id,tool_count,retry_count,policy FROM runner_attempts WHERE session_id=? AND state IN ('preparing','running','verifying')",
+            "SELECT id,task_id,tool_count,retry_count,policy FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying')",
           )
           .get(sessionID),
       )

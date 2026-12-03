@@ -91,10 +91,7 @@ export class CommandsRecovery {
     if (!command.taskID) return this.commandResumeCombinedVerification(db, ctx, plan)
     if (!command.taskID || !command.reason) throw new Error("Resume requires taskID and reason")
     const node = this.store.nodes(plan.id).find((n) => n.task_id === command.taskID)
-    const attempt = this.store
-      .attempts(plan.id)
-      .filter((a) => a.task_id === command.taskID)
-      .at(-1)
+    const attempt = this.store.currentTaskAttempt(plan.id, command.taskID)
     if (command.attemptID && command.attemptID !== attempt?.id)
       throw new Error("Command attemptID does not match the exact latest task attempt")
     if (pendingTaskCancel(this.store, plan.id, command.taskID))

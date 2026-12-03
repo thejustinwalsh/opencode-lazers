@@ -763,6 +763,9 @@ function hostMessage(message: NativeMessage): RunnerHostMessage {
   return {
     id: message.id,
     ...(message.type === "synthetic" ? { type: "synthetic" } : {}),
+    ...(message.type === "compaction" && message.reason === "manual"
+      ? { compaction: message.status }
+      : {}),
     ...(message.metadata ? { metadata: message.metadata } : {}),
     text:
       message.type === "user" || message.type === "synthetic"
@@ -895,6 +898,7 @@ function hostSessionView(input: {
   const { pendingPermissions, pendingForms, turn, idleAt, busyAt } = input
   return {
     id: latest.id,
+    createdAt: latest.time.created && DateTime.toEpochMillis(latest.time.created),
     parentID: latest.parentID,
     projectID: latest.projectID,
     directory: latest.location.directory,
@@ -983,6 +987,65 @@ export function nativeHost(
           )
           .get(attemptID, sessionID)?.policy,
     )
+  // Both first assignments and follow-ups carry the scheduler's durable native input ID.
+  // The binding-specific checks must also hold after a native move.
+  const dispatchTaskInput = async (
+    input:
+      | Parameters<RunnerHost["prompt"]>[0]
+      | Parameters<NonNullable<RunnerHost["promptIntegrationReview"]>>[0],
+  ) => {
+    const currentPolicy = () =>
+      "attemptID" in input && input.attemptID !== undefined
+        ? repository.read(
+            (db) =>
+              db
+                .query<{ policy: string }, [string, string, string]>(
+                  "SELECT policy FROM runner_task_bindings WHERE id=? AND session_id=? AND message_id=? AND state='preparing'",
+                )
+                .get(input.attemptID!, input.sessionID, input.id)?.policy,
+          )
+        : undefined
+    const review = "reviewID" in input
+    const sessionID = await placeNativeSession(ctx, {
+      sessionID: input.sessionID,
+      directory: input.directory,
+      matches: (session) =>
+        review
+          ? session.id === input.sessionID &&
+            session.projectID === ctx.location.project.id &&
+            session.agent === Agent.ID.make("auditor") &&
+            session.metadata?.lazersIntegrationReviewID === input.reviewID &&
+            session.time.archived === undefined &&
+            sameNativeModel(session.model, input.model)
+          : input.attemptID === undefined ||
+            promptMatchesAttempt(session, input, ctx.location.project.id, currentPolicy()),
+      identityError: review
+        ? "Integration review prompt target is not the exact registered Auditor session"
+        : "Worker prompt target is not the exact assigned session and route",
+      locationError: review
+        ? "Integration review Auditor session is not in its review worktree"
+        : "Worker session is not in its assigned worktree",
+      ...(!review && input.moveIfNeeded === false
+        ? { unmovableError: "Retained worker is not in its assigned worktree; refusing to move it" }
+        : {}),
+    })
+    if (!review) {
+      // The former eager skill adapter wrote this entry on worker sessions.
+      await Effect.runPromise(
+        ctx.session.instructions.entry.remove({ sessionID, key: "lazers-required-skills" }),
+      )
+    }
+    if (!review && input.attemptID !== undefined && !currentPolicy())
+      throw new Error("Worker prompt binding changed before admission")
+    await Effect.runPromise(
+      ctx.session.prompt({
+        sessionID,
+        id: SessionMessage.ID.make(input.id),
+        text: input.text,
+        ...(review ? { metadata: { lazersIntegrationReviewID: input.reviewID } } : {}),
+      }),
+    )
+  }
   /** The attempt's own worker session in its assigned worktree, or the given refusal. */
   const assertOwnedWorker = async (
     input: { sessionID: string; attemptID: string; directory: string; agent?: string },
@@ -1368,6 +1431,18 @@ export function nativeHost(
         throw error
       }
     },
+    async requestCompaction(sessionID, controlID, stillEligible) {
+      const client = await connectedClient()
+      const inbox = await runNative(client, () => client.session.inbox.list({ sessionID }))
+      if (inbox.length || !stillEligible()) return
+      await Effect.runPromise(
+        ctx.session.compact({
+          sessionID: Session.ID.make(sessionID),
+          id: SessionMessage.ID.make(controlID),
+          delivery: "queue",
+        }),
+      )
+    },
     async retireIntegratedWorker(input) {
       if (
         input.projectID !== ctx.location.project.id ||
@@ -1662,63 +1737,11 @@ export function nativeHost(
       if (isWorkerAgent(agent)) return
       await prepareNativeWorkerDefinition(ctx, repository, workerAgentSetup, input, agent)
     },
-    async prompt(input) {
-      const attemptPolicy =
-        input.attemptID === undefined
-          ? undefined
-          : recordedWorkerPolicy(input.attemptID, input.sessionID)
-      const id = await placeNativeSession(ctx, {
-        sessionID: input.sessionID,
-        directory: input.directory,
-        matches: (session) =>
-          input.attemptID === undefined ||
-          promptMatchesAttempt(session, input, ctx.location.project.id, attemptPolicy),
-        identityError: "Worker prompt target is not the exact assigned session and route",
-        locationError: "Worker session is not in its assigned worktree",
-        ...(input.moveIfNeeded === false
-          ? {
-              unmovableError:
-                "Retained worker is not in its assigned worktree; refusing to move it",
-            }
-          : {}),
-      })
-      // Remove only the entry written by the former eager skill adapter. Missing-key removal is safe.
-      await Effect.runPromise(
-        ctx.session.instructions.entry.remove({ sessionID: id, key: "lazers-required-skills" }),
-      )
-      await Effect.runPromise(
-        ctx.session.prompt({
-          sessionID: Session.ID.make(input.sessionID),
-          id: SessionMessage.ID.make(input.id),
-          text: input.text,
-        }),
-      )
+    prompt(input) {
+      return dispatchTaskInput(input)
     },
-    async promptIntegrationReview(input) {
-      // The registered Auditor is created as the Architect's child, so it starts at the
-      // Architect's location and is moved to the review worktree before its prompt.
-      const id = await placeNativeSession(ctx, {
-        sessionID: input.sessionID,
-        directory: input.directory,
-        matches: (session) =>
-          session.id === input.sessionID &&
-          session.projectID === ctx.location.project.id &&
-          session.agent === Agent.ID.make("auditor") &&
-          session.metadata?.lazersIntegrationReviewID === input.reviewID &&
-          session.time.archived === undefined &&
-          sameNativeModel(session.model, input.model),
-        identityError:
-          "Integration review prompt target is not the exact registered Auditor session",
-        locationError: "Integration review Auditor session is not in its review worktree",
-      })
-      await Effect.runPromise(
-        ctx.session.prompt({
-          sessionID: id,
-          id: SessionMessage.ID.make(input.id),
-          text: input.text,
-          metadata: { lazersIntegrationReviewID: input.reviewID },
-        }),
-      )
+    promptIntegrationReview(input) {
+      return dispatchTaskInput(input)
     },
     async notify(input) {
       if (

@@ -1,4 +1,6 @@
-import { workerAgent } from "./worker-agent.ts"
+import { prepareColdDispatch } from "./cold-dispatch.ts"
+import { sameNativeModel } from "./model-route.ts"
+import { workerAgent, workerTaskAssignment } from "./worker-agent.ts"
 import {
   prepareScopeInstruction,
   scopeInstructionConfirmed,
@@ -22,6 +24,7 @@ const placementEvent = "WORKER_PLACEMENT_OBSERVED"
 
 /** What `WorkerPreparation` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type WorkerPreparationDeps = {
+  wakeScheduler?: (delayMs: number) => void
   effect: RuntimeJournal["effect"]
   hold: RuntimeJournal["hold"]
   receipt: RuntimeJournal["receipt"]
@@ -44,6 +47,7 @@ export type WorkerPreparationDeps = {
  * keep the member bodies identical to what they were.
  */
 export class WorkerPreparation {
+  private readonly wakeScheduler: WorkerPreparationDeps["wakeScheduler"]
   private readonly effect: WorkerPreparationDeps["effect"]
   private readonly hold: WorkerPreparationDeps["hold"]
   private readonly receipt: WorkerPreparationDeps["receipt"]
@@ -63,6 +67,7 @@ export class WorkerPreparation {
     private readonly core: RuntimeCore,
     deps: WorkerPreparationDeps,
   ) {
+    this.wakeScheduler = deps.wakeScheduler
     this.effect = (...args) => deps.effect(...args)
     this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
@@ -146,11 +151,10 @@ export class WorkerPreparation {
     return adopted
   }
   private placementCurrent(plan: PlanRow, attempt: AttemptRow) {
-    const current = this.store.attempt(attempt.id)
+    const current = this.store.currentTaskAttempt(plan.id, attempt.task_id)
     return (
       this.store.plan(plan.id)?.state === "running" &&
-      current?.plan_id === plan.id &&
-      current.task_id === attempt.task_id &&
+      current?.id === attempt.id &&
       current.state === "preparing" &&
       current.session_id === attempt.session_id &&
       current.workspace === attempt.workspace &&
@@ -395,6 +399,37 @@ export class WorkerPreparation {
           JSON.parse(e.payload).messageID === attempt.message_id,
       )
     ) {
+      const returning = existing.some(
+        (e) =>
+          e.attempt_id === attempt.id &&
+          e.kind === "prompt" &&
+          e.state === "completed" &&
+          JSON.parse(e.payload).sessionID === attempt.session_id,
+      )
+      if (returning && this.host.requestCompaction) {
+        const model = attemptModel(this.store, attempt)
+        const dispatch = await prepareColdDispatch(
+          this.store,
+          this.host,
+          attempt.session_id,
+          attempt.message_id,
+          (session) =>
+            this.placementCurrent(plan, attempt) && sameNativeModel(session.model, model),
+          this.core.now,
+        )
+        if (dispatch === "wait") {
+          this.wakeScheduler?.(15_000)
+          return
+        }
+        if (dispatch === "failed") {
+          this.hold(
+            plan,
+            "Native cold-dispatch compaction failed. Inspect the session and resume the task to retry with a fresh input.",
+            ["resume", "retry"],
+          )
+          return
+        }
+      }
       const evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]> = []
       const failureBrief = this.repairFailureBrief(attempt, evidence)
       // Optional source/token work must precede the final admission and journal claim.
@@ -444,10 +479,17 @@ export class WorkerPreparation {
         const personaGuidance = selectedPersona.success
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
-        const repairInstruction =
-          retainedRepair?.continued && retainedRepair.terminalOutcome === "interrupted"
-            ? `Continue the interrupted repair of task ${attempt.task_id}.`
-            : `Repair task ${attempt.task_id}`
+        const assignment = workerTaskAssignment(
+          workerAgent(JSON.parse(attempt.policy).agent),
+          attempt.task_id,
+          attempt.workspace,
+          retainedRepair && {
+            defect: retainedRepair.defect,
+            interrupted: Boolean(
+              retainedRepair.continued && retainedRepair.terminalOutcome === "interrupted",
+            ),
+          },
+        )
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -455,9 +497,12 @@ export class WorkerPreparation {
           attemptID: attempt.id,
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
-          text: retainedRepair
-            ? `${repairInstruction} Continue in ${attempt.workspace}, preserving useful work. Fetch the current task and source bundle with lz-get-task. Defect: ${retainedRepair.defect}. Commit the repair and hand it back for runtime checks.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`
-            : `Implement task ${attempt.task_id} in ${attempt.workspace}. Fetch the task and source bundle once with lz-get-task before editing. Use the task's code-grounded guidance to deliver its Done-when outcome. Commit the result and hand it back for runtime checks. If continuing an earlier attempt, preserve its progress in this assigned workspace.${failureBrief}${this.repairWarningBrief(attempt)}${personaGuidance}${gambits}`,
+          text:
+            assignment +
+            failureBrief +
+            this.repairWarningBrief(attempt) +
+            personaGuidance +
+            gambits,
         })
         this.receipt(
           effect,

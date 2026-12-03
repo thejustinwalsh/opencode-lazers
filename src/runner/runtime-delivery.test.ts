@@ -89,6 +89,97 @@ test("a missing owner is replaced by a fresh Architect and the routing reason is
   expect(f.store.plan(planID)!.owner).not.toBe("owner")
 })
 
+test("an adopted session that disappears gets a new binding and first ask without a second compaction", async () => {
+  const compacted: string[] = []
+  let control: import("./host.ts").RunnerHostMessage | undefined
+  const f = fixture({
+    delayed: true,
+    compactionHost: {
+      message: async (sessionID, controlID) =>
+        compacted.includes(sessionID) && controlID === control?.id ? control : undefined,
+      requestCompaction: async (id, controlID) => {
+        control = { id: controlID, text: "", compaction: "running" }
+        compacted.push(id)
+      },
+    },
+  })
+  const planID = f.receipt.planID
+  const taskID = f.tasks[0]!.id
+  const queue = (id: string, sessionID: string, status: string, resume = 1) => {
+    const payload = { planID, version: f.store.plan(planID)!.version, status, taskID }
+    f.store.atomic((db) =>
+      db
+        .query(
+          `INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume)
+      VALUES(?,?,?,?,?,'pending',?)`,
+        )
+        .run(id, planID, sessionID, id, JSON.stringify(payload), resume),
+    )
+  }
+  f.sessions.delete("owner")
+  queue("first-ask", "owner", "takeover-ready")
+  await f.runtime.tick()
+  const retained = f.store.plan(planID)!.owner
+  expect(retained).not.toBe("owner")
+  expect(f.notifications.some((n) => n.sessionID === retained && n.text.includes(taskID))).toBe(
+    true,
+  )
+  expect(compacted).toEqual([])
+
+  const native = f.sessions.get(retained)!
+  native.createdAt = 1
+  native.activityAt = 2
+  native.model = { providerID: "openai", id: "subscription", variant: "high" }
+  f.store.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_dispatch_cache
+    (project_directory,session_id,provider,model,started_at,ttl_ms,expires_at,source)
+    VALUES(?,?,'openai','subscription',2,1,3,'default')`,
+      )
+      .run(f.repository.projectDirectory, retained),
+  )
+  queue("passive", retained, "takeover-ready", 0)
+  await f.runtime.tick()
+  expect(compacted).toEqual([])
+  queue("review-return", retained, "queue-review")
+  await f.runtime.tick()
+  expect(compacted).toEqual([retained])
+  const sentBeforeCoalescing = f.notifications.length
+  queue("new-carrier", retained, "takeover-continued", 0)
+  await f.runtime.tick()
+  expect(f.notifications).toHaveLength(sentBeforeCoalescing)
+  control!.compaction = "completed"
+  await f.runtime.tick()
+  expect(f.notifications.at(-1)?.text).toContain("LAZERS fresh Architect stream")
+  expect(f.notifications.at(-1)?.text).toContain(taskID)
+  expect(compacted).toEqual([retained])
+  queue("return", retained, "takeover-continued")
+  await f.runtime.tick()
+  expect(compacted).toEqual([retained, retained])
+
+  f.sessions.delete(retained)
+  await f.runtime.tick()
+  const replacement = f.store.plan(planID)!.owner
+  expect(replacement).not.toBe(retained)
+  expect(
+    f.store.read((db) =>
+      db.query("SELECT 1 FROM runner_dispatch_cache WHERE session_id=?").get(retained),
+    ),
+  ).toBeNull()
+  expect(
+    f.store.read((db) =>
+      db.query("SELECT 1 FROM runner_dispatch_resets WHERE session_id=?").get(retained),
+    ),
+  ).toBeNull()
+  expect(f.store.continuation(planID)?.session_id).toBe(replacement)
+  expect(f.notifications.some((n) => n.sessionID === replacement && n.text.includes(taskID))).toBe(
+    true,
+  )
+  await f.runtime.tick()
+  expect(compacted).toEqual([retained, retained])
+})
+
 test("a cancelled prerequisite plan drops its edge, notifies the Architect and does not hold dependents", async () => {
   const f = fixture({ startOnly: true, independent: true })
   const first = f.store.submit(

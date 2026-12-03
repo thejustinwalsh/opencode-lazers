@@ -6,6 +6,7 @@ import type { HostMessageClient } from "../core/host-messages.ts"
 import type { NativeWorkerAgentDefinition } from "./agents/native.ts"
 
 export type RunnerHostMessage = {
+  compaction?: "running" | "completed" | "failed"
   id: string
   text: string
   type?: string
@@ -56,6 +57,8 @@ export type HostSession = {
   agent?: string
   metadata?: Record<string, unknown>
   archived: boolean
+  /** Birth time of this native session, including a recreation at a previously reserved ID. */
+  createdAt?: number
   /** Native `time.updated` of the session, when the host reports it. Moves with any change to it. */
   updatedAt?: number
   /** Current native foreground execution; absence is not a background-quiescence claim. */
@@ -96,6 +99,8 @@ export type HostSession = {
   idleAt?: number
   /** Last model activity: assistant completion or request start. Preferred over `idleAt` for cache warmth. */
   activityAt?: number
+  /** Deadline estimated from a routed provider request. */
+  dispatchCache?: { expiresAt: number; ttlMs: number }
   outcome?: "succeeded" | "failed" | "interrupted"
   /** Latest native provider admission/connection failure, cleared by a later successful turn. */
   providerFailure?: NativeProviderFailure
@@ -141,6 +146,11 @@ export type WorkerPlacementObservation = { moveID?: string; problem?: string }
 
 /** Host uncertainty is an error unless the operation explicitly reports a pending observation. */
 export interface RunnerHost {
+  requestCompaction?(
+    sessionID: string,
+    controlID: string,
+    stillEligible: () => boolean,
+  ): Promise<void>
   /** Native message reads used for per-session context-boundary reconciliation. */
   messages?: HostMessageClient
   /** Current native agent selection; IDs and model/effort are preserved exactly. */
