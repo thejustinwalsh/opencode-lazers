@@ -82,4 +82,4 @@ the external testing procedure; it is not a product agent role or an activation 
 
 ## Stacked pull requests
 
-When stacked pull requests are requested, use the real `gh stack` workflow and applicable repository skill. Root the stack on the current remote default branch. Use non-interactive commands, submit with `gh stack submit --auto`, inspect with `gh stack view --json`, and merge only with `gh stack merge`. Do not substitute ordinary push or PR creation/merge commands.
+When stacked pull requests are requested, use the real `gh stack` workflow and the [repository gh-stack skill](.agents/skills/gh-stack/SKILL.md). Root the stack on the current remote default branch. Use non-interactive commands, submit with `gh stack submit --auto`, inspect with `gh stack view --json`, and merge only with `gh stack merge`. Do not substitute ordinary push or PR creation/merge commands.
