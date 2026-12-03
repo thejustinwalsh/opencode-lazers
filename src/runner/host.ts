@@ -270,6 +270,13 @@ export interface RunnerHost {
     metadata?: OutcomeOwnership
   }): Promise<void>
   interrupt(id: string): Promise<void>
+  /** Stop running shell jobs owned by the exact worker attempt during cancellation. */
+  cancelWorkerShellJobs?(input: {
+    sessionID: string
+    attemptID: string
+    directory: string
+    confirm(): boolean
+  }): Promise<void>
   /**
    * Cancel the inbox entries of the attempt's own idle worker session: input the host queued for
    * a session that is not running and will not run it (a shell notice queued across a restart).

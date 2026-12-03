@@ -96,6 +96,7 @@ type NativeRevalidationOptions = {
   permissions?: Array<{ id: string; sessionID: string }>
   forms?: Array<{ id: string; sessionID: string }>
   shells?: unknown[]
+  jobs?: unknown[]
   permissionDirectory?: (requested: string) => string
   formDirectory?: (requested: string) => string
   shellDirectory?: (requested: string) => string
@@ -148,8 +149,14 @@ function nativeRevalidationHost(
   let contextReads = 0
   let sessionReads = 0
   const locationReads: Array<{ kind: string; requested: string; returned: string }> = []
+  const cancelledJobs: string[] = []
   const nativeClient = {
-    experimental: { job: { list: async () => [] } },
+    experimental: {
+      job: {
+        list: async () => options.jobs ?? [],
+        cancel: async ({ id }: { id: string }) => void cancelledJobs.push(id),
+      },
+    },
     server: { info: async () => ({ pid: 42, version: "2.2.5" }) },
     session: {
       message: {
@@ -240,6 +247,7 @@ function nativeRevalidationHost(
     binding,
     messages,
     locationReads,
+    cancelledJobs,
     get contextReads() {
       return contextReads
     },
@@ -2042,6 +2050,38 @@ class CoreSessionNotFound extends Schema.TaggedError<CoreSessionNotFound>()(
   "Session.NotFoundError",
   { sessionID: Schema.String },
 ) {}
+
+test("worker cancellation stops only running shell jobs owned by the assigned session", async () => {
+  const fixture = makeTrajectoryFixture()
+  try {
+    fixture.repository.atomic((db) =>
+      db
+        .query("UPDATE runner_attempts SET policy=json_set(policy,'$.agent',?) WHERE session_id=?")
+        .run("lazers-implementor", "ses-accepted"),
+    )
+    const f = nativeRevalidationHost(fixture.repository, {
+      unloadedLocation: true,
+      jobs: [
+        { id: "own-shell", sessionID: "ses-accepted", kind: "shell", status: "running" },
+        { id: "other-shell", sessionID: "ses-other", kind: "shell", status: "running" },
+        { id: "finished-shell", sessionID: "ses-accepted", kind: "shell", status: "completed" },
+        { id: "own-subagent", sessionID: "ses-accepted", kind: "subagent", status: "running" },
+      ],
+    })
+    const input = { ...f.binding, directory: f.binding.workspace, confirm: () => true }
+    await expect(f.host.cancelWorkerShellJobs!({ ...input, attemptID: "other" })).rejects.toThrow(
+      "not the owned worker attempt",
+    )
+    expect(f.cancelledJobs).toEqual([])
+    await f.host.cancelWorkerShellJobs!({ ...input, confirm: () => false })
+    expect(f.cancelledJobs).toEqual([])
+    await f.host.cancelWorkerShellJobs!(input)
+    expect(f.cancelledJobs).toEqual(["own-shell"])
+    expect(f.locationReads).toEqual([])
+  } finally {
+    fixture.close()
+  }
+})
 
 test("native session absence accepts the pinned core and protocol tags only for the requested ID", async () => {
   const fixture = makeTrajectoryFixture()
