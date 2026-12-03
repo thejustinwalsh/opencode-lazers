@@ -734,9 +734,23 @@ export class OutcomeDelivery {
         const boundID = assignments[0]?.session_id ?? review.architectSessionID
         const bound = await this.runtime.host.session(boundID)
         const plan = this.runtime.store.plan(row.plan_id)!
-        const recipient = this.runtime.validArchitect(bound) ? bound : plan.owner===boundID ? await this.architect(plan) : undefined
+        const recipient = this.runtime.validArchitect(bound)
+          ? bound
+          : plan.owner === boundID
+            ? await this.architect(plan)
+            : undefined
         if (!recipient) {
-          this.hold([row],"OUTCOME_NO_ARCHITECT",{reviewID:review.id,sessionID:boundID,reason:"Bound review Architect unavailable. Resume the review from the replacement Architect to bind its decision."},fence)
+          this.hold(
+            [row],
+            "OUTCOME_NO_ARCHITECT",
+            {
+              reviewID: review.id,
+              sessionID: boundID,
+              reason:
+                "Bound review Architect unavailable. Resume the review from the replacement Architect to bind its decision.",
+            },
+            fence,
+          )
           batch.retry = true
           continue
         }
