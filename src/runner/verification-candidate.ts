@@ -647,6 +647,14 @@ export class VerificationCandidate {
     verificationEpoch: number,
   ) {
     const legacyAllowed = legacyVerificationInputAllowed(this.store, attempt)
+    const feedback = this.store.hasActivity(plan.id, attempt.task_id, {
+      events: ["ATTEMPT_RESUMED"],
+      payload: { kind: "check-feedback", attemptID: attempt.id, messageID: attempt.message_id },
+    })
+    const profile = feedback ? this.activeProfile() : undefined
+    const environment = feedback
+      ? verificationEnvironmentIdentity(profile ? checkRunProfile(profile).identity : undefined)
+      : undefined
     return this.store
       .effects(plan.id)
       .toReversed()
@@ -673,7 +681,11 @@ export class VerificationCandidate {
           payload.artifact === artifact.commit &&
           payload.identity === artifact.identity &&
           payload.workspace === attempt.workspace &&
-          verificationInputMatches(payload, attempt.message_id, legacyAllowed) &&
+          (verificationInputMatches(payload, attempt.message_id, legacyAllowed) ||
+            (feedback &&
+              passed &&
+              checkSucceeded(passed) &&
+              passed.environmentIdentity === environment)) &&
           (payload.repairID ?? undefined) === repairID &&
           ((payload.verificationEpoch ?? 0) === verificationEpoch ||
             (passed && checkSucceeded(passed))) &&
@@ -818,7 +830,9 @@ export class VerificationCandidate {
         this.supersedeEffect(known, `Verification ${check.id} runs again`, fence)
       }
       if (known?.state === "completed") {
-        receipts.push(JSON.parse(known.receipt!).check)
+        const receipt: RunnerCheckReceipt = JSON.parse(known.receipt!).check
+        receipts.push(receipt)
+        if (!checkSucceeded(receipt)) return receipts
         continue
       }
       this.startVerifyEffect(
@@ -963,16 +977,25 @@ export class VerificationCandidate {
     attempt: AttemptRow,
     review: FallowReviewResult | undefined,
   ): FallowDisposition[] | undefined {
-    if (!review?.package || !JSON.parse(attempt.policy).repairAttempt) return undefined
-    const previous = this.store
-      .attempts(attempt.plan_id)
-      .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
-      .at(-1)
+    if (!review?.package) return undefined
+    const feedback = this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+      events: ["ATTEMPT_RESUMED"],
+      payload: { attemptID: attempt.id, kind: "check-feedback", source: "audit" },
+    })
+    const previous = feedback
+      ? attempt
+      : JSON.parse(attempt.policy).repairAttempt
+        ? this.store
+            .attempts(attempt.plan_id)
+            .filter((a) => a.task_id === attempt.task_id && a.number < attempt.number)
+            .at(-1)
+        : undefined
     if (!previous) return undefined
     const first = this.store.read((db) =>
       db
         .query<{ body: string }, [string, string, string]>(
-          "SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification' AND json_extract(body,'$.id') IN (?,?) ORDER BY rowid DESC LIMIT 1",
+          `SELECT body FROM runner_evidence WHERE attempt_id=? AND kind='verification'
+       AND json_extract(body,'$.id') IN (?,?) ORDER BY rowid ${feedback ? "ASC" : "DESC"} LIMIT 1`,
         )
         .get(previous.id, FALLOW_CHECK_ID, LEGACY_FALLOW_CHECK_ID),
     )

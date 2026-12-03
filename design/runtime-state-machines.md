@@ -47,6 +47,10 @@ completed command to become uncertain when subprocess settlement changes;
 command results and cleanup are retained separately. There is no
 `retry-authorized` check state: a check is re-run by a new retained verification.
 
+For a failed authored task check, the runtime records `CHECK_FEEDBACK` from verifying to running. It reserves the next input on the same attempt, session and checkout in the same transaction. On restart the scheduler reconciles that prompt against its native input ID. A passing check advances to the next check. The first failure returns immediately, before later checks or the task’s WASM scan. Explicit task limits still apply. Previously queued repairs continue through their recorded dispatch or retained-recovery path.
+
+Run `bun scripts/inspect-state-machines.ts` to print a statechart for every registered machine and compare transitions before and after restoring snapshots.
+
 ## Plan work decisions
 
 `planMachine` (`src/runner/plan-machine.ts`) also evaluates `EVALUATE_WORK` against
@@ -364,7 +368,7 @@ mirroring one), `divergence` or `protected`. No new state exists.
   `amend-scope`, `retained-repair` and `cancel` (plus `reconcile`), so it appears in the
   recovery bundle. `amend-scope` covering every path continues the verified candidate to
   acceptance with no reconcile. `retained-repair` (artifact, attempt, reason) sends it
-  back: `SCOPE_SENT_BACK`, then the ordinary `REPAIR` transition; once the repair is
+  back: `SCOPE_SENT_BACK`, then the same `CHECK_FEEDBACK` transition; once the repair is
   spent it is refused and the Architect accepts or cancels.
 - `SCOPE_REPORTED` records the report (created, missing expected, divergences,
   accepted, size warnings); `task-accepted` carries it for the Architect.

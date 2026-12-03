@@ -27,7 +27,7 @@ function classifyWrites(paths: Iterable<string>, scope: ScopeModel | readonly st
   return { outOfScope: outOfScope.toSorted(), protectedWrites: protectedWrites.toSorted() }
 }
 
-const REPAIR_EVENTS = ["REPAIR", "RESUME", "RETAINED_REPAIR", "RETRY_REQUESTED"]
+const REPAIR_EVENTS = ["CHECK_FEEDBACK", "REPAIR", "RESUME", "RETAINED_REPAIR", "RETRY_REQUESTED"]
 
 /**
  * The recorded facts of one task. Read-only. `now` ends any open worker interval; with
@@ -46,7 +46,7 @@ export function legacyTrajectoryFacts(
     .query<{ event: string; payload: string; created_at: number }, [string, string, number]>(
       `SELECT event,payload,created_at FROM runner_transitions
        WHERE plan_id=? AND task_id=? AND created_at<=? AND event IN
-         ('VERIFY','REPAIR','RESUME','RETAINED_REPAIR','RETRY_REQUESTED','WORKER_STARTED','ATTEMPT_RESUMED','WORKER_STOPPED','BLOCKED')
+         ('VERIFY','CHECK_FEEDBACK','REPAIR','RESUME','RETAINED_REPAIR','RETRY_REQUESTED','WORKER_STARTED','ATTEMPT_RESUMED','WORKER_STOPPED','BLOCKED')
        ORDER BY id`,
     )
     .all(planID, taskID, replay ? now : Number.MAX_SAFE_INTEGER)
@@ -71,7 +71,8 @@ export function legacyTrajectoryFacts(
     if (row.event === "VERIFY") verifyRounds += 1
     else if (REPAIR_EVENTS.includes(row.event)) {
       repairsAndResumes += 1
-      if (row.event === "REPAIR" && body.from === "verifying") verifyFailures += 1
+      if ((row.event === "CHECK_FEEDBACK" || row.event === "REPAIR") && body.from === "verifying")
+        verifyFailures += 1
       if (row.event === "RETAINED_REPAIR" && body.from === "accepted") reopenedAfterAccept += 1
     } else if (row.event === "WORKER_STARTED" || row.event === "ATTEMPT_RESUMED") {
       runningSince ??= row.created_at

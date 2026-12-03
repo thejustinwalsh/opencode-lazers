@@ -35,7 +35,7 @@ export const taskMachineConfig = {
       on: {
         RESUME: "running",
         ACCEPT: "accepted",
-        REPAIR: "ready",
+        CHECK_FEEDBACK: "running",
         BLOCK: "blocked",
         FAIL: "failed",
         CANCEL: "cancelled",

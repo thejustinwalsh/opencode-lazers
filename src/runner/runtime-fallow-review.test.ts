@@ -60,7 +60,7 @@ test("warnings alone accept the first attempt, keep the repair and reach the Arc
   expect(f.store.attempts(planID).map((attempt) => attempt.state)).toEqual(["accepted"])
   expect(review.calls).toHaveLength(1)
   expect(
-    f.store.activity(planID, f.tasks[0]!.id).filter((event) => event.event === "REPAIR"),
+    f.store.activity(planID, f.tasks[0]!.id).filter((event) => event.event === "CHECK_FEEDBACK"),
   ).toHaveLength(0)
   const [outcome] = taskAcceptedOutcomes(f)
   expect(outcome!.fallow).toMatchObject({
@@ -125,11 +125,11 @@ test("warnings beside an out-of-scope change leave the Architect's decision and 
   await f.runtime.tick()
   await drive(f.runtime)
   const taskID = f.tasks[0]!.id
-  expect(f.store.activity(planID, taskID).filter((event) => event.event === "REPAIR")).toEqual([])
+  expect(
+    f.store.activity(planID, taskID).filter((event) => event.event === "CHECK_FEEDBACK"),
+  ).toEqual([])
   expect(f.store.plan(planID)?.state).toBe("blocked")
   expect(f.store.plan(planID)?.reason).toContain("Scope divergence")
-  const attempt = f.store.attempts(planID)[0]!
-  expect(Reflect.get(f.runtime, "verificationReview").repairAvailable(attempt)).toBe(true)
   await f.runtime.command(
     {
       requestID: "accept-divergence",
@@ -164,23 +164,23 @@ test("audit errors alone send one repair carrying the guidance, then accept with
   await settleVerification(f.runtime)
   const repairs = f.store
     .activity(planID, f.tasks[0]!.id)
-    .filter((event) => event.event === "REPAIR")
+    .filter((event) => event.event === "CHECK_FEEDBACK")
   expect(repairs).toHaveLength(1)
   expect(JSON.stringify(repairs[0])).toContain(
     "Verification fallow-audit fail: 1 errors, 0 warnings",
   )
   const attempts = f.store.attempts(planID)
-  expect(attempts).toHaveLength(2)
+  expect(attempts).toHaveLength(1)
   await f.runtime.tick()
-  const prompt = f.sessions.get(attempts[1]!.session_id)!.messages[0]!.text
+  const prompt = f.sessions.get(attempts[0]!.session_id)!.messages.at(-1)!.text
   expect(prompt).toContain("- fallow-audit: `lazers:fallow-audit` exit 1")
   expect(prompt).toContain("src/a.ts:12-20")
   await drive(f.runtime)
   // The repair attempt's review still has findings and no repair remains: accepted, never failed or held.
   expect(f.store.plan(planID)?.state).toBe("accepted")
-  expect(f.store.attempts(planID)).toHaveLength(2)
+  expect(f.store.attempts(planID)).toHaveLength(1)
   expect(
-    f.store.activity(planID, f.tasks[0]!.id).filter((event) => event.event === "REPAIR"),
+    f.store.activity(planID, f.tasks[0]!.id).filter((event) => event.event === "CHECK_FEEDBACK"),
   ).toHaveLength(1)
   const outcomes = taskAcceptedOutcomes(f)
   expect(outcomes).toHaveLength(1)
@@ -195,24 +195,10 @@ test("audit errors alone send one repair carrying the guidance, then accept with
     "After the repair: 0 fixed, 1 remaining, 0 suppressed.",
   )
   expect(outcomes[0]!.evidence).toEqual(["content"])
-  expect(review.calls).toHaveLength(2)
-  // The repair attempt starts from the first attempt's artifact, but the review still measures
-  // what the task introduced: both reviews use the first attempt's base.
-  const [first, repair] = f.store.attempts(planID)
-  expect(repair!.base_commit).toBe(first!.artifact!)
-  expect(review.bases).toEqual([first!.base_commit, first!.base_commit])
-  // A retry from a new baseline starts a new chain.
-  f.store.atomic((db) =>
-    db.query("UPDATE runner_attempts SET base_commit=? WHERE id=?").run(f.base, repair!.id),
-  )
-  const fresh = f.store.attempts(planID)[1]!
-  expect(Reflect.get(f.runtime, "verificationReview").taskChainBase(fresh)).toBe(f.base)
-  expect(
-    Reflect.get(f.runtime, "verificationReview").taskChainBase(f.store.attempts(planID)[0]!),
-  ).toBe(first!.base_commit)
+  expect(review.calls).toHaveLength(1)
 })
 
-test("fallow findings and a failing check give exactly one repair carrying both", async () => {
+test("actionable check feedback reaches the worker before a Fallow scan starts", async () => {
   const review = scriptedReview(introducedResult(fallowFinding("src/b.ts", 30)))
   const f = fixture({
     repair: true,
@@ -220,52 +206,13 @@ test("fallow findings and a failing check give exactly one repair carrying both"
     checkCommand: "echo content-out; exit 7",
     fallowReviewRun: review.run,
   })
-  const planID = f.receipt.planID
-  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
-  await f.runtime.tick()
-  await settleVerification(f.runtime)
-  const repairs = f.store
-    .activity(planID, f.tasks[0]!.id)
-    .filter((event) => event.event === "REPAIR")
-  expect(repairs).toHaveLength(1)
-  expect(JSON.stringify(repairs[0])).toContain(
-    "Verification content exited with code 7; Verification fallow-audit warn: 0 errors, 1 warnings",
-  )
-  const attempts = f.store.attempts(planID)
-  expect(attempts).toHaveLength(2)
-  await f.runtime.tick()
-  const prompt = f.sessions.get(attempts[1]!.session_id)!.messages[0]!.text
-  expect(prompt).toContain("content-out")
-  expect(prompt).toContain("src/b.ts:30-38")
-  // The warnings ride with the failed check; they are not themselves a failing check to fix.
-  expect(prompt).not.toContain("- fallow-audit: `lazers:fallow-audit` exit")
-  expect(prompt.split("src/b.ts:30-38")).toHaveLength(2)
-  expect(fallowReceipts(f)[0]!.exitCode).toBe(0)
-})
-
-test("a repair already queued from a recorded exit 1 gets its warnings once", async () => {
-  const review = scriptedReview(introducedResult(fallowFinding("src/b.ts", 30)))
-  const f = fixture({
-    repair: true,
-    taskFiles: singleTask,
-    checkCommand: "echo content-out; exit 7",
-    fallowReviewRun: review.run,
-  })
-  const planID = f.receipt.planID
   await runPlan(f)
   await f.runtime.tick()
   await settleVerification(f.runtime)
-  const [first, repair] = f.store.attempts(planID)
-  f.store.atomic((db) =>
-    db
-      .query(
-        "UPDATE runner_evidence SET body=json_set(body,'$.exitCode',1,'$.stdout','recorded warnings') WHERE attempt_id=? AND json_extract(body,'$.id')='fallow-audit'",
-      )
-      .run(first!.id),
-  )
-  const verification = Reflect.get(f.runtime, "verificationReview")
-  expect(verification.repairFailureBrief(repair!)).toContain("recorded warnings")
-  expect(verification.repairWarningBrief(repair!)).toBe("")
+  await f.runtime.tick()
+  const [attempt] = f.store.attempts(f.receipt.planID)
+  expect(f.sessions.get(attempt!.session_id)!.messages.at(-1)!.text).toContain("content-out")
+  expect(review.calls).toHaveLength(0)
 })
 
 test("a clean review accepts without a fallow field", async () => {
@@ -367,14 +314,21 @@ test("after the one repair, each finding of the first audit is fixed, remaining 
     ),
     reviewOf(warning, waived),
   )
-  const f = fixture({ repair: true, taskFiles: singleTask, fallowReviewRun: review.run })
+  const f = fixture({
+    repair: true,
+    taskFiles: singleTask,
+    writes: [{ path: "a.txt", content: "corrected contents", turn: 2 }],
+    checkCommand: "true",
+    combinedCheckCommand: "true",
+    fallowReviewRun: review.run,
+  })
   const planID = f.receipt.planID
   await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
   await f.runtime.tick()
   await settleVerification(f.runtime)
   await f.runtime.tick()
   await drive(f.runtime)
-  expect(f.store.plan(planID)?.state).toBe("accepted")
+  expect(f.store.plan(planID)?.state, f.store.plan(planID)?.reason ?? undefined).toBe("accepted")
   const fallow = taskAcceptedOutcomes(f)[0]!.fallow as {
     dispositions: { findingID: string; disposition: string; reason?: string }[]
   }

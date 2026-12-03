@@ -159,7 +159,7 @@ export function fixture(
     missingEvidence?: boolean
     outside?: boolean
     /** Extra files the worker writes (null deletes); `attempt` limits one attempt number. */
-    writes?: { path: string; content: string | null; attempt?: number }[]
+    writes?: { path: string; content: string | null; attempt?: number; turn?: number }[]
     createScope?: { path: string; purpose: string }[]
     protectedScope?: string[]
     shared?: boolean
@@ -452,8 +452,9 @@ export function fixture(
       const path = info.path
       if (path === "b.txt" && !options.independent && !options.taskFiles)
         expect(readFileSync(join(session.directory, "a.txt"), "utf8")).toBe("a")
-      const wrongFirstB = options.wrongFirstB && path === "b.txt" && assigned.number === 1
-      const wrongFirstA = options.wrongFirstA && info.name === "a" && assigned.number === 1
+      const firstTurn = assigned.number === 1 && session.messages.length === 1
+      const wrongFirstB = options.wrongFirstB && path === "b.txt" && firstTurn
+      const wrongFirstA = options.wrongFirstA && info.name === "a" && firstTurn
       if (wrongFirstB) {
         session.tokens = 65941
         session.tools = 17
@@ -464,6 +465,11 @@ export function fixture(
       if (options.outside) writeFileSync(join(session.directory, "escape.txt"), "bad")
       for (const write of options.writes ?? []) {
         if (write.attempt !== undefined && write.attempt !== assigned.number) continue
+        if (
+          write.turn !== undefined &&
+          write.turn !== session.messages.filter((m) => m.id.startsWith("msg_")).length
+        )
+          continue
         const target = join(session.directory, write.path)
         if (write.content === null) rmSync(target, { force: true })
         else {

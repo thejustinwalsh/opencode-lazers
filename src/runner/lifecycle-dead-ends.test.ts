@@ -41,7 +41,7 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
       "ACCEPT",
       "FAIL",
       "EXHAUST",
-      "REPAIR",
+      "CHECK_FEEDBACK",
       "BLOCK",
       "INCORPORATE",
     ],

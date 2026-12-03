@@ -21,13 +21,18 @@ const RECEIPT = "written by the scheduled native worker"
 
 test("native LAZERS plan dispatches a bound worker session and verifies its actual terminal result", async () => {
   await withNativeServer(async (client, fixture) => {
-    const proposal = nativeTaskProposal({
-      idempotencyKey: "native-provider-loop-scheduler",
-      objective: "Write a native-provider-loop receipt from the scheduled worker",
-      file: RECEIPT_PATH,
-      verificationID: "receipt-content",
-      content: RECEIPT,
-    })
+    const proposal = {
+      sessionName: "Fix receipt delivery",
+      ...nativeTaskProposal({
+        idempotencyKey: "native-provider-loop-scheduler",
+        objective: "Write a native-provider-loop receipt from the scheduled worker",
+        file: RECEIPT_PATH,
+        verificationID: "receipt-content",
+        content: RECEIPT,
+      }),
+    }
+    proposal.limits.maxRepairAttempts = 1
+    proposal.acceptance[0]!.assertion = "The final receipt has the expected content"
     let architectRequests = 0
     const workerRequests = new Map<string, number>()
     const workerRequestRecords: CapturedRequest[] = []
@@ -74,16 +79,17 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             message: "temporary scripted provider failure",
             retryable: true,
           }
-        if (count === 2)
+        if (count === 2 || count === 4)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,
-            id: "call-scheduled-native-write",
+            id: count === 2 ? "call-incomplete-write" : "call-scheduled-native-write",
             input: {
-              code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({ content: RECEIPT })});`,
+              code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })});`,
             },
           }
-        if (count === 3) return { kind: "text", text: "The scoped receipt is written." }
+        if (count === 3 || count === 5)
+          return { kind: "text", text: "The scoped receipt is written." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -203,6 +209,9 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       state: "accepted",
     })
     await assertNativeWorkerBinding(client, attempts[0]!, owner.projectID)
+    expect((await client.session.get({ sessionID: worker })).title).toMatch(
+      /^🛠️ .+-[0-9]+ · Fix receipt delivery$/,
+    )
     const artifact = attempts[0]?.artifact ?? ""
     expect(artifact).toMatch(/^[a-f0-9]{40,64}$/)
     expect(effects.some((effect) => effect.attempt_id === attempts[0]?.id)).toBe(true)
@@ -213,7 +222,9 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         state: "completed",
       }),
     )
-    const verification = effects.find((effect) => effect.kind === "verify:receipt-content")
+    const checked = effects.filter((effect) => effect.kind === "verify:receipt-content")
+    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0])
+    const verification = checked.at(-1)
     expect(JSON.parse(verification?.receipt ?? "null")?.check).toMatchObject({
       id: "receipt-content",
       command: proposal.verification[0]!.command,
@@ -223,8 +234,8 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       timedOut: false,
       processCleanup: { state: "settled" },
     })
-    expect(fixture.provider.toolEffects).toHaveLength(1)
-    expect(fixture.provider.toolEffects[0]).toMatchObject({
+    expect(fixture.provider.toolEffects).toHaveLength(2)
+    expect(fixture.provider.toolEffects.at(-1)).toMatchObject({
       sessionID: worker,
       agent: "lazers-implementor",
       directory: attempts[0]?.workspace,
@@ -244,15 +255,16 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
         ),
     )
-    expect(workerToolParts).toHaveLength(1)
-    expect(workerToolParts[0]?.id).toBe("call-scheduled-native-write")
+    expect(workerToolParts).toHaveLength(2)
+    expect(workerToolParts.map((p) => p.id)).toContain("call-scheduled-native-write")
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(3)
+    expect(workerRequestRecords).toHaveLength(5)
+    expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain("Runtime check feedback")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),
     )
-    expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(JSON.stringify(workerRequestRecords[4]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,
@@ -266,7 +278,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       }),
     ])
     const writeExecution = fixture.provider.toolExecutions.find(
-      (execution) => execution.tool === WRITE_TOOL,
+      (execution) => execution.tool === WRITE_TOOL && execution.messageID === workerToolMessage?.id,
     )
     expect(fixture.provider.toolExecutions).toContainEqual(
       expect.objectContaining({
@@ -274,7 +286,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         sessionID: worker,
         agent: "lazers-implementor",
         messageID: workerToolMessage?.id,
-        callID: fixture.provider.toolEffects[0]?.callID,
+        callID: fixture.provider.toolEffects.at(-1)?.callID,
         status: "completed",
       }),
     )

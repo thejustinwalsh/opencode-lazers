@@ -21,7 +21,8 @@ const ACTIVE_RESERVATION_STATES = ["preparing", "running", "verifying"]
 
 /** What `CommandsScope` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandsScopeDeps = {
-  repairAvailable: VerificationReview["repairAvailable"]
+  feedbackAvailable: VerificationReview["feedbackAvailable"]
+  continueWithFeedback: VerificationReview["continueWithFeedback"]
   validArchitect: ArchitectOwnership["validArchitect"]
 }
 
@@ -31,14 +32,16 @@ export type CommandsScopeDeps = {
  * private aliases below keep the member bodies identical to what they were.
  */
 export class CommandsScope {
-  private readonly repairAvailable: CommandsScopeDeps["repairAvailable"]
+  private readonly feedbackAvailable: CommandsScopeDeps["feedbackAvailable"]
+  private readonly continueWithFeedback: VerificationReview["continueWithFeedback"]
   private readonly validArchitect: CommandsScopeDeps["validArchitect"]
 
   constructor(
     private readonly core: RuntimeCore,
     deps: CommandsScopeDeps,
   ) {
-    this.repairAvailable = (...args) => deps.repairAvailable(...args)
+    this.feedbackAvailable = (...args) => deps.feedbackAvailable(...args)
+    this.continueWithFeedback = deps.continueWithFeedback
     this.validArchitect = deps.validArchitect
   }
 
@@ -356,20 +359,17 @@ export class CommandsScope {
       !command.reason?.trim()
     )
       throw new Error("Send-back must name the held attempt, its exact artifact and a reason")
-    if (!this.repairAvailable(attempt))
+    if (!this.feedbackAvailable(attempt))
       throw new Error(
         "The task's one repair is spent; accept the divergence with amend-scope or cancel",
       )
     const reason = `Scope divergence sent back by the Architect: ${command.reason}`
-    db.query(
-      "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'failed') WHERE id=?",
-    ).run(attempt.id)
+    this.continueWithFeedback(plan, attempt, reason, "architect")
     this.store.record(plan.id, attempt.task_id, "SCOPE_SENT_BACK", {
       attemptID: attempt.id,
       reason: command.reason,
       caller,
     })
-    this.store.move(plan.id, attempt.task_id, "REPAIR", reason)
     db.query(
       "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=?",
     ).run(plan.id)

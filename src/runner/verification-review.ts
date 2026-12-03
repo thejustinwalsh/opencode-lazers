@@ -1,4 +1,9 @@
-import { actualCheckResultFromEffect, errorText, effectSuperseded } from "./runtime-helpers.ts"
+import {
+  actualCheckResultFromEffect,
+  errorText,
+  effectSuperseded,
+  messageID,
+} from "./runtime-helpers.ts"
 import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { workerAgent } from "./worker-agent.ts"
 import { join } from "node:path"
@@ -254,7 +259,9 @@ export class VerificationReview {
       this.hold(plan, checkFailureReason(held), ["reconcile", "resume", "audit", "cancel"])
       return
     }
-    const review = await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
+    const review = failures.length
+      ? undefined
+      : await this.fallowReviewResult(plan, attempt, artifact, repairID, fence)
     if (review === "pending") return
     if (this.verificationReasons(attempt, failures, review, scope).length) {
       const late = await this.captureFailedWorkspace(plan, attempt, artifact)
@@ -308,7 +315,16 @@ export class VerificationReview {
       })
     const reasons = this.verificationReasons(attempt, failures, review, scope)
     if (!reasons.length) return false
-    this.failAttempt(plan, attempt, reasons.join("; "))
+    const reason = reasons.join("; ")
+    if (this.feedbackAvailable(attempt))
+      this.continueWithFeedback(
+        plan,
+        attempt,
+        reason,
+        failures.length ? "checks" : "audit",
+        failures[0]?.id ?? FALLOW_CHECK_ID,
+      )
+    else this.failAttempt(plan, attempt, reason)
     return true
   }
   /** Why the attempt is sent back; empty when it is not. */
@@ -323,7 +339,12 @@ export class VerificationReview {
     const reported =
       failures.length > 0
         ? reportsChange(reviewed)
-        : needsRepair(reviewed) && this.repairAvailable(attempt)
+        : needsRepair(reviewed) &&
+          this.feedbackAvailable(attempt) &&
+          !this.store.hasActivity(attempt.plan_id, attempt.task_id, {
+            events: ["ATTEMPT_RESUMED"],
+            payload: { attemptID: attempt.id, kind: "check-feedback" },
+          })
     if (reviewed && reported) reasons.push(fallowReasonText(reviewed))
     // A divergence never spends the repair by itself: it rides only when checks or the audit already send the work back.
     if (scope.divergences.length && reasons.length)
@@ -710,16 +731,58 @@ export class VerificationReview {
   taskChainBase(attempt: AttemptRow): string {
     return resolveTaskChainBase(attempt, this.store.attempts(attempt.plan_id))
   }
-  /** True while this attempt, if it fails, moves its task to REPAIR rather than FAIL. */
-  repairAvailable(attempt: AttemptRow): boolean {
-    const task = this.store.repository.get(attempt.task_id)!
-    const node = this.store.nodes(attempt.plan_id).find((n) => n.task_id === task.id)!
-    return (
-      node.state === "verifying" &&
-      (task.proposal.limits?.maxRepairAttempts ?? 1) > 0 &&
-      !JSON.parse(attempt.policy).repairAttempt &&
-      !this.retainedRepairForAttempt(attempt)
+  /** Explicit task limits still apply to additional worker turns. */
+  feedbackAvailable(attempt: AttemptRow): boolean {
+    if (
+      isTakeoverAttempt(attempt.policy) ||
+      JSON.parse(attempt.policy).repairAttempt ||
+      this.retainedRepairForAttempt(attempt)
     )
+      return false
+    const limit = this.store.repository.get(attempt.task_id)!.proposal.limits?.maxRepairAttempts
+    return (
+      limit === undefined ||
+      this.store.activityCount(attempt.plan_id, attempt.task_id, {
+        events: ["ATTEMPT_RESUMED"],
+        payload: { attemptID: attempt.id, kind: "check-feedback" },
+      }) < limit
+    )
+  }
+
+  /** Resume through normal admission and prompt reconciliation, including after a restart. */
+  continueWithFeedback(
+    plan: PlanRow,
+    attempt: AttemptRow,
+    reason: string,
+    source: "checks" | "audit" | "architect",
+    failedCheckID?: string,
+  ) {
+    this.store.atomic((db) => {
+      const nextInput = messageID()
+      const changed = db
+        .query(
+          `UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'preparing'),message_id=?
+        WHERE id=? AND state='verifying' AND message_id=?`,
+        )
+        .run(nextInput, attempt.id, attempt.message_id).changes
+      if (!changed) throw new Error("The task input changed before check feedback was reserved")
+      this.delegatedAgentCapacity.requeueRunnerInTransaction(
+        db,
+        { planID: plan.id, taskID: attempt.task_id, attemptNumber: attempt.number },
+        attempt.id,
+      )
+      this.store.move(plan.id, attempt.task_id, "CHECK_FEEDBACK", reason)
+      this.store.record(plan.id, attempt.task_id, "ATTEMPT_RESUMED", {
+        attemptID: attempt.id,
+        previousMessageID: attempt.message_id,
+        messageID: nextInput,
+        reason,
+        source,
+        kind: "check-feedback",
+        failedCheckID,
+        usageRetained: true,
+      })
+    })
   }
   async missingEvidence(
     workspace: string,
@@ -770,6 +833,8 @@ export class VerificationReview {
       attemptID?: string
       messageID?: string
       reason?: string
+      source?: string
+      failedCheckID?: string
     }>(attempt.plan_id, attempt.task_id, "ATTEMPT_RESUMED")
     const continuing = resumed?.attemptID === attempt.id && resumed.messageID === attempt.message_id
     const preceding = this.store
@@ -787,7 +852,10 @@ export class VerificationReview {
     // Oldest first: a resume is the newer decision.
     const correction = [retry?.reason, continuing ? resumed.reason : undefined]
       .filter(Boolean)
-      .map((reason) => `\n\nArchitect correction: ${reason}`)
+      .map(
+        (reason) =>
+          `\n\n${continuing && (resumed.source === "checks" || resumed.source === "audit") ? "Runtime check feedback" : "Architect correction"}: ${reason}`,
+      )
       .join("")
     if (!previous) return correction
     const fenced = (label: string, text: string) => {
@@ -815,7 +883,13 @@ export class VerificationReview {
               GROUP BY json_extract(body,'$.id')
             ) ORDER BY rowid LIMIT ?`,
           )
-          .all(previous.id, JSON.stringify(checkIDs), checkIDs.length),
+          .all(
+            previous.id,
+            JSON.stringify(
+              continuing && resumed.failedCheckID ? [resumed.failedCheckID] : checkIDs,
+            ),
+            checkIDs.length,
+          ),
       )
       .flatMap((row) => {
         const check = JSON.parse(row.body) as RunnerCheckReceipt
@@ -825,7 +899,7 @@ export class VerificationReview {
       })
     const sections = failing.map(
       (receipt) =>
-        `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
+        `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
     )
     const reported = this.store.latestTransition<ScopeReport>(
       attempt.plan_id,
@@ -847,6 +921,10 @@ export class VerificationReview {
             .filter(Boolean)
             .join("\n\n")
         : ""
+    if (continuing && resumed.source) {
+      const details = sections.join("\n").slice(0, 640)
+      return `${correction}\n${details}\n${scope}\nFull check output: lz-inspect-plan ${attempt.plan_id}.`
+    }
     const rebased =
       retry && failing[0] && failing[0].artifact !== attempt.base_commit
         ? ` Those results checked ${failing[0].artifact}; this attempt starts from ${attempt.base_commit}. Check the current source for the reported cause.`
@@ -901,8 +979,7 @@ export class VerificationReview {
       db.query(
         "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'failed') WHERE id=?",
       ).run(attempt.id)
-      if (this.repairAvailable(attempt)) this.store.move(plan.id, task.id, "REPAIR", reason)
-      else this.store.move(plan.id, task.id, "FAIL", reason)
+      this.store.move(plan.id, task.id, "FAIL", reason)
     })
     try {
       this.progress.recordAttemptOutcome(attempt.id, "failed", reason)

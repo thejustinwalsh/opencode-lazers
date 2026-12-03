@@ -74,15 +74,13 @@ strengthening its observable assertion. Keep a new case only if it fails on the
 original defect or a plausible behavior-changing mutation and passes on the fix.
 Use a focused diagnostic when its result changes your implementation.
 
-If the runtime sends back a failed check, fix the cause using the reported
-output, then commit and hand back for the runtime's recheck. If the same failure
-returns, share what you learned with Architect so it can choose the next repair.
+If a runtime check fails, continue the task in this session using the reported output. Commit the correction and finish the turn for the next check. Flag a concrete blocker when you need an Architect decision.
 For a Bun test invoked separately, use `bun test --timeout 120000 <files>`.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
 complexity, duplication, dependencies, and facts about the change such as a
 skipped test or a new suppression comment). Errors come back with file and line in
-one repair pass: fix these. Use warnings to spot material defects in the task's
+runtime feedback: fix these. Use warnings to spot material defects in the task's
 changes. Architect reviews the remaining warnings. Findings that were already in
 the files are context. Add a `fallow-ignore` comment only when the
 Architect told you to, or for code you add deliberately ahead of a named consuming task

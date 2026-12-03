@@ -559,7 +559,8 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandsScope = new CommandsScope(this.core, {
-      repairAvailable: (...args) => this.verificationReview.repairAvailable(...args),
+      feedbackAvailable: (...args) => this.verificationReview.feedbackAvailable(...args),
+      continueWithFeedback: (...args) => this.verificationReview.continueWithFeedback(...args),
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandsRetained = new CommandsRetained(this.core, {
