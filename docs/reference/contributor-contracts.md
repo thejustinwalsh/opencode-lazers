@@ -150,6 +150,10 @@ Compare matched work from the same starting revision with the same acceptance cr
 
 ## Development checks
 
+Exercise the changed behavior through the product entry point and record the action and observed result. Existing checks plus that observation can finish the change. Reserve permanent tests for consequential failures worth detecting on future changes. Look at what existing assertions would catch before adding another. When a new assertion is warranted, try the original defect or a small behavior-changing mutation in isolation, observe the assertion fail for the expected reason, restore the fix and run it again. Shared executed lines alone say little about which defects an assertion catches. A copy edit or internal refactor can ship with zero new tests.
+
+For example, after fixing an incorrect wake, watch which Architect actually receives the next turn. If the existing restart scenario already distinguishes the right recipient, reuse it. An assertion on an internal routing helper would repeat that protection and still miss a second wake from the host.
+
 Use strict TypeScript and Bun's native formatter, linter, and typechecker. Keep their command names unshadowed by package scripts. Run `bun run verify` for formatting, automatic lint fixes, and type checking. Run `bun test --timeout 120000 <files>` (or `bun run test <files>`) when you add behavior tests; Bun's 5 s per-test default is not a budget here.
 
 Before you start a project development, preview, documentation, Storybook, application, or networked verification server, follow `$portless-dev-servers`. Route project servers through Portless. One-shot tests without a listening socket are exempt. Use OpenCode Desktop and its service through their supported developer-tool lifecycle.

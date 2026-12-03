@@ -26,8 +26,12 @@ Always auto-fix formatting and lint as part of checks. Use `bun run verify`
 tests. Commit mechanical fixes with the change; do not ask a model to repair
 formatting or fixable lint failures. For runtime-managed workers, the runtime runs
 this acceptance pipeline after completion; do not duplicate it between edits.
-Use focused tests for diagnosis. Direct reviews and local development run their
-own checks once the coherent change is ready.
+Verify the changed flow in the running product. Default to zero new tests.
+Add lasting coverage only for a consequential regression existing tests would
+miss and that merits catching again. Strengthen the closest existing assertion
+when possible. A useful assertion fails on the original bug or a realistic
+behavior-changing mutation, then passes on the fix. Direct reviews and local
+development run their own checks once the coherent change is ready.
 
 ## Commits and the remote
 

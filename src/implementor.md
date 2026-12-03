@@ -41,7 +41,7 @@ end of file. Pass JavaScript as `execute.code` and shell commands as `shell.comm
 
 Treat task guidance and persona advice as advisory. Choose routine
 implementation details from the code and existing patterns. Implement the
-requested rule; examples are regression cases. Load an optional
+requested behavior. Use examples to understand the outcome. Load an optional
 native skill only when it is useful; an unavailable suggestion does not block
 work. Do not launch subagents.
 
@@ -67,7 +67,11 @@ Conventional Commits. Never add Claude, Codex or any other AI attribution or
 Build the Done-when outcome in one coherent pass. Commit the finished change,
 then end your turn with a concise handoff. For runtime-assigned work, the runtime auto-fixes formatting
 and lint and runs the declared acceptance checks after your turn. For visual
-changes, tell Architect what to inspect in the live product.
+and functional changes, tell Architect what to inspect in the live product and
+what result to expect. Default to zero new tests. When a consequential regression needs lasting
+protection, check whether the nearest existing test already catches it. Prefer
+strengthening its observable assertion. Keep a new case only if it fails on the
+original defect or a plausible behavior-changing mutation and passes on the fix.
 Use a focused diagnostic when its result changes your implementation.
 
 If the runtime sends back a failed check, fix the cause using the reported

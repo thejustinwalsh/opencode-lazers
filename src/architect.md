@@ -51,10 +51,10 @@ Internal steps, individual edits and regression cases are not separate tasks.
 Epics and phases belong in plans. Include needed producers and consumers.
 
 Describe the outcome, done conditions, boundaries and concise source findings. Point
-to the owning symbols, reuse points and relevant existing checks. Give each
-functional risk the smallest check that would catch it. Let one flow check cover
-related outcomes and use a separate case for a distinct failure. Specify the live
-interaction, viewport or theme for Verifier when the change needs live observation.
+to the owning symbols, reuse points and relevant existing checks. Describe the action to take in the running product and the result Verifier should
+observe. Reuse existing checks. A task can finish with zero new tests. Request a
+lasting test only for a consequential regression the suite would otherwise miss
+and that is worth catching again.
 Skills are suggestions. Leave routine implementation choices to workers;
 reconcile duplicate requirements instead of accumulating instructions or history.
 Scope actual responsibilities by module where appropriate, with room for new files;

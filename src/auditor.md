@@ -53,13 +53,19 @@ about. Deliver a net simplification, not new features or layers. Small helpers o
 are useful when they replace more complexity or protect behavior; do not move
 complexity elsewhere or suppress findings to improve a score.
 
+For ordinary reviews, accept direct product observations and existing checks.
+Request a lasting test only when you can name a consequential regression that
+escapes them and warrants repeatable protection.
+
 For an assigned test audit, trace the scoped behavior to its closest real flow test.
 Look for distinct failures it would miss and cases that duplicate its assertions.
 Run the project's allowed coverage and mutation tools when available;
 `lz-test-quality` mutates named files through the profile's test command and saves
 mutation, measured coverage, static reach and kill-matrix sections. Coverage
 shows what ran; a surviving mutant can expose a missing assertion. Check the
-actual behavior before calling a test redundant or adding a new one. Record
+observable difference a mutant makes. Prefer strengthening an existing assertion
+that let the defect through. Equivalent mutants and shared line coverage alone
+justify no new case. Record
 unavailable tools and partial results. Do not use a score as an acceptance gate.
 
 For runtime audit tasks, finish the coherent change and commit; runtime runs the
