@@ -90,7 +90,7 @@ const readRoutedCompletion = (): CompletionInspection | undefined => {
             r.input_id AS inputID,r.route_state AS routeState,r.failure_count AS failureCount,
             r.failure_limit AS failureLimit
            FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id
-           WHERE a.task_id=? ORDER BY r.rowid DESC LIMIT 1`,
+           WHERE a.task_id=? AND json_extract(a.policy,'$.completionFailureLimit') IS NOT NULL ORDER BY r.rowid DESC LIMIT 1`,
         )
         .get(resolvedTaskID) ?? undefined
     )
@@ -204,6 +204,7 @@ const readTargets = (): DurableTarget[] => {
       .query<
         {
           id: string
+          round: number
           state: string
           session_id: string | null
           completion_state: string
@@ -215,7 +216,7 @@ const readTargets = (): DurableTarget[] => {
         },
         (string | null)[]
       >(
-        `SELECT id,state,session_id,task_id,${taskIDsJSON},
+        `SELECT id,round,state,session_id,task_id,${taskIDsJSON},
           ${completionJSON},${completionState},${completionFailures},${completionLimit}
          FROM runner_integration_reviews
          WHERE ${scopePredicate}
@@ -264,7 +265,7 @@ const readTargets = (): DurableTarget[] => {
       })
     if (review && routeState)
       targets.push({
-        id: integrationCompletionActorID(review.id),
+        id: integrationCompletionActorID(review.id, review.round),
         kind: "completion",
         value: routeState,
         context: {
@@ -337,7 +338,7 @@ const readTransitionRows = (after: number) => {
   try {
     return database
       .query<{ id: number; event: string; payload: string }, [string, number]>(
-        "SELECT id,event,payload FROM runner_transitions WHERE task_id=? AND id>? ORDER BY id LIMIT 500",
+        "SELECT id,event,CASE WHEN event='ROUTED_COMPLETION_TRANSITION' THEN payload END AS payload FROM runner_transitions WHERE task_id=? AND id>? ORDER BY id LIMIT 500",
       )
       .all(resolvedTaskID, after)
   } catch {
@@ -431,15 +432,18 @@ const timer = setInterval(() => {
   for (const transition of readTransitionRows(transitionCursor)) {
     if (transition.event === "ROUTED_COMPLETION_TRANSITION") {
       const routed = decodeCompletionTransition(transition.payload)
-      const target = routed
-        ? nextTargets.find(
-            (candidate) =>
-              candidate.id === routed.actorID &&
-              candidate.kind === "completion" &&
-              routed.taskIDs.includes(resolvedTaskID),
-          )
-        : undefined
-      if (routed && target && actorIDs.has(target.id)) {
+      if (routed && routed.taskIDs.includes(resolvedTaskID)) {
+        const target = nextTargets.find((candidate) => candidate.id === routed.actorID) ?? {
+          id: routed.actorID,
+          kind: "completion" as const,
+          value: routed.routeState,
+          context: {
+            taskID: resolvedTaskID,
+            failures: routed.failureCount,
+            failureLimit: routed.failureLimit,
+          },
+        }
+        if (!actorIDs.has(target.id)) emitTargets([target])
         inspector.event(target.id, { type: routed.eventType }, { source: "lazers-runtime" })
         inspector.snapshot(
           target.id,
@@ -466,10 +470,11 @@ const timer = setInterval(() => {
     }
     transitionCursor = transition.id
   }
-  emitTargets(nextTargets, pairedSnapshots)
   const nextTargetFingerprint = JSON.stringify(nextTargets)
-  if (nextTargetFingerprint !== previousTargetFingerprint)
+  if (nextTargetFingerprint !== previousTargetFingerprint) {
+    emitTargets(nextTargets, pairedSnapshots)
     console.log(JSON.stringify({ taskID: resolvedTaskID, targets: nextTargets }))
+  }
   previousTargetFingerprint = nextTargetFingerprint
 }, 250)
 

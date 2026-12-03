@@ -3,7 +3,11 @@ import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../../storage.ts"
 import { planIs } from "../identity-read.ts"
 import type { RunnerStore } from "../store.ts"
-import { IntegrationReviewRecordSchema, type IntegrationReviewRecord } from "./contract.ts"
+import {
+  IntegrationReviewRecordSchema,
+  type IntegrationReviewCompletion,
+  type IntegrationReviewRecord,
+} from "./contract.ts"
 import { INTEGRATION_REVIEW_EVENT } from "./schema.ts"
 
 type ReviewRow = {
@@ -34,6 +38,7 @@ type ReviewRow = {
   reason: string
   instructions: string | null
   detail: string | null
+  completion_json: string | null
   created_at: number
   updated_at: number
   version: number
@@ -45,6 +50,7 @@ const COLUMNS = `review.id,review.project_directory,review.plan_id,review.scope,
   review.participants_json,review.state,review.report_json,review.problems_json,
   review.architect_session_id,review.session_id,review.prompt_id,review.prompt_sent,
   review.model_json,review.round,review.reason,review.instructions,review.detail,
+  review.completion_json,
   review.created_at,review.updated_at,review.version`
 
 const parsed = (value: string | null): unknown => (value === null ? null : JSON.parse(value))
@@ -67,7 +73,8 @@ function decode(row: ReviewRow): IntegrationReviewRecord {
     checks: parsed(row.checks_json),
     participants: parsed(row.participants_json),
     state: row.state,
-    report: parsed(row.report_json),
+    report: row.report_json === null ? null : parsed(row.report_json),
+    completion: row.completion_json === null ? null : parsed(row.completion_json),
     problems: parsed(row.problems_json),
     architectSessionID: row.architect_session_id,
     sessionID: row.session_id,
@@ -232,9 +239,9 @@ type Patch = Partial<
     | "instructions"
     | "detail"
   >
->
+> & { completion?: IntegrationReviewCompletion | null }
 
-const PATCH_COLUMNS: Record<keyof Patch, string> = {
+const PATCH_COLUMNS: Record<Exclude<keyof Patch, "completion">, string> = {
   state: "state",
   finalCommit: "final_commit",
   workspace: "workspace",
@@ -282,18 +289,27 @@ export function reviseReview(
     const patch = change(current)
     if (!patch) return undefined
     const entries = Object.entries(patch) as [keyof Patch, Patch[keyof Patch]][]
-    const values = entries.map(([, value]) =>
-      typeof value === "boolean"
-        ? Number(value)
-        : typeof value === "object" && value !== null
-          ? JSON.stringify(value)
-          : (value ?? null),
-    )
-    const assignments = entries.map(([key]) =>
-      key === "state" && patch.state !== current.state
-        ? "state=lz_runner_transition('integrationReview',state,?)"
-        : `${PATCH_COLUMNS[key]}=?`,
-    )
+    const values: (string | number | null)[] = []
+    const assignments: string[] = []
+    for (const [key, value] of entries) {
+      if (key === "completion") {
+        assignments.push("completion_json=?")
+        values.push(value === null ? null : JSON.stringify(value))
+        continue
+      }
+      assignments.push(
+        key === "state" && patch.state !== current.state
+          ? "state=lz_runner_transition('integrationReview',state,?)"
+          : `${PATCH_COLUMNS[key]}=?`,
+      )
+      values.push(
+        typeof value === "boolean"
+          ? Number(value)
+          : typeof value === "object" && value !== null
+            ? JSON.stringify(value)
+            : (value ?? null),
+      )
+    }
     db.query(
       `UPDATE runner_integration_reviews SET ${[...assignments, "updated_at=?", "version=version+1"].join(",")}
        WHERE id=?`,

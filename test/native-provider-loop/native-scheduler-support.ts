@@ -164,8 +164,13 @@ export function codeModeCall(tool: string, input: unknown) {
 export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
 export const implementationResult = {
   summary: "Wrote the scoped receipt",
-  selfEvaluation: "The file is ready for runtime checks",
   evidence: ["Observed the write tool confirmation in the assigned worktree"],
+}
+export const implementationPacket = {
+  worked: "The requested receipt was written in the assigned worktree.",
+  wentWrong: "The first check found an incorrect receipt where applicable.",
+  struggled: "The worker used the returned check evidence to correct the work.",
+  recommendations: "No further implementation work is needed for this candidate.",
 }
 
 /** The worker writes, then submits its own result in the same native Code Mode call. */
@@ -173,4 +178,11 @@ export function writeAndReport(tool: string, input: unknown) {
   return {
     code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { receipt, result };`,
   }
+}
+
+export function submitSelfEvaluation(packet = implementationPacket) {
+  return codeModeCall(IMPLEMENTATION_TOOL, {
+    ...implementationResult,
+    selfEvaluation: packet,
+  })
 }

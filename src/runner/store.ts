@@ -32,6 +32,7 @@ import { ensureCleanupRevisions } from "../observability/cleanup-revision.ts"
 import { ensureObservationRevision } from "../observability/source-revision.ts"
 import type { Database } from "bun:sqlite"
 import { installTaskPhases } from "./task-phase.ts"
+import { ensureRoutedCompletionColumns } from "./routed-completion.ts"
 import { schemaModules } from "../database-schema.ts"
 import {
   retireHumanEvidenceGate,
@@ -1021,6 +1022,11 @@ export class RunnerStore {
         project_directory TEXT NOT NULL, session_id TEXT NOT NULL, input_id TEXT NOT NULL, compact_id TEXT NOT NULL,
         PRIMARY KEY(project_directory,session_id)
       );
+      CREATE TABLE IF NOT EXISTS runner_completion_replies (
+        operation_id TEXT NOT NULL, input_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
+        call_id TEXT NOT NULL, reply TEXT NOT NULL,
+        PRIMARY KEY(operation_id,input_id,assistant_id,call_id)
+      );
       CREATE TABLE IF NOT EXISTS runner_task_results (
         attempt_id TEXT NOT NULL REFERENCES runner_attempts(id) ON DELETE CASCADE,
         assignment_id TEXT NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL,
@@ -1195,12 +1201,7 @@ export class RunnerStore {
       );
     `)
         installPlanWaitContext(db)
-        if (
-          !db
-            .query("SELECT 1 FROM pragma_table_info('runner_task_results') WHERE name='verdict'")
-            .get()
-        )
-          db.exec("ALTER TABLE runner_task_results ADD COLUMN verdict TEXT")
+        ensureRoutedCompletionColumns(db)
         const toolCallColumns = new Set(
           db
             .query<{ name: string }, []>("PRAGMA table_info(native_tool_calls)")

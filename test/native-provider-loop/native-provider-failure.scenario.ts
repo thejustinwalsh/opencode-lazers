@@ -18,6 +18,7 @@ import {
   NATIVE_MODEL,
   PLAN_TOOL,
   resultOf,
+  submitSelfEvaluation,
   TASK_TOOL,
   waitFor,
 } from "./native-scheduler-support.ts"
@@ -163,7 +164,14 @@ test("a terminal native provider failure stays failed while an independent eligi
                 file: INDEPENDENT_RECEIPT_PATH,
               }),
             }
-          if (count === 2) return { kind: "text", text: "The independent receipt is written." }
+          if (count === 2)
+            return {
+              kind: "tool",
+              name: EXECUTE_TOOL,
+              id: "call-independent-native-self-evaluation",
+              input: submitSelfEvaluation(),
+            }
+          if (count === 3) return { kind: "text", text: "The independent receipt is written." }
         }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
@@ -283,7 +291,7 @@ test("a terminal native provider failure stays failed while an independent eligi
       providerID: "lazers-native-test",
       modelID: "fixture",
     })
-    expect(successfulRequests).toHaveLength(2)
+    expect(successfulRequests).toHaveLength(3)
     expect(successfulRequests.every((request) => request.providerID === "lazers-native-test")).toBe(
       true,
     )
@@ -329,9 +337,12 @@ test("a terminal native provider failure stays failed while an independent eligi
     const successfulToolParts = successfulMessages.data.flatMap((message) =>
       message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
     )
-    expect(successfulToolParts).toHaveLength(1)
-    expect(successfulToolParts[0]?.id).toBe("call-independent-native-write")
-    expect(successfulToolParts[0]?.state.status).toBe("completed")
+    expect(successfulToolParts).toHaveLength(2)
+    const successfulWritePart = successfulToolParts.find(
+      (part) => part.id === "call-independent-native-write",
+    )
+    expect(successfulWritePart).toBeDefined()
+    expect(successfulWritePart?.state.status).toBe("completed")
     expect(JSON.stringify(successfulRequests[1]?.prompt)).toContain(
       `receipt written: ${SUCCESS_CONTENT}`,
     )

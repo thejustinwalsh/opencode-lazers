@@ -1,3 +1,4 @@
+import { completionDiagnostic } from "./completion-diagnostics.ts"
 import {
   rejectCheckingSubmission,
   finishSubmissionChecks,
@@ -141,6 +142,20 @@ export class VerificationCandidate {
 
   private get directory() {
     return this.core.directory
+  }
+
+  // A retry after an actionable failure must execute the failed check again,
+  // including when a transient failure leaves the candidate unchanged.
+  private completionFailures(attempt: AttemptRow) {
+    if (!JSON.parse(attempt.policy).completionFailureLimit) return undefined
+    return this.store.read(
+      (db) =>
+        db
+          .query<{ failure_count: number }, [string, string]>(
+            "SELECT failure_count FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND state='checking' LIMIT 1",
+          )
+          .get(attempt.id, attempt.message_id)?.failure_count,
+    )
   }
 
   private get dataDirectory() {
@@ -319,11 +334,15 @@ export class VerificationCandidate {
           fence,
         )
     const current = await workingTreeIdentity(attempt.workspace, attempt.base_commit)
+    const failures = this.completionFailures(attempt)
     const covering = own.findLast((effect) => {
       if (effect.state !== "completed") return false
       const receipt = preparationReceipt(effect)
       return Boolean(
         receipt?.preparation?.resultingFingerprint === current &&
+        (checkSucceeded(receipt) ||
+          failures === undefined ||
+          failures === JSON.parse(effect.payload).completionFailures) &&
         receipt.artifact === attempt.base_commit &&
         receipt.cwd === attempt.workspace,
       )
@@ -333,13 +352,12 @@ export class VerificationCandidate {
     if (!checkSucceeded(receipt)) {
       if (
         checkResourcesSettled(receipt) &&
+        !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(receipt)) &&
         rejectCheckingSubmission(
           this.core,
           attempt,
           fence,
-          [`Mechanical preparation failed: ${receipt.command}`, receipt.stdout, receipt.stderr]
-            .filter(Boolean)
-            .join("\n"),
+          await completionDiagnostic(this.core, attempt, receipt, covering.id),
         )
       )
         return { result: "held" }
@@ -669,6 +687,7 @@ export class VerificationCandidate {
         events: ["ATTEMPT_RESUMED"],
         payload: { kind: "check-feedback", attemptID: attempt.id, messageID: attempt.message_id },
       })
+    const failures = this.completionFailures(attempt)
     const profile = feedback ? this.activeProfile() : undefined
     const environment = feedback
       ? verificationEnvironmentIdentity(profile ? checkRunProfile(profile).identity : undefined)
@@ -687,6 +706,7 @@ export class VerificationCandidate {
           verificationEpoch?: number
           check?: unknown
           authoredCheck?: unknown
+          completionFailures?: number
           messageID?: unknown
         }
         // A resume replaces interrupted checks. Preserve completed checks
@@ -696,6 +716,9 @@ export class VerificationCandidate {
             ? (JSON.parse(e.receipt) as { check?: RunnerCheckReceipt }).check
             : undefined
         return (
+          (failures === undefined ||
+            payload.completionFailures === failures ||
+            (passed && checkSucceeded(passed))) &&
           payload.artifact === artifact.commit &&
           payload.identity === artifact.identity &&
           payload.workspace === attempt.workspace &&
@@ -741,6 +764,7 @@ export class VerificationCandidate {
     )
     // A confirmed profile is pinned into the effect, so a later revision never disturbs the run.
     const profileRevisionID = this.activeProfile()?.revisionID
+    const failures = this.completionFailures(attempt)
     const effect = this.effect(
       plan.id,
       attempt.task_id,
@@ -749,6 +773,7 @@ export class VerificationCandidate {
       {
         check: effectiveCheck,
         authoredCheck: check,
+        ...(failures === undefined ? {} : { completionFailures: failures }),
         verificationDeadline: verificationReceiptDeadline(deadline),
         workspace: attempt.workspace,
         messageID: attempt.message_id,

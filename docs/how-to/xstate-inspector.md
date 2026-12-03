@@ -11,29 +11,13 @@ Install dependencies, then start the relay in one terminal.
 portless run --name lazers-stately -- bun scripts/xstate-inspector-server.ts
 ```
 
-Run the task watcher in another terminal. Use the exact task ID shown in Tasks.
-
-```sh
-bun scripts/xstate-inspect-task.ts \
-  --task PROJ-20 \
-  --relay-url ws://localhost:<port-printed-by-relay>
-```
+Open the **Visualiser bridge** URL printed by the relay first. In another terminal, paste the **Watch a task** command printed by the relay and replace `PROJ-20` with the task reference from Tasks. If you refresh the browser, restart the watcher to resend the current actors and their machine definitions.
 
 The default database is the same `taskDatabasePath()` used by the plugin: `$XDG_DATA_HOME` when
 set, otherwise `$HOME/.local/share`, followed by `opencode/plugins/lazers/tasks.sqlite`. Pass
 `--db` when inspecting a service with an explicit `dataDirectory`.
 
-The relay opens no browser window. Open the **Visualiser bridge** URL printed by the relay. It
-embeds the actual Stately visualiser at `https://stately.ai/inspect`. The installed bridge's
-browser transport is the local `ws://localhost:<port>` URL it prints; this is the URL passed to
-`--relay-url` when the browser is on the same machine. Portless also forwards the relay as the
-printed `wss://<name>.localhost` URL, which is useful for a remote watcher. Use the printed URL,
-not a guessed port. Live mode requires that explicit URL; it does not guess `8080` because Portless
-allocates the service port. For a one-shot, sanitized durable snapshot that does not start a relay,
-omit `--relay-url` and add `--once`.
-
-The relay is a project-owned listening process, so the Portless command above gives it a stable
-HTTPS `.localhost` address. OpenCode Desktop itself remains outside that convention.
+The bridge embeds Stately’s visualizer and uses the relay’s loopback WebSocket. For a single snapshot without a relay, run `bun scripts/xstate-inspect-task.ts --task PROJ-20 --once`. The watcher sends machine definitions, IDs, event names and counters to the visualizer. Its payload excludes authored packets, prompts and check output.
 
 The watcher reconstructs the machines from the latest durable rows when it starts. It creates
 these actors from the runtime definitions:
@@ -49,18 +33,20 @@ the runtime writes them. Stop and restart it while a task is checking, awaiting 
 self-evaluation packet or awaiting Jev. The first snapshot after restart shows the persisted state
 and failure count.
 
-Transition events come only from ordered `runner_transitions` rows. They are read in batches of 500
-and the initial cursor is captured before the first snapshot, so a write during startup remains
-visible on the first poll. The inspector cannot show an intermediate in-memory transition that the
-runtime did not persist; the durable snapshot is authoritative in that case.
+Each routed completion event and its resulting state are recorded in the same transaction. The watcher reads these pairs in commit order, up to 500 at a time. The enclosing task and review lifecycle panels show the latest durable states. Restarting the watcher opens at the current state and follows subsequent events.
 
-The inspected machine has these states.
-
-```text
-awaiting_work -> checking -> awaiting_packet -> judging -> passed
-       ^             |              |             |          |
-       |             +--------------+             +----------+
-       +---------------- work edit / retry ------------------+
-checking -- fifth failure --> failed
-judging  -- fifth revision -> passed with concerns
+```mermaid
+stateDiagram-v2
+    [*] --> awaiting_work
+    awaiting_work --> checking: submit work
+    checking --> awaiting_work: correct or repeat check
+    checking --> failed: mechanical failure at limit
+    checking --> awaiting_packet: checks pass
+    awaiting_packet --> judging: submit packet
+    awaiting_packet --> awaiting_work: work edited
+    judging --> awaiting_work: work edited
+    judging --> awaiting_packet: refine packet or retry interrupted judgment
+    judging --> passed: accepted or refinement limit reached
+    passed --> [*]
+    failed --> [*]
 ```

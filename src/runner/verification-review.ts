@@ -1,3 +1,4 @@
+import { completionDiagnostic } from "./completion-diagnostics.ts"
 import { checkingInput, rejectCheckingSubmission } from "./task-completion.ts"
 import {
   actualCheckResultFromEffect,
@@ -264,12 +265,22 @@ export class VerificationReview {
     const reject = (message: string) =>
       verificationCurrent() && rejectCheckingSubmission(this.core, attempt, fence, message)
     const first = failures[0]
-    if (inline && first && checkResourcesSettled(first)) {
-      reject(
-        [checkFailureReason(first), first.command, first.stdout.trim(), first.stderr.trim()]
-          .filter(Boolean)
-          .join("\n"),
+    if (
+      inline &&
+      first &&
+      checkResourcesSettled(first) &&
+      !(JSON.parse(attempt.policy).completionFailureLimit && checkFailureHolds(first))
+    ) {
+      const receiptID = this.store.read(
+        (db) =>
+          db
+            .query<{ id: string }, [string, string, string]>(
+              "SELECT id FROM runner_evidence WHERE attempt_id=? AND artifact=? AND kind='verification' AND json_extract(body,'$.id')=? ORDER BY rowid DESC LIMIT 1",
+            )
+            .get(attempt.id, first.artifact, first.id)?.id,
       )
+      const feedback = await completionDiagnostic(this.core, attempt, first, receiptID)
+      reject(feedback)
       return
     }
     const held = failures.find(checkFailureHolds)

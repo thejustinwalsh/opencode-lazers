@@ -55,8 +55,8 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 31: persist the completion tool check verdict until its own native input settles.
-    generation: 31,
+    // 32: persist staged completion phase, failure counter, packet and Jev disposition.
+    generation: 32,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
@@ -64,6 +64,7 @@ export const schemaModules = {
       "cleanup_revisions",
       "runner_task_phases",
       "runner_task_results",
+      "runner_completion_replies",
       "runner_task_phase_returns",
       "runner_phase_upgrade_reviews",
       "runner_dispatch_resets",
@@ -229,7 +230,7 @@ export const schemaModules = {
     ],
   },
   "integration-review": {
-    generation: 2,
+    generation: 3,
     source: "src/runner/integration-review/schema.ts",
     tables: ["runner_integration_reviews"],
   },

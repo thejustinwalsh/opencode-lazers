@@ -450,7 +450,13 @@ export class Dispatch {
     const policy = {
       agent: selectedAgent,
       ...(this.host.completionInput
-        ? { completionTool: completionTool(selectedAgent), inlineChecks: true }
+        ? {
+            completionTool: completionTool(selectedAgent),
+            inlineChecks: true,
+            ...(["lazers-implementor", "auditor"].includes(selectedAgent)
+              ? { completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5 }
+              : {}),
+          }
         : {}),
       workspaceMode: input.workspaceMode,
       model,

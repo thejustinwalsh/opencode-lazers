@@ -16,6 +16,7 @@ import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
 import {
   IntegrationReviewInput,
+  IntegrationReviewReportInputSchema,
   IntegrationReviewReportSchema,
 } from "./integration-review/contract.ts"
 
@@ -55,13 +56,14 @@ export function registerRunnerTools(
         name,
         schema,
         description:
-          "Submit the assigned result with your self-evaluation and evidence. Read the check result. Fix the first failure and call again in this turn. End the turn after checks pass.",
+          "Submit the work and required evidence. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
         run: (
           input: unknown,
           sessionID: string,
           agent: string,
           assistantID: string,
           signal: AbortSignal,
+          callID: string,
         ) =>
           runtime.submitTaskResult(
             name as CompletionTool,
@@ -70,6 +72,7 @@ export function registerRunnerTools(
             agent,
             assistantID,
             signal,
+            callID,
           ),
       })),
       {
@@ -97,9 +100,15 @@ export function registerRunnerTools(
         name: "lz-report-integration-review",
         description:
           "Auditor only, in a managed integration review session: record this round's findings, fixes, check results and final commit. Earlier rounds' findings and fixes stay recorded; report what changed.",
-        schema: IntegrationReviewReportSchema,
-        run: (input: unknown, sessionID: string, _agent: string, assistantID: string) =>
-          runtime.integrationReviewReport(input, sessionID, assistantID),
+        schema: IntegrationReviewReportInputSchema,
+        run: (
+          input: unknown,
+          sessionID: string,
+          _agent: string,
+          assistantID: string,
+          signal: AbortSignal,
+          callID: string,
+        ) => runtime.integrationReviewReport(input, sessionID, assistantID, callID, signal),
       },
       {
         name: "lz-request-handoff",
@@ -188,6 +197,7 @@ export function registerRunnerTools(
                       call.agent,
                       call.messageID,
                       signal,
+                      call.id,
                     )
                     return { content: JSON.stringify(output) }
                   },

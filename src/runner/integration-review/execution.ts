@@ -25,13 +25,15 @@ import type { EffectRow } from "../store.ts"
 import { canonicalProjectWorktreePath } from "../workspace-location.ts"
 import {
   IntegrationReviewInput,
-  IntegrationReviewReportSchema,
+  IntegrationReviewReportInputSchema,
   integrationReviewActions,
   type IntegrationReviewRecord,
 } from "./contract.ts"
 import { mergeReviewReport, reviewReportProblems } from "./report.ts"
 import { prepareIntegrationReview } from "./stage.ts"
 import { IntegrationReviewStore, reviseReview, stageReview } from "./store.ts"
+import { completionJevPrompt, type CompletionJevJudge } from "../completion-jev.ts"
+import { reviewWorkChanged, submitRoutedReview } from "./routed-report.ts"
 
 const WORKTREE_KIND = "integration-review-worktree"
 const RUNTIME_ACTOR = "lazers-runtime"
@@ -62,6 +64,10 @@ export async function observeReviewSettlement(
     ? await host.session(review.sessionID, { messages: true }).catch(() => undefined)
     : null
   if (session === undefined || (session && reviewTurnUnsettled(review, session))) return
+  const edited =
+    review.state === "reported" &&
+    review.completion?.routeState === "passed" &&
+    (await reviewWorkChanged(review).catch(() => true))
   store.atomic((db) => {
     const current = new IntegrationReviewStore(store.repository).get(review.id)
     if (!current || current.version !== review.version) return
@@ -71,11 +77,12 @@ export async function observeReviewSettlement(
     }
     if (current.state !== "reported") return
     if (
-      host.completionInput &&
-      (!session ||
-        session.outcome !== "succeeded" ||
-        session.turn?.inputID !== current.promptID ||
-        session.turn?.state !== "completed")
+      edited ||
+      (host.completionInput &&
+        (!session ||
+          session.outcome !== "succeeded" ||
+          session.turn?.inputID !== current.promptID ||
+          session.turn?.state !== "completed"))
     ) {
       // Landing may observe this first. The scheduler owns the recovery notice.
       if (!onStopped) return
@@ -85,8 +92,9 @@ export async function observeReviewSettlement(
         { actor: RUNTIME_ACTOR, event: "stopped", now: Date.now() },
         () => ({
           state: "stopped",
-          detail:
-            "The reported Auditor round did not settle successfully on its assigned input. Resume the review using its retained report.",
+          detail: edited
+            ? "The reviewed worktree changed or became unavailable before the Auditor turn settled. Resume the review to check the current work."
+            : "The reported Auditor round did not settle successfully on its assigned input. Resume the review using its retained report.",
         }),
       )
       if (stopped) onStopped(stopped)
@@ -138,7 +146,16 @@ function reviewPrompt(
       : "This is the initial code review. The listed runtime receipts cover the staged commit.",
     "Inspect the code and its behavior, not just the prior report. Keep work in this review worktree. Append fix commits; never rewrite, amend or rebase history.",
     "Use the listed runtime receipts when the final commit is the staged commit. The runtime accounts for those checks automatically. For remaining checks, cover each participant and the combined scope when they declare checks. Account for other uncovered checks with an omission reason or as uncertain. Report results for commands you run, and check behavior affected by your fixes.",
-    "Finish by calling `lz-report-integration-review` once the worktree is committed, then end your turn. Its reply lists anything that keeps the report incomplete; fix that and report again in the same turn.",
+    ...(review.completion
+      ? [
+          ["awaiting_packet", "judging"].includes(review.completion.routeState)
+            ? "The committed report passed mechanical checks. Submit its self-evaluation packet now through lz-report-integration-review."
+            : "Submit the committed findings, check coverage and evidence through lz-report-integration-review.",
+          `When the tool asks for selfEvaluation, submit worked, wentWrong, struggled and recommendations. ${completionJevPrompt("integrationAudit")} The failure limit for this turn is ${review.completion.failureLimit}. End when instructed.`,
+        ]
+      : [
+          "Finish by calling lz-report-integration-review with your committed report. Correct any mechanical failure it returns and end the turn when instructed.",
+        ]),
   ].join("\n\n")
 }
 
@@ -149,6 +166,8 @@ function reviewPrompt(
  */
 export class IntegrationReviewExecution {
   private readonly reviews: IntegrationReviewStore
+  private jevJudge: CompletionJevJudge | undefined
+  private readonly pendingReports = new Map<string, ReturnType<typeof submitRoutedReview>>()
 
   constructor(
     private readonly core: RuntimeCore,
@@ -159,6 +178,11 @@ export class IntegrationReviewExecution {
 
   private get store() {
     return this.core.store
+  }
+
+  /** Installed by the plugin after its configured decision transport is available. */
+  setJevJudge(judge: CompletionJevJudge | undefined) {
+    this.jevJudge = judge
   }
 
   private response(reviewID: string) {
@@ -199,7 +223,10 @@ export class IntegrationReviewExecution {
     const { reviewID } = this.store.command(input.requestID, request, () => {
       const staged = stageReview(
         this.store,
-        { ...prepared, architectSessionID: caller },
+        {
+          ...prepared,
+          architectSessionID: caller,
+        },
         this.core.now(),
       )
       superseded = staged.superseded
@@ -274,6 +301,13 @@ export class IntegrationReviewExecution {
             model,
             instructions: input.action === "resume" ? input.reason : null,
             detail: null,
+            completion: this.core.host.completionInput
+              ? {
+                  routeState: "awaiting_work",
+                  failureCount: 0,
+                  failureLimit: this.core.completionFailureLimit?.("auditor") ?? 5,
+                }
+              : null,
           }
         },
       )
@@ -306,8 +340,14 @@ export class IntegrationReviewExecution {
   }
 
   /** `lz-report-integration-review`: the review session's own typed report. */
-  async report(raw: unknown, caller: string, assistantID?: string) {
-    const submitted = IntegrationReviewReportSchema.parse(raw)
+  async report(
+    raw: unknown,
+    caller: string,
+    assistantID?: string,
+    callID?: string,
+    signal?: AbortSignal,
+  ) {
+    const submitted = IntegrationReviewReportInputSchema.parse(raw)
     const review = this.reviews.forSession(caller)
     const open = (record: IntegrationReviewRecord) =>
       record.sessionID === caller && ["running", "reported", "stopped"].includes(record.state)
@@ -320,6 +360,28 @@ export class IntegrationReviewExecution {
       throw new Error("Submit this review from the assigned Auditor round")
     if (review.state === "running" && !review.promptSent && !(await this.promptSeen(review)))
       throw new Error("The Architect requested a new round; end this turn and wait for its prompt")
+    if (review.completion) {
+      if (!native || !assistantID || !callID)
+        throw new Error("The review requires the assigned native tool invocation")
+      const key = { operationID: review.id, inputID: native.inputID, assistantID, callID }
+      const id = JSON.stringify(key)
+      const pending = this.pendingReports.get(id)
+      if (pending) return pending
+      const result = submitRoutedReview(
+        this.store,
+        review,
+        submitted,
+        key,
+        this.jevJudge,
+        async () => (await this.core.host.completionInput?.(caller, assistantID))?.inputID,
+        (updated) => this.notify(updated),
+        () => this.core.now(),
+        signal,
+      ).finally(() => this.pendingReports.delete(id))
+      this.pendingReports.set(id, result)
+      return result
+    }
+    if (!("finalCommit" in submitted)) throw new Error("Submit the full integration review report")
     const report = mergeReviewReport(review.report, submitted)
     const { problems, validation } = await reviewReportProblems(review, report)
     const feedback = submissionReply(validation[0])
@@ -453,14 +515,17 @@ export class IntegrationReviewExecution {
     if (review.state !== "running") return this.settle(review, fence)
     if (this.store.plan(review.planID)?.state === "cancelled") return this.settle(review, fence)
     if (!this.ownsAuditorTurn(review)) return
-    const prepared = await this.ensureWorktree(review, fence)
+    let prepared = await this.ensureWorktree(review, fence)
     if (!prepared?.sessionID || !prepared.promptID) return
     const session = await this.core.host.session(prepared.sessionID, { messages: true })
     if (session?.archived) return this.stop(prepared, "The Auditor session was archived", fence)
     if (!session && prepared.promptSent)
       return this.stop(prepared, "The Auditor session no longer exists", fence)
     const seen = session ? await this.promptSeen(prepared, session) : false
-    if (seen && !prepared.promptSent) this.markSent(prepared, fence)
+    if (seen && !prepared.promptSent) {
+      prepared = this.markSent(prepared, fence)
+      if (!prepared) return
+    }
     if (session && reviewTurnUnsettled(prepared, session)) return
     if (
       seen &&
@@ -655,7 +720,7 @@ export class IntegrationReviewExecution {
   }
 
   private markSent(review: IntegrationReviewRecord, fence: number) {
-    this.fenced(fence, () =>
+    return this.fenced(fence, () =>
       this.revise(review.id, RUNTIME_ACTOR, "prompt-sent", (current) =>
         current.promptID === review.promptID && !current.promptSent
           ? { promptSent: true }

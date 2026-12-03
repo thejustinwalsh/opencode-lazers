@@ -16,7 +16,9 @@ During restart testing, OpenCode interrupted an active turn and delivered a new 
 
 The [routed completion state machine](#routed-completion-state-machine) specifies the ordered mechanical gate, the Jev drill for each end tool and the terminal reply that releases the agent.
 
-**Next on durable task state.** Implement the staged end tool for the Implementor and both Auditor paths, then migrate the remaining roles, including Architect planning and landing. The durable task brief can progress in parallel. Task-owned targets, PR Watch, stack landing and project-local learning follow their dependency edges below. Scoped check selection and bounded Fallow can proceed independently of the role migration.
+**Above PR 19**, the Implementor, scheduled Auditor and integration Auditor use the staged end tool. A work submission runs mechanical checks. The next call supplies the authored packet. Each native call can retrieve its committed reply after restart. The [live task inspector](../docs/how-to/xstate-inspector.md) reads the same durable task state.
+
+**Next on durable task state.** Migrate Verifier, custom agents, Architect planning and Architect landing to the staged protocol. The durable task brief can progress in parallel. Task-owned targets, PR Watch, stack landing and project-local learning follow their dependency edges below. Scoped check selection and bounded Fallow can proceed independently of the role migration.
 
 ## One task from Architect planning to Done
 
@@ -126,7 +128,7 @@ flowchart TD
 
 ## Routed completion state machine
 
-One machine owns the role’s end tool for one routed task turn. Its durable counter starts at zero and counts failures across mechanical checks and Jev. The agent can make as many calls as the transitions require. Freeze the configured per-agent limit at route admission. The default is five failures, used in the transitions and examples below. Only a terminal state returns an end instruction. [Proposed XState definition](route-completion.machine.ts)
+One machine owns the role’s end tool for one routed task turn. Its durable counter starts at zero and counts failures across mechanical checks and Jev. The agent can make as many calls as the transitions require. Freeze the configured per-agent limit at route admission. The default is five failures, used in the transitions and examples below. Only a terminal state returns an end instruction. [Production XState definition](../src/runner/routed-completion.ts)
 
 | Current state and event                                                   | Durable transition                                                                             | Tool reply or next action                                                                                                                                                                                                         |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -142,7 +144,11 @@ Authenticate each call against the assigned native input. Return field-specific 
 
 The terminal reply ends the agent’s work. The scheduler releases the outcome once the exact native turn and outstanding background work settle. If the work changes after the terminal reply, preserve it and route the task again for acceptance. Existing in-flight routes finish under their recorded contract. PR #19 currently returns success after mechanical checks. The packet request and Jev states are the next implementation slice.
 
-Exercised the proposed XState model across 80 snapshot restore positions in nine scenarios, including a mechanical pass awaiting its packet, an early Jev verdict, both mixed-stage fifth failures, an edit during refinement and a per-agent limit of two. Native tool delivery and database recovery for the new states remain acceptance work for the implementation PR.
+Exercised the proposed XState model across 80 snapshot restore positions in nine scenarios, including a mechanical pass awaiting its packet, an early Jev verdict, both mixed-stage fifth failures, an edit during refinement and a per-agent limit of two. The production statechart explorer reaches all six states and compares 22 admitted state/event pairs before and after restoration, including both fifth-failure outcomes.
+
+The native ServerFetch run with two Architects observed the integration Auditor fail its first mechanical check, correct the report, and reach `awaiting_packet` with one cumulative failure. Across service restart, that Auditor submitted its packet to the configured decision transport. Jev accepted, the exact native input settled, and only the bound Architect received the decision. There were zero Architect wakes while the Auditor was active. A separate interrupted worker resumed its packet in the same session, attempt and worktree. All seven native scenarios passed using a scripted provider.
+
+The [Stately Inspector workflow](../docs/how-to/xstate-inspector.md) displays those transitions. Initial state comes from the durable row. Each subsequent completion event and snapshot share the transaction that advanced the machine.
 
 ### Jev questions by agent and end tool
 

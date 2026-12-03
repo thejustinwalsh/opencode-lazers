@@ -40,6 +40,7 @@ function createTable(db: Database) {
       reason TEXT NOT NULL,
       instructions TEXT,
       detail TEXT,
+      completion_json TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       version INTEGER NOT NULL DEFAULT 1
@@ -51,6 +52,17 @@ function createTable(db: Database) {
     CREATE INDEX IF NOT EXISTS runner_integration_reviews_session
       ON runner_integration_reviews(session_id);
   `)
+}
+
+function ensureCompletionColumns(db: Database) {
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info('runner_integration_reviews')")
+      .all()
+      .map(({ name }) => name),
+  )
+  if (!columns.has("completion_json"))
+    db.exec("ALTER TABLE runner_integration_reviews ADD COLUMN completion_json TEXT")
 }
 
 /** Generation 1 ran its own history table and thirteen states; its reviews and history carry over. */
@@ -79,6 +91,7 @@ function convertFirstGeneration(db: Database) {
       plan.owner,review.session_id,review.prompt_id,review.prompt_state IN ('sent','uncertain'),
       review.model_json,review.round,COALESCE(review.reason,'Not recorded'),NULL,
       COALESCE(review.reconciliation_reason,'Recorded as '||review.state||' by an earlier version'),
+      NULL,
       review.created_at,review.updated_at,review.version
     FROM runner_integration_reviews_g1 review JOIN runner_plans plan ON plan.id=review.plan_id;
   `)
@@ -129,4 +142,5 @@ export function installIntegrationReviewSchema(db: Database): void {
     convertFirstGeneration(db)
     queueUpgradeReviews(db)
   } else createTable(db)
+  ensureCompletionColumns(db)
 }

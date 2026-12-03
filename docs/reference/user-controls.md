@@ -66,6 +66,8 @@ While an Architect is proving a profile, open another session in the same projec
 
 Under **Projects → Decision model**, choose a decision model from OpenCode’s enabled provider catalog or **Architect decides**. The selected model provides planning advice and advisory task and handoff review. OpenCode sends the relevant request or review text to that provider. With **Architect decides**, the Architect handles planning and review. Existing Local D1 selections resolve to **Architect decides** until you choose a model.
 
+For a staged Implementor or Auditor turn, the role tool first returns the mechanical check results and asks for the agent’s self-evaluation packet. The configured decision model reviews that packet. **Architect decides** records the authored packet for handoff without an external decision request. The LAZERS plugin option `completionFailureLimits` accepts a positive integer per native agent ID, for example `{"lazers-implementor": 5, "auditor": 3}`. The default is five. Each new route freezes its limit. One actionable check failure or one Jev request for revision spends one failure. At the limit a mechanical failure requires an Architect decision, while a Jev revision accepts the authored packet with concerns.
+
 Agents can use `lz-decide` from Code Mode for typed judgments over a short excerpt or a set of facts. Batch independent questions over the same facts in one call. Use the returned probabilities to decide when to check the source or ask for clarification.
 
 ### Local inference

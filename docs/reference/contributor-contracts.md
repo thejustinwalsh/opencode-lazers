@@ -32,6 +32,10 @@ The runtime keeps versioned task specifications and plan dependency edges. Rejec
 
 [`TaskRepository`](../../src/storage.ts) stores tasks in plugin-owned SQLite storage, separate from OpenCode's private tables. It partitions records by canonical project directory and preserves the original worktree and session. The optional `dataDirectory` setting must be absolute. Task specifications stay immutable; append-only dispositions record reviewed fulfillment, supersession, rejection, or duplication.
 
+### Routed completion
+
+The staged Implementor and Auditor end tools return the next action for their current route. Mechanical success requests a separate authored packet. A passing Jev review ends the turn. A mechanical failure and a Jev request for revision increment the same durable count. The limit fails the route only at a mechanical gate. Reaching it during Jev retains the packet and concerns. Release the outcome after the terminal submitting native input and its background work settle. An Auditor can pass its turn by establishing a blocking finding. Continue to address the resulting decision to its bound Architect. [Task flow and transition table](../../design/phase-execution-delivery.md#routed-completion-state-machine)
+
 ## Runtime authority
 
 Each runner task has one current execution assignment in SQLite. Compact plan inspection exposes its phase, operation and native session. Admission and phase changes commit together. A worker moves through assignment, implementation and runtime checks. Retained verification, descendant adoption and combined checks must acquire their participating tasks before running work. A runtime check needs no agent session.

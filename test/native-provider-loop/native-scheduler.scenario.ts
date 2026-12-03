@@ -9,18 +9,28 @@ import {
   codeModeCall,
   IMPLEMENTATION_TOOL,
   implementationResult,
-  writeAndReport,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
   NATIVE_MODEL,
   PLAN_TOOL,
   resultOf,
+  submitSelfEvaluation,
   TASK_TOOL,
   waitFor,
 } from "./native-scheduler-support.ts"
 
 const RECEIPT = "written by the scheduled native worker"
+const workerResult = {
+  summary: implementationResult.summary,
+  evidence: implementationResult.evidence,
+}
+const workerPacket = {
+  worked: "The requested receipt was written in the assigned worktree.",
+  wentWrong: "The first receipt content failed its declared check.",
+  struggled: "The worker corrected the receipt after the check feedback.",
+  recommendations: "No further implementation work is needed for this candidate.",
+}
 
 test("native LAZERS plan dispatches a bound worker session and verifies its actual terminal result", async () => {
   await withNativeServer(async (client, fixture, lifecycle) => {
@@ -89,19 +99,37 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: count === 2 ? "call-incomplete-write" : "call-scheduled-native-write",
-            input: writeAndReport(WRITE_TOOL, {
-              content: count === 2 ? "incorrect receipt" : RECEIPT,
-            }),
+            input: {
+              code: `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(workerResult)}); return { receipt, result };`,
+            },
           }
-        if (count === 4) return finalReply.promise
-        if (count === 5)
+        if (count === 4)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,
-            id: "call-report-after-restart",
-            input: codeModeCall(IMPLEMENTATION_TOOL, implementationResult),
+            id: "call-worker-self-evaluation",
+            input: codeModeCall(IMPLEMENTATION_TOOL, { selfEvaluation: workerPacket }),
           }
-        if (count === 6) return { kind: "text", text: "The retained work is ready for checks." }
+        if (count === 5) return finalReply.promise
+        // The terminal verdict belongs to the preceding native input. After
+        // restart/settlement the scheduler may route a replacement input to
+        // the retained session; that input must author its own work result,
+        // receive the packet request, and submit its packet before settling.
+        if (count === 6)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-replacement-native-work",
+            input: codeModeCall(IMPLEMENTATION_TOOL, workerResult),
+          }
+        if (count === 7)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-replacement-self-evaluation",
+            input: submitSelfEvaluation(workerPacket),
+          }
+        if (count === 8) return { kind: "text", text: "The retained work is ready for checks." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -136,7 +164,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       "the scheduled native worker model request",
     )
     await waitFor(
-      () => workerRequests.get(worker) === 4 || undefined,
+      () => workerRequests.get(worker) === 5 || undefined,
       "submitted result with native turn still open",
     )
     const database = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
@@ -176,7 +204,8 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           status: "failed",
           feedback: expect.stringContaining("wrong-receipt-content"),
         }),
-        expect.objectContaining({ status: "passed" }),
+        expect.objectContaining({ status: expect.stringMatching(/need.*self.*eval/i) }),
+        expect.objectContaining({ status: expect.stringMatching(/passed|complete/) }),
       ])
       expect(
         database
@@ -220,7 +249,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       )
       const records = database
         .query<{ input_id: string; state: string }, [string]>(
-          "SELECT r.input_id,r.state FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND a.message_id=r.assignment_id ORDER BY r.rowid",
+          "SELECT r.input_id,r.state FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? ORDER BY r.rowid",
         )
         .all(taskID)
       expect(records).toEqual([
@@ -324,16 +353,24 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
         ),
     )
-    expect(workerToolParts).toHaveLength(3)
-    expect(workerToolParts.map((p) => p.id)).toContain("call-scheduled-native-write")
+    expect(workerToolParts).toHaveLength(5)
+    expect(workerToolParts.map((p) => p.id)).toEqual(
+      expect.arrayContaining([
+        "call-worker-self-evaluation",
+        "call-replacement-native-work",
+        "call-replacement-self-evaluation",
+      ]),
+    )
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(6)
+    expect(workerRequestRecords).toHaveLength(8)
     expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain("wrong-receipt-content")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),
     )
     expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(JSON.stringify(workerRequestRecords[5]?.prompt)).toContain(taskID)
+    expect(JSON.stringify(workerRequestRecords[6]?.prompt)).toContain("need-self-eval-packet")
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,

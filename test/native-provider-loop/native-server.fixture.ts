@@ -125,6 +125,20 @@ export async function withNativeServer<A>(
                 },
               },
             },
+            "lazers-native-decision": {
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: {
+                baseURL: "https://lazers-native-decision.invalid/v1",
+                apiKey: "test",
+              },
+              models: {
+                fixture: {
+                  type: "decision",
+                  package: "@opencode/ai/providers/openai-compatible/decisions",
+                  limit: { context: 1_000_000, output: 32_000 },
+                },
+              },
+            },
           },
           agents: {
             build: { model: "lazers-native-test/fixture" },
@@ -150,7 +164,26 @@ export async function withNativeServer<A>(
       },
       instructions: { claude: false },
       fs: { filewatcher: false, fff: false },
-      fetch: (async () => {
+      fetch: (async (input: Parameters<typeof fetch>[0]) => {
+        const url = String(input)
+        if (
+          provider.decisionRepliesEnabled &&
+          url.startsWith("https://lazers-native-decision.invalid/")
+        ) {
+          provider.decisionRequests.push({
+            providerID: "lazers-native-decision",
+            modelID: "fixture",
+            prompt: [],
+          })
+          return new Response(
+            JSON.stringify({
+              model: "fixture",
+              answers: { grounded: { type: "noul", noul: 1 } },
+              usage: { input_tokens: 1, output_tokens: 1 },
+            }),
+            { headers: { "content-type": "application/json" } },
+          )
+        }
         throw new Error("External network is disabled in native-provider-loop server tests")
       }) as unknown as typeof fetch,
     }

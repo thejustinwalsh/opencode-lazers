@@ -8,15 +8,36 @@ import type { Database } from "bun:sqlite"
 import { z } from "zod"
 import type { AttemptRow, RunnerStore } from "./store.ts"
 import { lifecycleTransition } from "./lifecycle-machines.ts"
+import { advanceRoutedCompletion, type RoutedCompletionRow } from "./routed-completion.ts"
+import {
+  completionCallReply,
+  recordCompletionReply,
+  type CompletionInvocation,
+} from "./completion-replay.ts"
+import { recordCompletionTransition, completionActorID } from "./completion-transition.ts"
+import { completionJevPrompt } from "./completion-jev.ts"
+import { SelfEvaluationPacket } from "./completion-packet.ts"
 
 const text = z.string().trim().min(1).max(2000)
 const evidence = z.array(text).min(1).max(12)
-const result = z.strictObject({ summary: text, selfEvaluation: text, evidence })
+const workResult = z.strictObject({
+  summary: text,
+  selfEvaluation: z.union([text, SelfEvaluationPacket]).optional(),
+  evidence,
+})
+const packetResult = z.strictObject({ selfEvaluation: SelfEvaluationPacket })
+const result = z.union([workResult, packetResult])
 export const completionContracts = {
-  "lz-complete-implementation": result,
-  "lz-complete-audit": result.extend({ findings: z.array(text).max(12) }),
-  "lz-complete-verification": result.extend({ observations: evidence }),
-  "lz-complete-architect-task": result.extend({ decision: text }),
+  "lz-complete-implementation": z.union([workResult, packetResult]),
+  "lz-complete-audit": z.union([
+    workResult.extend({ findings: z.array(text).max(12) }),
+    packetResult,
+  ]),
+  "lz-complete-verification": z.union([
+    workResult.extend({ observations: evidence }),
+    packetResult,
+  ]),
+  "lz-complete-architect-task": z.union([workResult.extend({ decision: text }), packetResult]),
   "lz-complete-task": result,
 }
 export type CompletionTool = keyof typeof completionContracts
@@ -63,7 +84,31 @@ export function finishedSubmissionInput(
     return turn.inputID
 }
 
-export function submissionReply(failure?: string) {
+export function submissionReply(
+  failure?: string,
+  route?: Pick<RoutedCompletionRow, "route_state" | "failure_count" | "failure_limit">,
+) {
+  if (route?.route_state === "awaiting_packet")
+    return {
+      status: "need-self-eval-packet" as const,
+      failures: route.failure_count,
+      ...(failure ? { feedback: failure } : {}),
+      next: "Submit your self-evaluation packet through this same tool. Do not end the turn.",
+    }
+  if (route?.route_state === "failed")
+    return {
+      status: "failed" as const,
+      failures: route.failure_count,
+      feedback: failure,
+      next: "The mechanical failure limit was reached. End this turn.",
+    }
+  if (route?.route_state === "passed")
+    return {
+      status: "passed" as const,
+      failures: route.failure_count,
+      ...(failure ? { feedback: failure } : {}),
+      next: "The result was accepted. End this turn to hand off the task.",
+    }
   return failure
     ? {
         status: "failed" as const,
@@ -93,7 +138,7 @@ export function completionAssignment(store: RunnerStore, sessionID: string) {
     (db) =>
       db
         .query<{ operation_id: string }, [string]>(
-          "SELECT operation_id FROM runner_task_phases WHERE session_id=? AND phase IN ('assigned','implementation') LIMIT 1",
+          "SELECT operation_id FROM runner_task_phases WHERE session_id=? AND phase IN ('assigned','implementation','checks') LIMIT 1",
         )
         .get(sessionID)?.operation_id,
   )
@@ -107,8 +152,23 @@ export type CheckedSubmission = {
 
 export function completionRow(db: Database, attempt: AttemptRow, input: string) {
   return db
-    .query<{ state: string; assistant_id: string | null; verdict: string | null }, string[]>(
-      "SELECT state,assistant_id,verdict FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+    .query<
+      {
+        state: string
+        assistant_id: string | null
+        call_id: string | null
+        result: string | null
+        verdict: string | null
+        route_state: RoutedCompletionRow["route_state"]
+        failure_count: number
+        failure_limit: number
+        packet: string | null
+        jev_feedback: string | null
+        jev_score: number | null
+      },
+      string[]
+    >(
+      "SELECT state,assistant_id,call_id,result,verdict,route_state,failure_count,failure_limit,packet,jev_feedback,jev_score FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND input_id=?",
     )
     .get(attempt.id, attempt.message_id, input)
 }
@@ -121,12 +181,44 @@ export function checkingInput(db: Database, attempt: AttemptRow) {
     .get(attempt.id, attempt.message_id)?.input_id
 }
 
+export function stagedCompletion(attempt: AttemptRow) {
+  const value = JSON.parse(attempt.policy).completionFailureLimit
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+export function completionJevRole(agent: string) {
+  if (agent === "auditor") return "audit" as const
+  if (agent === "lazers-verifier") return "verification" as const
+  return "implementation" as const
+}
+
+export function rebindCompletionRoute(
+  db: Database,
+  attemptID: string,
+  previousAssignmentID: string,
+  assignmentID: string,
+  previousInputID: string,
+  inputID: string,
+) {
+  const result = db
+    .query(
+      `INSERT OR IGNORE INTO runner_task_results
+      (attempt_id,assignment_id,input_id,state,result,assistant_id,verdict,route_state,failure_count,failure_limit,packet,jev_feedback,jev_score)
+      SELECT attempt_id,?, ?,state,result,NULL,verdict,route_state,failure_count,failure_limit,packet,jev_feedback,jev_score
+      FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND input_id=?
+        AND route_state NOT IN ('passed','failed')`,
+    )
+    .run(assignmentID, inputID, attemptID, previousAssignmentID, previousInputID)
+  return result.changes > 0
+}
+
 /** Return control to the same foreground tool. The worker keeps its input and capacity slot. */
 export function finishSubmissionChecks(
   store: RunnerStore,
   db: Database,
   attempt: AttemptRow,
   verdict: string | CheckedSubmission,
+  interrupted = false,
 ) {
   const input = checkingInput(db, attempt)
   if (
@@ -135,11 +227,31 @@ export function finishSubmissionChecks(
     store.attempt(attempt.id)?.message_id !== attempt.message_id
   )
     return false
+  const limit = stagedCompletion(attempt)
+  const current = completionRow(db, attempt, input)
+  const failure = typeof verdict === "string"
+  const event = interrupted ? "CHECK_INTERRUPTED" : failure ? "CHECK_FAILED" : "CHECK_PASSED"
+  const transition =
+    limit && current ? advanceRoutedCompletion(current, { type: event }) : undefined
+  if (transition)
+    recordCompletionTransition(
+      store,
+      attempt.plan_id,
+      [attempt.task_id],
+      completionActorID(attempt.id, input),
+      event,
+      transition,
+    )
   db.query(
-    `UPDATE runner_task_results SET state=lz_runner_transition('completion',state,?),verdict=?
+    `UPDATE runner_task_results SET state=lz_runner_transition('completion',state,?),
+      route_state=coalesce(?,route_state),
+      failure_count=?,failure_limit=coalesce(failure_limit,?),verdict=?
     WHERE attempt_id=? AND assignment_id=? AND input_id=?`,
   ).run(
-    typeof verdict === "string" ? "FAIL" : "PASS",
+    failure ? "FAIL" : "PASS",
+    transition?.routeState ?? null,
+    transition?.failureCount ?? current?.failure_count ?? 0,
+    limit ?? 5,
     JSON.stringify(verdict),
     attempt.id,
     attempt.message_id,
@@ -148,6 +260,30 @@ export function finishSubmissionChecks(
   db.query(
     "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'running') WHERE id=?",
   ).run(attempt.id)
+  if (current?.assistant_id && current.call_id) {
+    const route = transition && {
+      route_state: transition.routeState,
+      failure_count: transition.failureCount,
+      failure_limit: transition.failureLimit,
+    }
+    const reply = submissionReply(typeof verdict === "string" ? verdict : undefined, route)
+    recordCompletionReply(
+      db,
+      {
+        operationID: attempt.id,
+        inputID: input,
+        assistantID: current.assistant_id,
+        callID: current.call_id,
+      },
+      route?.route_state === "awaiting_packet" && typeof verdict !== "string"
+        ? {
+            ...reply,
+            checks: verdict.outcome.evidence,
+            next: `Submit selfEvaluation with worked, wentWrong, struggled and recommendations through this tool. ${completionJevPrompt(completionJevRole(JSON.parse(attempt.policy).agent))}`,
+          }
+        : reply,
+    )
+  }
   store.move(attempt.plan_id, attempt.task_id, "CHECK_FEEDBACK")
   return true
 }
@@ -157,9 +293,10 @@ export function rejectCheckingSubmission(
   attempt: AttemptRow,
   fence: number,
   feedback: string,
+  interrupted = false,
 ) {
   return core.store.fencedAtomic(core.owner, fence, (db) =>
-    finishSubmissionChecks(core.store, db, attempt, feedback),
+    finishSubmissionChecks(core.store, db, attempt, feedback, interrupted),
   )
 }
 
@@ -169,9 +306,12 @@ export async function awaitSubmissionChecks(
   inputID: string,
   assistantID: string,
   stopped: () => boolean,
+  callKey?: CompletionInvocation,
   signal?: AbortSignal,
 ) {
   while (!stopped()) {
+    const replay = callKey && store.read((db) => completionCallReply(db, callKey))
+    if (replay) return replay
     const row = store.read((db) =>
       db
         .query<
@@ -179,6 +319,9 @@ export async function awaitSubmissionChecks(
             assistant_id: string | null
             state: string
             feedback: string | null
+            route_state: RoutedCompletionRow["route_state"] | null
+            failure_count: number
+            failure_limit: number
             attempt_state: string
             message_id: string
             plan_state: string
@@ -187,6 +330,7 @@ export async function awaitSubmissionChecks(
           string[]
         >(
           `SELECT r.assistant_id,r.state,CASE WHEN r.state='rejected' THEN r.verdict END AS feedback,
+      r.route_state,r.failure_count,r.failure_limit,
       a.state AS attempt_state,a.message_id,p.state AS plan_state,p.reason
       FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id JOIN runner_plans p ON p.id=a.plan_id
       WHERE r.attempt_id=? AND r.assignment_id=? AND r.input_id=?`,
@@ -195,8 +339,21 @@ export async function awaitSubmissionChecks(
     )
     if (!row || row.assistant_id !== assistantID || row.message_id !== attempt.message_id)
       throw new Error("The submission was superseded")
-    if (row.state === "submitted" || row.state === "complete") return submissionReply()
-    if (row.state === "rejected") return submissionReply(JSON.parse(row.feedback!))
+    const route = row.route_state
+      ? {
+          route_state: row.route_state,
+          failure_count: row.failure_count,
+          failure_limit: row.failure_limit,
+        }
+      : undefined
+    if (row.state === "submitted" || row.state === "complete") {
+      const reply = submissionReply(undefined, route)
+      return reply
+    }
+    if (row.state === "rejected") {
+      const reply = submissionReply(JSON.parse(row.feedback!), route)
+      return reply
+    }
     if (
       !["preparing", "running", "verifying"].includes(row.attempt_state) ||
       row.plan_state !== "running"
@@ -210,30 +367,53 @@ export async function awaitSubmissionChecks(
 
 /** Called inside the assignment transaction. A steering input has its own native turn. */
 export function observeCompletion(
+  store: RunnerStore,
   db: Database,
   attempt: AttemptRow,
   input: string,
-  fact: { type: "SUBMIT" | "CHECK"; result: string; assistantID: string } | { type: "SETTLE" },
+  fact:
+    | { type: "SUBMIT" | "CHECK"; result: string; assistantID: string; callID?: string }
+    | { type: "SETTLE" },
 ) {
   const key = [attempt.id, attempt.message_id, input] as const
-  const previous =
-    db
-      .query<{ state: string }, [string, string, string]>(
-        "SELECT state FROM runner_task_results WHERE attempt_id=? AND assignment_id=? AND input_id=?",
-      )
-      .get(...key)?.state ?? "awaiting"
+  const limit = stagedCompletion(attempt)
+  const persisted = completionRow(db, attempt, input)
+  const previous = persisted?.state ?? "awaiting"
   if (previous === "complete" || (previous === "settled" && fact.type === "SETTLE")) return previous
   const state = lifecycleTransition("completion", previous, fact.type)
   db.query(
-    `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,result,assistant_id)
-    VALUES(?,?,?,?,?,?) ON CONFLICT(attempt_id,assignment_id,input_id) DO UPDATE SET
+    `INSERT INTO runner_task_results(attempt_id,assignment_id,input_id,state,result,assistant_id,route_state,failure_limit)
+    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id,assignment_id,input_id) DO UPDATE SET
     state=excluded.state,verdict=CASE WHEN excluded.state='checking' THEN NULL ELSE verdict END,result=coalesce(excluded.result,result),assistant_id=coalesce(excluded.assistant_id,assistant_id)`,
   ).run(
     ...key,
     state,
     fact.type !== "SETTLE" ? fact.result : null,
     fact.type !== "SETTLE" ? fact.assistantID : null,
+    "awaiting_work",
+    limit ?? 5,
   )
+  if (fact.type === "CHECK") {
+    const transition = limit
+      ? advanceRoutedCompletion(
+          persisted ?? { route_state: "awaiting_work", failure_count: 0, failure_limit: limit },
+          { type: "SUBMIT_WORK" },
+        )
+      : undefined
+    if (transition)
+      recordCompletionTransition(
+        store,
+        attempt.plan_id,
+        [attempt.task_id],
+        completionActorID(attempt.id, input),
+        "SUBMIT_WORK",
+        transition,
+      )
+    const route = transition?.routeState ?? "awaiting_work"
+    db.query(
+      "UPDATE runner_task_results SET route_state=?,call_id=?,packet=NULL,jev_feedback=NULL,jev_score=NULL WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+    ).run(route, fact.callID ?? null, ...key)
+  }
   return state
 }
 
@@ -243,6 +423,7 @@ export function remindMissingResult(
   capacity: DelegatedAgentCapacity,
   attempt: AttemptRow,
   reason: string,
+  pendingInput?: string,
 ) {
   const nextInput = messageID()
   store.atomic((db) => {
@@ -252,6 +433,8 @@ export function remindMissingResult(
       )
       .run(nextInput, attempt.id, attempt.message_id)
     if (update.changes === 0) return
+    if (pendingInput)
+      rebindCompletionRoute(db, attempt.id, attempt.message_id, nextInput, pendingInput, nextInput)
     capacity.requeueRunnerInTransaction(
       db,
       { planID: attempt.plan_id, taskID: attempt.task_id, attemptNumber: attempt.number },
@@ -275,8 +458,30 @@ export function alreadyReminded(store: RunnerStore, attempt: AttemptRow) {
   })
 }
 
-export function missingResultReason(tool: string) {
+/** A reminder names the next action for the frozen contract on this input. */
+export function missingResultReason(tool: string, stage?: RoutedCompletionRow["route_state"]) {
+  if (stage === "awaiting_packet" || stage === "judging")
+    return `Use ${tool} to submit your self-evaluation packet for the checked work. Follow its feedback and end when instructed.`
+  if (stage)
+    return `Submit the work summary and evidence through ${tool}, then follow the tool's next instruction.`
   return `Submit the missing task result using ${tool}, including selfEvaluation and evidence, then end the turn.`
+}
+
+export function outstandingResult(
+  db: Database,
+  attempt: AttemptRow,
+  input: string,
+  restartInputs: readonly string[] = [],
+) {
+  const current = completionRow(db, attempt, input)
+  if (current) return { input, row: current }
+  // Native restart notices explicitly name the inputs they replaced. A different
+  // input must produce its own terminal verdict, even in the same session.
+  for (const previous of restartInputs) {
+    const row = completionRow(db, attempt, previous)
+    if (row && ["awaiting_packet", "judging", "awaiting_work"].includes(row.route_state))
+      return { input: previous, row }
+  }
 }
 
 /** Administrative check paths may reuse completed work once the assigned turn has handed it back. */

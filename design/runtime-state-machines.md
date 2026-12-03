@@ -5,6 +5,8 @@ It contains the existing task, dispatch-control, project/global dispatch-pause a
 the persisted runner lifecycle machines below. State values remain compatible
 with existing records. No task snapshots or attempt history are replaced.
 
+The routed completion machine in `src/runner/routed-completion.ts` joins mechanical acceptance to the role’s self-evaluation. To follow a task through its phase and end tool while it runs, start the [live Stately Inspector](../docs/how-to/xstate-inspector.md).
+
 ## Task phase dispatch
 
 Each state in the XState task phase machine labels its next action with a tag. The scheduler reads the persisted phase and its operation on initial dispatch and after restart. The worker's attempt holds its frozen agent, native input and worktree. Each row below names what causes the next scheduler pass to make progress.

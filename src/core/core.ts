@@ -264,8 +264,21 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
-    gambitRepairGuidance: (attempt, correction, evidence) =>
-      prepareRepairGambits(repository, indexFor(attempt.workspace), attempt, correction, evidence),
+    completionFailureLimit: (agentID) => {
+      const limits = info.options.completionFailureLimits
+      if (!limits || typeof limits !== "object" || !Object.hasOwn(limits, agentID)) return 5
+      const limit: unknown = Reflect.get(limits, agentID)
+      return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : 5
+    },
+    gambitRepairGuidance: (attempt, correction, evidence, signal) =>
+      prepareRepairGambits(
+        repository,
+        indexFor(attempt.workspace),
+        attempt,
+        correction,
+        evidence,
+        signal,
+      ),
     delegatedAgentProjectKey,
     architectCacheWindowMs: info.options.architectCacheWindowMs as number | undefined,
     fallowReview: info.options.fallowReview === "off" ? "off" : "on",

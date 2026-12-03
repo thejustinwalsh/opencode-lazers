@@ -3,6 +3,7 @@ import { registerDispatchCache } from "./runner/dispatch-cache.ts"
 import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
+import { configuredCompletionJev } from "./runner/completion-jev.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
 import { registerBudget } from "./budget/server.ts"
@@ -217,6 +218,7 @@ export default Plugin.define({
         }),
       )
       const decisionModels = configuredDecisions(ctx, repository)
+      runtime.setCompletionJevJudge(configuredCompletionJev(decisionModels))
       const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>

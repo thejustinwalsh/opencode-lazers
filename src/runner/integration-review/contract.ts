@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { ModelPolicy } from "../schema.ts"
 import type { AdoptionIntegrationQualification } from "../integration/adopted-source.ts"
+import { SelfEvaluationPacket } from "../completion-packet.ts"
 
 const Commit = z.string().regex(/^[a-f0-9]{40,64}$/i)
 const CheckID = z.string().min(1)
@@ -66,12 +67,7 @@ export const IntegrationReviewParticipantSchema = z.object({
 })
 export type IntegrationReviewParticipant = z.infer<typeof IntegrationReviewParticipantSchema>
 
-/**
- * The Auditor's typed report, the input of `lz-report-integration-review`. The runtime knows the
- * candidate, so a report never restates it. Findings and fixes accumulate across rounds by their
- * id and commit; a round reports only what it changed.
- */
-export const IntegrationReviewReportSchema = z.object({
+const IntegrationReviewReportFields = {
   findings: z
     .array(
       z.object({
@@ -106,6 +102,41 @@ export const IntegrationReviewReportSchema = z.object({
     .describe("The observed result of every selected check."),
   finalCommit: Commit.describe("The review worktree's current HEAD."),
   concerns: z.array(Text).default([]),
+} as const
+const FullIntegrationReviewReportSchema = z.object(IntegrationReviewReportFields)
+const PacketOnlySchema = z.strictObject({ selfEvaluation: SelfEvaluationPacket })
+
+/** The Auditor may submit either a complete work report or the staged packet alone. */
+export const IntegrationReviewReportInputSchema = z.union([
+  FullIntegrationReviewReportSchema.extend({ selfEvaluation: SelfEvaluationPacket.optional() }),
+  PacketOnlySchema,
+])
+export type IntegrationReviewReportInput = z.infer<typeof IntegrationReviewReportInputSchema>
+
+/** Runtime-owned completion state. It is durable beside, never inside, the authored report. */
+export const IntegrationReviewCompletionSchema = z.object({
+  routeState: z.enum([
+    "awaiting_work",
+    "checking",
+    "awaiting_packet",
+    "judging",
+    "passed",
+    "failed",
+  ]),
+  score: z.number().min(0).max(1).optional(),
+  failureCount: z.int().nonnegative(),
+  failureLimit: z.int().positive(),
+  feedback: z.string().trim().min(1).max(2_000).optional(),
+  packet: SelfEvaluationPacket.optional(),
+  assistantID: z.string().min(1).optional(),
+  callID: z.string().min(1).optional(),
+  inputID: z.string().min(1).optional(),
+})
+export type IntegrationReviewCompletion = z.infer<typeof IntegrationReviewCompletionSchema>
+
+/** Stored authored report. Runtime completion is stored in the review row instead. */
+export const IntegrationReviewReportSchema = FullIntegrationReviewReportSchema.extend({
+  selfEvaluation: SelfEvaluationPacket.optional(),
 })
 export type IntegrationReviewReport = z.infer<typeof IntegrationReviewReportSchema>
 
@@ -189,6 +220,7 @@ export const IntegrationReviewRecordSchema = z.object({
   participants: z.array(IntegrationReviewParticipantSchema),
   state: IntegrationReviewState,
   report: IntegrationReviewReportSchema.nullable(),
+  completion: IntegrationReviewCompletionSchema.nullable().optional(),
   /** Why the stored report is incomplete; empty means the Architect may judge it for landing. */
   problems: z.array(z.string()),
   architectSessionID: z.string().min(1),

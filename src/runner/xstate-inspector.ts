@@ -1,9 +1,4 @@
-import type { SnapshotFrom } from "xstate"
-import {
-  routedCompletionMachine,
-  type RoutedCompletionRow,
-  type RoutedCompletionState,
-} from "./routed-completion.ts"
+import { routedCompletionMachine, type RoutedCompletionState } from "./routed-completion.ts"
 import { lifecycleMachines } from "./lifecycle-machines.ts"
 
 export {
@@ -25,12 +20,6 @@ export type CompletionInspection = {
   failureLimit: number
 }
 
-export function inspectionSnapshot(row: CompletionInspection): CompletionInspection & {
-  machine: "lazers-routed-completion"
-} {
-  return { machine: "lazers-routed-completion", ...row }
-}
-
 /** Remove packets and result text before forwarding an event to Stately or a terminal. */
 export function sanitizeInspectionEvent(event: unknown) {
   if (!event || typeof event !== "object") return { type: "unknown" }
@@ -48,21 +37,12 @@ export function sanitizeInspectionContext(context: unknown) {
   }
 }
 
-export type CompletionSnapshot = SnapshotFrom<typeof routedCompletionMachine>
-
 export const routedCompletionDefinition = JSON.stringify(routedCompletionMachine.toJSON())
 /** The diagrams used by the runtime, rather than a hand-maintained inspector-only copy. */
 export const taskPhaseDefinition = JSON.stringify(lifecycleMachines.taskPhase.toJSON())
 export const integrationReviewDefinition = JSON.stringify(
   lifecycleMachines.integrationReview.toJSON(),
 )
-
-export function completionSnapshot(row: RoutedCompletionRow): CompletionSnapshot {
-  return routedCompletionMachine.resolveState({
-    value: row.route_state,
-    context: { failures: row.failure_count, failureLimit: row.failure_limit },
-  })
-}
 
 export function inspectionContext(row: CompletionInspection) {
   return {

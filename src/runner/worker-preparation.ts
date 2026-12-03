@@ -1,3 +1,4 @@
+import { completionRow, missingResultReason } from "./task-completion.ts"
 import { attemptPhase } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
 import { sameNativeModel } from "./model-route.ts"
@@ -502,6 +503,18 @@ export class WorkerPreparation {
             ),
           },
         )
+        let completionInstructions = ""
+        const resumed = policy.completionFailureLimit
+          ? this.store.read((db) => completionRow(db, attempt, attempt.message_id))
+          : undefined
+        if (resumed && ["awaiting_packet", "judging"].includes(resumed.route_state)) {
+          completionInstructions =
+            "\n" + missingResultReason(policy.completionTool, resumed.route_state)
+        } else if (policy.completionFailureLimit) {
+          completionInstructions = `\nCall ${policy.completionTool} with the work summary and evidence. When the tool requests your self-evaluation packet, submit it through the same tool. Follow any check diagnostic or Jev feedback. End this turn only when the tool tells you to end.`
+        } else if (policy.completionTool) {
+          completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
+        }
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -512,9 +525,7 @@ export class WorkerPreparation {
           text: missingResult
             ? `Finish task ${attempt.task_id} in ${attempt.workspace}. Use lz-get-task if you need the task contract. ${failureBrief.trim()}`
             : assignment +
-              (policy.completionTool
-                ? `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
-                : "") +
+              completionInstructions +
               failureBrief +
               this.repairWarningBrief(attempt) +
               personaGuidance +

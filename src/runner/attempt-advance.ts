@@ -10,6 +10,8 @@ import {
   checkingInput,
   completionRow,
   observeCompletion,
+  stagedCompletion,
+  outstandingResult,
 } from "./task-completion.ts"
 import type { DelegatedAgentCapacity } from "./delegated-agent-capacity.ts"
 import { nativeSessionHasActivity, workerHasBackgroundWork } from "./host.ts"
@@ -498,6 +500,7 @@ export class AttemptAdvance {
             attempt,
             fence,
             "The submitting native turn stopped or was replaced. Submit from the active assignment.",
+            true,
           )
           return
         }
@@ -507,6 +510,7 @@ export class AttemptAdvance {
             attempt,
             fence,
             "Finish pending background work and resolve outstanding permissions or forms before submitting.",
+            true,
           )
           return
         }
@@ -778,9 +782,11 @@ export class AttemptAdvance {
     const task = this.store.repository.get(attempt.task_id)!
     if (attempt.state === "running") {
       const input = session.turn!.inputID!
+      const completion = this.store.read((db) => completionRow(db, attempt, input))
       const passed =
         JSON.parse(attempt.policy).inlineChecks &&
-        this.store.read((db) => completionRow(db, attempt, input))?.state === "submitted"
+        completion?.state === "submitted" &&
+        (!stagedCompletion(attempt) || completion.route_state === "passed")
       const changed =
         passed &&
         (!attempt.artifact || !(await artifactUnchanged(attempt.workspace, attempt.artifact)))
@@ -796,12 +802,33 @@ export class AttemptAdvance {
             input,
           )
         const tool = JSON.parse(attempt.policy).completionTool
+        const staged = stagedCompletion(attempt)
+        const pending = staged
+          ? outstandingResult(db, attempt, input, session.turn?.restartInputs)
+          : undefined
+        if (staged && pending?.input === input && pending.row.route_state === "failed") {
+          const reason = pending.row.verdict
+            ? JSON.parse(pending.row.verdict)
+            : "Mechanical checks exhausted the route failure limit"
+          this.failAttempt(plan, attempt, reason, this.terminalWorkerObservation(attempt, session))
+          return false
+        }
+        const needsSubmission =
+          staged &&
+          (changed || !pending || pending.input !== input || pending.row.route_state !== "passed")
         if (
           tool &&
-          observeCompletion(db, attempt, session.turn!.inputID!, { type: "SETTLE" }) !== "complete"
+          (needsSubmission ||
+            observeCompletion(this.store, db, attempt, input, { type: "SETTLE" }) !== "complete")
         ) {
+          const stage = staged
+            ? changed
+              ? "awaiting_work"
+              : (pending?.row.route_state ?? "awaiting_work")
+            : undefined
           const reason =
-            (changed ? "Workspace changed after checks passed. " : "") + missingResultReason(tool)
+            (changed ? "Workspace changed after checks passed. " : "") +
+            missingResultReason(tool, stage)
           if (alreadyReminded(this.store, attempt)) {
             this.hold(
               plan,
@@ -812,7 +839,13 @@ export class AttemptAdvance {
             )
             return false
           }
-          remindMissingResult(this.store, this.capacity, attempt, reason)
+          remindMissingResult(
+            this.store,
+            this.capacity,
+            attempt,
+            reason,
+            changed ? undefined : pending?.input,
+          )
           return false
         }
         if (observation.nodeState !== "verifying") this.store.move(plan.id, task.id, "VERIFY")

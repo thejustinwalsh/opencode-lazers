@@ -9,8 +9,8 @@ export const legacyCompletionActorID = (attemptID: string, inputID: string) =>
   `legacy-completion:${attemptID}:${inputID}`
 export const taskPhaseActorID = (taskID: string) => `task-phase:${taskID}`
 export const integrationActorID = (reviewID: string) => `integration:${reviewID}`
-export const integrationCompletionActorID = (reviewID: string) =>
-  `integration-completion:${reviewID}`
+export const integrationCompletionActorID = (reviewID: string, round: number) =>
+  `integration-completion:${reviewID}:${round}`
 
 export type CompletionTransitionState = {
   routeState: RoutedCompletionState

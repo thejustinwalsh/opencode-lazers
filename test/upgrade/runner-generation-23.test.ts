@@ -94,6 +94,18 @@ function reviewRows(db: Database) {
   }
 }
 
+function integrationReviewRows(db: Database) {
+  return db
+    .query(
+      `SELECT id,project_directory,plan_id,scope,task_id,task_ids_json,artifact,target_id,
+       target_branch,baseline_head,candidate_head,final_commit,workspace,checks_json,
+       participants_json,state,report_json,problems_json,architect_session_id,session_id,
+       prompt_id,prompt_sent,model_json,round,reason,instructions,detail,created_at,updated_at,version
+       FROM runner_integration_reviews ORDER BY rowid`,
+    )
+    .all()
+}
+
 function adoptionColumns(db: Database) {
   return db
     .query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>(
@@ -119,7 +131,6 @@ function history(db: Database) {
     "runner_transitions",
     "runner_adoption_checks",
     "runner_adoption_evidence",
-    "runner_integration_reviews",
   ].map((table) => db.query(`SELECT * FROM ${table} ORDER BY rowid`).all())
 }
 
@@ -131,6 +142,7 @@ function legacyContents(db: Database) {
     columns: adoptionColumns(db),
     history: history(db),
     review: reviewRows(db),
+    integrationReviews: integrationReviewRows(db),
     adoption: db
       .query<Omit<AdoptionRow, "candidate_index" | "candidate_workspace">, [string]>(
         "SELECT * FROM runner_adoptions WHERE id=?",
@@ -240,16 +252,31 @@ async function expectPreserved(
     const current = schema(db)
     const currentByName = new Map(
       otherObjects(current)
-        .filter(({ name }) => name !== reviewIndex && name !== retainedChecksTrigger)
+        .filter(
+          ({ name }) =>
+            name !== reviewIndex &&
+            name !== retainedChecksTrigger &&
+            name !== "runner_integration_reviews",
+        )
         .map((object) => [object.name, object]),
     )
-    for (const object of otherObjects(before.schema).filter(({ name }) => !isRetiredTrigger(name)))
+    for (const object of otherObjects(before.schema).filter(
+      ({ name }) => !isRetiredTrigger(name) && name !== "runner_integration_reviews",
+    ))
       expect(currentByName.get(object.name)).toEqual(object)
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
     expect(history(db)).toEqual(before.history)
     expect(reviewRows(db)).toEqual(before.review)
+    expect(integrationReviewRows(db)).toEqual(before.integrationReviews)
+    const completionColumns = db
+      .query<{ name: string }, []>(
+        "SELECT name FROM pragma_table_info('runner_integration_reviews') WHERE name LIKE 'completion_%' ORDER BY cid",
+      )
+      .all()
+      .map(({ name }) => name)
+    expect(completionColumns).toEqual(["completion_json"])
   })
 }
 
