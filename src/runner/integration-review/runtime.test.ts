@@ -805,6 +805,93 @@ test("a rejected and a superseded review release their worktrees when another ca
   expect(await f.host.worktrees()).toEqual([f.root])
 })
 
+test("superseded review activity is preserved as pending cleanup while its unmerged head stays retained", async () => {
+  let now = Date.now()
+  const { f, plan } = await mergedCandidate({ now: () => now })
+  const superseded = await stage(f, plan.id, { candidate: commit(f.root, "b.txt", "Superseded") })
+  f.auditor.report = (report, input) => ({
+    ...report,
+    finalCommit: commit(input.directory, "superseded-fix.txt", "Unmerged superseded fix"),
+  })
+  const reported = await superseded.round("start")
+  const finalCommit = reported.finalCommit
+  if (!finalCommit) throw new Error("Superseded review has no final commit")
+  const workspace = reported.workspace!
+  const auditor = f.sessions.get(reported.sessionID!)!
+
+  const latest = await stage(f, plan.id, { candidate: commit(f.root, "c.txt", "Latest") })
+  expect(superseded.current().state).toBe("superseded")
+  f.auditor.report = (report) => report
+  await latest.round("start")
+  expect(existsSync(workspace)).toBe(true)
+  auditor.busy = true
+  expect(f.sessions.get(reported.sessionID!)?.busy).toBe(true)
+  await land(f, plan.id, plan.artifact!)
+  const receiptsAtLanding = landingReceipts(f, plan.id)
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(existsSync(workspace)).toBe(true)
+  expect(f.store.plan(plan.id)?.reason).toContain("intentionally preserved")
+  expect(f.store.plan(plan.id)?.reason).toContain("cleanup is pending")
+  const removal = f.store
+    .effects(plan.id)
+    .find(
+      (effect) =>
+        effect.kind === "worktree-remove" && JSON.parse(effect.payload).workspace === workspace,
+    )!
+  expect(JSON.parse(removal.receipt!)).toMatchObject({
+    maintenance: {
+      kind: "superseded-review",
+      reviewID: superseded.reviewID,
+      reviewState: "superseded",
+      worktree: "preserved",
+      cleanup: "pending",
+      retainedHead: {
+        head: finalCommit,
+        ref: `refs/lazers/integration-reviews/${superseded.reviewID}/${finalCommit}`,
+      },
+    },
+  })
+  expect(landingReceipts(f, plan.id)).toEqual(receiptsAtLanding)
+
+  auditor.busy = false
+  now += WORKTREE_CLEANUP_FALLBACK_MS
+  await f.runtime.tick()
+  await f.runtime.tick()
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(superseded.current().state).toBe("superseded")
+  expect(existsSync(workspace)).toBe(false)
+  const completedRemoval = f.store
+    .effects(plan.id)
+    .find(
+      (effect) =>
+        effect.kind === "worktree-remove" && JSON.parse(effect.payload).workspace === workspace,
+    )!
+  expect(JSON.parse(completedRemoval.receipt!)).toMatchObject({
+    maintenance: {
+      kind: "superseded-review",
+      reviewID: superseded.reviewID,
+      reviewState: "superseded",
+      worktree: "removed",
+      cleanup: "complete",
+      retainedHead: {
+        head: finalCommit,
+        ref: `refs/lazers/integration-reviews/${superseded.reviewID}/${finalCommit}`,
+      },
+    },
+  })
+  expect(
+    git(f.root, [
+      "rev-parse",
+      `refs/lazers/integration-reviews/${superseded.reviewID}/${finalCommit}`,
+    ]),
+  ).toBe(finalCommit)
+  expect(landingReceipts(f, plan.id)).toEqual(receiptsAtLanding)
+  collectGarbage(f)
+  expect(resolvable(f, finalCommit)).toBe(true)
+})
+
 test("a cancelled plan supersedes its review and removes the worktree", async () => {
   const { f, plan } = await mergedCandidate()
   const review = await stage(f, plan.id)
