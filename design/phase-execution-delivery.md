@@ -1,5 +1,7 @@
 # LAZERS phase execution delivery
 
+[Follow one task from Architect planning to Done](#one-task-from-architect-planning-to-done) · [Delivery graph](#delivery-graph) · [Execution plans](#execution-plans)
+
 ## What ships where
 
 0.3.2 carries exclusive task-phase ownership and routes a review decision to the bound Architect. PR 12 added the durable claim used by several existing machines. Two Architects and a restart demonstrate that an active Auditor suppresses both competing wake paths. Task phases still coexist with plan, attempt, check and delivery lifecycles. On released main, a successful worker turn can enter verification in AttemptAdvance.finishWorkerTurn without a submitted worker result.
@@ -15,6 +17,85 @@ During restart testing, OpenCode interrupted an active turn and delivered a new 
 The [routed completion state machine](#routed-completion-state-machine) specifies the ordered mechanical gate, the Jev drill for each end tool and the terminal reply that releases the agent.
 
 **Next on durable task state.** Implement the staged end tool for the Implementor and both Auditor paths, then migrate the remaining roles, including Architect planning and landing. The durable task brief can progress in parallel. Task-owned targets, PR Watch, stack landing and project-local learning follow their dependency edges below. Scoped check selection and bounded Fallow can proceed independently of the role migration.
+
+## One task from Architect planning to Done
+
+This is the target design. Follow one PR-sized task down the first diagram. Each agent box uses the same routed-turn protocol in the second diagram. Rows under **Execution plans** identify what has shipped on each PR.
+
+```mermaid
+flowchart TD
+  Plan["Architect plans the task<br/>Outcome, dependencies, acceptance, landing target and merge policy"]
+  Plan -->|Material product decision| Question["Ask the user and keep Planning open"]
+  Question -->|Answer recorded| Plan
+  Plan -->|Planning passes and turn settles| Ready["Runtime waits for declared dependency, capacity and checkout"]
+  Ready -->|Eligible| Implement["Implementor changes and checks the work"]
+  Implement -->|Accepted result and exact turn settled| Next{"Next local obligation?"}
+  Next -->|Review due| Audit["Auditor challenges the candidate"]
+  Next -->|Live evidence due| Verify["Verifier exercises the candidate"]
+  Audit -->|Report settled| Finding{"New implementation work?"}
+  Verify -->|Evidence settled| Finding
+  Finding -->|Yes| Implement
+  Finding -->|No| Next
+  Next -->|Local obligations satisfied| Land["Architect accepts the reviewed landing target"]
+  Land -->|Reviewed head available| Child["Dependent task may start on this commit"]
+  Land -->|Direct to trunk| Trunk["Record and verify local integration"]
+  Trunk -->|Landing observed| Done(["Task Done"])
+  Land -->|PR target| Publish["Host git publishes exact reviewed commit<br/>Host gh binds or confirms the task PR"]
+  Publish --> Watch["PR Watch promotes draft, requests reviewers<br/>and observes feedback, CI and base updates"]
+  Watch -->|Action on current head| Fix["Runtime reconciles base or routes correction on this task"]
+  Fix -->|Revised work| Implement
+  Fix -->|Review needed| Audit
+  Fix -->|Resolved without a head change| Watch
+  Watch -->|Merge eligible under stack policy| Merge{"Planned merge policy?"}
+  Merge -->|Manual| Manual["Show ready in Tasks and wait for human merge"]
+  Merge -->|Auto| Auto["Enable permitted merge or queue and observe"]
+  Manual -->|Readiness changes| Watch
+  Auto -->|Readiness changes| Watch
+  Watch -->|GitHub observes merge| Done
+  Manual -->|GitHub observes merge| Done
+  Auto -->|GitHub observes merge| Done
+  Watch -->|Closed unmerged| Closed["Retain work and wake bound Architect for disposition"]
+```
+
+The landing parent owns the target when a plan groups child work. Planning can release a dependent task on a reviewed parent commit or require an observed merge. Independent tasks can edit overlapping files in isolated worktrees. A ready bottom PR can land under its policy. A planned land-together group waits for every required member. GitHub close and merge observations apply throughout PR Watch, including manual readiness and the merge queue.
+
+### What happens inside each agent box
+
+```mermaid
+flowchart TD
+  Route["Durable task phase selects one agent, session and exact native input"]
+  Route --> Work["Send the role-specific task brief"]
+  Work --> Submit["Agent calls its role tool with work and evidence"]
+  Submit --> Checks{"Ordered mechanical checks"}
+  Checks -->|First actionable failure| M{"Increment shared failure count"}
+  M -->|Below limit| Repair["Return diagnostic and matching Gambit"]
+  Repair --> Submit
+  M -->|At limit| Failed["Failed — end turn"]
+  Checks -->|All pass| Packet["Return immediately and request the self-evaluation packet"]
+  Packet -->|Agent submits authored packet| Jev{"Jev reviews role-specific evidence"}
+  Jev -->|Accepted| Passed["Passed — end turn"]
+  Jev -->|Refinement requested| J{"Increment same failure count"}
+  J -->|Below limit| Revise["Return focused feedback"]
+  Revise -->|Agent submits revised packet| Jev
+  Revise -->|Work edited| Submit
+  Packet -->|Work edited| Submit
+  J -->|At limit| Passed
+  Passed --> Settle["Observe exact native input and background work settle"]
+  Failed --> Settle
+  Settle -->|Passed| Advance["Runtime consumes result and selects next task action"]
+  Settle -->|Mechanical failure at limit| Recover["Retain work and route decision to bound Architect"]
+```
+
+The default limit is five cumulative failures. A clean run takes two tool calls and ends with a count of zero. An Auditor can pass its own tool with an evidenced blocking finding. Once its turn settles, that finding sends the work back to Implementation.
+
+| When the task appears idle                                     | What wakes it                                                                                                                                                                                                                            |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent tries to end before submitting work or its packet        | The pre-idle hook requests the outstanding action on that binding. Persistent omission follows bound recovery.                                                                                                                           |
+| OpenCode restarts during a turn, check, judgment or settlement | The scheduler reads the durable phase, operation and binding, reconciles native activity and resumes the outstanding action. An active Auditor keeps the sole claim.                                                                     |
+| A routed agent is needed again                                 | Reuse its retained session. At dispatch, a cold cache triggers custom compaction before the new brief. A warm session continues directly. A missing session gets a recorded successor and retained brief. A new session starts directly. |
+| Dependency, checkout, capacity or user answer is pending       | The recorded prerequisite, resource release or addressed answer makes the task eligible again.                                                                                                                                           |
+| GitHub feedback, status, base or merge may have changed        | A remote event or scheduled refresh reads the authoritative PR state. A failed read schedules a retry. Manual readiness alone wakes no agent.                                                                                            |
+| Task paused, cancelled or target inaccessible                  | Explicit resume wakes a pause. Cancellation closes the obligation and retains work. An access decision is addressed to the bound recipient before retry.                                                                                 |
 
 ## Delivery graph
 
