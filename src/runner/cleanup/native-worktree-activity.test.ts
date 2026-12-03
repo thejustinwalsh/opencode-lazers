@@ -2,7 +2,10 @@ import { expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Plugin } from "@opencode/plugin/effect"
+import type { TaskRepository } from "../../storage.ts"
 import type { NativeInboxClient } from "../native.ts"
+import { nativeHost } from "../native.ts"
 import { observeNativeWorktreeActivity } from "./native-worktree-activity.ts"
 
 const directory = "/work/adoption"
@@ -22,9 +25,11 @@ function activityClient(input: {
   forms?: unknown[]
   shells?: unknown[]
   shellsByLocation?: Record<string, unknown[]>
+  daemonDirectories?: () => string[]
 }) {
   const sessions = input.sessions ?? []
   const client = {
+    shellWorkingDirectories: async () => input.daemonDirectories?.() ?? [],
     debug: {
       location: {
         list: async () =>
@@ -258,6 +263,12 @@ test("native worktree observation does not infer idleness from unavailable inven
   await expect(observeNativeWorktreeActivity(client, directory, quietWorker)).rejects.toThrow(
     "native session listing unavailable",
   )
+
+  const oldClient = activityClient({ loaded: false })
+  delete oldClient.shellWorkingDirectories
+  await expect(observeNativeWorktreeActivity(oldClient, directory, quietWorker)).rejects.toThrow(
+    "Native daemon shell directory inventory is unavailable",
+  )
 })
 
 test("a cross-location shell can use a symlink to enter the owned checkout", async () => {
@@ -286,7 +297,68 @@ test("a cross-location shell can use a symlink to enter the owned checkout", asy
       state: "unsettled",
       reason: "native shell is running in the worktree",
     })
+    const evictedOrigin = activityClient({
+      loaded: false,
+      daemonDirectories: () => [join(alias, "nested")],
+    })
+    expect(await observeNativeWorktreeActivity(evictedOrigin, workspace, quietWorker)).toEqual({
+      state: "unsettled",
+      reason: "native daemon shell is running in the worktree",
+    })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("held cleanup observes daemon cwd without a loaded origin, including on the final sample", async () => {
+  let directories = [join(directory, "nested")]
+  let reads = 0
+  const client = activityClient({
+    loaded: false,
+    daemonDirectories: () => {
+      reads++
+      return directories
+    },
+  })
+  client.shell.list = async () => {
+    throw new Error("do not load an evicted location")
+  }
+  expect(await observeNativeWorktreeActivity(client, directory, quietWorker)).toEqual({
+    state: "unsettled",
+    reason: "native daemon shell is running in the worktree",
+  })
+  expect(reads).toBe(2)
+  directories = []
+  expect(await observeNativeWorktreeActivity(client, directory, quietWorker)).toEqual({
+    state: "settled",
+  })
+  expect(reads).toBe(4)
+  client.shellWorkingDirectories = async () => (++reads === 5 ? [] : [directory])
+  expect(await observeNativeWorktreeActivity(client, directory, quietWorker)).toEqual({
+    state: "unsettled",
+    reason: "native worktree activity changed during the final observation",
+  })
+  expect(reads).toBe(6)
+})
+
+test("native worktree observation refuses a service identity change during daemon readback", async () => {
+  let pid = 42
+  let reads = 0
+  const client = activityClient({ loaded: false })
+  client.server = {
+    info: async () => ({ pid, version: "fixture", paths: { tmp: "/tmp" }, urls: [] }),
+  }
+  client.shellWorkingDirectories = async () => {
+    if (++reads === 2) pid = 43
+    return []
+  }
+  const host = nativeHost({ app: { version: "fixture" } } as Plugin.Context, {} as TaskRepository, {
+    discover: async () => ({ url: "https://opencode.localhost", auth: undefined }),
+    make: () => client,
+    processID: () => 42,
+  })
+  await expect(host.observeWorktreeActivity!(directory)).rejects.toThrow("not this OpenCode host")
+  expect(reads).toBe(2)
+  await expect(host.observeWorktreeActivity!(directory)).rejects.toThrow("not this OpenCode host")
+  expect(reads).toBe(2)
 })

@@ -47,6 +47,10 @@ function pathInside(path: string, directory: string) {
   )
 }
 
+function shellCwdInside(cwd: string, { target, physicalTarget }: NativeLocations) {
+  return pathInside(cwd, target) || pathInside(physicalPath(cwd), physicalTarget)
+}
+
 function physicalPath(path: string) {
   try {
     return realpathSync.native(path)
@@ -304,15 +308,15 @@ async function targetRequestActivity(client: NativeInboxClient, target: string, 
 async function shellsAtLocation(
   client: NativeInboxClient,
   location: string,
-  { target, physicalTarget }: NativeLocations,
+  locations: NativeLocations,
 ) {
   const page = await client.shell.list({ location: { directory: location } })
   validateShellLocationInventory(page, location)
   // The native shell records the requested cwd, which can traverse a symlink.
   return shellEntries(page, location).filter(
     (shell) =>
-      pathInside(shell.cwd, target) ||
-      (shell.status === "running" && pathInside(physicalPath(shell.cwd), physicalTarget)),
+      pathInside(shell.cwd, locations.target) ||
+      (shell.status === "running" && shellCwdInside(shell.cwd, locations)),
   )
 }
 
@@ -393,6 +397,7 @@ function observationIdentity(input: {
   activeSessions: ActiveWorkspaceSession[]
   workers: WorkerActivity[]
   locationActivity: WorkspaceActivity
+  daemonDirectories: string[]
 }) {
   const { sessions, activeSessions, workers, locationActivity } = input
   return fingerprint({
@@ -408,6 +413,7 @@ function observationIdentity(input: {
     permissions: locationActivity.permissions.sort(),
     forms: locationActivity.forms.sort(),
     shells: locationActivity.shells,
+    daemonDirectories: input.daemonDirectories,
   })
 }
 
@@ -426,14 +432,24 @@ async function observeOnce(
     Promise.all(sessions.map((session) => observeWorker(session.id, directory))),
     workspaceActivityAtLoadedLocations(client, locations),
   ])
+  // Location inventories miss daemon pipes that outlive an evicted origin.
+  // Read the host-wide inventory last in each sample; an empty location list is not proof.
+  if (!client.shellWorkingDirectories)
+    throw new Error("Native daemon shell directory inventory is unavailable")
+  const daemonDirectories = (await client.shellWorkingDirectories())
+    .filter((cwd) => shellCwdInside(cwd, locations))
+    .sort()
+  const blockers = activityBlockers(activeSessions, workers, locationActivity)
+  if (daemonDirectories.length) blockers.push("native daemon shell is running in the worktree")
   return {
     identity: observationIdentity({
       sessions,
       activeSessions,
       workers,
       locationActivity,
+      daemonDirectories,
     }),
-    blockers: activityBlockers(activeSessions, workers, locationActivity),
+    blockers,
   }
 }
 

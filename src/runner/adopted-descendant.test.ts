@@ -690,6 +690,21 @@ test("held adoption cleanup rechecks current containment after its final native 
   expectHeldCleanupOutcomePreserved(scenario)
 })
 
+test("held adoption cleanup waits for authoritative daemon inventory after an older host", async () => {
+  const scenario = await heldCleanupScenario()
+  const { f, target } = scenario
+  const observe = f.host.observeWorktreeActivity!
+  f.host.observeWorktreeActivity = async (workspace) => {
+    if (workspace === target)
+      throw new Error("Native daemon shell directory inventory is unavailable (HTTP 404)")
+    return observe.call(f.host, workspace)
+  }
+  await expectCleanupBlocked(scenario, "inventory is unavailable (HTTP 404)")
+  f.host.observeWorktreeActivity = observe
+  await retryIntegratedCleanup(f)
+  expectHeldCleanupOutcomePreserved(scenario)
+})
+
 test("held adoption cleanup does not remove a checkout restored during missing-path reconciliation", async () => {
   const scenario = await heldCleanupScenario()
   const { f, target } = scenario

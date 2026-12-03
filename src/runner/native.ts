@@ -56,6 +56,7 @@ import {
 } from "./cleanup/native-project.ts"
 import { observeNativeWorktreeActivity } from "./cleanup/native-worktree-activity.ts"
 import { sameCanonicalProjectDirectory } from "./cleanup/canonical-ownership.ts"
+import { nativeShellWorkingDirectories } from "./cleanup/native-shell-directories.ts"
 
 export type NativeInboxEndpoint = NonNullable<Awaited<ReturnType<typeof Service.discover>>>
 export type NativeInboxClient = {
@@ -76,6 +77,7 @@ export type NativeInboxClient = {
   }
   message: Pick<ReturnType<typeof OpenCode.make>["message"], "list">
   shell: Pick<ReturnType<typeof OpenCode.make>["shell"], "list">
+  shellWorkingDirectories?(): Promise<string[]>
   debug: Pick<ReturnType<typeof OpenCode.make>["debug"], "location">
   project?: Pick<ReturnType<typeof OpenCode.make>["project"], "list">
 }
@@ -87,7 +89,12 @@ export type NativeInboxDependencies = {
 
 const nativeInboxDependencies: NativeInboxDependencies = {
   discover: (options) => Service.discover(options),
-  make: (endpoint) => OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }),
+  make: (endpoint) => {
+    const service = { baseUrl: endpoint.url, headers: Service.headers(endpoint) }
+    return Object.assign(OpenCode.make(service), {
+      shellWorkingDirectories: nativeShellWorkingDirectories(service),
+    })
+  },
   processID: () => process.pid,
 }
 
@@ -1095,12 +1102,16 @@ export function nativeHost(
     },
     async observeWorktreeActivity(directory) {
       const client = await connectedClient()
-      await runNative(client, () => assertNativeProcess(ctx, client, dependencies))
-      return runNative(client, () =>
-        observeNativeWorktreeActivity(client, directory, (sessionID, workspace) =>
-          workerObservation(client, sessionID, workspace),
-        ),
-      )
+      return runNative(client, async () => {
+        await assertNativeProcess(ctx, client, dependencies)
+        const observation = await observeNativeWorktreeActivity(
+          client,
+          directory,
+          (sessionID, workspace) => workerObservation(client, sessionID, workspace),
+        )
+        await assertNativeProcess(ctx, client, dependencies)
+        return observation
+      })
     },
     async removeWorktree(directory) {
       await Effect.runPromise(
