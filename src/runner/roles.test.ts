@@ -95,8 +95,9 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   )
   expect(auditor).toMatchObject({
     model: { providerID: "opencode-go", id: "muse-spark-1.3-contributor" },
-    mode: "subagent",
-    hidden: true,
+    name: "Auditor",
+    mode: "all",
+    hidden: false,
   })
   expect(verifier).toMatchObject({
     name: "Verifier",
@@ -317,7 +318,8 @@ test("registered native helper hooks admit only LAZERS parents and bind failed c
       run({
         query: (sql: string) => ({
           get: (...params: string[]) =>
-            sql.includes("runner_attempts WHERE session_id=?") && params[0] === "scheduled-worker"
+            sql.includes("runner_task_bindings WHERE session_id=?") &&
+            params[0] === "scheduled-worker"
               ? { id: "attempt", task_id: "task", tool_count: 0, retry_count: 0 }
               : null,
         }),
