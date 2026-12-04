@@ -67,7 +67,10 @@ function checkLimit(limit: number) {
     const row = { route_state: spec.state, failure_count: spec.failures, failure_limit: limit }
     const snap = routedCompletionSnapshot(row)
     const saved = JSON.parse(JSON.stringify(routedCompletionMachine.getPersistedSnapshot(snap)))
-    const restored = createActor(routedCompletionMachine, { snapshot: saved }).getSnapshot()
+    const restored = createActor(routedCompletionMachine, {
+      snapshot: saved,
+      input: undefined,
+    }).getSnapshot()
     expect(restored.status, path).toBe(
       ["passed", "failed"].includes(spec.state) ? "done" : "active",
     )
@@ -103,7 +106,7 @@ test("every routed completion step follows the shared mechanical and Jev failure
     "awaiting_work",
     { failures: 0, failureLimit: 5 },
   ])
-  expect(events.map((event) => event.type).sort()).toEqual(
+  expect(events.map<string>((event) => event.type).sort()).toEqual(
     [...routedCompletionMachine.events].sort(),
   )
   for (const limit of [1, 2, 3, 5, 8, 32]) checkLimit(limit)
