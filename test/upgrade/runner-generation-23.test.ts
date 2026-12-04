@@ -262,8 +262,16 @@ async function expectPreserved(
     )
     for (const object of otherObjects(before.schema).filter(
       ({ name }) => !isRetiredTrigger(name) && name !== "runner_integration_reviews",
-    ))
-      expect(currentByName.get(object.name)).toEqual(object)
+    )) {
+      const expected =
+        object.name === "gambit_builder_runs" && object.sql
+          ? {
+              ...object,
+              sql: object.sql.replace(/\)$/, ", completion_enabled INTEGER NOT NULL DEFAULT 0)"),
+            }
+          : object
+      expect(currentByName.get(object.name)).toEqual(expected)
+    }
     const triggerSQL = current.find(({ name }) => name === trigger)?.sql
     for (const column of newColumns)
       expect(triggerSQL).toContain(`OLD."${column}" IS NOT NEW."${column}"`)
