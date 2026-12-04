@@ -63,6 +63,7 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
       "ADOPT_ACCEPT",
       "RETAINED_ACCEPT",
       "RETAINED_REPAIR",
+      "REQUEST_CHANGES",
     ],
     terminal: ["incorporated"],
   },
