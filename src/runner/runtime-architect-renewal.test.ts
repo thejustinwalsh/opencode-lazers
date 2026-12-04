@@ -1279,51 +1279,6 @@ test("native archive failure remains visible and retries without restoring prede
   expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
 })
 
-test("a second renewal of a session that already has a source row reuses that row", async () => {
-  const now = 2_000_000_400_000
-  const f = fixture({
-    delayed: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 1_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "a.txt" }],
-  })
-  await prepareIdleArchitect(f, now, 1_000)
-  const fence = f.store.claim(f.runtime.owner, now)!
-  const plan = f.store.plan(f.receipt.planID)!
-  const owner = f.sessions.get(plan.owner)!
-  const begin = (handoffMessageID: string) =>
-    f.store.beginArchitectRenewal({
-      schedulerOwner: f.runtime.owner,
-      fence,
-      anchorPlanID: plan.id,
-      previousSessionID: plan.owner,
-      directory: owner.directory,
-      model: JSON.stringify(owner.model),
-      idleAt: owner.idleAt!,
-      now,
-      handoffMessageID,
-    })
-  const first = begin("first-handoff")!
-  // The first renewal committed earlier and left its source scanning (state active).
-  f.store.atomic((db) => {
-    db.query("UPDATE runner_architect_renewals SET state='committed' WHERE id=?").run(first.id)
-    db.query(
-      "UPDATE runner_architect_sources SET state='active',revision=226,scan_cursor='cursor' WHERE session_id=?",
-    ).run(plan.owner)
-  })
-  const second = begin("second-handoff")!
-  expect(second!.id).not.toBe(first.id)
-  const sources = f.store.atomic((db) =>
-    db
-      .query<{ renewal_id: string; state: string; scan_cursor: string | null }, [string]>(
-        "SELECT renewal_id,state,scan_cursor FROM runner_architect_sources WHERE session_id=?",
-      )
-      .all(plan.owner),
-  )
-  expect(sources).toEqual([{ renewal_id: second!.id, state: "preparing", scan_cursor: null }])
-})
-
 test("cancellation interrupts workers while a transferred renewal still has failed archival recovery", async () => {
   const now = 2_000_000_500_000
   const f = fixture({
@@ -1400,63 +1355,6 @@ test("cancellation interrupts workers while a transferred renewal still has fail
   expect(failureHistory()).toHaveLength(3)
   expect(failureHistory().at(-1)?.error).toBe(historyError)
   expect(f.events.filter((event) => event.startsWith("create-architect:")).length).toBe(1)
-})
-
-test("a pre-existing continuity renewal defers after a later observed user input", async () => {
-  let now = 2_000_000_510_000
-  const f = fixture({
-    delayed: true,
-    architectPromptHook: true,
-    architectIdleWindowMs: 1_000,
-    now: () => now,
-    taskFiles: [{ name: "a", path: "checkpoint-coverage.txt" }],
-  })
-  await prepareIdleArchitect(f, now, 1_000)
-  const owner = f.sessions.get("owner")!
-  now += 100
-  owner.messages.push({ id: "msg_new_user_decision", type: "user", text: "Use the new decision" })
-  await f.runtime.observeArchitectPrompt(owner.id, "msg_new_user_decision")
-  owner.busy = false
-  owner.idleAt = now + 100
-  now = owner.idleAt + 1_000
-
-  await f.runtime.tick()
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)?.state).toBe("deferred")
-  expect(owner.archived).toBe(false)
-  expect(
-    f.store.latestTransition(f.receipt.planID, null, "ARCHITECT_RENEWAL_BLOCKED_STALE_CHECKPOINT"),
-  ).toBeUndefined()
-
-  await f.runtime.recordArchitectContinuity(owner.id, {
-    decisions: ["Use the newly observed user decision."],
-    unresolvedQuestions: [],
-  })
-  expect(f.store.architectContinuityCoverage(owner.id)).toContain("msg_new_user_decision")
-  const deferred = f.store.architectRenewalForPlan(f.receipt.planID)!
-  const fence = f.store.claim(f.runtime.owner, now)!
-  f.store.beginArchitectRenewal({
-    schedulerOwner: f.runtime.owner,
-    fence,
-    anchorPlanID: f.receipt.planID,
-    previousSessionID: owner.id,
-    directory: owner.directory,
-    model: deferred.model,
-    idleAt: owner.idleAt!,
-    now,
-    handoffMessageID: `legacy-renewal-retry-${f.receipt.planID}`,
-  })
-  queueArchitectNotice(f)
-  await f.runtime.tick()
-
-  const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("committed")
-  expect(JSON.parse(renewal.continuity_json!).decisions).toEqual([
-    "Use the newly observed user decision.",
-  ])
-  const handoff = (f.store.detail(f.receipt.planID).delivery as { payload: string }[])
-    .map((row) => JSON.parse(row.payload))
-    .find((payload) => payload.status === "architect-handoff")
-  expect(handoff.continuityCoverage).toMatchObject({ revision: 2, inputCount: 1 })
 })
 
 test("renewal finishes all preparation pages before transferring a checkpoint", async () => {

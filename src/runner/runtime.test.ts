@@ -519,21 +519,16 @@ test("a reopened scheduler recovers a durable transfer before archival without c
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  const attempt = await prepareIdleArchitect(f, now, 1_000)
+  const { attempt, renewal: seededRenewal } = await seedLegacyArchitectRenewal(f, now, 1_000)
   const ownerID = f.runtime.owner
   const fence = f.store.claim(ownerID, now)!
   const plan = f.store.plan(f.receipt.planID)!
-  const renewal = f.store.beginArchitectRenewal({
-    schedulerOwner: ownerID,
-    fence,
-    anchorPlanID: plan.id,
-    previousSessionID: plan.owner,
-    directory: f.sessions.get(plan.owner)!.directory,
-    model: JSON.stringify(f.sessions.get(plan.owner)!.model),
-    idleAt: f.sessions.get(plan.owner)!.idleAt!,
-    now,
-    handoffMessageID: "reopen-handoff-message",
-  })!
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_architect_renewals SET handoff_message_id=? WHERE id=?")
+      .run("reopen-handoff-message", seededRenewal.id),
+  )
+  const renewal = f.store.architectRenewal(seededRenewal.id)!
   await f.host.createArchitect({
     id: renewal.successor_session_id,
     parentID: renewal.previous_session_id,
@@ -623,22 +618,17 @@ test("a reopened two-scheduler runtime archives only after durable transfer and 
     now: () => now,
     taskFiles: [{ name: "a", path: "a.txt" }],
   })
-  await prepareIdleArchitect(f, now, 1_000)
+  const { renewal: seededRenewal } = await seedLegacyArchitectRenewal(f, now, 1_000)
   const schedulerOwner = f.runtime.owner
   const fence = f.store.claim(schedulerOwner, now)!
   const plan = f.store.plan(f.receipt.planID)!
   const predecessor = f.sessions.get(plan.owner)!
-  const renewal = f.store.beginArchitectRenewal({
-    schedulerOwner,
-    fence,
-    anchorPlanID: plan.id,
-    previousSessionID: predecessor.id,
-    directory: predecessor.directory,
-    model: JSON.stringify(predecessor.model),
-    idleAt: predecessor.idleAt!,
-    now,
-    handoffMessageID: "unsupported-hook-handoff",
-  })!
+  f.store.atomic((db) =>
+    db
+      .query("UPDATE runner_architect_renewals SET handoff_message_id=? WHERE id=?")
+      .run("unsupported-hook-handoff", seededRenewal.id),
+  )
+  const renewal = f.store.architectRenewal(seededRenewal.id)!
   await f.host.createArchitect({
     id: renewal.successor_session_id,
     parentID: predecessor.id,

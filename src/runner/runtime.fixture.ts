@@ -23,6 +23,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
+import { fingerprintStrings } from "../identity.ts"
 import { git } from "./artifacts.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
@@ -2159,21 +2160,72 @@ export async function seedLegacyArchitectRenewal(
   const attempt = await prepareIdleArchitect(f, now, idleFor, false)
   const plan = f.store.plan(f.receipt.planID)!
   const owner = f.sessions.get(plan.owner)!
-  const fence = f.store.claim(f.runtime.owner, now)
-  if (fence === null) throw new Error("Could not claim fixture scheduler for legacy renewal")
-  const renewal = f.store.beginArchitectRenewal({
-    schedulerOwner: f.runtime.owner,
-    fence,
-    anchorPlanID: plan.id,
-    previousSessionID: owner.id,
-    directory: owner.directory,
-    model: JSON.stringify(
-      architectSessionModel(agentRouteReader(f.repository)("architect"), owner.model),
-    ),
-    idleAt: owner.idleAt ?? now - idleFor,
-    now,
-    handoffMessageID: `legacy-renewal-${plan.id}`,
+  const continuity = f.store.architectContinuity(owner.id)
+  if (!continuity) throw new Error("Could not seed legacy Architect renewal without continuity")
+  const coverage = f.store.architectContinuityCoverage(owner.id)
+  const coverageSummary = fingerprintStrings(coverage)
+  const renewalID = crypto.randomUUID()
+  const successorSessionID = `ses_${crypto.randomUUID().replaceAll("-", "")}`
+  const model = JSON.stringify(
+    architectSessionModel(agentRouteReader(f.repository)("architect"), owner.model),
+  )
+  f.store.atomic((db) => {
+    const plans = db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM runner_plans WHERE project_directory=? AND owner=? ORDER BY rowid",
+      )
+      .all(f.root, owner.id)
+    db.query(
+      `INSERT INTO runner_architect_renewals(
+        id,anchor_plan_id,previous_session_id,successor_session_id,directory,model,idle_at,
+        generation,state,handoff_message_id,handoff_outbox_id,input_message_id,error,continuity_json,
+        started_at,coverage_count,coverage_fingerprint
+      ) VALUES(?,?,?,?,?,?,?,?,'creating',?,NULL,NULL,NULL,?,?,?,?)`,
+    ).run(
+      renewalID,
+      plan.id,
+      owner.id,
+      successorSessionID,
+      owner.directory,
+      model,
+      owner.idleAt ?? now - idleFor,
+      1,
+      `legacy-renewal-${plan.id}`,
+      JSON.stringify({
+        revision: continuity.revision,
+        decisions: JSON.parse(continuity.decisions) as string[],
+        unresolvedQuestions: JSON.parse(continuity.unresolved_questions) as string[],
+      }),
+      now,
+      coverageSummary.count,
+      coverageSummary.fingerprint,
+    )
+    db.query(
+      `INSERT INTO runner_architect_sources(
+        session_id,renewal_id,anchor_plan_id,scan_cursor,scan_sweep,revision,state,updated_at
+      ) VALUES(?,?,?,NULL,0,0,'preparing',?)`,
+    ).run(owner.id, renewalID, plan.id, now)
+    db.query(
+      "UPDATE runner_architect_inputs SET renewal_id=COALESCE(renewal_id,?) WHERE session_id=?",
+    ).run(renewalID, owner.id)
+    const copyCoverage = db.query(
+      `INSERT INTO runner_architect_renewal_coverage(renewal_id,session_id,message_id)
+       SELECT ?,session_id,message_id FROM runner_architect_continuity_inputs
+       WHERE project_directory=? AND session_id=? AND continuity_revision=?`,
+    )
+    copyCoverage.run(renewalID, f.root, owner.id, continuity.revision)
+    for (const item of plans) {
+      const continuation = db
+        .query<Record<string, unknown>, [string]>(
+          "SELECT * FROM runner_continuations WHERE plan_id=?",
+        )
+        .get(item.id)
+      db.query(
+        "INSERT INTO runner_architect_renewal_plans(renewal_id,plan_id,prior_continuation,transferred) VALUES(?,?,?,0)",
+      ).run(renewalID, item.id, continuation ? JSON.stringify(continuation) : null)
+    }
   })
+  const renewal = f.store.architectRenewal(renewalID)
   if (!renewal) throw new Error("Could not seed legacy Architect renewal")
   return { attempt, renewal }
 }
