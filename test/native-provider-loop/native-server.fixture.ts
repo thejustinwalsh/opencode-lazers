@@ -30,9 +30,10 @@ export async function withNativeServer<A>(
     fixture: NativeServerFixture,
     lifecycle: NativeServerLifecycle,
   ) => Promise<A>,
-  beforeRequest?: (request: Request) => Promise<void>,
+  beforeRequest?: (request: Request) => Promise<void | Response>,
 ) {
   const repository = resolve(import.meta.dir, "../..")
+  const hostSource = process.env.LAZERS_TEST_NATIVE_SERVER_ROOT
   // Use one host location before the first native read/session. macOS /var is an alias.
   const state = realpathSync(await mkdtemp(join(tmpdir(), "lazers-native-provider-server-")))
   const root = join(state, "project")
@@ -73,7 +74,8 @@ export async function withNativeServer<A>(
       throw new Error(`External network is disabled in native-provider-loop tests: ${url.origin}`)
     if (!handler) throw new Error("Native ServerFetch handler has not started")
     requests.push({ method: request.method, path: `${url.pathname}${url.search}` })
-    if (beforeRequest) await beforeRequest(request)
+    const intercepted = await beforeRequest?.(request)
+    if (intercepted) return intercepted
     return handler(request)
   }
 
@@ -82,11 +84,14 @@ export async function withNativeServer<A>(
     await mkdir(homeDirectory, { recursive: true })
     await $`git clone --shared --quiet ${repository} ${root}`.quiet()
     await mkdir(join(xdgState, "opencode"), { recursive: true })
+    const hostVersion = hostSource
+      ? (await Bun.file(join(hostSource, "packages/server/package.json")).json()).version
+      : NATIVE_VERSION
     await writeFile(
       join(xdgState, "opencode", "service.json"),
       JSON.stringify({
         id: `lazers-native-provider-loop-${process.pid}`,
-        version: NATIVE_VERSION,
+        version: hostVersion,
         url: NATIVE_ENDPOINT,
         pid: process.pid,
       }),
@@ -98,13 +103,17 @@ export async function withNativeServer<A>(
     await assertPluginEntrypoints()
 
     const [{ ServerFetch }, { OpenCode }, { Effect, Exit, Scope }] = await Promise.all([
-      import("@opencode/server/fetch"),
+      hostSource
+        ? (import(join(hostSource, "packages/server/src/fetch.ts")) as Promise<
+            typeof import("@opencode/server/fetch")
+          >)
+        : import("@opencode/server/fetch"),
       import("@opencode/client/promise"),
       import("effect"),
     ])
     let hostScope: import("effect/Scope").Closeable | undefined
     const options = {
-      app: { version: NATIVE_VERSION },
+      app: { version: hostVersion },
       database: { path: databasePath },
       config: {
         directory: resolve(configDirectory),
