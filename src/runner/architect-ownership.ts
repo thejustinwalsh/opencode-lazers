@@ -1,12 +1,7 @@
 import { managedCacheObservation } from "./dispatch-cache.ts"
 import { taskSessionTitle } from "./session-title.ts"
 import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
-import {
-  architectContextTokens,
-  routeArchitect,
-  sessionCacheExpiresAt,
-  type ArchitectRoute,
-} from "./architect-routing.ts"
+import { routeArchitect, sessionCacheExpiresAt, type ArchitectRoute } from "./architect-routing.ts"
 import type { HostSession } from "./host.ts"
 import { ModelPolicy } from "./schema.ts"
 import type { PlanRow } from "./store.ts"
@@ -289,7 +284,7 @@ export class ArchitectOwnership {
       reason: route.reason,
       sessionID: route.sessionID,
       owner: plan.owner,
-      contextTokens: session ? architectContextTokens(session) : null,
+      contextTokens: session?.contextTokens ?? null,
       cacheWindowMs: session?.dispatchCache?.ttlMs ?? this.architectRouting.architectCacheWindowMs,
       cacheExpiresAt,
       ...(session?.providerFailure ? { providerFailure: session.providerFailure } : {}),

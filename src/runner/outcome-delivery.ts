@@ -21,7 +21,7 @@ import { Delivery, guidanceLedgerFor } from "../guidance/index.ts"
 import { isOwnedOutcomeTranscript, isOwnedQueuedOutcome, parseOutcomeOwnership } from "./inbox.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
 import { sameProject } from "../project-key.ts"
-import { outcomeTaskIDs, partitionOutcomeRows } from "./outcome-streams.ts"
+import { outcomeTaskIDs } from "./outcome-streams.ts"
 
 import type { TaskRuntime } from "./runtime.ts"
 import { errorText, messageID } from "./runtime-helpers.ts"
@@ -140,7 +140,7 @@ export class OutcomeDelivery {
     })
     return [
       "LAZERS Architect context reset",
-      "Work only on the listed task stream. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
+      "Work on the listed tasks. Use lz-get-task for each full contract and lz-inspect-plan for dependencies.",
       ...tasks,
     ].join("\n")
   }
@@ -620,19 +620,20 @@ export class OutcomeDelivery {
         )
           return true
       }
-      let freshStreamContext: string | undefined
+      let resetBrief: string | undefined
       if (dispatch === "compacted") {
         const briefs = [...pendingPlanGroups(summary)].flatMap((group) => {
           const plan = this.runtime.store.plan(group[0]!.plan_id)
           if (!plan) return []
-          return partitionOutcomeRows(plan, group).map((partition) => {
-            const taskIDs = [...new Set(partition.flatMap(outcomeTaskIDs))]
-            return taskIDs.length
-              ? this.freshArchitectContext(plan, taskIDs)
-              : `Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`
-          })
+          const byNotice = group.map(outcomeTaskIDs)
+          const taskIDs = [...new Set(byNotice.flat())]
+          const briefs: string[] = []
+          if (byNotice.some((ids) => !ids.length))
+            briefs.push(`Resume plan ${plan.id}. Read its current state with lz-inspect-plan.`)
+          if (taskIDs.length) briefs.push(this.freshArchitectContext(plan, taskIDs))
+          return briefs
         })
-        freshStreamContext = [...new Set(briefs)].join("\n\n")
+        resetBrief = [...new Set(briefs)].join("\n\n")
       }
       const handoffs = [...pendingPlanGroups(rows)]
         .map((group) =>
@@ -643,7 +644,7 @@ export class OutcomeDelivery {
         sessionID,
         id: carrier.message_id,
         text:
-          (freshStreamContext ? `${freshStreamContext}\n\n` : "") +
+          (resetBrief ? `${resetBrief}\n\n` : "") +
           coalescedOutcomeText(
             summary.map((row) => ({ planID: row.plan_id, payload: row.payload })),
             this.runtime.store.repository.projectCode(),
@@ -868,8 +869,7 @@ export class OutcomeDelivery {
 
   /**
    * Generic outcomes stay with the plan's current Architect. Task IDs describe the notice, not a
-   * new live session boundary. Cache inspection is only meaningful when this is a return to the
-   * same owner; a first notice must not create a stream or trigger a context reset.
+   * session boundary. Cache inspection is only meaningful when this is a return to the same owner.
    */
   private markColdReturns(
     plan: PlanRow,
@@ -892,13 +892,13 @@ export class OutcomeDelivery {
     }
   }
 
-  private async collectPartition(
+  private async collectPlanNotices(
     plan: PlanRow,
-    partition: OutboxRow[],
+    rows: OutboxRow[],
     batch: DeliveryBatch,
     fence: number,
   ) {
-    const current = await this.collectRecoveryBundles(partition, batch, fence)
+    const current = await this.collectRecoveryBundles(rows, batch, fence)
     if (!current.length) return
     const initial = await this.architect(plan)
     if (!initial) {
@@ -934,8 +934,7 @@ export class OutcomeDelivery {
         if (!plan) return
         try {
           const all = await this.currentRows(ordered, plan, fence)
-          for (const partition of partitionOutcomeRows(plan, all))
-            await this.collectPartition(plan, partition, batch, fence)
+          await this.collectPlanNotices(plan, all, batch, fence)
         } catch (error) {
           batch.retry = true
           throw error

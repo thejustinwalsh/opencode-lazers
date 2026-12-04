@@ -27,15 +27,6 @@ export function architectCacheWindowMs(value: unknown): number {
   return value
 }
 
-/**
- * Context size is the newest request's prompt size. `usage` and `tokens` are cumulative spend
- * over the whole session, so they say nothing about how full the window is and are never a
- * context size. Unknown remains null; this value is diagnostic, not a reuse rule.
- */
-export function architectContextTokens(session: HostSession): number | null {
-  return session.contextTokens ?? null
-}
-
 /** Estimated expiry of the session's measured model activity under the configured window. */
 export function sessionCacheExpiresAt(session: HostSession, cacheWindowMs: number) {
   return (

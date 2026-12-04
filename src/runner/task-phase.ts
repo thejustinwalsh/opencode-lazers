@@ -142,6 +142,10 @@ export function phaseOwnsNextAction(
       ),
     )
   }
+  // A task-specific wake can seek SQLite's task_id primary key. Keep the plan-wide query
+  // separate so SQLite can use the plan/phase index when no task was specified.
+  const taskClause = taskID === undefined ? "" : " AND a.task_id=?2"
+  const args: [string] | [string, string] = taskID === undefined ? [plan.id] : [plan.id, taskID]
   // A managed worker keeps its turn between native requests. A quiet session
   // and an expired timer cannot make its task eligible for an Architect wake.
   if (
@@ -150,24 +154,24 @@ export function phaseOwnsNextAction(
       db
         .query(
           `SELECT 1 FROM runner_task_phases a LEFT JOIN runner_attempts w ON w.id=a.operation_id
-     WHERE a.plan_id=?1 AND (?2 IS NULL OR a.task_id=?2)
+     WHERE a.plan_id=?1${taskClause}
        AND (a.phase IN (${runningOwnedStates})
          OR (a.phase IN (${completionToolStates}) AND json_extract(w.policy,'$.completionTool') IS NOT NULL))
      LIMIT 1`,
         )
-        .get(plan.id, taskID ?? null),
+        .get(...args),
     )
   )
     return true
   if (!taskID && !["accepted", "cleanup-blocked"].includes(plan.state)) return false
   return store.read((db) => {
     const assignment = db
-      .query<{ phase: TaskPhase }, [string, string | null]>(
-        `SELECT phase FROM runner_task_phases WHERE plan_id=?1 AND (?2 IS NULL OR task_id=?2)
+      .query<{ phase: TaskPhase }, typeof args>(
+        `SELECT phase FROM runner_task_phases a WHERE a.plan_id=?1${taskClause}
          AND phase IN (${ownedStates})
          ORDER BY phase='decision' LIMIT 1`,
       )
-      .get(plan.id, taskID ?? null)
+      .get(...args)
     if (!assignment) return false
     if (taskID || assignment.phase !== "decision") return true
     // A decision on one task cannot land the combined plan candidate.
