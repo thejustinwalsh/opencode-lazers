@@ -168,6 +168,14 @@ The native ServerFetch run with two Architects observed the integration Auditor 
 
 The [Stately Inspector workflow](../docs/how-to/xstate-inspector.md) displays those transitions. Initial state comes from the durable row. Each subsequent completion event and snapshot share the transaction that advanced the machine.
 
+### Commit at handoff
+
+For new code-producing routes, require the worker to commit its intended changes before submitting work. The completion tool resolves the commit from the assigned checkout and records it on the task. If intended edits are still uncommitted, the tool returns the affected paths for the worker to reconcile. A report-only role can cite the candidate it inspected without creating an empty commit. Runtime-owned scoped autofix can produce a successor commit. Mechanical acceptance and Jev refer to the final checked commit.
+
+A full pass fixes the approved commit. Wait for the exact native input to settle, then route the normal handoff once. If the checkout has additional staged, unstaged, untracked or committed changes, keep that workspace available and give the next assigned role the approved SHA and the location of the remaining work. The next role can proceed from the approved commit, submit useful changes as a new candidate for checks, or deliberately discard identified changes within its authority. Keep unrelated work intact. Use the bound Architect when reconciliation requires a decision and no subsequent role is assigned.
+
+Today the worker settlement path in `src/runner/attempt-advance.ts` invalidates the submitted result on workspace drift and can remind the original worker. Replace that behavior for commit-bound routes. Previously admitted routes keep their settlement contract. Verify a restart between full pass and native settlement with a later tracked edit and an untracked file: the successor receives the approved SHA once, both changes remain recoverable, and publication still selects the approved commit. Also exercise an autofix commit and a clean checkout advanced to a different commit.
+
 ### Session self-report for product review
 
 A clean turn today takes two tool calls. After the work passes mechanical checks, one packet carries four authored fields. Its current schema asks about the observed result, failures, obstacles, and recommendations. Jev receives a separate question about how well the evidence supports the role's result. The packet schema does not impose four conversational turns or establish an approved interview order.
