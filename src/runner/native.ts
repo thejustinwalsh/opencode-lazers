@@ -1344,10 +1344,10 @@ export function nativeHost(
               detailed ? messages : await runNative(client, () => latestMessages(client, id)),
             )
           : false
-      const waitingForTerminalMarker = completedTail && terminalMarker === undefined
       const contradicted =
         reportedActive &&
-        ((!detailed && pendingJobs > 0) || (completedTail && !waitingForTerminalMarker))
+        completedTail &&
+        (detailed ? terminalMarker !== undefined : idleAt > 0 && idleAt >= busyAt)
       const active = reportedActive && !contradicted
       // The host ends an interrupted turn with an `interrupted` idle marker after the input; the
       // reply it cut off is completed (finish "error"), so the marker is the turn's own record.

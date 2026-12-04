@@ -2802,6 +2802,16 @@ test("an unreadable native job ledger is retried, never reported as idle", async
 })
 
 test("an undelivered job result does not fabricate active foreground execution", async () => {
+  const streaming = nativeLivenessFixture({
+    busy: DateTime.nowUnsafe(),
+    active: { ses_worker: { type: "running" } },
+    jobs: [{ id: "job_result", sessionID: "ses_worker", kind: "shell", status: "completed" }],
+    messages: [
+      { id: "msg_user", type: "user", text: "Work" },
+      { id: "msg_partial", type: "assistant", time: { created: 1 }, content: [] },
+    ],
+  })
+  expect(await streaming.host.session("ses_worker")).toMatchObject({ busy: true, pendingJobs: 1 })
   const f = nativeLivenessFixture({
     idle: DateTime.nowUnsafe(),
     active: { ses_worker: { type: "running" } },

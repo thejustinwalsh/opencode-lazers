@@ -13,7 +13,11 @@ import { nativeSessionRead } from "../host-sessions/native-read.ts"
 import { PLANNING_ROUTE_ID } from "./register.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
 import { retainedNativeInputID } from "../runner/native-input.ts"
-import { gambitInputState, type GambitInputState } from "../gambits/native-input.ts"
+import {
+  gambitInputState,
+  hasNativePrompt,
+  type GambitInputState,
+} from "../gambits/native-input.ts"
 import { hostPage } from "../core/host-page.ts"
 
 export type PlanningNative = {
@@ -138,10 +142,9 @@ export function planningHost(
       const inputState =
         inputID && native
           ? await native.connected((client) =>
-              gambitInputState(client, sessionID, inputID, async () => {
-                const page = await messages.message.list({ sessionID, limit: 200 })
-                return page.data.some((message) => message.id === inputID)
-              }),
+              gambitInputState(client, sessionID, inputID, () =>
+                hasNativePrompt(messages, sessionID, inputID),
+              ),
             )
           : undefined
       return {

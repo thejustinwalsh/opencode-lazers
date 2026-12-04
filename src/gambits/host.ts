@@ -9,12 +9,11 @@ import { DateTime, Effect } from "effect"
 import { realpath } from "node:fs/promises"
 import type { HostMessageClient } from "../core/host-messages.ts"
 import { trailingAssistants } from "../core/host-messages.ts"
-import { hostPage } from "../core/host-page.ts"
 import { nativeSessionRead } from "../host-sessions/native-read.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
 import { planningHost } from "../planning/host.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
-import { gambitInputState } from "./native-input.ts"
+import { gambitInputState, hasNativePrompt } from "./native-input.ts"
 import type { GambitInputState } from "./native-input.ts"
 
 export type GambitSessionObservation =
@@ -103,23 +102,7 @@ export function createGambitHost(
         throw error
       }
     },
-    async hasPrompt(sessionID, messageID) {
-      let cursor: string | undefined
-      const seen = new Set<string>()
-      for (;;) {
-        const page = await messages.message.list({
-          sessionID: sessionID as never,
-          limit: 50,
-          ...hostPage("desc", cursor),
-        })
-        if (page.data.some((message) => String(message.id) === messageID)) return true
-        const next = page.cursor.next
-        if (!next) return false
-        if (seen.has(next)) throw new Error("Native Gambit message cursor did not advance")
-        seen.add(next)
-        cursor = next
-      }
-    },
+    hasPrompt: (sessionID, messageID) => hasNativePrompt(messages, sessionID, messageID),
     async prompt(input) {
       // Replaying taken input wakes an empty native execution and appends another idle marker.
       // Keep its closing result intact. Native reconciles a queued copy of this recorded id.
