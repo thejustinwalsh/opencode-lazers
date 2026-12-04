@@ -237,6 +237,30 @@ function boundedAuthoredResult(
   return { summary, evidence }
 }
 
+// Older databases may not have initialized Code Review. Read only this task's target,
+// including when a legacy integration target has many other member tasks.
+function targetForHandoff(db: Database, project: string, taskID: string) {
+  if (
+    !db
+      .query(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_review_integration_target_tasks'",
+      )
+      .get()
+  )
+    return undefined
+  const row = db
+    .query<{ id: string; branch: string; baseBranch: string; pr: string | null }, [string, string]>(
+      `SELECT t.target_id AS id,t.branch,t.base_branch AS baseBranch,t.pull_request_json AS pr
+     FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
+       ON t.project_directory=m.project_directory AND t.target_id=m.target_id
+     WHERE m.project_directory=? AND m.task_id=?`,
+    )
+    .get(project, taskID)
+  return row
+    ? { id: row.id, branch: row.branch, baseBranch: row.baseBranch, pullRequest: parsed(row.pr) }
+    : undefined
+}
+
 /** Read current phase authority plus accepted predecessor evidence for one task. */
 export function taskHandoff(
   db: Database,
@@ -355,6 +379,7 @@ export function taskHandoff(
     : undefined
   return TaskHandoffSchema.parse({
     binding,
+    target: targetForHandoff(db, input.projectDirectory, input.taskID),
     taskState: placement.state,
     planState: placement.plan_state,
     reason: placement.reason?.slice(0, 600) ?? null,

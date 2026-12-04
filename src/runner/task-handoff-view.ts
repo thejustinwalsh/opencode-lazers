@@ -69,6 +69,11 @@ export function nextDuty(phase: TaskPhase, role: string): TaskHandoff["nextDuty"
   }
 }
 
+function landingTarget(target: TaskHandoff["target"]) {
+  if (!target) return undefined
+  return `Landing target ${target.branch} → ${target.baseBranch}${target.pullRequest ? ` · ${target.pullRequest.url}` : ""}`
+}
+
 /** The exact brief used by a subsequent role; it points back to the durable task read. */
 export function renderTaskHandoff(handoff: TaskHandoff): string {
   const { binding, acceptedResult, integrationReview, nextDuty } = handoff
@@ -80,6 +85,7 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
   return [
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
+    landingTarget(handoff.target),
     `Architect for decisions: ${binding.architectSessionID}`,
     `Task ${handoff.taskState} · plan ${handoff.planState}${handoff.reason ? " · " + handoff.reason : ""}`,
     handoff.lastFailure &&
@@ -104,5 +110,10 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
  * facts compact so check feedback remains in the same prompt under native input limits. */
 export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
   const { binding } = handoff
-  return `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`
+  return [
+    `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`,
+    landingTarget(handoff.target),
+  ]
+    .filter(Boolean)
+    .join("\n")
 }

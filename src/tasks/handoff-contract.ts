@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { CodeReviewIntegrationPullRequestSchema } from "../code-review/integrations/contract.ts"
 import { SelfEvaluationPacket } from "../runner/completion-packet.ts"
 
 export const TaskHandoffSchema = z.strictObject({
@@ -23,6 +24,14 @@ export const TaskHandoffSchema = z.strictObject({
       })
       .optional(),
   }),
+  target: z
+    .strictObject({
+      id: z.uuid(),
+      branch: z.string(),
+      baseBranch: z.string(),
+      pullRequest: CodeReviewIntegrationPullRequestSchema.nullable(),
+    })
+    .optional(),
   taskState: z.string(),
   planState: z.string(),
   reason: z.string().max(600).nullable(),

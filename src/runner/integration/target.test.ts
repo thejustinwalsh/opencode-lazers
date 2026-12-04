@@ -9,6 +9,8 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
+import { taskHandoff } from "../task-handoff.ts"
+import { renderCompactTaskHandoff, renderTaskHandoff } from "../task-handoff-view.ts"
 import { git } from "../artifacts.ts"
 
 useRuntimeFixtureCleanup()
@@ -154,6 +156,21 @@ test("a selected feature target records its exact range and retained integrated 
     "owner",
   )
 
+  const handoff = f.store.read((db) =>
+    taskHandoff(db, {
+      projectDirectory: f.repository.projectDirectory,
+      taskID: node.task_id,
+      planID,
+    }),
+  )!
+  expect(handoff.target).toMatchObject({
+    id: targetResult.target.id,
+    branch: "feature/review",
+    baseBranch: "main",
+    pullRequest: { number: 18, url: "https://example.invalid/pull/18" },
+  })
+  for (const render of [renderCompactTaskHandoff, renderTaskHandoff])
+    expect(render(handoff)).toContain("feature/review → main · https://example.invalid/pull/18")
   const integrationStore = new CodeReviewIntegrationStore(f.repository)
   const integration = integrationStore.integration(node.task_id, receipt.integrationIDs[0]!)!
   expect(integration).toMatchObject({
