@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex"
 import type { ComponentChildren } from "preact"
 import { useEffect, useRef } from "preact/hooks"
+import rootPackage from "../../package.json"
 import catUrl from "./assets/cat.png"
 import { CAT_SIZE } from "./assets/cat-geometry"
 import { registerBeams, registerParallax, registerReveal } from "./lib/motion"
@@ -148,7 +149,7 @@ export const t = stylex.create({
   body: { maxWidth: "68ch", textWrap: "pretty" },
 })
 
-export const releaseVersion = "0.3.1"
+export const releaseVersion = rootPackage.version
 
 export const links = {
   docs: "https://github.com/thejustinwalsh/opencode-lazers/tree/main/docs",
