@@ -42,6 +42,52 @@ test("Claude extends native cache breakpoints without editing user tool argument
   expect(body).not.toHaveProperty("cache_control")
 })
 
+test("a task-bound Architect receives the Architect cache policy", async () => {
+  const f = makeFixture()
+  try {
+    f.store.atomic((db) =>
+      db.query("UPDATE runner_attempts SET state='running' WHERE session_id=?").run("ses-accepted"),
+    )
+    const hooks = new Map<string, (event: unknown) => Effect.Effect<void>>()
+    const ctx = {
+      session: {
+        hook: (name: string, fn: (event: unknown) => Effect.Effect<void>) =>
+          Effect.sync(() => {
+            hooks.set(name, fn)
+          }),
+      },
+    }
+    await Effect.runPromise(
+      Effect.scoped(registerDispatchCache(ctx as unknown as Plugin.Context, f.store, () => 10)),
+    )
+    const event = {
+      sessionID: "ses-accepted",
+      model: { providerID: "anthropic", id: "claude-opus" },
+      kind: "primary",
+      agent: "architect",
+      request: new Request("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: JSON.stringify({ messages: [] }),
+      }),
+    }
+    await Effect.runPromise(hooks.get("http.request")!(event))
+    expect(await event.request.clone().json()).toMatchObject({
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    })
+    await Effect.runPromise(
+      hooks.get("http.response")!({
+        ...event,
+        response: new Response(null, { status: 200 }),
+      }),
+    )
+    expect(managedCacheObservation(f.store, event.sessionID, event.model)).toMatchObject({
+      ttl_ms: 3600000,
+    })
+  } finally {
+    f.close()
+  }
+})
+
 test("the persisted cache clock follows the last successful primary request's send time", async () => {
   const f = makeFixture()
   try {

@@ -178,12 +178,20 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       "subagent.list": {},
       "lz-worker-catalog": {},
       "lz-plan-command": {},
+      "lz-plan-task": {},
+      "lz-integration-review": {},
     },
   }
   await Effect.runPromise(contextHook!(context as never))
   expect(delegationTool("subagent.list")).toBe(true)
   expect(delegationTool("lz-worker-catalog")).toBe(false)
-  expect(Object.keys(context.tools)).toEqual(["read", "edit", "bash", "lz-worker-catalog"])
+  expect(Object.keys(context.tools)).toEqual([
+    "read",
+    "edit",
+    "bash",
+    "lz-worker-catalog",
+    "lz-integration-review",
+  ])
   await Effect.runPromise(
     executeHook!({
       sessionID: "ses_worker",
@@ -210,6 +218,44 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   await expect(
     Effect.runPromise(
       executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-plan-command",
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-plan-task",
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-integration-review",
+        input: { action: "start" },
+      } as never),
+    ),
+  ).rejects.toThrow("Only the LAZERS runtime may dispatch agents")
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_worker",
+        agent: Agent.ID.make("architect"),
+        tool: "lz-integration-review",
+        input: { action: "inspect" },
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
+  await expect(
+    Effect.runPromise(
+      executeHook!({
         sessionID: "ses_auditor",
         agent: Agent.ID.make("auditor"),
         tool: "subagent.list",
@@ -229,6 +275,16 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
       ),
     ).rejects.toThrow("Implementor requires an admitted runtime assignment")
   }
+  for (const tool of ["lz-plan-task", "lz-integration-review"])
+    await expect(
+      Effect.runPromise(
+        executeHook!({
+          sessionID: "ses_standalone_architect",
+          agent: Agent.ID.make("architect"),
+          tool,
+        } as never),
+      ),
+    ).resolves.toBeUndefined()
   // A direct Architect review uses the registered Auditor and native permissions, not a fake task.
   for (const tool of ["read", "grep", "edit", "shell", "lz-report-integration-review"])
     await expect(

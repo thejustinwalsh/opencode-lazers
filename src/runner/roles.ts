@@ -29,7 +29,15 @@ export const AUDITOR_DEFAULT_MODEL = {
 
 export const delegationTool = (tool: string) =>
   /(?:^|[._/])subagent(?:$|[._/])/.test(tool) ||
-  ["lz-research", "lz-submit-plan", "lz-plan-command", "lz-submit-task"].includes(tool)
+  ["lz-research", "lz-submit-plan", "lz-plan-command", "lz-submit-task", "lz-plan-task"].includes(
+    tool,
+  )
+
+function delegatesIntegrationReview(call: WorkerToolCall) {
+  if (call.tool !== "lz-integration-review") return false
+  if (!Predicate.isObject(call.input)) return true
+  return ["stage", "start", "resume"].includes(call.input.action as string)
+}
 
 function knownPreChildFailure(message: string) {
   return (
@@ -166,7 +174,7 @@ function unownedWorkerToolBefore(
 }
 
 function ownedWorkerToolBefore(call: WorkerToolCall, store: RunnerStore, owned: OwnedAttempt) {
-  if (!delegationTool(call.tool)) {
+  if (!delegationTool(call.tool) && !delegatesIntegrationReview(call)) {
     store.atomic((db) =>
       db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(owned.id),
     )

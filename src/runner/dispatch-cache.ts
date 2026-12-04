@@ -149,19 +149,20 @@ export function registerDispatchCache(ctx: Plugin.Context, store: RunnerStore, n
   const rejectedPromptCacheOptions = new Set<string>()
   const retryableRejections = new Set<string>()
   const managed = (sessionID: string, architect: boolean) =>
-    store.read((db) =>
-      architect
-        ? db
-            .query(
-              "SELECT 1 FROM runner_plans WHERE project_directory=? AND owner=? AND state NOT IN ('integrated','incorporated','cancelled') LIMIT 1",
-            )
-            .get(store.repository.projectDirectory, sessionID)
-        : db
-            .query(
-              "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying') LIMIT 1",
-            )
-            .get(sessionID),
-    )
+    store.read((db) => {
+      const task = db
+        .query(
+          "SELECT 1 FROM runner_task_bindings WHERE session_id=? AND state IN ('preparing','running','verifying') LIMIT 1",
+        )
+        .get(sessionID)
+      if (task || !architect) return task
+
+      return db
+        .query(
+          "SELECT 1 FROM runner_plans WHERE project_directory=? AND owner=? AND state NOT IN ('integrated','incorporated','cancelled') LIMIT 1",
+        )
+        .get(store.repository.projectDirectory, sessionID)
+    })
   return Effect.gen(function* () {
     yield* ctx.session.hook("http.request", (event) =>
       Effect.promise(async () => {
