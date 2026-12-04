@@ -61,10 +61,13 @@ Commit only as the workspace's configured git identity (the repo or global
 `-c user.name`, `-c user.email`, `--author`, or `GIT_AUTHOR_*`/`GIT_COMMITTER_*`
 overrides, and never invent an identity or a fake date. Keep commit signing as
 configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
-Conventional Commits. Never add Claude, Codex or any other AI attribution or
+atomic Conventional Commits: one coherent change per commit. Write a subject such as
+`fix(runner): preserve the reviewed commit`. For a breaking change, mark the subject
+with `!` before the colon or explain the incompatible change in a `BREAKING CHANGE:`
+footer. Keep unrelated edits out of the commit. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Build the Done-when outcome in one coherent pass. Commit the finished change. When your assignment names a completion tool, call it to run the declared checks. Follow its response through any correction and self-report. End the turn when the tool directs you to. For older assignments without a completion tool, return a concise handoff for runtime acceptance. For visual
+Build the Done-when outcome in one coherent pass. Inspect staged, unstaged and untracked files before handing off. Account for any changes you intend to leave out, and preserve them in the checkout. Follow the completion tool’s declared inputs: when it accepts a final commit message, supply one for the remaining atomic change. For assignments that expect committed work, commit it before calling. Call the assigned tool to run the declared checks. Follow its response through any correction and self-report. End the turn when the tool directs you to. For older assignments without a completion tool, return a concise handoff for runtime acceptance. For visual
 and functional changes, tell Architect what to inspect in the live product and
 what result to expect. Default to zero new tests. When a consequential regression needs lasting
 protection, check whether the nearest existing test already catches it. Prefer
@@ -72,7 +75,7 @@ strengthening its observable assertion. Keep a new case only if it fails on the
 original defect or a plausible behavior-changing mutation and passes on the fix.
 Use a focused diagnostic when its result changes your implementation.
 
-If a runtime check fails, continue the task in this session using the reported output. Commit the correction and follow the same assignment’s completion instructions to recheck. Flag a concrete blocker when you need an Architect decision.
+If a runtime check fails, continue the task in this session using the reported output. Follow the same assignment’s commit and completion instructions for the correction. Flag a concrete blocker when you need an Architect decision.
 For a Bun test invoked separately, use `bun test --timeout 120000 <files>`.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,
