@@ -35,6 +35,7 @@ import { hasOpenTakeoverForAttempt } from "./attempt-takeover-settlement.ts"
 import type { Dispatch } from "./dispatch.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
 import type { TaskRuntime } from "./runtime.ts"
+import { terminalWorkerHoldForContinuation } from "./terminal-worker-hold.ts"
 
 /** What the attempt advance reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type AttemptAdvanceDeps = {
@@ -705,7 +706,7 @@ export class AttemptAdvance {
       backgroundReason ? { kind: "worker-background", attemptID: attempt.id } : undefined,
     )
     if (!backgroundReason)
-      await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation)
+      await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation, fence)
   }
 
   /** A worker that ended (or is idle) while background work it started is still running. */
@@ -769,7 +770,7 @@ export class AttemptAdvance {
           this.terminalWorkerObservation(attempt, session),
           observation,
         )
-        await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation)
+        await this.autoResumeInterruptedWorker(plan.id, attempt.id, session, observation, fence)
         return
       }
       this.failAttempt(
@@ -972,6 +973,98 @@ export class AttemptAdvance {
   }
 
   /**
+   * The interruption marker can race the native completed-turn observation. If the exact assigned
+   * input is now conclusively succeeded, clear only that interruption hold; do not send a second
+   * prompt and do not turn a real interrupted worker into a false success.
+   */
+  private async settleInterruptedCompletedTurn(
+    planID: string,
+    attemptID: string,
+    inputID: string | null | undefined,
+    fence: number,
+  ) {
+    if (!inputID) return false
+    const attempt = this.store.attempts(planID).find((candidate) => candidate.id === attemptID)
+    const plan = this.store.plan(planID)
+    if (
+      !attempt ||
+      !plan ||
+      plan.state !== "blocked" ||
+      plan.artifact !== null ||
+      !plan.reason?.startsWith("Worker execution was interrupted")
+    )
+      return false
+    const node = this.store.node(planID, attempt.task_id)
+    const hold = terminalWorkerHoldForContinuation(
+      this.store,
+      plan,
+      node,
+      attempt,
+      inputID,
+      this.matchesWorkerInput,
+    )
+    if (
+      !hold ||
+      hold.attemptID !== attempt.id ||
+      hold.sessionID !== attempt.session_id ||
+      hold.workspace !== attempt.workspace ||
+      hold.inputID !== inputID ||
+      hold.outcome !== "interrupted"
+    )
+      return false
+    const worker = await this.host.session(attempt.session_id, { messages: true })
+    if (
+      !worker ||
+      worker.id !== attempt.session_id ||
+      worker.archived ||
+      worker.busy ||
+      worker.pendingInput ||
+      worker.observationUnstable ||
+      worker.outcome !== "succeeded" ||
+      worker.turn?.inputID !== inputID ||
+      worker.turn.state !== "completed" ||
+      (worker.pendingPermissions ?? 0) !== 0 ||
+      (worker.pendingForms ?? 0) !== 0 ||
+      workerHasBackgroundWork(worker) ||
+      !this.matchesWorkerInput(attempt, inputID)
+    )
+      return false
+    const changed = this.store.fenced(this.owner, fence, (db) => {
+      const current = db
+        .query<{ state: string; reason: string | null; version: number; owner: string }, [string]>(
+          "SELECT state,reason,version,owner FROM runner_plans WHERE id=?",
+        )
+        .get(planID)
+      const latest = this.store.currentTaskAttempt(planID, attempt.task_id)
+      if (
+        !current ||
+        current.state !== "blocked" ||
+        current.reason !== plan.reason ||
+        latest?.id !== attempt.id ||
+        latest.state !== attempt.state ||
+        latest.session_id !== worker.id ||
+        latest.message_id !== attempt.message_id
+      )
+        return false
+      return (
+        db
+          .query(
+            "UPDATE runner_plans SET state=lz_runner_transition('plan',state,'running'),reason=NULL,version=version+1 WHERE id=? AND state='blocked' AND reason=? AND version=? AND owner=?",
+          )
+          .run(planID, plan.reason, current.version, current.owner).changes === 1
+      )
+    })
+    if (changed)
+      this.store.record(planID, attempt.task_id, "WORKER_OBSERVATION_SETTLED", {
+        previousReason: plan.reason,
+        observation: "interrupted-turn-settled",
+        attemptID: attempt.id,
+        inputID,
+      })
+    return changed
+  }
+
+  /**
    * An interrupted worker resumes from its live state; nobody has to command it.
    * Bounded per attempt so a worker that keeps being interrupted surfaces in the hold. Each try
    * is recorded as attempted, then as resumed (admitted) or refused with the host's reason.
@@ -981,6 +1074,7 @@ export class AttemptAdvance {
     attemptID: string,
     session: HostSession,
     observation: WorkerObservationFence,
+    fence: number,
   ) {
     if (!this.autoResumeInterrupted) return
     const plan = this.store.plan(planID)
@@ -994,6 +1088,14 @@ export class AttemptAdvance {
     })
     if (prior >= 3 || !this.validArchitect(await this.host.session(plan.owner))) return
     const tried = { attemptID: attempt.id, messageID: attempt.message_id }
+    const inputID = session.turn?.inputID
+    if (await this.settleInterruptedCompletedTurn(planID, attempt.id, inputID, fence)) {
+      this.store.record(planID, attempt.task_id, "WORKER_AUTO_RESUMED", {
+        ...tried,
+        status: "already-settled",
+      })
+      return
+    }
     this.store.record(planID, attempt.task_id, "WORKER_AUTO_RESUME_ATTEMPTED", tried)
     let result: unknown
     try {
@@ -1009,6 +1111,13 @@ export class AttemptAdvance {
         plan.owner,
       )
     } catch (error) {
+      if (await this.settleInterruptedCompletedTurn(planID, attempt.id, inputID, fence)) {
+        this.store.record(planID, attempt.task_id, "WORKER_AUTO_RESUMED", {
+          ...tried,
+          status: "already-settled",
+        })
+        return
+      }
       // The host or the continuation checks refused: say so, with the reason, on the hold.
       const text = errorText(error).slice(0, 500) || "Resume was refused without a reason"
       this.store.record(planID, attempt.task_id, "WORKER_AUTO_RESUME_REFUSED", {

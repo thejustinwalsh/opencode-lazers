@@ -1328,21 +1328,26 @@ export function nativeHost(
       )
       const activeChildren = lineage.activeDescendants.length
       const pendingJobs = Math.max(before.pendingJobs, after.pendingJobs)
-      // `session.active()` can keep listing a session whose execution is gone
-      // (a hung turn that was interrupted). It is contradicted when nothing else
-      // holds the worker and its newest turn already completed.
-      const contradicted =
-        reportedActive &&
+      // `session.active()` can keep listing a session whose execution is gone. A completed
+      // assistant tail is not enough to call it interrupted: until OpenCode emits the idle
+      // marker, keep the worker active/unknown so an old busy timestamp cannot manufacture a
+      // terminal interruption. An explicit interrupted marker still settles the turn.
+      const canUseCompletedTail =
         !pendingInput &&
         pendingPermissions === 0 &&
         pendingForms === 0 &&
         !observationUnstable &&
-        runningShells === 0 &&
-        activeChildren === 0
+        (!reportedActive || (runningShells === 0 && activeChildren === 0))
+      const completedTail =
+        canUseCompletedTail && (detailed || (reportedActive && pendingJobs > 0))
           ? completedAssistantTail(
               detailed ? messages : await runNative(client, () => latestMessages(client, id)),
             )
           : false
+      const waitingForTerminalMarker = completedTail && terminalMarker === undefined
+      const contradicted =
+        reportedActive &&
+        ((!detailed && pendingJobs > 0) || (completedTail && !waitingForTerminalMarker))
       const active = reportedActive && !contradicted
       // The host ends an interrupted turn with an `interrupted` idle marker after the input; the
       // reply it cut off is completed (finish "error"), so the marker is the turn's own record.
@@ -1351,7 +1356,8 @@ export function nativeHost(
         !pendingInput &&
         !pendingInteraction &&
         !observationUnstable &&
-        (busyAt > idleAt || unfinishedAssistant || terminalMarker?.outcome === "interrupted")
+        (terminalMarker?.outcome === "interrupted" ||
+          (!completedTail && (busyAt > idleAt || unfinishedAssistant)))
       // Provider admission can fail before OpenCode creates an assistant message.
       const failedBeforeResponse =
         response === undefined &&

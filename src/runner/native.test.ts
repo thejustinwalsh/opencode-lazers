@@ -2408,7 +2408,7 @@ test("a step aborted by a location shutdown is not a completed turn while the se
   }
 })
 
-test("an active entry contradicted by a completed turn, empty inbox and no shells counts as idle", async () => {
+test("an active entry with a completed tail waits for the terminal idle marker", async () => {
   const messages = [
     { id: "msg_user", type: "user", text: "Implement it" },
     {
@@ -2425,11 +2425,46 @@ test("an active entry contradicted by a completed turn, empty inbox and no shell
     messages,
   })
   for (const options of [undefined, { messages: true }]) {
-    expect(await stale.host.session("ses_worker", options)).toMatchObject({
-      busy: false,
-      staleActive: { cause: "completed-turn" },
+    const observed = await stale.host.session("ses_worker", options)
+    expect(observed).toMatchObject({
+      busy: true,
+      outcome: undefined,
     })
+    if (options?.messages)
+      expect(observed).toMatchObject({ turn: { inputID: "msg_user", state: "completed" } })
   }
+
+  const settled = nativeLivenessFixture({
+    busy: DateTime.nowUnsafe(),
+    active: { ses_worker: { type: "running" } },
+    idle: DateTime.nowUnsafe(),
+    outcome: "succeeded",
+    messages: [
+      ...messages,
+      { id: "msg_idle", type: "idle", outcome: "succeeded", time: { created: 2 } },
+    ],
+  })
+  expect(await settled.host.session("ses_worker", { messages: true })).toMatchObject({
+    busy: false,
+    outcome: "succeeded",
+    staleActive: { cause: "completed-turn" },
+    turn: { inputID: "msg_user", state: "completed" },
+  })
+
+  const delayed = nativeLivenessFixture({
+    busy: DateTime.nowUnsafe(),
+    activeSnapshots: [{ ses_worker: { type: "running" } }, {}],
+    messages,
+  })
+  expect(await delayed.host.session("ses_worker", { messages: true })).toMatchObject({
+    busy: true,
+    outcome: undefined,
+  })
+  expect(await delayed.host.session("ses_worker", { messages: true })).toMatchObject({
+    busy: false,
+    outcome: "succeeded",
+    turn: { inputID: "msg_user", state: "completed" },
+  })
 
   const streaming = nativeLivenessFixture({
     busy: DateTime.nowUnsafe(),

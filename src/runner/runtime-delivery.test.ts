@@ -542,6 +542,47 @@ test("an interrupted worker resumes without an Architect command", async () => {
   expect(f.store.attempts(planID)[0]!.state).toBe("running")
 })
 
+test("a completed turn that races an interruption marker settles without a duplicate prompt", async () => {
+  const f = fixture({
+    autoResume: true,
+    delayed: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  const attempt = f.store.attempts(planID)[0]!
+  const worker = f.sessions.get(attempt.session_id)!
+  worker.busy = false
+  worker.outcome = "interrupted"
+  worker.turn = { inputID: attempt.message_id, state: "interrupted" }
+
+  const originalSession = f.host.session
+  let reads = 0
+  f.host.session = async (sessionID, options) => {
+    const current = await originalSession(sessionID, options)
+    if (sessionID !== attempt.session_id || !current) return current
+    reads++
+    if (reads <= 2) return current
+    return {
+      ...current,
+      outcome: "succeeded",
+      turn: { inputID: attempt.message_id, state: "completed" },
+    }
+  }
+  await f.runtime.tick()
+
+  expect(f.store.plan(planID)?.state).toBe("running")
+  expect(transitions(f, planID, "WORKER_AUTO_RESUME_ATTEMPTED")).toHaveLength(0)
+  expect(f.store.latestTransition(planID, attempt.task_id, "WORKER_AUTO_RESUMED")).toMatchObject({
+    attemptID: attempt.id,
+    status: "already-settled",
+  })
+  expect(
+    f.store.latestTransition(planID, attempt.task_id, "WORKER_AUTO_RESUME_REFUSED"),
+  ).toBeUndefined()
+})
+
 // Live LZ-216: three "resumed" rows were recorded while every resume command was refused and the
 // error was lost. A refused resume says so, carries the host's reason to the hold, and stays bounded.
 test("a refused automatic resume is recorded as refused with its reason, never as resumed", async () => {
