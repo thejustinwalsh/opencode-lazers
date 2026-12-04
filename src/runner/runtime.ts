@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import { lifecycleTransition } from "./lifecycle-machines.ts"
 import {
   finishedSubmissionInput,
@@ -18,6 +19,13 @@ import {
   completionRole,
   type CompletionTool,
 } from "./task-completion.ts"
+import { finalizeCommit } from "./commit-handoff-finalize.ts"
+import {
+  type CommitHandoffRecord,
+  readCommitHandoff,
+  updateCommitHandoff,
+} from "./commit-handoff-store.ts"
+import { selectionStillCurrent } from "./commit-selection.ts"
 import { SelfEvaluationPacket } from "./completion-packet.ts"
 import { completionCallReply, recordCompletionReply } from "./completion-replay.ts"
 import {
@@ -380,6 +388,7 @@ export class TaskRuntime {
       startAuditorReport: (...args) => this.verificationReview.startAuditorReport(...args),
       verificationTimeoutDefaults: this.verificationTimeoutDefaults,
       activeProfile: () => activeProfile(this.store.repository, this.directory),
+      retainedDependencyInstaller: this.retainedDependencyInstaller,
     })
     this.effectReconciliation = new EffectReconciliation(this.core, {
       supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
@@ -901,9 +910,21 @@ export class TaskRuntime {
     if (policy.agent !== agent || policy.completionTool !== tool)
       throw new Error("Use the tool registered for the current assigned role")
     const staged = stagedCompletion(bound)
+    const commitHandoff = policy.commitHandoff === true
     const workSubmission = "summary" in result
-    const editedWork =
-      Boolean(staged && workSubmission && bound.artifact) &&
+    if (
+      !commitHandoff &&
+      workSubmission &&
+      (result.commitMessage !== undefined ||
+        result.commitPaths !== undefined ||
+        result.leaveUncommittedPaths !== undefined ||
+        result.stagingPolicy !== undefined)
+    )
+      throw new Error(
+        "This existing assignment uses its original completion contract. Commit intended changes before calling its completion tool.",
+      )
+    let editedWork =
+      Boolean(staged && !commitHandoff && workSubmission && bound.artifact) &&
       !(await artifactUnchanged(bound.workspace, bound.artifact!))
     // The worktree read can cross a native restart on the same assignment. Bind the call after it.
     const native = await this.host.completionInput?.(sessionID, assistantID)
@@ -919,6 +940,33 @@ export class TaskRuntime {
       inputID: native.inputID,
       assistantID,
       callID: nativeCallID,
+    }
+    const handoffKey = {
+      attemptID: bound.id,
+      assignmentID: bound.message_id,
+      inputID: native.inputID,
+    }
+    const sameSelection = (selection: CommitHandoffRecord) =>
+      selectionStillCurrent(bound.workspace, {
+        parent: selection.sourceHead,
+        commit: selection.selectedCommit,
+        commitPaths: selection.selectedPaths,
+        leaveUncommittedPaths: selection.excludedPaths,
+      })
+    // A worker may submit a correction directly after checks. Recover the selected
+    // input from the task, and never re-open a terminal judgment.
+    let editedHandoffID: string | undefined
+    if (commitHandoff && workSubmission) {
+      const prior = this.store.read((db) => {
+        const row = completionRow(db, bound, native.inputID)
+        return row?.route_state === "awaiting_packet"
+          ? readCommitHandoff(db, handoffKey)
+          : undefined
+      })
+      if (prior && !prior.terminalEvent) {
+        editedHandoffID = prior.handoffID
+        editedWork = !(await sameSelection(prior))
+      }
     }
     const trace = (event: RoutedCompletionEvent["type"], state: CompletionTransitionState) =>
       recordCompletionTransition(
@@ -953,7 +1001,11 @@ export class TaskRuntime {
         )
           row = completionRow(db, bound, native.inputID)
       }
-      if (staged && editedWork && row && ["awaiting_packet", "judging"].includes(row.route_state)) {
+      const canReopen = commitHandoff
+        ? row?.route_state === "awaiting_packet" &&
+          readCommitHandoff(db, handoffKey)?.handoffID === editedHandoffID
+        : row && ["awaiting_packet", "judging"].includes(row.route_state)
+      if (staged && editedWork && row && canReopen) {
         const next = advanceRoutedCompletion(row, { type: "WORK_EDITED" })
         trace("WORK_EDITED", next)
         db.query(
@@ -961,21 +1013,31 @@ export class TaskRuntime {
         ).run(next.routeState, bound.id, bound.message_id, native.inputID)
         row = completionRow(db, bound, native.inputID)
       }
-      if (staged && row && ["failed", "passed"].includes(row.route_state))
-        return {
-          kind: "reply",
-          reply: submissionReply(
-            row.route_state === "failed" && row.verdict
-              ? JSON.parse(row.verdict)
-              : (row.jev_feedback ?? undefined),
-            row,
-          ),
-        } as const
+      if (staged && row && ["failed", "passed"].includes(row.route_state)) {
+        const reply = submissionReply(
+          row.route_state === "failed" && row.verdict
+            ? JSON.parse(row.verdict)
+            : (row.jev_feedback ?? undefined),
+          row,
+        )
+        const sha =
+          commitHandoff &&
+          row.route_state === "passed" &&
+          readCommitHandoff(db, handoffKey)?.finalCommit
+        return { kind: "reply", reply: sha ? { ...reply, approvedCommit: sha } : reply } as const
+      }
       if (staged && row && ["awaiting_packet", "judging"].includes(row.route_state)) {
-        const packet = SelfEvaluationPacket.parse(result.selfEvaluation)
+        const selection = commitHandoff ? readCommitHandoff(db, handoffKey) : undefined
+        if (commitHandoff && !selection?.checkedCommit)
+          throw new Error("The task has no checked commit for self-evaluation")
+        // Recover a previously accepted packet across a lost Git acknowledgment.
+        const packet = SelfEvaluationPacket.parse(
+          selection?.terminalEvent && row.packet ? JSON.parse(row.packet) : result.selfEvaluation,
+        )
         if (
           row.route_state === "judging" &&
           row.call_id &&
+          !selection?.terminalEvent &&
           (row.call_id !== nativeCallID || row.assistant_id !== assistantID)
         )
           throw new Error("Another self-evaluation is being judged for this input")
@@ -998,6 +1060,7 @@ export class TaskRuntime {
         )
         return {
           kind: "packet",
+          selection,
           packet,
           work: JSON.parse(row.result ?? "{}"),
           checked: JSON.parse(row.verdict ?? "{}"),
@@ -1052,29 +1115,83 @@ export class TaskRuntime {
         signal,
       )
     const judge = async () => {
-      const changed = async () =>
-        !bound.artifact || !(await artifactUnchanged(bound.workspace, bound.artifact))
+      const selection = admitted.selection
+      const changed = async () => {
+        if (selection) return !(await sameSelection(selection))
+        return !bound.artifact || !(await artifactUnchanged(bound.workspace, bound.artifact))
+      }
       const finish = async (
         event: "WORK_EDITED" | "JEV_INTERRUPTED" | "JEV_ACCEPTED" | "JEV_REQUESTED_REVISION",
         feedback?: string,
         score?: number,
       ) => {
-        const live = await this.host.completionInput?.(sessionID, assistantID)
-        return this.store.atomic((db) => {
-          const replay = completionCallReply(db, key)
-          if (replay) return replay
+        const validate = (db: Database, liveInput: string | undefined) => {
           const current = completionAssignment(this.store, sessionID)
           const row = completionRow(db, bound, native.inputID)
           if (
-            live?.inputID !== key.inputID ||
+            liveInput !== key.inputID ||
             current?.id !== bound.id ||
             current.message_id !== bound.message_id ||
-            !row ||
-            row.route_state !== "judging" ||
+            row?.route_state !== "judging" ||
             row.call_id !== key.callID ||
             row.assistant_id !== assistantID
           )
             throw new Error("The judged packet no longer belongs to the active input")
+          return row
+        }
+        const observed = await this.host.completionInput?.(sessionID, assistantID)
+        let approvedCommit: string | undefined
+        if (selection) {
+          const intent = this.store.atomic((db) => {
+            const replay = completionCallReply(db, key)
+            if (replay) return { replay }
+            const row = validate(db, observed?.inputID)
+            const handoff = readCommitHandoff(db, handoffKey)
+            if (!handoff?.checkedCommit || handoff.handoffID !== selection.handoffID)
+              throw new Error("The checked candidate has changed")
+            if (handoff.terminalEvent) return { handoff }
+            if (event !== "JEV_ACCEPTED" && event !== "JEV_REQUESTED_REVISION") return
+            if (advanceRoutedCompletion(row, { type: event }).routeState !== "passed") return
+            // Commit the judgment before Git. Competing retries adopt the recorded decision.
+            return {
+              handoff: updateCommitHandoff(db, handoffKey, {
+                terminalEvent: event,
+                terminalFeedback: feedback ?? null,
+                terminalScore: score ?? null,
+              })!,
+            }
+          })
+          if (intent?.replay) return intent.replay
+          if (intent?.handoff) {
+            const decision = intent.handoff
+            event = decision.terminalEvent!
+            feedback = decision.terminalFeedback ?? undefined
+            score = decision.terminalScore ?? undefined
+            try {
+              const final = await finalizeCommit({
+                directory: bound.workspace,
+                handoffID: decision.handoffID,
+                sourceParent: decision.sourceHead,
+                checkedCommit: decision.checkedCommit!,
+                message: decision.commitMessage ?? "chore: apply scoped automatic fixes",
+              })
+              approvedCommit = final.commit
+            } catch (error) {
+              return {
+                status: "commit-pending",
+                feedback: errorText(error),
+                next: "The checked candidate and judgment are saved. Resolve the Git error and retry the completion tool.",
+              }
+            }
+          }
+        }
+        const live = approvedCommit
+          ? await this.host.completionInput?.(sessionID, assistantID)
+          : observed
+        return this.store.atomic((db) => {
+          const replay = completionCallReply(db, key)
+          if (replay) return replay
+          const row = validate(db, live?.inputID)
           const next = advanceRoutedCompletion(row, { type: event })
           trace(event, next)
           const edited = event === "WORK_EDITED"
@@ -1098,14 +1215,46 @@ export class TaskRuntime {
             bound.message_id,
             native.inputID,
           )
+          if (approvedCommit) {
+            const checked = admitted.checked
+            const verdict = {
+              ...checked,
+              checkedCommit: checked.artifact.commit,
+              artifact: { ...checked.artifact, commit: approvedCommit, identity: approvedCommit },
+              outcome: { ...checked.outcome, artifact: approvedCommit },
+            }
+            updateCommitHandoff(db, handoffKey, { finalCommit: approvedCommit })
+            db.query(
+              "UPDATE runner_task_results SET verdict=? WHERE attempt_id=? AND assignment_id=? AND input_id=?",
+            ).run(JSON.stringify(verdict), bound.id, bound.message_id, native.inputID)
+            db.query("UPDATE runner_attempts SET artifact=? WHERE id=?").run(
+              approvedCommit,
+              bound.id,
+            )
+            db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+              approvedCommit,
+              bound.plan_id,
+              bound.task_id,
+            )
+          }
           const reply = submissionReply(feedback, {
             route_state: next.routeState,
             failure_count: next.failureCount,
             failure_limit: next.failureLimit,
           })
-          return recordCompletionReply(db, key, reply)
+          return recordCompletionReply(
+            db,
+            key,
+            approvedCommit ? { ...reply, approvedCommit } : reply,
+          )
         })
       }
+      if (selection?.terminalEvent)
+        return finish(
+          selection.terminalEvent,
+          selection.terminalFeedback ?? undefined,
+          selection.terminalScore ?? undefined,
+        )
       if (await changed())
         return finish(
           "WORK_EDITED",

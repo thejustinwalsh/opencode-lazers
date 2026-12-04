@@ -31,6 +31,7 @@ import { ensureCleanupRevisions } from "../observability/cleanup-revision.ts"
 import { ensureObservationRevision } from "../observability/source-revision.ts"
 import type { Database } from "bun:sqlite"
 import { installTaskPhases } from "./task-phase.ts"
+import { installCommitHandoffSchema } from "./commit-handoff-store.ts"
 import { ensureRoutedCompletionColumns } from "./routed-completion.ts"
 import { schemaModules } from "../database-schema.ts"
 import {
@@ -1203,6 +1204,7 @@ export class RunnerStore {
     `)
         installPlanWaitContext(db)
         ensureRoutedCompletionColumns(db)
+        installCommitHandoffSchema(db)
         const toolCallColumns = new Set(
           db
             .query<{ name: string }, []>("PRAGMA table_info(native_tool_calls)")

@@ -453,6 +453,7 @@ export class Dispatch {
         ? {
             completionTool: completionRole(selectedAgent).tool,
             inlineChecks: true,
+            commitHandoff: true,
             completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5,
           }
         : {}),

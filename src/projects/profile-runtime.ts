@@ -50,6 +50,26 @@ export function checkRunProfile(active: ActiveProfile): CheckRunProfile {
   }
 }
 
+/** Return the pinned profile shape used by an isolated or private candidate dependency setup. */
+export function retainedCheckProfile(
+  repository: Pick<TaskRepository, "read" | "atomic">,
+  projectDirectory: string,
+  workspace: string,
+  revisionID?: number,
+): RetainedCheckProfile | undefined {
+  const active =
+    revisionID === undefined
+      ? activeProfile(repository, projectDirectory)
+      : profileRevisionByID(repository, revisionID)
+  if (!active) return undefined
+  return {
+    revisionID: active.revisionID,
+    revision: active.revision,
+    profile: active.profile,
+    installs: runnableInstall(active, workspace),
+  }
+}
+
 /** Fix entries whose proof passed, in profile order. An unproven fix never runs unattended. */
 export function runnableFix(
   active: ActiveProfile,

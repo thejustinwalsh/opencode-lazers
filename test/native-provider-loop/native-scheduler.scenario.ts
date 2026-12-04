@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
-import { realpathSync } from "node:fs"
+import { realpathSync, rmSync } from "node:fs"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
 import {
@@ -25,6 +25,9 @@ const RECEIPT = "written by the scheduled native worker"
 const workerResult = {
   summary: implementationResult.summary,
   evidence: implementationResult.evidence,
+  commitMessage: implementationResult.commitMessage,
+  commitPaths: [RECEIPT_PATH],
+  leaveUncommittedPaths: [],
 }
 const workerPacket = {
   worked: "The requested receipt was written in the assigned worktree.",
@@ -186,6 +189,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       session_id: string
       message_id: string
       workspace: string
+      base_commit: string
       artifact: string | null
       state: string
     }>
@@ -195,6 +199,17 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       state: string
       receipt: string | null
       payload: string
+    }>
+    let handoffs: Array<{
+      input_id: string
+      source_head: string
+      selected_commit: string
+      checked_commit: string | null
+      final_commit: string | null
+      commit_message: string | null
+      selected_paths: string
+      excluded_paths: string
+      checked_workspace: string | null
     }>
     try {
       const before = database
@@ -269,6 +284,24 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           "SELECT task_id, state, reason FROM runner_nodes WHERE plan_id=? ORDER BY ordinal",
         )
         .all(planID)
+      handoffs = database
+        .query<
+          {
+            input_id: string
+            source_head: string
+            selected_commit: string
+            checked_commit: string | null
+            final_commit: string | null
+            commit_message: string | null
+            selected_paths: string
+            excluded_paths: string
+            checked_workspace: string | null
+          },
+          [string]
+        >(
+          "SELECT input_id,source_head,selected_commit,checked_commit,final_commit,commit_message,selected_paths,excluded_paths,checked_workspace FROM runner_commit_handoffs WHERE attempt_id=(SELECT id FROM runner_attempts WHERE plan_id=? LIMIT 1) ORDER BY rowid",
+        )
+        .all(planID)
       attempts = database
         .query<
           {
@@ -277,12 +310,13 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             session_id: string
             message_id: string
             workspace: string
+            base_commit: string
             artifact: string | null
             state: string
           },
           [string]
         >(
-          "SELECT id, task_id, session_id, message_id, workspace, artifact, state FROM runner_attempts WHERE plan_id=? ORDER BY started_at, number",
+          "SELECT id, task_id, session_id, message_id, workspace, base_commit, artifact, state FROM runner_attempts WHERE plan_id=? ORDER BY started_at, number",
         )
         .all(planID)
       effects = database
@@ -313,11 +347,34 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       workspace: fixture.provider.toolEffects[0]?.directory,
       state: "accepted",
     })
+    expect(handoffs).toHaveLength(2)
+    const handoff = handoffs.at(-1)
+    if (!handoff) throw new Error("The accepted route has no durable commit handoff")
+    const sourceWorkspace = attempts[0]?.workspace
+    const artifact = attempts[0]?.artifact
+    const checkedCommit = handoff.checked_commit
+    const checkedWorkspace = handoff.checked_workspace
+    if (typeof sourceWorkspace !== "string")
+      throw new Error("The accepted attempt has no workspace")
+    if (typeof artifact !== "string") throw new Error("The accepted attempt has no final commit")
+    if (typeof checkedCommit !== "string") throw new Error("The route has no checked commit")
+    if (typeof checkedWorkspace !== "string") throw new Error("The route has no checked workspace")
+    const selectedPaths = JSON.parse(handoff.selected_paths) as unknown
+    const excludedPaths = JSON.parse(handoff.excluded_paths) as unknown
+    expect(handoff).toMatchObject({
+      source_head: attempts[0]!.base_commit,
+      checked_commit: checkedCommit,
+      final_commit: artifact,
+      commit_message: "feat(test): write the native receipt",
+      checked_workspace: checkedWorkspace,
+    })
+    expect(selectedPaths).toEqual([RECEIPT_PATH])
+    expect(excludedPaths).toEqual([])
+    expect(handoff.checked_workspace).not.toBe(attempts[0]!.workspace)
     await assertNativeWorkerBinding(client, attempts[0]!, owner.projectID)
     expect((await client.session.get({ sessionID: worker })).title).toMatch(
       /^🛠️ .+-[0-9]+ · Fix receipt delivery$/,
     )
-    const artifact = attempts[0]?.artifact ?? ""
     expect(artifact).toMatch(/^[a-f0-9]{40,64}$/)
     expect(effects.some((effect) => effect.attempt_id === attempts[0]?.id)).toBe(true)
     expect(effects).toContainEqual(
@@ -328,17 +385,30 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       }),
     )
     const checked = effects.filter((effect) => effect.kind === "verify:receipt-content")
-    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0])
+    // The replacement input is a new explicit completion route. Its selected candidate is
+    // checked independently after the failed first candidate and the accepted first route.
+    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0, 0])
     const verification = checked.at(-1)
     expect(JSON.parse(verification?.receipt ?? "null")?.check).toMatchObject({
       id: "receipt-content",
       command: proposal.verification[0]!.command,
-      cwd: attempts[0]!.workspace,
-      artifact,
+      cwd: handoff.checked_workspace,
+      artifact: handoff.checked_commit,
       exitCode: 0,
       timedOut: false,
       processCleanup: { state: "settled" },
     })
+    const finalTreeRef = `${String(artifact)}^{tree}`
+    const checkedTreeRef = `${String(checkedCommit)}^{tree}`
+    expect((await $`git -C ${checkedWorkspace} rev-parse HEAD`).text().trim()).toBe(checkedCommit)
+    const [finalTree, checkedTree] = await Promise.all([
+      $`git -C ${fixture.root} rev-parse ${finalTreeRef}`.text(),
+      $`git -C ${fixture.root} rev-parse ${checkedTreeRef}`.text(),
+    ])
+    expect(finalTree.trim()).toBe(checkedTree.trim())
+    expect(
+      (await $`git -C ${fixture.root} show -s --format=%P ${String(artifact)}`.text()).trim(),
+    ).toBe(handoff.source_head)
     expect(fixture.provider.toolEffects).toHaveLength(2)
     expect(fixture.provider.toolEffects.at(-1)).toMatchObject({
       sessionID: worker,
@@ -431,10 +501,13 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       (project) => realpathSync(project.canonical) === realpathSync(fixture.root),
     )
     if (!nativeProject) throw new Error("The fixture root has no native OpenCode project record")
-    const workspace = attempts[0]!.workspace
     const nativeWorktrees = await client.worktree.list({ projectID: nativeProject.id })
-    expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: workspace }))
-    const workspaceStatus = await $`git -C ${workspace} status --porcelain`.text()
-    expect(workspaceStatus).toBe("")
+    expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: sourceWorkspace }))
+    const workspaceStatus = await $`git -C ${sourceWorkspace} status --porcelain`.text()
+    expect(workspaceStatus).toContain(`?? ${RECEIPT_PATH}`)
+    expect((await $`git -C ${checkedWorkspace} status --porcelain`).text()).toBe("")
+    // The source checkout intentionally retains the selected worker edit; reconcile only this
+    // scenario-owned disposable file after proving the isolated checked workspace is clean.
+    rmSync(`${sourceWorkspace}/${RECEIPT_PATH}`)
   })
 })

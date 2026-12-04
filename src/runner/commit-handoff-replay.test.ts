@@ -1,0 +1,142 @@
+import { expect, test } from "bun:test"
+import { git } from "./artifacts.ts"
+import {
+  drive,
+  fixture,
+  reopenRuntime,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "./runtime.fixture.ts"
+import { latestCommitHandoff } from "./commit-handoff-store.ts"
+
+useRuntimeFixtureCleanup()
+
+test("retries Git finalization after Jev without judging the packet twice", async () => {
+  const f = fixture({
+    shared: false,
+    delayed: true,
+    checkCommand: "test -f a.txt",
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  await drive(f.runtime, 2)
+
+  const attempt = f.store.attempts(f.receipt.planID)[0]!
+  f.completeWorker(attempt.session_id)
+  const inputID = f.sessions.get(attempt.session_id)?.turn?.inputID
+  if (!inputID) throw new Error("The fixture worker did not settle a native input")
+  f.host.completionInput = async () => ({
+    inputID: f.sessions.get(attempt.session_id)?.turn?.inputID ?? inputID,
+    restartInputs: [inputID],
+  })
+
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+      JSON.stringify({
+        ...JSON.parse(attempt.policy),
+        agent: "lazers-implementor",
+        completionTool: "lz-complete-implementation",
+        completionFailureLimit: 5,
+        inlineChecks: true,
+        commitHandoff: true,
+      }),
+      attempt.id,
+    )
+  })
+
+  const work = {
+    summary: "implemented a",
+    evidence: ["a.txt contains the requested implementation"],
+    commitPaths: ["a.txt"],
+    commitMessage: "feat(test): preserve accepted work",
+  }
+  const workPromise = f.runtime.submitTaskResult(
+    "lz-complete-implementation",
+    work,
+    attempt.session_id,
+    "lazers-implementor",
+    "assistant-1",
+    undefined,
+    "call-work",
+  )
+  await drive(f.runtime, 6)
+  const workReply = await workPromise
+  expect(workReply).toMatchObject({ status: "need-self-eval-packet" })
+
+  let judgeCalls = 0
+  f.runtime.setCompletionJevJudge(async () => {
+    judgeCalls++
+    return { accepted: true, score: 1, feedback: "accepted" }
+  })
+
+  // An invalid signing preference is a real finalization failure. The durable JEV decision must
+  // survive it, so the retry below can finish Git without charging Jev again.
+  const signing = git(attempt.workspace, ["config", "--get", "commit.gpgsign"])
+  git(attempt.workspace, ["config", "commit.gpgsign", "invalid"])
+  const packet = {
+    selfEvaluation: {
+      worked: "The requested file was implemented.",
+      wentWrong: "Nothing went wrong.",
+      struggled: "No obstacle remained.",
+      recommendations: "No follow-up is needed.",
+    },
+  }
+  const failed = await f.runtime.submitTaskResult(
+    "lz-complete-implementation",
+    packet,
+    attempt.session_id,
+    "lazers-implementor",
+    "assistant-1",
+    undefined,
+    "call-packet-1",
+  )
+  expect(failed).toMatchObject({ status: "commit-pending" })
+  expect(judgeCalls).toBe(1)
+
+  const reboundAttempt = f.store.attempt(attempt.id)!
+  const beforeRetry = f.store.read((db) =>
+    latestCommitHandoff(db, { attemptID: attempt.id, assignmentID: reboundAttempt.message_id }),
+  )
+  expect(beforeRetry?.terminalEvent).toBe("JEV_ACCEPTED")
+  expect(beforeRetry?.finalCommit).toBeNull()
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  reopened.runtime.setCompletionJevJudge(async () => {
+    judgeCalls++
+    throw new Error("A saved terminal judgment must not run Jev again")
+  })
+  git(attempt.workspace, ["config", "commit.gpgsign", signing])
+  const passed = await reopened.runtime.submitTaskResult(
+    "lz-complete-implementation",
+    packet,
+    attempt.session_id,
+    "lazers-implementor",
+    "assistant-1",
+    undefined,
+    "call-packet-2",
+  )
+  if (
+    !passed ||
+    typeof passed !== "object" ||
+    !("approvedCommit" in passed) ||
+    typeof passed.approvedCommit !== "string"
+  )
+    throw new Error(`Missing approved commit in ${JSON.stringify(passed)}`)
+  expect(passed).toMatchObject({ status: "passed" })
+  const { approvedCommit } = passed
+  expect(judgeCalls).toBe(1)
+
+  const liveAttempt = reopened.store.attempt(attempt.id)!
+  const handoff = reopened.store.read((db) =>
+    latestCommitHandoff(db, { attemptID: attempt.id, assignmentID: liveAttempt.message_id }),
+  )
+  expect(handoff?.finalCommit).toBe(approvedCommit)
+  const ref = `refs/lazers/runner/${Buffer.from(handoff!.handoffID, "utf8").toString("hex")}/final`
+  expect(git(attempt.workspace, ["rev-parse", "--verify", `${ref}^{commit}`])).toBe(approvedCommit)
+  expect(
+    git(attempt.workspace, ["for-each-ref", "--format=%(refname)", "refs/lazers/runner"])
+      .split("\n")
+      .filter(Boolean),
+  ).toEqual([ref])
+})

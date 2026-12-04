@@ -1,5 +1,6 @@
 import { checkEnvironment } from "../checks.ts"
 import type { ProfileIdentity } from "../artifacts.ts"
+import { gitAsync } from "../artifacts.ts"
 import type { ProjectProfile } from "../../projects/profile.ts"
 import { toolchainFacts } from "../../projects/toolchains.ts"
 import type { EffectiveInstall } from "../../projects/toolchains.ts"
@@ -33,7 +34,10 @@ import type {
   RetainedProcedurePlan,
   RetainedProcedureResourceIdentity,
 } from "./procedure.ts"
-import { installProfileDependencies } from "./profile-dependency-install.ts"
+import {
+  installProfileDependencies,
+  runProvenProfileInstalls,
+} from "./profile-dependency-install.ts"
 
 export type RetainedCheckContext = {
   schemaVersion: 1
@@ -457,6 +461,116 @@ export async function runProfileInstall(input: {
     describeFailure: (code) =>
       `Candidate dependency setup failed: ${text} exited with code ${code}`,
   })
+}
+
+/**
+ * Prepare dependencies in a private native candidate checkout.
+ *
+ * This deliberately does not reuse a project's existing node_modules tree. A candidate may only
+ * install from its committed manifest/lockfile, and the returned cleanup owns the resulting
+ * untracked directory. Retained verification uses the fuller resource-isolated context below;
+ * this smaller helper is for the already-private candidate checkout used by commit handoff.
+ */
+export async function prepareCandidateDependencies(input: {
+  candidateWorkspace: string
+  candidateArtifact: string
+  profile?: RetainedCheckProfile
+  dependencyInstaller?: RetainedDependencyInstaller
+  signal: AbortSignal
+  /** False for checks that do not declare a dependency/toolchain setup. */
+  required?: boolean
+}): Promise<{
+  environment: Record<string, string>
+  cleanup: () => Promise<void>
+}> {
+  const candidateWorkspace = realpathSync(input.candidateWorkspace)
+  const candidateManifest = candidatePackageManifest(candidateWorkspace)
+  const usesNodeModules =
+    !input.profile ||
+    input.profile.profile.toolchains.some(
+      (name) => toolchainFacts(name).dependencies === "node_modules",
+    )
+  const environment: Record<string, string> = {}
+  if (input.profile) {
+    environment.PATH =
+      checkEnvironment(undefined, input.profile.profile.toolchains).PATH ?? "/usr/bin:/bin"
+    for (const name of input.profile.profile.env) {
+      const value =
+        process.env[name] ??
+        input.profile.profile.toolchains
+          .map((toolchain) => toolchainFacts(toolchain).envDefaults[name]?.(homedir()))
+          .find((resolved) => resolved !== undefined)
+      if (value !== undefined) environment[name] = value
+    }
+  }
+  if (input.required === false)
+    return {
+      environment,
+      cleanup: async () => undefined,
+    }
+  if (candidateManifest)
+    assertCandidateDependencySetup(candidateWorkspace, input.candidateArtifact, candidateManifest)
+
+  const dependencyPath = join(candidateWorkspace, "node_modules")
+  const existing = lstatIfPresent(dependencyPath)
+  if (existing) {
+    if (!usesNodeModules)
+      return {
+        environment,
+        cleanup: async () => undefined,
+      }
+    if (existing.isSymbolicLink())
+      throw new Error("Candidate dependency setup cannot use a shared node_modules link")
+    const tracked = await gitAsync(candidateWorkspace, ["ls-files", "-z", "--", "node_modules"])
+    if (tracked) throw new Error("Candidate dependency setup cannot replace tracked node_modules")
+    await assertOwnedDependencyTree(dependencyPath)
+    return {
+      environment,
+      cleanup: async () => undefined,
+    }
+  }
+
+  let installed = false
+  try {
+    if (input.profile) {
+      await runProvenProfileInstalls({
+        profile: input.profile,
+        candidateWorkspace,
+        environment,
+        signal: input.signal,
+        install: input.dependencyInstaller ?? runProfileInstall,
+      })
+    } else if (candidateManifest && candidateDependencySpecs(candidateManifest).length > 0) {
+      await (input.dependencyInstaller ?? installCandidateDependencies)({
+        candidateWorkspace,
+        environment,
+        signal: input.signal,
+      })
+    }
+    if (lstatIfPresent(dependencyPath)) {
+      if (lstatSync(dependencyPath).isSymbolicLink())
+        throw new Error("Candidate dependency setup produced a shared node_modules link")
+      await assertOwnedDependencyTree(dependencyPath)
+      installed = true
+    }
+    return {
+      environment,
+      cleanup: async () => {
+        if (!installed) return
+        const info = lstatIfPresent(dependencyPath)
+        if (!info) return
+        if (info.isSymbolicLink())
+          throw new Error("Candidate dependency cleanup found a shared node_modules link")
+        const tracked = await gitAsync(candidateWorkspace, ["ls-files", "-z", "--", "node_modules"])
+        if (tracked) throw new Error("Candidate dependency cleanup found tracked node_modules")
+        await rm(dependencyPath, { recursive: true, force: false })
+      },
+    }
+  } catch (error) {
+    const info = lstatIfPresent(dependencyPath)
+    if (info && !info.isSymbolicLink()) await rm(dependencyPath, { recursive: true, force: false })
+    throw error
+  }
 }
 
 async function installCandidateDependencies(input: {

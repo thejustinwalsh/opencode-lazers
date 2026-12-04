@@ -15,15 +15,24 @@ import {
   type CompletionInvocation,
 } from "./completion-replay.ts"
 import { recordCompletionTransition, completionActorID } from "./completion-transition.ts"
+import { rebindCommitHandoff, updateCommitHandoff } from "./commit-handoff-store.ts"
 import { completionJevPrompt, type CompletionJevRole } from "./completion-jev.ts"
 import { SelfEvaluationPacket } from "./completion-packet.ts"
 
 const text = z.string().trim().min(1).max(2000)
 const evidence = z.array(text).min(1).max(12)
+const commitPath = z.string().min(1).max(1000)
 const workResult = z.strictObject({
   summary: text,
   selfEvaluation: z.union([text, SelfEvaluationPacket]).optional(),
   evidence,
+  /** The message used when the runtime commits the selected candidate. */
+  commitMessage: z.string().trim().min(1).max(2000).optional(),
+  /** Explicitly selected paths. Omitted paths must be accounted for separately. */
+  commitPaths: z.array(commitPath).max(2000).optional(),
+  /** Workspace paths intentionally retained for a later role. */
+  leaveUncommittedPaths: z.array(commitPath).max(2000).optional(),
+  stagingPolicy: z.literal("worktree").optional(),
 })
 const packetResult = z.strictObject({ selfEvaluation: SelfEvaluationPacket })
 const result = z.union([workResult, packetResult])
@@ -204,6 +213,13 @@ export function rebindCompletionRoute(
         AND route_state NOT IN ('passed','failed')`,
     )
     .run(assignmentID, inputID, attemptID, previousAssignmentID, previousInputID)
+  if (result.changes) {
+    rebindCommitHandoff(
+      db,
+      { attemptID, assignmentID: previousAssignmentID, inputID: previousInputID },
+      { attemptID, assignmentID, inputID },
+    )
+  }
   return result.changes > 0
 }
 
@@ -225,6 +241,14 @@ export function finishSubmissionChecks(
   const limit = stagedCompletion(attempt)
   const current = completionRow(db, attempt, input)
   const failure = typeof verdict === "string"
+  if (!failure && JSON.parse(attempt.policy).commitHandoff === true) {
+    const saved = updateCommitHandoff(
+      db,
+      { attemptID: attempt.id, assignmentID: attempt.message_id, inputID: input },
+      { checkedCommit: verdict.artifact.commit },
+    )
+    if (!saved) throw new Error("The checked task has no selected commit")
+  }
   const event = interrupted ? "CHECK_INTERRUPTED" : failure ? "CHECK_FAILED" : "CHECK_PASSED"
   const transition =
     limit && current ? advanceRoutedCompletion(current, { type: event }) : undefined

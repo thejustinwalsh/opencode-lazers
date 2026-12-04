@@ -92,7 +92,7 @@ test("only the owning Architect wakes for a settled review across a native resta
               name: EXECUTE_TOOL,
               id: "write-audit-evidence",
               input: {
-                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-audit"](${JSON.stringify({ summary: implementationResult.summary, evidence: implementationResult.evidence, findings: [] })});`,
+                code: `await tools[${JSON.stringify(WRITE_TOOL)}]({content:"reviewed"});return await tools["lz-complete-audit"](${JSON.stringify({ summary: implementationResult.summary, evidence: implementationResult.evidence, findings: [], commitMessage: implementationResult.commitMessage, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [] })});`,
               },
             }
           if (workerCalls === 2)

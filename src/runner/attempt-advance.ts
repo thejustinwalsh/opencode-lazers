@@ -1,7 +1,8 @@
 import type { VerificationCandidate } from "./verification-candidate.ts"
 import { taskPhaseAction } from "./lifecycle-machines.ts"
 import { attemptPhase, taskPhase } from "./task-phase.ts"
-import { artifactUnchanged } from "./artifacts.ts"
+import { artifactDrift, artifactUnchanged } from "./artifacts.ts"
+import { readCommitHandoff } from "./commit-handoff-store.ts"
 import {
   rejectCheckingSubmission,
   alreadyReminded,
@@ -782,14 +783,41 @@ export class AttemptAdvance {
     const task = this.store.repository.get(attempt.task_id)!
     if (attempt.state === "running") {
       const input = session.turn!.inputID!
+      const policy = JSON.parse(attempt.policy)
+      const commitHandoff = policy.commitHandoff === true
       const completion = this.store.read((db) => completionRow(db, attempt, input))
       const passed =
-        JSON.parse(attempt.policy).inlineChecks &&
+        policy.inlineChecks &&
         completion?.state === "submitted" &&
         (!stagedCompletion(attempt) || completion.route_state === "passed")
       const changed =
         passed &&
+        !commitHandoff &&
         (!attempt.artifact || !(await artifactUnchanged(attempt.workspace, attempt.artifact)))
+      const handoff =
+        passed && commitHandoff && attempt.artifact
+          ? this.store.read((db) =>
+              readCommitHandoff(db, {
+                attemptID: attempt.id,
+                assignmentID: attempt.message_id,
+                inputID: input,
+              }),
+            )
+          : undefined
+      let drift: Awaited<ReturnType<typeof artifactDrift>> | undefined
+      let driftError: string | undefined
+      if (handoff && attempt.artifact) {
+        try {
+          drift = await artifactDrift(
+            attempt.workspace,
+            attempt.artifact,
+            handoff.selectedPaths,
+            handoff.sourceHead,
+          )
+        } catch (error) {
+          driftError = errorText(error)
+        }
+      }
       const advance = this.store.fencedAtomic(this.owner, fence, (db) => {
         if (!this.workerObservationCurrent(observation)) return false
         if (changed)
@@ -815,7 +843,10 @@ export class AttemptAdvance {
         }
         const needsSubmission =
           staged &&
-          (changed || !pending || pending.input !== input || pending.row.route_state !== "passed")
+          ((!commitHandoff && changed) ||
+            !pending ||
+            pending.input !== input ||
+            pending.row.route_state !== "passed")
         if (
           tool &&
           (needsSubmission ||
@@ -852,9 +883,24 @@ export class AttemptAdvance {
         db.query(
           "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying') WHERE id=?",
         ).run(attempt.id)
-        if (JSON.parse(attempt.policy).inlineChecks) {
+        if (policy.inlineChecks) {
           const verdict = completionRow(db, attempt, input)?.verdict
           if (!verdict) throw new Error("The settled result has no check verdict")
+          const source = {
+            attemptID: attempt.id,
+            workspace: attempt.workspace,
+            approvedArtifact: attempt.artifact,
+          }
+          if (driftError)
+            this.store.recordOnce(plan.id, attempt.task_id, "COMMITTED_WORKSPACE_DRIFT_UNKNOWN", {
+              ...source,
+              error: driftError,
+            })
+          else if (drift && (drift.paths.length || drift.headChanged))
+            this.store.recordOnce(plan.id, attempt.task_id, "COMMITTED_WORKSPACE_DRIFT", {
+              ...source,
+              ...drift,
+            })
           this.publishSettledSubmission(plan, attempt, JSON.parse(verdict), fence)
           return false
         }

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import {
   INDEPENDENT_RECEIPT_PATH,
   RECEIPT_PATH,
@@ -203,7 +203,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               id: "call-restart-native-write",
               input: readTaskCode(
                 taskID,
-                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { task, receipt, result };`,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: RECEIPT })}); const extra = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: "retained native work", file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ ...implementationResult, commitPaths: [RECEIPT_PATH], leaveUncommittedPaths: [INDEPENDENT_FILE] })}); return { task, receipt, extra, result };`,
               ),
             }
           if (count === 2) {
@@ -236,7 +236,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               id: "call-restart-independent-write",
               input: readTaskCode(
                 taskID,
-                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: INDEPENDENT_CONTENT, file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { task, receipt, result };`,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: INDEPENDENT_CONTENT, file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ ...implementationResult, commitPaths: [INDEPENDENT_FILE], leaveUncommittedPaths: [] })}); return { task, receipt, result };`,
               ),
             }
           if (count === 2)
@@ -355,7 +355,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     )
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === interruptedSession),
-    ).toHaveLength(1)
+    ).toHaveLength(2)
     const interruptedMessagesBeforeRestart = await client.message.list({
       sessionID: interruptedSession,
       limit: 100,
@@ -405,6 +405,9 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       base_commit: retainedAttempt.base_commit,
     })
     expect(readFileSync(`${retainedAttempt.workspace}/${RECEIPT_PATH}`, "utf8")).toBe(RECEIPT)
+    expect(readFileSync(`${retainedAttempt.workspace}/${INDEPENDENT_FILE}`, "utf8")).toBe(
+      "retained native work",
+    )
     await client.experimental.session.wait({ sessionID: interruptedSession })
 
     const acceptedPlan = await waitFor(() => {
@@ -414,6 +417,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     expect(acceptedPlan).toMatchObject({ state: "accepted", reason: null })
     const acceptedAttempt = attemptForTask(interruptedPlanID, interruptedTask)
     if (!acceptedAttempt) throw new Error("The resumed attempt disappeared before acceptance")
+    const acceptedArtifact = acceptedAttempt.artifact
+    const acceptedWorkspace = acceptedAttempt.workspace
     expect(acceptedAttempt).toMatchObject({
       id: retainedAttempt.id,
       task_id: interruptedTask,
@@ -461,6 +466,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toBe(true)
     const independentAttempt = attemptForTask(independentPlanID, independentTask)
     if (!independentAttempt) throw new Error("The independent attempt disappeared")
+    const independentArtifact = independentAttempt.artifact
+    const independentWorkspace = independentAttempt.workspace
     await assertNativeWorkerBinding(client, independentAttempt, owner.projectID)
     const independentEffects = effectsForPlan(independentPlanID)
     expect(independentEffects).toContainEqual(
@@ -480,7 +487,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
 
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === interruptedSession),
-    ).toHaveLength(1)
+    ).toHaveLength(2)
     expect(
       fixture.provider.toolEffects.filter((effect) => effect.sessionID === independentSession),
     ).toHaveLength(1)
@@ -535,15 +542,44 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toBe(true)
     expect(
       fixture.provider.toolExecutions.filter((execution) => execution.tool === WRITE_TOOL),
-    ).toHaveLength(2)
+    ).toHaveLength(3)
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])
 
-    for (const attempt of [acceptedAttempt, independentAttempt]) {
-      if (!attempt.artifact) throw new Error(`Accepted attempt ${attempt.id} has no artifact`)
-      const file = attempt.task_id === interruptedTask ? RECEIPT_PATH : INDEPENDENT_FILE
-      const expected = attempt.task_id === interruptedTask ? RECEIPT : INDEPENDENT_CONTENT
-      expect(await $`git -C ${fixture.root} show ${attempt.artifact}:${file}`.text()).toBe(expected)
+    if (!acceptedArtifact || !independentArtifact)
+      throw new Error("Accepted attempts have no recorded artifacts")
+    for (const check of [
+      {
+        artifact: acceptedArtifact,
+        workspace: acceptedWorkspace,
+        file: RECEIPT_PATH,
+        expected: RECEIPT,
+        baseCommit: acceptedAttempt.base_commit,
+      },
+      {
+        artifact: independentArtifact,
+        workspace: independentWorkspace,
+        file: INDEPENDENT_FILE,
+        expected: INDEPENDENT_CONTENT,
+        baseCommit: independentAttempt.base_commit,
+      },
+    ]) {
+      expect(
+        (await $`git -C ${check.workspace} show -s --format=%s ${check.artifact}`.text()).trim(),
+      ).toBe("feat(test): write the native receipt")
+      expect((await $`git -C ${check.workspace} rev-parse ${check.artifact}^`.text()).trim()).toBe(
+        check.baseCommit,
+      )
+      const pathspec = `${check.artifact}:${check.file}`
+      expect(await $`git -C ${fixture.root} show ${pathspec}`.text()).toBe(check.expected)
     }
+    const retainedPath = `${acceptedWorkspace}/${INDEPENDENT_FILE}`
+    expect(existsSync(retainedPath)).toBe(true)
+    rmSync(`${acceptedWorkspace}/${INDEPENDENT_FILE}`)
+    const retainedPathCheck =
+      await $`git -C ${acceptedWorkspace} ls-tree -r --name-only ${acceptedArtifact} ${INDEPENDENT_FILE}`.text()
+    expect(retainedPathCheck.trim()).toBe("")
+    expect(existsSync(`${independentWorkspace}/${INDEPENDENT_FILE}`)).toBe(true)
+    rmSync(`${independentWorkspace}/${INDEPENDENT_FILE}`)
   })
 })

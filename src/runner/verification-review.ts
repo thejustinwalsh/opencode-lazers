@@ -63,6 +63,7 @@ import { auditIsOff } from "../projects/profile-runtime.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { VerificationReviewBasisError } from "./verification-review-basis-error.ts"
 import { verificationReviewHead } from "./verification-target.ts"
+import { verificationWorkspace as resolveVerificationWorkspace } from "./verification-workspace.ts"
 
 /** What `VerificationReview` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type VerificationReviewDeps = {
@@ -154,6 +155,10 @@ export class VerificationReview {
     return this.core.owner
   }
 
+  private verificationWorkspace(attempt: AttemptRow): string {
+    return resolveVerificationWorkspace(this.store, attempt)
+  }
+
   private get host() {
     return this.core.host
   }
@@ -213,7 +218,7 @@ export class VerificationReview {
     this.store.fenced(this.owner, fence, () => {
       this.store.record(plan.id, attempt.task_id, "SCOPE_DECISION_REQUIRED", {
         attemptID: attempt.id,
-        workspace: attempt.workspace,
+        workspace: this.verificationWorkspace(attempt),
         baseCommit: attempt.base_commit,
         kind: "protected",
         paths: error.paths,
@@ -322,7 +327,11 @@ export class VerificationReview {
     }
     artifact = await this.captureAutomaticFixes(plan, attempt, artifact, fence, verificationCurrent)
     if (!artifact) return
-    const missing = await this.missingEvidence(attempt.workspace, proposal.acceptance, receipts)
+    const missing = await this.missingEvidence(
+      this.verificationWorkspace(attempt),
+      proposal.acceptance,
+      receipts,
+    )
     if (missing.length) {
       if (inline) {
         reject(`Required evidence missing: ${missing.join(", ")}`)
@@ -420,7 +429,8 @@ export class VerificationReview {
     const key = `${attempt.id}:${artifact.commit}:${base}:${fingerprint(model)}`
     const cached = this.scopeReports.get(key)
     if (cached) return cached
-    const changes = await collectScopeChanges(attempt.workspace, base, artifact.commit)
+    const workspace = this.verificationWorkspace(attempt)
+    const changes = await collectScopeChanges(workspace, base, artifact.commit)
     const classified = classifyChanges(changes, model)
     const violations = classified.filter((change) => change.class === "protected")
     if (violations.length) throw new ArtifactScopeViolation(violations.map((change) => change.path))
@@ -432,7 +442,7 @@ export class VerificationReview {
       amendmentReasons: this.store
         .activityEvents(plan.id, attempt.task_id, { events: ["SCOPE_AMENDED"] })
         .map((event) => String(JSON.parse(event.payload).reason ?? "")),
-      warnings: await sizeWarnings(attempt.workspace, base, artifact.commit, changes),
+      warnings: await sizeWarnings(workspace, base, artifact.commit, changes),
     })
     if (this.scopeReports.size >= 64) this.scopeReports.clear()
     this.scopeReports.set(key, report)
@@ -453,7 +463,12 @@ export class VerificationReview {
     if (chain === attempt.base_commit) return artifact.scopeBase
     try {
       const reviewedHead = await verificationReviewHead(this.core, attempt.plan_id, attempt)
-      return await reviewedScopeBase(attempt.workspace, chain, artifact.commit, reviewedHead)
+      return await reviewedScopeBase(
+        this.verificationWorkspace(attempt),
+        chain,
+        artifact.commit,
+        reviewedHead,
+      )
     } catch (error) {
       if (error instanceof VerificationReviewBasisError) throw error
       return chain
@@ -507,7 +522,7 @@ export class VerificationReview {
     this.store.fenced(this.owner, fence, () => {
       this.store.recordOnce(plan.id, attempt.task_id, "SCOPE_DECISION_REQUIRED", {
         attemptID: attempt.id,
-        workspace: attempt.workspace,
+        workspace: this.verificationWorkspace(attempt),
         baseCommit: attempt.base_commit,
         kind: "divergence",
         paths: report.divergences.map((item) => item.path),
@@ -550,7 +565,7 @@ export class VerificationReview {
         return (
           payload.artifact === artifact.commit &&
           payload.identity === artifact.identity &&
-          payload.workspace === attempt.workspace &&
+          payload.workspace === this.verificationWorkspace(attempt) &&
           (payload.repairID ?? undefined) === repairID &&
           (e.state === "completed" || (payload.verificationEpoch ?? 0) === verificationEpoch)
         )
@@ -575,7 +590,7 @@ export class VerificationReview {
       FALLOW_EFFECT_KIND,
       {
         check: { id: FALLOW_CHECK_ID, command: FALLOW_CHECK_COMMAND },
-        workspace: attempt.workspace,
+        workspace: this.verificationWorkspace(attempt),
         artifact: artifact.commit,
         identity: artifact.identity,
         receiptPath,
@@ -608,7 +623,7 @@ export class VerificationReview {
   ): Promise<RunnerCheckReceipt> {
     const startedAt = Date.now()
     const result = await this.fallowReviewRun({
-      workspace: attempt.workspace,
+      workspace: this.verificationWorkspace(attempt),
       baseCommit: this.taskChainBase(attempt),
       artifact: artifact.commit,
       repository: this.store.repository,
@@ -616,7 +631,7 @@ export class VerificationReview {
     }).catch((error: unknown) => unavailableFallowResult(errorText(error)))
     const receipt = fallowCheckReceipt({
       id: FALLOW_CHECK_ID,
-      workspace: attempt.workspace,
+      workspace: this.verificationWorkspace(attempt),
       artifact: artifact.commit,
       inputIdentity: artifact.identity,
       environmentIdentity: verificationEnvironmentIdentity(),
@@ -636,13 +651,15 @@ export class VerificationReview {
   startAuditorReport(attempt: AttemptRow, phase: "baseline" | "follow-up") {
     if (!this.fallowReviewEnabled || workerAgent(JSON.parse(attempt.policy).agent) !== "auditor")
       return
+    const workspace = this.verificationWorkspace(attempt)
+    if (!workspace) return
     const requestID = `runtime-${phase === "baseline" ? "baseline" : "follow-up"}:${attempt.id}`
     if (this.startedAuditorReports.has(requestID)) return
     this.startedAuditorReports.add(requestID)
     void this.auditorReportRun({
       requestID,
       phase,
-      workspace: attempt.workspace,
+      workspace,
       sessionID: attempt.session_id,
       repository: this.store.repository,
     }).catch(() => undefined)

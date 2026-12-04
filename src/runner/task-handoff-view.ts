@@ -74,6 +74,19 @@ function landingTarget(target: TaskHandoff["target"]) {
   return `Landing target ${target.branch} → ${target.baseBranch}${target.pullRequest ? ` · ${target.pullRequest.url}` : ""}`
 }
 
+function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
+  if (!target) return undefined
+  const drift = target.dirtyPaths.length
+    ? ` · unapproved edits: ${target.dirtyPaths.slice(0, 8).join(", ")}`
+    : ""
+  const base = target.driftUnknown
+    ? " · drift could not be observed"
+    : target.headChanged
+      ? " · source head advanced"
+      : ""
+  return `Workspace retained at handoff ${target.directory} · approved commit ${target.approvedArtifact}${base}${drift}`
+}
+
 /** The exact brief used by a subsequent role; it points back to the durable task read. */
 export function renderTaskHandoff(handoff: TaskHandoff): string {
   const { binding, acceptedResult, integrationReview, nextDuty } = handoff
@@ -86,6 +99,10 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
     landingTarget(handoff.target),
+    retainedWorkspace(handoff.retainedWorkspace),
+    handoff.acceptedResult?.artifact &&
+      handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&
+      `Approved commit ${handoff.acceptedResult.artifact}`,
     `Architect for decisions: ${binding.architectSessionID}`,
     `Task ${handoff.taskState} · plan ${handoff.planState}${handoff.reason ? " · " + handoff.reason : ""}`,
     handoff.lastFailure &&
@@ -113,6 +130,10 @@ export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
   return [
     `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`,
     landingTarget(handoff.target),
+    retainedWorkspace(handoff.retainedWorkspace),
+    handoff.acceptedResult?.artifact &&
+      handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&
+      `Approved commit ${handoff.acceptedResult.artifact}`,
   ]
     .filter(Boolean)
     .join("\n")

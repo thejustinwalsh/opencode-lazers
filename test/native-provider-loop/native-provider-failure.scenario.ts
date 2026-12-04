@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
-import { existsSync } from "node:fs"
+import { existsSync, rmSync } from "node:fs"
 import {
   INDEPENDENT_RECEIPT_PATH,
   WRITE_TOOL,
@@ -357,5 +357,9 @@ test("a terminal native provider failure stays failed while an independent eligi
     )
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])
+    const successfulWorkspace = successfulAttempts[0]?.workspace
+    if (!successfulWorkspace) throw new Error("The successful attempt has no workspace")
+    expect(existsSync(`${successfulWorkspace}/${INDEPENDENT_RECEIPT_PATH}`)).toBe(true)
+    rmSync(`${successfulWorkspace}/${INDEPENDENT_RECEIPT_PATH}`)
   })
 })

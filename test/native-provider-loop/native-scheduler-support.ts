@@ -172,6 +172,7 @@ export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
 export const implementationResult = {
   summary: "Wrote the scoped receipt",
   evidence: ["Observed the write tool confirmation in the assigned worktree"],
+  commitMessage: "feat(test): write the native receipt",
 }
 export const implementationPacket = {
   worked: "The requested receipt was written in the assigned worktree.",
@@ -182,8 +183,17 @@ export const implementationPacket = {
 
 /** The worker writes, then submits its own result in the same native Code Mode call. */
 export function writeAndReport(tool: string, input: unknown) {
+  const file =
+    input && typeof input === "object" && "file" in input && typeof input.file === "string"
+      ? input.file
+      : undefined
+  const result = {
+    ...implementationResult,
+    commitPaths: file ? [file] : [],
+    leaveUncommittedPaths: [],
+  }
   return {
-    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { receipt, result };`,
+    code: `const receipt = await tools[${JSON.stringify(tool)}](${JSON.stringify(input)}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(result)}); return { receipt, result };`,
   }
 }
 

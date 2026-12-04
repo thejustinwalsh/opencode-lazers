@@ -55,8 +55,8 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   runner: {
-    // 32: persist staged completion phase, failure counter, packet and Jev disposition.
-    generation: 32,
+    // 33: keep the selected candidate and Git publication intent across native restarts.
+    generation: 33,
     source: "src/runner/store.ts",
     tables: [
       "runner_architect_journal_revisions",
@@ -65,6 +65,7 @@ export const schemaModules = {
       "runner_task_phases",
       "runner_task_results",
       "runner_completion_replies",
+      "runner_commit_handoffs",
       "runner_task_phase_returns",
       "runner_phase_upgrade_reviews",
       "runner_dispatch_resets",

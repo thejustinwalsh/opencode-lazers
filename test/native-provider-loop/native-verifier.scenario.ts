@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { rmSync } from "node:fs"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { WRITE_TOOL } from "./native-host.fixture.ts"
 import {
@@ -22,6 +23,9 @@ const verifierResult = {
   summary: "Verified the scoped receipt in the assigned worktree",
   evidence: ["Observed the registered receipt tool confirmation"],
   observations: ["The running product exposed the expected receipt content"],
+  commitMessage: "feat(test): verify the native receipt",
+  commitPaths: [RECEIPT_PATH],
+  leaveUncommittedPaths: [],
 }
 const verifierPacket = {
   worked: "The assigned behavior matched the task contract.",
@@ -125,6 +129,7 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
       strict: true,
     })
     let verifierSessionID: string
+    let verifierWorkspace: string | undefined
     try {
       verifierSessionID = await waitFor(
         () =>
@@ -186,6 +191,9 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
         session_id: verifierSessionID,
         state: "accepted",
       })
+      verifierWorkspace = database
+        .query<{ workspace: string }, [string]>("SELECT workspace FROM runner_attempts WHERE id=?")
+        .get(attempt.id)?.workspace
       expect(JSON.parse(attempt!.policy).agent).toBe("lazers-verifier")
       expect(database.query("SELECT state FROM runner_nodes WHERE plan_id=?").get(planID)).toEqual({
         state: "accepted",
@@ -237,5 +245,8 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
     ).toHaveLength(2)
     expect(fixture.provider.unclassifiedRequests).toEqual([])
     expect(fixture.provider.unscriptedRequests).toEqual([])
+    if (!verifierWorkspace) throw new Error("The accepted verifier attempt has no workspace")
+    expect(await Bun.file(`${verifierWorkspace}/${RECEIPT_PATH}`).exists()).toBe(true)
+    rmSync(`${verifierWorkspace}/${RECEIPT_PATH}`)
   })
 })

@@ -36,6 +36,8 @@ The runtime keeps versioned task specifications and plan dependency edges. Rejec
 
 The staged Implementor and Auditor end tools return the next action for their current route. Mechanical success requests a separate authored packet. A passing Jev review ends the turn. A mechanical failure and a Jev request for revision increment the same durable count. The limit fails the route only at a mechanical gate. Reaching it during Jev retains the packet and concerns. Release the outcome after the terminal submitting native input and its background work settle. An Auditor can pass its turn by establishing a blocking finding. Continue to address the resulting decision to its bound Architect. [Task flow and transition table](../../design/phase-execution-delivery.md#routed-completion-state-machine)
 
+On newly dispatched worker routes the work submission identifies each dirty path to commit or retain. The runtime checks the selected tree in its own native worktree. When Jev finishes, the tool returns the approved Git SHA. A clean submission reuses its commit. A Git or signing failure preserves the checked tree and judgment for retry. The succeeding role receives the approved commit and the location of any later edits observed at settlement. Assignments already in flight retain their original completion policy.
+
 ## Runtime authority
 
 Each runner task has one current execution assignment in SQLite. Compact plan inspection exposes its phase, operation and native session. Admission and phase changes commit together. A worker moves through assignment, implementation and runtime checks. Retained verification, descendant adoption and combined checks must acquire their participating tasks before running work. A runtime check needs no agent session.

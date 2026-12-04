@@ -519,6 +519,10 @@ export class WorkerPreparation {
         } else if (policy.completionTool) {
           completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
         }
+        if (policy.commitHandoff && !resumed) {
+          completionInstructions +=
+            " For dirty work, name commitPaths to include, leaveUncommittedPaths to keep separately and a Conventional Commit commitMessage. A clean committed candidate needs no commit message."
+        }
         // Prompt admission is intentionally repeated after all prompt construction. Gambits,
         // scope preparation and native placement can yield while cancellation, reassignment or a
         // competing task changes the durable assignment. Never send text for that old binding.

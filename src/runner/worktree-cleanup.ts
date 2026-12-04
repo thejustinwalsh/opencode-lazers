@@ -5,7 +5,12 @@ import { resolve } from "node:path"
 import { fingerprint } from "../identity.ts"
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import { cleanupRevisionStamp } from "../observability/cleanup-revision.ts"
-import { gitAsync, registeredWorktreePaths } from "./artifacts.ts"
+import {
+  artifactDrift,
+  gitAsync,
+  registeredWorktreePaths,
+  worktreeDirtyPaths,
+} from "./artifacts.ts"
 import { planIs } from "./identity-read.ts"
 import type { WorktreeLocationRetirement } from "./host.ts"
 import { containmentReason, headContained, proofForArtifact } from "./integration-proof.ts"
@@ -46,6 +51,7 @@ import { revalidateHeldAdoptionAfterNativeObservation } from "./cleanup/held-ado
 import { assignTaskPhase, releaseTaskPhase, taskPhase } from "./task-phase.ts"
 import { supersededReviewMaintenance } from "./cleanup/review-maintenance.ts"
 import { IntegrationReviewStore } from "./integration-review/store.ts"
+import { latestCommitHandoff } from "./commit-handoff-store.ts"
 import { retainIntegrationReviewHead } from "./integration/source-retention.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 
@@ -227,6 +233,31 @@ export class WorktreeCleanup {
     if (!attempts.length)
       throw new Error("Owned worktree has no matching attempt; preserve it for reconciliation")
     for (const attempt of attempts) {
+      const policy = JSON.parse(attempt.policy) as { commitHandoff?: unknown }
+      if (policy.commitHandoff === true && attempt.artifact) {
+        const handoff = this.runtime.store.read((db) =>
+          latestCommitHandoff(db, { attemptID: attempt.id, assignmentID: attempt.message_id }),
+        )
+        let drift
+        try {
+          drift = await artifactDrift(
+            workspace,
+            attempt.artifact,
+            handoff?.selectedPaths ?? [],
+            handoff?.sourceHead,
+          )
+        } catch (error) {
+          throw new LiveActivityBlockedError(
+            `Approved task workspace drift could not be observed; preserve it: ${errorText(error)}`,
+          )
+        }
+        // A retry after the path-only CAS below legitimately has HEAD at the approved artifact;
+        // that is not a source advance. Any other changed head or dirty path remains a blocker.
+        if (drift.paths.length || (drift.headChanged && drift.head !== attempt.artifact))
+          throw new LiveActivityBlockedError(
+            `Approved task workspace has unaccounted edits or advanced source; preserve it: ${drift.paths.slice(0, 20).join(", ")}`,
+          )
+      }
       const observed = await this.runtime.host.session(attempt.session_id, { messages: true })
       // RunnerHost null is authoritative native not-found: a missing worker has
       // nothing running, so it cannot keep its checkout forever.
@@ -763,6 +794,14 @@ export class WorktreeCleanup {
         }
       }
     }
+    if (cleanupCurrent()) {
+      const candidateBlockers = await this.removeCommitHandoffWorkspacesForPlan(
+        plan,
+        cleanupCurrent,
+      )
+      if (!cleanupCurrent()) return
+      for (const [workspace, reason] of candidateBlockers) blockers.set(workspace, reason)
+    }
     if (blockers.size) {
       this.recordCleanupHold(plan, fence, mode, blockers, waitingOnAuditor.size === blockers.size)
       return
@@ -854,8 +893,16 @@ export class WorktreeCleanup {
     const listedWorkspace = listed.some((entry) => resolve(entry) === target)
     const gitRegistered = (await this.gitWorktreePaths()).includes(target)
     if (listedWorkspace && existsSync(workspace)) {
-      if ((await this.verifyOwnedWorktreeRemovable(run, sourceEffect, target)) === "stop")
-        return "stop"
+      try {
+        if ((await this.verifyOwnedWorktreeRemovable(run, sourceEffect, target)) === "stop")
+          return "stop"
+      } catch (error) {
+        // A commit-bound candidate no longer depends on the worker checkout. If the worker source
+        // must be retained for unapproved drift, retire the settled private candidate anyway; a
+        // blocked source must not orphan a completed check checkout. Candidate occupancy/activity
+        // remains recoverable and is deliberately ignored here.
+        throw error
+      }
       if (!run.cleanupCurrent()) return "stop"
       this.beginCleanup(run)
       await this.runtime.timed("cleanup:removeWorktree", () =>
@@ -871,11 +918,14 @@ export class WorktreeCleanup {
       if (this.abandonIfStale(run)) return "stop"
       // A restored checkout is no longer just an orphan registration. Prove it
       // clean and contained before asking the non-forced native strategy to remove it.
-      if (
-        existsSync(workspace) &&
-        (await this.verifyOwnedWorktreeRemovable(run, sourceEffect, target)) === "stop"
-      )
-        return "stop"
+      if (existsSync(workspace)) {
+        try {
+          if ((await this.verifyOwnedWorktreeRemovable(run, sourceEffect, target)) === "stop")
+            return "stop"
+        } catch (error) {
+          throw error
+        }
+      }
       if (!run.cleanupCurrent()) return "stop"
       this.beginCleanup(run)
       await this.runtime.timed("cleanup:removeWorktree", () =>
@@ -888,6 +938,151 @@ export class WorktreeCleanup {
     return this.confirmWorktreeRemoved(run, target)
   }
 
+  /**
+   * A commit-bound check has its own native checkout. It is deliberately not an attempt workspace,
+   * so the ordinary worker ownership proof cannot discover it. Remove it only after the owning
+   * attempt checkout has passed its normal quiescence proof. A dirty or active candidate remains
+   * recoverable and blocks removal.
+   */
+  private async removeCommitHandoffWorkspacesForPlan(
+    plan: PlanRow,
+    cleanupCurrent: () => boolean,
+  ): Promise<Map<string, string>> {
+    const blockers = new Map<string, string>()
+    const pageSize = 100
+    let afterHandoffRowID = 0
+    for (;;) {
+      const handoffs = this.runtime.store.read((db) =>
+        db
+          .query<
+            {
+              rowid: number
+              checked_workspace: string | null
+              retired_workspaces: string
+            },
+            [string, number, number]
+          >(
+            `SELECT h.rowid,h.checked_workspace,h.retired_workspaces
+             FROM runner_commit_handoffs h JOIN runner_attempts a ON a.id=h.attempt_id
+             WHERE a.plan_id=? AND h.rowid>?
+             ORDER BY h.rowid LIMIT ?`,
+          )
+          .all(plan.id, afterHandoffRowID, pageSize),
+      )
+      for (const handoff of handoffs) {
+        afterHandoffRowID = handoff.rowid
+        let retired: string[] = []
+        try {
+          const parsed: unknown = JSON.parse(handoff.retired_workspaces)
+          if (Array.isArray(parsed))
+            retired = parsed.filter((path): path is string => typeof path === "string")
+        } catch {
+          blockers.set(
+            handoff.checked_workspace ?? `commit-handoff:${handoff.rowid}`,
+            "Commit-bound candidate cleanup has invalid retired paths",
+          )
+          continue
+        }
+        // A requested leaf may belong to another native checkout after a naming collision.
+        // Only paths returned by the host belong to this handoff.
+        const candidates = [
+          ...new Set(
+            [handoff.checked_workspace, ...retired].filter((path): path is string => Boolean(path)),
+          ),
+        ]
+        for (const candidate of candidates) {
+          try {
+            let afterEffectRowID = 0
+            for (;;) {
+              const effects = this.runtime.store.read((db) =>
+                db
+                  .query<EffectRow & { cleanup_rowid: number }, [string, number, string, number]>(
+                    `SELECT e.rowid AS cleanup_rowid,e.id,e.plan_id,e.task_id,e.attempt_id,
+                        e.kind,e.state,e.payload,e.receipt,e.fence
+                 FROM runner_effects e
+                 WHERE e.plan_id=? AND e.rowid>? AND
+                   (e.kind LIKE 'verify:%' OR e.kind='mechanical-fix') AND
+                   json_extract(e.payload,'$.workspace')=?
+                 ORDER BY e.rowid LIMIT ?`,
+                  )
+                  .all(plan.id, afterEffectRowID, candidate, pageSize),
+              )
+              for (const effect of effects) {
+                afterEffectRowID = effect.cleanup_rowid
+                const activity = this.runtime.checkEffectActivity(effect)
+                const problem = activity ? checkSettlementProblem(activity) : undefined
+                if (problem)
+                  throw new LiveActivityBlockedError(
+                    `Commit-bound candidate check is not settled; preserve it: ${problem}`,
+                  )
+              }
+              if (effects.length < pageSize) break
+            }
+            const listed = await this.runtime.timed("cleanup:host.worktrees", () =>
+              this.runtime.host.worktrees(),
+            )
+            const nativeListed = listed.some((entry) => resolve(entry) === resolve(candidate))
+            if (!nativeListed && !existsSync(candidate)) continue
+            const observe = this.runtime.host.observeWorktreeActivity
+            if (!observe)
+              throw new LiveActivityBlockedError(
+                "Native worktree activity observation is unavailable; preserve the candidate",
+              )
+            let activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
+              observe.call(this.runtime.host, candidate),
+            )
+            if (activity.state === "unsettled")
+              throw new LiveActivityBlockedError(
+                `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
+              )
+            if (existsSync(candidate)) {
+              const status = await gitAsync(candidate, [
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+              ])
+              if (status)
+                throw new LiveActivityBlockedError(
+                  `Commit-bound candidate checkout is dirty; preserve it: ${status.slice(0, 1000)}`,
+                )
+            }
+            if (!cleanupCurrent()) break
+            // Re-observe immediately before removal: a shell can start after the first read.
+            activity = await this.runtime.timed("cleanup:observeCommitHandoffWorktree", () =>
+              observe.call(this.runtime.host, candidate),
+            )
+            if (activity.state === "unsettled")
+              throw new LiveActivityBlockedError(
+                `Commit-bound candidate has native activity; preserve it: ${activity.reason}`,
+              )
+            if (nativeListed)
+              await this.runtime.timed("cleanup:removeCommitHandoffWorktree", () =>
+                this.runtime.host.removeWorktree(candidate),
+              )
+            else if (this.runtime.host.retireWorktreeLocation) {
+              const retiredState = await this.runtime.timed(
+                "cleanup:retireCommitHandoffWorktree",
+                () => this.runtime.host.retireWorktreeLocation!(candidate),
+              )
+              if (
+                retiredState === "active-session" ||
+                retiredState === "current-location" ||
+                retiredState === "unavailable"
+              )
+                throw new LiveActivityBlockedError(
+                  `Commit-bound candidate location could not be retired (${retiredState}); preserve it`,
+                )
+            }
+          } catch (error) {
+            blockers.set(candidate, errorText(error))
+          }
+        }
+      }
+      if (handoffs.length < pageSize) break
+    }
+    return blockers
+  }
+
   /** Clean, merged, quiescent and still registered: the proofs a registered directory needs. */
   private async verifyOwnedWorktreeRemovable(
     run: WorktreeCleanupRun,
@@ -898,7 +1093,7 @@ export class WorktreeCleanup {
     const status = () =>
       this.runtime.timed("cleanup:git.status", () => gitAsync(workspace, ["status", "--porcelain"]))
     const quiescent = () => this.assertWorktreeQuiescentForRun(run, sourceEffect)
-    if (await status()) throw new Error(`Owned worktree is dirty; preserve ${workspace}`)
+    const initiallyDirty = await status()
     if (this.abandonIfStale(run)) return "stop"
     const head = await gitAsync(workspace, ["rev-parse", "HEAD"])
     await this.runtime.timed("cleanup:assertHeadMerged", () =>
@@ -911,6 +1106,11 @@ export class WorktreeCleanup {
         await this.runtime.timed("cleanup:assertArtifactIntegrated", () =>
           this.assertArtifactIntegrated(attempt),
         )
+    if (initiallyDirty) {
+      await quiescent()
+      if (!(await this.normalizeApprovedCommitBoundWorkspace(run, head)))
+        throw new Error(`Owned worktree is dirty; preserve ${workspace}`)
+    }
     await quiescent()
     if (this.abandonIfStale(run)) return "stop"
     await quiescent()
@@ -934,6 +1134,64 @@ export class WorktreeCleanup {
     // Make the exact worker and live-idle observation the last awaited proof
     // before the non-forced native removal call.
     return this.revalidateWorktreeBeforeRemoval(run, sourceEffect)
+  }
+
+  /**
+   * A commit-bound private worker checkout may still contain the exact selected bytes in its
+   * source tree. Once native activity is quiescent, move only the index and HEAD to the already
+   * approved tree so the native worktree can be retired without touching any worktree byte.
+   * Shared/canonical checkouts and any unrelated staged, tracked, or untracked path remain
+   * untouched and block cleanup.
+   */
+  private async normalizeApprovedCommitBoundWorkspace(
+    run: WorktreeCleanupRun,
+    sourceHead: string,
+  ): Promise<boolean> {
+    const { plan, workspace } = run
+    if (this.isCanonicalOrPlanHome(plan.id, workspace)) return false
+    const attempts = this.runtime.store
+      .attempts(plan.id)
+      .filter((attempt) => attempt.workspace === workspace && attempt.artifact)
+    if (attempts.length !== 1) return false
+    let normalized = false
+    for (const attempt of attempts) {
+      const policy = JSON.parse(attempt.policy) as { commitHandoff?: unknown }
+      if (policy.commitHandoff !== true || !attempt.artifact) return false
+      const handoff = this.runtime.store.read((db) =>
+        latestCommitHandoff(db, { attemptID: attempt.id, assignmentID: attempt.message_id }),
+      )
+      if (!handoff || handoff.sourceHead !== sourceHead || !handoff.selectedPaths.length)
+        return false
+      const drift = await artifactDrift(
+        workspace,
+        attempt.artifact,
+        handoff.selectedPaths,
+        handoff.sourceHead,
+      )
+      if (drift.headChanged || drift.paths.length) return false
+      const dirty = await worktreeDirtyPaths(workspace, sourceHead)
+      const selected = new Set(handoff.selectedPaths)
+      if (!dirty.length || dirty.some((path) => !selected.has(path))) return false
+      // Merge only the index, then CAS HEAD to the approved tree. This preserves every worktree
+      // byte, including an untracked selected file; native non-forced removal remains the final
+      // authority if a concurrent or unrelated edit is present.
+      const before = await gitAsync(workspace, ["rev-parse", "HEAD"])
+      if (before !== sourceHead) return false
+      // Merge the index only. This protects a staged value that differs from the approved
+      // worktree bytes; artifactDrift rejected that case above, so no real-index staging is
+      // needed and no worktree byte is written.
+      await gitAsync(workspace, ["read-tree", "-i", "-m", sourceHead, attempt.artifact])
+      if ((await gitAsync(workspace, ["rev-parse", "HEAD"])) !== before) return false
+      await gitAsync(workspace, ["update-ref", "HEAD", attempt.artifact, sourceHead])
+      const after = await gitAsync(workspace, ["rev-parse", "HEAD"])
+      if (
+        after !== attempt.artifact ||
+        (await worktreeDirtyPaths(workspace, attempt.artifact)).length
+      )
+        return false
+      normalized = true
+    }
+    return normalized
   }
 
   /** Native and Git both report the worktree gone: retire its location and complete the effect. */

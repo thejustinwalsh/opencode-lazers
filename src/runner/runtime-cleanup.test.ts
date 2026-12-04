@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { git } from "./artifacts.ts"
 import type { RunnerCheckReceipt } from "./artifacts.ts"
+import { snapshotSelectedCommit } from "./commit-selection.ts"
 import { fingerprint } from "../identity.ts"
 import type { HostSession } from "./host.ts"
 import {
@@ -17,6 +18,7 @@ import {
   runPlan,
   useRuntimeFixtureCleanup,
 } from "./runtime.fixture.ts"
+import { upsertCommitHandoff } from "./commit-handoff-store.ts"
 import { canonicalProjectWorktreePath } from "./workspace-location.ts"
 import { summarizeCheckReceipt } from "./runtime-helpers.ts"
 import {
@@ -28,6 +30,35 @@ import {
 useRuntimeFixtureCleanup()
 
 type RunnerFixture = ReturnType<typeof fixture>
+
+function recordCleanupCandidate(
+  f: RunnerFixture,
+  attempt: NonNullable<ReturnType<RunnerFixture["store"]["attempt"]>>,
+  artifact: string,
+  workspace: string,
+  overrides: Partial<Parameters<typeof upsertCommitHandoff>[1]> = {},
+) {
+  f.store.atomic((db) =>
+    upsertCommitHandoff(db, {
+      attemptID: attempt.id,
+      assignmentID: attempt.message_id,
+      inputID: attempt.message_id,
+      handoffID: attempt.id,
+      sourceHead: attempt.base_commit,
+      selectedCommit: artifact,
+      checkedCommit: artifact,
+      finalCommit: artifact,
+      commitMessage: "feat(test): retain candidate",
+      selectedPaths: ["a.txt"],
+      excludedPaths: [],
+      checkedWorkspace: workspace,
+      terminalEvent: "JEV_ACCEPTED",
+      terminalFeedback: null,
+      terminalScore: 1,
+      ...overrides,
+    }),
+  )
+}
 
 async function addGraphCandidate(f: RunnerFixture, planID: string, artifact: string, name: string) {
   const workspace = canonicalProjectWorktreePath(f.root, name)
@@ -272,6 +303,290 @@ test("integrated cleanup removes historical graph candidates from their own sett
       .filter((effect) => effect.kind.startsWith("graph-verify:"))
       .map((effect) => [effect.id, effect.state, effect.receipt]),
   ).toEqual(checksBefore)
+})
+
+test("integrated cleanup removes a commit-bound check checkout after the worker checkout", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  recordCleanupCandidate(f, attempt, artifact, candidate, {
+    finalCommit: null,
+    terminalEvent: null,
+    terminalScore: null,
+    selectedPaths: [],
+  })
+
+  const removed: string[] = []
+  const remove = f.host.removeWorktree
+  f.host.removeWorktree = async (workspace) => {
+    removed.push(workspace)
+    await remove(workspace)
+  }
+  await integrate("integrate-commit-bound-check")
+  await f.runtime.tick()
+
+  expect(removed).toContain(candidate)
+  expect(await f.host.worktrees()).not.toContain(candidate)
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+})
+
+test("integrated cleanup preserves a dirty commit-bound check checkout for reconciliation", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-dirty")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  writeFileSync(join(candidate, "unapproved-check-edit.txt"), "keep this\n")
+  recordCleanupCandidate(f, attempt, artifact, candidate, {
+    finalCommit: null,
+    terminalEvent: null,
+    terminalScore: null,
+    selectedPaths: [],
+  })
+
+  await integrate("integrate-commit-bound-check-dirty")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(await f.host.worktrees()).toContain(candidate)
+  expect(readFileSync(join(candidate, "unapproved-check-edit.txt"), "utf8")).toBe("keep this\n")
+})
+
+test("dirty worker source retention does not orphan a clean commit-bound check checkout", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-source-dirty")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  recordCleanupCandidate(f, attempt, artifact, candidate)
+  writeFileSync(join(attempt.workspace, "unapproved-source-edit.txt"), "preserve source\n")
+
+  await integrate("integrate-source-dirty-with-candidate")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(readFileSync(join(attempt.workspace, "unapproved-source-edit.txt"), "utf8")).toBe(
+    "preserve source\n",
+  )
+  expect(await f.host.worktrees()).not.toContain(candidate)
+})
+
+test("externally occupied candidate remains recoverable while dirty source is retained", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-occupied")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  recordCleanupCandidate(f, attempt, artifact, candidate)
+  writeFileSync(join(attempt.workspace, "unapproved-source-edit.txt"), "preserve source\n")
+  const nativeRemove = f.host.removeWorktree
+  f.host.removeWorktree = async (workspace) => {
+    if (workspace === candidate) throw new Error("candidate is externally occupied")
+    await nativeRemove(workspace)
+  }
+
+  await integrate("integrate-source-dirty-with-occupied-candidate")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(await f.host.worktrees()).toContain(candidate)
+  expect(readFileSync(join(attempt.workspace, "unapproved-source-edit.txt"), "utf8")).toBe(
+    "preserve source\n",
+  )
+})
+
+test("native candidate shell activity blocks candidate cleanup", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const candidate = canonicalProjectWorktreePath(f.root, "commit-bound-check-native-busy")
+  await f.host.worktree({ directory: candidate, base: artifact })
+  recordCleanupCandidate(f, attempt, artifact, candidate)
+  f.host.observeWorktreeActivity = async (workspace) =>
+    workspace === candidate
+      ? { state: "unsettled", reason: "native shell is still running" }
+      : { state: "settled" }
+
+  await integrate("integrate-native-busy-candidate")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("cleanup-blocked")
+  expect(await f.host.worktrees()).toContain(candidate)
+})
+
+test("retired collision-adjusted candidate paths are cleaned with the current candidate", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const artifact = plan.artifact!
+  const collision = canonicalProjectWorktreePath(f.root, "unrelated-native-checkout")
+  await f.host.worktree({ directory: collision, base: artifact })
+  const retired = canonicalProjectWorktreePath(f.root, "commit-bound-check-collision-2")
+  const current = canonicalProjectWorktreePath(f.root, "commit-bound-check-current")
+  await f.host.worktree({ directory: retired, base: artifact })
+  await f.host.worktree({ directory: current, base: artifact })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  recordCleanupCandidate(f, attempt, artifact, current, {
+    requestedWorkspace: collision,
+    retiredWorkspaces: [retired],
+  })
+
+  await integrate("integrate-retired-candidate")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).not.toContain(retired)
+  expect(await f.host.worktrees()).not.toContain(current)
+  expect(await f.host.worktrees()).toContain(collision)
+})
+
+test("shared task sources still clean their private candidate worktree", async () => {
+  const f = fixture({
+    commit: true,
+    shared: true,
+    taskFiles: [{ name: "a", path: "a.txt" }],
+  })
+  await runPlan(f)
+  await drive(f.runtime)
+  const plan = f.store.plan(f.receipt.planID)!
+  const attempt = f.store.attempts(plan.id)[0]!
+  git(f.root, ["merge", "--ff-only", plan.artifact!])
+  const candidate = canonicalProjectWorktreePath(f.root, "shared-source-candidate")
+  await f.host.worktree({ directory: candidate, base: plan.artifact! })
+  f.host.observeWorktreeActivity = async () => ({ state: "settled" })
+  recordCleanupCandidate(f, attempt, plan.artifact!, candidate)
+
+  await acceptIntegrationReview(f, { planID: plan.id })
+  await f.runtime.command(
+    {
+      requestID: "integrate-shared-source-candidate",
+      planID: plan.id,
+      action: "integrated",
+      artifact: plan.artifact!,
+      targetBranch: "main",
+      reason: "Merged reviewed artifact",
+    },
+    "owner",
+  )
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).not.toContain(candidate)
+  expect(await f.host.worktrees()).toContain(f.root)
+})
+
+test("integrated cleanup normalizes only approved source edits in a private worker checkout", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const workspace = attempt.workspace
+  const artifact = plan.artifact!
+  const approved = git(workspace, ["show", `${artifact}:a.txt`])
+
+  // Model the commit-bound source checkout: the runtime keeps its source head at admission while
+  // the selected bytes remain in the worktree for the native worker to observe.
+  git(workspace, ["reset", "--mixed", attempt.base_commit])
+  writeFileSync(join(workspace, "a.txt"), approved)
+  const policy = { ...JSON.parse(attempt.policy), commitHandoff: true }
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+      JSON.stringify(policy),
+      attempt.id,
+    )
+    upsertCommitHandoff(db, {
+      attemptID: attempt.id,
+      assignmentID: attempt.message_id,
+      inputID: attempt.message_id,
+      sourceHead: attempt.base_commit,
+      selectedCommit: artifact,
+      checkedCommit: artifact,
+      finalCommit: artifact,
+      commitMessage: "feat(test): retain the approved candidate",
+      selectedPaths: ["a.txt"],
+      excludedPaths: [],
+      checkedWorkspace: null,
+      handoffID: `cleanup-source:${attempt.id}`,
+      terminalEvent: "JEV_ACCEPTED",
+      terminalFeedback: null,
+      terminalScore: 1,
+    })
+  })
+
+  const removed: string[] = []
+  const remove = f.host.removeWorktree
+  f.host.removeWorktree = async (path) => {
+    removed.push(path)
+    await remove(path)
+  }
+  await integrate("integrate-approved-source")
+  await f.runtime.tick()
+
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(removed).toContain(workspace)
+  expect(await f.host.worktrees()).not.toContain(workspace)
+})
+
+test("integrated cleanup normalizes an approved selected untracked file without unlinking it", async () => {
+  const { f, plan, attempt, integrate } = await acceptedMergedFixture()
+  const workspace = attempt.workspace
+  const sourceHead = attempt.base_commit
+  git(workspace, ["reset", "--hard", sourceHead])
+  git(workspace, ["merge", "--no-commit", "--no-ff", plan.artifact!])
+  writeFileSync(join(workspace, "new-approved.txt"), "approved new file\n")
+  const selectedPaths = [
+    ...git(workspace, ["diff", "--name-only", sourceHead, plan.artifact!]).split("\n"),
+    "new-approved.txt",
+  ].filter(Boolean)
+  const selected = await snapshotSelectedCommit({
+    directory: workspace,
+    commitPaths: selectedPaths,
+    commitMessage: "feat(test): add approved new file",
+    parent: sourceHead,
+  })
+  git(f.root, ["reset", "--hard", sourceHead])
+  git(f.root, ["merge", "--ff-only", selected.commit])
+  plan.artifact = selected.commit
+  attempt.artifact = selected.commit
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_plans SET artifact=? WHERE id=?").run(selected.commit, plan.id)
+    db.query("UPDATE runner_attempts SET artifact=?,policy=? WHERE id=?").run(
+      selected.commit,
+      JSON.stringify({ ...JSON.parse(attempt.policy), commitHandoff: true }),
+      attempt.id,
+    )
+    db.query("UPDATE runner_nodes SET artifact=? WHERE plan_id=? AND task_id=?").run(
+      selected.commit,
+      plan.id,
+      attempt.task_id,
+    )
+    upsertCommitHandoff(db, {
+      attemptID: attempt.id,
+      assignmentID: attempt.message_id,
+      inputID: attempt.message_id,
+      sourceHead,
+      selectedCommit: selected.commit,
+      checkedCommit: selected.commit,
+      finalCommit: selected.commit,
+      commitMessage: "feat(test): retain the approved new file",
+      selectedPaths,
+      excludedPaths: [],
+      checkedWorkspace: null,
+      handoffID: `cleanup-new-source:${attempt.id}`,
+      terminalEvent: "JEV_ACCEPTED",
+      terminalFeedback: null,
+      terminalScore: 1,
+    })
+  })
+  const remove = f.host.removeWorktree
+  let statusAtRemoval = ""
+  f.host.removeWorktree = async (path) => {
+    statusAtRemoval = git(path, ["status", "--porcelain", "--untracked-files=all"])
+    await remove(path)
+  }
+
+  await integrate("integrate-approved-new-source")
+  await f.runtime.tick()
+
+  expect(statusAtRemoval).toBe("")
+  expect(f.store.plan(plan.id)?.state).toBe("integrated")
+  expect(await f.host.worktrees()).not.toContain(workspace)
 })
 
 test("integrated cleanup removes a receipt-less graph reservation across verification generations", async () => {

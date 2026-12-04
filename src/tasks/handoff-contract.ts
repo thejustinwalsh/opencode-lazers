@@ -32,6 +32,16 @@ export const TaskHandoffSchema = z.strictObject({
       pullRequest: CodeReviewIntegrationPullRequestSchema.nullable(),
     })
     .optional(),
+  retainedWorkspace: z
+    .strictObject({
+      directory: z.string().min(1),
+      approvedArtifact: z.string().min(1),
+      head: z.string().nullable(),
+      headChanged: z.boolean().optional(),
+      driftUnknown: z.boolean().optional(),
+      dirtyPaths: z.array(z.string()),
+    })
+    .optional(),
   taskState: z.string(),
   planState: z.string(),
   reason: z.string().max(600).nullable(),

@@ -261,6 +261,34 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
     : undefined
 }
 
+/** Surface retained edits even when the successor already has its own attempt and artifact. */
+function retainedWorkspaceForHandoff(db: Database, planID: string, taskID: string) {
+  const row = db
+    .query<{ payload: string; event: string }, [string, string]>(
+      `SELECT payload,event FROM runner_transitions
+       WHERE plan_id=? AND task_id=?
+         AND event IN ('COMMITTED_WORKSPACE_DRIFT','COMMITTED_WORKSPACE_DRIFT_UNKNOWN')
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(planID, taskID)
+  if (!row) return
+  const drift = JSON.parse(row.payload) as {
+    workspace: string
+    approvedArtifact: string
+    head?: string
+    headChanged?: boolean
+    paths?: string[]
+  }
+  return {
+    directory: drift.workspace,
+    approvedArtifact: drift.approvedArtifact,
+    head: drift.head ?? null,
+    headChanged: drift.headChanged,
+    ...(row.event === "COMMITTED_WORKSPACE_DRIFT_UNKNOWN" ? { driftUnknown: true } : {}),
+    dirtyPaths: drift.paths ?? [],
+  }
+}
+
 /** Read current phase authority plus accepted predecessor evidence for one task. */
 export function taskHandoff(
   db: Database,
@@ -348,6 +376,7 @@ export function taskHandoff(
     reviewID: review?.id,
     completion,
   }
+  const retainedWorkspace = retainedWorkspaceForHandoff(db, assignment.plan_id, input.taskID)
   const packet = SelfEvaluationPacket.safeParse(parsed(acceptedResultRow?.packet ?? null))
   const acceptedResult = acceptedAttempt
     ? {
@@ -380,6 +409,7 @@ export function taskHandoff(
   return TaskHandoffSchema.parse({
     binding,
     target: targetForHandoff(db, input.projectDirectory, input.taskID),
+    ...(retainedWorkspace ? { retainedWorkspace } : {}),
     taskState: placement.state,
     planState: placement.plan_state,
     reason: placement.reason?.slice(0, 600) ?? null,

@@ -20,6 +20,7 @@ import {
 import type { HostSession } from "../host.ts"
 import { IntegrationReviewStore } from "./store.ts"
 import { assertModelSwitchSession } from "../owned-model-switch.ts"
+import { upsertCommitHandoff } from "../commit-handoff-store.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -369,6 +370,22 @@ test("a review runs on ticks to its report, is readable everywhere, and holds cl
   expect(await f.host.worktrees()).toEqual([f.root])
 })
 
+test("an Auditor cannot report a passing review while its worktree is dirty", async () => {
+  const { f, plan } = await mergedCandidate()
+  const review = await stage(f, plan.id)
+  f.auditor.report = (report, input) => {
+    writeFileSync(join(input.directory, "uncommitted-auditor-note.txt"), "keep me\n")
+    return report
+  }
+
+  const result = await review.round("start")
+  expect(result.state).toBe("reported")
+  expect(result.completion).toBeNull()
+  expect(result.problems).toContain("The review worktree has uncommitted changes")
+  expect(existsSync(join(result.workspace!, "uncommitted-auditor-note.txt"))).toBe(true)
+  await expect(land(f, plan.id, plan.artifact!)).rejects.toThrow("No complete Auditor review")
+})
+
 test("a cleanup-blocked plan can explicitly land a second review without replacing its first receipt", async () => {
   const { f, plan, first, firstReceipt, receiptsAfterRetry } = await cleanupBlockedLanding()
   expect(first.current().state).toBe("landed")
@@ -553,6 +570,60 @@ test("an incomplete report is kept with its reasons and cannot land", async () =
     status: "report-complete",
   })
   expect(await land(f, plan.id, plan.artifact!)).toMatchObject({ status: "cleanup-requested" })
+})
+
+test("reuses a same-attempt checked receipt after commit handoff finalization", async () => {
+  const { f, plan } = await mergedCandidate({ combinedCheckCommand: "true" })
+  const task = f.tasks[0]!
+  const attempt = f.store.attempts(plan.id).find((row) => row.task_id === task.id)!
+  const candidate = f.store.nodes(plan.id).find((row) => row.task_id === task.id)!.artifact!
+  const effect = f.store
+    .effects(plan.id)
+    .find(
+      (row) =>
+        row.task_id === task.id && row.attempt_id === attempt.id && row.kind === "verify:content",
+    )
+  expect(effect?.receipt).toBeTruthy()
+  const tree = git(f.root, ["rev-parse", `${candidate}^{tree}`])
+  const checked = git(f.root, [
+    "commit-tree",
+    tree,
+    "-p",
+    f.base,
+    "-m",
+    "chore(test): prepare candidate",
+  ])
+  f.store.atomic((db) => {
+    upsertCommitHandoff(db, {
+      handoffID: crypto.randomUUID(),
+      attemptID: attempt.id,
+      assignmentID: attempt.message_id,
+      inputID: "integration-review-input",
+      sourceHead: f.base,
+      selectedCommit: checked,
+      checkedCommit: checked,
+      finalCommit: candidate,
+      commitMessage: "feat: preserve reviewed candidate",
+      excludedPaths: [],
+      checkedWorkspace: f.root,
+      terminalEvent: "JEV_ACCEPTED",
+      terminalFeedback: "accepted",
+      terminalScore: 1,
+    })
+    const payload = JSON.parse(effect!.payload) as Record<string, unknown>
+    payload.artifact = checked
+    const envelope = JSON.parse(effect!.receipt!) as { check: Record<string, unknown> }
+    envelope.check.artifact = checked
+    db.query("UPDATE runner_effects SET payload=?,receipt=? WHERE id=?").run(
+      JSON.stringify(payload),
+      JSON.stringify(envelope),
+      effect!.id,
+    )
+  })
+
+  const review = await stage(f, plan.id, { taskID: task.id })
+  const check = review.current().checks.find((row) => row.id === `task:${task.id}:content`)
+  expect(check?.runtimeReceipt).toMatchObject({ source: "task", runID: effect!.id })
 })
 
 test("a lost prompt response is observed by its ID, never sent twice", async () => {
