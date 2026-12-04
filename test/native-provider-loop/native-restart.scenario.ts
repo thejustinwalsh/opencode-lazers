@@ -576,6 +576,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     const retainedPath = `${acceptedWorkspace}/${INDEPENDENT_FILE}`
     expect(existsSync(retainedPath)).toBe(true)
     rmSync(`${acceptedWorkspace}/${INDEPENDENT_FILE}`)
+    expect(existsSync(`${acceptedWorkspace}/${RECEIPT_PATH}`)).toBe(true)
+    rmSync(`${acceptedWorkspace}/${RECEIPT_PATH}`)
     const retainedPathCheck =
       await $`git -C ${acceptedWorkspace} ls-tree -r --name-only ${acceptedArtifact} ${INDEPENDENT_FILE}`.text()
     expect(retainedPathCheck.trim()).toBe("")

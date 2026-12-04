@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { test, expect } from "bun:test"
 import { Database } from "bun:sqlite"
+import { existsSync, rmSync } from "node:fs"
 import { ArchitectContact } from "../../src/runner/architect-contact-rpc.ts"
 import { GLOBAL_SCOPE } from "../../src/projects/setting-schemas.ts"
 import { RECOVERY_STALE_MS } from "../../src/runner/recovery-bundle.ts"
@@ -437,6 +438,11 @@ test("only the owning Architect wakes for a settled review across a native resta
           (m) => m.type === "synthetic" && m.metadata?.lazersStatus === "integration-review",
         ),
       ).toHaveLength(1)
+      if (!workerSessionID) throw new Error("The native Auditor session was not recorded")
+      const workerSession = await client.session.get({ sessionID: workerSessionID })
+      const workerReceipt = `${workerSession.location.directory}/${RECEIPT_PATH}`
+      expect(existsSync(workerReceipt)).toBe(true)
+      rmSync(workerReceipt)
     } finally {
       correctedReport.settle(finished)
       auditorReport.settle(finished)
