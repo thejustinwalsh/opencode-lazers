@@ -13,6 +13,7 @@ import { nativeSessionRead } from "../host-sessions/native-read.ts"
 import { PLANNING_ROUTE_ID } from "./register.ts"
 import type { NativeInboxClient } from "../runner/native.ts"
 import { retainedNativeInputID } from "../runner/native-input.ts"
+import { gambitInputState, type GambitInputState } from "../gambits/native-input.ts"
 import { hostPage } from "../core/host-page.ts"
 
 export type PlanningNative = {
@@ -40,6 +41,8 @@ export type PlanningObservation =
       busyAt?: number
       idleAt?: number
       outcome?: "succeeded" | "failed" | "interrupted"
+      /** Exact native input state, when the host can inspect the inbox/job ledger. */
+      inputState?: GambitInputState
     }
 
 /**
@@ -67,7 +70,7 @@ export interface PlanningHost {
     text: string
     directory: string
   }): Promise<void>
-  observe(sessionID: string): Promise<PlanningObservation>
+  observe(sessionID: string, inputID?: string): Promise<PlanningObservation>
   /** The final assistant text of the last execution, with token counts summed over its steps. */
   reply(sessionID: string): Promise<PlanningReply | undefined>
   interrupt(sessionID: string): Promise<void>
@@ -128,16 +131,26 @@ export function planningHost(
         }),
       )
     },
-    async observe(sessionID) {
+    async observe(sessionID, inputID) {
       const observed = await read(sessionID)
       if (!observed.found) return { found: false }
       const { time, outcome } = observed.value
+      const inputState =
+        inputID && native
+          ? await native.connected((client) =>
+              gambitInputState(client, sessionID, inputID, async () => {
+                const page = await messages.message.list({ sessionID, limit: 200 })
+                return page.data.some((message) => message.id === inputID)
+              }),
+            )
+          : undefined
       return {
         found: true,
         updatedAt: DateTime.toEpochMillis(time.updated),
         ...(time.busy ? { busyAt: DateTime.toEpochMillis(time.busy) } : {}),
         ...(time.idle ? { idleAt: DateTime.toEpochMillis(time.idle) } : {}),
         ...(outcome ? { outcome } : {}),
+        ...(inputState ? { inputState } : {}),
       }
     },
     async reply(sessionID) {

@@ -470,6 +470,7 @@ async function serviceFixture(
     outcome?: "succeeded" | "failed"
     route?: typeof ROUTE | null
     parentStopsAfterAdmission?: boolean
+    completionFailureLimit?: number
   } = {},
 ) {
   const project = projectFixture()
@@ -508,6 +509,7 @@ async function serviceFixture(
     configuredRoute: async () => (options.route === undefined ? ROUTE : options.route),
     wake: () => undefined,
     now: () => NOW,
+    completionFailureLimit: options.completionFailureLimit,
   }
   return {
     ...project,
@@ -609,6 +611,76 @@ test("initialization is explicit, dispatches through native capacity, and stores
   ).toBe(true)
   expect(fixture.service.store.latestRun(PROJECT_KEY)?.state).toBe("cancelled")
   expect((await fixture.service.read()).reviewInterval).toBe("off")
+})
+
+test("Gambit Builder completion binds the native input and survives the packet reminder", async () => {
+  const fixture = await serviceFixture({ completionFailureLimit: 5 })
+  const initialized = await fixture.service.initialize({ sessionID: "parent" })
+  expect(initialized.ok).toBe(true)
+  await fixture.service.tick()
+  const run = fixture.service.store.latestRun(PROJECT_KEY)!
+  const child = fixture.host.child()!
+  const nativeReply = await fixture.host.host.reply(child.id)
+  const work = JSON.parse(nativeReply!.text) as unknown
+
+  await expect(
+    fixture.service.submitCompletion({
+      key: {
+        operationID: run.id,
+        inputID: run.messageID,
+        assistantID: "assistant-1",
+        callID: "call-1",
+      },
+      sessionID: "wrong-session",
+      submission: { work },
+      judge: async () => ({ accepted: true, score: 1 }),
+    }),
+  ).rejects.toThrow("outside its assigned role")
+
+  const workReply = await fixture.service.submitCompletion({
+    key: {
+      operationID: run.id,
+      inputID: run.messageID,
+      assistantID: "assistant-1",
+      callID: "call-1",
+    },
+    sessionID: child.id,
+    submission: { work },
+    judge: async () => ({ accepted: true, score: 1 }),
+  })
+  expect(workReply).toMatchObject({ status: "need-self-eval-packet" })
+
+  fixture.host.finish()
+  await fixture.service.dispose()
+  const restarted = fixture.newService()
+  await restarted.tick()
+  const rebound = restarted.store.run(run.id)!
+  expect(rebound.messageID).not.toBe(run.messageID)
+
+  const packetReply = await restarted.submitCompletion({
+    key: {
+      operationID: run.id,
+      inputID: rebound.messageID,
+      assistantID: "assistant-2",
+      callID: "call-2",
+    },
+    sessionID: child.id,
+    submission: {
+      selfEvaluation: {
+        worked: "Researched the observed package and submitted one candidate.",
+        wentWrong: "Nothing went wrong.",
+        struggled: "No obstacle.",
+        recommendations: "Keep the candidate tied to the observed import.",
+      },
+    },
+    judge: async () => ({ accepted: true, score: 1 }),
+  })
+  expect(packetReply).toMatchObject({ status: "passed" })
+
+  fixture.host.finish()
+  await restarted.tick()
+  expect(restarted.store.run(run.id)?.state).toBe("completed")
+  expect(restarted.store.runCandidateCount(run.id)).toBe(1)
 })
 
 test("missing Builder route and no live parent do not dispatch or invent a fallback", async () => {
@@ -913,6 +985,16 @@ test("the registered Builder uses only its configured model and read-only resear
   })
   expect(GAMBIT_BUILDER_PERMISSIONS).toContainEqual({
     action: "subagent",
+    resource: "*",
+    effect: "deny",
+  })
+  expect(GAMBIT_BUILDER_PERMISSIONS).toContainEqual({
+    action: "lz-complete-gambit-builder",
+    resource: "*",
+    effect: "allow",
+  })
+  expect(GAMBIT_BUILDER_PERMISSIONS).toContainEqual({
+    action: "lz-*",
     resource: "*",
     effect: "deny",
   })

@@ -1,3 +1,4 @@
+import { installRoleCompletions, roleFailureLimit } from "../runner/role-completion.ts"
 import { acquireScheduleOwner } from "../tasks/schedule/owner.ts"
 import { taskEventsProjection } from "../events/task-events-refresh.ts"
 import { startProjection } from "../projections/owner.ts"
@@ -180,6 +181,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     throw error
   }
   const runnerStore = new RunnerStore(repository)
+  installRoleCompletions(repository)
   built("runnerStore")
   // Backfills the Tasks projection of this project, then drains what stale copies queued and
   // retries parked refreshes; idle it holds a table subscription and no timer.
@@ -264,12 +266,8 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
-    completionFailureLimit: (agentID) => {
-      const limits = info.options.completionFailureLimits
-      if (!limits || typeof limits !== "object" || !Object.hasOwn(limits, agentID)) return 5
-      const limit: unknown = Reflect.get(limits, agentID)
-      return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : 5
-    },
+    completionFailureLimit: (agentID) =>
+      roleFailureLimit(info.options.completionFailureLimits, agentID),
     gambitRepairGuidance: (attempt, correction, evidence, signal) =>
       prepareRepairGambits(
         repository,
@@ -308,6 +306,10 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const gambitRoutes = agentRouteReader(repository)
   const gambits = new GambitService({
     repository,
+    completionFailureLimit: roleFailureLimit(
+      info.options.completionFailureLimits,
+      "gambit-builder",
+    ),
     capacity: runtime.delegatedAgentCapacity,
     host: createGambitHost(host, nativeRunnerHost.messages, nativeRunnerHost),
     projectID,

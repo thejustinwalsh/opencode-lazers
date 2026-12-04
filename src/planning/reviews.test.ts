@@ -16,6 +16,9 @@ import {
   type PlanningReviewsDeps,
 } from "./reviews.ts"
 import { PlanningStore } from "./store.ts"
+import { planningCompletionIsActive, validatePlanningCompletion } from "./reviews.ts"
+import { submitRoleCompletion } from "../runner/role-completion.ts"
+import { PLANNING_COMPLETION_TOOL } from "./register.ts"
 
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -74,6 +77,7 @@ function fixture(behavior: (agent: string, nth: number) => Behavior = () => "ok"
   const children = new Map<string, Child>()
   const created: string[] = []
   const interrupts: string[] = []
+  const prompts: { sessionID: string; messageID: string; text: string }[] = []
   const counts = new Map<string, number>()
   let finished = false
   const host: PlanningHost = {
@@ -90,6 +94,7 @@ function fixture(behavior: (agent: string, nth: number) => Behavior = () => "ok"
       const child = children.get(input.sessionID)!
       child.promptedAt = clock.t
       child.interrupted = false
+      prompts.push(input)
     },
     async observe(sessionID): Promise<PlanningObservation> {
       const child = children.get(sessionID)
@@ -132,6 +137,7 @@ function fixture(behavior: (agent: string, nth: number) => Behavior = () => "ok"
   const make = (
     notify: PlanningReviewsDeps["notify"] = async (sessionID, id, text) =>
       void notices.push({ sessionID, id, text }),
+    options: { completion?: boolean } = {},
   ) =>
     new PlanningReviews({
       scope: { databasePath: repository.path, projectDirectory: repository.projectDirectory },
@@ -147,6 +153,9 @@ function fixture(behavior: (agent: string, nth: number) => Behavior = () => "ok"
       }),
       notify,
       title: (agent, revision) => `${agent} r${revision}`,
+      ...(options.completion
+        ? { completion: { tool: () => PLANNING_COMPLETION_TOOL, failureLimit: () => 5 } }
+        : {}),
     })
   const draft = (scope: string) =>
     PlanningBody.parse({
@@ -191,6 +200,7 @@ function fixture(behavior: (agent: string, nth: number) => Behavior = () => "ok"
     append,
     notices,
     interrupts,
+    prompts,
     created,
     finish: () => (finished = true),
   }
@@ -539,6 +549,146 @@ test("agents that succeed settle the review with findings at the reviewed revisi
   expect(f.notices).toEqual([])
 })
 
+test("planning children must use the shared end tool and rebind a missing call", async () => {
+  const f = fixture()
+  const reviews = f.make(undefined, { completion: true })
+  const review = await f.start(reviews, "critic")
+  const run = f.store.runs(review.id)[0]!
+  await reviews.advance(review.id)
+  const rebound = f.store.run(run.id)!
+  expect(f.prompts).toHaveLength(2)
+  expect(f.prompts[1]!.text).toContain(PLANNING_COMPLETION_TOOL)
+  expect(rebound.promptMessageId).toBe(f.prompts[1]!.messageID)
+  expect(f.store.roleCompletion(run.id)).toMatchObject({
+    sessionID: run.sessionId,
+    inputID: f.prompts[1]!.messageID,
+    routeState: "awaiting_work",
+  })
+})
+
+test("pending planning input is not consumed and an unacknowledged reminder retries exactly", async () => {
+  const f = fixture()
+  const reviews = f.make(undefined, { completion: true })
+  const review = await f.start(reviews, "critic")
+  const run = f.store.runs(review.id)[0]!
+  const observe = f.host.observe
+  let inputState: "pending" | "missing" | "settled" = "pending"
+  f.host.observe = async (sessionID, inputID) => ({
+    ...(await observe(sessionID, inputID)),
+    inputState,
+  })
+  await reviews.advance(review.id)
+  expect(f.prompts).toHaveLength(1)
+  expect(f.store.run(run.id)?.state).toBe("running")
+
+  inputState = "missing"
+  const prompt = f.host.prompt
+  let loseReminder = true
+  f.host.prompt = async (input) => {
+    if (loseReminder) {
+      loseReminder = false
+      throw new Error("lost reminder acknowledgement")
+    }
+    await prompt(input)
+  }
+  await expect(reviews.advance(review.id)).rejects.toThrow("lost reminder acknowledgement")
+  expect(f.store.run(run.id)?.promptMessageId).toBe(run.promptMessageId)
+  inputState = "missing"
+  await reviews.advance(review.id)
+  expect(f.prompts).toHaveLength(2)
+  expect(f.prompts[1]!.messageID).toBe(run.promptMessageId!)
+
+  inputState = "settled"
+  await reviews.advance(review.id)
+  expect(f.prompts).toHaveLength(3)
+  expect(f.prompts[2]!.messageID).not.toBe(run.promptMessageId!)
+})
+
+test("restart reuses an admitted planning input without duplicating the native turn", async () => {
+  const f = fixture()
+  const reviews = f.make(undefined, { completion: true })
+  const review = await f.start(reviews, "critic")
+  const observe = f.host.observe
+  let admitted = false
+  const prompt = f.host.prompt
+  f.host.prompt = async (input) => {
+    await prompt(input)
+    admitted = true
+  }
+  f.host.observe = async (sessionID, inputID) => {
+    const result = await observe(sessionID, inputID)
+    if (!admitted && result.found && inputID) return { ...result, inputState: "missing" as const }
+    return { ...result, inputState: "pending" as const }
+  }
+  await reviews.advance(review.id)
+  expect(f.prompts).toHaveLength(1)
+
+  const restarted = f.make(undefined, { completion: true })
+  await restarted.advance(review.id)
+  expect(f.prompts).toHaveLength(1)
+})
+
+test("a planning end-tool result is parsed and settled after Jev", async () => {
+  const f = fixture()
+  const reviews = f.make(undefined, { completion: true })
+  const review = await f.start(reviews, "critic")
+  const run = f.store.runs(review.id)[0]!
+  await reviews.advance(review.id)
+  const completion = f.store.roleCompletion(run.id)!
+  f.repository.atomic((db) =>
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS runner_completion_replies (
+        operation_id TEXT NOT NULL, input_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
+        call_id TEXT NOT NULL, reply TEXT NOT NULL,
+        PRIMARY KEY(operation_id,input_id,assistant_id,call_id)
+      )`,
+    ),
+  )
+  const key = {
+    operationID: run.id,
+    inputID: completion.inputID,
+    assistantID: "assistant-1",
+    callID: "completion-1",
+  }
+  const work = reply("critic")
+  expect(validatePlanningCompletion(work, "readiness")).toEqual({
+    error: "Planning result belongs to critic, not readiness.",
+  })
+  const common = {
+    repository: f.repository,
+    key,
+    sessionID: run.sessionId!,
+    role: "critic" as const,
+    validate: validatePlanningCompletion,
+    judge: async () => ({ accepted: true, score: 1 }),
+    active: (db: Parameters<typeof planningCompletionIsActive>[0]) =>
+      planningCompletionIsActive(db, run.id),
+  }
+  expect(
+    await submitRoleCompletion({
+      ...common,
+      submission: { work },
+    }),
+  ).toMatchObject({ status: "need-self-eval-packet" })
+  expect(
+    await submitRoleCompletion({
+      ...common,
+      key: { ...key, callID: "completion-2" },
+      submission: {
+        selfEvaluation: {
+          worked: "Reviewed the write scope.",
+          wentWrong: "Nothing went wrong.",
+          struggled: "No obstacle.",
+          recommendations: "Keep the scope explicit.",
+        },
+      },
+    }),
+  ).toMatchObject({ status: "passed" })
+  await reviews.advance(review.id)
+  expect(f.store.run(run.id)).toMatchObject({ state: "reviewed" })
+  expect(JSON.parse(f.store.run(run.id)!.rawReply!)).toMatchObject({ agent: "critic" })
+})
+
 test("malformed output is retried once; two failures are not-run, never clean", async () => {
   const f = fixture((agent, nth) =>
     agent === "grounding" ? (nth === 1 ? "malformed" : "ok") : "malformed",
@@ -679,6 +829,16 @@ test("planning children take no delegated-agent admission", async () => {
   const review = await f.start(reviews, "grounding", "critic")
   await reviews.run(review.id)
   expect(count()).toBe(before)
+})
+
+test("idle reconciliation advances only the indexed active planning child", async () => {
+  const f = fixture()
+  const reviews = f.make()
+  const review = await f.start(reviews, "critic")
+  const sessionID = f.store.runs(review.id)[0]!.sessionId!
+  expect(await reviews.checkIdleSubmission("unrelated-session")).toBe(false)
+  expect(await reviews.checkIdleSubmission(sessionID)).toBe(true)
+  expect(f.store.review(review.id)?.settledAt).toBeDefined()
 })
 
 test("an open review of the same plan, stage and revision is joined, and a path missing from the map is a finding", async () => {

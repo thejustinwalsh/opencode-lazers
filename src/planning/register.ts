@@ -9,6 +9,8 @@ import { planningAgent } from "./index.ts"
 
 /** The one route subject the five planning agents share (the Models panel's Assignments row). */
 export const PLANNING_ROUTE_ID = "lazers-planning"
+/** One end tool is shared by all five planning reviewer roles. */
+export const PLANNING_COMPLETION_TOOL = "lz-complete-planning-review"
 
 /** The host agent name of a planning agent, beside `lazers-implementor`. */
 export const planningHostID = (id: PlanningAgentId) => `lazers-planning-${id}`
@@ -73,7 +75,13 @@ export function registerPlanningAgents(
           agent.system = planningAgent(id).prompt
           const set = routes?.(PLANNING_ROUTE_ID) ?? routes?.("lazers-implementor")
           if (set) applyAgentRoute(agent, set.route)
-          agent.permissions = PLANNING_PERMISSIONS.map((rule) => ({ ...rule }))
+          // The shared end tool is the one deliberate exception to the read-only
+          // planning sandbox.  Keep it after the broad lz-* denial so a future
+          // completion name cannot accidentally grant another runtime tool.
+          agent.permissions = [
+            ...PLANNING_PERMISSIONS.map((rule) => ({ ...rule })),
+            { action: PLANNING_COMPLETION_TOOL, resource: "*", effect: "allow" as const },
+          ]
           delete agent.steps
         }),
       ),

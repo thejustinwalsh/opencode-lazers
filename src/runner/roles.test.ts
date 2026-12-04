@@ -230,7 +230,7 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
     ).rejects.toThrow("Implementor requires an admitted runtime assignment")
   }
   // A direct Architect review uses the registered Auditor and native permissions, not a fake task.
-  for (const tool of ["read", "grep", "edit", "shell"])
+  for (const tool of ["read", "grep", "edit", "shell", "lz-report-integration-review"])
     await expect(
       Effect.runPromise(
         executeHook!({
@@ -240,6 +240,29 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
         } as never),
       ),
     ).resolves.toBeUndefined()
+  // A managed integration Auditor is not a runner task assignment. Its report tool remains
+  // reachable through the integration-review authority instead of being mistaken for a stale
+  // task worker.
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_integration_auditor",
+        agent: Agent.ID.make("auditor"),
+        tool: "lz-report-integration-review",
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
+  // A custom delegated worker keeps ordinary native tools; only an exact active assignment gets
+  // the runtime's delegation guard.
+  await expect(
+    Effect.runPromise(
+      executeHook!({
+        sessionID: "ses_custom_worker",
+        agent: Agent.ID.make("project-reviewer"),
+        tool: "edit",
+      } as never),
+    ),
+  ).resolves.toBeUndefined()
   recordedAssignment = true
   await expect(
     Effect.runPromise(

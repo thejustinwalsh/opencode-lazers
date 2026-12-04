@@ -320,6 +320,10 @@ function registerPackagedWorker(
       ...Object.keys(completionContracts)
         .filter((tool) => tool !== completionRole(id).tool)
         .map((action) => ({ action, resource: "*", effect: "deny" as const })),
+      { action: completionRole(id).tool, resource: "*", effect: "allow" },
+      ...(id === "auditor"
+        ? [{ action: "lz-report-integration-review", resource: "*", effect: "allow" as const }]
+        : []),
       { action: "subagent", resource: "*", effect: "deny" },
       { action: "lz-research", resource: "*", effect: "deny" },
       { action: "lz-submit-plan", resource: "*", effect: "deny" },

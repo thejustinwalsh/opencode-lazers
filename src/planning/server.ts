@@ -18,7 +18,7 @@ import {
 } from "../runner/scheduler-coordinator.ts"
 import { mapPathsOf } from "./checks.ts"
 import { planningHost, planningModel, type PlanningNative } from "./host.ts"
-import { PlanningReviews } from "./reviews.ts"
+import { PlanningReviews, type PlanningReviewsDeps } from "./reviews.ts"
 import { PlanningRpc } from "./rpc-contract.ts"
 import { PlanningStore } from "./store.ts"
 
@@ -127,6 +127,7 @@ export function createPlanningReviews(
   routes: AgentRouteReader | undefined,
   messages: HostMessageClient,
   native: PlanningNative,
+  completion?: PlanningReviewsDeps["completion"],
 ): PlanningReviews {
   return new PlanningReviews({
     scope: { databasePath: repository.path, projectDirectory: repository.projectDirectory },
@@ -152,6 +153,7 @@ export function createPlanningReviews(
     },
     title: (agent, revision) => `Planning ${agent} r${revision}`,
     model: () => planningModel(routes),
+    completion,
   })
 }
 

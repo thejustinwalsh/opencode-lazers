@@ -68,6 +68,8 @@ export function workerTaskAssignment(
     ? ` ${repair.interrupted ? "Continue the interrupted repair. " : ""}Reported defect: ${repair.defect}.`
     : ""
   switch (agent) {
+    case "architect":
+      return `Work on ${task} as the bound Architect. ${read}${defect} Make the task's scoped decision or implementation and return the result required by the task contract. Use the assigned completion tool before ending the turn; do not dispatch a separate worker for this task.`
     case "auditor":
       return `Audit ${task}. ${read}${defect} Check the assigned behavior against its contract. Report demonstrated findings with evidence. Commit any in-scope fixes and hand the result back for runtime checks.`
     case "lazers-verifier":

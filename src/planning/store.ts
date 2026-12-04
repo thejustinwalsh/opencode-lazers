@@ -6,6 +6,12 @@ import {
   type PlanningState,
 } from "../runner/lifecycle-machines.ts"
 import type { TaskRepository } from "../storage.ts"
+import {
+  openRoleCompletion,
+  readRoleCompletion,
+  rebindRoleCompletion,
+} from "../runner/role-completion.ts"
+import type { CompletionJevRole } from "../runner/completion-jev.ts"
 
 type Storage = Pick<TaskRepository, "read" | "atomic">
 
@@ -58,6 +64,7 @@ export function installPlanningSchema(repository: TaskRepository): void {
         map_hash TEXT, map_tokens INTEGER, duration_ms INTEGER
       );
       CREATE INDEX IF NOT EXISTS planning_runs_review ON planning_runs(review_id);
+      CREATE INDEX IF NOT EXISTS planning_runs_session ON planning_runs(session_id, state, review_id);
       CREATE TABLE IF NOT EXISTS planning_findings (
         id TEXT PRIMARY KEY, planning_id TEXT NOT NULL, review_id TEXT NOT NULL, run_id TEXT NOT NULL,
         source TEXT NOT NULL, agent_finding_id TEXT, revision INTEGER NOT NULL, draft_id TEXT,
@@ -626,10 +633,49 @@ export class PlanningStore {
     )
   }
 
-  createRun(row: RunRow): void {
+  createRun(row: RunRow, completion?: { failureLimit: number }): void {
     this.repository.atomic((db) => {
       registerLifecycleTransitions(db)
       insert(db, "planning_runs", row)
+      if (completion && row.sessionId && row.promptMessageId)
+        openRoleCompletion(db, {
+          operationID: row.id,
+          sessionID: row.sessionId,
+          inputID: row.promptMessageId,
+          role: row.agent as CompletionJevRole,
+          failureLimit: completion.failureLimit,
+        })
+    })
+  }
+
+  roleCompletion(operationID: string) {
+    return this.repository.read((db) => readRoleCompletion(db, operationID))
+  }
+
+  rebindRoleCompletion(operationID: string, oldInputID: string, newInputID: string) {
+    return this.repository.atomic((db) =>
+      rebindRoleCompletion(db, operationID, oldInputID, newInputID),
+    )
+  }
+
+  /** Rebind the role row and its planning run together before admitting a reminder input. */
+  rebindPlanningInput(
+    operationID: string,
+    sessionID: string,
+    oldInputID: string,
+    newInputID: string,
+  ) {
+    return this.repository.atomic((db) => {
+      if (!rebindRoleCompletion(db, operationID, oldInputID, newInputID))
+        throw new Error("Planning completion binding could not be rebound")
+      const changed = db
+        .query(
+          `UPDATE planning_runs SET prompt_message_id=?
+           WHERE id=? AND session_id=? AND state='running' AND prompt_message_id=?`,
+        )
+        .run(newInputID, operationID, sessionID, oldInputID).changes
+      if (changed !== 1) throw new Error("Planning run input changed before completion rebind")
+      return true
     })
   }
 
@@ -651,6 +697,21 @@ export class PlanningStore {
         [reviewID],
       ),
     )
+  }
+
+  /** The one unsettled review owned by an active native child, if it is unambiguous. */
+  reviewForActiveSession(sessionID: string): string | undefined {
+    return this.repository.read((db) => {
+      const rows = db
+        .query<{ review_id: string }, [string]>(
+          `SELECT r.id AS review_id
+           FROM planning_runs p JOIN planning_reviews r ON r.id=p.review_id
+           WHERE p.session_id=? AND p.state IN ('starting','running') AND r.settled_at IS NULL
+           LIMIT 2`,
+        )
+        .all(sessionID)
+      return rows.length === 1 ? rows[0]!.review_id : undefined
+    })
   }
 
   /** Progress facts that do not change state (activity time, session id, token counts). */

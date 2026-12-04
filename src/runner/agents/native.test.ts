@@ -38,6 +38,13 @@ test("native worker eligibility accepts subagent/all and refuses primary or mism
   ).toContain("returned another-agent")
 })
 
+test("the built-in Architect may run a task-bound turn, but arbitrary primary agents cannot", () => {
+  expect(nativeWorkerEligibility(definition("architect", "primary"), "architect")).toBe(null)
+  expect(
+    nativeWorkerEligibility(definition("project-primary", "primary"), "project-primary"),
+  ).toContain("primary-only")
+})
+
 test("worker selection defaults only when omitted and attempt ownership needs the frozen exact ID", () => {
   expect(workerAgent()).toBe("lazers-implementor")
   expect(workerAgent("project-reviewer")).toBe("project-reviewer")
@@ -123,4 +130,26 @@ test("worktree projection copies canonical settings without changing helper perm
   expect(transformed.has("primary-only")).toBe(false)
   expect(JSON.parse(JSON.stringify(original.model))).toEqual(canonicalModel)
   expect(original.permissions).toEqual([{ action: "edit", resource: "review/**", effect: "ask" }])
+})
+
+test("worktree projection permits only the built-in Architect among primary definitions", () => {
+  const architect = definition("architect", "primary", { system: "Canonical Architect" })
+  const arbitrary = definition("primary-only", "primary", { system: "Do not project" })
+  const transformed = new Map<string, Agent.Info>()
+  const editor = {
+    update(id: string, update: (agent: Agent.Info) => void) {
+      const target = transformed.get(id) ?? Agent.Info.default(Agent.ID.make(id))
+      update(target)
+      transformed.set(id, target)
+    },
+  } as unknown as AgentEditor
+
+  projectCanonicalWorkerAgents(editor, [architect, arbitrary])
+
+  expect(transformed.get("architect")).toMatchObject({
+    id: "architect",
+    mode: "primary",
+    system: "Canonical Architect",
+  })
+  expect(transformed.has("primary-only")).toBe(false)
 })

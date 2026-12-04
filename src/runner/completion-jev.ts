@@ -9,6 +9,38 @@ import type { SelfEvaluationPacket } from "./completion-packet.ts"
  * packet and never changes the task phase by itself.
  */
 export const completionJevQuestions = {
+  gambitBuilder: {
+    question:
+      "Does the report explain which project package use and cited source support a candidate, or why the available evidence supported none?",
+    followUp:
+      "Identify the observed package use and source behind the candidate, or the evidence that limited the search.",
+  },
+  comprehension: {
+    question:
+      "Does the report ground its conclusion about what a builder would understand in a specific passage of the plan?",
+    followUp: "Identify the passage reviewed and explain what a builder could infer from it.",
+  },
+  grounding: {
+    question:
+      "Does the report compare a concrete plan claim with the repository evidence the reviewer actually checked?",
+    followUp: "Name a plan claim, its repository evidence and the resulting verdict.",
+  },
+  readiness: {
+    question:
+      "Does the report support its readiness verdict with an observable behavior, an open decision, or an acceptance check reviewed in this plan?",
+    followUp: "Describe the behavior or acceptance check that supports the readiness verdict.",
+  },
+  critic: {
+    question:
+      "Does the report tie an assumption or risk it examined to evidence in the plan and explain its consequence?",
+    followUp: "Identify a reviewed assumption, the evidence for it and what follows from it.",
+  },
+  "zoom-out": {
+    question:
+      "Does the report support its conclusion about reuse, scope, or the underlying problem with an alternative actually considered?",
+    followUp:
+      "Identify an alternative considered and what observation supports keeping or simplifying the plan.",
+  },
   implementation: {
     question:
       "Does the packet's worked answer identify the requested behavior and an observation in the supplied candidate evidence?",

@@ -54,6 +54,11 @@ export const schemaModules = {
     source: "src/projects/profile-store.ts",
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
+  "role-completion": {
+    generation: 1,
+    source: "src/runner/role-completion.ts",
+    tables: ["runner_role_completions"],
+  },
   runner: {
     // 33: keep the selected candidate and Git publication intent across native restarts.
     generation: 33,
@@ -147,7 +152,7 @@ export const schemaModules = {
     ],
   },
   gambits: {
-    generation: 5,
+    generation: 6,
     source: "src/gambits/store.ts",
     tables: [
       "gambit_project_settings",

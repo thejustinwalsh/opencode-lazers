@@ -3,6 +3,8 @@ import { registerDispatchCache } from "./runner/dispatch-cache.ts"
 import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
+import { registerResearchCompletion } from "./runner/role-completion-tools.ts"
+import { roleFailureLimit } from "./runner/role-completion.ts"
 import { configuredCompletionJev } from "./runner/completion-jev.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
@@ -18,7 +20,11 @@ import { PlanTasker } from "./planning/tasking.ts"
 import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
-import { registerPlanningAgents } from "./planning/register.ts"
+import {
+  registerPlanningAgents,
+  PLANNING_COMPLETION_TOOL,
+  planningHostID,
+} from "./planning/register.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -218,7 +224,8 @@ export default Plugin.define({
         }),
       )
       const decisionModels = configuredDecisions(ctx, repository)
-      runtime.setCompletionJevJudge(configuredCompletionJev(decisionModels))
+      const completionJudge = configuredCompletionJev(decisionModels)
+      runtime.setCompletionJevJudge(completionJudge)
       const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>
@@ -341,6 +348,19 @@ export default Plugin.define({
         agentRoutes,
         core.host.messages,
         core.host,
+        {
+          tool: () => PLANNING_COMPLETION_TOOL,
+          failureLimit: (agent) =>
+            roleFailureLimit(ctx.options.completionFailureLimits, planningHostID(agent)),
+        },
+      )
+      yield* registerResearchCompletion(
+        ctx,
+        repository,
+        runtime.host,
+        core.gambits,
+        planningReviews,
+        completionJudge,
       )
       yield* registerPlanningReviewTicks(planningReviews, repository.projectDirectory)
       yield* sectionEffect("setup:PlanningTools", () =>

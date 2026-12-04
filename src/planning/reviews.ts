@@ -21,6 +21,7 @@ import type {
   ReviewStage,
   RunRow,
 } from "./store.ts"
+import type { Database } from "bun:sqlite"
 
 /** Why an agent is in the review. `all` is the default: every planning agent runs. */
 export type AgentSelection = {
@@ -76,9 +77,40 @@ export type PlanningReviewsDeps = {
    * and it is never a limit.
    */
   price?: (model: ModelRef) => RunPrice | undefined
+  /** Shared completion adapter for live planning children. Omitted for legacy callers/runs. */
+  completion?: {
+    tool: (agent: AgentID) => string
+    failureLimit: (agent: AgentID) => number
+  }
 }
 
 export type RunPrice = { input: number; output: number; cacheRead?: number }
+
+/** Adapter passed to the shared role-completion tool for a planning child. */
+export function validatePlanningCompletion(work: unknown, expectedRole?: string) {
+  try {
+    const result = parsePlanningResult(typeof work === "string" ? work : JSON.stringify(work))
+    if (expectedRole && result.agent !== expectedRole)
+      return { error: `Planning result belongs to ${result.agent}, not ${expectedRole}.` }
+    return { data: result }
+  } catch (error) {
+    return {
+      error: `Planning result is invalid: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+}
+
+/** A planning end-tool call is valid only for an unsettled, still-admitted child run. */
+export function planningCompletionIsActive(db: Database, operationID: string) {
+  return Boolean(
+    db
+      .query(
+        `SELECT 1 FROM planning_runs r JOIN planning_reviews v ON v.id=r.review_id
+         WHERE r.id=? AND r.state IN ('starting','running') AND v.settled_at IS NULL`,
+      )
+      .get(operationID),
+  )
+}
 
 /** Cost of runs in USD, or undefined when any run has no price or no recorded model. */
 export function runsCost(
@@ -202,20 +234,25 @@ export class PlanningReviews {
         body: JSON.stringify(finding),
       })
     for (const { agent } of input.agents)
-      store.createRun({
-        id: randomUUID(),
-        reviewId: id,
-        agent,
-        attempt: 1,
-        sessionId: sessionID(),
-        state: "starting",
-        promptMessageId: messageID(),
-        startedAt: now(),
-        lastActivityAt: now(),
-        maxGapMs: 0,
-        mapHash: map.hash,
-        mapTokens: map.tokens,
-      })
+      store.createRun(
+        {
+          id: randomUUID(),
+          reviewId: id,
+          agent,
+          attempt: 1,
+          sessionId: sessionID(),
+          state: "starting",
+          promptMessageId: messageID(),
+          startedAt: now(),
+          lastActivityAt: now(),
+          maxGapMs: 0,
+          mapHash: map.hash,
+          mapTokens: map.tokens,
+        },
+        this.deps.completion
+          ? { failureLimit: this.deps.completion.failureLimit(agent) }
+          : undefined,
+      )
     return store.review(id)!
   }
 
@@ -262,6 +299,14 @@ export class PlanningReviews {
     }
     void next.then(release, release)
     return next
+  }
+
+  /** Reconcile only the active planning child that owns this native session. */
+  async checkIdleSubmission(sessionID: string): Promise<boolean> {
+    const reviewID = this.deps.store.reviewForActiveSession(sessionID)
+    if (!reviewID) return false
+    await this.advance(reviewID)
+    return true
   }
 
   private async advanceOnce(reviewID: string): Promise<ReviewRow> {
@@ -355,17 +400,21 @@ export class PlanningReviews {
       source: `plan ${review.planningId} r${review.revision}`,
       mapText: map.text,
     })
-    if (run.attempt < 2) return base
+    const tool = this.deps.completion?.tool(run.agent as AgentID)
+    const completion = tool
+      ? `\n\nWhen your review is complete, call ${tool} with your planning result as work. Submit selfEvaluation in a separate call when requested. Continue this turn until the tool says to end it; do not end the turn after plain text alone.`
+      : ""
+    if (run.attempt < 2) return base + completion
     const previous = store
       .runs(review.id)
       .find((other) => other.agent === run.agent && other.attempt === run.attempt - 1)
-    return `${base}\n\nA previous attempt ended: ${previous?.reason ?? "unknown"}. Reply with the JSON object only.`
+    return `${base}${completion}\n\nA previous attempt ended: ${previous?.reason ?? "unknown"}. ${tool ? "Use the assigned end tool." : "Reply with the JSON object only."}`
   }
 
   private async startRun(review: ReviewRow, run: RunRow) {
     const { host, store, now } = this.deps
     const selection = this.selection(review)
-    const observed = await host.observe(run.sessionId!)
+    const observed = await host.observe(run.sessionId!, run.promptMessageId ?? undefined)
     if (!observed.found)
       await host.create({
         id: run.sessionId!,
@@ -375,8 +424,19 @@ export class PlanningReviews {
         directory: selection.directory,
         title: this.deps.title(run.agent as AgentID, review.revision),
       })
+    const managedCompletion = store.roleCompletion(run.id)
+    // A restart can happen after native admission but before this process records
+    // `prompted`. Reuse the exact pending/active/settled input rather than
+    // admitting a duplicate turn. Missing is the only state that needs a send.
+    const inputAlreadyAdmitted =
+      Boolean(managedCompletion) &&
+      observed.found &&
+      observed.inputState !== undefined &&
+      observed.inputState !== "missing" &&
+      observed.inputState !== "superseded"
     if (!this.prompted.has(run.id)) {
       if (store.run(run.id)?.state !== "starting") return
+      if (inputAlreadyAdmitted) return
       const text = await this.message(review, run)
       if (store.run(run.id)?.state !== "starting") return
       // advanceOnce reconciles cancelled children after either admission outcome. Its review
@@ -409,14 +469,22 @@ export class PlanningReviews {
       mapHash: failed.mapHash,
       mapTokens: failed.mapTokens,
     }
-    store.createRun(next)
+    store.createRun(
+      next,
+      this.deps.completion
+        ? { failureLimit: this.deps.completion.failureLimit(failed.agent as AgentID) }
+        : undefined,
+    )
     return next
   }
 
   private async observeRun(review: ReviewRow, initial: RunRow) {
     const { host, store, now } = this.deps
     let run = initial
-    const observed = await host.observe(run.sessionId!)
+    // Reconcile the exact durable input assigned to this run. A session can be
+    // reused, so session-level idle/outcome facts alone may belong to an older
+    // prompt and must never settle this child.
+    const observed = await host.observe(run.sessionId!, run.promptMessageId ?? undefined)
     if (!observed.found) {
       // A child that vanished before it ran is created again on the next step.
       if (run.state === "running")
@@ -427,6 +495,28 @@ export class PlanningReviews {
       if (observed.busyAt === undefined || observed.busyAt < run.startedAt) return
       store.moveRun(run.id, "starting", "running")
       run = { ...run, state: "running" }
+    }
+    const managedCompletion = store.roleCompletion(run.id)
+    if (managedCompletion && observed.inputState === "missing") {
+      const completion = managedCompletion
+      if (
+        completion &&
+        completion.sessionID === run.sessionId &&
+        completion.inputID === run.promptMessageId &&
+        completion.routeState !== "passed" &&
+        completion.routeState !== "failed"
+      )
+        await this.retryCompletionPrompt(review, run)
+      return
+    }
+    if (managedCompletion && observed.inputState === "pending") return
+    if (managedCompletion && observed.inputState === "active") return
+    if (managedCompletion && observed.inputState === "superseded") {
+      store.moveRun(run.id, "running", "failed", {
+        endedAt: now(),
+        reason: "planning input was superseded before its completion was observed",
+      })
+      return
     }
     // Progress is recorded for the planning report; it decides nothing.
     if (this.seenUpdate.get(run.id) !== observed.updatedAt) {
@@ -439,18 +529,62 @@ export class PlanningReviews {
       run = { ...run, lastActivityAt: now() }
     }
     const done =
+      (observed.inputState === undefined || observed.inputState === "settled") &&
       observed.outcome !== undefined &&
       observed.busyAt !== undefined &&
       observed.idleAt !== undefined &&
       observed.idleAt >= observed.busyAt
-    if (done) await this.finish(run, observed.outcome!)
+    if (done) await this.finish(review, run, observed.outcome!)
   }
 
-  private async finish(run: RunRow, outcome: "succeeded" | "failed" | "interrupted") {
+  private async finish(
+    review: ReviewRow,
+    run: RunRow,
+    outcome: "succeeded" | "failed" | "interrupted",
+  ) {
     const { host, store, now } = this.deps
     const ended = { endedAt: now(), durationMs: now() - run.startedAt }
     if (outcome !== "succeeded") {
       store.moveRun(run.id, "running", "failed", { ...ended, reason: outcome })
+      return
+    }
+    const completion = store.roleCompletion(run.id)
+    if (completion) {
+      if (completion.routeState !== "passed" && completion.routeState !== "failed") {
+        await this.remindCompletion(review, run)
+        return
+      }
+      if (completion.routeState === "failed") {
+        store.moveRun(run.id, "running", "failed", {
+          ...ended,
+          reason: completion.feedback ?? "planning completion failed",
+        })
+        return
+      }
+      try {
+        const usage = await host.reply(run.sessionId!)
+        const result = parsePlanningResult(
+          typeof completion.work === "string" ? completion.work : JSON.stringify(completion.work),
+        )
+        if (result.agent !== run.agent) throw new Error(`reply is from ${result.agent}`)
+        store.moveRun(run.id, "running", "reviewed", {
+          ...ended,
+          rawReply: JSON.stringify(result),
+          ...(usage
+            ? {
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                cacheReadTokens: usage.cacheReadTokens,
+                ...(usage.model ? { modelJson: JSON.stringify(usage.model) } : {}),
+              }
+            : {}),
+        })
+      } catch (error) {
+        store.moveRun(run.id, "running", "failed", {
+          ...ended,
+          reason: `malformed completion: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
+        })
+      }
       return
     }
     const reply = await host.reply(run.sessionId!)
@@ -483,6 +617,55 @@ export class PlanningReviews {
         reason: `malformed: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}`,
       })
     }
+  }
+
+  /** A settled child that skipped its end tool gets one same-session reminder. */
+  private async remindCompletion(review: ReviewRow, run: RunRow) {
+    const { store, host, now } = this.deps
+    if (!run.sessionId || !run.promptMessageId) return
+    const current = store.roleCompletion(run.id)
+    if (!current || current.sessionID !== run.sessionId || current.inputID !== run.promptMessageId)
+      return
+    const nextInput = messageID()
+    const text = await this.message(review, run)
+    try {
+      store.rebindPlanningInput(run.id, run.sessionId, run.promptMessageId, nextInput)
+    } catch (error) {
+      store.moveRun(run.id, "running", "failed", {
+        endedAt: now(),
+        durationMs: now() - run.startedAt,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      return
+    }
+    const rebound = store.roleCompletion(run.id)
+    if (!rebound || rebound.sessionID !== run.sessionId || rebound.inputID !== nextInput) {
+      store.moveRun(run.id, "running", "failed", {
+        endedAt: now(),
+        durationMs: now() - run.startedAt,
+        reason: "planning completion binding could not be recovered",
+      })
+      return
+    }
+    store.patchRun(run.id, { lastActivityAt: now(), reason: null })
+    await host.prompt({
+      sessionID: run.sessionId,
+      messageID: nextInput,
+      text: `${text}\n\nYour previous turn settled without the required completion call. Submit the result through the end tool now; do not answer with plain text only.`,
+      directory: this.selection(review).directory,
+    })
+  }
+
+  /** Retry an unacknowledged reminder without creating a second durable input. */
+  private async retryCompletionPrompt(review: ReviewRow, run: RunRow) {
+    if (!run.sessionId || !run.promptMessageId) return
+    await this.deps.host.prompt({
+      sessionID: run.sessionId,
+      messageID: run.promptMessageId,
+      text: `${await this.message(review, run)}\n\nThe previous completion reminder was not admitted. Submit the result through the end tool now.`,
+      directory: this.selection(review).directory,
+    })
+    this.deps.store.patchRun(run.id, { lastActivityAt: this.deps.now(), reason: null })
   }
 
   /** Stores each reviewed agent's findings and questions, once, with the revision they reviewed. */
