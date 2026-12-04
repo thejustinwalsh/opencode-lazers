@@ -31,6 +31,7 @@ export async function withNativeServer<A>(
     lifecycle: NativeServerLifecycle,
   ) => Promise<A>,
   beforeRequest?: (request: Request) => Promise<void | Response>,
+  project: "checkout" | "sample" = "checkout",
 ) {
   const repository = resolve(import.meta.dir, "../..")
   const hostSource = process.env.LAZERS_TEST_NATIVE_SERVER_ROOT
@@ -82,7 +83,14 @@ export async function withNativeServer<A>(
   try {
     await mkdir(configDirectory, { recursive: true })
     await mkdir(homeDirectory, { recursive: true })
-    await $`git clone --shared --quiet ${repository} ${root}`.quiet()
+    if (project === "sample") {
+      await $`git init --quiet --initial-branch=main ${root}`.quiet()
+      await writeFile(join(root, "README.md"), "Native feature sample\n")
+      await $`git -C ${root} add README.md`.quiet()
+      await $`git -C ${root} commit -qm "chore: initialize sample"`.quiet()
+    } else {
+      await $`git clone --shared --quiet ${repository} ${root}`.quiet()
+    }
     await mkdir(join(xdgState, "opencode"), { recursive: true })
     const hostVersion = hostSource
       ? (await Bun.file(join(hostSource, "packages/server/package.json")).json()).version

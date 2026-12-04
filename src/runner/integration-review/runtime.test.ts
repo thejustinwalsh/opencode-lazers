@@ -1457,3 +1457,61 @@ test("retained verification takes only its quiet source attempt and restores it 
     session_id: attempt.session_id,
   })
 })
+
+test("Architect requests changes after review and the same task returns to its worker", async () => {
+  const { f, plan } = await acceptedCandidate()
+  const task = f.tasks.at(-1)!
+  const original = f.store.attempts(plan.id).find((a) => a.task_id === task.id)!
+  const audit = await stage(f, plan.id)
+  await audit.round("start")
+  await advanceIntegrationReviews(f)
+  expect(audit.current().state).toBe("reported")
+  const command = {
+    action: "request-changes",
+    requestID: "return-reviewed-work",
+    planID: plan.id,
+    taskID: task.id,
+    reason: "Include the missing integration detail.",
+  }
+  const response = await f.runtime.command(command, "owner")
+  expect(response).toMatchObject({
+    status: "changes-requested",
+    attemptID: original.id,
+    sessionID: original.session_id,
+  })
+  expect(await f.runtime.command(command, "owner")).toEqual(response)
+  expect(audit.current().state).toBe("superseded")
+  await f.runtime.tick()
+  const current = f.store.attempt(original.id)!
+  expect(current.session_id).toBe(original.session_id)
+  expect(current.workspace).toBe(original.workspace)
+  expect(current.message_id).not.toBe(original.message_id)
+  expect(
+    f.sessions.get(current.session_id)?.messages.find((m) => m.id === current.message_id)?.text,
+  ).toContain(command.reason)
+})
+
+test("review feedback retains the task workspace when its native worker session is gone", async () => {
+  const { f, plan } = await acceptedCandidate()
+  const task = f.tasks.at(-1)!
+  const original = f.store.attempts(plan.id).find((a) => a.task_id === task.id)!
+  f.sessions.delete(original.session_id)
+  const command = {
+    action: "request-changes",
+    requestID: "replace-missing-worker",
+    planID: plan.id,
+    taskID: task.id,
+    reason: "Include the missing detail.",
+  }
+  await f.runtime.command(command, "owner")
+  await f.runtime.tick()
+  const rebound = f.store.attempt(original.id)!
+  expect(rebound.session_id).not.toBe(original.session_id)
+  expect(rebound.workspace).toBe(original.workspace)
+  expect(
+    f.sessions
+      .get(rebound.session_id)
+      ?.messages.filter((m) => m.id === rebound.message_id)
+      .map((m) => m.text),
+  ).toEqual([expect.stringContaining(command.reason)])
+})

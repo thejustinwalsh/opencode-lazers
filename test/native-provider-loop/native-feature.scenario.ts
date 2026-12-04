@@ -90,7 +90,9 @@ test("one feature repairs a failed check, survives audit restart and lands on it
               problems_json: string
             },
             []
-          >("SELECT id,state,final_commit,session_id,problems_json FROM runner_integration_reviews")
+          >(
+            "SELECT id,state,final_commit,session_id,problems_json FROM runner_integration_reviews ORDER BY rowid DESC LIMIT 1",
+          )
           .get()
       const proposal = nativeTaskProposal({
         idempotencyKey: "feature-journey",
@@ -108,6 +110,28 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         if (request.kind !== "primary") return finished
         if (request.agent === "lazers-implementor") {
           sessions.add(request.sessionID)
+          if (completed("request-changes")) {
+            if (!completed("revise-feature"))
+              return shell(
+                `printf 'ready\n\n' > ${RECEIPT_PATH} && git add -- ${RECEIPT_PATH} && git commit -m 'fix(receipt): include requested trailing newline'`,
+                "Apply the requested change",
+                "revise-feature",
+              )
+            if (!completed("revised-work"))
+              return tool(
+                IMPLEMENTATION_TOOL,
+                { ...implementationResult, commitPaths: [], leaveUncommittedPaths: [] },
+                "revised-work",
+              )
+            if (!completed("revised-packet"))
+              return {
+                kind: "tool",
+                name: EXECUTE_TOOL,
+                id: "revised-packet",
+                input: submitSelfEvaluation(),
+              }
+            return finished
+          }
           workerTurns++
           if (workerTurns === 1)
             return {
@@ -152,6 +176,17 @@ test("one feature repairs a failed check, survives audit restart and lands on it
             checks: [],
             finalCommit: plan()!.artifact,
             concerns: [],
+          }
+          if (completed("request-changes")) {
+            if (!completed("reaudit-work"))
+              return tool("lz-report-integration-review", report, "reaudit-work")
+            if (!completed("reaudit-packet"))
+              return tool(
+                "lz-report-integration-review",
+                { ...report, selfEvaluation: implementationPacket },
+                "reaudit-packet",
+              )
+            return finished
           }
           if (auditTurns === 1) return tool("lz-report-integration-review", report, "audit-work")
           if (auditTurns === 2) return pause.promise
@@ -202,24 +237,29 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         }
         if (p?.state !== "accepted") return finished
         const r = review()
-        if (!r)
+        const revised = Boolean(completed("request-changes"))
+        if (!r || r.state === "superseded")
           return tool(
             "lz-integration-review",
             {
-              requestID: "stage-feature",
+              requestID: revised ? "stage-revision" : "stage-feature",
               action: "stage",
               planID: p.id,
               targetBranch: branch,
               artifact: p.artifact,
               reason: "Review accepted receipt.",
             },
-            "stage-review",
+            revised ? "stage-revision" : "stage-review",
           )
-        if (!completed("start-review"))
+        if (!completed(revised ? "start-revision" : "start-review"))
           return tool(
             "lz-integration-review",
-            { requestID: "start-feature", action: "start", reviewID: r.id },
-            "start-review",
+            {
+              requestID: revised ? "start-revision" : "start-feature",
+              action: "start",
+              reviewID: r.id,
+            },
+            revised ? "start-revision" : "start-review",
           )
         if (r.state !== "reported") return finished
         if (!completed("inspect-review"))
@@ -227,6 +267,18 @@ test("one feature repairs a failed check, survives audit restart and lands on it
             "lz-integration-review",
             { action: "inspect", reviewID: r.id },
             "inspect-review",
+          )
+        if (!revised)
+          return tool(
+            "lz-plan-command",
+            {
+              action: "request-changes",
+              requestID: "return-feature",
+              taskID,
+              planID: p.id,
+              reason: "Include the requested trailing newline.",
+            },
+            "request-changes",
           )
         if (!completed("merge-feature")) {
           expect(JSON.parse(r.problems_json)).toEqual([])
@@ -285,7 +337,9 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           )
         else expect(plan()?.state).toBe("cleanup-blocked")
         const p = plan()!
-        expect(review()?.session_id).toBe(auditor)
+        expect(completed("reaudit-packet")?.sessionID).toBe(review()?.session_id)
+        expect(completed("revised-work")?.sessionID).toBe(completed("corrected-work")?.sessionID)
+        expect(completed("request-changes")?.content).toContain("changes-requested")
         expect(completed("audit-packet")?.sessionID).toBe(auditor)
         expect(completed("land-feature")?.sessionID).toBe(owner.id)
         expect(completed("land-feature")?.content).toContain("cleanup-requested")
@@ -302,7 +356,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
             "SELECT json_extract(receipt,'$.check.exitCode') AS code FROM runner_effects WHERE plan_id=? AND kind='verify:receipt' ORDER BY rowid",
           )
           .all(p.id)
-        expect(checks.map((c) => c.code)).toEqual([1, 0])
+        expect(checks.map((c) => c.code)).toEqual([1, 0, 0])
         const phases = db
           .query<{ phase: string }, [string]>(
             "SELECT phase FROM fixture_phases WHERE task=? ORDER BY rowid",
@@ -333,17 +387,18 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           "ACCEPT",
           "ARTIFACT_ACCEPTED",
           "PLAN_ACCEPTED",
+          "REQUEST_CHANGES",
+          "WORKER_STARTED",
+          "ACCEPT",
+          "PLAN_ACCEPTED",
           "INTEGRATION_RECORDED",
           "CLEANUP_BLOCKED",
         ]
         let next = 0
         for (const event of transitions) if (event === required[next]) next++
         expect(required.slice(next)).toEqual([])
-        expect(phases).toEqual([
-          "available",
+        const acceptedCycle = [
           "assigned",
-          "implementation",
-          "checks",
           "implementation",
           "checks",
           "implementation",
@@ -356,8 +411,17 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           "settling",
           "decision",
           "available",
+        ]
+        expect(phases).toEqual([
+          "available",
+          "assigned",
+          "implementation",
+          "checks",
+          "implementation",
+          ...acceptedCycle.slice(2),
+          ...acceptedCycle,
         ])
-        expect(completed("worker-packet")?.content).toContain(p.artifact)
+        expect(completed("revised-packet")?.content).toContain(p.artifact)
         expect(provider.decisionRequests.length).toBeGreaterThan(0)
         expect(review()?.state).toBe("landed")
         const projection = db
@@ -424,5 +488,6 @@ test("one feature repairs a failed check, survives audit restart and lands on it
       if (interruptInventory && new URL(request.url).pathname === inventoryPath)
         return new Response(null, { status: 503 })
     },
+    "sample",
   )
 })

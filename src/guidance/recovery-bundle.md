@@ -8,14 +8,14 @@ the actions its state accepts, what exists to reuse, and a recommendation comput
 from those facts. The recommendation is advice; you decide. Resolved items leave the next bundle.
 
 - Verify an item with `lz-inspect-plan` before acting; facts may have changed.
-- Reuse before restarting: `resume` a worker that is still there, `verify-retained`
-  a committed result whose checks passed, `retained-repair` unfinished work in its
-  worktree. A result already in the landing branch needs `integrated` (plan) or
+- For accepted work that needs a change, use `request-changes` with the task ID
+  and the finding. For interrupted work, use the recovery action for its current
+  state. Existing legacy recoveries retain their worktree. A result already in the landing branch needs `integrated` (plan) or
   cancel and dispose (task), not new work.
 - Submit a fresh task only when the old approach is wrong or its scope was
   misjudged. Then `cancel` the old task and record `lz-dispose-task` so the
   superseded work leaves the bundle and the queue.
-- Any live Architect may command these plans; your command adopts the plan.
+- A live project Architect can operate the controls. Decisions still go to the bound Architect.
 - For each failed task, investigate the recorded failure, including any failed
   check, and correct its cause where possible. Ask through the native question
   tool only if investigation leaves a material product choice unresolved or access

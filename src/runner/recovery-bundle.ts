@@ -208,7 +208,7 @@ export function recommend(facts: RecoveryFacts): z.infer<typeof RecoveryRecommen
   if (kind === "accepted-unintegrated")
     return {
       action: null,
-      because: `Artifact ${short} passed review but is not in the landing branch; merge it, then record integrated, or send it back with retained-repair`,
+      because: `Artifact ${short} passed review but is not in the landing branch; merge it, then record integrated, or request changes on the task with concrete feedback`,
     }
   if (kind === "cleanup-blocked") {
     if (reuse.worktree?.uncommitted || reuse.worktree?.unmergedCommits)

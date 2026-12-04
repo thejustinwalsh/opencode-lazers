@@ -224,6 +224,7 @@ export type CommandContext = {
   callerIsArchitect: boolean
   baseVersion: number
   continuedOwner: string | undefined
+  returnWorker?: { attemptID: string; inputID: string; sessionID: string; replaceSession: boolean }
   configuredWorkers: ReadonlyMap<string, ModelPolicy | undefined>
   ownerSession: HostSession | null | undefined
   preflight: {

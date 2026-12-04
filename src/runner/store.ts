@@ -4029,12 +4029,12 @@ export class RunnerStore {
             )
             .get(planID)
         : db
-            .query<{ payload: string }, [string, string]>(
-              `SELECT payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event='RETAINED_REPAIR_REQUESTED' ORDER BY id DESC LIMIT 1`,
+            .query<{ payload: string | null }, [string, string]>(
+              `SELECT CASE WHEN event='RETAINED_REPAIR_REQUESTED' THEN payload END AS payload FROM runner_transitions WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND event IN ('RETAINED_REPAIR_REQUESTED','REQUEST_CHANGES') ORDER BY id DESC LIMIT 1`,
             )
             .get(planID, taskID),
     )
-    return row ? (JSON.parse(row.payload) as T) : undefined
+    return row?.payload ? (JSON.parse(row.payload) as T) : undefined
   }
   move(planID: string, taskID: string, event: string, reason: string | null = null) {
     return this.atomic((db) => {

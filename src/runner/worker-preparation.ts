@@ -322,7 +322,12 @@ export class WorkerPreparation {
     }
     if (
       !retainedRepair &&
-      !existing.some((e) => e.attempt_id === attempt.id && e.kind === "session")
+      !existing.some(
+        (e) =>
+          e.attempt_id === attempt.id &&
+          e.kind === "session" &&
+          JSON.parse(e.payload).sessionID === attempt.session_id,
+      )
     ) {
       if (!(await this.promptAdmissionAllowed(plan.id, attempt))) return
       if (!this.placementCurrent(plan, attempt)) return

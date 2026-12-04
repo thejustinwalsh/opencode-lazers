@@ -62,6 +62,7 @@ const PLAN_COMMANDS: Readonly<
   "amend-scope": { from: ["draft", "running", "blocked", "cancelling", "cleaning"] },
   "adopt-descendant": { from: ["blocked"] },
   "settle-startup": { from: ["blocked"] },
+  "request-changes": { event: "running", from: ["accepted", "running"] },
   "retained-repair": { event: "running", from: ["running", "accepted", "blocked"] },
   "verify-retained": { from: ["running", "blocked", "accepted", "cleanup-blocked"] },
   "takeover-submit": { from: ["running", "blocked"] },
@@ -69,7 +70,7 @@ const PLAN_COMMANDS: Readonly<
 }
 
 /** Commands that read or administer the plan; never advertised as a next step. */
-const UNADVERTISED: ReadonlySet<PlanAction> = new Set(["audit", "reassign"])
+const UNADVERTISED: ReadonlySet<PlanAction> = new Set(["audit", "reassign", "retained-repair"])
 
 export const planCommandTable = PLAN_COMMANDS
 

@@ -151,22 +151,22 @@ function unownedWorkerToolBefore(
   store: RunnerStore,
   capacity: DelegatedAgentCapacity | undefined,
 ) {
-  if (call.agent === "lazers-implementor")
+  if (call.agent === "lazers-implementor" || call.agent === "lazers-verifier")
     return Effect.fail(
-      new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
+      new Tool.Error({ message: "This worker requires an admitted runtime assignment" }),
     )
   if (
     call.agent === "auditor" &&
-    store.repository.read((db) =>
+    !store.repository.read((db) =>
       db
-        .query("SELECT 1 AS present FROM runner_attempts WHERE session_id=? LIMIT 1")
+        .query(
+          "SELECT 1 FROM runner_integration_reviews WHERE session_id=? AND (state='running' OR (state='reported' AND EXISTS (SELECT 1 FROM runner_task_phases p WHERE p.operation_id=runner_integration_reviews.id AND p.session_id=runner_integration_reviews.session_id AND p.phase='settling'))) LIMIT 1",
+        )
         .get(call.sessionID),
     )
   )
     return Effect.fail(
-      new Tool.Error({
-        message: "Auditor runtime assignment is no longer active; ask Architect to resume it",
-      }),
+      new Tool.Error({ message: "Auditor requires a runtime-assigned task or integration review" }),
     )
   if (!capacity) return Effect.void
   const input = nativeSubagentInput(call)
@@ -192,6 +192,15 @@ function workerToolBefore(
   attempt: AttemptLookup,
 ) {
   return Effect.suspend(() => {
+    if (
+      isNativeSubagentTool(call.tool) &&
+      Predicate.isObject(call.input) &&
+      typeof call.input.agent === "string" &&
+      Object.hasOwn(packagedWorkers, call.input.agent)
+    )
+      return Effect.fail(
+        new Tool.Error({ message: "Request these workers through the task runtime" }),
+      )
     const owned = attempt(call.sessionID)
     return owned
       ? ownedWorkerToolBefore(call, store, owned)
@@ -316,10 +325,8 @@ function registerPackagedWorker(
     const [name, description] = packagedWorkers[id]
     agent.name = Agent.Name.make(name)
     agent.description = description
-    const verifier = id === "lazers-verifier"
-    // The built-in Desktop browser is attached to the visible session, not its parent.
-    agent.mode = verifier ? "all" : "subagent"
-    agent.hidden = !verifier
+    agent.mode = "subagent"
+    agent.hidden = true
     agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
     applyWorkerModel(id, agent, routes)
     const permissions: typeof agent.permissions = [

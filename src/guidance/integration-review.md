@@ -35,8 +35,10 @@ Stage options:
 - Staging a changed candidate supersedes the earlier open review of that scope.
 
 `problems` lists why a report cannot land yet: open findings, failed or unaccounted checks,
-uncertain coverage, uncommitted work. Resume with concrete direction, or fix it yourself and stage
-the new candidate. A stopped round names its cause; resume continues in the same session when it
+uncertain coverage, uncommitted work. For missing review evidence, resume the Auditor with concrete direction. For
+implementation changes, call `lz-plan-command` with `action: "request-changes"`, the
+participating task ID and the finding. Runtime returns the task to its worker and
+supersedes the old review. Stage the revised candidate after acceptance. A stopped round names its cause; resume continues in the same session when it
 still exists, with the recorded report otherwise.
 
 Findings and fixes accumulate across rounds: a round that only reruns checks keeps earlier fixes,

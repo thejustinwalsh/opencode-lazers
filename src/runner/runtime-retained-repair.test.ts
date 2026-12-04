@@ -1177,7 +1177,7 @@ test("a retained-repair resume raced by an owner reassignment applies once for i
   }
   // Ownership is advisory: the plan moved, so the command is re-read against the current state.
   expect(await paused.pending).toMatchObject({ status: "resuming" })
-  expect(reopened.store.plan(planID)).toMatchObject({ owner: "owner", state: "running" })
+  expect(reopened.store.plan(planID)).toMatchObject({ owner: "owner-b", state: "running" })
   expect(reopened.store.attempts(planID)).toHaveLength(1)
   expect(reopened.store.attempts(planID)[0]).toMatchObject({
     id: attempt.id,

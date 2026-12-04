@@ -663,6 +663,7 @@ export class TaskRuntime {
       commandAdoptDescendant: (...args) => this.commandsRetained.commandAdoptDescendant(...args),
       commandVerifyRetained: (...args) => this.commandsRetained.commandVerifyRetained(...args),
       commandSettleStartup: (...args) => this.commandsRetained.commandSettleStartup(...args),
+      commandRequestChanges: (...args) => this.commandsRetained.commandRequestChanges(...args),
       commandRetainedRepair: (...args) => this.commandsRetained.commandRetainedRepair(...args),
       commandReconcile: (...args) => this.commandsRecovery.commandReconcile(...args),
       commandResumeOrRetry: (...args) => this.commandsRecovery.commandResumeOrRetry(...args),

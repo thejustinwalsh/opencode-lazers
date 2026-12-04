@@ -74,7 +74,7 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
     }
     case "task-accepted":
       action =
-        "Review the accepted task artifact now. For a concrete defect in an unintegrated isolated artifact, use retained-repair with the latest attempt, exact artifact and defect reason; it continues the same worker and re-verifies. Otherwise integrate the reviewed result through runtime commands and continue the existing backlog. Do not disturb unrelated active workers."
+        "Review the accepted task artifact now. If the implementation needs changes, use request-changes with the taskID and concrete feedback. Runtime routes the same task to its worker and checks the new submission. Otherwise integrate the reviewed result through runtime commands and continue the existing backlog. Do not disturb unrelated active workers."
       break
     case "accepted":
       action =
@@ -104,7 +104,7 @@ export function outcomeText(serialized: string, project?: string, guidance?: Not
       break
     case "integration-review":
       action =
-        "Read the Auditor's review with lz-integration-review inspect. Complete and acceptable: merge its final commit into the target, then record integrated with your reason. Incomplete or stopped: resume with concrete instructions, or reject it."
+        "Read the Auditor's review with lz-integration-review inspect. Complete and acceptable: merge its final commit into the target, then record integrated with your reason. For an implementation change, use lz-plan-command request-changes with the participating taskID and the finding. Resume the Auditor only for missing review evidence."
       break
     case "cleanup-blocked":
       action =

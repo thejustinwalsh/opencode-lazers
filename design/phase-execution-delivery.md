@@ -20,7 +20,7 @@ The [routed completion state machine](#routed-completion-state-machine) specifie
 
 **Whole-task acceptance.** Follow a single task from its first Architect decision to integration and cleanup. For each reachable state, establish who owns the next action, what can wake it, which task record supplies the handoff, and what a replay of the same input does. A passing end-tool trace is evidence for one part of that contract. Track the [runtime state and wake table](runtime-state-machines.md#task-phase-dispatch) and the native dispatch evidence separately.
 
-The [native feature journey](../test/native-provider-loop/native-feature.scenario.ts) starts with one Architect prompt. Its scripted Implementor fails a real check, corrects the file, and commits through OpenCode's shell tool. The host restarts while the Auditor owes its packet. The runtime wakes the bound Architect to inspect the report and land the reviewed commit. The scenario records each task phase and checks the Tasks projection against the plan. On pinned OpenCode 2.4.2, shell inventory returns HTTP 404. The plan stays `cleanup-blocked` and the Architect receives the reason and retry action.
+The [native feature journey](../test/native-provider-loop/native-feature.scenario.ts) starts with one Architect prompt. Its scripted Implementor fails a real check, corrects the file, and commits through OpenCode's shell tool. The host restarts while the Auditor owes its packet. The runtime wakes the bound Architect to inspect the report and request changes. The same Implementor commits the correction in its retained workspace. A fresh audit precedes landing the revised commit. The scenario records each task phase and checks the Tasks projection against the plan. On pinned OpenCode 2.4.2, shell inventory returns HTTP 404. The plan stays `cleanup-blocked` and the Architect receives the reason and retry action.
 
 For the terminal local landing check, set `LAZERS_TEST_NATIVE_SERVER_ROOT` to an OpenCode source checkout with its dependencies installed and the shell working-directory inventory implemented. Run `bun test --timeout 120000 --test-name-pattern 'native feature journey' test/native-provider-loop/native-provider-loop.test.ts`. This mode requires a successful native inventory read, interrupts the inventory during cleanup, and restores it after the Architect receives the blocker. It requires the same task to reach `integrated` and verifies that no temporary native worktrees remain. GitHub publication and merge observation have separate acceptance criteria below.
 
@@ -46,9 +46,11 @@ flowchart TD
   Next -->|Live evidence due| Verify["Verifier exercises the candidate"]
   Audit -->|Report settled| Finding{"New implementation work?"}
   Verify -->|Evidence settled| Finding
-  Finding -->|Yes| Implement
+  Finding -->|Yes| Changes["Bound Architect requests changes on the same task"]
+  Changes -->|Runtime routes feedback to the bound worker| Implement
   Finding -->|No| Next
   Next -->|Local obligations satisfied| Land["Architect accepts the reviewed landing target"]
+  Land -->|Implementation change needed| Changes
   Land -->|Reviewed head available| Child["Dependent task may start on this commit"]
   Land -->|Direct to trunk| Trunk["Record and verify local integration"]
   Trunk -->|Landing observed| Done(["Task Done"])

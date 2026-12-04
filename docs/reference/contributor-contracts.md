@@ -48,6 +48,10 @@ An integration review claims all participating tasks before it can create a work
 
 Retained verification can take over its own quiet worker attempt. When a check finishes, the task returns to the unfinished attempt or pending review decision that yielded to it. A settled task review allows the plan's combined checks to run. If the bound Architect has been archived, delivery binds the decision to the current plan owner before sending it.
 
+Architect can return an accepted task for changes with `lz-plan-command`, `action: "request-changes"`, its task ID and the finding. The runtime supersedes the prior review and queues a fresh input for the same task, attempt and workspace. A live worker keeps its session and normal dispatch-time cache policy. A missing or archived worker receives a replacement session. The revised candidate passes the completion protocol and receives a fresh integration review. Already-admitted legacy recovery operations can still finish.
+
+Architect is the public LAZERS role. Implementor, Verifier and Auditor receive runtime assignments. Open the assigned Verifier session to use Desktop’s browser.
+
 Each task has one Architect to receive decisions. At tasking, the planning record supplies that session. A new integration review inherits the current plan Architect. Another project Architect can operate the controls without acquiring the task or its notifications. The review history records the actual caller. An existing review keeps its recorded binding across upgrade and restart. During an Auditor turn the runtime waits for the exact input and outstanding native work to settle. Only the bound Architect receives the resulting decision.
 
 During upgrade, already-admitted checks drain before a conflicting review can send another prompt. Its existing Auditor can still record a report. Cleanup retries a superseded Auditor's occupied worktree when its activity settles and preserves a newer review's pending decision. A stale-task timer or a second Architect session supplies no authority to reroute that work.

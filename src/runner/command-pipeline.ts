@@ -1,3 +1,5 @@
+import { samePhysicalWorkspace } from "./workspace-location.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 import { taskPhase } from "./task-phase.ts"
 import type { Database } from "bun:sqlite"
@@ -79,6 +81,7 @@ export type CommandPipelineDeps = {
   commandAdoptDescendant: CommandsRetained["commandAdoptDescendant"]
   commandVerifyRetained: CommandsRetained["commandVerifyRetained"]
   commandSettleStartup: CommandsRetained["commandSettleStartup"]
+  commandRequestChanges: CommandsRetained["commandRequestChanges"]
   commandRetainedRepair: CommandsRetained["commandRetainedRepair"]
   commandReconcile: CommandsRecovery["commandReconcile"]
   commandResumeOrRetry: CommandsRecovery["commandResumeOrRetry"]
@@ -118,6 +121,7 @@ export class CommandPipeline {
   private readonly commandAdoptDescendant: CommandPipelineDeps["commandAdoptDescendant"]
   private readonly commandVerifyRetained: CommandPipelineDeps["commandVerifyRetained"]
   private readonly commandSettleStartup: CommandPipelineDeps["commandSettleStartup"]
+  private readonly commandRequestChanges: CommandPipelineDeps["commandRequestChanges"]
   private readonly commandRetainedRepair: CommandPipelineDeps["commandRetainedRepair"]
   private readonly commandReconcile: CommandPipelineDeps["commandReconcile"]
   private readonly commandResumeOrRetry: CommandPipelineDeps["commandResumeOrRetry"]
@@ -156,6 +160,7 @@ export class CommandPipeline {
     this.commandAdoptDescendant = (...args) => deps.commandAdoptDescendant(...args)
     this.commandVerifyRetained = (...args) => deps.commandVerifyRetained(...args)
     this.commandSettleStartup = (...args) => deps.commandSettleStartup(...args)
+    this.commandRequestChanges = (...args) => deps.commandRequestChanges(...args)
     this.commandRetainedRepair = (...args) => deps.commandRetainedRepair(...args)
     this.commandReconcile = (...args) => deps.commandReconcile(...args)
     this.commandResumeOrRetry = (...args) => deps.commandResumeOrRetry(...args)
@@ -322,7 +327,7 @@ export class CommandPipeline {
     const preflight = await this.preflightProofs(command, old)
     const resumption =
       command.action === "resume" && command.taskID
-        ? await this.prepareResumeContinuation(old, command, caller, ownerSession, command.taskID)
+        ? await this.prepareResumeContinuation(old, command, ownerSession, command.taskID)
         : undefined
     if (command.action === "resume" && !command.taskID)
       this.assertCombinedVerificationResume(old, command, ownerSession)
@@ -367,7 +372,32 @@ export class CommandPipeline {
     const cleanupDiagnostics =
       command.action === "audit" ? await this.cleanupAuditDiagnostics(old) : undefined
     const obs = new GitObservations()
+    let returnWorker: CommandContext["returnWorker"]
+    if (command.action === "request-changes") {
+      const latest = command.taskID && this.store.latestAttemptID(old.id, command.taskID)
+      const attempt = latest && this.store.attempt(latest)
+      if (!attempt || attempt.state !== "accepted")
+        throw new Error("Request changes after the task worker has completed its assignment")
+      const session = await this.host.session(attempt.session_id, { messages: true })
+      if (session && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
+        throw new Error("Wait for the assigned worker turn to settle before requesting changes")
+      if (
+        session &&
+        (session.projectID !== this.core.projectID ||
+          session.metadata?.lazersAttemptID !== attempt.id ||
+          !samePhysicalWorkspace(session.directory, attempt.workspace) ||
+          !matchesAttemptWorkerAgent(session.agent, attempt.policy, old.body))
+      )
+        throw new Error("The native session no longer matches this task assignment")
+      returnWorker = {
+        attemptID: attempt.id,
+        inputID: attempt.message_id,
+        sessionID: attempt.session_id,
+        replaceSession: !session || session.archived,
+      }
+    }
     const ctx: CommandContext = {
+      returnWorker,
       command,
       caller,
       callerIsArchitect,
@@ -544,6 +574,7 @@ export class CommandPipeline {
     const { command, caller, ownerSession, callerIsArchitect, cleanupDiagnostics } = ctx
     if (["integrated", "integration-target"].includes(command.action))
       return this.dispatchIntegrationCommand(db, ctx, plan)
+    if (command.action === "request-changes") return this.commandRequestChanges(db, ctx, plan)
     if (command.action === "retained-repair")
       return this.divergenceHold(plan, command.taskID)
         ? this.commandSendBackDivergence(db, ctx, plan)
@@ -684,6 +715,8 @@ function commandWakesScheduler(command: PlanCommand, result: unknown): boolean {
           Array.isArray(outcome?.instructionUpdates) &&
           outcome.instructionUpdates.length > 0)
       )
+    case "request-changes":
+      return status === "changes-requested"
     case "retained-repair":
       return status === "retained-repair-requested"
     default:

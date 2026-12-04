@@ -51,7 +51,7 @@ export const taskMachineConfig = {
         RETAINED_ACCEPT: "accepted",
       },
     },
-    accepted: { on: { RETAINED_REPAIR: "ready" } },
+    accepted: { on: { REQUEST_CHANGES: "running", RETAINED_REPAIR: "ready" } },
     failed: {
       on: {
         CANCEL: "cancelled",

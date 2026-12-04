@@ -68,7 +68,6 @@ export class ContinuationPreparation {
   terminalWorkerContinuationProblem(
     plan: PlanRow,
     command: PlanCommand,
-    caller: string,
     owner: HostSession | null | undefined,
     worker: HostSession | null | undefined,
   ) {
@@ -152,7 +151,6 @@ export class ContinuationPreparation {
       latestAttemptID: attempt?.id,
       commandTaskID: command.taskID,
       commandAttemptID: command.attemptID,
-      caller,
       owner,
       worker,
       projectID: this.projectID,
@@ -218,7 +216,6 @@ export class ContinuationPreparation {
   async prepareResumeContinuation(
     old: PlanRow,
     command: PlanCommand,
-    caller: string,
     ownerSession: HostSession | null | undefined,
     taskID: string,
   ): Promise<Pick<CommandContext, "terminalContinuation" | "terminalRepairContinuation">> {
@@ -232,7 +229,7 @@ export class ContinuationPreparation {
     if (!attempt || interruptedVerification)
       return { terminalContinuation: undefined, terminalRepairContinuation: undefined }
     if (this.continuesTerminally(old, attempt))
-      return this.prepareTerminalContinuation(old, command, caller, ownerSession, attempt)
+      return this.prepareTerminalContinuation(old, command, ownerSession, attempt)
     if (
       resumingFailedTaskInRunningPlan(
         command.action,
@@ -299,7 +296,6 @@ export class ContinuationPreparation {
   async prepareTerminalContinuation(
     old: PlanRow,
     command: PlanCommand,
-    caller: string,
     ownerSession: HostSession | null | undefined,
     attempt: AttemptRow,
   ): Promise<Pick<CommandContext, "terminalContinuation" | "terminalRepairContinuation">> {
@@ -315,13 +311,7 @@ export class ContinuationPreparation {
     )
       throw new Error("The retained repair's native worktree is gone")
     const worker = await this.host.session(attempt.session_id, { messages: true })
-    const problem = this.terminalWorkerContinuationProblem(
-      old,
-      command,
-      caller,
-      ownerSession,
-      worker,
-    )
+    const problem = this.terminalWorkerContinuationProblem(old, command, ownerSession, worker)
     if (problem) throw new Error(problem)
     const terminalContinuation = {
       attemptID: attempt.id,
@@ -345,7 +335,7 @@ export class ContinuationPreparation {
     return { terminalContinuation, terminalRepairContinuation }
   }
   assertTerminalContinuation(ctx: CommandContext, plan: PlanRow, attempt: AttemptRow | undefined) {
-    const { command, caller, ownerSession, terminalContinuation, terminalRepairContinuation } = ctx
+    const { command, ownerSession, terminalContinuation, terminalRepairContinuation } = ctx
     const retainedMode = this.store.isPlanHomeWorkspace(plan.id, attempt!.workspace)
       ? "shared"
       : "isolated"
@@ -357,7 +347,6 @@ export class ContinuationPreparation {
     const problem = this.terminalWorkerContinuationProblem(
       plan,
       command,
-      caller,
       ownerSession,
       terminalContinuation!.worker,
     )

@@ -909,6 +909,8 @@ export class VerificationReview {
       failedCheckID?: string
     }>(attempt.plan_id, attempt.task_id, "ATTEMPT_RESUMED")
     const continuing = resumed?.attemptID === attempt.id && resumed.messageID === attempt.message_id
+    if (continuing && resumed.kind === "review-feedback")
+      return "\n\nChanges requested by Architect: " + resumed.reason
     if (continuing && resumed.kind === "missing-result") return "\n\n" + resumed.reason
     const preceding = this.store
       .attempts(attempt.plan_id)
