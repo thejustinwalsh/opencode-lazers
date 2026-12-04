@@ -74,3 +74,41 @@ test("a retained research run cannot accept a late judgment for its previous nat
     packet,
   })
 })
+
+test("the reminder bound is durable, upgrades old rows, and does not spend the Jev budget", async () => {
+  using db = new Database(":memory:")
+  db.exec(`
+    CREATE TABLE runner_role_completions (
+      operationID TEXT PRIMARY KEY, sessionID TEXT NOT NULL, inputID TEXT NOT NULL, role TEXT NOT NULL,
+      routeState TEXT NOT NULL, failureCount INTEGER NOT NULL, failureLimit INTEGER NOT NULL,
+      work TEXT, packet TEXT, feedback TEXT, score REAL, version INTEGER NOT NULL DEFAULT 0
+    );
+  `)
+  const repository = {
+    atomic: <T>(fn: (db: Database) => T) => db.transaction(() => fn(db)).immediate(),
+  }
+  openRoleCompletion(db, {
+    operationID: "bounded",
+    sessionID: "builder",
+    inputID: "first",
+    role: "gambitBuilder",
+    failureLimit: 5,
+  })
+  const row = readRoleCompletion(db, "bounded")!
+  expect(row.reminderCount).toBe(0)
+  row.work = { checked: true }
+  db.query(
+    "UPDATE runner_role_completions SET routeState='awaiting_packet',work=? WHERE operationID=?",
+  ).run(JSON.stringify(row.work), "bounded")
+
+  expect(rebindRoleCompletion(db, "bounded", "first", "reminder")).toBe(true)
+  expect(readRoleCompletion(db, "bounded")).toMatchObject({
+    inputID: "reminder",
+    reminderCount: 1,
+    failureCount: 0,
+    work: { checked: true },
+    routeState: "awaiting_packet",
+  })
+  expect(rebindRoleCompletion(db, "bounded", "reminder", "replacement")).toBe(false)
+  expect(readRoleCompletion(db, "bounded")?.failureCount).toBe(0)
+})

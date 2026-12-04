@@ -21,6 +21,7 @@ import { ModelMappingStore } from "../../src/models/mapping-store.ts"
 import { assignmentSettingsOf } from "../../src/models/assignment-settings.ts"
 import { setProjectSetting } from "../../src/projects/settings.ts"
 import { parseBuilderResult } from "../../src/gambits/candidate.ts"
+import { readRoleCompletion } from "../../src/runner/role-completion.ts"
 
 const roots: string[] = []
 const repositories: TaskRepository[] = []
@@ -681,6 +682,39 @@ test("Gambit Builder completion binds the native input and survives the packet r
   await restarted.tick()
   expect(restarted.store.run(run.id)?.state).toBe("completed")
   expect(restarted.store.runCandidateCount(run.id)).toBe(1)
+})
+
+test("Gambit Builder stops after one omitted-tool reminder without spending Jev failures", async () => {
+  const fixture = await serviceFixture({ completionFailureLimit: 5 })
+  const initialized = await fixture.service.initialize({ sessionID: "parent" })
+  expect(initialized.ok).toBe(true)
+  await fixture.service.tick()
+  const first = fixture.service.store.latestRun(PROJECT_KEY)!
+
+  // The first settled turn gets exactly one durable continuation.
+  fixture.host.finish()
+  await fixture.service.tick()
+  const reminder = fixture.service.store.run(first.id)!
+  expect(reminder.messageID).not.toBe(first.messageID)
+  expect(fixture.repository.read((db) => readRoleCompletion(db, first.id))).toMatchObject({
+    inputID: reminder.messageID,
+    reminderCount: 1,
+    failureCount: 0,
+    routeState: "awaiting_work",
+  })
+
+  // A second settled turn fails the owning run and does not create another input.
+  fixture.host.finish()
+  await fixture.service.tick()
+  const stopped = fixture.service.store.run(first.id)!
+  expect(stopped.state).toBe("failed")
+  expect(stopped.error).toContain("after one reminder")
+  expect(stopped.messageID).toBe(reminder.messageID)
+  expect(fixture.repository.read((db) => readRoleCompletion(db, first.id))).toMatchObject({
+    reminderCount: 1,
+    failureCount: 0,
+    routeState: "awaiting_work",
+  })
 })
 
 test("missing Builder route and no live parent do not dispatch or invent a fallback", async () => {

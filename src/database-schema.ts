@@ -55,7 +55,7 @@ export const schemaModules = {
     tables: ["lazers_profile_revisions", "lazers_profile_proofs", "lazers_profile_pins"],
   },
   "role-completion": {
-    generation: 1,
+    generation: 2,
     source: "src/runner/role-completion.ts",
     tables: ["runner_role_completions"],
   },

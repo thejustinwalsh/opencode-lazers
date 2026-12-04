@@ -86,6 +86,9 @@ export type PlanningReviewsDeps = {
 
 export type RunPrice = { input: number; output: number; cacheRead?: number }
 
+const PLANNING_COMPLETION_REMINDER_EXHAUSTED =
+  "Planning review ended before completion after one reminder."
+
 /** Adapter passed to the shared role-completion tool for a planning child. */
 export function validatePlanningCompletion(work: unknown, expectedRole?: string) {
   try {
@@ -337,14 +340,21 @@ export class PlanningReviews {
     return [...new Set(runs.map((run) => run.agent))].every((agent) => {
       const latest = this.latest(reviewID, agent)
       if (latest.state === "reviewed" || latest.state === "cancelled") return true
-      return latest.state === "failed" && latest.attempt >= 2
+      return (
+        latest.state === "failed" &&
+        (latest.attempt >= 2 || latest.reason === PLANNING_COMPLETION_REMINDER_EXHAUSTED)
+      )
     })
   }
 
   private async advanceAgent(review: ReviewRow, agent: string) {
     let run = this.latest(review.id, agent)
     try {
-      if (run.state === "failed" && run.attempt === 1) {
+      if (
+        run.state === "failed" &&
+        run.attempt === 1 &&
+        run.reason !== PLANNING_COMPLETION_REMINDER_EXHAUSTED
+      ) {
         run = await this.retry(review, run)
       }
       if (run.state === "starting") await this.startRun(review, run)
@@ -626,11 +636,29 @@ export class PlanningReviews {
     const current = store.roleCompletion(run.id)
     if (!current || current.sessionID !== run.sessionId || current.inputID !== run.promptMessageId)
       return
+    if (current.reminderCount >= 1) {
+      store.moveRun(run.id, "running", "failed", {
+        endedAt: now(),
+        durationMs: now() - run.startedAt,
+        reason: PLANNING_COMPLETION_REMINDER_EXHAUSTED,
+      })
+      return
+    }
     const nextInput = messageID()
     const text = await this.message(review, run)
     try {
       store.rebindPlanningInput(run.id, run.sessionId, run.promptMessageId, nextInput)
     } catch (error) {
+      // A concurrent idle observer may have won the same-session rebind. Its
+      // CAS is authoritative; keep that reminder instead of failing the run.
+      const currentRun = store.run(run.id)
+      const currentCompletion = store.roleCompletion(run.id)
+      if (
+        currentRun?.sessionId === run.sessionId &&
+        currentRun.promptMessageId !== run.promptMessageId &&
+        currentCompletion?.inputID === currentRun.promptMessageId
+      )
+        return
       store.moveRun(run.id, "running", "failed", {
         endedAt: now(),
         durationMs: now() - run.startedAt,

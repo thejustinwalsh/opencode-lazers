@@ -34,6 +34,7 @@ type RoleRow = {
   packet: string | null
   feedback: string | null
   score: number | null
+  reminderCount: number
   version: number
 }
 
@@ -41,15 +42,30 @@ const roleCompletionTables = `
   CREATE TABLE IF NOT EXISTS runner_role_completions (
     operationID TEXT PRIMARY KEY, sessionID TEXT NOT NULL, inputID TEXT NOT NULL, role TEXT NOT NULL,
     routeState TEXT NOT NULL, failureCount INTEGER NOT NULL, failureLimit INTEGER NOT NULL,
+    reminder_count INTEGER NOT NULL DEFAULT 0,
     work TEXT, packet TEXT, feedback TEXT, score REAL, version INTEGER NOT NULL DEFAULT 0
   );
   CREATE UNIQUE INDEX IF NOT EXISTS runner_role_completion_input ON runner_role_completions(sessionID,inputID);
 `
 
+function ensureRoleCompletionColumns(db: Database) {
+  db.exec(roleCompletionTables)
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info(runner_role_completions)")
+      .all()
+      .map((column) => column.name),
+  )
+  if (!columns.has("reminder_count"))
+    db.exec(
+      "ALTER TABLE runner_role_completions ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
 export function installRoleCompletions(repository: TaskRepository) {
   const schema = schemaModules["role-completion"]
   repository.installSchema("role-completion", schema.generation, schema.tables, (db) =>
-    db.exec(roleCompletionTables),
+    ensureRoleCompletionColumns(db),
   )
 }
 
@@ -61,7 +77,7 @@ export function roleFailureLimit(limits: unknown, agentID: string) {
 
 /** Call in the transaction admitting a new child. Old runs keep their original end protocol. */
 export function openRoleCompletion(db: Database, binding: Binding) {
-  db.exec(roleCompletionTables)
+  ensureRoleCompletionColumns(db)
   db.query(
     `INSERT INTO runner_role_completions(operationID,sessionID,inputID,role,routeState,failureCount,failureLimit)
     VALUES(?,?,?,?,'awaiting_work',0,?) ON CONFLICT(operationID) DO NOTHING`,
@@ -90,7 +106,7 @@ export function roleCompletionOperation(
 function raw(db: Database, operationID: string) {
   return db
     .query<RoleRow, [string]>(
-      "SELECT sessionID,inputID,role,routeState,failureCount,failureLimit,work,packet,feedback,score,version FROM runner_role_completions WHERE operationID=?",
+      "SELECT sessionID,inputID,role,routeState,failureCount,failureLimit,work,packet,feedback,score,reminder_count AS reminderCount,version FROM runner_role_completions WHERE operationID=?",
     )
     .get(operationID)
 }
@@ -124,14 +140,15 @@ export function rebindRoleCompletion(
     !row ||
     row.inputID !== oldInputID ||
     row.routeState === "passed" ||
-    row.routeState === "failed"
+    row.routeState === "failed" ||
+    row.reminderCount >= 1
   )
     return false
   if (row.routeState === "judging") step(row, "JEV_INTERRUPTED")
   return (
     db
       .query(
-        "UPDATE runner_role_completions SET inputID=?,routeState=?,version=version+1 WHERE operationID=? AND inputID=?",
+        "UPDATE runner_role_completions SET inputID=?,routeState=?,reminder_count=reminder_count+1,version=version+1 WHERE operationID=? AND inputID=?",
       )
       .run(newInputID, row.routeState, operationID, oldInputID).changes === 1
   )

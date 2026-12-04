@@ -599,9 +599,37 @@ test("pending planning input is not consumed and an unacknowledged reminder retr
   expect(f.prompts[1]!.messageID).toBe(run.promptMessageId!)
 
   inputState = "settled"
+  loseReminder = true
+  await expect(reviews.advance(review.id)).rejects.toThrow("lost reminder acknowledgement")
+  const reboundID = f.store.run(run.id)!.promptMessageId!
+  expect(reboundID).not.toBe(run.promptMessageId!)
+  expect(f.store.roleCompletion(run.id)).toMatchObject({ reminderCount: 1, inputID: reboundID })
+
+  inputState = "missing"
   await reviews.advance(review.id)
   expect(f.prompts).toHaveLength(3)
-  expect(f.prompts[2]!.messageID).not.toBe(run.promptMessageId!)
+  expect(f.prompts[2]!.messageID).toBe(reboundID)
+  expect(f.store.run(run.id)?.state).toBe("running")
+
+  // The reminder itself is bounded durably. A second settled turn fails the
+  // owning planning run and does not create another native input.
+  inputState = "settled"
+  await reviews.advance(review.id)
+  expect(f.prompts).toHaveLength(3)
+  expect(f.store.run(run.id)).toMatchObject({
+    state: "failed",
+    reason: expect.stringContaining("after one reminder"),
+  })
+  expect(f.store.roleCompletion(run.id)).toMatchObject({
+    reminderCount: 1,
+    routeState: "awaiting_work",
+    failureCount: 0,
+  })
+  expect(f.store.review(review.id)?.settledAt).not.toBeNull()
+  const failedSession = f.store.run(run.id)!.sessionId
+  await reviews.advance(review.id)
+  expect(f.store.runs(review.id)).toHaveLength(1)
+  expect(f.store.run(run.id)?.sessionId).toBe(failedSession)
 })
 
 test("restart reuses an admitted planning input without duplicating the native turn", async () => {

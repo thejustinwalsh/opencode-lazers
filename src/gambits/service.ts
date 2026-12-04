@@ -1008,6 +1008,8 @@ export class GambitService {
     inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
     route: RoleCompletionRoute,
   ) {
+    if (route.reminderCount >= 1)
+      return this.failRun(run, "Gambit Builder ended before completion after one reminder.")
     const nextInputID = messageID()
     const rebound = this.deps.repository.atomic((db) => {
       const current = db

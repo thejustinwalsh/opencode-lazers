@@ -9,11 +9,29 @@ import { PlanningAgentId, PlanningResult } from "../planning/contract.ts"
 import { PLANNING_COMPLETION_TOOL, planningHostID } from "../planning/register.ts"
 import { planningCompletionIsActive, validatePlanningCompletion } from "../planning/reviews.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
-import type { CompletionJevJudge } from "./completion-jev.ts"
+import type { CompletionJevJudge, CompletionJevRole } from "./completion-jev.ts"
 import { SelfEvaluationPacket } from "./completion-packet.ts"
 import { roleCompletionOperation, submitRoleCompletion } from "./role-completion.ts"
 import type { RunnerHost } from "./host.ts"
 import { BuilderWorkSchema } from "../gambits/candidate.ts"
+
+type NativeCompletionInput = { inputID: string; restartInputs: readonly string[] }
+
+export function resolveRoleCompletionBinding(
+  repository: Pick<TaskRepository, "read">,
+  native: NativeCompletionInput,
+  sessionID: string,
+  role: CompletionJevRole,
+) {
+  const inputs = [native.inputID, ...native.restartInputs]
+  return repository.read((db) => {
+    for (const inputID of inputs) {
+      const operationID = roleCompletionOperation(db, sessionID, inputID, role)
+      if (operationID) return { operationID, inputID }
+    }
+    return undefined
+  })
+}
 
 export function registerResearchCompletion(
   ctx: Pick<Plugin.Context, "tool" | "permission" | "session">,
@@ -41,13 +59,11 @@ export function registerResearchCompletion(
     const native = await host.completionInput?.(sessionID, call.messageID)
     if (!native)
       throw new Error("The native assistant message does not belong to the current input.")
-    const operationID = repository.read((db) =>
-      roleCompletionOperation(db, sessionID, native.inputID, role),
-    )
-    if (!operationID) throw new Error("No research assignment owns this session and native input.")
+    const binding = resolveRoleCompletionBinding(repository, native, sessionID, role)
+    if (!binding) throw new Error("No research assignment owns this session and native input.")
     const key = {
-      operationID,
-      inputID: native.inputID,
+      operationID: binding.operationID,
+      inputID: binding.inputID,
       assistantID: String(call.messageID),
       callID: String(call.id),
     }
@@ -58,7 +74,12 @@ export function registerResearchCompletion(
       submission,
       judge,
       signal,
-      currentInput: async () => (await host.completionInput?.(sessionID, call.messageID))?.inputID,
+      currentInput: async () => {
+        const observed = await host.completionInput?.(sessionID, call.messageID)
+        if (!observed) return undefined
+        const current = resolveRoleCompletionBinding(repository, observed, sessionID, role)
+        return current?.operationID === binding.operationID ? current.inputID : undefined
+      },
     }
     const result =
       role === "gambitBuilder"
@@ -67,7 +88,7 @@ export function registerResearchCompletion(
             ...args,
             repository,
             role,
-            active: (db) => planningCompletionIsActive(db, operationID),
+            active: (db) => planningCompletionIsActive(db, binding.operationID),
             validate: (work) => validatePlanningCompletion(work, role),
           })
     return { content: JSON.stringify(result) }
