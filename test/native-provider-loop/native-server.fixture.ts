@@ -11,6 +11,7 @@ const NATIVE_VERSION = "2.4.2"
 const NATIVE_ENDPOINT = "http://native-provider-loop.lazers.invalid"
 
 export type NativeServerFixture = {
+  version: string
   root: string
   state: string
   dataDirectory: string
@@ -252,6 +253,7 @@ export async function withNativeServer<A>(
     result = await run(
       client as OpenCodeClient,
       {
+        version: hostVersion,
         root: resolve(root),
         state: resolve(state),
         dataDirectory: resolve(dataDirectory),

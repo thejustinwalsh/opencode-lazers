@@ -384,11 +384,11 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     ).toHaveLength(2)
 
     const { Service } = await import("@opencode/client/service")
-    const discoveredBeforeRestart = await Service.discover({ version: "2.4.2" })
+    const discoveredBeforeRestart = await Service.discover({ version: fixture.version })
     expect(discoveredBeforeRestart).toMatchObject({ url: fixture.endpoint })
     await lifecycle.restart()
-    expect(await client.server.info()).toMatchObject({ version: "2.4.2", pid: process.pid })
-    expect(await Service.discover({ version: "2.4.2" })).toMatchObject({
+    expect(await client.server.info()).toMatchObject({ version: fixture.version, pid: process.pid })
+    expect(await Service.discover({ version: fixture.version })).toMatchObject({
       url: fixture.endpoint,
       auth: undefined,
     })
