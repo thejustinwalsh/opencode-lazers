@@ -84,9 +84,6 @@ test("the reminder bound is durable, upgrades old rows, and does not spend the J
       work TEXT, packet TEXT, feedback TEXT, score REAL, version INTEGER NOT NULL DEFAULT 0
     );
   `)
-  const repository = {
-    atomic: <T>(fn: (db: Database) => T) => db.transaction(() => fn(db)).immediate(),
-  }
   openRoleCompletion(db, {
     operationID: "bounded",
     sessionID: "builder",
