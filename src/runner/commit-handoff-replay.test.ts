@@ -132,6 +132,24 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
     latestCommitHandoff(db, { attemptID: attempt.id, assignmentID: liveAttempt.message_id }),
   )
   expect(handoff?.finalCommit).toBe(approvedCommit)
+  const restart = {
+    inputID: "restart-after-pass",
+    restartInputs: [handoff!.inputID, liveAttempt.message_id],
+  }
+  f.host.completionInput = async () => restart
+  expect(
+    await reopened.runtime.submitTaskResult(
+      "lz-complete-implementation",
+      packet,
+      attempt.session_id,
+      "lazers-implementor",
+      "resumed-assistant",
+      undefined,
+      "resumed-completion",
+    ),
+  ).toMatchObject({ status: "passed", approvedCommit })
+  expect(judgeCalls).toBe(1)
+
   const ref = `refs/lazers/runner/${Buffer.from(handoff!.handoffID, "utf8").toString("hex")}/final`
   expect(git(attempt.workspace, ["rev-parse", "--verify", `${ref}^{commit}`])).toBe(approvedCommit)
   expect(
@@ -139,4 +157,13 @@ test("retries Git finalization after Jev without judging the packet twice", asyn
       .split("\n")
       .filter(Boolean),
   ).toEqual([ref])
+  f.completeWorker(attempt.session_id)
+  f.sessions.get(attempt.session_id)!.turn = { ...restart, state: "completed" }
+  await reopened.runtime.checkIdleSubmission(attempt.session_id)
+  await drive(reopened.runtime, 2)
+  expect(reopened.store.attempt(attempt.id)).toMatchObject({
+    state: "accepted",
+    artifact: approvedCommit,
+  })
+  expect(judgeCalls).toBe(1)
 })

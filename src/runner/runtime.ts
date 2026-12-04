@@ -958,9 +958,9 @@ export class TaskRuntime {
     let editedHandoffID: string | undefined
     if (commitHandoff && workSubmission) {
       const prior = this.store.read((db) => {
-        const row = completionRow(db, bound, native.inputID)
-        return row?.route_state === "awaiting_packet"
-          ? readCommitHandoff(db, handoffKey)
+        const receipt = outstandingResult(db, bound, native.inputID, native.restartInputs)
+        return receipt?.row.route_state === "awaiting_packet"
+          ? readCommitHandoff(db, { ...handoffKey, inputID: receipt.input })
           : undefined
       })
       if (prior && !prior.terminalEvent) {
@@ -985,21 +985,33 @@ export class TaskRuntime {
       if (replay) return { kind: "reply", reply: replay } as const
       if (!staged && (!("summary" in result) || typeof result.selfEvaluation !== "string"))
         throw new Error("This assignment requires a summary, selfEvaluation and evidence")
-      let row = completionRow(db, bound, native.inputID)
-      if (staged && !row) {
-        const prior = outstandingResult(db, bound, native.inputID, native.restartInputs)
-        if (
-          prior &&
-          rebindCompletionRoute(
-            db,
-            bound.id,
-            bound.message_id,
-            bound.message_id,
-            prior.input,
-            native.inputID,
-          )
+      const receipt = staged
+        ? outstandingResult(db, bound, native.inputID, native.restartInputs)
+        : undefined
+      let row = staged ? receipt?.row : completionRow(db, bound, native.inputID)
+      if (receipt && row && ["failed", "passed"].includes(row.route_state)) {
+        const reply = submissionReply(
+          row.route_state === "failed" && row.verdict
+            ? JSON.parse(row.verdict)
+            : (row.jev_feedback ?? undefined),
+          row,
         )
-          row = completionRow(db, bound, native.inputID)
+        const sha =
+          commitHandoff &&
+          row.route_state === "passed" &&
+          readCommitHandoff(db, { ...handoffKey, inputID: receipt.input })?.finalCommit
+        return { kind: "reply", reply: sha ? { ...reply, approvedCommit: sha } : reply } as const
+      }
+      if (receipt && receipt.input !== native.inputID) {
+        rebindCompletionRoute(
+          db,
+          bound.id,
+          bound.message_id,
+          bound.message_id,
+          receipt.input,
+          native.inputID,
+        )
+        row = completionRow(db, bound, native.inputID)
       }
       const canReopen = commitHandoff
         ? row?.route_state === "awaiting_packet" &&
@@ -1012,19 +1024,6 @@ export class TaskRuntime {
           "UPDATE runner_task_results SET state=lz_runner_transition('completion',state,'FAIL'),route_state=?,packet=NULL,jev_feedback=NULL,jev_score=NULL WHERE attempt_id=? AND assignment_id=? AND input_id=?",
         ).run(next.routeState, bound.id, bound.message_id, native.inputID)
         row = completionRow(db, bound, native.inputID)
-      }
-      if (staged && row && ["failed", "passed"].includes(row.route_state)) {
-        const reply = submissionReply(
-          row.route_state === "failed" && row.verdict
-            ? JSON.parse(row.verdict)
-            : (row.jev_feedback ?? undefined),
-          row,
-        )
-        const sha =
-          commitHandoff &&
-          row.route_state === "passed" &&
-          readCommitHandoff(db, handoffKey)?.finalCommit
-        return { kind: "reply", reply: sha ? { ...reply, approvedCommit: sha } : reply } as const
       }
       if (staged && row && ["awaiting_packet", "judging"].includes(row.route_state)) {
         const selection = commitHandoff ? readCommitHandoff(db, handoffKey) : undefined

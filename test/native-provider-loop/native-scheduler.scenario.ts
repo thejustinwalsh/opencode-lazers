@@ -16,7 +16,6 @@ import {
   PLAN_TOOL,
   readTaskCode,
   resultOf,
-  submitSelfEvaluation,
   TASK_TOOL,
   waitFor,
 } from "./native-scheduler-support.ts"
@@ -118,10 +117,6 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             input: codeModeCall(IMPLEMENTATION_TOOL, { selfEvaluation: workerPacket }),
           }
         if (count === 5) return finalReply.promise
-        // The terminal verdict belongs to the preceding native input. After
-        // restart/settlement the scheduler may route a replacement input to
-        // the retained session; that input must author its own work result,
-        // receive the packet request, and submit its packet before settling.
         if (count === 6)
           return {
             kind: "tool",
@@ -132,14 +127,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
               `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}]( ${JSON.stringify(workerResult)} );`,
             ),
           }
-        if (count === 7)
-          return {
-            kind: "tool",
-            name: EXECUTE_TOOL,
-            id: "call-replacement-self-evaluation",
-            input: submitSelfEvaluation(workerPacket),
-          }
-        if (count === 8) return { kind: "text", text: "The retained work is ready for checks." }
+        if (count === 7) return { kind: "text", text: "The approved work is ready." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -274,11 +262,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           "SELECT r.input_id,r.state FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? ORDER BY r.rowid",
         )
         .all(taskID)
-      expect(records).toEqual([
-        { input_id: before.input_id, state: "submitted" },
-        { input_id: expect.any(String), state: "complete" },
-      ])
-      expect(records[1]!.input_id).not.toBe(before.input_id)
+      expect(records).toEqual([{ input_id: before.input_id, state: "complete" }])
       nodes = database
         .query<{ task_id: string; state: string; reason: string | null }, [string]>(
           "SELECT task_id, state, reason FROM runner_nodes WHERE plan_id=? ORDER BY ordinal",
@@ -347,7 +331,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       workspace: fixture.provider.toolEffects[0]?.directory,
       state: "accepted",
     })
-    expect(handoffs).toHaveLength(2)
+    expect(handoffs).toHaveLength(1)
     const handoff = handoffs.at(-1)
     if (!handoff) throw new Error("The accepted route has no durable commit handoff")
     const sourceWorkspace = attempts[0]?.workspace
@@ -385,9 +369,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       }),
     )
     const checked = effects.filter((effect) => effect.kind === "verify:receipt-content")
-    // The replacement input is a new explicit completion route. Its selected candidate is
-    // checked independently after the failed first candidate and the accepted first route.
-    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0, 0])
+    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0])
     const verification = checked.at(-1)
     expect(JSON.parse(verification?.receipt ?? "null")?.check).toMatchObject({
       id: "receipt-content",
@@ -441,24 +423,20 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (execution.content ?? "").includes("Write a native-provider-loop receipt"),
       ),
     ).toBe(true)
-    expect(workerToolParts).toHaveLength(5)
+    expect(workerToolParts).toHaveLength(4)
     expect(workerToolParts.map((p) => p.id)).toEqual(
-      expect.arrayContaining([
-        "call-worker-self-evaluation",
-        "call-replacement-native-work",
-        "call-replacement-self-evaluation",
-      ]),
+      expect.arrayContaining(["call-worker-self-evaluation", "call-replacement-native-work"]),
     )
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(8)
+    expect(workerRequestRecords).toHaveLength(7)
     expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain("wrong-receipt-content")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),
     )
     expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
     expect(JSON.stringify(workerRequestRecords[5]?.prompt)).toContain(taskID)
-    expect(JSON.stringify(workerRequestRecords[6]?.prompt)).toContain("need-self-eval-packet")
+    expect(JSON.stringify(workerRequestRecords[6]?.prompt)).toContain(artifact)
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,

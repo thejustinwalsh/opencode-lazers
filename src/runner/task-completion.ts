@@ -204,6 +204,7 @@ export function rebindCompletionRoute(
   previousInputID: string,
   inputID: string,
 ) {
+  if (previousInputID === inputID && previousAssignmentID === assignmentID) return false
   const result = db
     .query(
       `INSERT OR IGNORE INTO runner_task_results
@@ -494,12 +495,12 @@ export function outstandingResult(
 ) {
   const current = completionRow(db, attempt, input)
   if (current) return { input, row: current }
-  // Native restart notices explicitly name the inputs they replaced. A different
-  // input must produce its own terminal verdict, even in the same session.
+  // Native restart notices explicitly name the inputs they replaced. Preserve the
+  // nearest durable receipt so the caller can settle or replay it before creating
+  // a new route for genuinely changed work.
   for (const previous of restartInputs) {
     const row = completionRow(db, attempt, previous)
-    if (row && ["awaiting_packet", "judging", "awaiting_work"].includes(row.route_state))
-      return { input: previous, row }
+    if (row) return { input: previous, row }
   }
 }
 

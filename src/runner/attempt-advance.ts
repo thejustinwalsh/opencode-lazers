@@ -786,11 +786,15 @@ export class AttemptAdvance {
       const input = session.turn!.inputID!
       const policy = JSON.parse(attempt.policy)
       const commitHandoff = policy.commitHandoff === true
-      const completion = this.store.read((db) => completionRow(db, attempt, input))
+      const staged = stagedCompletion(attempt)
+      const routed = this.store.read((db) =>
+        outstandingResult(db, attempt, input, staged ? session.turn?.restartInputs : undefined),
+      )
+      const completion = routed?.row
       const passed =
         policy.inlineChecks &&
         completion?.state === "submitted" &&
-        (!stagedCompletion(attempt) || completion.route_state === "passed")
+        (!staged || completion.route_state === "passed")
       const changed =
         passed &&
         !commitHandoff &&
@@ -801,7 +805,7 @@ export class AttemptAdvance {
               readCommitHandoff(db, {
                 attemptID: attempt.id,
                 assignmentID: attempt.message_id,
-                inputID: input,
+                inputID: routed?.input ?? input,
               }),
             )
           : undefined
@@ -831,27 +835,23 @@ export class AttemptAdvance {
             input,
           )
         const tool = JSON.parse(attempt.policy).completionTool
-        const staged = stagedCompletion(attempt)
         const pending = staged
           ? outstandingResult(db, attempt, input, session.turn?.restartInputs)
           : undefined
-        if (staged && pending?.input === input && pending.row.route_state === "failed") {
+        if (pending?.row.route_state === "failed") {
           const reason = pending.row.verdict
             ? JSON.parse(pending.row.verdict)
             : "Mechanical checks exhausted the route failure limit"
           this.failAttempt(plan, attempt, reason, this.terminalWorkerObservation(attempt, session))
           return false
         }
-        const needsSubmission =
-          staged &&
-          ((!commitHandoff && changed) ||
-            !pending ||
-            pending.input !== input ||
-            pending.row.route_state !== "passed")
+        const needsSubmission = staged && (changed || pending?.row.route_state !== "passed")
         if (
           tool &&
           (needsSubmission ||
-            observeCompletion(this.store, db, attempt, input, { type: "SETTLE" }) !== "complete")
+            observeCompletion(this.store, db, attempt, pending?.input ?? input, {
+              type: "SETTLE",
+            }) !== "complete")
         ) {
           const stage = staged
             ? changed
@@ -885,7 +885,7 @@ export class AttemptAdvance {
           "UPDATE runner_attempts SET state=lz_runner_transition('attempt',state,'verifying') WHERE id=?",
         ).run(attempt.id)
         if (policy.inlineChecks) {
-          const verdict = completionRow(db, attempt, input)?.verdict
+          const verdict = completionRow(db, attempt, pending?.input ?? input)?.verdict
           if (!verdict) throw new Error("The settled result has no check verdict")
           const source = {
             attemptID: attempt.id,
