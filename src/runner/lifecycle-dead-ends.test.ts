@@ -221,112 +221,84 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
 
 type StateConfig = { on?: Record<string, unknown>; type?: string }
 
-test("each durable task phase selects its recipient and suppresses competing wakeups", async () => {
-  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+test("an addressed wake depends only on its task; a running plan observes both tasks", async () => {
+  const f = fixture({ delayed: true, independent: true })
   await runPlan(f)
   await f.runtime.tick()
-  const planID = f.receipt.planID
-  const taskID = f.tasks[0]!.id
-  const attempt = f.store.attempts(planID)[0]!
-  const reopened = new RunnerStore(f.repository)
-  const cases: {
-    phase: TaskPhase
-    recipient: "none" | "worker" | "auditor" | "architect"
-    blocksPlanReminder: boolean
-    blocksTaskReminder: boolean
-  }[] = [
-    { phase: "available", recipient: "none", blocksPlanReminder: false, blocksTaskReminder: false },
-    { phase: "assigned", recipient: "worker", blocksPlanReminder: true, blocksTaskReminder: true },
-    {
-      phase: "implementation",
-      recipient: "none",
-      blocksPlanReminder: true,
-      blocksTaskReminder: true,
-    },
-    {
-      phase: "checks",
-      recipient: "none",
-      blocksPlanReminder: true,
-      blocksTaskReminder: true,
-    },
-    {
-      phase: "combinedChecks",
-      recipient: "none",
-      blocksPlanReminder: true,
-      blocksTaskReminder: true,
-    },
-    {
-      phase: "auditAssigned",
-      recipient: "auditor",
-      blocksPlanReminder: true,
-      blocksTaskReminder: true,
-    },
-    {
-      phase: "auditWaiting",
-      recipient: "architect",
-      blocksPlanReminder: false,
-      blocksTaskReminder: true,
-    },
-    { phase: "audit", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
-    { phase: "settling", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
-    { phase: "retiring", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
-    {
-      phase: "decision",
-      recipient: "architect",
-      blocksPlanReminder: false,
-      blocksTaskReminder: true,
-    },
-    {
-      phase: "verification",
-      recipient: "none",
-      blocksPlanReminder: true,
-      blocksTaskReminder: true,
-    },
-    { phase: "cleanup", recipient: "none", blocksPlanReminder: false, blocksTaskReminder: true },
-  ]
-  expect(Object.keys(lifecycleMachines.taskPhase.states).sort()).toEqual(
-    cases.map((item) => item.phase).sort(),
-  )
-  for (const item of cases) {
-    f.store.atomic((db) => {
-      // The production return trigger records real check returns. This boundary fixture rewrites
-      // one persisted row repeatedly, so discard that synthetic predecessor before each case.
-      db.query("DELETE FROM runner_task_phase_returns WHERE task_id=?").run(taskID)
-      db.query(
-        "UPDATE runner_task_phases SET phase=?,operation_id=?,session_id=? WHERE task_id=?",
-      ).run(
-        item.phase,
-        item.phase === "available"
-          ? null
-          : ["combinedChecks", "verification", "cleanup"].includes(item.phase)
-            ? `operation-${item.phase}`
-            : attempt.id,
-        ["available", "combinedChecks", "verification", "cleanup"].includes(item.phase)
-          ? null
-          : attempt.session_id,
-        taskID,
-      )
-      db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
-        JSON.stringify({ completionTool: "lz-complete-implementation" }),
-        attempt.id,
-      )
+  const store = new RunnerStore(f.repository)
+  const plan = store.plan(f.receipt.planID)!
+  const attempts = store.attempts(plan.id)
+  expect(attempts).toHaveLength(2)
+  // Independent oracle for managed assignments: routed recipient and generic plan suppression.
+  const cases: Record<TaskPhase, readonly [ReturnType<typeof taskPhaseRecipient>, boolean]> = {
+    available: ["none", false],
+    assigned: ["worker", true],
+    implementation: ["none", true],
+    checks: ["none", true],
+    combinedChecks: ["none", true],
+    auditAssigned: ["auditor", true],
+    auditWaiting: ["architect", false],
+    audit: ["none", true],
+    settling: ["none", true],
+    retiring: ["none", true],
+    decision: ["architect", false],
+    verification: ["none", true],
+    cleanup: ["none", false],
+  }
+  const phases = Object.keys(cases) as TaskPhase[]
+  expect(Object.keys(cases).sort()).toEqual(Object.keys(lifecycleMachines.taskPhase.states).sort())
+  for (const phase of phases) expect(taskPhaseRecipient(phase), phase).toBe(cases[phase][0])
+
+  for (const policy of [
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const) {
+    store.atomic((db) => {
+      for (const [i, managed] of policy.entries())
+        db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+          JSON.stringify(
+            managed ? { completionTool: "lz-complete-implementation" } : { agent: "legacy-worker" },
+          ),
+          attempts[i]!.id,
+        )
     })
-    const plan = reopened.plan(planID)!
-    expect(taskPhaseRecipient(item.phase), item.phase).toBe(item.recipient)
-    expect(phaseOwnsNextAction(reopened, plan), `${item.phase}: generic`).toBe(
-      item.blocksPlanReminder,
-    )
-    expect(phaseOwnsNextAction(reopened, plan, taskID), `${item.phase}: addressed`).toBe(
-      item.blocksTaskReminder,
-    )
-    if (item.phase === "implementation") {
-      f.store.atomic((db) =>
-        db
-          .query("UPDATE runner_attempts SET policy=? WHERE id=?")
-          .run(JSON.stringify({ agent: "legacy-worker" }), attempt.id),
-      )
-      expect(phaseOwnsNextAction(reopened, plan)).toBe(false)
-    }
+    const blocksPlan = (phase: TaskPhase, managed: boolean) =>
+      cases[phase][1] && (managed || !["assigned", "implementation", "checks"].includes(phase))
+    for (const left of phases)
+      for (const right of phases) {
+        const pair = [left, right] as const
+        store.atomic((db) => {
+          // Install independent snapshots. No predecessor return should leak from a prior case.
+          for (const [i, phase] of pair.entries()) {
+            const attempt = attempts[i]!
+            let operation: string | null = `op-${i}`
+            let session: string | null = `auditor-${i}`
+            if (phase === "available") {
+              operation = null
+              session = null
+            } else if (["assigned", "implementation", "checks"].includes(phase)) {
+              operation = attempt.id
+              session = attempt.session_id
+            } else if (["combinedChecks", "verification", "cleanup"].includes(phase)) {
+              session = null
+            } else if (cases[phase][0] === "architect") session = plan.owner
+            db.query("DELETE FROM runner_task_phases WHERE task_id=?").run(attempt.task_id)
+            db.query(
+              "INSERT INTO runner_task_phases(task_id,plan_id,phase,operation_id,session_id) VALUES(?,?,?,?,?)",
+            ).run(attempt.task_id, plan.id, phase, operation, session)
+          }
+        })
+        const witness = `managed=${policy.join("/")}, phases=${left}/${right}`
+        expect(phaseOwnsNextAction(store, plan), witness).toBe(
+          blocksPlan(left, policy[0]) || blocksPlan(right, policy[1]),
+        )
+        for (const [i, phase] of pair.entries())
+          expect(phaseOwnsNextAction(store, plan, attempts[i]!.task_id), witness).toBe(
+            phase !== "available",
+          )
+      }
   }
 })
 
