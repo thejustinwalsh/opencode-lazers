@@ -76,7 +76,7 @@ function planContract(repository: TaskRepository, receipt: DeliveryReceipt) {
     workspaceMode: plan.workspaceMode,
     acceptance: plan.acceptance,
     verification: plan.verification,
-    agent: plan.workerAgent ?? "lazers-implementor",
+    agent: plan.workerAgent ?? "implementor",
     persona: plan.nodes.find((node) => node.taskID === receipt.taskID)?.persona ?? null,
   }
 }
