@@ -5,9 +5,9 @@ export const WorkerAgent = z.string().min(1).max(200)
 export type WorkerAgent = z.infer<typeof WorkerAgent>
 
 const DEFAULT_WORKER_AGENT = "lazers-implementor" as const
-const PACKAGED_WORKERS = new Set(["lazers-implementor", "auditor"])
+const PACKAGED_WORKERS = new Set(["lazers-implementor", "auditor", "lazers-verifier"])
 
-/** The two historical LAZERS roles. This is not a managed-attempt ownership check. */
+/** Packaged LAZERS roles. This is not a managed-attempt ownership check. */
 export function isWorkerAgent(value: unknown): value is WorkerAgent {
   return typeof value === "string" && PACKAGED_WORKERS.has(value)
 }

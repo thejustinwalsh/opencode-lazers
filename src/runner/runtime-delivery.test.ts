@@ -54,15 +54,36 @@ test("a draft that was never explicitly drafted is admitted by the scheduler", a
   expect(f.store.plan(planID)!.state).not.toBe("draft")
 })
 
-test("any live Architect of the project may command a plan and is adopted as owner", async () => {
+test("any live Architect of the project may command a plan without changing its owner", async () => {
   const f = fixture()
   const planID = f.receipt.planID
   f.sessions.set("successor", { ...structuredClone(f.sessions.get("owner")!), id: "successor" })
   await f.runtime.command({ requestID: "run-by-successor", planID, action: "run" }, "successor")
   const plan = f.store.plan(planID)!
-  expect(plan.owner).toBe("successor")
+  expect(plan.owner).toBe("owner")
   expect(plan.state).toBe("running")
-  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeDefined()
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
+  await expect(
+    f.runtime.command(
+      { requestID: "rejected-by-successor", planID, action: "schedule" },
+      "successor",
+    ),
+  ).rejects.toThrow("Scheduling changes require a reason")
+  expect(f.store.plan(planID)!.owner).toBe("owner")
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
+  await f.runtime.command(
+    {
+      requestID: "pause-by-successor",
+      planID,
+      action: "pause",
+      reason: "A live Architect may pause another Architect's plan",
+    },
+    "successor",
+  )
+  expect(f.store.dispatchPause(planID)).toMatchObject({
+    reason: "A live Architect may pause another Architect's plan",
+  })
+  expect(f.store.plan(planID)!.owner).toBe("owner")
   await expect(
     f.runtime.command(
       {
@@ -74,6 +95,8 @@ test("any live Architect of the project may command a plan and is adopted as own
       "not-a-session",
     ),
   ).rejects.toThrow("live Architect session")
+  expect(f.store.plan(planID)!.owner).toBe("owner")
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeUndefined()
 })
 
 test("a missing owner is replaced by a fresh Architect and the routing reason is recorded", async () => {
@@ -151,7 +174,7 @@ test("an adopted session that disappears gets a new binding and first ask withou
   expect(f.notifications).toHaveLength(sentBeforeCoalescing)
   control!.compaction = "completed"
   await f.runtime.tick()
-  expect(f.notifications.at(-1)?.text).toContain("LAZERS fresh Architect stream")
+  expect(f.notifications.at(-1)?.text).toContain("LAZERS Architect context reset")
   expect(f.notifications.at(-1)?.text).toContain(taskID)
   expect(compacted).toEqual([retained])
   queue("return", retained, "takeover-continued")
@@ -255,7 +278,7 @@ test("while Architect contact is paused a missing owner is not replaced, and wor
   expect(spy.created.length).toBe(1)
 })
 
-test("while Architect contact is paused a cold large Architect is not renewed", async () => {
+test("while Architect contact is paused a cold large Architect is not renewed without new work", async () => {
   const now = 1_700_000_000_000
   const f = fixture({
     delayed: true,
@@ -272,8 +295,8 @@ test("while Architect contact is paused a cold large Architect is not renewed", 
   expect(spy.created).toEqual([])
   f.store.setArchitectContact("enabled", "")
   await f.runtime.tick()
-  expect(f.store.architectRenewalForPlan(f.receipt.planID)?.state).toBe("committed")
-  expect(spy.created.length).toBe(1)
+  expect(f.store.architectRenewalForPlan(f.receipt.planID)).toBeNull()
+  expect(spy.created).toEqual([])
 })
 
 test("while Architect contact is paused notices stay queued and deliver after unpause", async () => {
@@ -487,99 +510,6 @@ test("queued outcomes follow an archived Architect to its replacement as one not
   expect(f.store.outboxForDelivery()).toEqual([])
   const rows = f.store.detail(f.receipt.planID).delivery as { session_id: string }[]
   expect(rows.every((row) => row.session_id === owner)).toBe(true)
-})
-
-test("independent task outcomes in one plan use distinct Architect streams", async () => {
-  const now = 2_000_000_500_000
-  const f = fixture({
-    independent: true,
-    delayed: true,
-    now: () => now,
-    taskFiles: [
-      { name: "a", path: "a.txt" },
-      { name: "b", path: "b.txt" },
-    ],
-  })
-  const plan = f.store.plan(f.receipt.planID)!
-  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
-  for (const [suffix, task, artifact] of [
-    ["a", f.tasks[0]!, "artifact-a"],
-    ["b", f.tasks[1]!, "artifact-b"],
-  ] as const)
-    f.store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
-        )
-        .run(
-          `task-outcome-${suffix}`,
-          plan.id,
-          "owner",
-          `task-outcome-${suffix}-message`,
-          JSON.stringify({
-            planID: plan.id,
-            version: plan.version,
-            status: "task-accepted",
-            taskID: task.id,
-            artifact,
-          }),
-          JSON.stringify({ lazersKind: "runner-outcome" }),
-        ),
-    )
-  await f.runtime.tick()
-  const fresh = f.notifications.filter((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )
-  expect(new Set(fresh.map((notice) => notice.sessionID)).size).toBe(2)
-  expect(fresh.some((notice) => notice.text.includes("Write a.txt"))).toBe(true)
-  expect(fresh.some((notice) => notice.text.includes("Write b.txt"))).toBe(true)
-})
-
-test("dependent task outcomes reuse the same Architect stream", async () => {
-  const now = 2_000_000_510_000
-  const f = fixture({
-    delayed: true,
-    now: () => now,
-    taskFiles: [
-      { name: "a", path: "a.txt" },
-      { name: "b", path: "b.txt" },
-    ],
-  })
-  const plan = f.store.plan(f.receipt.planID)!
-  f.sessions.get("owner")!.activityAt = now - 10 * 60_000
-  const addOutcome = (suffix: string, task: (typeof f.tasks)[number], artifact: string) =>
-    f.store.atomic((db) =>
-      db
-        .query(
-          "INSERT INTO runner_outbox(id,plan_id,session_id,message_id,payload,state,resume,metadata,receipt) VALUES(?,?,?,?,?,'pending',1,?,NULL)",
-        )
-        .run(
-          `dependent-outcome-${suffix}`,
-          plan.id,
-          "owner",
-          `dependent-outcome-${suffix}-message`,
-          JSON.stringify({
-            planID: plan.id,
-            version: plan.version,
-            status: "task-accepted",
-            taskID: task.id,
-            artifact,
-          }),
-          JSON.stringify({ lazersKind: "runner-outcome" }),
-        ),
-    )
-  addOutcome("a", f.tasks[0]!, "artifact-a")
-  await f.runtime.tick()
-  const first = f.notifications.find((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )!
-  addOutcome("b", f.tasks[1]!, "artifact-b")
-  await f.runtime.tick()
-  const fresh = f.notifications.filter((notice) =>
-    notice.text.startsWith("LAZERS fresh Architect stream"),
-  )
-  expect(fresh).toHaveLength(2)
-  expect(fresh[1]!.sessionID).toBe(first.sessionID)
 })
 
 test("an interrupted worker resumes without an Architect command", async () => {

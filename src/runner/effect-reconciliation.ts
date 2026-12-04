@@ -15,6 +15,9 @@ import type { WorkerInstruction } from "./host.ts"
 import { hostMessageByID } from "./host-reads.ts"
 import { nativeWorktreeFailureFromReceipt } from "./startup-recovery.ts"
 import { forgetVerificationActivity, verificationActivityKey } from "./verification-activities.ts"
+import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
+import { sameNativeModel } from "./model-route.ts"
+import { attemptModel } from "./attempt-model.ts"
 import type { CheckActivities } from "./check-activities.ts"
 import type { EffectRow } from "./store.ts"
 import type { VerificationReview } from "./verification-review.ts"
@@ -416,6 +419,13 @@ export class EffectReconciliation {
       (session.pendingPermissions ?? 0) > 0 ||
       (session.pendingForms ?? 0) > 0 ||
       session.projectID !== this.projectID ||
+      session.directory !== attempt.workspace ||
+      !matchesAttemptWorkerAgent(
+        session.agent,
+        attempt.policy,
+        this.store.plan(effect.plan_id)?.body,
+      ) ||
+      !sameNativeModel(session.model, attemptModel(this.store, attempt)) ||
       session.metadata?.lazersAttemptID !== attempt.id
     )
       return false

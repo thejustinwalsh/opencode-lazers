@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Database } from "bun:sqlite"
 import type { TaskRepository } from "../storage.ts"
-import { fixture, prepareIdleArchitect, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import { fixture, seedLegacyArchitectRenewal, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -55,11 +55,19 @@ async function idleArchitect() {
     now: () => now,
     taskFiles: [{ name: "a", path: "idle-churn.txt" }],
   })
-  await prepareIdleArchitect(f, now, 1_000)
+  const { renewal } = await seedLegacyArchitectRenewal(f, now, 1_000)
+  // This churn fixture exercises an already-settled source journal, not renewal recovery. Keep
+  // the durable legacy renewal visible as committed so every idle tick is a read-only sweep.
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_architect_renewals SET state='committed' WHERE id=?").run(renewal.id)
+    db.query(
+      "UPDATE runner_architect_sources SET state='active',scan_complete_at=? WHERE session_id=?",
+    ).run(now, "owner")
+  })
   for (let i = 0; i < 3; i++) await f.runtime.tick()
   // The Architect stays a live, unarchived source with a blocked plan awaiting it.
   f.sessions.get("owner")!.archived = false
-  f.runtime.observeArchitectSourceEvent("owner")
+  f.runtime.observeArchitectSourceEvent()
   f.runtime.flushSourceInvalidations()
   for (let i = 0; i < 3; i++) await f.runtime.tick()
   expect(f.store.architectSources()).toHaveLength(1)
@@ -86,9 +94,9 @@ test("idle ticks write nothing and read a constant amount, however many run", as
     console.log(`[idle-churn] 5 ticks ${JSON.stringify(few)}; 25 ticks ${JSON.stringify(many)}`)
   expect(few.writes).toBe(0)
   expect(many.writes).toBe(0)
-  // A tick that changes nothing takes no write lock at all, even for a read.
-  expect(few.atomics).toBe(0)
-  expect(many.atomics).toBe(0)
+  // Each scheduler tick claims its fence, but the settled source does not write any rows.
+  expect(few.atomics).toBe(5)
+  expect(many.atomics).toBe(25)
   // Adding recovery readers may change the fixed cost; unchanged ticks must not accumulate work.
   expect(many.reads).toBe(few.reads * 5)
   expect(many.host).toBe(few.host * 5)

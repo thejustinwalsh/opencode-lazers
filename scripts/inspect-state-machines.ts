@@ -1,7 +1,40 @@
 import { createActor, transition, type AnyStateMachine } from "xstate"
 import { getShortestPaths } from "xstate/graph"
 import { routedCompletionMachine } from "../src/runner/routed-completion.ts"
-import { lifecycleMachines } from "../src/runner/lifecycle-machines.ts"
+import {
+  lifecycleMachines,
+  taskPhaseAction,
+  taskPhasePolicies,
+} from "../src/runner/lifecycle-machines.ts"
+
+function inspectTaskPhaseContract() {
+  const machine = lifecycleMachines.taskPhase
+  const states = Object.keys(machine.states)
+  const contractStates = Object.keys(taskPhasePolicies)
+  if (JSON.stringify([...states].sort()) !== JSON.stringify([...contractStates].sort()))
+    throw new Error(
+      `task-phase contract drift: ${states.join(", ")} != ${contractStates.join(", ")}`,
+    )
+  for (const [state, config] of Object.entries(machine.config.states ?? {})) {
+    const tags = [...(machine.states[state]?.tags ?? [])]
+    const action = taskPhaseAction(state as keyof typeof taskPhasePolicies)
+    if (tags.length !== 1 || tags[0] !== action)
+      throw new Error(`task-phase ${state} must expose action tag ${action}`)
+    for (const target of Object.values(config.on ?? {}).flatMap((value) =>
+      Array.isArray(value) ? value : [value],
+    )) {
+      const targetState =
+        typeof target === "string" ? target : (target as { target?: string }).target
+      if (targetState && !machine.states[targetState])
+        throw new Error(`task-phase ${state} points at unknown state ${targetState}`)
+    }
+  }
+  return states.map((state) => ({
+    state,
+    action: taskPhaseAction(state as keyof typeof taskPhasePolicies),
+    ...taskPhasePolicies[state as keyof typeof taskPhasePolicies],
+  }))
+}
 
 // Diagram the registered models. Also exercise recovery entry states which may
 // already exist in the database even when fresh executions cannot enter them.
@@ -65,6 +98,17 @@ result.push({
   ]),
 })
 console.log("# LAZERS runtime state machines\n")
+const taskPhaseRows = inspectTaskPhaseContract()
+console.log(
+  "## Task phase authority contract\n\nThis table is generated from `lifecycleMachines.taskPhase` and its production wake policy. Each task has one bound Architect. Its phase records who owns the current operation. `Session actor` identifies whose work the runtime observes. `Recipient` identifies who can receive the next routed prompt. A decision goes to the bound Architect even when the phase suppresses generic reminders.\n\n| Phase | Action tag | Recipient | Operation owner | Session binding | Session actor | Wake class | Suppress generic Architect reminder | Suppress reminder on running plan | Completion tool required |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+)
+for (const row of taskPhaseRows)
+  console.log(
+    `| \`${row.state}\` | \`${row.action}\` | ${row.recipient} | ${row.operation} | ${row.session} | ${row.sessionActor} | ${row.wake} | ${row.suppressArchitectWake} | ${row.suppressRunningWake} | ${row.requiresCompletionTool ?? false} |`,
+  )
+console.log(
+  "\nContract check: every registered task phase has exactly one action tag, every target is a registered phase, and every phase has an explicit production operation/session/wake policy.\n",
+)
 console.log(
   "These diagrams come from the registered XState models in this checkout. The runner exercised accepted event types before and after restoring each state. Counts include self-transitions. Diagrams omit self-transitions for readability. Plan guards that take work facts require runtime scenarios to establish their effects.\n",
 )

@@ -118,7 +118,12 @@ export class WorkerAccounts {
       try {
         await this.requestFrom(
           attempt,
-          concerns.filter((concern) => concern.taskID === taskID && this.accountable(concern)),
+          concerns.filter(
+            (concern) =>
+              concern.attemptID === attempt.id &&
+              concern.taskID === taskID &&
+              this.accountable(concern),
+          ),
         )
       } catch (error) {
         this.deps.onError(attempt.plan_id, taskID, error)

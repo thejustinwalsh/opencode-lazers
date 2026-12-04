@@ -15,7 +15,7 @@ import {
   observeCompletion,
   submissionReply,
   stagedCompletion,
-  completionJevRole,
+  completionRole,
   type CompletionTool,
 } from "./task-completion.ts"
 import { SelfEvaluationPacket } from "./completion-packet.ts"
@@ -107,7 +107,7 @@ import {
 } from "./plan-workspace/binding.ts"
 import { artifactUnchanged, gitAsync } from "./artifacts.ts"
 
-import type { PlanRow } from "./store.ts"
+import type { PlanRow, PlanSubmitCommit } from "./store.ts"
 import { RunnerStore } from "./store.ts"
 
 import {
@@ -485,6 +485,7 @@ export class TaskRuntime {
     this.workerPreparation = new WorkerPreparation(this.core, {
       wakeScheduler: this.wakeScheduler,
       effect: (...args) => this.journal.effect(...args),
+      supersedeEffect: (...args) => this.journal.supersedeEffect(...args),
       hold: (...args) => this.journal.hold(...args),
       receipt: (...args) => this.journal.receipt(...args),
       uncertain: (...args) => this.journal.uncertain(...args),
@@ -505,11 +506,6 @@ export class TaskRuntime {
       directory: this.directory,
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       architectRoute: (...args) => this.ownership.architectRoute(...args),
-      architectRouteForPlan: (...args) => this.ownership.architectRouteForPlan(...args),
-      createArchitectStream: (...args) => this.ownership.createArchitectStream(...args),
-      adoptArchitectOwner: (...args) => this.ownership.adoptArchitectOwner(...args),
-      recordArchitectRoute: (...args) => this.ownership.recordArchitectRoute(...args),
-      considerArchitectRenewal: (...args) => this.renewal.considerArchitectRenewal(...args),
       host: this.host,
       owner: this.owner,
       projectID: this.projectID,
@@ -899,14 +895,7 @@ export class TaskRuntime {
   ) {
     const result = completionContracts[tool].parse(input)
     const bound = completionAssignment(this.store, sessionID)
-    const native = bound && (await this.host.completionInput?.(sessionID, assistantID))
-    if (
-      !bound ||
-      !native ||
-      !assignedSubmissionInput(native, bound.message_id, (id) =>
-        this.workerObservation.matchesWorkerInput(bound, id),
-      )
-    )
+    if (!bound)
       throw new Error("This result requires the current assigned agent, task and native turn")
     const policy = JSON.parse(bound.policy)
     if (policy.agent !== agent || policy.completionTool !== tool)
@@ -916,6 +905,15 @@ export class TaskRuntime {
     const editedWork =
       Boolean(staged && workSubmission && bound.artifact) &&
       !(await artifactUnchanged(bound.workspace, bound.artifact!))
+    // The worktree read can cross a native restart on the same assignment. Bind the call after it.
+    const native = await this.host.completionInput?.(sessionID, assistantID)
+    if (
+      !native ||
+      !assignedSubmissionInput(native, bound.message_id, (id) =>
+        this.workerObservation.matchesWorkerInput(bound, id),
+      )
+    )
+      throw new Error("This result requires the current assigned agent, task and native turn")
     const key = {
       operationID: bound.id,
       inputID: native.inputID,
@@ -1117,7 +1115,7 @@ export class TaskRuntime {
       try {
         judgment = this.completionJevJudge
           ? await this.completionJevJudge({
-              role: completionJevRole(agent),
+              role: completionRole(agent).drill,
               packet: admitted.packet,
               evidence: { work: admitted.work, checks: admitted.checked },
               previousScore: admitted.previousScore,
@@ -1348,11 +1346,11 @@ export class TaskRuntime {
     return { plan: this.store.plan(receipt.planID)! }
   }
 
-  submitPlan(input: unknown, owner: string) {
-    return this.operations.run(() => this.submitPlanNow(input, owner))
+  submitPlan(input: unknown, owner: string, beforeCommit?: PlanSubmitCommit) {
+    return this.operations.run(() => this.submitPlanNow(input, owner, beforeCommit))
   }
 
-  private async submitPlanNow(input: unknown, owner: string) {
+  private async submitPlanNow(input: unknown, owner: string, beforeCommit?: PlanSubmitCommit) {
     const refused = await this.fallowGate()
     if (refused) return refused
     const submission = PlanSubmissionInput.parse(input)
@@ -1371,6 +1369,8 @@ export class TaskRuntime {
         ...binding,
         sourceMode: baseCommit === observation.head ? "home-head" : "explicit-baseline",
       },
+      {},
+      beforeCommit,
     )
     const plan = this.store.plan(receipt.planID)
     if (!plan || plan.state !== "draft" || explicitDraft(plan)) return receipt

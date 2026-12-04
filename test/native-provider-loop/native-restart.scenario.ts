@@ -12,14 +12,15 @@ import { withNativeServer } from "./native-server.fixture.ts"
 import {
   assertNativeWorkerBinding,
   codeModeCall,
-  writeAndReport,
   IMPLEMENTATION_TOOL,
   implementationPacket,
+  implementationResult,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
   NATIVE_MODEL,
   PLAN_TOOL,
+  readTaskCode,
   resultOf,
   TASK_TOOL,
   waitFor,
@@ -185,6 +186,8 @@ test("native restart recovers the exact interrupted attempt without replay or cr
 
       if (request.agent === "lazers-implementor") {
         const taskID = taskForSession(request.sessionID)
+        if (!taskID)
+          throw new Error(`Native worker request ${request.sessionID} has no durable task binding`)
         const count = (requestCounts.get(request.sessionID) ?? 0) + 1
         requestCounts.set(request.sessionID, count)
         const records = workerRequests.get(request.sessionID) ?? []
@@ -198,9 +201,10 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-native-write",
-              input: writeAndReport(WRITE_TOOL, {
-                content: RECEIPT,
-              }),
+              input: readTaskCode(
+                taskID,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { task, receipt, result };`,
+              ),
             }
           if (count === 2) {
             signalBlocked()
@@ -211,7 +215,10 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-resumed-work",
-              input: codeModeCall(IMPLEMENTATION_TOOL, { selfEvaluation: implementationPacket }),
+              input: readTaskCode(
+                taskID,
+                `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ selfEvaluation: implementationPacket })});`,
+              ),
             }
           if (count === 4)
             return { kind: "text", text: "The retained receipt is present after recovery." }
@@ -227,17 +234,20 @@ test("native restart recovers the exact interrupted attempt without replay or cr
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-independent-write",
-              input: writeAndReport(WRITE_TOOL, {
-                content: INDEPENDENT_CONTENT,
-                file: INDEPENDENT_FILE,
-              }),
+              input: readTaskCode(
+                taskID,
+                `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: INDEPENDENT_CONTENT, file: INDEPENDENT_FILE })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(implementationResult)}); return { task, receipt, result };`,
+              ),
             }
           if (count === 2)
             return {
               kind: "tool",
               name: EXECUTE_TOOL,
               id: "call-restart-independent-self-evaluation",
-              input: codeModeCall(IMPLEMENTATION_TOOL, { selfEvaluation: implementationPacket }),
+              input: readTaskCode(
+                taskID,
+                `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify({ selfEvaluation: implementationPacket })});`,
+              ),
             }
           if (count === 3) return { kind: "text", text: "The independent receipt is complete." }
         }
@@ -499,6 +509,30 @@ test("native restart recovers the exact interrupted attempt without replay or cr
       ["call-restart-native-write", "completed"],
       ["call-restart-resumed-work", "completed"],
     ])
+    const interruptedTaskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === interruptedSession,
+    )
+    const independentTaskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === independentSession,
+    )
+    expect(interruptedTaskReads.length).toBeGreaterThanOrEqual(2)
+    expect(independentTaskReads.length).toBeGreaterThanOrEqual(2)
+    expect(
+      interruptedTaskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(interruptedTask) &&
+          (execution.content ?? "").includes(
+            "Preserve work made before an interrupted native model request",
+          ),
+      ),
+    ).toBe(true)
+    expect(
+      independentTaskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(independentTask) &&
+          (execution.content ?? "").includes("Complete a separate eligible native task"),
+      ),
+    ).toBe(true)
     expect(
       fixture.provider.toolExecutions.filter((execution) => execution.tool === WRITE_TOOL),
     ).toHaveLength(2)

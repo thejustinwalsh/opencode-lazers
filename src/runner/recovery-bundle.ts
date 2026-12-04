@@ -1,4 +1,4 @@
-import { phaseOwnsNextAction } from "./task-phase.ts"
+import { legacyConcernWorkerActive, phaseOwnsNextAction } from "./task-phase.ts"
 import { existsSync } from "node:fs"
 import { z } from "zod"
 import { fingerprint } from "../identity.ts"
@@ -12,12 +12,7 @@ import { messageID } from "./runtime-helpers.ts"
 import { readRecoveryBrief, renderRecoveryBrief } from "../recovery/brief.ts"
 import { healthConcernID } from "../recovery/concern-id.ts"
 import { readCheckpoints } from "../recovery/corrections.ts"
-import {
-  HEALTH_CHECK_RULE,
-  isTakeoverAttempt,
-  openConcerns,
-  type OpenConcern,
-} from "../recovery/detector.ts"
+import { HEALTH_CHECK_RULE, openConcerns, type OpenConcern } from "../recovery/detector.ts"
 import { runbook } from "../guidance/index.ts"
 import { noticeMarker } from "./notice-marker.ts"
 import { addOutboxReceipt } from "./store.ts"
@@ -132,6 +127,7 @@ const RecoveryItem = z.strictObject({
   recommendation: RecoveryRecommendation,
   /** What decides a live item, as the notice prints it; read when the notice is raised. */
   brief: z.array(z.string()).optional(),
+  attemptID: z.string().optional(),
   /** The recorded concern behind a live item. */
   concern: z
     .strictObject({
@@ -490,7 +486,7 @@ export class RecoveryBundles {
       const task = store.repository.get(concern.taskID)
       if (!plan || !node || !task || store.repository.taskDisposition(concern.taskID)) continue
       const attempt = store.attempts(plan.id).find((a) => a.id === concern.attemptID)
-      if (phaseOwnsNextAction(store, plan, concern.taskID)) continue
+      if (!legacyConcernWorkerActive(store, plan, concern.taskID, concern.attemptID)) continue
       const reuse = await this.reuse(plan, node, attempt, head)
       const title = taskTitle(task.proposal.objective)
       const reference = store.repository.referenceFor(concern.taskID) ?? null
@@ -511,6 +507,7 @@ export class RecoveryBundles {
         kind: "worker-concern",
         planID: plan.id,
         taskID: concern.taskID,
+        attemptID: concern.attemptID,
         reference,
         title,
         state: node.state,
@@ -621,17 +618,19 @@ export class RecoveryBundles {
       const id = fingerprint({ kind: HEALTH_CHECK_STATUS, concernID })
       if (store.outboxRowByID(id)) continue
       const plan = store.plan(concern.planID)
-      const attempt = store.attempts(concern.planID).findLast((own) => own.task_id === taskID)
-      if (plan?.state !== "running" || !attempt || isTakeoverAttempt(attempt.policy)) continue
-      if (store.repository.taskDisposition(taskID) || phaseOwnsNextAction(store, plan, taskID))
+      if (!plan) continue
+      if (
+        store.repository.taskDisposition(taskID) ||
+        !legacyConcernWorkerActive(store, plan, taskID, concern.attemptID)
+      )
         continue
       const reference = store.repository.referenceFor(taskID) ?? null
       const payload = HealthCheckNotice.parse({
         status: HEALTH_CHECK_STATUS,
         planID: plan.id,
         version: plan.version,
-        taskID: taskID,
-        attemptID: attempt.id,
+        taskID,
+        attemptID: concern.attemptID,
         concernID,
         reference,
         title: taskTitle(store.repository.get(taskID)!.proposal.objective),
@@ -904,7 +903,13 @@ export class RecoveryBundles {
     const failures: unknown[] = []
     for (const item of await this.collect()) {
       const plan = store.plan(item.planID)
-      if (!plan || phaseOwnsNextAction(store, plan, item.taskID ?? undefined)) continue
+      if (
+        !plan ||
+        (item.kind === "worker-concern"
+          ? !legacyConcernWorkerActive(store, plan, item.taskID, item.attemptID)
+          : phaseOwnsNextAction(store, plan, item.taskID ?? undefined))
+      )
+        continue
       let recipient = recipients.get(plan.id)
       if (recipient === null) continue
       if (!recipient) {
@@ -1023,7 +1028,9 @@ export class RecoveryBundles {
             return (
               !current ||
               current.owner !== recipient ||
-              phaseOwnsNextAction(store, current, item.taskID ?? undefined)
+              (item.kind === "worker-concern"
+                ? !legacyConcernWorkerActive(store, current, item.taskID, item.attemptID)
+                : phaseOwnsNextAction(store, current, item.taskID ?? undefined))
             )
           })
         )

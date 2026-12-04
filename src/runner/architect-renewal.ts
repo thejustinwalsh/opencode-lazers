@@ -1,9 +1,9 @@
-import { messageID, errorText } from "./runtime-helpers.ts"
+import { errorText } from "./runtime-helpers.ts"
 import { sameNativeModel } from "./model-route.ts"
 import { fingerprint } from "../identity.ts"
 import type { HostSession } from "./host.ts"
 import { ArchitectContinuityInput, PlanInput } from "./schema.ts"
-import type { PlanRow, ArchitectRenewalRow } from "./store.ts"
+import type { ArchitectRenewalRow } from "./store.ts"
 import { RENEWAL_SUCCESSOR_FOREIGN, RENEWAL_SUCCESSOR_REFUSED } from "./store.ts"
 import { outcomeText } from "./outcome.ts"
 import type { OutcomeOwnership } from "./inbox.ts"
@@ -17,7 +17,6 @@ export type ArchitectRenewalDeps = {
   ownership: {
     validArchitect: ArchitectOwnership["validArchitect"]
     architectRoute: ArchitectOwnership["architectRoute"]
-    architectSessionModel: ArchitectOwnership["architectSessionModel"]
     architectWaitingForHuman: ArchitectOwnership["architectWaitingForHuman"]
     sessionTitle: ArchitectOwnership["sessionTitle"]
   }
@@ -37,7 +36,6 @@ export class ArchitectRenewal {
   private readonly architectPromptHook: boolean
   private readonly validArchitect: ArchitectOwnership["validArchitect"]
   private readonly architectRoute: ArchitectOwnership["architectRoute"]
-  private readonly architectSessionModel: ArchitectOwnership["architectSessionModel"]
   private readonly architectWaitingForHuman: ArchitectOwnership["architectWaitingForHuman"]
   private readonly sessionTitle: ArchitectOwnership["sessionTitle"]
   private readonly inspectArchitectSourcePage: ArchitectSources["inspectArchitectSourcePage"]
@@ -51,7 +49,6 @@ export class ArchitectRenewal {
     this.validArchitect = (session): session is HostSession =>
       deps.ownership.validArchitect(session)
     this.architectRoute = (...args) => deps.ownership.architectRoute(...args)
-    this.architectSessionModel = (...args) => deps.ownership.architectSessionModel(...args)
     this.architectWaitingForHuman = (...args) => deps.ownership.architectWaitingForHuman(...args)
     this.sessionTitle = (...args) => deps.ownership.sessionTitle(...args)
     this.inspectArchitectSourcePage = (...args) => deps.sources.inspectArchitectSourcePage(...args)
@@ -77,10 +74,6 @@ export class ArchitectRenewal {
 
   private get directory() {
     return this.core.directory
-  }
-
-  private get now() {
-    return this.core.now
   }
 
   private readonly renewalLocks = new Map<string, Promise<void>>()
@@ -241,38 +234,7 @@ export class ArchitectRenewal {
     )
     this.renewalEvent(renewal, event, { renewalID: renewal.id, error, ...payload }, fence)
   }
-  async considerArchitectRenewal(plan: PlanRow, owner: HostSession, fence: number) {
-    if (
-      this.store.architectContactPaused() ||
-      !this.architectPromptHook ||
-      !this.host.updateSession ||
-      !this.host.architectInputPage ||
-      owner.idleAt === undefined ||
-      owner.busy ||
-      this.architectWaitingForHuman(owner) ||
-      !owner.model ||
-      this.architectRoute(owner).action !== "fresh"
-    )
-      return false
-    if (!this.store.hasArchitectContinuity(owner.id)) return false
-    const labelPlan = PlanInput.parse(JSON.parse(plan.body))
-    const label = labelPlan.title ?? labelPlan.objective.slice(0, 120)
-    const renewal = this.store.beginArchitectRenewal({
-      schedulerOwner: this.owner,
-      fence,
-      anchorPlanID: plan.id,
-      previousSessionID: owner.id,
-      directory: owner.directory,
-      model: JSON.stringify(this.architectSessionModel(owner.model)),
-      idleAt: owner.idleAt,
-      now: this.now(),
-      handoffMessageID: messageID(),
-    })
-    if (!renewal) return false
-    await this.continueArchitectRenewal(renewal, fence, label)
-    return true
-  }
-  async continueArchitectRenewal(initial: ArchitectRenewalRow, fence: number, knownLabel?: string) {
+  async continueArchitectRenewal(initial: ArchitectRenewalRow, fence: number) {
     // While Architect contact is paused no renewal may create, archive or resume a session.
     if (this.store.architectContactPaused()) return
     try {
@@ -452,7 +414,7 @@ export class ArchitectRenewal {
           }
 
           const planIDs = this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id)
-          const label = knownLabel ?? this.renewalLabel(renewal)
+          const label = this.renewalLabel(renewal)
           const continuity = this.renewalContinuity(renewal)
           const anchor = this.store.plan(renewal.anchor_plan_id)
           if (!anchor) throw new Error("Architect renewal plan disappeared")
@@ -565,7 +527,7 @@ export class ArchitectRenewal {
             },
             fence,
           )
-          this.commitRenewal(renewal, fence, knownLabel)
+          this.commitRenewal(renewal, fence)
           return
         }
         await this.inspectArchitectSourcePage(renewal, fence)
@@ -636,7 +598,7 @@ export class ArchitectRenewal {
           )
           return
         }
-        this.commitRenewal(renewal, fence, knownLabel)
+        this.commitRenewal(renewal, fence)
       })
     } catch (error) {
       const current = this.store.architectRenewal(initial.id)
@@ -677,7 +639,7 @@ export class ArchitectRenewal {
       throw error
     }
   }
-  private commitRenewal(renewal: ArchitectRenewalRow, fence: number, knownLabel?: string) {
+  private commitRenewal(renewal: ArchitectRenewalRow, fence: number) {
     const source = this.store.architectSourceHead(renewal.previous_session_id)
     if (!source) throw new Error("Architect predecessor source disappeared before commit")
     const payload = {
@@ -687,7 +649,7 @@ export class ArchitectRenewal {
       workPlanIDs: this.workPlanIDs(
         this.store.architectRenewalPlans(renewal.id).map((item) => item.plan_id),
       ),
-      label: knownLabel ?? this.renewalLabel(renewal),
+      label: this.renewalLabel(renewal),
       continuity: this.renewalContinuity(renewal),
       continuityCoverage: this.renewalContinuityCoverage(renewal),
       predecessorSessionID: renewal.previous_session_id,

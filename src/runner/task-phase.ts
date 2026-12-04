@@ -1,8 +1,10 @@
 import type { Database } from "bun:sqlite"
-import { lifecycleTransition, type TaskPhase } from "./lifecycle-machines.ts"
+import { lifecycleTransition, taskPhaseStates, type TaskPhase } from "./lifecycle-machines.ts"
 import type { AttemptRow, RunnerStore } from "./store.ts"
 
 export type { TaskPhase } from "./lifecycle-machines.ts"
+export { taskPhaseAction } from "./lifecycle-machines.ts"
+export { taskPhaseRecipient } from "./lifecycle-machines.ts"
 type Assignment = {
   task_id: string
   plan_id: string
@@ -10,12 +12,50 @@ type Assignment = {
   operation_id: string | null
   session_id: string | null
 }
+
+const sqlStates = (states: readonly TaskPhase[]) => states.map((state) => `'${state}'`).join(",")
+const runningOwnedStates = sqlStates(
+  taskPhaseStates((policy) => policy.suppressRunningWake && !policy.requiresCompletionTool),
+)
+const completionToolStates = sqlStates(
+  taskPhaseStates((policy) => policy.suppressRunningWake && policy.requiresCompletionTool === true),
+)
+const ownedStates = sqlStates(taskPhaseStates((policy) => policy.suppressArchitectWake))
+const settlementStates = sqlStates(taskPhaseStates((policy) => policy.wake === "settlement"))
 export function taskPhase(db: Database, taskID: string) {
   return db
     .query<Assignment, [string]>(
       "SELECT task_id,plan_id,phase,operation_id,session_id FROM runner_task_phases WHERE task_id=?",
     )
     .get(taskID)
+}
+
+/** Only an older Implementor without a completion tool uses the detector's wake path. */
+export function legacyConcernWorkerActive(
+  store: RunnerStore,
+  plan: { id: string; state: string },
+  taskID: string | null | undefined,
+  operationID: string | null | undefined,
+): boolean {
+  if (plan.state !== "running" || !taskID || !operationID) return false
+  return store.read((db) =>
+    Boolean(
+      db
+        .query(
+          `SELECT 1 FROM runner_task_phases phase
+     JOIN runner_attempts a ON a.id=phase.operation_id AND a.task_id=phase.task_id
+       AND a.plan_id=phase.plan_id AND a.session_id=phase.session_id
+     JOIN runner_plans p ON p.id=a.plan_id
+     WHERE phase.plan_id=? AND phase.task_id=? AND phase.operation_id=?
+       AND phase.phase='implementation' AND a.state='running' AND p.state='running'
+       AND json_extract(a.policy,'$.completionTool') IS NULL
+       AND json_extract(a.policy,'$.takeover') IS NULL
+       AND coalesce(json_extract(a.policy,'$.agent'),json_extract(p.body,'$.workerAgent'),'lazers-implementor')='lazers-implementor'
+     LIMIT 1`,
+        )
+        .get(plan.id, taskID, operationID),
+    ),
+  )
 }
 
 /** A native worker or a runtime check can advance only its own current assignment.
@@ -111,8 +151,8 @@ export function phaseOwnsNextAction(
         .query(
           `SELECT 1 FROM runner_task_phases a LEFT JOIN runner_attempts w ON w.id=a.operation_id
      WHERE a.plan_id=?1 AND (?2 IS NULL OR a.task_id=?2)
-       AND (a.phase IN ('auditAssigned','audit','settling','retiring','verification','combinedChecks')
-         OR (a.phase IN ('assigned','implementation','checks') AND json_extract(w.policy,'$.completionTool') IS NOT NULL))
+       AND (a.phase IN (${runningOwnedStates})
+         OR (a.phase IN (${completionToolStates}) AND json_extract(w.policy,'$.completionTool') IS NOT NULL))
      LIMIT 1`,
         )
         .get(plan.id, taskID ?? null),
@@ -124,7 +164,7 @@ export function phaseOwnsNextAction(
     const assignment = db
       .query<{ phase: TaskPhase }, [string, string | null]>(
         `SELECT phase FROM runner_task_phases WHERE plan_id=?1 AND (?2 IS NULL OR task_id=?2)
-         AND phase IN ('auditAssigned','auditWaiting','audit','retiring','settling','decision','verification','combinedChecks','cleanup')
+         AND phase IN (${ownedStates})
          ORDER BY phase='decision' LIMIT 1`,
       )
       .get(plan.id, taskID ?? null)
@@ -170,7 +210,7 @@ export function* unsettledReviewIDs(store: RunnerStore) {
       db
         .query<{ operation_id: string }, [string, string]>(
           `SELECT DISTINCT phase.operation_id FROM runner_task_phases phase JOIN runner_plans p ON p.id=phase.plan_id
-       WHERE p.project_directory=? AND phase.phase IN ('settling','retiring') AND phase.operation_id>?
+       WHERE p.project_directory=? AND phase.phase IN (${settlementStates}) AND phase.operation_id>?
        ORDER BY phase.operation_id LIMIT 64`,
         )
         .all(store.repository.projectDirectory, after),

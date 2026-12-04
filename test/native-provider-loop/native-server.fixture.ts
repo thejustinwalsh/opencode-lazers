@@ -144,6 +144,7 @@ export async function withNativeServer<A>(
             build: { model: "lazers-native-test/fixture" },
             "lazers-implementor": { model: "lazers-native-test/fixture" },
             auditor: { model: "lazers-native-test/fixture" },
+            "lazers-verifier": { model: "lazers-native-test/fixture" },
           },
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
           policies: [
@@ -215,7 +216,7 @@ export async function withNativeServer<A>(
     // Wait for those actual configured agents, not a delay or an explicit session model.
     const inventory = await waitFor(async () => {
       const current = await client.agent.list({ location: { directory: root } })
-      return ["build", "lazers-implementor", "auditor"].every((id) => {
+      return ["build", "lazers-implementor", "auditor", "lazers-verifier"].every((id) => {
         const agent = current.data.find((entry) => entry.id === id)
         return agent?.model?.providerID === "lazers-native-test" && agent.model.id === "fixture"
       })

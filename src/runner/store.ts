@@ -1,5 +1,4 @@
 import { settledPlanWorkStates } from "./plan-machine.ts"
-import { outcomeTaskIDs } from "./outcome-streams.ts"
 import { existsSync } from "node:fs"
 import { installProgressDisplayBackfill } from "../progress/display-backfill.ts"
 import { installProgressDisplaySchema } from "../progress/display-store.ts"
@@ -942,6 +941,8 @@ export function installPlanWaitContext(db: Database) {
     AFTER UPDATE OF state ON runner_plans WHEN NEW.wait_context IS NOT NULL
     BEGIN UPDATE runner_plans SET wait_context=NULL WHERE id=NEW.id; END`)
 }
+
+export type PlanSubmitCommit = (db: Database, planID: string) => void
 
 export class RunnerStore {
   /** Settles once the plan-scoped transition indexes exist (or the background build gave up). */
@@ -3586,35 +3587,28 @@ export class RunnerStore {
   outboxForDelivery(projectDirectory = this.repository.projectDirectory): OutboxRow[] {
     return [...this.pendingOutbox(projectDirectory)]
   }
-  /** Task IDs previously delivered to an Architect, including integrated work. */
-  architectStreamTaskIDs(sessionID: string): string[] {
-    const rows = this.read((db) =>
-      db
-        .query<{ payload: string }, [string, string]>(
-          `SELECT o.payload FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
-           WHERE p.project_directory=? AND o.session_id=?
-             AND o.state='delivered'
-             AND p.state NOT IN ('incorporated','cancelled')
-           ORDER BY o.rowid DESC LIMIT 100`,
-        )
-        .all(this.repository.projectDirectory, sessionID),
-    )
-    return [...new Set(rows.flatMap(outcomeTaskIDs))]
-  }
-  /** Architect recipients for plans containing the incoming stream or its prerequisites. */
-  architectStreamSessionIDs(taskIDs: readonly string[]): string[] {
+  /** Only a prior resumable delivery to this binding counts as a return. */
+  hasPriorArchitectDelivery(
+    planID: string,
+    sessionID: string,
+    taskIDs: readonly string[],
+  ): boolean {
     return this.read((db) =>
-      db
-        .query<{ session_id: string }, [string, string]>(
-          `SELECT o.session_id FROM runner_outbox o JOIN runner_plans p ON p.id=o.plan_id
-           WHERE p.project_directory=? AND o.state IN ('pending','delivered')
-             AND p.state NOT IN ('incorporated','cancelled')
-             AND EXISTS (SELECT 1 FROM runner_nodes n WHERE n.plan_id=p.id
-               AND n.task_id IN (SELECT value FROM json_each(?)))
-           GROUP BY o.session_id ORDER BY max(o.rowid) DESC LIMIT 256`,
-        )
-        .all(this.repository.projectDirectory, JSON.stringify(taskIDs))
-        .map(({ session_id }) => session_id),
+      Boolean(
+        db
+          .query<{ found: number }, [string, string, string]>(
+            `SELECT 1 AS found FROM runner_outbox o
+         WHERE o.plan_id=?1 AND o.session_id=?2 AND o.state='delivered' AND o.resume=1
+           AND (?3='[]' OR (json_valid(o.payload) AND EXISTS (
+             SELECT 1 FROM json_each(?3) wanted
+             WHERE wanted.value=json_extract(o.payload,'$.taskID')
+               OR EXISTS (SELECT 1 FROM json_each(o.payload,'$.taskIDs') t WHERE t.value=wanted.value)
+               OR EXISTS (SELECT 1 FROM json_each(o.payload,'$.reviewableTasks') r
+                          WHERE CASE WHEN r.type='object' THEN json_extract(r.value,'$.taskID') END=wanted.value)
+           ))) LIMIT 1`,
+          )
+          .get(planID, sessionID, JSON.stringify(taskIDs)),
+      ),
     )
   }
   outboxRowByMessage(sessionID: string, messageID: string): OutboxRow | undefined {
@@ -4017,7 +4011,12 @@ export class RunnerStore {
         : {}),
     }
   }
-  command<T>(requestID: string, input: unknown, run: (db: Database) => T): T {
+  command<T>(
+    requestID: string,
+    input: unknown,
+    run: (db: Database) => T,
+    replay?: (db: Database, result: T) => void,
+  ): T {
     return this.atomic((db) => {
       const hash = fingerprint(input)
       const previous = db
@@ -4028,7 +4027,9 @@ export class RunnerStore {
       if (previous) {
         if (!this.sameRequest(previous.fingerprint, hash, input))
           throw new Error("Request identity conflict")
-        return JSON.parse(previous.receipt) as T
+        const result = JSON.parse(previous.receipt) as T
+        replay?.(db, result)
+        return result
       }
       const result = run(db)
       db.query("INSERT INTO runner_commands VALUES(?,?,?,?)").run(
@@ -4090,6 +4091,7 @@ export class RunnerStore {
     timeoutDefaults: VerificationTimeoutDefaults = verificationTimeoutDefaults(),
     home?: PlanWorkspaceBinding,
     startOptions: { startBranch?: string } = {},
+    beforeCommit?: PlanSubmitCommit,
   ) {
     const submission = PlanSubmissionInput.parse(input)
     if (!submission.baseCommit)
@@ -4099,70 +4101,83 @@ export class RunnerStore {
       ...(home ? { home } : {}),
       ...startOptions,
     })
-    return this.command(plan.requestID, { plan, owner }, (db) => {
-      this.validatePlanDependencies(plan.afterPlans ?? [])
-      const invalidCombinedTimings = invalidVerificationTimings(plan.verification, timeoutDefaults)
-      if (invalidCombinedTimings.length)
-        throw new Error(
-          `Combined verification check ${invalidCombinedTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
-        )
-      for (const node of plan.nodes) {
-        if (this.repository.taskDisposition(node.taskID))
-          throw new Error("Task has been retired; inspect its disposition")
-        const task = this.repository.get(node.taskID)
-        if (!task || task.revision !== node.revision)
-          throw new Error(`Missing, foreign, or stale task ${node.taskID}`)
-        const invalidTaskTimings = invalidVerificationTimings(
-          task.proposal.verification,
+    return this.command(
+      plan.requestID,
+      { plan, owner },
+      (db) => {
+        this.validatePlanDependencies(plan.afterPlans ?? [])
+        const invalidCombinedTimings = invalidVerificationTimings(
+          plan.verification,
           timeoutDefaults,
         )
-        if (invalidTaskTimings.length)
+        if (invalidCombinedTimings.length)
           throw new Error(
-            `Task verification check ${invalidTaskTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
+            `Combined verification check ${invalidCombinedTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
           )
-      }
-      for (const relation of plan.dispositions)
-        if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
-      const id = crypto.randomUUID()
-      db.query(
-        "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
-      ).run(id, this.repository.projectDirectory, owner, JSON.stringify(plan))
-      db.query("INSERT INTO runner_plan_revisions VALUES(?,1,?,?,?)").run(
-        id,
-        JSON.stringify(plan),
-        owner,
-        Date.now(),
-      )
-      for (const taskID of plan.integrationOrder)
+        for (const node of plan.nodes) {
+          if (this.repository.taskDisposition(node.taskID))
+            throw new Error("Task has been retired; inspect its disposition")
+          const task = this.repository.get(node.taskID)
+          if (!task || task.revision !== node.revision)
+            throw new Error(`Missing, foreign, or stale task ${node.taskID}`)
+          const invalidTaskTimings = invalidVerificationTimings(
+            task.proposal.verification,
+            timeoutDefaults,
+          )
+          if (invalidTaskTimings.length)
+            throw new Error(
+              `Task verification check ${invalidTaskTimings[0]!.checkID} inactivity allowance exceeds the configured hard backstop`,
+            )
+        }
+        for (const relation of plan.dispositions)
+          if (!this.repository.get(relation.otherTaskID)) throw new Error("Foreign relation target")
+        const id = crypto.randomUUID()
         db.query(
-          "INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version) VALUES(?,?,1,?,'queued',1,NULL,NULL,?,?)",
-        ).run(
+          "INSERT INTO runner_plans(id,project_directory,owner,revision,version,state,body,model,reason,artifact) VALUES(?,?,?,1,1,'draft',?,NULL,NULL,NULL)",
+        ).run(id, this.repository.projectDirectory, owner, JSON.stringify(plan))
+        db.query("INSERT INTO runner_plan_revisions VALUES(?,1,?,?,?)").run(
           id,
-          taskID,
-          plan.integrationOrder.indexOf(taskID),
-          JSON.stringify(initialSnapshot()),
-          machineVersion,
-        )
-      for (const edge of plan.dependencies)
-        db.query("INSERT INTO runner_dependencies VALUES(?,?,?)").run(
-          id,
-          edge.prerequisite,
-          edge.successor,
-        )
-      for (const relation of plan.dispositions) {
-        db.query("INSERT INTO runner_relations VALUES(?,?,?,?,?,?,?)").run(
-          this.repository.projectDirectory,
-          relation.taskID,
-          relation.otherTaskID,
-          relation.relation,
-          relation.rationale,
+          JSON.stringify(plan),
           owner,
           Date.now(),
         )
-      }
-      this.record(id, null, "PLAN_SUBMITTED", { owner, revision: 1 })
-      return { status: "submitted", planID: id, version: 1 }
-    })
+        for (const taskID of plan.integrationOrder)
+          db.query(
+            "INSERT INTO runner_nodes(plan_id,task_id,spec_revision,ordinal,state,version,reason,artifact,snapshot,machine_version) VALUES(?,?,1,?,'queued',1,NULL,NULL,?,?)",
+          ).run(
+            id,
+            taskID,
+            plan.integrationOrder.indexOf(taskID),
+            JSON.stringify(initialSnapshot()),
+            machineVersion,
+          )
+        for (const edge of plan.dependencies)
+          db.query("INSERT INTO runner_dependencies VALUES(?,?,?)").run(
+            id,
+            edge.prerequisite,
+            edge.successor,
+          )
+        for (const relation of plan.dispositions) {
+          db.query("INSERT INTO runner_relations VALUES(?,?,?,?,?,?,?)").run(
+            this.repository.projectDirectory,
+            relation.taskID,
+            relation.otherTaskID,
+            relation.relation,
+            relation.rationale,
+            owner,
+            Date.now(),
+          )
+        }
+        beforeCommit?.(db, id)
+        this.record(id, null, "PLAN_SUBMITTED", { owner, revision: 1 })
+        return { status: "submitted", planID: id, version: 1 }
+      },
+      beforeCommit
+        ? (db, result) => {
+            if (typeof result?.planID === "string") beforeCommit(db, result.planID)
+          }
+        : undefined,
+    )
   }
   validatePlanDependencies(dependencies: string[], sourceID?: string) {
     if (new Set(dependencies).size !== dependencies.length)

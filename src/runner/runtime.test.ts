@@ -19,6 +19,7 @@ import {
   prepareIdleArchitect,
   registeredPlanCommand,
   reopenRuntime,
+  seedLegacyArchitectRenewal,
   runPlan,
   singleTask,
   waitForPath,
@@ -743,7 +744,7 @@ test("concurrent plan admission joins the fixed successor and survives two-sched
     now: () => now,
     taskFiles: [{ name: "a", path: "concurrent-admission.txt" }],
   })
-  const attempt = await prepareIdleArchitect(f, now, 1_000)
+  const { attempt } = await seedLegacyArchitectRenewal(f, now, 1_000)
   const peer = new TaskRuntime(f.store, f.host, "project", undefined, {
     autoResumeInterrupted: false,
     architectPromptHook: true,
@@ -783,7 +784,9 @@ test("concurrent plan admission joins the fixed successor and survives two-sched
   await tick
 
   const renewal = f.store.architectRenewalForPlan(f.receipt.planID)!
-  expect(renewal.state).toBe("archiving")
+  // Either scheduler may finish the durable transfer before the gate is released; both states
+  // retain the same successor and handoff payload that the reopen assertions exercise.
+  expect(["archiving", "committed"]).toContain(renewal.state)
   expect(f.store.architectRenewalForPlan(lateReceipt.planID)?.id).toBe(renewal.id)
   expect(f.store.plan(f.receipt.planID)?.owner).toBe(renewal.successor_session_id)
   expect(f.store.plan(lateReceipt.planID)?.owner).toBe(renewal.successor_session_id)

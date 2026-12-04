@@ -1,4 +1,4 @@
-import { completionContracts, completionTool } from "./task-completion.ts"
+import { completionContracts, completionRole } from "./task-completion.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
@@ -318,7 +318,7 @@ function registerPackagedWorker(
       ...Agent.Info.default(Agent.ID.make(id)).permissions,
       ...agent.permissions,
       ...Object.keys(completionContracts)
-        .filter((tool) => tool !== completionTool(id))
+        .filter((tool) => tool !== completionRole(id).tool)
         .map((action) => ({ action, resource: "*", effect: "deny" as const })),
       { action: "subagent", resource: "*", effect: "deny" },
       { action: "lz-research", resource: "*", effect: "deny" },

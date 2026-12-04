@@ -273,7 +273,7 @@ export class CommandPipeline {
     if (command.action === "change-model") {
       const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
       if (prior !== undefined) return prior
-      const plan = await this.admitCommandPlan(command, caller, admission)
+      const { plan } = await this.admitCommandPlan(command, caller, admission)
       return changePlanModel(
         this.core,
         command,
@@ -299,7 +299,7 @@ export class CommandPipeline {
     const prior = this.store.priorCommand<unknown>(command.requestID, { command, caller })
     if (prior !== undefined) return prior
     // Resolve host facts before the transaction, then recheck against the version read here.
-    const old = await this.admitCommandPlan(command, caller, admission)
+    const { plan: old, callerIsArchitect } = await this.admitCommandPlan(command, caller, admission)
     const baseVersion = old.version
     // Only moving an attempt into the shared home reads that home's checkout as its source.
     if (command.workspaceMode === "shared") await this.core.observePlanWorkspace(old.body, old.id)
@@ -370,6 +370,7 @@ export class CommandPipeline {
     const ctx: CommandContext = {
       command,
       caller,
+      callerIsArchitect,
       baseVersion,
       continuedOwner,
       configuredWorkers,
@@ -403,24 +404,18 @@ export class CommandPipeline {
   }
   /** Authorize the caller before applying any legacy plan routing. */
   async admitCommandPlan(command: PlanCommand, caller: string, admission: boolean) {
-    let old = this.store.plan(command.planID)
+    const old = this.store.plan(command.planID)
     if (!old) throw new Error("Plan not found")
     // The recorded state decides legality; reject before any asynchronous owner recovery effect.
     const unavailable = planCommandProblem(old.state, command)
     if (unavailable) throw new Error(unavailable)
+    let callerIsArchitect = false
     if (command.action !== "audit" && !admission) {
-      if (!this.validArchitect(await this.host.session(caller)))
+      callerIsArchitect = this.validArchitect(await this.host.session(caller))
+      if (!callerIsArchitect)
         throw new Error("A live Architect session of this project must command the plan")
-      // Editing scope or recording a reviewed landing does not transfer future wakes.
-      if (
-        command.action !== "amend-scope" &&
-        command.action !== "integrated" &&
-        caller !== old.owner &&
-        this.store.adoptPlanOwner(old.id, old.owner, caller)
-      )
-        old = this.store.plan(command.planID)!
     }
-    return old
+    return { plan: old, callerIsArchitect }
   }
   async commandOwnerSession(
     command: PlanCommand,
@@ -546,7 +541,7 @@ export class CommandPipeline {
     return this.dispatchCommandIn(db, ctx, plan)
   }
   dispatchCommandIn(db: Database, ctx: CommandContext, plan: PlanRow) {
-    const { command, caller, ownerSession, cleanupDiagnostics } = ctx
+    const { command, caller, ownerSession, callerIsArchitect, cleanupDiagnostics } = ctx
     if (["integrated", "integration-target"].includes(command.action))
       return this.dispatchIntegrationCommand(db, ctx, plan)
     if (command.action === "retained-repair")
@@ -557,14 +552,7 @@ export class CommandPipeline {
     if (command.action === "adopt-descendant") return this.commandAdoptDescendant(ctx, plan)
     if (command.action === "verify-retained") return this.commandVerifyRetained(db, ctx, plan)
     if (command.action === "pause" || command.action === "unpause")
-      return changeDispatchPause(
-        this.store,
-        plan,
-        command,
-        caller,
-        ownerSession,
-        this.validArchitect(ownerSession),
-      )
+      return changeDispatchPause(this.store, plan, command, caller, callerIsArchitect)
     if (command.action === "schedule") return this.dispatchScheduleCommand(ctx, plan)
     if (command.action === "audit")
       return {

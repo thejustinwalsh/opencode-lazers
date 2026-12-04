@@ -161,6 +161,13 @@ export function codeModeCall(tool: string, input: unknown) {
   }
 }
 
+/** Read the durable task contract in the worker turn before doing scoped work. */
+export function readTaskCode(taskID: string, body: string) {
+  return {
+    code: `const task = await tools["lz-get-task"]({taskID:${JSON.stringify(taskID)},format:"structured"});${body}`,
+  }
+}
+
 export const IMPLEMENTATION_TOOL = "lz-complete-implementation"
 export const implementationResult = {
   summary: "Wrote the scoped receipt",

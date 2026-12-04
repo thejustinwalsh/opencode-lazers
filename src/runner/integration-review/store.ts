@@ -387,7 +387,12 @@ type StagedReview = Pick<
 >
 
 /** A changed candidate supersedes the scope's unlanded reviews; the same candidate is joined. */
-export function stageReview(store: RunnerStore, review: StagedReview, now: number) {
+export function stageReview(
+  store: RunnerStore,
+  review: StagedReview,
+  now: number,
+  actor = review.architectSessionID,
+) {
   return store.atomic((db) => {
     const directory = store.repository.projectDirectory
     const unlanded = integrationReviewsForScopeIn(db, directory, review).filter(({ state }) =>
@@ -402,12 +407,10 @@ export function stageReview(store: RunnerStore, review: StagedReview, now: numbe
     if (same) return { review: same, superseded: [] }
     const id = crypto.randomUUID()
     const superseded = unlanded.map((existing) =>
-      reviseReview(
-        store,
-        existing.id,
-        { actor: review.architectSessionID, event: "superseded", now },
-        () => ({ state: "superseded", detail: `Review ${id} stages a different candidate` }),
-      )!,
+      reviseReview(store, existing.id, { actor, event: "superseded", now }, () => ({
+        state: "superseded",
+        detail: `Review ${id} stages a different candidate`,
+      }))!,
     )
     db.query(
       `INSERT INTO runner_integration_reviews(
@@ -437,7 +440,7 @@ export function stageReview(store: RunnerStore, review: StagedReview, now: numbe
     recordReviewEvent(
       store,
       { id, planID: review.planID, taskID: review.taskID },
-      review.architectSessionID,
+      actor,
       "staged",
       review,
     )

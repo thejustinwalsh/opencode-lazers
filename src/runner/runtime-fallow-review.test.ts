@@ -613,10 +613,11 @@ test("stale held work reaches one Architect as one recovery bundle once contact 
   expect(receiver).not.toBe("owner")
   expect(bundles()[0]!.text).toContain(planID)
 
-  // Another live Architect commands the plan owned by the receiver and is adopted.
+  // Another live Architect commands the plan owned by the receiver without taking ownership.
+  const adoptionBefore = f.store.latestTransition(planID, null, "OWNER_ADOPTED")
   await f.runtime.command({ requestID: "recover-run", planID, action: "run" }, "successor")
-  expect(f.store.plan(planID)!.owner).toBe("successor")
-  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toBeDefined()
+  expect(f.store.plan(planID)!.owner).toBe(receiver)
+  expect(f.store.latestTransition(planID, null, "OWNER_ADOPTED")).toEqual(adoptionBefore)
 })
 
 test("Start of a task in a project with no Fallow config is refused with the typed result and queues no plan", async () => {

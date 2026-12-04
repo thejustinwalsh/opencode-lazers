@@ -304,6 +304,8 @@ export interface TaskedRow {
   changedFieldsJson?: string | null
 }
 
+export type TaskingFinalization = "committed" | "replayed"
+
 /** Rows stay as stored (JSON columns are strings); typed readers belong to the callers' modules. */
 export class PlanningStore {
   constructor(private readonly repository: Storage) {}
@@ -739,11 +741,84 @@ export class PlanningStore {
     this.repository.atomic((db) => insert(db, "planning_tasked", row, "OR REPLACE"))
   }
 
+  /** Same finalization for a caller already inside the runner's submission transaction. */
+  finalizeTaskingIn(
+    db: Database,
+    input: {
+      planningID: string
+      revision: number
+      planID: string
+      tasks: readonly TaskedRow[]
+      now: number
+    },
+  ): TaskingFinalization {
+    registerLifecycleTransitions(db)
+    const planning = db
+      .query<{ state: PlanningState; revision: number; tasked_plan_id: string | null }, [string]>(
+        "SELECT state,revision,tasked_plan_id FROM planning_plannings WHERE id=?",
+      )
+      .get(input.planningID)
+    if (!planning) throw new Error(`Unknown planning ${input.planningID}`)
+
+    const existing = select<TaskedRow>(
+      db,
+      "SELECT planning_id,draft_id,revision,task_id,reference,plan_id,self_review_id,changed_fields_json FROM planning_tasked WHERE planning_id=? ORDER BY rowid",
+      [input.planningID],
+    )
+    const incoming = new Map(input.tasks.map((task) => [task.draftId, task]))
+    if (incoming.size !== input.tasks.length)
+      throw new Error("Planning tasking contains duplicate draft mappings")
+    for (const row of existing) {
+      const task = incoming.get(row.draftId)
+      const matches =
+        task !== undefined &&
+        row.revision === task.revision &&
+        (row.taskId ?? null) === (task.taskId ?? null) &&
+        (row.reference ?? null) === (task.reference ?? null) &&
+        (row.planId ?? null) === (task.planId ?? null) &&
+        (row.selfReviewId ?? null) === (task.selfReviewId ?? null) &&
+        (row.changedFieldsJson ?? null) === (task.changedFieldsJson ?? null)
+      if (!matches) throw new Error("Planning task mappings conflict with the submitted receipt")
+    }
+    if (planning.state === "tasked") {
+      if (planning.revision !== input.revision || planning.tasked_plan_id !== input.planID)
+        throw new Error("Planning tasking already committed for a different receipt")
+      for (const task of input.tasks) {
+        if (!existing.some((row) => row.draftId === task.draftId))
+          insert(db, "planning_tasked", task)
+      }
+      return "replayed"
+    }
+    if (planning.state === "abandoned") throw new Error("Plan was abandoned while tasking")
+    if (planning.revision !== input.revision)
+      throw new Error("Plan revision changed while tasking; retry from the current revision")
+
+    for (const task of input.tasks) {
+      if (!existing.some((row) => row.draftId === task.draftId)) insert(db, "planning_tasked", task)
+    }
+    const changed = db
+      .query(
+        "UPDATE planning_plannings SET tasked_plan_id=?, state=lz_runner_transition('planning',state,?), updated_at=? WHERE id=? AND revision=? AND state=?",
+      )
+      .run(
+        input.planID,
+        "tasked",
+        input.now,
+        input.planningID,
+        input.revision,
+        planning.state,
+      ).changes
+    if (changed !== 1) throw new Error("Plan changed while tasking; retry from current state")
+    return "committed"
+  }
+
   tasked(planningID: string): TaskedRow[] {
     return this.repository.read((db) =>
-      select<TaskedRow>(db, "SELECT * FROM planning_tasked WHERE planning_id=? ORDER BY rowid", [
-        planningID,
-      ]),
+      select<TaskedRow>(
+        db,
+        "SELECT planning_id,draft_id,revision,task_id,reference,plan_id,self_review_id,changed_fields_json FROM planning_tasked WHERE planning_id=? ORDER BY rowid",
+        [planningID],
+      ),
     )
   }
 }

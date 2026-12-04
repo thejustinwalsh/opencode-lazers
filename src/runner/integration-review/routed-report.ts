@@ -162,6 +162,7 @@ export async function submitRoutedReview(
       )
     if (machine.routeState === "awaiting_work") advance("SUBMIT_WORK")
     Object.assign(machine, { inputID, assistantID, callID })
+    await exactInput()
     const superseded = commit("checks-started", { report: work, finalCommit: work.finalCommit })
     if (superseded) return superseded
     let checked
@@ -215,6 +216,7 @@ export async function submitRoutedReview(
   )
     throw new Error("A judgment is already running for this Auditor input")
   Object.assign(machine, { packet, inputID, assistantID, callID })
+  await exactInput()
   const pending = commit("packet-submitted", {})
   if (pending) return pending
   let judged

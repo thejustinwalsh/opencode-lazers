@@ -1,9 +1,10 @@
+import { taskHandoffBrief } from "../task-handoff-brief.ts"
 import {
   finishedSubmissionInput,
   assignedSubmissionInput,
   submissionReply,
 } from "../task-completion.ts"
-import { taskPhaseAction } from "../lifecycle-machines.ts"
+import { taskPhaseAction, taskPhaseSessionActor } from "../lifecycle-machines.ts"
 import { taskSessionTitle } from "../session-title.ts"
 import { assignTaskPhase, releaseTaskPhase, taskPhase, unsettledReviewIDs } from "../task-phase.ts"
 import { nativeSessionHasActivity } from "../host.ts"
@@ -221,13 +222,16 @@ export class IntegrationReviewExecution {
     const prepared = await prepareIntegrationReview(this.store, this.core.projectID, input)
     let superseded: IntegrationReviewRecord[] = []
     const { reviewID } = this.store.command(input.requestID, request, () => {
+      const plan = this.store.plan(prepared.planID)
+      if (!plan) throw new Error("The review plan no longer exists")
       const staged = stageReview(
         this.store,
         {
           ...prepared,
-          architectSessionID: caller,
+          architectSessionID: plan.owner,
         },
         this.core.now(),
+        caller,
       )
       superseded = staged.superseded
       return { reviewID: staged.review.id }
@@ -269,13 +273,24 @@ export class IntegrationReviewExecution {
         ),
     )
     for (const id of previous) await this.observePhaseSettlement(id)
+    // A prior decision may have been rebound after its Architect disappeared.
+    // Operating this review from a different chat never transfers that binding.
+    const boundArchitect = () =>
+      this.store.read((db) => {
+        const assignment = taskPhase(db, review.taskIDs[0]!)
+        return assignment?.operation_id === review.id &&
+          ["auditWaiting", "decision"].includes(assignment.phase)
+          ? (assignment.session_id ?? review.architectSessionID)
+          : review.architectSessionID
+      })
+    const architectSessionID = boundArchitect()
     const session = review.sessionID ? await this.core.host.session(review.sessionID) : null
     const workspace = review.workspace && existsSync(review.workspace) ? review.workspace : null
     if (session && reviewTurnUnsettled(review, session))
       throw new Error("Wait for the assigned Auditor turn to settle before starting another round")
     const usable = Boolean(
       session &&
-      (!session.parentID || session.parentID === caller) &&
+      (!session.parentID || session.parentID === architectSessionID) &&
       workspace &&
       (await this.reusableSession(review, session, workspace)),
     )
@@ -288,11 +303,11 @@ export class IntegrationReviewExecution {
         input.action === "start" ? "started" : "resumed",
         (current) => {
           this.assertAction(current, input.action)
-          if (current.version !== review.version)
+          if (current.version !== review.version || boundArchitect() !== architectSessionID)
             throw new Error("The review changed while this round was prepared; inspect it")
           return {
             state: "running",
-            architectSessionID: caller,
+            architectSessionID,
             round: current.round + 1,
             workspace,
             sessionID: usable ? current.sessionID : sessionID(),
@@ -505,6 +520,7 @@ export class IntegrationReviewExecution {
         return (
           assignment?.operation_id === review.id &&
           assignment.session_id === review.sessionID &&
+          taskPhaseSessionActor(assignment?.phase) === "auditor" &&
           (action === "promptAuditor" || (!forPrompt && action === "observeAuditor"))
         )
       }),
@@ -701,7 +717,10 @@ export class IntegrationReviewExecution {
         reviewID: review.id,
         directory,
         model,
-        text: reviewPrompt(review, cancelledSharedSources(this.core.store, review.planID)),
+        text: [
+          reviewPrompt(review, cancelledSharedSources(this.store, review.planID)),
+          taskHandoffBrief(this.store, review.planID, review.taskIDs),
+        ].join("\n\n"),
       })
     } catch (error) {
       // A lost response may still have created the session or admitted the prompt: the next tick
@@ -812,6 +831,7 @@ export class IntegrationReviewExecution {
         reviewID: review.id,
         state: review.state,
         round: review.round,
+        taskIDs: review.taskIDs,
         ...(review.taskID ? { taskID: review.taskID } : {}),
         finalCommit: review.finalCommit,
         reason: review.detail,

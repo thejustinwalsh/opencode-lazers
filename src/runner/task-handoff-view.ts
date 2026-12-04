@@ -1,0 +1,108 @@
+import type { TaskHandoff } from "../tasks/handoff-contract.ts"
+import { taskPhaseAction, type TaskPhase } from "./lifecycle-machines.ts"
+
+export function nextDuty(phase: TaskPhase, role: string): TaskHandoff["nextDuty"] {
+  const action = taskPhaseAction(phase)!
+  const runtime = (brief: string) => ({ role: "runtime", action, brief })
+  switch (action) {
+    case "admitWorker":
+      return runtime(
+        "No operation holds this task. The scheduler checks the plan, dependencies and capacity before assigning work.",
+      )
+    case "promptWorker":
+      return {
+        role,
+        action,
+        brief: "The scheduler delivers this assignment to the bound worker session.",
+      }
+    case "observeWorker":
+      return {
+        role,
+        action,
+        brief:
+          "The bound worker owns this turn. The runtime observes its result and the settlement of its assigned input.",
+      }
+    case "runChecks":
+      return runtime(
+        "The runtime runs the current worker's checks and returns the outcome through the assignment's completion contract.",
+      )
+    case "runCombinedChecks":
+      return runtime("The runtime checks the combined candidate and records the outcome.")
+    case "verifyRetained":
+      return runtime(
+        "The runtime checks the retained work and returns control when the verification operation settles.",
+      )
+    case "promptAuditor":
+      return {
+        role,
+        action,
+        brief: "The scheduler delivers the review round to the bound Auditor session.",
+      }
+    case "observeAuditor":
+      return {
+        role,
+        action,
+        brief:
+          "The bound Auditor owns the review turn and reports through lz-report-integration-review.",
+      }
+    case "settleReview":
+      return runtime(
+        "The runtime waits for the Auditor's exact native input and outstanding work to settle.",
+      )
+    case "retireReview":
+      return runtime(
+        "The runtime waits for the superseded review session to become quiet before releasing its resources.",
+      )
+    case "askArchitect":
+      return {
+        role,
+        action,
+        brief:
+          phase === "auditWaiting"
+            ? "The bound Architect has a review round awaiting a start, resume or disposition."
+            : "The bound Architect decides the next action from the settled Auditor report and its recorded findings.",
+      }
+    case "cleanWorkspace":
+      return runtime(
+        "The runtime reconciles outstanding resource blockers before removing the workspace.",
+      )
+  }
+}
+
+/** The exact brief used by a subsequent role; it points back to the durable task read. */
+export function renderTaskHandoff(handoff: TaskHandoff): string {
+  const { binding, acceptedResult, integrationReview, nextDuty } = handoff
+  const route = binding.completion
+  const summary = acceptedResult?.result?.summary?.slice(0, 400)
+  const report = integrationReview?.report
+  const packet = integrationReview?.completion?.packet ?? acceptedResult?.packet
+  const openFinding = report?.findings.find((finding) => finding.disposition === "open")
+  return [
+    `LAZERS task handoff · ${binding.taskID}`,
+    `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
+    `Architect for decisions: ${binding.architectSessionID}`,
+    `Task ${handoff.taskState} · plan ${handoff.planState}${handoff.reason ? " · " + handoff.reason : ""}`,
+    handoff.lastFailure &&
+      `Previous attempt ${handoff.lastFailure.attemptID} stopped on a mechanical failure: ${handoff.lastFailure.feedback}`,
+    `${nextDuty.role}: ${nextDuty.brief}`,
+    route &&
+      `Completion stage ${route.routeState} · failures ${route.failureCount}/${route.failureLimit}${route.feedback ? " · " + route.feedback : ""}`,
+    acceptedResult &&
+      `Accepted attempt ${acceptedResult.attemptID}${summary ? " · " + summary : ""}`,
+    integrationReview &&
+      `Review ${integrationReview.reviewID} · ${integrationReview.state}${report?.finalCommit ? " · reviewed commit " + report.finalCommit : ""}`,
+    openFinding && `Open audit finding ${openFinding.id}: ${openFinding.summary}`,
+    integrationReview?.problems[0] && `Review issue: ${integrationReview.problems[0]}`,
+    packet && `Agent recommendation: ${packet.recommendations.slice(0, 400)}`,
+    "Read the full task and evidence with lz-get-task.",
+  ]
+    .filter(Boolean)
+    .join("\n")
+}
+
+/** The worker already has its role and workspace in the assignment. Keep the durable routing
+ * facts compact so check feedback remains in the same prompt under native input limits. */
+export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
+  const { binding } = handoff
+  return `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`
+}

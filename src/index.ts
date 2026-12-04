@@ -368,7 +368,7 @@ export default Plugin.define({
               submitTask: taskSubmitter(ctx, repository, core.verificationDefaults, () =>
                 core.runtime.fallowGate(),
               ),
-              submitPlan: (input, sessionID) =>
+              submitPlan: (input, sessionID, beforeCommit) =>
                 submitPlanReceipt(
                   core.runtime,
                   async (planID) => {
@@ -381,6 +381,7 @@ export default Plugin.define({
                   },
                   input,
                   sessionID,
+                  beforeCommit,
                 ),
               headCommit: async (sessionID) =>
                 (await core.runtime.creatorPlanWorkspace(sessionID)).observation.head,

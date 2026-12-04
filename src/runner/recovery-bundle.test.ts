@@ -437,6 +437,41 @@ test("the detector records one concern per rule, the bundle carries it once, and
   expect(await f.reconciler("scheduler").bundles.reconcile(fence)).toBeUndefined()
 })
 
+test.each(["phase", "owner", "completion tool"] as const)(
+  "a concern bundle is not sent after its %s binding changes",
+  async (change) => {
+    const f = fixture()
+    const grind = runningTask(f, 3)
+    const scheduler = f.reconciler("scheduler")
+    detector(f).evaluate("scheduler", scheduler.fence)
+    const bundle = await scheduler.bundles.reconcile(scheduler.fence)
+    expect(bundle?.items[0]).toMatchObject({ kind: "worker-concern", attemptID: grind.attemptID })
+
+    if (change === "phase") {
+      f.store.atomic((db) =>
+        db.query("UPDATE runner_attempts SET state='verifying' WHERE id=?").run(grind.attemptID),
+      )
+    } else if (change === "completion tool") {
+      f.store.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_attempts SET policy=json_set(policy,'$.completionTool','lz-complete-implementation') WHERE id=?",
+          )
+          .run(grind.attemptID),
+      )
+    } else {
+      f.sessions.set("architect-2", {
+        ...f.sessions.get(ARCHITECT.sessionID)!,
+        id: "architect-2",
+      })
+      expect(f.store.adoptPlanOwner(grind.planID, ARCHITECT.sessionID, "architect-2")).toBe(true)
+    }
+    await scheduler.delivery.deliver(scheduler.fence)
+    expect(f.sent).toHaveLength(0)
+    expect(f.outbox().map((row) => row.state)).toEqual(["superseded"])
+  },
+)
+
 test("an acknowledgement suppresses reviewed evidence; only materially new evidence or a due follow-up returns", async () => {
   const f = fixture()
   const grind = runningTask(f, 3)
@@ -722,7 +757,9 @@ test("a follow-up on a task-wide concern keeps its identity when a new attempt i
   expect(detector(f).evaluate("scheduler", fence)).toEqual([
     { concernID: concern.concernID, ruleID: concern.ruleID, version: 2 },
   ])
-  expect((await collect(f)).map((item) => item.concern!.concernID)).toEqual([concern.concernID])
+  // The old concern cannot wake a replacement operation; the durable phase binds the wake to the
+  // exact implementation attempt that produced it.
+  expect(await collect(f)).toEqual([])
   expect(detector(f).evaluate("scheduler", fence)).toEqual([])
 })
 
@@ -740,14 +777,18 @@ test.each([false, true])(
     expect(detector(f).evaluate("scheduler", fence)).toEqual([
       { concernID: concern.concernID, ruleID: "wrong-direction", version: 2 },
     ])
-    expect((await collect(f)).map((item) => item.concern!.concernID)).toEqual([concern.concernID])
-    // Promised again on the runtime's own version: still the same concern.
-    followUp(f, (await collect(f))[0]!.concern!, condition)
-    f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
-    recordedCheck(f, task)
-    expect(detector(f).evaluate("scheduler", fence)).toEqual([
-      { concernID: concern.concernID, ruleID: "wrong-direction", version: 3 },
-    ])
+    expect((await collect(f)).map((item) => item.concern!.concernID)).toEqual(
+      replaced ? [] : [concern.concernID],
+    )
+    if (!replaced) {
+      // Promised again on the runtime's own version: still the same concern.
+      followUp(f, (await collect(f))[0]!.concern!, condition)
+      f.clock.at += PROJECT_RECONCILIATION_INTERVAL_MS
+      recordedCheck(f, task)
+      expect(detector(f).evaluate("scheduler", fence)).toEqual([
+        { concernID: concern.concernID, ruleID: "wrong-direction", version: 3 },
+      ])
+    }
   },
 )
 
@@ -869,7 +910,7 @@ test("a new attempt of the same task does not raise a task-wide concern again", 
     )
   })
   expect(detector(f).evaluate("scheduler", fence)).toEqual([])
-  expect(await collect(f)).toHaveLength(1)
+  expect(await collect(f)).toHaveLength(0)
 })
 
 test("the detector never evaluates a takeover attempt: that is the Architect working", async () => {

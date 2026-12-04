@@ -953,10 +953,11 @@ export class VerificationReview {
         evidence?.push({ id: row.id, attemptID: previous.id, check })
         return [check]
       })
-    const sections = failing.map(
-      (receipt) =>
-        `- ${receipt.id}: \`${receipt.command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`,
-    )
+    const sections = failing.map((receipt) => {
+      const command =
+        receipt.command.length > 180 ? `${receipt.command.slice(0, 177)}...` : receipt.command
+      return `- ${receipt.id}: \`${command}\` exit ${receipt.exitCode ?? "unknown"}${ownFailure && !resumed?.source ? "" : `${fenced("stdout", receipt.stdout)}${fenced("stderr", receipt.stderr)}`}`
+    })
     const reported = this.store.latestTransition<ScopeReport>(
       attempt.plan_id,
       attempt.task_id,

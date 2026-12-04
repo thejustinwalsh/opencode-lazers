@@ -25,6 +25,7 @@ import { validProposal } from "../../test/proposal.ts"
 import { TaskRepository } from "../storage.ts"
 import { git } from "./artifacts.ts"
 import { sameNativeModel } from "./model-route.ts"
+import { agentRouteReader, architectSessionModel } from "../models/agent-route-apply.ts"
 import type { HostSession, RunnerHost } from "./host.ts"
 import { UNCERTAIN_EFFECT_RECEIPT_SCHEMA } from "./startup-recovery.ts"
 import { TaskRuntime as ProductionTaskRuntime } from "./runtime.ts"
@@ -2144,6 +2145,37 @@ export async function prepareIdleArchitect(
   // Renewal is decided when news waits for the Architect: queue the hold's notice.
   if (notice) queueArchitectNotice(f)
   return f.store.attempts(f.receipt.planID)[0]!
+}
+
+/**
+ * Seed an already-started pre-single-owner renewal for recovery tests. Ordinary cold routing must
+ * not create this operation; tests that exercise its durable recovery call this helper explicitly.
+ */
+export async function seedLegacyArchitectRenewal(
+  f: ReturnType<typeof fixture>,
+  now: number,
+  idleFor: number,
+) {
+  const attempt = await prepareIdleArchitect(f, now, idleFor, false)
+  const plan = f.store.plan(f.receipt.planID)!
+  const owner = f.sessions.get(plan.owner)!
+  const fence = f.store.claim(f.runtime.owner, now)
+  if (fence === null) throw new Error("Could not claim fixture scheduler for legacy renewal")
+  const renewal = f.store.beginArchitectRenewal({
+    schedulerOwner: f.runtime.owner,
+    fence,
+    anchorPlanID: plan.id,
+    previousSessionID: owner.id,
+    directory: owner.directory,
+    model: JSON.stringify(
+      architectSessionModel(agentRouteReader(f.repository)("architect"), owner.model),
+    ),
+    idleAt: owner.idleAt ?? now - idleFor,
+    now,
+    handoffMessageID: `legacy-renewal-${plan.id}`,
+  })
+  if (!renewal) throw new Error("Could not seed legacy Architect renewal")
+  return { attempt, renewal }
 }
 
 let architectNotices = 0

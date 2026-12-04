@@ -221,6 +221,7 @@ export type AdoptionSeed = {
 export type CommandContext = {
   command: PlanCommand
   caller: string
+  callerIsArchitect: boolean
   baseVersion: number
   continuedOwner: string | undefined
   configuredWorkers: ReadonlyMap<string, ModelPolicy | undefined>

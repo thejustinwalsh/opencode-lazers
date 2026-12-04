@@ -1126,7 +1126,11 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
       notice.text.includes(`[lz-notice kind=accepted plan=${f.receipt.planID} `),
     )!
     expect(acceptance).toBeDefined()
-    const acceptedInbox = f.inbox.get("owner")!.find((entry) => entry.id === acceptance.id)!
+    const acceptedRecipient = f.store.plan(f.receipt.planID)!.owner
+    expect(acceptedRecipient).toBe("owner")
+    const acceptedInbox = f.inbox
+      .get(acceptedRecipient)!
+      .find((entry) => entry.id === acceptance.id)!
     expect(acceptedInbox).toBeDefined()
     writeFileSync(join(foreign, "foreign-work.txt"), "preserve foreign work")
     f.inbox.get("owner")!.push(

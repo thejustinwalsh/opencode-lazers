@@ -6,8 +6,7 @@ import { Effect } from "effect"
 import { isDeepStrictEqual } from "node:util"
 import type { AgentRouteReader } from "../../models/agent-route-apply.ts"
 import { applyAgentRoute } from "../../models/agent-route-apply.ts"
-
-const RUNTIME_WORKERS = new Set(["lazers-implementor", "auditor"])
+import { isWorkerAgent } from "../worker-agent.ts"
 
 export type NativeWorkerAgentDefinition = AgentSchema.Info
 
@@ -108,8 +107,7 @@ export function projectCanonicalWorkerAgents(
 ) {
   for (const definition of definitions) {
     const id = agentID(definition)
-    if (RUNTIME_WORKERS.has(id) || (definition.mode !== "subagent" && definition.mode !== "all"))
-      continue
+    if (isWorkerAgent(id) || (definition.mode !== "subagent" && definition.mode !== "all")) continue
     editor.update(Agent.ID.make(id), (target) => {
       replaceDefinition(target, definition)
       const route = routes?.(id)

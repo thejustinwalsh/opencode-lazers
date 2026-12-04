@@ -110,19 +110,6 @@ export function fixture() {
         session
           ? { action: "reuse", sessionID: session.id, reason: "warm" }
           : { action: "fresh", sessionID: null, reason: "missing" },
-      architectRouteForPlan: async (_plan, session) => ({
-        action: "reuse",
-        sessionID: session.id,
-        reason: "warm",
-      }),
-      createArchitectStream: async () => {
-        throw new Error("Unexpected Architect stream creation in recovery fixture")
-      },
-      adoptArchitectOwner: () => {
-        throw new Error("Unexpected Architect adoption in recovery fixture")
-      },
-      considerArchitectRenewal: async () => false,
-      recordArchitectRoute: () => {},
     })
     return { bundles, delivery, owner, fence: store.claim(owner, clock.at)! }
   }

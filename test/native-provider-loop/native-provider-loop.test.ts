@@ -12,6 +12,7 @@ import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
 import type {} from "./native-server.scenario.ts"
+import type {} from "./native-verifier.scenario.ts"
 
 const SCENARIOS = [
   ["native embedded provider tool roundtrip", "native-host.scenario.ts"],
@@ -21,6 +22,7 @@ const SCENARIOS = [
   ["native restart and interrupted-attempt recovery", "native-restart.scenario.ts"],
   ["native review wake ownership across restart", "native-review-wake.scenario.ts"],
   ["native queue review follows the current recipient", "native-queue-review.scenario.ts"],
+  ["native staged verifier dispatch", "native-verifier.scenario.ts"],
 ] as const
 
 for (const [name, file] of SCENARIOS) {

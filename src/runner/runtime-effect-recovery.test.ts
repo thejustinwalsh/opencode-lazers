@@ -102,7 +102,16 @@ test("a dispatch interrupted by a reload continues without a command", async () 
   }
 })
 
-for (const blocked of ["busy", "pending input", "pending question", "archived", "foreign"] as const)
+for (const blocked of [
+  "busy",
+  "pending input",
+  "pending question",
+  "archived",
+  "foreign",
+  "foreign workspace",
+  "foreign agent",
+  "foreign model",
+] as const)
   test(`reconcile sends nothing to a worker that is ${blocked}`, async () => {
     const f = oneTask()
     const planID = f.receipt.planID
@@ -118,7 +127,10 @@ for (const blocked of ["busy", "pending input", "pending question", "archived", 
     else if (blocked === "pending input") worker.pendingInput = true
     else if (blocked === "pending question") worker.pendingForms = 1
     else if (blocked === "archived") worker.archived = true
-    else worker.metadata = { lazersAttemptID: "another" }
+    else if (blocked === "foreign") worker.metadata = { lazersAttemptID: "another" }
+    else if (blocked === "foreign workspace") worker.directory = "/foreign/workspace"
+    else if (blocked === "foreign agent") worker.agent = "architect"
+    else worker.model = { ...worker.model!, id: "foreign-model" }
     await reconcile(f)
     await drive(f.runtime, 3)
     expect(sent).toBe(1)

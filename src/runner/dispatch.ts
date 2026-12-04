@@ -1,4 +1,4 @@
-import { completionTool } from "./task-completion.ts"
+import { completionRole } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
 import { taskPhaseAction } from "./lifecycle-machines.ts"
@@ -451,11 +451,9 @@ export class Dispatch {
       agent: selectedAgent,
       ...(this.host.completionInput
         ? {
-            completionTool: completionTool(selectedAgent),
+            completionTool: completionRole(selectedAgent).tool,
             inlineChecks: true,
-            ...(["lazers-implementor", "auditor"].includes(selectedAgent)
-              ? { completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5 }
-              : {}),
+            completionFailureLimit: this.core.completionFailureLimit?.(selectedAgent) ?? 5,
           }
         : {}),
       workspaceMode: input.workspaceMode,
@@ -492,13 +490,14 @@ export class Dispatch {
       const currentNode = this.store
         .nodes(plan.id)
         .find((candidate) => candidate.task_id === node.task_id)
+      const currentPhase = taskPhase(db, node.task_id)
       if (
         !current ||
         current.state !== "running" ||
         this.store.effectiveDispatchPause(plan.id) !== undefined ||
         current.revision !== plan.revision ||
         current.body !== plan.body ||
-        taskPhaseAction(taskPhase(db, node.task_id)?.phase) !== "admitWorker" ||
+        taskPhaseAction(currentPhase?.phase) !== "admitWorker" ||
         currentNode?.state !== node.state
       )
         return "stale" as const

@@ -14,6 +14,7 @@ import {
   nativeTaskProposal,
   NATIVE_MODEL,
   PLAN_TOOL,
+  readTaskCode,
   resultOf,
   submitSelfEvaluation,
   TASK_TOOL,
@@ -85,6 +86,8 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         return { kind: "text", text: "The plan was admitted to the native scheduler." }
       }
       if (request.agent === "lazers-implementor") {
+        const workerTaskID = resultOf(fixture.provider, TASK_TOOL).taskID
+        if (!workerTaskID) throw new Error("The worker request arrived without a durable task ID")
         const count = (workerRequests.get(request.sessionID) ?? 0) + 1
         workerRequests.set(request.sessionID, count)
         workerRequestRecords.push(request)
@@ -99,9 +102,10 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: count === 2 ? "call-incomplete-write" : "call-scheduled-native-write",
-            input: {
-              code: `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(workerResult)}); return { receipt, result };`,
-            },
+            input: readTaskCode(
+              workerTaskID,
+              `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(workerResult)}); return { task, receipt, result };`,
+            ),
           }
         if (count === 4)
           return {
@@ -120,7 +124,10 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: "call-replacement-native-work",
-            input: codeModeCall(IMPLEMENTATION_TOOL, workerResult),
+            input: readTaskCode(
+              workerTaskID,
+              `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}]( ${JSON.stringify(workerResult)} );`,
+            ),
           }
         if (count === 7)
           return {
@@ -353,6 +360,17 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
         ),
     )
+    const taskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === worker,
+    )
+    expect(taskReads.length).toBeGreaterThanOrEqual(3)
+    expect(
+      taskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(taskID) &&
+          (execution.content ?? "").includes("Write a native-provider-loop receipt"),
+      ),
+    ).toBe(true)
     expect(workerToolParts).toHaveLength(5)
     expect(workerToolParts.map((p) => p.id)).toEqual(
       expect.arrayContaining([

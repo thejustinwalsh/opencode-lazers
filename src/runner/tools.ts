@@ -19,6 +19,7 @@ import {
   IntegrationReviewReportInputSchema,
   IntegrationReviewReportSchema,
 } from "./integration-review/contract.ts"
+import type { PlanSubmitCommit } from "./store.ts"
 
 const WorkerCatalogInput = z.strictObject({ agentID: z.string().min(1).max(200).optional() })
 
@@ -28,8 +29,9 @@ export async function submitPlanReceipt(
   onPlanSubmitted: ((planID: string, sessionID: string) => Promise<unknown>) | undefined,
   input: unknown,
   sessionID: string,
+  beforeCommit?: PlanSubmitCommit,
 ): Promise<unknown> {
-  const receipt = await runtime.submitPlan(input, sessionID)
+  const receipt = await runtime.submitPlan(input, sessionID, beforeCommit)
   const planID = (receipt as { planID?: unknown }).planID
   // Best effort: the first worker read captures the map if this does not.
   if (typeof planID === "string") await onPlanSubmitted?.(planID, sessionID).catch(() => undefined)

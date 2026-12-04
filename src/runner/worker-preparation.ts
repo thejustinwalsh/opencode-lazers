@@ -1,3 +1,4 @@
+import { taskHandoffBrief } from "./task-handoff-brief.ts"
 import { completionRow, missingResultReason } from "./task-completion.ts"
 import { attemptPhase } from "./task-phase.ts"
 import { prepareColdDispatch } from "./cold-dispatch.ts"
@@ -28,6 +29,7 @@ const placementEvent = "WORKER_PLACEMENT_OBSERVED"
 export type WorkerPreparationDeps = {
   wakeScheduler?: (delayMs: number) => void
   effect: RuntimeJournal["effect"]
+  supersedeEffect: RuntimeJournal["supersedeEffect"]
   hold: RuntimeJournal["hold"]
   receipt: RuntimeJournal["receipt"]
   uncertain: RuntimeJournal["uncertain"]
@@ -51,6 +53,7 @@ export type WorkerPreparationDeps = {
 export class WorkerPreparation {
   private readonly wakeScheduler: WorkerPreparationDeps["wakeScheduler"]
   private readonly effect: WorkerPreparationDeps["effect"]
+  private readonly supersedeEffect: WorkerPreparationDeps["supersedeEffect"]
   private readonly hold: WorkerPreparationDeps["hold"]
   private readonly receipt: WorkerPreparationDeps["receipt"]
   private readonly uncertain: WorkerPreparationDeps["uncertain"]
@@ -71,6 +74,7 @@ export class WorkerPreparation {
   ) {
     this.wakeScheduler = deps.wakeScheduler
     this.effect = (...args) => deps.effect(...args)
+    this.supersedeEffect = (...args) => deps.supersedeEffect(...args)
     this.hold = (...args) => deps.hold(...args)
     this.receipt = (...args) => deps.receipt(...args)
     this.uncertain = (...args) => deps.uncertain(...args)
@@ -515,6 +519,18 @@ export class WorkerPreparation {
         } else if (policy.completionTool) {
           completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
         }
+        // Prompt admission is intentionally repeated after all prompt construction. Gambits,
+        // scope preparation and native placement can yield while cancellation, reassignment or a
+        // competing task changes the durable assignment. Never send text for that old binding.
+        if (!(await this.promptAdmissionAllowed(plan.id, attempt))) {
+          this.supersedeEffect(
+            effect,
+            "Worker prompt admission changed before native dispatch",
+            fence,
+          )
+          this.wakeScheduler?.(0)
+          return
+        }
         await this.host.prompt({
           sessionID: attempt.session_id,
           id: attempt.message_id,
@@ -522,14 +538,17 @@ export class WorkerPreparation {
           attemptID: attempt.id,
           model: attemptModel(this.store, attempt),
           moveIfNeeded: false,
-          text: missingResult
-            ? `Finish task ${attempt.task_id} in ${attempt.workspace}. Use lz-get-task if you need the task contract. ${failureBrief.trim()}`
-            : assignment +
-              completionInstructions +
-              failureBrief +
-              this.repairWarningBrief(attempt) +
-              personaGuidance +
-              gambits,
+          text:
+            (missingResult
+              ? `Finish task ${attempt.task_id} in ${attempt.workspace}. Use lz-get-task if you need the task contract. ${failureBrief.trim()}`
+              : assignment +
+                completionInstructions +
+                failureBrief +
+                this.repairWarningBrief(attempt) +
+                personaGuidance +
+                gambits) +
+            "\n\n" +
+            taskHandoffBrief(this.store, plan.id, [attempt.task_id], { compact: true }),
         })
         this.receipt(
           effect,

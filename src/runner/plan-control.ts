@@ -1,5 +1,4 @@
 export { recordIntegration, recordIntegrationTarget } from "./integration/record.ts"
-import type { HostSession } from "./host.ts"
 import type { BaseReach } from "./integration-proof.ts"
 import { PlanInput, type CommandInput } from "./schema.ts"
 import type { PlanRow, RunnerStore } from "./store.ts"
@@ -19,11 +18,9 @@ export function changeDispatchPause(
   plan: PlanRow,
   command: CommandInput,
   caller: string,
-  ownerSession: HostSession | null | undefined,
-  validArchitect: boolean,
+  callerIsArchitect: boolean,
 ) {
-  if (!validArchitect || ownerSession?.id !== plan.owner)
-    throw new Error("Pause controls require the current Architect")
+  if (!callerIsArchitect) throw new Error("Pause controls require a live Architect")
   const canPauseCleanupBlocked =
     plan.state === "cleanup-blocked" && (command.action === "pause" || command.action === "unpause")
   if (

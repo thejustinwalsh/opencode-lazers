@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { PlanSubmissionInput } from "../runner/schema.ts"
+import type { PlanSubmitCommit } from "../runner/store.ts"
 import { invalidVerificationTimings } from "../runner/verification-timeout.ts"
 import type { VerificationTimeoutDefaults } from "../runner/verification-timeout.ts"
 import { TaskSubmissionSchema } from "../task.ts"
@@ -39,7 +40,11 @@ export type PlanTaskerDeps = {
   /** The shared submit-task path (`lz-submit-task`'s own function). */
   submitTask: (input: unknown, sessionID: string) => Promise<unknown>
   /** The shared submit-plan path (`lz-submit-plan`'s own function). */
-  submitPlan: (input: unknown, sessionID: string) => Promise<unknown>
+  submitPlan: (
+    input: unknown,
+    sessionID: string,
+    beforeCommit?: PlanSubmitCommit,
+  ) => Promise<unknown>
   headCommit: (sessionID: string) => Promise<string>
   cancelReviews: (planningID: string, reason: string) => Promise<void>
   timeoutDefaults: VerificationTimeoutDefaults
@@ -96,7 +101,7 @@ export class PlanTasker {
     }
   }
 
-  async call(input: PlanTaskInput, caller: { sessionID: string }): Promise<PlanTaskResult> {
+  async call(input: PlanTaskInput): Promise<PlanTaskResult> {
     const { store, projectID } = this.deps
     const planning = store.planning(input.planningID)
     const bad = (path: string, message: string): PlanTaskResult => ({
@@ -114,7 +119,10 @@ export class PlanTasker {
     const revision = planning.revision
     const body = PlanningBody.parse(JSON.parse(store.revision(planning.id, revision)!.body))
     const already = new Set(store.tasked(planning.id).map((row) => row.draftId))
-    const baseCommit = input.baseCommit ?? (await this.deps.headCommit(caller.sessionID))
+    // The invoking Architect is authorized to operate the plan, but the plan's original
+    // Architect remains the durable downstream owner of task provenance and routing.
+    const boundSessionID = planning.sessionId
+    const baseCommit = input.baseCommit ?? (await this.deps.headCommit(boundSessionID))
     const problems = this.preflight(planning.id, revision, body, baseCommit, already)
     if (Object.keys(problems.drafts).length || problems.plan.length)
       return { status: "invalid", ...problems }
@@ -128,7 +136,7 @@ export class PlanTasker {
           ...(draft.proposal as object),
           idempotencyKey: draftKey(planning.id, draft.draftID, revision),
         },
-        caller.sessionID,
+        boundSessionID,
       )) as { status?: string; taskID?: string; reference?: string; errors?: Problem[] }
       if (receipt.status !== "submitted" || !receipt.taskID || !receipt.reference)
         return {
@@ -144,13 +152,6 @@ export class PlanTasker {
     }
     const idOf = new Map(tasks.map((task) => [task.draftID, task.taskID]))
     const order = topological(body.tasks)
-    const planReceipt = (await this.deps.submitPlan(
-      this.assemble(planning.id, revision, body, baseCommit, (id) => idOf.get(id)!, order),
-      caller.sessionID,
-    )) as { planID?: string }
-    if (typeof planReceipt?.planID !== "string")
-      return bad("plan", JSON.stringify(planReceipt).slice(0, 500))
-
     const reviewed = Math.max(
       0,
       ...store
@@ -167,19 +168,31 @@ export class PlanTasker {
     const selfReview = new Map(
       (input.selfReviews ?? []).map((entry) => [entry.draftID, entry.reviewID]),
     )
-    for (const task of tasks)
-      store.recordTasked({
+    const taskRows = (planID: string) =>
+      tasks.map((task) => ({
         planningId: planning.id,
         draftId: task.draftID,
         revision,
         taskId: task.taskID,
         reference: task.reference,
-        planId: planReceipt.planID,
+        planId: planID,
         selfReviewId: selfReview.get(task.draftID) ?? null,
         changedFieldsJson: JSON.stringify(changed[task.draftID] ?? []),
-      })
-    store.setTaskedPlan(planning.id, planReceipt.planID)
-    store.move(planning.id, "tasked", (this.deps.now ?? Date.now)())
+      }))
+    const planReceipt = (await this.deps.submitPlan(
+      this.assemble(planning.id, revision, body, baseCommit, (id) => idOf.get(id)!, order),
+      boundSessionID,
+      (db, planID) =>
+        store.finalizeTaskingIn(db, {
+          planningID: planning.id,
+          revision,
+          planID,
+          tasks: taskRows(planID),
+          now: (this.deps.now ?? Date.now)(),
+        }),
+    )) as { planID?: string }
+    if (typeof planReceipt?.planID !== "string")
+      return bad("plan", JSON.stringify(planReceipt).slice(0, 500))
     return {
       status: "tasked",
       planID: planReceipt.planID,

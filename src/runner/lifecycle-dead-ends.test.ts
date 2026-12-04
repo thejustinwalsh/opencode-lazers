@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 import { transition } from "xstate"
-import { lifecycleMachines, lifecycleTransition } from "./lifecycle-machines.ts"
+import { fixture, runPlan, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import { RunnerStore } from "./store.ts"
+import { lifecycleMachines, lifecycleTransition, type TaskPhase } from "./lifecycle-machines.ts"
+import { phaseOwnsNextAction, taskPhaseRecipient, unsettledReviewIDs } from "./task-phase.ts"
+
+useRuntimeFixtureCleanup()
 
 /**
  * Every transition event is classified as either a directly observable event
@@ -215,6 +220,135 @@ const classification: Record<keyof typeof lifecycleMachines, Classification> = {
 }
 
 type StateConfig = { on?: Record<string, unknown>; type?: string }
+
+test("each durable task phase selects its recipient and suppresses competing wakeups", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  await runPlan(f)
+  await f.runtime.tick()
+  const planID = f.receipt.planID
+  const taskID = f.tasks[0]!.id
+  const attempt = f.store.attempts(planID)[0]!
+  const reopened = new RunnerStore(f.repository)
+  const cases: {
+    phase: TaskPhase
+    recipient: "none" | "worker" | "auditor" | "architect"
+    blocksPlanReminder: boolean
+    blocksTaskReminder: boolean
+  }[] = [
+    { phase: "available", recipient: "none", blocksPlanReminder: false, blocksTaskReminder: false },
+    { phase: "assigned", recipient: "worker", blocksPlanReminder: true, blocksTaskReminder: true },
+    {
+      phase: "implementation",
+      recipient: "none",
+      blocksPlanReminder: true,
+      blocksTaskReminder: true,
+    },
+    {
+      phase: "checks",
+      recipient: "none",
+      blocksPlanReminder: true,
+      blocksTaskReminder: true,
+    },
+    {
+      phase: "combinedChecks",
+      recipient: "none",
+      blocksPlanReminder: true,
+      blocksTaskReminder: true,
+    },
+    {
+      phase: "auditAssigned",
+      recipient: "auditor",
+      blocksPlanReminder: true,
+      blocksTaskReminder: true,
+    },
+    {
+      phase: "auditWaiting",
+      recipient: "architect",
+      blocksPlanReminder: false,
+      blocksTaskReminder: true,
+    },
+    { phase: "audit", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
+    { phase: "settling", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
+    { phase: "retiring", recipient: "none", blocksPlanReminder: true, blocksTaskReminder: true },
+    {
+      phase: "decision",
+      recipient: "architect",
+      blocksPlanReminder: false,
+      blocksTaskReminder: true,
+    },
+    {
+      phase: "verification",
+      recipient: "none",
+      blocksPlanReminder: true,
+      blocksTaskReminder: true,
+    },
+    { phase: "cleanup", recipient: "none", blocksPlanReminder: false, blocksTaskReminder: true },
+  ]
+  expect(Object.keys(lifecycleMachines.taskPhase.states).sort()).toEqual(
+    cases.map((item) => item.phase).sort(),
+  )
+  for (const item of cases) {
+    f.store.atomic((db) => {
+      // The production return trigger records real check returns. This boundary fixture rewrites
+      // one persisted row repeatedly, so discard that synthetic predecessor before each case.
+      db.query("DELETE FROM runner_task_phase_returns WHERE task_id=?").run(taskID)
+      db.query(
+        "UPDATE runner_task_phases SET phase=?,operation_id=?,session_id=? WHERE task_id=?",
+      ).run(
+        item.phase,
+        item.phase === "available"
+          ? null
+          : ["combinedChecks", "verification", "cleanup"].includes(item.phase)
+            ? `operation-${item.phase}`
+            : attempt.id,
+        ["available", "combinedChecks", "verification", "cleanup"].includes(item.phase)
+          ? null
+          : attempt.session_id,
+        taskID,
+      )
+      db.query("UPDATE runner_attempts SET policy=? WHERE id=?").run(
+        JSON.stringify({ completionTool: "lz-complete-implementation" }),
+        attempt.id,
+      )
+    })
+    const plan = reopened.plan(planID)!
+    expect(taskPhaseRecipient(item.phase), item.phase).toBe(item.recipient)
+    expect(phaseOwnsNextAction(reopened, plan), `${item.phase}: generic`).toBe(
+      item.blocksPlanReminder,
+    )
+    expect(phaseOwnsNextAction(reopened, plan, taskID), `${item.phase}: addressed`).toBe(
+      item.blocksTaskReminder,
+    )
+    if (item.phase === "implementation") {
+      f.store.atomic((db) =>
+        db
+          .query("UPDATE runner_attempts SET policy=? WHERE id=?")
+          .run(JSON.stringify({ agent: "legacy-worker" }), attempt.id),
+      )
+      expect(phaseOwnsNextAction(reopened, plan)).toBe(false)
+    }
+  }
+})
+
+test("review settlement wake scans persisted retiring and settling phases after reopen", async () => {
+  const f = fixture({ startOnly: true })
+  f.store.submit(f.inputFor(f.tasks, { requestID: "review-phase-boundary" }), "owner")
+  const taskIDs = f.tasks.map((task) => task.id)
+  f.store.atomic((db) => {
+    db.query(
+      "UPDATE runner_task_phases SET phase='settling',operation_id='review-settling',session_id='auditor' WHERE task_id=?",
+    ).run(taskIDs[0]!)
+    db.query(
+      "UPDATE runner_task_phases SET phase='retiring',operation_id='review-retiring',session_id='auditor' WHERE task_id=?",
+    ).run(taskIDs[1]!)
+  })
+  const reopened = new RunnerStore(f.repository)
+  expect([...unsettledReviewIDs(reopened)]).toEqual(["review-retiring", "review-settling"])
+  f.store.atomic((db) =>
+    db.query("UPDATE runner_task_phases SET phase='audit' WHERE task_id=?").run(taskIDs[1]!),
+  )
+  expect([...unsettledReviewIDs(reopened)]).toEqual(["review-settling"])
+})
 
 test("every machine is classified", () => {
   expect(Object.keys(classification).sort()).toEqual(Object.keys(lifecycleMachines).sort())

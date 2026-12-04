@@ -891,7 +891,7 @@ export function registerPlanTaskTool(
             Effect.flatMap(() =>
               Effect.tryPromise({
                 try: async () => {
-                  const output = await tasker.call(input, { sessionID: call.sessionID })
+                  const output = await tasker.call(input)
                   return { content: JSON.stringify(output), output: output as never }
                 },
                 catch: (error) => new Tool.Error({ message: String(error) }),

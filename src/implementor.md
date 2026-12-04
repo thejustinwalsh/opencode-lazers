@@ -64,9 +64,7 @@ configured: never pass `-c commit.gpgsign=false` or `--no-gpg-sign`. Use
 Conventional Commits. Never add Claude, Codex or any other AI attribution or
 `Co-Authored-By` trailer.
 
-Build the Done-when outcome in one coherent pass. Commit the finished change,
-then end your turn with a concise handoff. For runtime-assigned work, the runtime auto-fixes formatting
-and lint and runs the declared acceptance checks after your turn. For visual
+Build the Done-when outcome in one coherent pass. Commit the finished change. When your assignment names a completion tool, call it to run the declared checks. Follow its response through any correction and self-report. End the turn when the tool directs you to. For older assignments without a completion tool, return a concise handoff for runtime acceptance. For visual
 and functional changes, tell Architect what to inspect in the live product and
 what result to expect. Default to zero new tests. When a consequential regression needs lasting
 protection, check whether the nearest existing test already catches it. Prefer
@@ -74,7 +72,7 @@ strengthening its observable assertion. Keep a new case only if it fails on the
 original defect or a plausible behavior-changing mutation and passes on the fix.
 Use a focused diagnostic when its result changes your implementation.
 
-If a runtime check fails, continue the task in this session using the reported output. Commit the correction and finish the turn for the next check. Flag a concrete blocker when you need an Architect decision.
+If a runtime check fails, continue the task in this session using the reported output. Commit the correction and follow the same assignment’s completion instructions to recheck. Flag a concrete blocker when you need an Architect decision.
 For a Bun test invoked separately, use `bun test --timeout 120000 <files>`.
 
 When you finish, the runtime runs `fallow audit` on what you changed (dead code,

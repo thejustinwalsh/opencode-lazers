@@ -1,0 +1,375 @@
+import { stagedCompletion } from "./task-completion.ts"
+import { attemptWorkerAgent } from "./worker-agent.ts"
+import { isTakeoverAttempt } from "../recovery/detector.ts"
+import { TaskHandoffSchema, type TaskHandoff } from "../tasks/handoff-contract.ts"
+import { nextDuty } from "./task-handoff-view.ts"
+import type { Database } from "bun:sqlite"
+import { SelfEvaluationPacket } from "./completion-packet.ts"
+import { checkSucceeded } from "./checks.ts"
+import {
+  IntegrationReviewCompletionSchema,
+  IntegrationReviewReportSchema,
+} from "./integration-review/contract.ts"
+import type { TaskPhase } from "./task-phase.ts"
+import { taskPhaseSessionActor } from "./lifecycle-machines.ts"
+
+type Attempt = {
+  id: string
+  message_id: string
+  session_id: string
+  policy: string
+  state: string
+  artifact: string | null
+}
+type Assignment = {
+  task_id: string
+  plan_id: string
+  phase: TaskPhase
+  operation_id: string | null
+  session_id: string | null
+}
+type Review = {
+  id: string
+  state: string
+  session_id: string | null
+  architect_session_id: string
+  prompt_id: string | null
+  report_json: string | null
+  completion_json: string | null
+  problems_json: string
+}
+
+const parsed = (value: string | null): unknown => {
+  if (value === null) return null
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+function reviewFor(db: Database, project: string, operationID: string | null) {
+  if (!operationID) return undefined
+  if (
+    !db
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_integration_reviews'")
+      .get()
+  )
+    return undefined
+  return db
+    .query<Review, [string, string]>(
+      `SELECT id,state,session_id,architect_session_id,prompt_id,report_json,completion_json,problems_json
+       FROM runner_integration_reviews WHERE project_directory=? AND id=? LIMIT 1`,
+    )
+    .get(project, operationID)
+}
+
+function phaseRole(phase: TaskPhase, attempt: Attempt | undefined): string {
+  const sessionActor = taskPhaseSessionActor(phase)
+  if (sessionActor === "worker" && attempt)
+    return isTakeoverAttempt(attempt.policy)
+      ? "architect"
+      : (attemptWorkerAgent(attempt.policy) ?? "worker")
+  return sessionActor === "auditor" || sessionActor === "architect" ? sessionActor : "runtime"
+}
+
+function resultFor(db: Database, attempt: Attempt | undefined) {
+  if (!attempt) return undefined
+  if (
+    !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_task_results'").get()
+  )
+    return undefined
+  return db
+    .query<
+      {
+        input_id: string
+        assistant_id: string | null
+        call_id: string | null
+        result: string | null
+        packet: string | null
+        route_state: string | null
+        failure_count: number | null
+        failure_limit: number | null
+        jev_feedback: string | null
+      },
+      [string, string]
+    >(
+      `SELECT input_id,assistant_id,call_id,result,packet,route_state,failure_count,failure_limit,jev_feedback
+       FROM runner_task_results WHERE attempt_id=? AND assignment_id=? ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(attempt.id, attempt.message_id)
+}
+
+function checksFor(db: Database, attempt: Attempt | undefined) {
+  if (
+    !attempt ||
+    !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_evidence'").get()
+  )
+    return []
+  return db
+    .query<
+      {
+        id: string
+        artifact: string | null
+        checkID: string | null
+        exitCode: number | null
+        timedOut: number | null
+        aborted: number | null
+        phasesComplete: number | null
+      },
+      [string]
+    >(
+      `SELECT id,artifact,json_extract(body,'$.id') AS checkID,json_extract(body,'$.exitCode') AS exitCode,
+         json_extract(body,'$.timedOut') AS timedOut,json_extract(body,'$.aborted') AS aborted,
+         json_extract(body,'$.phasesComplete') AS phasesComplete
+       FROM runner_evidence WHERE attempt_id=? AND kind='verification' AND json_valid(body) ORDER BY rowid DESC LIMIT 32`,
+    )
+    .all(attempt.id)
+    .map(({ id, artifact, checkID, exitCode, timedOut, aborted, phasesComplete }) => ({
+      id,
+      artifact,
+      checkID,
+      exitCode,
+      outcome:
+        exitCode === null
+          ? "unknown"
+          : checkSucceeded({
+                exitCode,
+                timedOut: !!timedOut,
+                aborted: !!aborted,
+                phasesComplete: phasesComplete !== 0,
+              })
+            ? "passed"
+            : "failed",
+    }))
+}
+
+const boundedText = (value: unknown, limit = 600): string | null =>
+  typeof value === "string" && value.length > 0 ? value.slice(0, limit) : null
+
+function boundedReport(value: unknown): NonNullable<TaskHandoff["integrationReview"]>["report"] {
+  const parsedReport = IntegrationReviewReportSchema.safeParse(value)
+  if (!parsedReport.success) return null
+  const report = parsedReport.data
+  const findings = report.findings.slice(0, 32).map((finding) => ({
+    id: finding.id.slice(0, 200),
+    severity: finding.severity,
+    summary: finding.summary.slice(0, 600),
+    disposition: finding.disposition,
+    ...(finding.path ? { path: finding.path.slice(0, 600) } : {}),
+  }))
+  const fixes = report.fixes.slice(0, 32).map((fix) => ({
+    commit: fix.commit.slice(0, 200),
+    summary: fix.summary.slice(0, 600),
+  }))
+  const checks = report.checks.slice(0, 32).map((check) => ({
+    id: check.id.slice(0, 200),
+    exitCode: check.exitCode,
+    evidence: check.evidence.slice(0, 600),
+  }))
+  const concerns = report.concerns.slice(0, 32).map((concern) => concern.slice(0, 600))
+  return {
+    finalCommit: report.finalCommit.slice(0, 200),
+    findings,
+    fixes,
+    checks,
+    concerns,
+  }
+}
+
+function boundedCompletion(
+  value: unknown,
+): NonNullable<TaskHandoff["integrationReview"]>["completion"] {
+  const parsedCompletion = IntegrationReviewCompletionSchema.safeParse(value)
+  if (!parsedCompletion.success) return null
+  const completion = parsedCompletion.data
+  const packet = SelfEvaluationPacket.safeParse(completion.packet)
+  return {
+    routeState: completion.routeState,
+    failureCount: completion.failureCount,
+    failureLimit: completion.failureLimit,
+    score: completion.score ?? null,
+    feedback: completion.feedback?.slice(0, 600) ?? null,
+    packet: packet.success ? packet.data : null,
+  }
+}
+
+function completionSummary(
+  value:
+    | Pick<
+        NonNullable<ReturnType<typeof resultFor>>,
+        "route_state" | "failure_count" | "failure_limit" | "jev_feedback"
+      >
+    | NonNullable<TaskHandoff["integrationReview"]>["completion"]
+    | undefined,
+): TaskHandoff["binding"]["completion"] {
+  if (!value || value === null) return undefined
+  if ("routeState" in value) {
+    return {
+      routeState: value.routeState,
+      failureCount: value.failureCount,
+      failureLimit: value.failureLimit,
+      ...(value.feedback ? { feedback: value.feedback.slice(0, 600) } : {}),
+    }
+  }
+  if (!value.route_state || value.failure_count === null || value.failure_limit === null)
+    return undefined
+  return {
+    routeState: value.route_state,
+    failureCount: value.failure_count,
+    failureLimit: value.failure_limit,
+    ...(value.jev_feedback ? { feedback: value.jev_feedback.slice(0, 600) } : {}),
+  }
+}
+
+function boundedAuthoredResult(
+  value: unknown,
+): NonNullable<TaskHandoff["acceptedResult"]>["result"] {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {}
+  const summary = typeof record.summary === "string" ? record.summary.slice(0, 600) : null
+  const evidence = Array.isArray(record.evidence)
+    ? record.evidence
+        .filter((item): item is string => typeof item === "string")
+        .slice(0, 12)
+        .map((item) => item.slice(0, 600))
+    : []
+  if (!summary && evidence.length === 0 && value === null) return null
+  return { summary, evidence }
+}
+
+/** Read current phase authority plus accepted predecessor evidence for one task. */
+export function taskHandoff(
+  db: Database,
+  input: { projectDirectory: string; taskID: string; planID?: string },
+): TaskHandoff | undefined {
+  if (
+    !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_task_phases'").get()
+  )
+    return undefined
+  const assignment = db
+    .query<Assignment, [string]>(
+      "SELECT task_id,plan_id,phase,operation_id,session_id FROM runner_task_phases WHERE task_id=?",
+    )
+    .get(input.taskID)
+  if (!assignment || (input.planID && assignment.plan_id !== input.planID)) return undefined
+  const placement = db
+    .query<
+      { state: string; plan_state: string; owner: string; reason: string | null },
+      [string, string]
+    >(
+      "SELECT n.state,p.state AS plan_state,p.owner,substr(coalesce(n.reason,p.reason),1,600) AS reason FROM runner_nodes n JOIN runner_plans p ON p.id=n.plan_id WHERE n.plan_id=? AND n.task_id=?",
+    )
+    .get(assignment.plan_id, input.taskID)
+  if (!placement) return undefined
+  // A terminal mechanical failure releases the operation. Its retained result remains available
+  // while the Architect resolves the hold or a new worker corrects the previous attempt.
+  const prior = db
+    .query<{ id: string; session_id: string; feedback: string }, [string, string]>(
+      `SELECT a.id,a.session_id,substr(json_extract(r.verdict,'$'),1,600) AS feedback
+     FROM runner_attempts a JOIN runner_task_results r ON r.attempt_id=a.id AND r.assignment_id=a.message_id
+     WHERE a.task_id=?1 AND a.plan_id=?2 AND a.state IN ('failed','exhausted') AND r.route_state='failed'
+       AND json_valid(r.verdict) AND json_type(r.verdict)='text'
+       AND a.number=(SELECT MAX(number) FROM runner_attempts WHERE task_id=?1 AND plan_id=?2 AND state IN ('failed','exhausted','accepted','cancelled'))
+     ORDER BY r.rowid DESC LIMIT 1`,
+    )
+    .get(input.taskID, assignment.plan_id)
+  const currentAttempt = assignment.operation_id
+    ? (db
+        .query<Attempt, [string]>(
+          "SELECT id,message_id,session_id,policy,state,artifact FROM runner_attempts WHERE id=?",
+        )
+        .get(assignment.operation_id) ?? undefined)
+    : undefined
+  const review = reviewFor(db, input.projectDirectory, assignment.operation_id) ?? undefined
+  const acceptedAttempt =
+    db
+      .query<Attempt, [string, string]>(
+        `SELECT id,message_id,session_id,policy,state,artifact FROM runner_attempts
+       WHERE project_directory=? AND task_id=? AND state='accepted'
+       ORDER BY number DESC,started_at DESC,id DESC LIMIT 1`,
+      )
+      .get(input.projectDirectory, input.taskID) ?? undefined
+  const currentResult = resultFor(db, currentAttempt)
+  const acceptedResultRow = resultFor(db, acceptedAttempt)
+  const evidence = checksFor(db, currentAttempt ?? acceptedAttempt)
+  const role = phaseRole(assignment.phase, currentAttempt)
+  const reviewCompletion = boundedCompletion(parsed(review?.completion_json ?? null))
+  const auditorBound = !!review?.session_id && assignment.session_id === review.session_id
+  const workerLimit = currentAttempt && stagedCompletion(currentAttempt)
+  const completion = auditorBound
+    ? completionSummary(reviewCompletion)
+    : workerLimit
+      ? (completionSummary(currentResult) ?? {
+          routeState: "awaiting_work",
+          failureCount: 0,
+          failureLimit: workerLimit,
+        })
+      : undefined
+  const binding: TaskHandoff["binding"] = {
+    taskID: input.taskID,
+    architectSessionID:
+      (taskPhaseSessionActor(assignment.phase) === "architect" && assignment.session_id) ||
+      review?.architect_session_id ||
+      placement.owner,
+    phase: assignment.phase,
+    operationID: assignment.operation_id,
+    attemptID: currentAttempt?.id,
+    sessionID: assignment.session_id,
+    role,
+    inputID: auditorBound
+      ? (review.prompt_id ?? undefined)
+      : (currentResult?.input_id ?? currentAttempt?.message_id),
+    assistantID: currentResult?.assistant_id ?? undefined,
+    callID: currentResult?.call_id ?? undefined,
+    reviewID: review?.id,
+    completion,
+  }
+  const packet = SelfEvaluationPacket.safeParse(parsed(acceptedResultRow?.packet ?? null))
+  const acceptedResult = acceptedAttempt
+    ? {
+        attemptID: acceptedAttempt.id,
+        artifact: acceptedAttempt.artifact,
+        result: boundedAuthoredResult(parsed(acceptedResultRow?.result ?? null)),
+        routeState: stagedCompletion(acceptedAttempt)
+          ? (acceptedResultRow?.route_state ?? null)
+          : null,
+        packet: packet.success ? packet.data : null,
+      }
+    : undefined
+  const report = review ? boundedReport(parsed(review.report_json)) : null
+  const problems = review ? parsed(review.problems_json) : []
+  const integrationReview = review
+    ? {
+        reviewID: review.id,
+        state: review.state,
+        report,
+        completion: reviewCompletion,
+        concerns: report?.concerns ?? [],
+        problems: Array.isArray(problems)
+          ? problems
+              .filter((p): p is string => typeof p === "string")
+              .slice(0, 32)
+              .map((problem) => problem.slice(0, 600))
+          : [],
+      }
+    : undefined
+  return TaskHandoffSchema.parse({
+    binding,
+    taskState: placement.state,
+    planState: placement.plan_state,
+    reason: placement.reason?.slice(0, 600) ?? null,
+    ...(prior
+      ? {
+          lastFailure: {
+            attemptID: prior.id,
+            sessionID: prior.session_id,
+            feedback: prior.feedback.slice(0, 600),
+          },
+        }
+      : {}),
+    ...(acceptedResult ? { acceptedResult } : {}),
+    checkEvidence: evidence,
+    ...(integrationReview ? { integrationReview } : {}),
+    nextDuty: nextDuty(assignment.phase, role),
+  })
+}

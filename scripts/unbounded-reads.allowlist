@@ -28,7 +28,6 @@ src/planning/store.ts:619 | star | planning_runs | one row by primary key | SELE
 src/planning/store.ts:629 | star | planning_runs | one row by request or review key | SELECT * FROM planning_runs WHERE review_id=? ORDER BY started_at, attempt, id
 src/planning/store.ts:669 | star | planning_findings | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_findings WHERE planning_id=? ORDER BY rowid
 src/planning/store.ts:692 | star | planning_questions | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_questions WHERE planning_id=? ORDER BY rowid
-src/planning/store.ts:715 | star | planning_tasked | children of one parent row (plan, adoption, planning, review or operation); size follows the parent | SELECT * FROM planning_tasked WHERE planning_id=? ORDER BY rowid
 src/progress/recorder.ts:1844 | star+all | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? ORDER BY first_
 src/progress/recorder.ts:1863 | star | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? AND identity_ki
 src/progress/recorder.ts:1870 | star | native_tool_calls | one row by identity key (LIMIT 2 or the key) | SELECT * FROM native_tool_calls WHERE project_directory=? AND session_id=? AND local_invoc

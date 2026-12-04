@@ -15,7 +15,7 @@ import {
   type CompletionInvocation,
 } from "./completion-replay.ts"
 import { recordCompletionTransition, completionActorID } from "./completion-transition.ts"
-import { completionJevPrompt } from "./completion-jev.ts"
+import { completionJevPrompt, type CompletionJevRole } from "./completion-jev.ts"
 import { SelfEvaluationPacket } from "./completion-packet.ts"
 
 const text = z.string().trim().min(1).max(2000)
@@ -118,18 +118,19 @@ export function submissionReply(
     : { status: "passed" as const, next: "Checks passed. End this turn to hand off the task." }
 }
 
-export function completionTool(agent: string): CompletionTool {
+/** A routed assignment has one end tool and one role-specific Jev question. */
+export function completionRole(agent: string): { tool: CompletionTool; drill: CompletionJevRole } {
   switch (agent) {
     case "lazers-implementor":
-      return "lz-complete-implementation"
+      return { tool: "lz-complete-implementation", drill: "implementation" }
     case "auditor":
-      return "lz-complete-audit"
+      return { tool: "lz-complete-audit", drill: "audit" }
     case "lazers-verifier":
-      return "lz-complete-verification"
+      return { tool: "lz-complete-verification", drill: "verification" }
     case "architect":
-      return "lz-complete-architect-task"
+      return { tool: "lz-complete-architect-task", drill: "architectTask" }
     default:
-      return "lz-complete-task"
+      return { tool: "lz-complete-task", drill: "projectAgent" }
   }
 }
 
@@ -181,15 +182,9 @@ export function checkingInput(db: Database, attempt: AttemptRow) {
     .get(attempt.id, attempt.message_id)?.input_id
 }
 
-export function stagedCompletion(attempt: AttemptRow) {
+export function stagedCompletion(attempt: Pick<AttemptRow, "policy">) {
   const value = JSON.parse(attempt.policy).completionFailureLimit
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined
-}
-
-export function completionJevRole(agent: string) {
-  if (agent === "auditor") return "audit" as const
-  if (agent === "lazers-verifier") return "verification" as const
-  return "implementation" as const
 }
 
 export function rebindCompletionRoute(
@@ -279,7 +274,7 @@ export function finishSubmissionChecks(
         ? {
             ...reply,
             checks: verdict.outcome.evidence,
-            next: `Submit selfEvaluation with worked, wentWrong, struggled and recommendations through this tool. ${completionJevPrompt(completionJevRole(JSON.parse(attempt.policy).agent))}`,
+            next: `Submit selfEvaluation with worked, wentWrong, struggled and recommendations through this tool. ${completionJevPrompt(completionRole(JSON.parse(attempt.policy).agent).drill)}`,
           }
         : reply,
     )

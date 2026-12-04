@@ -27,6 +27,16 @@ export const completionJevQuestions = {
     followUp:
       "Which participant, changed behavior or declared check lacks a disposition on the final commit?",
   },
+  architectTask: {
+    question:
+      "Which decision resolved the assigned question, and what evidence supports the next action?",
+    followUp: "Identify the unresolved tradeoff and what it changes for the next person or agent.",
+  },
+  projectAgent: {
+    question:
+      "What deliverable did the task require of this role, and what observation establishes it?",
+    followUp: "Identify the first acceptance condition that still needs an observation.",
+  },
   verification: {
     question:
       "What happened when the user-facing action ran on the specified candidate and environment?",
