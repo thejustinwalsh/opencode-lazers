@@ -33,7 +33,8 @@ import {
 import { mergeReviewReport, reviewReportProblems } from "./report.ts"
 import { prepareIntegrationReview } from "./stage.ts"
 import { IntegrationReviewStore, reviseReview, stageReview } from "./store.ts"
-import { completionJevPrompt, type CompletionJevJudge } from "../completion-jev.ts"
+import type { CompletionJevJudge } from "../completion-jev.ts"
+import { selfEvaluationPrompt } from "../completion-packet.ts"
 import { reviewWorkChanged, submitRoutedReview } from "./routed-report.ts"
 
 const WORKTREE_KIND = "integration-review-worktree"
@@ -152,7 +153,7 @@ function reviewPrompt(
           ["awaiting_packet", "judging"].includes(review.completion.routeState)
             ? "The committed report passed mechanical checks. Submit its self-evaluation packet now through lz-report-integration-review."
             : "Submit the committed findings, check coverage and evidence through lz-report-integration-review.",
-          `When the tool asks for selfEvaluation, submit worked, wentWrong, struggled and recommendations. ${completionJevPrompt("integrationAudit")} The failure limit for this turn is ${review.completion.failureLimit}. End when instructed.`,
+          `After mechanical checks pass: ${selfEvaluationPrompt()} The failure limit for this turn is ${review.completion.failureLimit}. End when instructed.`,
         ]
       : [
           "Finish by calling lz-report-integration-review with your committed report. Correct any mechanical failure it returns and end the turn when instructed.",

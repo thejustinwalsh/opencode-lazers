@@ -11,36 +11,37 @@ import type { SelfEvaluationPacket } from "./completion-packet.ts"
 export const completionJevQuestions = {
   implementation: {
     question:
-      "What requested behavior now works, and which observation proves it on this candidate?",
+      "Does the packet's worked answer identify the requested behavior and an observation in the supplied candidate evidence?",
     followUp:
-      "Which acceptance item is supported only by an assertion? Supply the observation or narrow the claim.",
+      "Identify the requested behavior and the observation that supports the worked answer.",
   },
   audit: {
     question:
-      "Which changed behavior did this audit challenge, and what evidence supports each finding or the clean verdict?",
+      "Does the packet's worked answer account for the audit's changed behavior and findings in the supplied evidence?",
     followUp:
-      "For the weakest finding, identify the observable failure or transition that establishes it.",
+      "Account for the changed behavior and the finding or clean verdict with observations.",
   },
   integrationAudit: {
     question:
-      "Can this reviewed commit land, and what evidence supports the report's findings, checks and final commit?",
+      "Does the packet's worked answer account for the reviewed commit's findings, checks and final commit in the supplied report?",
     followUp:
-      "Which participant, changed behavior or declared check lacks a disposition on the final commit?",
+      "Account for each participant, changed behavior and declared check in the reviewed commit.",
   },
   architectTask: {
     question:
-      "Which decision resolved the assigned question, and what evidence supports the next action?",
-    followUp: "Identify the unresolved tradeoff and what it changes for the next person or agent.",
+      "Does the packet's worked answer identify the assigned decision and support the next action with supplied evidence?",
+    followUp: "Identify the decision, its evidence and the resulting next action.",
   },
   projectAgent: {
     question:
-      "What deliverable did the task require of this role, and what observation establishes it?",
-    followUp: "Identify the first acceptance condition that still needs an observation.",
+      "Does the packet's worked answer identify the role's deliverable and an observation establishing it in the supplied evidence?",
+    followUp: "Identify the deliverable and the observation that establishes it.",
   },
   verification: {
     question:
-      "What happened when the user-facing action ran on the specified candidate and environment?",
-    followUp: "Which action or observation distinguishes a real pass from a setup success?",
+      "Does the packet's worked answer report the user-facing action and an observation from the specified candidate and environment?",
+    followUp:
+      "Report the action and the observation that distinguishes a real pass from setup success.",
   },
 } as const
 
@@ -54,12 +55,35 @@ export type CompletionJevJudge = (input: {
   signal?: AbortSignal
 }) => Promise<{ accepted: boolean; score?: number; feedback?: string }>
 
-export function completionJevPrompt(role: CompletionJevRole) {
-  const drill = completionJevQuestions[role]
-  return `Answer this question using the passing check results: ${drill.question}`
+// Priority orders the clarification sent to the author. Each predicate addresses the report.
+const packetDrill = [
+  [
+    "worked",
+    "Does `packet.worked` identify an outcome of this particular turn?",
+    "Describe the result you observed on this task.",
+  ],
+  [
+    "wentWrong",
+    "Does the author explicitly report a particular failure or the absence of failures in `packet.wentWrong`?",
+    "Tell us what went wrong or remains unresolved, or say that nothing did.",
+  ],
+  [
+    "struggled",
+    "Does `packet.struggled` describe friction during the work or explicitly say the work went smoothly?",
+    "Describe where you got stuck and what you tried, or say that you encountered no obstacle.",
+  ],
+  [
+    "recommendations",
+    "Does `packet.recommendations` give a relevant next step, a lesson, or an explicit conclusion that no follow-up is needed?",
+    "Share a useful follow-up or lesson, or say that no follow-up is needed.",
+  ],
+] as const
+
+function predicate(instructions: string, criteria?: { true: string; false: string }) {
+  return { type: "noul" as const, instructions, ...(criteria ? { criteria } : {}) }
 }
 
-/** Adapter for the configured decision model. Callers persist its disposition before replying. */
+/** The cheap broad review decides whether a more specific classification is needed. */
 export function configuredCompletionJev(decisions: ConfiguredDecisions): CompletionJevJudge {
   return async ({ role, packet, evidence, previousScore, signal }) => {
     const model = decisions.select()
@@ -69,27 +93,48 @@ export function configuredCompletionJev(decisions: ConfiguredDecisions): Complet
         feedback: "Architect decides. The authored packet is available for handoff.",
       }
 
+    const client = systemOneClient(decisions.transport(model))
     const drill = completionJevQuestions[role]
-    const result = await systemOneClient(decisions.transport(model)).systemOne(
+    const { answers: screen } = await client.systemOne(
       {
-        state: { packet, evidence: (JSON.stringify(evidence) ?? "").slice(0, 12000) },
+        state: { packet },
         questions: {
-          grounded: {
-            type: "noul",
-            instructions: drill.question,
-            criteria: {
-              true: "The authored packet answers the question with an observation supported by the supplied evidence.",
-              false: drill.followUp,
+          informative: predicate(
+            "Could a reader tell what work took place from the report in `packet` alone?",
+            {
+              true: "The account identifies an actual action, outcome, problem or observation from the turn.",
+              false:
+                "The account consists of acknowledgments, stock phrases, or generic claims with no identifiable work.",
             },
-          },
+          ),
         },
       },
       { signal },
     )
-    const score = result.answers.grounded.noul
-    const accepted =
-      score >= reviewProgression.threshold ||
-      (previousScore !== undefined && score >= previousScore)
+    const threshold = reviewProgression.threshold
+    if (screen.informative.noul < threshold) return { accepted: false, feedback: packetDrill[0][2] }
+
+    const questions = Object.fromEntries(
+      packetDrill.map(([key, prompt]) => [
+        key,
+        predicate(prompt, {
+          true: `The words in packet.${key} directly communicate the information asked for.`,
+          false: `The words in packet.${key} are a generic acknowledgment or leave the answer implicit. Information elsewhere cannot fill this gap.`,
+        }),
+      ]),
+    )
+    const { answers } = await client.systemOne(
+      {
+        state: { packet, evidence: (JSON.stringify(evidence) ?? "").slice(0, 12000) },
+        questions: { ...questions, grounded: predicate(drill.question) },
+      },
+      { signal },
+    )
+    const fieldAnswers: Record<string, { noul: number }> = answers
+    for (const [key, , feedback] of packetDrill)
+      if (fieldAnswers[key]!.noul < threshold) return { accepted: false, feedback }
+    const score = answers.grounded.noul
+    const accepted = score >= threshold || (previousScore !== undefined && score >= previousScore)
     return accepted ? { accepted, score } : { accepted, score, feedback: drill.followUp }
   }
 }

@@ -9,7 +9,8 @@ import {
   recordCompletionReply,
   type CompletionInvocation,
 } from "../completion-replay.ts"
-import { completionJevPrompt, type CompletionJevJudge } from "../completion-jev.ts"
+import type { CompletionJevJudge } from "../completion-jev.ts"
+import { selfEvaluationPrompt } from "../completion-packet.ts"
 import { advanceRoutedCompletion, type RoutedCompletionEvent } from "../routed-completion.ts"
 import { errorText } from "../runtime-helpers.ts"
 import type { RunnerStore } from "../store.ts"
@@ -199,7 +200,7 @@ export async function submitRoutedReview(
             status: "need-self-eval-packet",
             failures: machine.failureCount,
             problems,
-            next: `Submit selfEvaluation with worked, wentWrong, struggled and recommendations through this tool. ${completionJevPrompt("integrationAudit")}`,
+            next: selfEvaluationPrompt(),
           }
     return commit(
       terminal() ? "reported" : "report-feedback",
@@ -207,8 +208,7 @@ export async function submitRoutedReview(
       reply,
     )
   }
-  if (!packet || !review.report)
-    throw new Error("Submit selfEvaluation with worked, wentWrong, struggled and recommendations")
+  if (!packet || !review.report) throw new Error(selfEvaluationPrompt())
   if (machine.routeState === "awaiting_packet") advance("SUBMIT_PACKET")
   else if (
     machine.inputID === inputID &&

@@ -16,8 +16,8 @@ import {
 } from "./completion-replay.ts"
 import { recordCompletionTransition, completionActorID } from "./completion-transition.ts"
 import { rebindCommitHandoff, updateCommitHandoff } from "./commit-handoff-store.ts"
-import { completionJevPrompt, type CompletionJevRole } from "./completion-jev.ts"
-import { SelfEvaluationPacket } from "./completion-packet.ts"
+import { type CompletionJevRole } from "./completion-jev.ts"
+import { selfEvaluationPrompt, SelfEvaluationPacket } from "./completion-packet.ts"
 
 const text = z.string().trim().min(1).max(2000)
 const evidence = z.array(text).min(1).max(12)
@@ -298,7 +298,7 @@ export function finishSubmissionChecks(
         ? {
             ...reply,
             checks: verdict.outcome.evidence,
-            next: `Submit selfEvaluation with worked, wentWrong, struggled and recommendations through this tool. ${completionJevPrompt(completionRole(JSON.parse(attempt.policy).agent).drill)}`,
+            next: selfEvaluationPrompt(),
           }
         : reply,
     )

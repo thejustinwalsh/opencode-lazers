@@ -11,6 +11,7 @@ import {
 import { attemptModel } from "./attempt-model.ts"
 import { effectSuperseded, errorText } from "./runtime-helpers.ts"
 import { WorkerPersona } from "./schema.ts"
+import { selfEvaluationPrompt } from "./completion-packet.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import { workerPersonaLabels, workerPersonaOverlay } from "../personas/index.ts"
 import type { ArchitectOwnership } from "./architect-ownership.ts"
@@ -515,7 +516,7 @@ export class WorkerPreparation {
           completionInstructions =
             "\n" + missingResultReason(policy.completionTool, resumed.route_state)
         } else if (policy.completionFailureLimit) {
-          completionInstructions = `\nCall ${policy.completionTool} with the work summary and evidence. When the tool requests your self-evaluation packet, submit it through the same tool. Follow any check diagnostic or Jev feedback. End this turn only when the tool tells you to end.`
+          completionInstructions = `\nCall ${policy.completionTool} with the work summary and evidence. After mechanical checks pass: ${selfEvaluationPrompt()} Follow any check diagnostic or feedback. End this turn only when the tool tells you to end.`
         } else if (policy.completionTool) {
           completionInstructions = `\nBefore ending this turn, call ${policy.completionTool} with your summary, selfEvaluation and evidence. Runtime runs acceptance checks. ${policy.inlineChecks ? "Read the tool response. Fix a failure and call again in this turn. End the turn when checks pass." : ""}`
         }

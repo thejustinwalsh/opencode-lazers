@@ -165,12 +165,19 @@ export async function withNativeServer<A>(
       },
       instructions: { claude: false },
       fs: { filewatcher: false, fff: false },
-      fetch: (async (input: Parameters<typeof fetch>[0]) => {
+      fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const url = String(input)
         if (
           provider.decisionRepliesEnabled &&
           url.startsWith("https://lazers-native-decision.invalid/")
         ) {
+          const request = new Request(input, init)
+          const body = (await request.json()) as {
+            questions?: Record<string, unknown>
+          }
+          const answers = Object.fromEntries(
+            Object.keys(body.questions ?? {}).map((key) => [key, { type: "noul", noul: 1 }]),
+          )
           provider.decisionRequests.push({
             providerID: "lazers-native-decision",
             modelID: "fixture",
@@ -179,7 +186,7 @@ export async function withNativeServer<A>(
           return new Response(
             JSON.stringify({
               model: "fixture",
-              answers: { grounded: { type: "noul", noul: 1 } },
+              answers,
               usage: { input_tokens: 1, output_tokens: 1 },
             }),
             { headers: { "content-type": "application/json" } },

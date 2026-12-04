@@ -180,24 +180,24 @@ A full pass fixes the approved commit. Wait for the exact native input to settle
 
 New worker assignments freeze the commit-bound contract in their dispatch policy. The worker settlement path in `src/runner/attempt-advance.ts` delivers the final SHA after the exact native input settles. Previously admitted routes keep their original workspace-drift check and settlement contract. Verify a restart between full pass and native settlement with a later tracked edit and an untracked file: the successor receives the approved SHA once, both changes remain recoverable, and publication still selects the approved commit. Exercise an autofix, a clean checkout advanced to a different commit, a breaking-change message, excluded staged and untracked files, and a crash after the commit is written but before its SHA is returned. The existing private candidate snapshot in `src/runner/artifacts.ts` stages all changes. Keep that behavior confined to legacy routes when adding this selective commit contract.
 
-### Session self-report for product review
+### Session self-report and Jev evaluation
 
-A clean turn today takes two tool calls. After the work passes mechanical checks, one packet carries four authored fields. Its current schema asks about the observed result, failures, obstacles, and recommendations. Jev receives a separate question about how well the evidence supports the role's result. The packet schema does not impose four conversational turns or establish an approved interview order.
+After mechanical checks pass, the tool asks for one structured account of the turn. The agent writes in its own words. The four fields are `worked` (observed result), `wentWrong` (failures or unresolved work), `struggled` (obstacles and attempts), and `recommendations` (what would help next time or at handoff). A clean outcome, an uneventful turn and no follow-up are valid observations. The same fields serve all roles.
 
-Proposed wording and order for the session report:
+Jev first reads the packet and judges whether it conveys an observation from this task. If it does, Jev receives the packet and supporting evidence and independently evaluates each item below in a second request. A broad rejection returns directly to the author. Runtime uses this order to choose the first clarification to return. A blank or missing field gets schema feedback before model inference. A substantive gap uses the route's existing Jev revision budget. Runtime retains the authored packet on Jev exhaustion after mechanical checks pass.
 
-| Order | Question for the agent                                                                   | What the next participant learns                                                                     |
-| ----- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 1     | What did this turn accomplish for the task, and what did you observe that supports that? | The result and its evidence on this candidate.                                                       |
-| 2     | What went wrong or remains unresolved, and what effect does it have on the task?         | Outstanding defects, incomplete checks, or an explicit clean result.                                 |
-| 3     | Where did you get stuck, what did you try, and what helped?                              | Useful context for resuming or avoiding repeated work.                                               |
-| 4     | What does the next participant need to know or decide?                                   | The proposed next action and any necessary context. The runtime chooses the recipient from the task. |
+| Priority | Information Jev looks for in the report                                                           |
+| -------- | ------------------------------------------------------------------------------------------------- |
+| 1        | An observed result of the assigned work.                                                          |
+| 2        | An account of what failed or remains unresolved, including an explicit clean outcome.             |
+| 3        | An account of friction during the work, including an explicit report that the turn went smoothly. |
+| 4        | A useful follow-up, improvement or an explicit decision that no follow-up is needed.              |
 
-Review the wording beginning with question 1. The role-specific Jev drill below evaluates the submitted packet after the mechanical gate. An agent can report a failed experiment or an outstanding finding candidly. Runtime checks decide whether the work may advance.
+The agent sees a request to clarify the first gap. Jev also evaluates the role-specific evidence below. The rubric belongs to the evaluator. The author receives the field schema and a brief instruction to report the experience honestly. On a five-case synthetic timer exercise, the configured OpenCode Go Jev 1.14 model rejected an all-filler report in one request. After the broad screen, it accepted both a detailed and a concise complete report. When two fields contained filler it requested the failure account first and the obstacle account after correction. These are observed examples; the model’s classifications remain probabilistic. [TypeSafe state](https://docs.typesafe.ai/concepts/state) and [question primitives](https://docs.typesafe.ai/primitives).
 
 ### Jev questions by agent and end tool
 
-The following questions are the proposed first drill. Each row identifies the evidence Jev may read and the feedback it gives when a claim needs work. The runtime verifies bindings, check exits, commits, targets and merge state directly.
+Each role supplies an evidence judgment for the focused review. The table describes the decision and what the author can clarify when its supporting evidence is weak. Architect planning and landing adapters remain proposed. The runtime verifies bindings, check exits, commits, targets and merge state directly.
 
 | Agent and end tool                                                                            | First question and evidence                                                                                                                                                               | Focused follow-up                                                                                                                                                             |
 | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
