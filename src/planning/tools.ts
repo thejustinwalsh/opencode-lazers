@@ -61,7 +61,7 @@ export const PlanDraftInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     action: z.literal("guide"),
-    topic: z.enum(["draft", "show", "resolve", "brainstorm"]),
+    topic: z.enum(["draft", "show", "resolve", "brainstorm", "github"]),
   }),
   z.strictObject({ action: z.literal("evidence"), planningID: z.uuid(), draftID: DraftID }),
 ])
@@ -178,6 +178,7 @@ export class PlanDrafts {
             show: runbook("planning-show"),
             resolve: runbook("planning-resolve"),
             brainstorm: runbook("planning-brainstorm"),
+            github: runbook("planning-github"),
           }[input.topic],
         }
       case "evidence":

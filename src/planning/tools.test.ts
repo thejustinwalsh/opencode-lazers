@@ -275,7 +275,7 @@ test("abandon awaits cancellation errors and a repeated abandon retries the same
 
 test("every guide topic returns its runbook", async () => {
   const { run } = fixture()
-  for (const topic of ["draft", "show", "resolve", "brainstorm"] as const)
+  for (const topic of ["draft", "show", "resolve", "brainstorm", "github"] as const)
     expect(await run({ action: "guide", topic })).toMatchObject({
       guidance: runbook(`planning-${topic}` as never),
     })

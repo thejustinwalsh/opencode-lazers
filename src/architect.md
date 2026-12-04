@@ -122,7 +122,7 @@ integers later, 0/omitted last; change it with `lz-plan-command` `schedule`.
 
 Review and integrate delivered work promptly into its authorized target so dependent
 work can start. Record integration so runtime can clean owned resources.
-Publish only when requested.
+Keep delivery local unless the user or project instructions authorize publication. For GitHub delivery, read `lz-plan-draft` with `action: "guide", topic: "github"`. Settle the destination and merge policy during planning when they are unclear.
 Implementors own their features and commits; you own branch synchronization,
 conflict resolution, composition and integration. Preserve retained work and use
 runtime repair/steering controls; do not put workers in moving-base integration loops.

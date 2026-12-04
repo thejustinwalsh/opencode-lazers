@@ -16,6 +16,8 @@ flowchart LR
 
 Describe the requested behavior and any important limits, or provide a plan. OpenCode permissions govern tool calls and workspace access. Architect integrates authorized work; you review the result and decide when to publish it.
 
+Local integration is the default. To publish, ask for a GitHub PR or a stack, or set that expectation in the project instructions. An independent task can have its own PR. For a stack, say whether the ready bottom PR can land separately or the stack must land together. Opening a PR leaves the merge decision with you unless you authorize automatic landing. The Architect can retrieve the [GitHub delivery guide](../../src/guidance/planning-github.md) from the installed plugin.
+
 ## Architect plans the work
 
 Architect checks the request or supplied plan against repository context, resolves material questions, and defines task acceptance before dispatch. It offers brainstorming when direction remains open and preserves decisions you already made. One task can cover a coherent change. A plan can split independent work and record dependencies.
