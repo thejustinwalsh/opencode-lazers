@@ -730,7 +730,7 @@ const releasePanels = [
     height: 780,
     alt: "A task comparison in OpenCode with a pinned commit range, highlighted code changes and symbol sections.",
     description:
-      "Review a task or plan against a pinned range, navigate by symbol, and discuss individual lines.",
+      "0.3.2 keeps task and plan review pinned to the exact commit range, with symbol navigation and line discussion.",
   },
 ]
 
@@ -762,7 +762,7 @@ export function ReleasePanels() {
       {...stylex.props(s.section, rp.section)}
     >
       <div {...stylex.props(s.inner)}>
-        <Heading id="release-panels-title">New in {releaseVersion}</Heading>
+        <Heading id="release-panels-title">Release highlights</Heading>
         <div {...stylex.props(rp.grid)}>
           {releasePanels.map((panel) => {
             const src = `${import.meta.env.BASE_URL}panels/${panel.file}`
