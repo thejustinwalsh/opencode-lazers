@@ -1,4 +1,5 @@
-import { samePhysicalWorkspace } from "./workspace-location.ts"
+import { holdFamily } from "./hold-actions.ts"
+import { realpathSync } from "node:fs"
 import { matchesAttemptWorkerAgent } from "./worker-agent.ts"
 import { nativeSessionHasActivity } from "./host.ts"
 import { taskPhase } from "./task-phase.ts"
@@ -376,7 +377,19 @@ export class CommandPipeline {
     if (command.action === "request-changes") {
       const latest = command.taskID && this.store.latestAttemptID(old.id, command.taskID)
       const attempt = latest && this.store.attempt(latest)
-      if (!attempt || attempt.state !== "accepted")
+      const divergence = this.divergenceHold(old, command.taskID)
+      if (
+        old.state === "blocked" &&
+        !divergence &&
+        holdFamily(old.reason ?? "")?.name !== "combined-verification"
+      )
+        throw new Error("Resolve the current plan hold before requesting changes")
+      if (
+        !attempt ||
+        (divergence
+          ? attempt.id !== divergence.attemptID || attempt.state !== "verifying"
+          : attempt.state !== "accepted")
+      )
         throw new Error("Request changes after the task worker has completed its assignment")
       const session = await this.host.session(attempt.session_id, { messages: true })
       if (session && (nativeSessionHasActivity(session) || session.turn?.state === "pending"))
@@ -385,7 +398,8 @@ export class CommandPipeline {
         session &&
         (session.projectID !== this.core.projectID ||
           session.metadata?.lazersAttemptID !== attempt.id ||
-          !samePhysicalWorkspace(session.directory, attempt.workspace) ||
+          (session.directory !== attempt.workspace &&
+            realpathSync(session.directory) !== realpathSync(attempt.workspace)) ||
           !matchesAttemptWorkerAgent(session.agent, attempt.policy, old.body))
       )
         throw new Error("The native session no longer matches this task assignment")
@@ -394,6 +408,7 @@ export class CommandPipeline {
         inputID: attempt.message_id,
         sessionID: attempt.session_id,
         replaceSession: !session || session.archived,
+        scopePaths: divergence ? (divergence.paths ?? []) : undefined,
       }
     }
     const ctx: CommandContext = {

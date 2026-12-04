@@ -94,16 +94,19 @@ export class CommandsRetained {
     const latest = this.store.latestAttemptID(plan.id, taskID)
     const attempt = latest && this.store.attempt(latest)
     const phase = taskPhase(db, taskID)
+    const expectedState = returnWorker.scopePaths ? "verifying" : "accepted"
     if (
-      node?.state !== "accepted" ||
+      node?.state !== expectedState ||
       !attempt ||
-      attempt.state !== "accepted" ||
+      attempt.state !== expectedState ||
       attempt.id !== returnWorker.attemptID ||
       attempt.session_id !== returnWorker.sessionID ||
       attempt.message_id !== returnWorker.inputID ||
       !phase ||
       phase.plan_id !== plan.id ||
-      !["available", "decision"].includes(phase.phase)
+      (returnWorker.scopePaths
+        ? phase.phase !== "checks" || phase.operation_id !== attempt.id
+        : !["available", "decision"].includes(phase.phase))
     )
       throw new Error("Wait for the task's current assignment to finish before requesting changes")
     if (
@@ -162,7 +165,9 @@ export class CommandsRetained {
     this.store.record(plan.id, taskID, "ATTEMPT_RESUMED", {
       kind: "review-feedback",
       source: "architect",
-      reason: command.reason,
+      reason: returnWorker.scopePaths?.length
+        ? `${command.reason}\nChanged paths outside task scope: ${returnWorker.scopePaths.join(", ")}`
+        : command.reason,
       caller,
       attemptID: attempt.id,
       previousMessageID: attempt.message_id,

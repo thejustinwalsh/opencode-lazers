@@ -344,6 +344,19 @@ test("a protected change holds without spending repair; naming the exact path re
   await drive(f.runtime, 5)
   expect(f.store.plan(planID)!.version).toBe(blocked.version)
   expect(f.store.activity(planID, task.id)).toEqual(history)
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "return-protected",
+        action: "request-changes",
+        planID,
+        taskID: task.id,
+        reason: "Revise the change.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("current plan hold")
+  expect(f.store.plan(planID)!.version).toBe(blocked.version)
   // A glob does not release protection; an exact reviewed path does.
   await f.runtime.command(
     {
@@ -617,6 +630,22 @@ test("a divergence alone holds for the Architect with the repair unspent and the
   expect(plan.reason).toStartWith("Scope divergence needs a decision")
   expect(plan.reason).toContain("seed must match a.txt")
   expect(plan.reason).toContain("(final message)")
+  const feedback = "Keep the seed file untouched."
+  const result = await f.runtime.command(
+    {
+      requestID: "return-scope",
+      action: "request-changes",
+      planID,
+      taskID: task.id,
+      reason: feedback,
+    },
+    "owner",
+  )
+  expect(result).toMatchObject({ status: "changes-requested", sessionID: session })
+  await f.runtime.tick()
+  const prompt = f.sessions.get(session)!.messages.at(-1)!.text
+  expect(prompt).toContain(feedback)
+  expect(prompt).toContain("seed.txt")
 })
 
 test("a held divergence says no reason given when the worker gave none", async () => {

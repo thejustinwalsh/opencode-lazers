@@ -33,6 +33,7 @@ export const taskMachineConfig = {
     },
     verifying: {
       on: {
+        REQUEST_CHANGES: "running",
         RESUME: "running",
         ACCEPT: "accepted",
         CHECK_FEEDBACK: "running",

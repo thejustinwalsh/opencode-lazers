@@ -62,7 +62,7 @@ const PLAN_COMMANDS: Readonly<
   "amend-scope": { from: ["draft", "running", "blocked", "cancelling", "cleaning"] },
   "adopt-descendant": { from: ["blocked"] },
   "settle-startup": { from: ["blocked"] },
-  "request-changes": { event: "running", from: ["accepted", "running"] },
+  "request-changes": { event: "running", from: ["accepted", "running", "blocked"] },
   "retained-repair": { event: "running", from: ["running", "accepted", "blocked"] },
   "verify-retained": { from: ["running", "blocked", "accepted", "cleanup-blocked"] },
   "takeover-submit": { from: ["running", "blocked"] },

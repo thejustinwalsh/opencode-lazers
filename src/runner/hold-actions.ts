@@ -51,7 +51,12 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
   {
     name: "scope-divergence",
     match: /^Scope divergence needs a decision/,
-    actions: ["amend-scope", "retained-repair", "reconcile", "cancel"],
+    actions: ["amend-scope", "request-changes", "reconcile", "cancel"],
+  },
+  {
+    name: "combined-verification",
+    match: /^Combined (verification|candidate|artifact)/,
+    actions: ["resume", "request-changes", "reconcile", "cancel"],
   },
   {
     name: "scope-violation",
@@ -118,11 +123,6 @@ export const HOLD_FAMILIES: readonly HoldFamily[] = [
     name: "dependency",
     match: /prerequisite|dependency/i,
     actions: ["schedule", "reconcile", "cancel"],
-  },
-  {
-    name: "combined-verification",
-    match: /Combined (verification|candidate|artifact)/,
-    actions: ["resume", "reconcile", "cancel"],
   },
 ]
 

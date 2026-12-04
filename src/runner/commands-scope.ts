@@ -329,11 +329,12 @@ export class CommandsScope {
   /** The undecided divergence this plan is held on for the task, if any. */
   divergenceHold(plan: PlanRow, taskID: string | undefined) {
     if (!taskID || plan.state !== "blocked") return undefined
-    const wait = this.store.latestTransition<{ kind?: string; reason: string; attemptID: string }>(
-      plan.id,
-      taskID,
-      "SCOPE_DECISION_REQUIRED",
-    )
+    const wait = this.store.latestTransition<{
+      kind?: string
+      reason: string
+      attemptID: string
+      paths?: string[]
+    }>(plan.id, taskID, "SCOPE_DECISION_REQUIRED")
     return wait?.kind === "divergence" && wait.reason === plan.reason ? wait : undefined
   }
   /**
