@@ -6,6 +6,7 @@ import type {
 } from "./ipc.ts"
 import { ModelLeaseGrantSchema, ModelLeaseRetirementSchema } from "./ipc.ts"
 import { Schema } from "effect"
+import { LOCAL_GPU_BUSY, LOCAL_GPU_RELEASING } from "./lifecycle.ts"
 
 type ReleaseRequest = {
   lease: ModelLeaseIdentity
@@ -242,6 +243,15 @@ export class ModelLease {
     )
   }
 
+  private unavailable(window: number) {
+    if (this.clearing) return new Error("The model cache is being cleared")
+    if (this.retiring) return new Error(LOCAL_GPU_RELEASING)
+    if (this.owner && this.owner.window !== window) return new Error(LOCAL_GPU_BUSY)
+    return new Error(
+      "OpenCode is waiting for the previous local GPU session to release its reservation. If this persists after an update, quit and reopen OpenCode Desktop.",
+    )
+  }
+
   private hasHostLossReservation() {
     return Array.from(this.hostLosses.values()).some((loss) => loss.reserved)
   }
@@ -335,7 +345,7 @@ export class ModelLease {
     if (this.closedWindows.has(window)) throw new Error("The renderer window is closed")
     // Kept for the older direct unit fixtures; the registered IPC surface always supplies identity.
     if (!request) {
-      if (this.occupied()) throw new Error("The model cache is owned or being cleaned up")
+      if (this.occupied()) throw this.unavailable(window)
       const generationSequence = (this.legacySequences.get(window) ?? 0) + 1
       this.legacySequences.set(window, generationSequence)
       const generationID = `legacy-${crypto.randomUUID()}`
@@ -381,7 +391,7 @@ export class ModelLease {
     if (this.clearing) throw new Error("The model cache is being cleared")
 
     if (!request.predecessor) {
-      if (this.retiring) throw new Error("The model cache is being cleaned up")
+      if (this.retiring) throw new Error(LOCAL_GPU_RELEASING)
       const hostLoss = this.hostLosses.get(window)
       const currentGeneration = this.generations.get(window)
       if (hostLoss?.reserved) {
@@ -422,7 +432,7 @@ export class ModelLease {
         return Promise.resolve(grant)
       }
       if (this.owner || this.inherited || this.blocked || this.hasHostLossReservation())
-        throw new Error("The model cache is owned or being cleaned up")
+        throw this.unavailable(window)
       const identity = {
         owner: crypto.randomUUID(),
         generationID: request.generationID,
@@ -448,7 +458,7 @@ export class ModelLease {
     const predecessor = request.predecessor
     if (!predecessor.rendererDisposalID || !predecessor.retirementID)
       throw new Error("Renderer disposal is not proven")
-    if (this.retiring) throw new Error("The model cache is being cleaned up")
+    if (this.retiring) throw new Error(LOCAL_GPU_RELEASING)
     const fromCurrentProvider = predecessor.providerEpoch === this.providerEpoch
     const inherited = this.inherited
     if (fromCurrentProvider) {
@@ -615,7 +625,7 @@ export class ModelLease {
       if (existing.pending) return existing.pending
       if (existing.result) return Promise.resolve(existing.result)
     }
-    if (this.retiring) throw new Error("The model cache is being cleaned up")
+    if (this.retiring) throw new Error(LOCAL_GPU_RELEASING)
     if (!this.owner || this.owner.window !== window || !sameLease(this.owner.lease, lease))
       throw new Error("This window does not own the WebGPU model")
     this.assertCurrentGeneration(window, lease.generationID, lease.generationSequence)

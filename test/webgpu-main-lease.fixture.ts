@@ -393,7 +393,7 @@ const assertOtherWindowBlocked = async (host: MainHost, epoch: string, label: st
       },
       { signal },
     ),
-    /owned|cleaned up/,
+    /local GPU/,
   )
   await rejectWith(files.clear({ signal }), /Unload the model/)
 }
