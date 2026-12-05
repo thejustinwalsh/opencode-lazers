@@ -1,0 +1,35 @@
+name: Pullfrog
+run-name: ${{ inputs.name || github.workflow }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        type: string
+        description: Agent prompt
+      name:
+        type: string
+        description: Run name
+
+permissions:
+  contents: read
+
+jobs:
+  pullfrog:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Review with OpenCode Go
+        uses: pullfrog/pullfrog/pinned@f06b548b3709782e60cb21d47a70bf083c82d783 # v0.1.166
+        with:
+          prompt: ${{ inputs.prompt }}
+          model: opencode-go/glm-5.3-flash
+          push: disabled
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
