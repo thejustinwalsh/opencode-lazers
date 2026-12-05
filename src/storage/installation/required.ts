@@ -30,6 +30,7 @@ import { transcriptMetaSeedProjection } from "../../transcript-meta/schema.ts"
 import { ensureTaskEffortSchema, taskEffortSeedProjection } from "../../trajectory/effort-store.ts"
 import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema.ts"
 import { attemptAgentProjection } from "../../trajectory/attempt-agent-projection.ts"
+import { installRoleCompletions } from "../../runner/role-completion.ts"
 import { installPublication } from "../../runner/publication/store.ts"
 import { installStackWatchSchema } from "../../runner/stack-watch/store.ts"
 import { installPrDeliverySchema } from "../../runner/pr-delivery/store.ts"
@@ -143,18 +144,13 @@ function installRuntimeSchemas(repository: TaskRepository) {
     installDelegatedAgentCapacitySchema,
   )
   installRetentionSchema(repository)
+  installRoleCompletions(repository)
   installPublication(repository)
   repository.installSchema(
     "runner-stack-watch",
     schemaModules["runner-stack-watch"].generation,
     schemaModules["runner-stack-watch"].tables,
     installStackWatchSchema,
-  )
-  repository.installSchema(
-    "runner-pr-delivery",
-    schemaModules["runner-pr-delivery"].generation,
-    schemaModules["runner-pr-delivery"].tables,
-    installPrDeliverySchema,
   )
   new ManagedUsageStore(repository)
   new GambitStore(repository)
@@ -212,6 +208,11 @@ export function requiredDatabaseSteps(info: InstallationInfo): readonly Installa
     },
     ...contextSearchInstallation,
     ...codeReviewInstallationExtensions,
+    {
+      name: "runner-pr-delivery",
+      ...schemaModules["runner-pr-delivery"],
+      install: installPrDeliverySchema,
+    },
     integrationReviewInstallationExtension,
   ] as const
 }

@@ -191,7 +191,7 @@ async function withLegacyDatabase(
 function expectInstalled(repository: TaskRepository, before: ReturnType<typeof legacyContents>) {
   // Observe the schema before constructing any runtime reader (which also installs).
   repository.read((db) => {
-    expect(codeReviewMarker(db).generation).toBe(4)
+    expect(codeReviewMarker(db).generation).toBe(schemaModules["code-review"].generation)
     expect(schema(db).find(({ name }) => name === reviewIndex)).toEqual({
       type: "index",
       name: reviewIndex,
@@ -263,6 +263,23 @@ async function expectPreserved(
     for (const object of otherObjects(before.schema).filter(
       ({ name }) => !isRetiredTrigger(name) && name !== "runner_integration_reviews",
     )) {
+      if (object.name === "task_schedule_q_runner_transitions_insert_task_plan_reservations") {
+        const sql = currentByName.get(object.name)?.sql
+        expect(sql).toContain(
+          "NEW.event='INTEGRATION_TARGET_RECORDED' AND member.value IS NOT NULL",
+        )
+        expect(sql).toContain("json_each(NEW.payload,'$.target.taskIDs')")
+        continue
+      }
+      if (object.name === "code_review_integration_targets") {
+        expect(currentByName.get(object.name)?.sql).toBe(
+          object.sql?.replace(
+            "updated_at INTEGER NOT NULL,",
+            "updated_at INTEGER NOT NULL, remote_name TEXT, repository TEXT, landing_task_id TEXT, merge_policy TEXT, stack_policy TEXT,",
+          ),
+        )
+        continue
+      }
       const expected =
         object.name === "gambit_builder_runs" && object.sql
           ? {
