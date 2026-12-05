@@ -166,6 +166,13 @@ function decision(
     .sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? "") || a.id - b.id)
   const author = facts.authorLogin ? actor(facts.authorLogin) : undefined
   const external = (login: string | null) => !!login && actor(login) !== author
+  const reviewApps = new Set(
+    [
+      ...(policy.reviewApps ?? []),
+      ...(facts.requestedBots ?? []),
+      ...facts.requestedUsers.filter((login) => /\[bot\]$/i.test(login)),
+    ].map(actor),
+  )
   const assignedReviewers = new Set(
     [
       ...policy.requiredReviewers,
@@ -179,10 +186,10 @@ function decision(
   const items: Item[] = []
   for (const review of reviews) {
     if (
-      !external(review.author) ||
-      review.state === "APPROVED" ||
+      !review.author ||
+      (review.authorType !== "User" && !external(review.author)) ||
       (!review.body.trim() && review.state !== "CHANGES_REQUESTED") ||
-      !["COMMENTED", "CHANGES_REQUESTED"].includes(review.state)
+      !["COMMENTED", "CHANGES_REQUESTED", "APPROVED"].includes(review.state)
     )
       continue
     items.push({
@@ -193,7 +200,7 @@ function decision(
   }
   for (const thread of facts.threads.filter((t) => !t.resolved)) {
     for (const c of thread.comments) {
-      if (!external(c.author)) continue
+      if (!c.author || (c.authorType !== "User" && !external(c.author))) continue
       items.push({
         id: "inline/" + c.id,
         version: c.updatedAt ?? c.createdAt,
@@ -202,7 +209,9 @@ function decision(
     }
   }
   for (const c of facts.comments.filter(
-    (c) => external(c.author) && assignedReviewers.has(actor(c.author!)),
+    (c) =>
+      c.author &&
+      (c.authorType === "User" || (external(c.author) && assignedReviewers.has(actor(c.author)))),
   ))
     items.push({
       id: "comment/" + c.id,
@@ -225,12 +234,8 @@ function decision(
     }
   }
   const requiredJobs = new Set(policy.requiredChecks.map(jobName))
-  const requiredReviewers = new Set(
-    [...policy.requiredReviewers, ...(policy.reviewApps ?? [])].map(actor),
-  )
-  for (const login of watch.reviewers) requiredReviewers.add(login)
-  const isReviewJob = (name: string) =>
-    jobName(name) === "pullfrog" || requiredReviewers.has(actor(name))
+  const requiredReviewers = new Set([...policy.requiredReviewers.map(actor), ...reviewApps])
+  const isReviewJob = (name: string) => reviewApps.has(actor(name))
   const checks = facts.checks.filter(
     (c) => !requiredJobs.size || requiredJobs.has(jobName(c.name)) || isReviewJob(c.name),
   )
@@ -296,13 +301,7 @@ function decision(
       state: "waiting",
       brief: "Waiting for outstanding GitHub review threads or requested changes to clear.",
     }
-  const bots = new Set([
-    "pullfrog",
-    ...(policy.reviewApps ?? []).map(actor),
-    ...(facts.requestedBots ?? []).map(actor),
-    ...facts.checks.filter((c) => isReviewJob(c.name)).map((c) => actor(c.name)),
-  ])
-  const bot = (login: string) => bots.has(actor(login)) || /\[bot\]$/i.test(login)
+  const bot = (login: string) => reviewApps.has(actor(login)) || /\[bot\]$/i.test(login)
   const absentReports = outstanding.filter(
     (name) =>
       bot(name) &&
@@ -422,10 +421,6 @@ export function observeReviewWatchIn(
         ...watch.reviewers,
         ...(facts.requestedBots ?? []).map(actor),
         ...facts.requestedUsers.filter((n) => /\[bot\]$/i.test(n)).map(actor),
-        ...(facts.checks.some((c) => jobName(c.name) === "pullfrog") ||
-        facts.requestedUsers.some((n) => actor(n) === "pullfrog")
-          ? ["pullfrog"]
-          : []),
       ]),
     ]
     watch.requestedReviewers = [

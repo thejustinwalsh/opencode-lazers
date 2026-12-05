@@ -38,7 +38,7 @@ function review(id: number, author: string, state: string, revision: string, bod
   return {
     id,
     author,
-    authorType: author === "pullfrog" ? ("Bot" as const) : ("User" as const),
+    authorType: author === "patch-review" ? ("Bot" as const) : ("User" as const),
     state,
     body,
     submittedAt: "2026-12-05T00:00:00Z",
@@ -81,9 +81,10 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   let remote = observation(
     reviewed,
     factsFor(reviewed, {
+      requestedBots: ["patch-review"],
       checks: [
         {
-          name: "Pullfrog",
+          name: "Patch-review",
           status: "IN_PROGRESS",
           conclusion: null,
           startedAt: null,
@@ -175,12 +176,39 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     repository.close()
     repository = new TaskRepository(database, directory)
     service = start(repository)
+    const passingBuild = {
+      name: "build",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      startedAt: null,
+      completedAt: null,
+      url: null,
+    }
+    remote = observation(
+      reviewed,
+      factsFor(reviewed, { requestedBots: ["patch-review"], checks: [passingBuild] }),
+    )
+    await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(0)
+    const visitorComment = {
+      id: 90,
+      author: "visitor",
+      authorType: "User" as const,
+      body: "Can we support this input?",
+      createdAt: "2026-12-05T00:01:00Z",
+      updatedAt: null,
+      url: null,
+      commit: null,
+      path: null,
+      line: null,
+    }
     remote = observation(
       reviewed,
       factsFor(reviewed, {
         checks: [
+          passingBuild,
           {
-            name: "Pullfrog",
+            name: "Patch-review",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: null,
@@ -188,7 +216,12 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             url: null,
           },
         ],
-        reviews: [review(1, "pullfrog", "COMMENTED", reviewed, "Summary is neutral")],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, "Summary is neutral")],
+        comments: [
+          visitorComment,
+          { ...visitorComment, id: 91, author: "owner" },
+          { ...visitorComment, id: 92, author: "unrelated-automation", authorType: "Bot" },
+        ],
         threads: [
           {
             id: "thread-1",
@@ -197,7 +230,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             comments: [
               {
                 id: 10,
-                author: "pullfrog",
+                author: "patch-review",
                 authorType: "Bot",
                 body: "Summary is neutral",
                 createdAt: "2026-12-05T00:01:00Z",
@@ -216,6 +249,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.kind).toBe("feedback")
     const firstAction = delivered[0]!
+    expect(firstAction.brief).toContain("visitor: Can we support this input?")
+    expect(firstAction.brief).toContain("owner: Can we support this input?")
+    expect(firstAction.brief).not.toContain("unrelated-automation")
     acknowledgePrFeedback(
       repository,
       targetID,
@@ -231,7 +267,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         .get(targetID),
     )
     expect(ackWatch).toBeTruthy()
-    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(2)
+    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(4)
     expect(await service.tick()).toBe(1)
     expect(delivered).toHaveLength(1)
 
@@ -239,8 +275,9 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       reviewed,
       factsFor(reviewed, {
         checks: [
+          passingBuild,
           {
-            name: "Pullfrog",
+            name: "Patch-review",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: null,
@@ -248,7 +285,14 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             url: null,
           },
         ],
-        reviews: [review(1, "pullfrog", "COMMENTED", reviewed, "Summary is neutral")],
+        reviews: [review(1, "patch-review", "COMMENTED", reviewed, "Summary is neutral")],
+        comments: [
+          {
+            ...visitorComment,
+            body: "Edited question about this input",
+            updatedAt: "2026-12-05T00:02:00Z",
+          },
+        ],
         threads: [
           {
             id: "thread-1",
@@ -257,7 +301,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
             comments: [
               {
                 id: 10,
-                author: "pullfrog",
+                author: "patch-review",
                 authorType: "Bot",
                 body: "Updated summary",
                 createdAt: "2026-12-05T00:01:00Z",
@@ -274,6 +318,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     )
     row = await tick(now + 4 * 60_000)
     expect(delivered).toHaveLength(2)
+    expect(delivered[1]?.brief).toContain("visitor: Edited question about this input")
     acknowledgePrFeedback(
       repository,
       targetID,
@@ -285,10 +330,10 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     remote = observation(
       reviewed,
       factsFor(reviewed, {
-        reviews: [review(1, "pullfrog", "APPROVED", reviewed)],
+        reviews: [review(1, "patch-review", "APPROVED", reviewed)],
         checks: [
           {
-            name: "Pullfrog",
+            name: "Patch-review",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: null,
@@ -315,12 +360,12 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       reviewed,
       factsFor(reviewed, {
         reviews: [
-          review(1, "pullfrog", "APPROVED", reviewed),
+          review(1, "patch-review", "APPROVED", reviewed),
           review(2, "alice", "APPROVED", reviewed),
         ],
         checks: [
           {
-            name: "Pullfrog",
+            name: "Patch-review",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: null,
@@ -346,13 +391,13 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       factsFor(reviewed, {
         decision: "APPROVED",
         reviews: [
-          review(1, "pullfrog", "APPROVED", reviewed),
+          review(1, "patch-review", "APPROVED", reviewed),
           review(2, "alice", "APPROVED", reviewed),
           review(3, "bob", "APPROVED", reviewed),
         ],
         checks: [
           {
-            name: "Pullfrog",
+            name: "Patch-review",
             status: "COMPLETED",
             conclusion: "SUCCESS",
             startedAt: null,
@@ -382,7 +427,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(row.state).toBe("closed")
     expect(delivered).toHaveLength(beforeMergeActions)
 
-    remote = observation(head("c"), factsFor(head("c"), { requestedUsers: ["pullfrog"] }))
+    remote = observation(head("c"), factsFor(head("c"), { requestedUsers: ["patch-review"] }))
     row = await tick(now + 5 * 60_000)
     expect(row.state).toBe("reconcile")
     expect(delivered).toHaveLength(beforeMergeActions)
