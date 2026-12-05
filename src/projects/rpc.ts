@@ -421,7 +421,7 @@ export function projectsOperations(
         outcome.ok &&
         ((scope.kind === "global" &&
           (["globalSlots", "rootSlots"].includes(name) || Object.hasOwn(reviewTimingDefs, name))) ||
-          (scope.kind === "project" && name === "limit"))
+          (scope.kind === "project" && (name === "limit" || name === "repositoryReview")))
       )
         options.wake?.()
       return outcome

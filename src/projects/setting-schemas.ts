@@ -46,7 +46,16 @@ export const globalSettingDefs = {
   decisionModel: setting(DecisionModelSchema, { kind: "architect" as const }),
   decisionSlicer: setting(DecisionSlicerSchema, "windows" as const),
 }
+export const RepositoryReviewSchema = z.strictObject({
+  requiredHumanApprovals: z.int().min(0).max(50),
+  retryTestJobs: z.array(z.string().trim().min(1).max(256)).max(100),
+})
+export type RepositoryReview = z.infer<typeof RepositoryReviewSchema>
 export const projectSettingDefs = {
+  repositoryReview: setting(RepositoryReviewSchema, {
+    requiredHumanApprovals: 0,
+    retryTestJobs: [],
+  }),
   limit: setting(count.nullable(), null),
   weight: setting(amount, 1),
   spendCeilingTokens: setting(count.nullable(), null),

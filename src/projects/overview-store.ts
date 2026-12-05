@@ -351,7 +351,7 @@ export function setProjectOverviewDefaults(repository: TaskRepository, next: Pro
  */
 export const projectOverviewProjection: ProjectionSpec = {
   name: PROJECT_OVERVIEW,
-  generation: 1,
+  generation: 2,
   backfill: [
     {
       name: "rows",

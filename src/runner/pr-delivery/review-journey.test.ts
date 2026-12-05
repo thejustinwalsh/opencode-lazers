@@ -2,7 +2,8 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { setGlobalSetting } from "../../projects/settings.ts"
+import { registerProject } from "../../project-key.ts"
+import { setProjectSetting, setGlobalSetting } from "../../projects/settings.ts"
 import { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { installPublication } from "../publication/store.ts"
@@ -97,7 +98,11 @@ test("PR Watch survives restart, delivers each current action once, and closes a
   )
   const delivered: PrReviewAction[] = []
   const wakes: number[] = []
+  const retries: string[] = []
   const host: PrDeliveryHost = {
+    async retryTestJob(_input, _head, job) {
+      retries.push(job.jobID)
+    },
     async observePullRequest(input) {
       expect(input.pullRequestNumber).toBe(73)
       return remote
@@ -116,6 +121,11 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       },
     })
   let repository = new TaskRepository(database, directory)
+  const { key } = await registerProject(repository, { directory, opencodeProjectID: "project" })
+  setProjectSetting(repository, key, "repositoryReview", {
+    requiredHumanApprovals: 2,
+    retryTestJobs: ["build"],
+  })
   installPublication(repository)
   new CodeReviewIntegrationTargetStore(repository)
   installPrDelivery(repository)
@@ -141,7 +151,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       JSON.stringify({
         requiredReviewers: [],
         requiredChecks: ["build"],
-        requiredHumanApprovals: 2,
+        requiredHumanApprovals: 0,
       }),
       JSON.stringify({
         id: "PR_73",
@@ -364,6 +374,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
           {
             name: "build",
             status: "COMPLETED",
+            actionsJob: { jobID: "31", runID: "12", name: "build" },
             conclusion: "FAILURE",
             startedAt: null,
             completedAt: "2026-12-05T00:03:00Z",
@@ -374,6 +385,18 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     )
     row = await tick(now + 4 * 60_000)
     expect(row.nextWakeAt).toBe(now + 90_000)
+    expect(retries).toEqual(["31"])
+    expect(delivered).toHaveLength(2)
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    await tick(now + 90_000)
+    expect(delivered).toHaveLength(2)
+    const job = remote.review!.checks.find((c) => c.name === "build")!
+    job.actionsJob = { name: "build", runID: "12", jobID: "32" }
+    await tick(now + 90_000)
+    expect(retries).toEqual(["31"])
     expect(delivered.at(-1)?.kind).toBe("checkFailed")
     const failedAction = delivered.at(-1)!
     expect(delivered.filter((action) => action.id === failedAction.id)).toHaveLength(1)

@@ -160,6 +160,7 @@ test("a database written before structured values reads unchanged", () => {
     decisionSlicer: "windows",
   })
   expect(projectSettings(repo, "k")).toEqual({
+    repositoryReview: { requiredHumanApprovals: 0, retryTestJobs: [] },
     limit: 2,
     weight: 2.5,
     spendCeilingTokens: null,

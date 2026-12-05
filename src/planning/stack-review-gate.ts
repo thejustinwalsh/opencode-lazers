@@ -1,3 +1,4 @@
+import { repositoryReviewIn } from "../projects/settings.ts"
 import type { StackMember } from "../runner/stack-watch/host.ts"
 import type { TaskRepository } from "../storage.ts"
 import { readReviewWatchIn, type PrReviewWatch } from "../runner/pr-delivery/review-watch.ts"
@@ -58,6 +59,9 @@ export function createStackReviewGate(
             .get(projectDirectory, input.taskID),
         )
       : undefined
+    const { requiredHumanApprovals } = repository.read((db) =>
+      repositoryReviewIn(db, projectDirectory),
+    )
     for (const [index, member] of input.members.entries()) {
       if (member.state === "MERGED") continue
       const target = reviews[index]
@@ -81,6 +85,11 @@ export function createStackReviewGate(
         return {
           allowed: false,
           reason: `PR #${member.number} review facts target a different base revision.`,
+        }
+      if ((target.watch.approvals?.length ?? 0) < requiredHumanApprovals)
+        return {
+          allowed: false,
+          reason: `PR #${member.number} requires ${requiredHumanApprovals} human approvals on this head.`,
         }
       if (target.watch.state !== "mergeReady")
         return {

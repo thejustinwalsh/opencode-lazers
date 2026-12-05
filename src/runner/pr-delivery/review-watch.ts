@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import { createMachine, transition } from "xstate"
 import type { TaskRepository } from "../../storage.ts"
-import type { GithubReviewFacts } from "./github-review.ts"
+import type { ActionsJob, GithubCheck, GithubReviewFacts } from "./github-review.ts"
 import type { PrDeliveryRow } from "./store.ts"
 
-import { globalSettingsIn } from "../../projects/settings.ts"
+import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import type { ReviewTiming } from "../../projects/setting-schemas.ts"
 export const reviewStates = [
   "discovering",
   "collectingFeedback",
+  "retryingTests",
   "waiting",
   "feedback",
   "checkFailed",
@@ -20,6 +21,7 @@ export const reviewStates = [
 export type ReviewState = (typeof reviewStates)[number]
 export type ReviewPolicy = {
   requiredReviewers: readonly string[]
+  draftChecks?: readonly string[]
   promoteDraft?: boolean
   reviewApps?: readonly string[]
   requiredChecks: readonly string[]
@@ -79,6 +81,8 @@ export type PrReviewWatch = {
   approvals?: string[]
   jobs?: { name: string; status: string; conclusion: string | null }[]
   unresolvedThreads?: number
+  retryJob?: ActionsJob
+  retries?: Record<string, { jobID: string; until: number; error?: string }>
   enrollment?: { head: string; attempted: string[]; failure?: string }
 }
 export const reviewDDL = `
@@ -141,6 +145,7 @@ export function markReviewEnrollmentFailureIn(
 }
 type Item = { id: string; version: string; text: string }
 type ReviewDecision = {
+  retryJob?: ActionsJob
   nextReadAt?: number
   state: ReviewState
   brief: string
@@ -159,12 +164,85 @@ function jobName(name: string) {
 function checkKey(check: GithubReviewFacts["checks"][number]) {
   return [check.name, check.url, check.startedAt, check.completedAt, check.conclusion]
 }
+const retryKey = (job: ActionsJob) => JSON.stringify([job.runID, job.name])
+function failedTests(
+  failed: GithubCheck[],
+  names: readonly string[],
+  watch: PrReviewWatch,
+  now: number,
+): ReviewDecision {
+  const brief = failed.map((c) => `${c.name}: ${c.conclusion} ${c.url ?? ""}`).join("\n")
+  const failure = {
+    state: "checkFailed" as const,
+    brief,
+    key: JSON.stringify([watch.baseRevision, failed.map(checkKey)]),
+  }
+  let next: ActionsJob | undefined
+  let awaiting = false
+  for (const check of failed) {
+    const job = check.actionsJob
+    if (
+      !job ||
+      !names.includes(check.name) ||
+      !["FAILURE", "TIMED_OUT"].includes(check.conclusion ?? "")
+    )
+      return failure
+    const previous = watch.retries?.[retryKey(job)]
+    if (!previous) {
+      next ??= job
+      continue
+    }
+    if (previous.error) return { ...failure, brief: brief + "\n" + previous.error }
+    if (previous.jobID !== job.jobID || now >= previous.until) return failure
+    awaiting = true
+  }
+  return {
+    state: "retryingTests",
+    brief: "Waiting for the automatic test retry on GitHub.",
+    retryJob: awaiting ? undefined : next,
+  }
+}
+export function claimTestRetryIn(
+  db: Database,
+  project: string,
+  target: string,
+  head: string,
+  now: number,
+  waitMs: number,
+) {
+  const watch = readReviewWatchIn(db, project, target)
+  const job = watch?.retryJob
+  if (!watch || !job || watch.state !== "retryingTests" || watch.head !== head) return
+  const key = retryKey(job)
+  watch.retries ??= {}
+  if (watch.retries[key]) return
+  watch.retries[key] = { jobID: job.jobID, until: now + waitMs }
+  delete watch.retryJob
+  writeWatch(db, project, target, watch)
+  return job
+}
+export function settleTestRetryIn(
+  db: Database,
+  project: string,
+  target: string,
+  head: string,
+  job: ActionsJob,
+  message: string | undefined,
+) {
+  const watch = readReviewWatchIn(db, project, target)
+  const retry = watch?.retries?.[retryKey(job)]
+  if (!watch || watch.head !== head || retry?.jobID !== job.jobID) return
+  if (message === undefined) delete watch.retries![retryKey(job)]
+  else retry.error = message
+  writeWatch(db, project, target, watch)
+}
 function decision(
   facts: GithubReviewFacts,
   policy: ReviewPolicy,
   watch: PrReviewWatch,
   now: number,
   timing: ReviewTiming,
+  retryJobs: readonly string[],
 ): ReviewDecision {
   if (!facts.complete || facts.head !== watch.head)
     return {
@@ -263,23 +341,24 @@ function decision(
   const requiredReviewers = new Set([...policy.requiredReviewers.map(actor), ...reviewApps])
   const isReviewJob = (name: string) => reviewApps.has(actor(name))
   const checks = facts.checks.filter(
-    (c) => !requiredJobs.size || requiredJobs.has(jobName(c.name)) || isReviewJob(c.name),
+    (c) =>
+      !requiredJobs.size ||
+      requiredJobs.has(jobName(c.name)) ||
+      retryJobs.includes(c.name) ||
+      isReviewJob(c.name),
   )
   const failed = checks.filter(
     (c) =>
       c.status.toUpperCase() === "COMPLETED" &&
       !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(c.conclusion?.toUpperCase() ?? ""),
   )
-  if (facts.mergeable === "CONFLICTING" || failed.length) {
-    const brief =
-      failed.map((c) => `${c.name}: ${c.conclusion} ${c.url ?? ""}`).join("\n") ||
-      "GitHub reports conflicts with the PR base."
+  if (facts.mergeable === "CONFLICTING")
     return {
       state: "checkFailed",
-      brief,
-      key: JSON.stringify([watch.baseRevision, failed.map(checkKey)]),
+      brief: "GitHub reports conflicts with the PR base.",
+      key: JSON.stringify([watch.baseRevision, "conflict"]),
     }
-  }
+  if (failed.length) return failedTests(failed, retryJobs, watch, now)
   if (checks.some((c) => c.status.toUpperCase() !== "COMPLETED"))
     return {
       state: "waiting",
@@ -474,41 +553,61 @@ export function observeReviewWatchIn(
     watch.unresolvedThreads = facts.threads.filter((t) => !t.resolved).length
     watch.jobs = facts.checks.map(({ name, status, conclusion }) => ({ name, status, conclusion }))
   }
+  const repoRules = repositoryReviewIn(db, project)
+  const effectivePolicy = {
+    ...(policy ?? defaultPolicy),
+    requiredHumanApprovals: Math.max(
+      policy?.requiredHumanApprovals ?? 0,
+      repoRules.requiredHumanApprovals,
+    ),
+  }
   const draft = row.observation.draft === true
   const enrollmentProblem = watch.enrollment?.failure
   const accessProblem = row.observation.reviewProblem
   if (accessProblem) watch.inaccessibleSince ??= now
   else delete watch.inaccessibleSince
   const discoveryEnds = watch.openedAt + timing.reviewDiscoverySeconds * 1_000
-  const next: ReviewDecision = enrollmentProblem
-    ? {
-        state: "reviewSetup",
-        brief: enrollmentProblem,
-        key: enrollmentProblem,
-      }
-    : draft
-      ? { state: "waiting", brief: "Waiting for draft checks and GitHub promotion." }
-      : accessProblem
-        ? {
-            state:
-              now - (watch.inaccessibleSince ?? now) >= timing.reviewPollSeconds * 1_000
-                ? "reviewSetup"
-                : "waiting",
-            brief: "GitHub review data is unavailable. " + accessProblem,
-            key: accessProblem,
-          }
-        : facts
-          ? decision(facts, policy ?? defaultPolicy, watch, now, timing)
-          : {
-              state: "discovering",
-              brief: "Waiting for the scheduled GitHub review observation.",
-              nextReadAt: !continuing || now < discoveryEnds ? discoveryEnds : undefined,
+  const failedDraft =
+    draft && facts?.complete && facts.head === watch.head
+      ? facts.checks.filter(
+          (c) =>
+            policy?.draftChecks?.includes(c.name) &&
+            c.status === "COMPLETED" &&
+            ["FAILURE", "TIMED_OUT"].includes(c.conclusion ?? ""),
+        )
+      : []
+  const next: ReviewDecision = failedDraft.length
+    ? failedTests(failedDraft, repoRules.retryTestJobs, watch, now)
+    : enrollmentProblem
+      ? {
+          state: "reviewSetup",
+          brief: enrollmentProblem,
+          key: enrollmentProblem,
+        }
+      : draft
+        ? { state: "waiting", brief: "Waiting for draft checks and GitHub promotion." }
+        : accessProblem
+          ? {
+              state:
+                now - (watch.inaccessibleSince ?? now) >= timing.reviewPollSeconds * 1_000
+                  ? "reviewSetup"
+                  : "waiting",
+              brief: "GitHub review data is unavailable. " + accessProblem,
+              key: accessProblem,
             }
+          : facts
+            ? decision(facts, effectivePolicy, watch, now, timing, repoRules.retryTestJobs)
+            : {
+                state: "discovering",
+                brief: "Waiting for the scheduled GitHub review observation.",
+                nextReadAt: !continuing || now < discoveryEnds ? discoveryEnds : undefined,
+              }
   watch.state = transition(
     prReviewMachine,
     prReviewMachine.resolveState({ value: watch.state, context: {} }),
     { type: "OBSERVE", next: next.state },
   )[0].value as ReviewState
+  watch.retryJob = next.retryJob
   watch.brief = next.brief
   const nextReadAt =
     watch.state === "collectingFeedback" ? watch.feedbackWindow?.until : next.nextReadAt
@@ -520,6 +619,7 @@ export function observeReviewWatchIn(
   const actionable =
     watch.state !== "waiting" &&
     watch.state !== "discovering" &&
+    watch.state !== "retryingTests" &&
     watch.state !== "collectingFeedback"
   const key = actionable
     ? JSON.stringify([watch.head, watch.baseRevision, watch.state, "key" in next ? next.key : null])

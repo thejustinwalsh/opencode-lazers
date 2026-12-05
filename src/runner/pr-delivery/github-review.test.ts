@@ -101,10 +101,19 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
       },
     },
     {
-      total_count: 1,
+      total_count: 2,
       check_runs: [
         {
           name: "pullfrog",
+          status: "completed",
+          conclusion: "failure",
+          app: { slug: "github-actions" },
+          details_url: "https://github.com/acme/project/actions/runs/12/job/30",
+        },
+        {
+          name: "pullfrog",
+          app: { slug: "github-actions" },
+          details_url: "https://github.com/acme/project/actions/runs/12/job/31",
           status: "completed",
           conclusion: "success",
           started_at: "2026-01-01T00:00:00Z",
@@ -135,6 +144,9 @@ test("collects current-head reviews, requested reviewers, threads, conversation 
   expect(facts.checks).toEqual(
     expect.arrayContaining([expect.objectContaining({ name: "pullfrog", conclusion: "SUCCESS" })]),
   )
+  expect(facts.checks.filter((c) => c.name === "pullfrog").map((c) => c.actionsJob)).toEqual([
+    { name: "pullfrog", runID: "12", jobID: "31" },
+  ])
   expect(facts.threads[0]).toMatchObject({
     resolved: false,
     comments: [{ id: 9, path: "src/a.ts", authorType: "Bot" }],

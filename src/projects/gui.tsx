@@ -4,7 +4,12 @@ import { createStore, reconcile } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Label } from "../details/components.tsx"
 import { SettingLabel, settingLabelStyles } from "../settings-label.tsx"
-import { reviewTimingDefs, type ReviewTiming } from "./setting-schemas.ts"
+import {
+  RepositoryReviewSchema,
+  projectSettingDefs,
+  reviewTimingDefs,
+  type ReviewTiming,
+} from "./setting-schemas.ts"
 import { Projects } from "./contract.ts"
 import type { ProjectScope, ProjectsListing, ProjectsOutcome, ProjectView } from "./contract.ts"
 import { VerificationGroup, verificationStyles } from "./profile-gui.tsx"
@@ -284,6 +289,73 @@ export function setupProjects(ctx: Ctx) {
       )
     }
 
+    const RepositoryReviewRow = (props: { project: ProjectView }) => {
+      const settings = () =>
+        props.project.settings.repositoryReview ?? projectSettingDefs.repositoryReview.builtIn
+      const [count, setCount] = createSignal<string>()
+      const [jobs, setJobs] = createSignal<string>()
+      const save = async () => {
+        const approvals = count() ?? String(settings().requiredHumanApprovals)
+        const names = jobs() ?? settings().retryTestJobs.join(", ")
+        const policy = RepositoryReviewSchema.safeParse({
+          requiredHumanApprovals: Number(approvals),
+          retryTestJobs: names
+            .split(",")
+            .map((name) => name.trim())
+            .filter(Boolean),
+        })
+        if (!policy.success) return refuse(props.project.key, policy.error.issues[0]?.message)
+        if (
+          await write(props.project.key, () =>
+            ctx.client.rpc(Projects).setSetting(
+              {
+                scope: { kind: "project", key: props.project.key },
+                name: "repositoryReview",
+                value: policy.data,
+              },
+              { signal: signal() },
+            ),
+          )
+        ) {
+          if ((count() ?? approvals) === approvals) setCount(undefined)
+          if ((jobs() ?? names) === names) setJobs(undefined)
+        }
+      }
+      return (
+        <Ui.SettingsRow
+          title={`PR rules for ${props.project.name}`}
+          description="Set the minimum human approvals and the GitHub Actions test jobs to retry once before waking the Architect."
+        >
+          <label>
+            Human approvals{" "}
+            <Ui.TextInput
+              label="Minimum human approvals"
+              class="lazers-settings-number"
+              value={count() ?? String(settings().requiredHumanApprovals)}
+              onInput={setCount}
+              onSubmit={save}
+            />
+          </label>
+          <label>
+            Test jobs{" "}
+            <Ui.TextInput
+              label="Test jobs to retry, separated by commas"
+              value={jobs() ?? settings().retryTestJobs.join(", ")}
+              onInput={setJobs}
+              onSubmit={save}
+            />
+          </label>
+          <Ui.Button
+            size="small"
+            disabled={count() === undefined && jobs() === undefined}
+            onClick={save}
+          >
+            Save
+          </Ui.Button>
+        </Ui.SettingsRow>
+      )
+    }
+
     const timingFields: ReadonlyArray<{ name: keyof ReviewTiming; label: string }> = [
       { name: "reviewDebounceSeconds", label: "Comment quiet period" },
       { name: "reviewPollSeconds", label: "Check GitHub every" },
@@ -522,6 +594,7 @@ export function setupProjects(ctx: Ctx) {
             {(project) => (
               <>
                 <Row project={project} />
+                <RepositoryReviewRow project={project} />
                 <VerificationGroup ctx={ctx} project={project} transport={transport} />
                 <PlanningSwitch project={project} />
               </>

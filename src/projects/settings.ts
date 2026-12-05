@@ -155,6 +155,13 @@ export function projectSettingsIn(
   return resolve(projectSchema, builtInProject, defaults, table ? storedValues(db, key) : new Map())
 }
 
+export function repositoryReviewIn(db: Database, directory: string) {
+  const key = db
+    .query<{ key: string }, [string]>("SELECT key FROM lazers_project_paths WHERE path=?")
+    .get(directory)?.key
+  return key ? projectSettingsIn(db, key).repositoryReview : builtInProject.repositoryReview
+}
+
 function write(
   repository: Controls,
   scope: string,
@@ -188,6 +195,16 @@ function write(
         WHERE (project_directory,target_id) IN (SELECT project_directory,target_id FROM runner_pr_review_watches)
         AND next_wake_at IS NOT NULL`,
       ).run(Date.now())
+    if (
+      name === "repositoryReview" &&
+      db
+        .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_pr_deliveries'")
+        .get()
+    ) {
+      db.query(
+        `UPDATE runner_pr_deliveries SET next_wake_at=min(next_wake_at,?) WHERE project_directory IN (SELECT path FROM lazers_project_paths WHERE key=?) AND state IN ('stacked','standalone')`,
+      ).run(Date.now(), scope)
+    }
     repository.changed()
   })
 }

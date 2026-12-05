@@ -20,10 +20,17 @@ export type PrDeliveryHostInput = {
   pullRequestNumber: number
   expectedStackNumber?: number
   previousParent?: { number: number; branch: string }
+  includeDraftReview?: boolean
   includeReview?: boolean
 }
 
 export type PrDeliveryHost = {
+  retryTestJob?(
+    input: PrDeliveryHostInput,
+    head: string,
+    job: import("./github-review.ts").ActionsJob,
+    signal?: AbortSignal,
+  ): Promise<void | "workflow-active">
   observePullRequest(
     input: PrDeliveryHostInput,
     signal?: AbortSignal,
@@ -190,6 +197,65 @@ async function containmentFor(
 
 export function githubPrDeliveryHost(command: StackHostCommand = stackHostCommand): PrDeliveryHost {
   return {
+    async retryTestJob(input, head, job, signal) {
+      const { host, path } = repositoryPath(input.repository)
+      const api = (endpoint: string) =>
+        readJSON(command, input, ["api", "--hostname", host, `repos/${path}/${endpoint}`], signal)
+      const run = (await api(`actions/runs/${job.runID}`)) as {
+        status: string
+        head_sha: string
+        run_attempt: number
+        head_repository?: { full_name: string }
+      }
+      if (
+        run.head_sha !== head ||
+        run.head_repository?.full_name?.toLowerCase() !== path.toLowerCase()
+      )
+        throw new Error(
+          "The workflow head, repository or attempt is no longer eligible for an automatic retry.",
+        )
+      if (!run.status) throw new Error("GitHub did not return the workflow status.")
+      if (run.status !== "completed") return "workflow-active"
+      const current = (await api(`actions/jobs/${job.jobID}`)) as {
+        run_id: number
+        run_attempt?: number
+        name: string
+        status: string
+        conclusion: string
+      }
+      if (
+        String(current.run_id) !== job.runID ||
+        (current.run_attempt ?? run.run_attempt) !== 1 ||
+        current.name !== job.name ||
+        current.status !== "completed" ||
+        !["failure", "timed_out"].includes(current.conclusion)
+      )
+        throw new Error("The test job changed before retry.")
+      const pr = (await api(`pulls/${input.pullRequestNumber}`)) as {
+        state: string
+        head: { sha: string; repo?: { full_name: string } }
+      }
+      if (
+        pr.state !== "open" ||
+        pr.head.sha !== head ||
+        pr.head.repo?.full_name?.toLowerCase() !== path.toLowerCase()
+      )
+        throw new Error("The bound PR changed before retry.")
+      const posted = await command(
+        input.directory,
+        "gh",
+        [
+          "api",
+          "--hostname",
+          host,
+          "--method",
+          "POST",
+          `repos/${path}/actions/jobs/${job.jobID}/rerun`,
+        ],
+        signal,
+      )
+      if (posted.code !== 0) throw new Error(posted.stderr || "GitHub declined the test retry.")
+    },
     async observePullRequest(input, signal) {
       const repository = repositoryName(input.repository)
       const remote = await observeRemotePullRequest(
@@ -282,7 +348,9 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
       }
       let reviewProblem: string | undefined
       const review: GithubReviewFacts | undefined =
-        input.includeReview && remote.state === "OPEN" && !remote.draft
+        input.includeReview &&
+        remote.state === "OPEN" &&
+        (!remote.draft || input.includeDraftReview)
           ? await observeGithubReview({
               command,
               directory: input.directory,

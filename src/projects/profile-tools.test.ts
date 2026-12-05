@@ -117,6 +117,15 @@ const good = {
   source: { include: ["src/**/*.ts"] },
 }
 
+test("setup saves repository approval and CI retry rules independently of verification commands", async () => {
+  const f = await setup()
+  const repositoryReview = { requiredHumanApprovals: 2, retryTestJobs: ["unit tests"] }
+  expect(await f.invoke({ mode: "repository-review", repositoryReview })).toEqual({
+    repositoryReview,
+  })
+  expect((await f.invoke({ mode: "show" })).repositoryReview).toEqual(repositoryReview)
+})
+
 test("a second session can inspect running setup output and Stop settles the proof without saving", async () => {
   const f = await setup()
   const stop = Promise.withResolvers<void>()

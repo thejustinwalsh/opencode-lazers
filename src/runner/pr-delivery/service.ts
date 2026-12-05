@@ -1,4 +1,6 @@
 import {
+  claimTestRetryIn,
+  settleTestRetryIn,
   deliverDueReviewActions,
   markReviewEnrollmentIn,
   markReviewEnrollmentFailureIn,
@@ -6,7 +8,7 @@ import {
   readReviewWatchIn,
   type PrReviewAction,
 } from "./review-watch.ts"
-import { globalSettingsIn } from "../../projects/settings.ts"
+import { globalSettingsIn, repositoryReviewIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
@@ -242,6 +244,12 @@ export class PrDeliveryService {
     const controller = new AbortController()
     let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+    const draftRetry =
+      row.observation?.draft === true &&
+      this.targets.target(targetID)?.target.reviewPolicy?.promoteDraft &&
+      this.options.repository.read(
+        (db) => repositoryReviewIn(db, row.projectDirectory).retryTestJobs.length > 0,
+      )
     const read = () =>
       this.options.host.observePullRequest(
         {
@@ -249,8 +257,11 @@ export class PrDeliveryService {
           remote: row.remote,
           repository: row.repository,
           pullRequestNumber: row.pullRequestNumber,
+          includeDraftReview: !!draftRetry,
           includeReview:
-            explicit || (row.observation?.draft === false && row.observation.state === "OPEN"),
+            explicit ||
+            !!draftRetry ||
+            (row.observation?.draft === false && row.observation.state === "OPEN"),
           ...(previousParent && {
             previousParent: { number: previousParent, branch: row.expectedBaseBranch },
           }),
@@ -364,6 +375,66 @@ export class PrDeliveryService {
             this.options.repository.changed()
           return observed
         })
+        const retry = this.options.repository.atomic((db) =>
+          claimTestRetryIn(
+            db,
+            observed.projectDirectory,
+            targetID,
+            observed.reviewedHead,
+            this.now(),
+            Math.max(60_000, globalSettingsIn(db).reviewPollSeconds * 2_000),
+          ),
+        )
+        if (retry) {
+          try {
+            if (!this.options.host.retryTestJob)
+              throw new Error("The GitHub host cannot retry this job.")
+            const result = await this.options.host.retryTestJob(
+              {
+                directory: this.options.directory,
+                remote: row.remote,
+                repository: row.repository,
+                pullRequestNumber: row.pullRequestNumber,
+              },
+              observed.reviewedHead,
+              retry,
+              AbortSignal.any([controller.signal, AbortSignal.timeout(this.timeoutMs)]),
+            )
+            if (result === "workflow-active")
+              this.options.repository.atomic((db) =>
+                settleTestRetryIn(
+                  db,
+                  row.projectDirectory,
+                  targetID,
+                  observed.reviewedHead,
+                  retry,
+                  undefined,
+                ),
+              )
+          } catch (error) {
+            controller.signal.throwIfAborted()
+            this.options.repository.atomic((db) => {
+              const current = this.store.read(row.projectDirectory, targetID)
+              if (!current || current.version !== observed.version) return
+              settleTestRetryIn(
+                db,
+                row.projectDirectory,
+                targetID,
+                observed.reviewedHead,
+                retry,
+                String(error).slice(0, 1200),
+              )
+              observeReviewWatchIn(
+                db,
+                current,
+                observation.review,
+                this.targets.target(targetID)?.target.reviewPolicy ?? undefined,
+                this.now(),
+              )
+              this.options.repository.changed()
+            })
+          }
+        }
         await this.enroll(observed, observation, controller.signal)
         return observed
       })

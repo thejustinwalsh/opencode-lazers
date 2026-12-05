@@ -267,3 +267,40 @@ test("a split survivor checks its recorded parent PR before adopting the default
     destination: "main",
   })
 })
+
+test("reruns only the failed Actions job while its original head is still on the bound PR", async () => {
+  const head = oid("a")
+  let prHead = head
+  let status = "in_progress"
+  const posts: string[] = []
+  const host = githubPrDeliveryHost(async (_directory, _executable, args) => {
+    const path = args.at(-1)!
+    let result: unknown
+    if (path.endsWith("/rerun")) posts.push(path)
+    else if (path.endsWith("/actions/runs/12"))
+      result = {
+        status,
+        run_attempt: 1,
+        head_sha: head,
+        head_repository: { full_name: "acme/project" },
+      }
+    else if (path.endsWith("/actions/jobs/31"))
+      result = { name: "build", run_id: 12, status: "completed", conclusion: "failure" }
+    else if (path.endsWith("/pulls/21"))
+      result = { state: "open", head: { sha: prHead, repo: { full_name: "acme/project" } } }
+    else throw Error(path)
+    return { code: 0, stdout: JSON.stringify(result) ?? "", stderr: "" }
+  })
+  const retry = () =>
+    host.retryTestJob!(
+      { directory: "/project", remote: "github", repository, pullRequestNumber: 21 },
+      head,
+      { runID: "12", jobID: "31", name: "build" },
+    )
+  expect(await retry()).toBe("workflow-active")
+  status = "completed"
+  await retry()
+  prHead = oid("b")
+  await expect(retry()).rejects.toThrow("bound PR changed")
+  expect(posts).toEqual(["repos/acme/project/actions/jobs/31/rerun"])
+})

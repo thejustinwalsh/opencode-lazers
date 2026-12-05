@@ -17,7 +17,8 @@ import { redactCommand } from "../progress/tool-detail.ts"
 import { privacyStats, safeText } from "../trajectory/privacy.ts"
 import { profileViewOf } from "./rpc.ts"
 import { projectForDirectory } from "./registry.ts"
-import { projectKeyOfDirectory } from "./settings.ts"
+import { RepositoryReviewSchema } from "./setting-schemas.ts"
+import { projectKeyOfDirectory, projectSettings, setProjectSetting } from "./settings.ts"
 import { toolchainFacts } from "./toolchains.ts"
 import { inspectHostCapabilities, type HostCapabilities } from "./host-capability.ts"
 import {
@@ -93,13 +94,24 @@ export function registerProfileTools(
         "Show, diagnose or set this project's verification profile. Mode show returns the active profile and any running proof's current step and latest output. Mode doctor probes Git, gh, authentication and the selected repository in the OpenCode service environment, reporting local-only and retryable outcomes. Mode set validates the profile, proves its commands in a separate worktree and saves their results. Use proofTargets to prove a test command with a small sample. Mode guide returns the setup runbook. For set or agent-instructions, agentInstructions supplies project-specific defaults for unset agent supplements.",
       input: z.strictObject({
         mode: z
-          .enum(["show", "guide", "doctor", "set", "propose", "agent-instructions"])
+          .enum([
+            "show",
+            "guide",
+            "doctor",
+            "set",
+            "propose",
+            "agent-instructions",
+            "repository-review",
+          ])
           .default("show"),
         remote: z
           .string()
           .regex(/^[\w][\w./-]*$/)
           .optional()
           .describe("The Git remote to inspect in doctor mode, such as github or upstream."),
+        repositoryReview: RepositoryReviewSchema.optional().describe(
+          "Repository approval minimum and exact GitHub Actions test job names to retry once.",
+        ),
         profile: z.unknown().optional().describe("the profile JSON, for set"),
         reason: z.string().min(1).max(2000).optional().describe("why, for set"),
         agentInstructions: setupAgentInstructions
@@ -141,6 +153,13 @@ export function registerProfileTools(
                     })
                   const key = projectKeyOfDirectory(repository, directory)
                   if (!key) return reply({ refused: "PROJECT_NOT_REGISTERED" })
+                  if (input.mode === "repository-review") {
+                    if (input.repositoryReview)
+                      setProjectSetting(repository, key, "repositoryReview", input.repositoryReview)
+                    return reply({
+                      repositoryReview: projectSettings(repository, key).repositoryReview,
+                    })
+                  }
                   if (input.mode === "agent-instructions")
                     return reply({
                       agentInstructions: seedAgentInstructions(
@@ -153,6 +172,7 @@ export function registerProfileTools(
                     const view = profileViewOf(repository, key)
                     return reply({
                       projectKey: key,
+                      repositoryReview: projectSettings(repository, key).repositoryReview,
                       agentInstructionRevisions: Object.fromEntries(
                         setupAgents.map((agentID) => [
                           agentID,

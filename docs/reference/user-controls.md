@@ -54,6 +54,8 @@ Open **Settings → LAZERS** in OpenCode Desktop. Architect, tasks and the panel
 
 In **Pull request reviews**, set the comment quiet period (60 seconds), GitHub poll interval (240 seconds), initial reviewer discovery (240 seconds), and extra wait for missing reviewers or jobs (240 seconds). These are personal defaults across projects on this OpenCode service. Save a blank field to restore its default. A zero quiet period delivers feedback on the first observation.
 
+Under **Projects → PR rules for your project**, set the minimum human approvals (zero by default) and enter the exact GitHub Actions test job names to retry once, separated by commas. Leave the list empty to disable retries. The runtime keeps stricter task and GitHub review requirements. A failed or unavailable retry goes to the bound Architect. GitHub can also rerun jobs that depend on the selected test.
+
 Run `/lz-setup` in a project session or choose **Set up LAZERS for this project** from the command palette. Either opens an Architect session for the current project's setup. Run it again whenever you need to revise the project's checks.
 
 In **Projects**, open a project's **Verification** group and edit **Profile JSON** to set the Fallow analysis budget. Set `"fallowTimeoutMs": 1800000` for 30 minutes or `"fallowTimeoutMs": null` to run until completion or cancellation. Leave the field out to use the default for each Fallow operation. This budget includes WebAssembly startup.

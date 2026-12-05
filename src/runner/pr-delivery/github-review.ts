@@ -31,7 +31,10 @@ export type GithubReview = {
   authorType?: "User" | "Bot" | "Mannequin" | "Unknown"
 }
 
+export type ActionsJob = { runID: string; jobID: string; name: string }
+
 export type GithubCheck = {
+  actionsJob?: ActionsJob
   name: string
   status: string
   conclusion: string | null
@@ -265,8 +268,16 @@ function parseChecks(value: unknown): GithubCheck[] {
     throw new Error("GitHub check runs are truncated")
   return root.check_runs.map((value) => {
     const row = object(value, "check run")
+    const name = requiredText(row.name, "check name")
+    const match =
+      row.app &&
+      object(row.app, "check app").slug === "github-actions" &&
+      typeof row.details_url === "string"
+        ? /\/actions\/runs\/(\d+)\/job\/(\d+)(?:[/?#]|$)/.exec(row.details_url)
+        : null
     return {
-      name: requiredText(row.name, "check name"),
+      ...(match && { actionsJob: { runID: match[1]!, jobID: match[2]!, name } }),
+      name,
       status: requiredText(row.status, "check status").toUpperCase(),
       conclusion: text(row.conclusion, "check conclusion", true)?.toUpperCase() ?? null,
       startedAt: text(row.started_at, "check start time", true),
@@ -475,6 +486,14 @@ export async function observeGithubReview(input: {
         return parseChecks(row)
       })
     : parseChecks(checkRuns)
+  const latestJobs = new Map<string, GithubCheck>()
+  for (const check of checks) {
+    const job = check.actionsJob
+    if (!job) continue
+    const key = JSON.stringify([job.runID, job.name])
+    const previous = latestJobs.get(key)?.actionsJob
+    if (!previous || BigInt(job.jobID) > BigInt(previous.jobID)) latestJobs.set(key, check)
+  }
   const statuses = await json(
     input.command,
     input.directory,
@@ -541,5 +560,10 @@ export async function observeGithubReview(input: {
     )
       throw new Error("GitHub pull request base changed during review observation")
   }
-  return { ...facts, checks: [...checks, ...legacy], head: input.head, complete: true }
+  return {
+    ...facts,
+    checks: [...checks.filter((c) => !c.actionsJob), ...latestJobs.values(), ...legacy],
+    head: input.head,
+    complete: true,
+  }
 }
