@@ -39,7 +39,7 @@ test("native worker eligibility accepts subagent/all and refuses primary or mism
 })
 
 test("worker selection defaults only when omitted and attempt ownership needs the frozen exact ID", () => {
-  expect(workerAgent()).toBe("lazers-implementor")
+  expect(workerAgent()).toBe("implementor")
   expect(workerAgent("project-reviewer")).toBe("project-reviewer")
   expect(() => workerAgent(null)).toThrow()
   const policy = JSON.stringify({ agent: "project-reviewer" })

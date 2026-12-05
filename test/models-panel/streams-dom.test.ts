@@ -669,9 +669,9 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
     ).replace(/\s+/g, " ")
   expect(agent(plain.root, "architect")).toContain("claude-opus-5-5 \u00b7 high")
   expect(agent(plain.root, "architect")).toContain("shared")
-  expect(agent(plain.root, "lazers-implementor")).toContain("project")
+  expect(agent(plain.root, "implementor")).toContain("project")
   expect(agent(plain.root, "auditor")).toContain("Uses the session model")
-  expect(agent(plain.root, "lazers-planning")).toContain("Uses the session model")
+  expect(agent(plain.root, "planning")).toContain("Uses the session model")
   live!.host.dispose()
   live!.root.remove()
 
@@ -689,7 +689,7 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
           : entry,
       ),
       {
-        agentID: "lazers-planning" as const,
+        agentID: "planning" as const,
         label: "Planning agents",
         model: { providerID: "opencode-go", id: "muse-spark-1.3" },
         source: "native" as const,
@@ -701,10 +701,10 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
     settings: hosted,
     preferences: { tab: "assignments", open: true },
   })
-  await until(() => agent(root, "lazers-planning").includes("OpenCode"), "the host's models")
+  await until(() => agent(root, "planning").includes("OpenCode"), "the host's models")
   expect(agent(root, "auditor")).toContain("gpt-6.2-sol")
   expect(agent(root, "auditor")).toContain("default")
-  expect(agent(root, "lazers-planning")).toContain("muse-spark-1.3")
+  expect(agent(root, "planning")).toContain("muse-spark-1.3")
   const persona = () => text(root.querySelector("[data-persona-row]")!).replace(/\s+/g, " ")
   expect(persona()).toContain("Uses Implementor default")
 
@@ -723,11 +723,9 @@ test("assignments: sources read from the stream, a saved route is confirmed by t
     [...root.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) => button.textContent?.trim() === "Save",
     )
-  click(root.querySelector('[data-agent="lazers-implementor"]')!)
+  click(root.querySelector('[data-agent="implementor"]')!)
   await until(
-    () =>
-      root.querySelector('[data-agent="lazers-implementor"]')?.getAttribute("aria-pressed") ===
-      "true",
+    () => root.querySelector('[data-agent="implementor"]')?.getAttribute("aria-pressed") === "true",
     "the existing explicit mapping is selected",
   )
   await until(() => saveButton() !== undefined, "the disabled Save action")

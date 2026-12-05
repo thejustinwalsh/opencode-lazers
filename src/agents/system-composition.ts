@@ -1,11 +1,10 @@
+import { legacyAgentID } from "./names.ts"
 import { PACKAGED_AGENT_INSTRUCTIONS, type PackagedAgentID } from "./packaged-instructions.ts"
 
-const startMarker = (agentID: PackagedAgentID) => `<!-- lazers:packaged-agent:${agentID}:start -->`
-const endMarker = (agentID: PackagedAgentID) => `<!-- lazers:packaged-agent:${agentID}:end -->`
+const startMarker = (agentID: string) => `<!-- lazers:packaged-agent:${agentID}:start -->`
+const endMarker = (agentID: string) => `<!-- lazers:packaged-agent:${agentID}:end -->`
 
-/** Remove LAZERS' previous wrapper while leaving any native system text untouched. */
-export function nativeAgentSystem(agentID: PackagedAgentID, system: string | undefined): string {
-  if (!system) return ""
+function stripWrapper(agentID: string, system: string): string {
   let result = system
   const start = startMarker(agentID)
   const end = endMarker(agentID)
@@ -23,6 +22,14 @@ export function nativeAgentSystem(agentID: PackagedAgentID, system: string | und
     result = `${result.slice(0, startAt)}${result.slice(endAt + end.length)}`
     searchAt = startAt
   }
+  return result
+}
+
+/** Remove LAZERS' previous wrapper while leaving any native system text untouched. */
+export function nativeAgentSystem(agentID: PackagedAgentID, system: string | undefined): string {
+  if (!system) return ""
+  const oldID = legacyAgentID(agentID)
+  const result = stripWrapper(agentID, oldID ? stripWrapper(oldID, system) : system)
   // An older in-memory registration used the unmarked base alone.
   const legacyBase = PACKAGED_AGENT_INSTRUCTIONS[agentID]
   if (result.trim() === legacyBase.trim()) return ""

@@ -64,7 +64,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         }
         return { kind: "text", text: "The plan was admitted to the native scheduler." }
       }
-      if (request.agent === "lazers-implementor") {
+      if (request.agent === "implementor") {
         const count = (workerRequests.get(request.sessionID) ?? 0) + 1
         workerRequests.set(request.sessionID, count)
         workerRequestRecords.push(request)
@@ -111,7 +111,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       () =>
         fixture.provider.modelRequests.find(
           (request) =>
-            request.agent === "lazers-implementor" &&
+            request.agent === "implementor" &&
             request.kind === "primary" &&
             workerRequests.has(request.sessionID),
         )?.sessionID,
@@ -226,7 +226,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     expect(fixture.provider.toolEffects).toHaveLength(1)
     expect(fixture.provider.toolEffects[0]).toMatchObject({
       sessionID: worker,
-      agent: "lazers-implementor",
+      agent: "implementor",
       directory: attempts[0]?.workspace,
       content: RECEIPT,
     })
@@ -256,7 +256,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,
-        agent: "lazers-implementor",
+        agent: "implementor",
         providerID: "lazers-native-test",
         modelID: "fixture",
         attempt: 2,
@@ -272,7 +272,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       expect.objectContaining({
         tool: WRITE_TOOL,
         sessionID: worker,
-        agent: "lazers-implementor",
+        agent: "implementor",
         messageID: workerToolMessage?.id,
         callID: fixture.provider.toolEffects[0]?.callID,
         status: "completed",
