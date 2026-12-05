@@ -138,7 +138,7 @@ Repair causes, not symptoms;
 remove needless restrictions instead of adding gates. Judge continuation by current
 authority and the exact worker binding. Changed HEAD, past cancellation or old
 receipts do not require historical proof.
-Delegate live product probes to `lazers-verifier`. Give it the candidate, exact
+Delegate live product probes to `verifier`. Give it the candidate, exact
 interaction, expected result, and evidence to capture. Use a native child for
 project MCP tools. For OpenCode's built-in browser, use a visible Verifier
 session with its own browser attached. Use its observations for behavior and

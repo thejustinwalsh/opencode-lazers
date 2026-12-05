@@ -1,4 +1,6 @@
 import { completionContracts, completionRole } from "./task-completion.ts"
+import { registerNamedAgent } from "../agents/register-named.ts"
+import { currentAgentID } from "../agents/names.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
@@ -143,7 +145,7 @@ function unownedWorkerToolBefore(
   store: RunnerStore,
   capacity: DelegatedAgentCapacity | undefined,
 ) {
-  if (call.agent === "lazers-implementor")
+  if (typeof call.agent === "string" && currentAgentID(call.agent) === "implementor")
     return Effect.fail(
       new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
     )
@@ -291,9 +293,9 @@ export function applyWorkerModel(
 }
 
 const packagedWorkers = {
-  "lazers-implementor": ["Implementor", "Runtime-managed task implementation"],
+  implementor: ["Implementor", "Runtime-managed task implementation"],
   auditor: ["Auditor", "Adversarial code review, repairs and simplification; Architect integrates"],
-  "lazers-verifier": [
+  verifier: [
     "Verifier",
     "Exercise the assigned behavior in the running product and report observations",
   ],
@@ -304,14 +306,13 @@ function registerPackagedWorker(
   id: keyof typeof packagedWorkers,
   routes?: AgentRouteReader,
 ) {
-  editor.update(Agent.ID.make(id), (agent) => {
+  registerNamedAgent(editor, id, (agent) => {
     const [name, description] = packagedWorkers[id]
     agent.name = Agent.Name.make(name)
     agent.description = description
-    const verifier = id === "lazers-verifier"
-    // The built-in Desktop browser is attached to the visible session, not its parent.
-    agent.mode = verifier ? "all" : "subagent"
-    agent.hidden = !verifier
+    const direct = id === "auditor" || id === "verifier"
+    agent.mode = direct ? "all" : "subagent"
+    agent.hidden = !direct
     agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
     applyWorkerModel(id, agent, routes)
     const permissions: typeof agent.permissions = [
@@ -362,9 +363,9 @@ export function registerWorker(
 ) {
   return Effect.gen(function* () {
     yield* ctx.agent.transform((editor) => {
-      registerPackagedWorker(editor, "lazers-implementor", routes)
+      registerPackagedWorker(editor, "implementor", routes)
       registerPackagedWorker(editor, "auditor", routes)
-      registerPackagedWorker(editor, "lazers-verifier", routes)
+      registerPackagedWorker(editor, "verifier", routes)
     })
     const attempt: AttemptLookup = (sessionID: string) =>
       store.atomic((db) =>

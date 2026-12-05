@@ -184,7 +184,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
         return { kind: "text", text: "Both native plans were admitted." }
       }
 
-      if (request.agent === "lazers-implementor") {
+      if (request.agent === "implementor") {
         const taskID = taskForSession(request.sessionID)
         if (!taskID)
           throw new Error(`Native worker request ${request.sessionID} has no durable task binding`)
@@ -347,7 +347,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     expect(fixture.provider.toolEffects).toContainEqual(
       expect.objectContaining({
         sessionID: interruptedSession,
-        agent: "lazers-implementor",
+        agent: "implementor",
         directory: retainedAttempt.workspace,
         file: `${retainedAttempt.workspace}/${RECEIPT_PATH}`,
         content: RECEIPT,
