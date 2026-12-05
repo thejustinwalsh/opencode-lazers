@@ -252,7 +252,7 @@ export async function readActivityPayload(
   return row && Number(row.transition_id) === query.id ? String(row.payload) : undefined
 }
 
-const WORKER_AGENTS = new Set(["lazers-implementor", "auditor"])
+const WORKER_AGENTS = new Set(["implementor", "lazers-implementor", "auditor"])
 const OUTCOMES = new Set(["succeeded", "failed", "interrupted"])
 const TERMINAL = new Set(["accepted", "incorporated", "failed", "exhausted", "cancelled"])
 const absolute = (path: unknown): path is string =>

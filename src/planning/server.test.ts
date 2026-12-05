@@ -14,7 +14,7 @@ afterEach(() => {
 })
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "lazers-planning-server-"))
+  const root = mkdtempSync(join(tmpdir(), "planning-server-"))
   const repository = new TaskRepository(join(root, "tasks.sqlite"), root)
   cleanup.push(() => {
     repository.close()
