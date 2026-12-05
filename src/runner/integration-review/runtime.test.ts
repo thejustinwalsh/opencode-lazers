@@ -14,6 +14,7 @@ import {
   fixture,
   includeArtifact,
   registeredIntegrationReview,
+  reopenRuntime,
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
@@ -639,11 +640,52 @@ test("a lost prompt response is observed by its ID, never sent twice", async () 
   await review.round("start")
   expect(review.current().state).toBe("running")
   f.sessions.get(review.current().sessionID!)!.busy = false
-  await advanceIntegrationReviews(f)
+  await f.runtime.stop()
+  await advanceIntegrationReviews(reopenRuntime(f))
   expect(review.current()).toMatchObject({
     state: "stopped",
     detail: "The Auditor's turn ended without a report for this round",
   })
+  expect(prompts(f)).toHaveLength(1)
+})
+
+test("a rejected active Auditor survives a lost interrupt and releases its task on settlement after restart", async () => {
+  const { f, plan } = await mergedCandidate()
+  const taskID = f.tasks[0]!.id
+  const review = await stage(f, plan.id, { taskID })
+  f.auditor.report = () => undefined
+  const prompt = f.host.promptIntegrationReview!
+  f.host.promptIntegrationReview = async (input) => {
+    await prompt(input)
+    const session = f.sessions.get(input.sessionID)!
+    session.busy = true
+    session.turn = { inputID: input.id, state: "pending" }
+  }
+  const round = await review.round("start")
+  f.host.interrupt = async () => {
+    throw new Error("host offline during interrupt")
+  }
+  await review.request("reject", "Withdraw this round")
+  const assignment = () => f.store.read((db) => taskPhase(db, taskID))
+  expect(assignment()).toMatchObject({
+    phase: "retiring",
+    operation_id: round.id,
+    session_id: round.sessionID,
+  })
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  const read = f.host.session
+  f.host.session = async (id, options) => {
+    if (id === round.sessionID) throw new Error("Host still offline")
+    return read(id, options)
+  }
+  await advanceIntegrationReviews(reopened)
+  f.host.session = read
+  await advanceIntegrationReviews(reopened)
+  expect(assignment()?.phase).toBe("retiring")
+  f.completeWorker(round.sessionID!, "interrupted")
+  await advanceIntegrationReviews(reopened)
+  expect(assignment()).toMatchObject({ phase: "available", operation_id: null, session_id: null })
   expect(prompts(f)).toHaveLength(1)
 })
 

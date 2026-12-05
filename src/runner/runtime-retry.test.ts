@@ -18,6 +18,7 @@ import {
   fixture,
   integrateTaskSource,
   prepareAfterPlanDependency,
+  reopenRuntime,
   runPlan,
   seedLegacySkillBody,
   skillBodyCanary,
@@ -43,7 +44,9 @@ test("reconcile retries a conclusively unsent route-guard prompt on the same att
     receipt: expect.stringContaining('"notSent":true'),
   })
   f.host.prompt = original
-  await f.runtime.command(
+  await f.runtime.stop()
+  const { runtime } = reopenRuntime(f)
+  await runtime.command(
     {
       requestID: "reconcile-route-guard",
       planID: f.receipt.planID,
@@ -51,7 +54,7 @@ test("reconcile retries a conclusively unsent route-guard prompt on the same att
     },
     "owner",
   )
-  await drive(f.runtime, 8)
+  await drive(runtime, 8)
   expect(f.store.plan(f.receipt.planID)?.state).toBe("accepted")
   expect(f.store.attempts(f.receipt.planID)).toHaveLength(1)
   expect(f.store.attempts(f.receipt.planID)[0]).toMatchObject({
@@ -104,11 +107,13 @@ test("lost prompt response after a committed worker turn reconciles through veri
   expect(git(attempt.workspace, ["rev-parse", "HEAD"])).not.toBe(attempt.base_commit)
   expect(f.events.filter((event) => event.startsWith("prompt:"))).toHaveLength(2)
 
-  await f.runtime.tick()
+  await f.runtime.stop()
+  const { runtime } = reopenRuntime(f)
+  await runtime.tick()
   expect(f.store.effects(child.planID).find((effect) => effect.kind === "prompt")?.state).toBe(
     "completed",
   )
-  await f.runtime.command(
+  await runtime.command(
     {
       requestID: "reconcile-lost-committed-child-prompt",
       planID: child.planID,
@@ -116,7 +121,7 @@ test("lost prompt response after a committed worker turn reconciles through veri
     },
     "owner",
   )
-  await drive(f.runtime, 8)
+  await drive(runtime, 8)
 
   expect(f.store.plan(child.planID)?.state).toBe("accepted")
   expect(f.store.attempts(child.planID)).toHaveLength(1)
@@ -848,7 +853,7 @@ test("unstarted recovery re-reads the plan after owner lookup races with reassig
   // Architect may command the plan, so the command is re-read and applied once.
   await expect(pendingRecovery).resolves.toMatchObject({ status: "requeued" })
 
-  expect(f.store.plan(planID)).toMatchObject({ owner: "owner", state: "running" })
+  expect(f.store.plan(planID)).toMatchObject({ owner: "new-owner", state: "running" })
   expect(f.store.nodes(planID).find((node) => node.task_id === taskID)?.state).not.toBe("cancelled")
   expect(f.store.activity(planID, taskID).length).toBeGreaterThan(beforeHistory.length)
   expect(

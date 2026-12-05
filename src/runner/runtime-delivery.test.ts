@@ -4,11 +4,13 @@ import { retireOutboxLifecycle } from "./retire-gates.ts"
 import {
   architectBacklog,
   countArchitectContact,
+  deliverPendingOutcomes,
   drive,
   fixture,
   handOverPlan,
   outboxStates,
   prepareIdleArchitect,
+  reopenRuntime,
   runPlan,
   transitions,
   withoutDraft,
@@ -671,6 +673,47 @@ test("a send that fails stays pending, is recorded once, and asks to be retried"
   expect(await deliver()).toBe(true)
   expect(outboxStates(f).find((row) => row.state === "pending")!.n).toBe(1)
   expect(transitions(f, ids[0]!, "OUTCOME_DELIVERY_FAILED")).toHaveLength(1)
+})
+
+test("a consumed batch covers exactly its original notices after restart and reassignment", async () => {
+  const f = fixture()
+  const { ids, emit, deliver } = architectBacklog(f, 3)
+  const [first, second, third] = ids as [string, string, string]
+  handOverPlan(f, first)
+  for (const id of ids) emit(id, { status: "blocked", reason: id })
+  const notify = f.host.notify
+  const inbox = f.host.outcomeInbox!
+  let admitted = false
+  f.host.notify = async (input) => {
+    if (input.sessionID === "owner") {
+      await notify(input)
+      admitted = true
+    }
+    throw new Error("Transport disconnected")
+  }
+  f.host.outcomeInbox = async (id) => {
+    if (admitted && id === "owner") throw new Error("Offline")
+    return inbox(id)
+  }
+  expect(await deliver()).toBe(true)
+  const batch = f.inbox.get("owner")![0]!
+  f.sessions
+    .get("owner")!
+    .messages.push({ id: batch.id, type: "synthetic", metadata: batch.metadata, text: "" })
+  f.inbox.delete("owner")
+  f.store.updatePlanOwner(first, "owner-2", "owner")
+  const reopened = reopenRuntime(f)
+  f.host.notify = notify
+  f.host.outcomeInbox = inbox
+  expect(await deliverPendingOutcomes(reopened)).toBe(true)
+  expect(reopened.store.outboxForDelivery().map((row) => row.plan_id)).toEqual([first])
+  await deliverPendingOutcomes(reopened)
+  expect(f.notifications.map((row) => row.sessionID)).toEqual(["owner", "owner"])
+  expect(f.notifications[0]!.text).toContain(second)
+  expect(f.notifications[0]!.text).toContain(third)
+  expect(f.notifications[0]!.text).not.toContain(first)
+  expect(f.notifications[1]!.text).toContain(first)
+  expect(reopened.store.outboxForDelivery()).toHaveLength(0)
 })
 
 test("a transient failure before delivery asks for a retry and preserves the notice", async () => {

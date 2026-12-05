@@ -38,6 +38,8 @@ const tool = (name: string, input: unknown, id: string): ScriptedReply => ({
 test("one feature repairs a failed check, survives audit restart and lands on its target", async () => {
   const inventoryPath = "/api/experimental/shell/working-directories"
   let interruptInventory = false
+  const reviewSends: string[] = []
+  let interruptedNotice: string | undefined
   await withNativeServer(
     async (client, fixture, lifecycle) => {
       const location = { directory: fixture.root }
@@ -327,6 +329,8 @@ test("one feature repairs a failed check, survives audit restart and lands on it
           "delivery of the cleanup blocker to the Architect",
         )
         expect(blockedNotice.session_id).toBe(owner.id)
+        expect(reviewSends).toHaveLength(2)
+        expect(new Set(reviewSends).size).toBe(1)
         const blocker = JSON.parse(blockedNotice.payload)
         expect(blocker.reason).toContain(supported ? "HTTP 503" : "HTTP 404")
         expect(blocker.allowedActions).toContain("integrated")
@@ -484,7 +488,22 @@ test("one feature repairs a failed check, survives audit restart and lands on it
         pause.settle(finished)
       }
     },
-    async (request) => {
+    async (request, forward) => {
+      if (request.method === "POST" && new URL(request.url).pathname.endsWith("/synthetic")) {
+        const payload = await request.clone().json()
+        if (!interruptedNotice && payload.metadata?.lazersStatus === "integration-review")
+          interruptedNotice = payload.id
+        if (interruptedNotice && payload.id === interruptedNotice) {
+          reviewSends.push(payload.id)
+          if (reviewSends.length === 1) return new Response(null, { status: 503 })
+          if (reviewSends.length === 2) {
+            const admitted = await forward()
+            expect(admitted.ok).toBe(true)
+            await admitted.body?.cancel()
+            return new Response(null, { status: 503 })
+          }
+        }
+      }
       if (interruptInventory && new URL(request.url).pathname === inventoryPath)
         return new Response(null, { status: 503 })
     },

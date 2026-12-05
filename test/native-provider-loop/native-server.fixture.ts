@@ -31,7 +31,7 @@ export async function withNativeServer<A>(
     fixture: NativeServerFixture,
     lifecycle: NativeServerLifecycle,
   ) => Promise<A>,
-  beforeRequest?: (request: Request) => Promise<void | Response>,
+  beforeRequest?: (request: Request, forward: () => Promise<Response>) => Promise<void | Response>,
   project: "checkout" | "sample" = "checkout",
 ) {
   const repository = resolve(import.meta.dir, "../..")
@@ -76,7 +76,8 @@ export async function withNativeServer<A>(
       throw new Error(`External network is disabled in native-provider-loop tests: ${url.origin}`)
     if (!handler) throw new Error("Native ServerFetch handler has not started")
     requests.push({ method: request.method, path: `${url.pathname}${url.search}` })
-    const intercepted = await beforeRequest?.(request)
+    const serve = handler
+    const intercepted = await beforeRequest?.(request, () => serve(request))
     if (intercepted) return intercepted
     return handler(request)
   }

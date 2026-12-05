@@ -10,6 +10,7 @@ export type OutcomeOwnership = {
   lazersSessionID: string
   lazersStatus: string
   lazersVersion: number
+  lazersOutboxIDs?: string[]
 }
 
 export type OutcomeInboxEntry = {

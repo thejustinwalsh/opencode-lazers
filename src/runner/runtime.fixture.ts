@@ -2276,13 +2276,15 @@ export function architectBacklog(f: ReturnType<typeof fixture>, size: number) {
         outcome(id: string, payload: unknown, resume: boolean): void
       }
     ).outcome(planID, payload, true)
-  const deliver = async () => {
-    const fence = f.store.claim(f.runtime.owner)!
-    return (
-      f.runtime as unknown as { outcomeDelivery: { deliver(fence: number): Promise<boolean> } }
-    ).outcomeDelivery.deliver(fence)
-  }
-  return { ids, emit, deliver }
+  return { ids, emit, deliver: () => deliverPendingOutcomes(f) }
+}
+
+export async function deliverPendingOutcomes(f: { store: RunnerStore; runtime: TaskRuntime }) {
+  const fence = f.store.claim(f.runtime.owner)
+  if (fence === null) throw new Error("Another scheduler owns the fixture lease")
+  return (
+    f.runtime as unknown as { outcomeDelivery: { deliver(fence: number): Promise<boolean> } }
+  ).outcomeDelivery.deliver(fence)
 }
 
 export function handOverPlan(f: ReturnType<typeof fixture>, planID: string) {

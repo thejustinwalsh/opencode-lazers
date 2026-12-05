@@ -484,17 +484,44 @@ export class OutcomeDelivery {
         : []
     })
 
-    if (stale.some((entry) => entry.id === carrier.message_id)) {
-      // An earlier send landed before its result was recorded.
-      for (const row of rows)
+    const carrierOwnership = this.ownership(carrier) ?? this.createOwnership(carrier, sessionID)
+    const queuedCarrier = queued.find((entry) => isOwnedQueuedOutcome(entry, carrierOwnership))
+    let observed = queuedCarrier?.metadata
+    if (!observed) {
+      try {
+        const message = await hostMessageByID(host, sessionID, carrier.message_id)
+        if (message && isOwnedOutcomeTranscript(message, carrierOwnership))
+          observed = message.metadata
+      } catch (error) {
+        this.hold(
+          rows,
+          "OUTCOME_DELIVERY_FAILED",
+          { sessionID, error: errorText(error).slice(0, 300) },
+          fence,
+        )
+        return true
+      }
+    }
+    if (observed) {
+      const covered = new Set(
+        Array.isArray(observed.lazersOutboxIDs) ? observed.lazersOutboxIDs : [],
+      )
+      covered.add(carrier.id)
+      for (const row of rows.filter((row) => covered.has(row.id)))
         this.outcomeState(
           row,
           "delivered",
-          { kind: "native-inbox-observed", sessionID },
+          {
+            kind: queuedCarrier ? "native-inbox-observed" : "native-transcript-observed",
+            sessionID,
+            ...(row.id === carrier.id && covered.size > 1
+              ? { coalescedOutboxIDs: [...covered] }
+              : {}),
+          },
           "OUTCOME_HOST_DELIVERED",
           fence,
         )
-      return false
+      return rows.some((row) => !covered.has(row.id))
     }
 
     // What a notice about to be replaced last told each plan.
@@ -652,7 +679,10 @@ export class OutcomeDelivery {
           ) +
           (handoffs.length ? "\n\n" + handoffs.join("\n\n") : ""),
         resume: rows.some((row) => Boolean(row.resume)),
-        metadata: ownership,
+        metadata:
+          rows.length > 1
+            ? { ...ownership, lazersOutboxIDs: rows.map((row) => row.id) }
+            : ownership,
       })
     } catch (error) {
       // A lost response may still have admitted the notice. If it is queued or already
