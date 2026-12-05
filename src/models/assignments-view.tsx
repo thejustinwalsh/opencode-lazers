@@ -15,10 +15,10 @@ const personaIcons = {
 
 const agentIcons = {
   architect: "brain",
-  "lazers-implementor": "code",
+  implementor: "code",
   auditor: "review",
-  "lazers-verifier": "window-cursor",
-  "lazers-planning": "magnifying-glass",
+  verifier: "window-cursor",
+  planning: "magnifying-glass",
   "gambit-builder": "magnifying-glass",
 } as const
 
@@ -160,7 +160,7 @@ export function AssignmentsView(props: {
                     )}
                   </Show>
                 </button>
-                <Show when={agent.agentID === "lazers-implementor"}>
+                <Show when={agent.agentID === "implementor"}>
                   <For each={personas()}>
                     {(persona) => {
                       const route = () =>
@@ -305,7 +305,7 @@ export function AssignmentsView(props: {
                 props.openAgentSettings &&
                 !props.sharedOnly &&
                 assignmentNative() &&
-                assignmentPersona() !== "lazers-planning" &&
+                assignmentPersona() !== "planning" &&
                 assignmentPersona()
               }
             >
