@@ -69,6 +69,22 @@ export class QueueReview {
     return this.core.directory
   }
 
+  private nativeDeliveryRow(message: OutboxRow) {
+    const receipt = this.store.outboxReceipts(message.id).at(-1)
+    const fields = typeof receipt === "object" && receipt !== null ? receipt : undefined
+    if (
+      fields &&
+      "kind" in fields &&
+      fields.kind === "merged-into-notice" &&
+      "byOutboxID" in fields &&
+      typeof fields.byOutboxID === "string"
+    ) {
+      const carrier = this.store.outboxRowByID(fields.byOutboxID)
+      if (carrier?.session_id === message.session_id) return carrier
+    }
+    return message
+  }
+
   /**
    * Each Architect is asked about the waits of the plans it owns now. One that is busy, waiting for
    * a human or unreadable keeps only its own waits.
@@ -146,8 +162,15 @@ export class QueueReview {
         )
         .get(anchor.planID, JSON.stringify(waiting)),
     )
-    if (prior && this.now() - prior.requestedAt < PROJECT_RECONCILIATION_INTERVAL_MS) return
     if (prior?.state === "pending") return
+    const version = this.store.plan(anchor.planID)?.version
+    if (
+      prior?.state === "delivered" &&
+      prior.session_id === owner &&
+      prior.version === version &&
+      this.now() - prior.requestedAt < PROJECT_RECONCILIATION_INTERVAL_MS
+    )
+      return
     const needsReview = waiting.some((wait) => wait.state !== undefined)
     const reviewPlans = new Set(waiting.map((wait) => wait.planID))
     const dependencies = this.reviewDependencies(owner, waiting, waits)
@@ -212,14 +235,15 @@ export class QueueReview {
                 .get(anchor.planID, owner, JSON.stringify(waiting)),
             )
       if (recipientReview?.state === "pending") return
-      if (recipientReview?.state === "delivered") {
+      if (recipientReview?.state === "delivered" && recipientReview.version === version) {
         if (!this.validArchitect(architect)) return
+        const delivery = this.nativeDeliveryRow(recipientReview)
         const observation = await this.outcomeDelivery.outcomeObservation(
-          recipientReview,
+          delivery,
           owner,
-          this.outcomeDelivery.ownership(recipientReview),
+          this.outcomeDelivery.ownership(delivery),
         )
-        if (observation === "queued") return
+        if (observation === "queued" || observation === "consumed") return
       }
     }
     this.store.fenced(this.owner, fence, () => {
