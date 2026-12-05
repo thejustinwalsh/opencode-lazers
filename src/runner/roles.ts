@@ -153,7 +153,10 @@ function unownedWorkerToolBefore(
   store: RunnerStore,
   capacity: DelegatedAgentCapacity | undefined,
 ) {
-  if (typeof call.agent === "string" && ["implementor", "verifier"].includes(currentAgentID(call.agent)))
+  if (
+    typeof call.agent === "string" &&
+    ["implementor", "verifier"].includes(currentAgentID(call.agent))
+  )
     return Effect.fail(
       new Tool.Error({ message: "This worker requires an admitted runtime assignment" }),
     )
@@ -198,7 +201,7 @@ function workerToolBefore(
       isNativeSubagentTool(call.tool) &&
       Predicate.isObject(call.input) &&
       typeof call.input.agent === "string" &&
-      Object.hasOwn(packagedWorkers, call.input.agent)
+      Object.hasOwn(packagedWorkers, currentAgentID(call.input.agent))
     )
       return Effect.fail(
         new Tool.Error({ message: "Request these workers through the task runtime" }),

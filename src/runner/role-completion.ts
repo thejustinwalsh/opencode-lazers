@@ -1,3 +1,4 @@
+import { currentAgentID, legacyAgentID } from "../agents/names.ts"
 import { isDeepStrictEqual } from "node:util"
 import { schemaModules } from "../database-schema.ts"
 import type { Database } from "bun:sqlite"
@@ -70,8 +71,16 @@ export function installRoleCompletions(repository: TaskRepository) {
 }
 
 export function roleFailureLimit(limits: unknown, agentID: string) {
-  if (!limits || typeof limits !== "object" || !Object.hasOwn(limits, agentID)) return 5
-  const limit: unknown = Reflect.get(limits, agentID)
+  if (!limits || typeof limits !== "object") return 5
+  const current = currentAgentID(agentID)
+  const legacy = legacyAgentID(current)
+  const key = Object.hasOwn(limits, agentID)
+    ? agentID
+    : Object.hasOwn(limits, current)
+      ? current
+      : legacy
+  if (!key || !Object.hasOwn(limits, key)) return 5
+  const limit: unknown = Reflect.get(limits, key)
   return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : 5
 }
 

@@ -170,7 +170,7 @@ export async function withNativeServer<A>(
             build: { model: "lazers-native-test/fixture" },
             implementor: { model: "lazers-native-test/fixture" },
             auditor: { model: "lazers-native-test/fixture" },
-            "lazers-verifier": { model: "lazers-native-test/fixture" },
+            verifier: { model: "lazers-native-test/fixture" },
           },
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
           policies: [

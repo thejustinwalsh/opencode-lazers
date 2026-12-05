@@ -1,3 +1,4 @@
+import { currentAgentID } from "../agents/names.ts"
 import type { RunnerStore } from "./store.ts"
 import { taskTitle } from "../tasks/presentation.ts"
 
@@ -9,8 +10,8 @@ export function sessionTitle(code: string, text: string): string {
 const roleIcons = new Map([
   ["architect", "🧭"],
   ["auditor", "🔎"],
-  ["lazers-implementor", "🛠️"],
-  ["lazers-verifier", "🧪"],
+  ["implementor", "🛠️"],
+  ["verifier", "🧪"],
 ])
 
 /** Name a newly created session using the same public reference as the Tasks panel. */
@@ -31,7 +32,7 @@ export function taskSessionTitle(
   const subject =
     task?.proposal.sessionName?.trim().replace(/\s+/g, " ") ||
     taskTitle(task?.proposal.objective || input?.title || input?.objective || role)
-  const icon = roleIcons.get(role) ?? "🤖"
+  const icon = roleIcons.get(currentAgentID(role)) ?? "🤖"
   return sessionTitle(
     `${icon} ${reference ?? store.repository.projectCode() ?? "LAZERS"}${count > 1 ? ` +${count - 1}` : ""}`,
     subject,

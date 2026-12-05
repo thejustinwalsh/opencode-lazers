@@ -8,7 +8,6 @@ import {
   PLANNING_PERMISSIONS,
   PLANNING_COMPLETION_TOOL,
   PLANNING_ROUTE_ID,
-  planningHostID,
   registerPlanningAgents,
 } from "./register.ts"
 

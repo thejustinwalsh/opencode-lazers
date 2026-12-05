@@ -1,3 +1,4 @@
+import { currentAgentID } from "../agents/names.ts"
 import { workerHasBackgroundWork, type HostSession } from "./host.ts"
 import type { RuntimeCore } from "./runtime-core.ts"
 import { setTimeout as delay } from "node:timers/promises"
@@ -129,12 +130,12 @@ export function submissionReply(
 
 /** A routed assignment has one end tool and one role-specific Jev question. */
 export function completionRole(agent: string): { tool: CompletionTool; drill: CompletionJevRole } {
-  switch (agent) {
-    case "lazers-implementor":
+  switch (currentAgentID(agent)) {
+    case "implementor":
       return { tool: "lz-complete-implementation", drill: "implementation" }
     case "auditor":
       return { tool: "lz-complete-audit", drill: "audit" }
-    case "lazers-verifier":
+    case "verifier":
       return { tool: "lz-complete-verification", drill: "verification" }
     case "architect":
       return { tool: "lz-complete-architect-task", drill: "architectTask" }

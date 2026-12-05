@@ -340,16 +340,16 @@ export class WorkerPreparation {
         fence,
       )
       try {
+        const policy = JSON.parse(attempt.policy)
+        const agent = workerAgent(policy.agent ?? "lazers-implementor")
         await this.host.create({
           id: attempt.session_id,
           // Managed completion is delivered by the task phase. Native children also notify their parent.
-          ...(JSON.parse(attempt.policy).completionTool ? {} : { parentID: plan.owner }),
-          agent: workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"),
+          ...(policy.completionTool ? {} : { parentID: plan.owner }),
+          agent,
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
-          title: this.sessionTitle(workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"), plan.id, [
-            attempt.task_id,
-          ]),
+          title: this.sessionTitle(agent, plan.id, [attempt.task_id]),
           attemptID: attempt.id,
         })
         this.receipt(effect, { sessionID: attempt.session_id }, fence)

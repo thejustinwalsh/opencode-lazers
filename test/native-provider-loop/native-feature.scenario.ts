@@ -110,7 +110,7 @@ test("one feature repairs a failed check, survives audit restart and lands on it
       const sessions = new Set<string>()
       provider.respondWith((request) => {
         if (request.kind !== "primary") return finished
-        if (request.agent === "lazers-implementor") {
+        if (request.agent === "implementor") {
           sessions.add(request.sessionID)
           if (completed("request-changes")) {
             if (!completed("revise-feature"))

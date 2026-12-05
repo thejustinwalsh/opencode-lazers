@@ -13,8 +13,6 @@ export const PLANNING_ROUTE_ID = "planning"
 /** One end tool is shared by all five planning reviewer roles. */
 export const PLANNING_COMPLETION_TOOL = "lz-complete-planning-review"
 
-export const planningHostID = (id: PlanningAgentId) => id
-
 const LABELS: Record<PlanningAgentId, string> = {
   comprehension: "Comprehension",
   grounding: "Grounding",

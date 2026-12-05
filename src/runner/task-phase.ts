@@ -50,7 +50,7 @@ export function legacyConcernWorkerActive(
        AND phase.phase='implementation' AND a.state='running' AND p.state='running'
        AND json_extract(a.policy,'$.completionTool') IS NULL
        AND json_extract(a.policy,'$.takeover') IS NULL
-       AND coalesce(json_extract(a.policy,'$.agent'),json_extract(p.body,'$.workerAgent'),'lazers-implementor')='lazers-implementor'
+       AND coalesce(json_extract(a.policy,'$.agent'),json_extract(p.body,'$.workerAgent'),'lazers-implementor') IN ('implementor','lazers-implementor')
      LIMIT 1`,
         )
         .get(plan.id, taskID, operationID),

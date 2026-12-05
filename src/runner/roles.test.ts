@@ -105,8 +105,8 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
   expect(auditor).toMatchObject({
     model: { providerID: "opencode-go", id: "muse-spark-1.3-contributor" },
     name: "Auditor",
-    mode: "all",
-    hidden: false,
+    mode: "subagent",
+    hidden: true,
   })
   expect(verifier).toMatchObject({
     name: "Verifier",
@@ -295,7 +295,13 @@ test("worker personas retain read-only catalog access but cannot delegate", asyn
         } as never),
       ),
     ).resolves.toBeUndefined()
-  for (const agent of ["auditor", "lazers-verifier", "lazers-implementor"])
+  for (const agent of [
+    "auditor",
+    "verifier",
+    "implementor",
+    "lazers-verifier",
+    "lazers-implementor",
+  ])
     await expect(
       Effect.runPromise(
         executeHook!({

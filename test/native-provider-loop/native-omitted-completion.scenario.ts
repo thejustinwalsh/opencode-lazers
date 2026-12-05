@@ -84,13 +84,13 @@ test("an omitted Implementor completion is retried on the same session after res
                 taskIDs: [taskID],
                 verificationID: "omitted-completion-plan",
               }),
-              workerAgent: "lazers-implementor",
+              workerAgent: "implementor",
             }),
           }
         }
         return { kind: "text", text: "The omitted-completion plan was admitted." }
       }
-      if (request.agent !== "lazers-implementor")
+      if (request.agent !== "implementor")
         throw new Error(`Unexpected native role ${request.agent}`)
       workerSessionID = request.sessionID
       const count = (workerCalls.get(request.sessionID) ?? 0) + 1
@@ -216,7 +216,7 @@ test("an omitted Implementor completion is retried on the same session after res
     expect(
       new Set(
         fixture.provider.modelRequests
-          .filter((r) => r.agent === "lazers-implementor")
+          .filter((r) => r.agent === "implementor")
           .map((r) => r.sessionID),
       ),
     ).toEqual(new Set([worker]))

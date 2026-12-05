@@ -74,14 +74,14 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
                 taskIDs: [taskID],
                 verificationID: "verifier-plan-check",
               }),
-              workerAgent: "lazers-verifier",
-              nodes: [{ taskID, revision: 1, workerAgent: "lazers-verifier" }],
+              workerAgent: "verifier",
+              nodes: [{ taskID, revision: 1, workerAgent: "verifier" }],
             }),
           }
         }
         return { kind: "text", text: "The verifier plan was admitted." }
       }
-      if (request.agent !== "lazers-verifier")
+      if (request.agent !== "verifier")
         throw new Error(`Unexpected native role ${request.agent} for staged verifier task`)
       const count = (verifierRequests.get(request.sessionID) ?? 0) + 1
       verifierRequests.set(request.sessionID, count)
@@ -194,7 +194,7 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
       verifierWorkspace = database
         .query<{ workspace: string }, [string]>("SELECT workspace FROM runner_attempts WHERE id=?")
         .get(attempt.id)?.workspace
-      expect(JSON.parse(attempt!.policy).agent).toBe("lazers-verifier")
+      expect(JSON.parse(attempt!.policy).agent).toBe("verifier")
       expect(database.query("SELECT state FROM runner_nodes WHERE plan_id=?").get(planID)).toEqual({
         state: "accepted",
       })
@@ -220,7 +220,7 @@ test("a staged Verifier uses its role tool and persists its native acceptance", 
 
     const session = await client.session.get({ sessionID: verifierSessionID })
     expect(session).toMatchObject({
-      agent: "lazers-verifier",
+      agent: "verifier",
       model: NATIVE_MODEL,
       metadata: { lazersAttemptID: expect.any(String) },
     })

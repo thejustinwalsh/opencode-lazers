@@ -20,11 +20,7 @@ import { PlanTasker } from "./planning/tasking.ts"
 import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
-import {
-  registerPlanningAgents,
-  PLANNING_COMPLETION_TOOL,
-  planningHostID,
-} from "./planning/register.ts"
+import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -350,8 +346,7 @@ export default Plugin.define({
         core.host,
         {
           tool: () => PLANNING_COMPLETION_TOOL,
-          failureLimit: (agent) =>
-            roleFailureLimit(ctx.options.completionFailureLimits, planningHostID(agent)),
+          failureLimit: (agent) => roleFailureLimit(ctx.options.completionFailureLimits, agent),
         },
       )
       yield* registerResearchCompletion(

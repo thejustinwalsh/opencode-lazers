@@ -6,7 +6,7 @@ LAZERS adds an Architect agent, a task runtime, and Desktop panels to OpenCode. 
 
 LAZERS 0.3.2 targets OpenCode Desktop 2.4.3. See the [0.3.2 release notes](https://github.com/thejustinwalsh/opencode-lazers/blob/main/docs/releases/0.3.2.md) for new features and upgrade details.
 
-On the development branch, select Auditor or Verifier directly in OpenCode or mention `@auditor` or `@verifier` in chat. If your OpenCode configuration customizes `lazers-verifier` or `lazers-implementor`, rename those configuration keys to `verifier` or `implementor` for new sessions. LAZERS carries its saved model assignments and project instructions forward.
+Select Architect in OpenCode to start a task. The runtime assigns Implementor, Auditor and Verifier to the task’s current phase. If your OpenCode configuration customizes `lazers-verifier` or `lazers-implementor`, rename those configuration keys to `verifier` or `implementor` for new sessions. LAZERS carries its saved model assignments and project instructions forward.
 
 ## Start here
 

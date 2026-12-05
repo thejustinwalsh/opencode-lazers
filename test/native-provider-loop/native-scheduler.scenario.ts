@@ -81,7 +81,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
                 taskIDs: [taskID],
                 verificationID: "plan-worktree",
               }),
-              nodes: [{ taskID, revision: 1, workerAgent: "lazers-implementor" }],
+              nodes: [{ taskID, revision: 1, workerAgent: "implementor" }],
             }),
           }
         }

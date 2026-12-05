@@ -60,7 +60,7 @@ test("native target handoff survives worker interruption and restart", async () 
 
       fixture.provider.respondWith((request) => {
         if (request.kind !== "primary") return finished
-        if (request.agent === "lazers-implementor") {
+        if (request.agent === "implementor") {
           workerSession = request.sessionID
           workerRequests.push(request)
           if (workerRequests.length === 1)

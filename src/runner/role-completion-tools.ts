@@ -1,3 +1,4 @@
+import { currentAgentID } from "../agents/names.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -6,7 +7,7 @@ import type { TaskRepository } from "../storage.ts"
 import type { GambitService } from "../gambits/service.ts"
 import { tolerantJsonSchema } from "../legacy-fields.ts"
 import { PlanningAgentId, PlanningResult } from "../planning/contract.ts"
-import { PLANNING_COMPLETION_TOOL, planningHostID } from "../planning/register.ts"
+import { PLANNING_COMPLETION_TOOL } from "../planning/register.ts"
 import { planningCompletionIsActive, validatePlanningCompletion } from "../planning/reviews.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
 import type { CompletionJevJudge, CompletionJevRole } from "./completion-jev.ts"
@@ -47,10 +48,10 @@ export function registerResearchCompletion(
     call: { agent: string; sessionID: string; messageID: string; id: string },
     signal: AbortSignal,
   ) {
-    const agent = String(call.agent)
+    const agent = currentAgentID(String(call.agent))
     const role =
       name === PLANNING_COMPLETION_TOOL
-        ? PlanningAgentId.options.find((id) => planningHostID(id) === agent)
+        ? PlanningAgentId.options.find((id) => id === agent)
         : agent === "gambit-builder"
           ? "gambitBuilder"
           : undefined
