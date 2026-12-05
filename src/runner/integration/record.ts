@@ -507,6 +507,8 @@ function recordSelectedTarget(input: {
     head: string
     advanced: boolean
     baseBranchHead: string
+    remote?: string
+    repository?: string
   }
   targetStore: CodeReviewIntegrationTargetStore
   existing: ReturnType<CodeReviewIntegrationTargetStore["targetByBranch"]>
@@ -514,6 +516,17 @@ function recordSelectedTarget(input: {
   const { store, db, plan, command, projectID, observed, targetStore, existing } = input
   if (!existing && observed.baseBranchHead !== command.targetBaseRevision)
     throw new Error("Selected target base is stale; re-inspect the base branch before creating it")
+  const delivery =
+    observed.remote && observed.repository
+      ? {
+          remote: observed.remote,
+          repository: observed.repository,
+          landingTaskID:
+            command.landingTaskID ?? existing?.target.landingTaskID ?? command.targetTaskIDs![0]!,
+          mergePolicy: command.mergePolicy ?? existing?.target.mergePolicy ?? "manual",
+          stackPolicy: command.stackPolicy ?? existing?.target.stackPolicy ?? "independent",
+        }
+      : undefined
   const result = targetStore.createOrExtendIn(db, {
     projectID,
     taskIDs: command.targetTaskIDs!,
@@ -522,6 +535,7 @@ function recordSelectedTarget(input: {
     baseRevision: command.targetBaseRevision!,
     expectedHead: command.expectedTargetHead!,
     currentHead: observed.head,
+    ...delivery,
     advanced: observed.advanced,
     ...(command.targetPullRequest !== undefined ? { pullRequest: command.targetPullRequest } : {}),
   })
@@ -553,6 +567,8 @@ export function recordIntegrationTarget(
     baseBranchHead: string
     baseRevision: string
     baseIsAncestor: boolean
+    remote?: string
+    repository?: string
   },
 ) {
   if (
@@ -571,9 +587,27 @@ export function recordIntegrationTarget(
     throw new Error("Selected target base is unavailable or is not an ancestor of the target head")
   if (command.targetTaskIDs.some((taskID) => !store.repository.get(taskID)))
     throw new Error("Integration target tasks must belong to this project")
-
   const targetStore = new CodeReviewIntegrationTargetStore(store.repository)
   const existing = targetStore.targetByBranch(command.targetBranch)
+  const enrollment = observed.repository !== undefined
+  if (
+    (command.landingTaskID !== undefined ||
+      command.mergePolicy !== undefined ||
+      command.stackPolicy !== undefined) &&
+    !enrollment
+  )
+    throw new Error("Integration delivery settings require an explicitly named Git remote")
+  if (enrollment) {
+    if (
+      command.landingTaskID &&
+      !command.targetTaskIDs.includes(command.landingTaskID) &&
+      !existing?.target.taskIDs.includes(command.landingTaskID)
+    )
+      throw new Error("Integration target landing task must belong to its selected tasks")
+    if (command.targetBranch === command.targetBaseBranch)
+      throw new Error("GitHub delivery targets require a branch distinct from their base")
+  }
+
   const targetInput = {
     store,
     db,

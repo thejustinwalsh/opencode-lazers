@@ -33,6 +33,7 @@ import { localTargetRef, resolveLocalTargetHead } from "./integration/target-ref
 import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/target-store.ts"
 import type { HostSession } from "./host.ts"
 import { CommandInput, PlanInput, type ModelPolicy } from "./schema.ts"
+import { githubRepositoryFromRemote } from "../projects/github-remote.ts"
 import type { CommandInput as PlanCommand } from "./schema.ts"
 import {
   PlanMovedDuringCommand,
@@ -688,15 +689,39 @@ export class CommandPipeline {
       "--verify",
       `${baseRevision}^{commit}`,
     ])
-    const existing = new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
-      targetBranch,
-    )
+    const targetStore = new CodeReviewIntegrationTargetStore(this.store.repository)
+    const existing = targetStore.targetByBranch(targetBranch)
+    const remote = command.targetRemote ?? existing?.target.remote
+    let repository: string | undefined
+    if (remote) {
+      const remoteNames = obs
+        .git(directory, ["remote"])
+        .split(/\r?\n/)
+        .map((remote) => remote.trim())
+        .filter(Boolean)
+      if (!remoteNames.includes(remote)) throw new Error("Selected Git remote is unavailable")
+      const remoteURL = obs.git(directory, ["remote", "get-url", "--", remote])
+      const pushURLs = obs
+        .git(directory, ["remote", "get-url", "--push", "--all", "--", remote])
+        .split(/\r?\n/)
+        .map((url) => url.trim())
+        .filter(Boolean)
+      repository = githubRepositoryFromRemote(remoteURL)
+      if (
+        !repository ||
+        pushURLs.length !== 1 ||
+        githubRepositoryFromRemote(pushURLs[0]!) !== repository
+      )
+        throw new Error("Choose a Git remote with a single push URL for the intended PR repository")
+    }
     return recordIntegrationTarget(this.store, db, plan, command, this.core.projectID, {
       head,
       advanced: existing ? obs.isAncestor(directory, existing.observedHead, head) : false,
       baseBranchHead,
       baseRevision: resolvedBaseRevision,
       baseIsAncestor: obs.isAncestor(directory, baseRevision, head),
+      ...(remote ? { remote } : {}),
+      ...(repository ? { repository } : {}),
     })
   }
 }

@@ -42,6 +42,7 @@ export const PlanningBody = z
     /** The plan-level fields `lz-submit-plan` takes. */
     plan: z.strictObject({
       objective: PlanSubmissionInput.shape.objective,
+      draft: PlanSubmissionInput.shape.draft,
       priority: PlanSubmissionInput.shape.priority,
       afterPlans: PlanSubmissionInput.shape.afterPlans,
       workspaceMode: PlanSubmissionInput.shape.workspaceMode,

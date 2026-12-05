@@ -216,6 +216,7 @@ export class PlanTasker {
       requestID: `planning:${planningID}:r${revision}`,
       title: body.title,
       objective: body.plan.objective,
+      ...(body.plan.draft !== undefined ? { draft: body.plan.draft } : {}),
       ...(body.plan.priority !== undefined ? { priority: body.plan.priority } : {}),
       ...(body.plan.afterPlans ? { afterPlans: body.plan.afterPlans } : {}),
       ...(baseCommit !== undefined ? { baseCommit } : {}),

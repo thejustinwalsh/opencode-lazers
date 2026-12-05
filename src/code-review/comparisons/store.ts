@@ -140,6 +140,22 @@ export function installCodeReviewSchema(db: Database): void {
           REFERENCES code_review_comparisons(project_directory,comparison_id)
       );
     `)
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("PRAGMA table_info('code_review_integration_targets')")
+      .all()
+      .map((column) => column.name),
+  )
+  const additions = [
+    ["remote_name", "TEXT"],
+    ["repository", "TEXT"],
+    ["landing_task_id", "TEXT"],
+    ["merge_policy", "TEXT"],
+    ["stack_policy", "TEXT"],
+  ] as const
+  for (const [name, definition] of additions)
+    if (!columns.has(name))
+      db.exec(`ALTER TABLE code_review_integration_targets ADD COLUMN ${name} ${definition}`)
 }
 
 export class CodeReviewStore {

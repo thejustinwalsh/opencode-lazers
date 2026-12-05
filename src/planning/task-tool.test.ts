@@ -88,7 +88,7 @@ function fixture() {
     createdAt: 1,
     updatedAt: 1,
   })
-  const append = (tasks: Record<string, unknown>[]) => {
+  const append = (tasks: Record<string, unknown>[], planExtra: Record<string, unknown> = {}) => {
     const body = PlanningBody.parse({
       title: "Plan",
       ask: "ask",
@@ -96,6 +96,7 @@ function fixture() {
         objective: "Plan it",
         verification: [{ id: "all", command: "bun run verify" }],
         acceptance: [{ id: "plan", assertion: "All tasks done.", evidence: [] }],
+        ...planExtra,
       },
       tasks,
     })
@@ -153,6 +154,14 @@ test("three valid drafts become three tasks and one admitted plan, mapped to the
     "arch",
   )) as { taskID: string }
   expect(replay.taskID).toBe(id("store-schema"))
+})
+
+test("stored-plan tasking preserves an opt-in draft for target registration", async () => {
+  const f = fixture()
+  f.append(f.three(), { draft: true })
+  const result = await f.call()
+  expect(result.status).toBe("tasked")
+  expect((f.plans[0] as { draft?: boolean }).draft).toBe(true)
 })
 
 test("an open review is cancelled and the plan is tasked from in-review", async () => {

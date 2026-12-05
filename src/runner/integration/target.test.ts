@@ -6,6 +6,7 @@ import {
   acceptIntegrationReview,
   drive,
   fixture,
+  reopenRuntime,
   runPlan,
   useRuntimeFixtureCleanup,
 } from "../runtime.fixture.ts"
@@ -256,6 +257,179 @@ test("a selected feature target records its exact range and retained integrated 
     new AbortController().signal,
   )
   expect(integratedWindow.text).toBe("target resolution\n")
+})
+
+test("a GitHub delivery target survives reopen and rejects identity drift", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 3)
+  const node = f.store.nodes(planID)[0]!
+  const targetBranch = "feature/github-target"
+  git(f.root, ["branch", targetBranch, f.base])
+  git(f.root, ["remote", "add", "github", "git@github.com:Example/Repository.git"])
+  git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
+
+  const target = {
+    requestID: "select-github-target",
+    planID,
+    action: "integration-target" as const,
+    targetBranch,
+    expectedTargetHead: f.base,
+    targetBaseBranch: "main",
+    targetBaseRevision: f.base,
+    targetTaskIDs: [node.task_id],
+    targetRemote: "github",
+    landingTaskID: node.task_id,
+    mergePolicy: "auto" as const,
+    stackPolicy: "together" as const,
+    targetPullRequest: {
+      id: "github:example/repository#18",
+      number: 18,
+      url: "https://github.com/example/repository/pull/18",
+      title: "GitHub delivery target",
+    },
+    reason: "Bind the accepted task to its GitHub PR target.",
+  }
+  await expect(
+    f.runtime.command(
+      {
+        ...target,
+        requestID: "reject-wrong-repository",
+        targetPullRequest: {
+          id: "github:other/repository#1",
+          number: 1,
+          url: "https://github.com/other/repository/pull/1",
+          title: "Wrong repository",
+        },
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("repository")
+  await f.runtime.command(target, "owner")
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "github",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "auto",
+      stackPolicy: "together",
+    },
+  })
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  expect(
+    new CodeReviewIntegrationTargetStore(reopened.store.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "github",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "auto",
+      stackPolicy: "together",
+    },
+  })
+  await expect(
+    reopened.runtime.command(
+      { ...target, requestID: "change-github-target-identity", targetRemote: "origin" },
+      "owner",
+    ),
+  ).rejects.toThrow("different Git remote")
+  await expect(
+    reopened.runtime.command(
+      {
+        ...target,
+        requestID: "change-github-target-number",
+        targetPullRequest: {
+          ...target.targetPullRequest,
+          number: 19,
+          url: "https://github.com/example/repository/pull/19",
+        },
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("different pull request")
+})
+
+test("a legacy local target remains usable when a checkout has remotes", async () => {
+  const f = fixture({ delayed: true, taskFiles: [{ name: "a", path: "a.txt" }] })
+  const planID = f.receipt.planID
+  await runPlan(f)
+  await drive(f.runtime, 2)
+  const attempt = f.store.attempts(planID)[0]!
+  f.completeWorker(attempt.session_id)
+  await drive(f.runtime, 3)
+  const node = f.store.nodes(planID)[0]!
+  const targetBranch = "feature/legacy-local-target"
+  git(f.root, ["branch", targetBranch, f.base])
+  git(f.root, ["remote", "add", "origin", "git@github.com:Example/Repository.git"])
+
+  await f.runtime.command(
+    {
+      requestID: "select-legacy-local-target",
+      planID,
+      action: "integration-target" as const,
+      targetBranch,
+      expectedTargetHead: f.base,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [node.task_id],
+      reason: "Keep the existing local target flow usable.",
+    },
+    "owner",
+  )
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: null,
+      repository: null,
+      landingTaskID: null,
+      mergePolicy: null,
+      stackPolicy: null,
+    },
+  })
+
+  const enrolledHead = commitWithFile(
+    f.root,
+    f.base,
+    "delivery.txt",
+    "delivery\n",
+    "Enroll the legacy target for delivery",
+  )
+  git(f.root, ["update-ref", `refs/heads/${targetBranch}`, enrolledHead])
+  await f.runtime.command(
+    {
+      requestID: "enroll-legacy-local-target",
+      planID,
+      action: "integration-target" as const,
+      targetBranch,
+      expectedTargetHead: enrolledHead,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [node.task_id],
+      targetRemote: "origin",
+      reason: "Explicitly enroll the local target for GitHub delivery.",
+    },
+    "owner",
+  )
+  expect(
+    new CodeReviewIntegrationTargetStore(f.repository).targetByBranch(targetBranch),
+  ).toMatchObject({
+    target: {
+      remote: "origin",
+      repository: "github.com/example/repository",
+      landingTaskID: node.task_id,
+      mergePolicy: "manual",
+      stackPolicy: "independent",
+    },
+  })
 })
 
 test("a batch records one actual target range for each accepted task without claiming file authorship", async () => {

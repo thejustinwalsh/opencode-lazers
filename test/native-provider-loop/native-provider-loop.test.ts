@@ -14,6 +14,7 @@ import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
 import type {} from "./native-server.scenario.ts"
+import type {} from "./native-target-handoff.scenario.ts"
 import type {} from "./native-verifier.scenario.ts"
 
 const SCENARIOS = [
@@ -27,6 +28,7 @@ const SCENARIOS = [
   ["native review wake ownership across restart", "native-review-wake.scenario.ts"],
   ["native queue review follows the current recipient", "native-queue-review.scenario.ts"],
   ["native staged verifier dispatch", "native-verifier.scenario.ts"],
+  ["native target handoff survives restart", "native-target-handoff.scenario.ts"],
 ] as const
 
 for (const [name, file] of SCENARIOS) {

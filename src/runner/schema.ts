@@ -214,6 +214,10 @@ type IntegrationCommandFields = {
   targetBaseBranch?: string
   targetBaseRevision?: string
   targetTaskIDs?: string[]
+  targetRemote?: string
+  landingTaskID?: string
+  mergePolicy?: "manual" | "auto"
+  stackPolicy?: "independent" | "together"
   targetPullRequest?: unknown
   reconcileTargetHead?: boolean
   batchTaskIDs?: string[]
@@ -235,11 +239,20 @@ const INTEGRATION_TARGET_REQUIRED_FIELDS = [
 ] as const
 
 function targetReconciliationIssues(input: IntegrationCommandFields): CommandValidationIssue[] {
-  return input.reconcileTargetHead && input.targetPullRequest !== undefined
+  if (!input.reconcileTargetHead) return []
+  const fields = [
+    ["targetPullRequest", input.targetPullRequest],
+    ["targetRemote", input.targetRemote],
+    ["landingTaskID", input.landingTaskID],
+    ["mergePolicy", input.mergePolicy],
+    ["stackPolicy", input.stackPolicy],
+  ] as const
+  const field = fields.find(([, value]) => value !== undefined)
+  return field
     ? [
         {
-          path: ["targetPullRequest"],
-          message: "Target reconciliation preserves the existing PR association",
+          path: [field[0]],
+          message: "Target reconciliation preserves the existing target identity",
         },
       ]
     : []
@@ -250,6 +263,10 @@ function hasTargetMetadata(input: IntegrationCommandFields): boolean {
     input.targetBaseBranch,
     input.targetBaseRevision,
     input.targetTaskIDs,
+    input.targetRemote,
+    input.landingTaskID,
+    input.mergePolicy,
+    input.stackPolicy,
     input.targetPullRequest,
     input.reconcileTargetHead,
   ].some((value) => value !== undefined)
@@ -528,6 +545,18 @@ export const CommandInput = z
       .refine((taskIDs) => new Set(taskIDs).size === taskIDs.length)
       .optional()
       .describe("Selected same-project tasks bound to one shared integration target."),
+    targetRemote: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Named Git remote whose push repository owns the PR target."),
+    landingTaskID: z
+      .uuid()
+      .optional()
+      .describe("The one selected task that owns delivery for this integration target."),
+    mergePolicy: z.enum(["manual", "auto"]).optional(),
+    stackPolicy: z.enum(["independent", "together"]).optional(),
     reconcileTargetHead: z
       .boolean()
       .optional()

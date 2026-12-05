@@ -7,6 +7,7 @@ import {
   type CodeReviewComparison,
 } from "../../code-review/contract.ts"
 import { CodeReviewStore } from "../../code-review/comparisons/store.ts"
+import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { codeReviewInstallationExtensions } from "./review.ts"
 import type { SchemaInstallationExtension } from "./contract.ts"
 import { installExtensions } from "./contract.ts"
@@ -152,6 +153,33 @@ test("Review's pre-release tables join startup installation without losing pinne
 
   repository.atomic((db) => {
     for (const extension of codeReviewInstallationExtensions) extension.install(db)
+    for (const column of [
+      "remote_name",
+      "repository",
+      "landing_task_id",
+      "merge_policy",
+      "stack_policy",
+    ])
+      db.exec(`ALTER TABLE code_review_integration_targets DROP COLUMN ${column}`)
+    db.query(
+      `INSERT INTO code_review_integration_targets(project_directory,target_id,project_id,branch,base_branch,base_revision,observed_head,created_at,updated_at)
+       VALUES(?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      repository.projectDirectory,
+      taskID,
+      "review-project",
+      "feature",
+      "main",
+      comparisonID,
+      comparisonID,
+      1,
+      1,
+    )
+    db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,0)").run(
+      repository.projectDirectory,
+      taskID,
+      taskID,
+    )
     db.query(
       `INSERT INTO code_review_comparisons(
          project_directory,comparison_id,task_id,plan_id,attempt_id,mode,identity_json,result_json,created_at
@@ -173,6 +201,17 @@ test("Review's pre-release tables join startup installation without losing pinne
   const store = new CodeReviewStore(repository)
   expect(store.comparison(comparisonID)).toEqual(comparison)
   expect(
+    new CodeReviewIntegrationTargetStore(repository).targetForTask(taskID)?.target,
+  ).toMatchObject({
+    branch: "feature",
+    baseBranch: "main",
+    taskIDs: [taskID],
+    repository: null,
+    landingTaskID: null,
+    mergePolicy: null,
+    stackPolicy: null,
+  })
+  expect(
     repository.read((db) =>
       db
         .query<{ module: string; generation: number }, []>(
@@ -181,7 +220,7 @@ test("Review's pre-release tables join startup installation without losing pinne
         .all(),
     ),
   ).toEqual([
-    { module: "code-review", generation: 4 },
+    { module: "code-review", generation: 5 },
     { module: "code-review-discussions", generation: 1 },
     { module: "code-review-symbols", generation: 1 },
   ])

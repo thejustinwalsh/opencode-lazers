@@ -249,16 +249,39 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
   )
     return undefined
   const row = db
-    .query<{ id: string; branch: string; baseBranch: string; pr: string | null }, [string, string]>(
-      `SELECT t.target_id AS id,t.branch,t.base_branch AS baseBranch,t.pull_request_json AS pr
-     FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
+    .query<
+      {
+        target_id: string
+        branch: string
+        base_branch: string
+        pull_request_json: string | null
+        remote_name?: string | null
+        repository?: string | null
+        landing_task_id?: string | null
+        merge_policy?: string | null
+        stack_policy?: string | null
+      },
+      [string, string]
+    >(
+      `SELECT t.* FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
        ON t.project_directory=m.project_directory AND t.target_id=m.target_id
      WHERE m.project_directory=? AND m.task_id=?`,
     )
     .get(project, taskID)
-  return row
-    ? { id: row.id, branch: row.branch, baseBranch: row.baseBranch, pullRequest: parsed(row.pr) }
-    : undefined
+  if (!row) return
+  return {
+    id: row.target_id,
+    branch: row.branch,
+    baseBranch: row.base_branch,
+    pullRequest: parsed(row.pull_request_json),
+    ...(row.landing_task_id && {
+      remote: row.remote_name,
+      repository: row.repository,
+      landingTaskID: row.landing_task_id,
+      mergePolicy: row.merge_policy,
+      stackPolicy: row.stack_policy,
+    }),
+  }
 }
 
 /** Surface retained edits even when the successor already has its own attempt and artifact. */

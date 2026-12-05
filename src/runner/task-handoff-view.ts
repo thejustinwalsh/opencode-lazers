@@ -69,9 +69,12 @@ export function nextDuty(phase: TaskPhase, role: string): TaskHandoff["nextDuty"
   }
 }
 
-function landingTarget(target: TaskHandoff["target"]) {
+function landingTarget({ target, binding }: TaskHandoff) {
   if (!target) return undefined
-  return `Landing target ${target.branch} → ${target.baseBranch}${target.pullRequest ? ` · ${target.pullRequest.url}` : ""}`
+  const destination = `Landing target ${target.branch} → ${target.baseBranch}${target.pullRequest ? ` · ${target.pullRequest.url}` : ""}`
+  if (!target.landingTaskID) return destination
+  const owner = target.landingTaskID === binding.taskID ? "this task" : target.landingTaskID
+  return `${destination} · ${target.remote}=${target.repository} · landing owner ${owner} · merge ${target.mergePolicy}${target.stackPolicy === "together" ? " · land together" : ""}`
 }
 
 function retainedWorkspace(target: TaskHandoff["retainedWorkspace"]) {
@@ -98,7 +101,7 @@ export function renderTaskHandoff(handoff: TaskHandoff): string {
   return [
     `LAZERS task handoff · ${binding.taskID}`,
     `Phase ${binding.phase} · operation ${binding.operationID ?? "none"} · session ${binding.sessionID ?? "unassigned"}`,
-    landingTarget(handoff.target),
+    landingTarget(handoff),
     retainedWorkspace(handoff.retainedWorkspace),
     handoff.acceptedResult?.artifact &&
       handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&
@@ -129,7 +132,7 @@ export function renderCompactTaskHandoff(handoff: TaskHandoff): string {
   const { binding } = handoff
   return [
     `LZ phase=${binding.phase} op=${binding.operationID ?? "none"} ses=${binding.sessionID ?? "unassigned"} arch=${binding.architectSessionID}`,
-    landingTarget(handoff.target),
+    landingTarget(handoff),
     retainedWorkspace(handoff.retainedWorkspace),
     handoff.acceptedResult?.artifact &&
       handoff.acceptedResult.artifact !== handoff.retainedWorkspace?.approvedArtifact &&

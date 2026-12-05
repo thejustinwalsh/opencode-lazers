@@ -25,6 +25,10 @@ export type NativeServerLifecycle = {
   restart(): Promise<void>
 }
 
+type NativeServerOptions = {
+  remoteURL?: string
+}
+
 export async function withNativeServer<A>(
   run: (
     client: OpenCodeClient,
@@ -33,6 +37,7 @@ export async function withNativeServer<A>(
   ) => Promise<A>,
   beforeRequest?: (request: Request, forward: () => Promise<Response>) => Promise<void | Response>,
   project: "checkout" | "sample" = "checkout",
+  fixtureOptions: NativeServerOptions = {},
 ) {
   const repository = resolve(import.meta.dir, "../..")
   const hostSource = process.env.LAZERS_TEST_NATIVE_SERVER_ROOT
@@ -93,6 +98,8 @@ export async function withNativeServer<A>(
     } else {
       await $`git clone --shared --quiet ${repository} ${root}`.quiet()
     }
+    if (fixtureOptions.remoteURL)
+      await $`git -C ${root} remote add origin ${fixtureOptions.remoteURL}`.quiet()
     await mkdir(join(xdgState, "opencode"), { recursive: true })
     const hostVersion = hostSource
       ? (await Bun.file(join(hostSource, "packages/server/package.json")).json()).version
