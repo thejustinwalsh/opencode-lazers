@@ -29,7 +29,7 @@ jobs:
         uses: pullfrog/pullfrog/pinned@f06b548b3709782e60cb21d47a70bf083c82d783 # v0.1.166
         with:
           prompt: ${{ inputs.prompt }}
-          model: opencode-go/minimax-m3
+          model: opencode-go/glm-5.3-flash
           push: disabled
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
