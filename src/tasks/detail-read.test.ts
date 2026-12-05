@@ -31,6 +31,16 @@ const pacing = {
   retryMs: 60_000,
 }
 
+function withoutHandoff<T>(value: T): T {
+  const copy = structuredClone(value) as unknown as T & {
+    detail?: { execution?: { handoff?: unknown } }
+    execution?: { handoff?: unknown }
+  }
+  if (copy.detail?.execution) delete copy.detail.execution.handoff
+  if (copy.execution) delete copy.execution.handoff
+  return copy
+}
+
 /** The corpus with its task events folded and its host sessions stored, and a reader pool. */
 async function corpus() {
   const made = await detailCorpus()
@@ -162,8 +172,20 @@ test("lz-get-task returns every field the old read returned, on the recorded cor
       ...rest,
       ...(sessionID ? { creator: sessionID } : {}),
     })
-    expect({ key, detail: named(detail, made.names) }).toEqual({ key, detail: RECORDED.get[key] })
+    expect({ key, detail: withoutHandoff(named(detail, made.names)) }).toEqual({
+      key,
+      detail: RECORDED.get[key],
+    })
   }
+  const current = await getTaskDetail(made.f.repository, { taskID: made.tasks.grind })
+  expect(current).toMatchObject({
+    execution: {
+      handoff: {
+        binding: { phase: "implementation", sessionID: "ses_w2_grind" },
+        nextDuty: { action: "observeWorker" },
+      },
+    },
+  })
 })
 
 test("lz-list-tasks keeps its fields: the default page of lz-query-tasks, as recorded", async () => {

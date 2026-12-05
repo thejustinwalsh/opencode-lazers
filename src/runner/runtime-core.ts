@@ -18,10 +18,12 @@ export type RuntimeCore = {
   readonly dataDirectory: string
   readonly now: () => number
   readonly progress: ProgressRecorder
+  readonly completionFailureLimit?: (agentID: string) => number
   readonly gambitRepairGuidance?: (
     attempt: AttemptRow,
     correction: string,
     evidence: NonNullable<Parameters<VerificationReview["repairFailureBrief"]>[1]>,
+    signal?: AbortSignal,
   ) => Promise<(() => string) | undefined>
   readonly planWorkspaceDirectory: (body: string) => string
   readonly observePlanWorkspace: (

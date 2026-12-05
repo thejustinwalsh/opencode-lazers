@@ -14,6 +14,7 @@ import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   artifactExists,
+  artifactDrift,
   checkResourcesSettled,
   canonicalCombinedArtifact,
   combineArtifacts,
@@ -29,6 +30,48 @@ import {
 import { checkSucceeded } from "./checks.ts"
 
 const only = (...allowed: string[]) => ({ protected: ["**"], released: allowed })
+
+test("artifact drift preserves a staged-only blob and recognizes an approved deletion", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-artifact-drift-"))
+  try {
+    git(root, ["init", "-q"])
+    git(root, ["config", "user.email", "test@example.com"])
+    git(root, ["config", "user.name", "Test"])
+    writeFileSync(join(root, "staged.txt"), "base\n")
+    writeFileSync(join(root, "deleted.txt"), "base\n")
+    git(root, ["add", "."])
+    git(root, ["commit", "-qm", "chore: base"])
+    const sourceHead = git(root, ["rev-parse", "HEAD"])
+
+    writeFileSync(join(root, "staged.txt"), "approved\n")
+    git(root, ["add", "staged.txt"])
+    git(root, ["commit", "-qm", "feat: approve staged file"])
+    const approved = git(root, ["rev-parse", "HEAD"])
+
+    git(root, ["reset", "--mixed", sourceHead])
+    writeFileSync(join(root, "staged.txt"), "staged-only\n")
+    git(root, ["add", "staged.txt"])
+    writeFileSync(join(root, "staged.txt"), "approved\n")
+    expect((await artifactDrift(root, approved, ["staged.txt"], sourceHead)).paths).toEqual([
+      "staged.txt",
+    ])
+
+    git(root, ["reset", "--mixed", sourceHead])
+    git(root, ["restore", "--worktree", "staged.txt"])
+    git(root, ["rm", "-q", "deleted.txt"])
+    // Recreate the approved deletion from the source tree, then leave the same deletion in the
+    // live worktree. The selected deletion must not be reported as drift.
+    git(root, ["commit", "-qm", "feat: approve deletion"])
+    const approvedDeletion = git(root, ["rev-parse", "HEAD"])
+    git(root, ["reset", "--mixed", sourceHead])
+    git(root, ["rm", "-q", "deleted.txt"])
+    expect(
+      (await artifactDrift(root, approvedDeletion, ["deleted.txt"], sourceHead)).paths,
+    ).toEqual([])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test("F-S5-11 a slow Git observation leaves timers responsive and preserves command failures", async () => {
   const root = mkdtempSync(join(tmpdir(), "lazers-async-git-"))
@@ -616,6 +659,39 @@ test("worker commits are retained and their committed changes remain subject to 
     writeFileSync(join(root, "source.txt"), "repair")
     const dirty = await commitArtifact(root, base, only("source.txt"))
     expect(git(root, ["rev-parse", `${dirty.commit}^`])).toBe(head)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("worker candidate snapshots preserve the supplied Conventional Commit message", async () => {
+  const root = mkdtempSync(join(tmpdir(), "lazers-worker-commit-message-"))
+  try {
+    git(root, ["init", "--initial-branch=main"])
+    writeFileSync(join(root, "source.txt"), "baseline")
+    git(root, ["add", "source.txt"])
+    git(root, [
+      "-c",
+      "user.name=fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-m",
+      "baseline",
+    ])
+    const base = git(root, ["rev-parse", "HEAD"])
+    writeFileSync(join(root, "source.txt"), "implemented")
+    const artifact = await commitArtifact(
+      root,
+      base,
+      only("source.txt"),
+      true,
+      undefined,
+      "fix(runner): preserve the reviewed candidate",
+    )
+    expect(git(root, ["log", "-1", "--format=%s", artifact.commit])).toBe(
+      "fix(runner): preserve the reviewed candidate",
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

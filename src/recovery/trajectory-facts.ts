@@ -75,7 +75,7 @@ export function durationLabel(ms: number): string {
 
 export { tokenLabel } from "./token-label.ts"
 
-const REPAIR_EVENTS = ["REPAIR", "RESUME", "RETAINED_REPAIR", "RETRY_REQUESTED"]
+const REPAIR_EVENTS = ["CHECK_FEEDBACK", "REPAIR", "RESUME", "RETAINED_REPAIR", "RETRY_REQUESTED"]
 
 /**
  * The recorded facts of one task. Read-only. `now` ends any open worker interval; with
@@ -101,15 +101,15 @@ export function readTrajectoryFacts(
       [string, string, number]
     >(
       `SELECT event,
-              CASE WHEN event IN ('REPAIR','RETAINED_REPAIR') THEN json_extract(payload,'$.from') END AS from_state,
+              CASE WHEN event IN ('CHECK_FEEDBACK','REPAIR','RETAINED_REPAIR') THEN json_extract(payload,'$.from') END AS from_state,
               CASE WHEN event='BLOCKED' THEN json_extract(payload,'$.reason') END AS reason,
               count(*) AS n
          FROM runner_transitions
         WHERE ${planIs(db, "runner_transitions")} AND task_id=? AND created_at<=? AND event IN
-          ('VERIFY','REPAIR','RESUME','RETAINED_REPAIR','RETRY_REQUESTED','BLOCKED')
+          ('VERIFY','CHECK_FEEDBACK','REPAIR','RESUME','RETAINED_REPAIR','RETRY_REQUESTED','BLOCKED')
         GROUP BY event,from_state,reason ORDER BY min(id)`,
     )
-    .all(planID, taskID, until)
+    .iterate(planID, taskID, until)
   const worker = db
     .query<{ event: string; outcome: string | null; created_at: number }, [string, string, number]>(
       `SELECT event,
@@ -131,7 +131,11 @@ export function readTrajectoryFacts(
     if (row.event === "VERIFY") verifyRounds += row.n
     else if (REPAIR_EVENTS.includes(row.event)) {
       repairsAndResumes += row.n
-      if (row.event === "REPAIR" && row.from_state === "verifying") verifyFailures += row.n
+      if (
+        (row.event === "CHECK_FEEDBACK" || row.event === "REPAIR") &&
+        row.from_state === "verifying"
+      )
+        verifyFailures += row.n
       if (row.event === "RETAINED_REPAIR" && row.from_state === "accepted")
         reopenedAfterAccept += row.n
     } else if (row.event === "BLOCKED" && typeof row.reason === "string") {

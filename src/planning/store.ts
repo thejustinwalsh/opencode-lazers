@@ -6,6 +6,12 @@ import {
   type PlanningState,
 } from "../runner/lifecycle-machines.ts"
 import type { TaskRepository } from "../storage.ts"
+import {
+  openRoleCompletion,
+  readRoleCompletion,
+  rebindRoleCompletion,
+} from "../runner/role-completion.ts"
+import type { CompletionJevRole } from "../runner/completion-jev.ts"
 
 type Storage = Pick<TaskRepository, "read" | "atomic">
 
@@ -58,6 +64,7 @@ export function installPlanningSchema(repository: TaskRepository): void {
         map_hash TEXT, map_tokens INTEGER, duration_ms INTEGER
       );
       CREATE INDEX IF NOT EXISTS planning_runs_review ON planning_runs(review_id);
+      CREATE INDEX IF NOT EXISTS planning_runs_session ON planning_runs(session_id, state, review_id);
       CREATE TABLE IF NOT EXISTS planning_findings (
         id TEXT PRIMARY KEY, planning_id TEXT NOT NULL, review_id TEXT NOT NULL, run_id TEXT NOT NULL,
         source TEXT NOT NULL, agent_finding_id TEXT, revision INTEGER NOT NULL, draft_id TEXT,
@@ -303,6 +310,8 @@ export interface TaskedRow {
   selfReviewId?: string | null
   changedFieldsJson?: string | null
 }
+
+export type TaskingFinalization = "committed" | "replayed"
 
 /** Rows stay as stored (JSON columns are strings); typed readers belong to the callers' modules. */
 export class PlanningStore {
@@ -624,10 +633,49 @@ export class PlanningStore {
     )
   }
 
-  createRun(row: RunRow): void {
+  createRun(row: RunRow, completion?: { failureLimit: number }): void {
     this.repository.atomic((db) => {
       registerLifecycleTransitions(db)
       insert(db, "planning_runs", row)
+      if (completion && row.sessionId && row.promptMessageId)
+        openRoleCompletion(db, {
+          operationID: row.id,
+          sessionID: row.sessionId,
+          inputID: row.promptMessageId,
+          role: row.agent as CompletionJevRole,
+          failureLimit: completion.failureLimit,
+        })
+    })
+  }
+
+  roleCompletion(operationID: string) {
+    return this.repository.read((db) => readRoleCompletion(db, operationID))
+  }
+
+  rebindRoleCompletion(operationID: string, oldInputID: string, newInputID: string) {
+    return this.repository.atomic((db) =>
+      rebindRoleCompletion(db, operationID, oldInputID, newInputID),
+    )
+  }
+
+  /** Rebind the role row and its planning run together before admitting a reminder input. */
+  rebindPlanningInput(
+    operationID: string,
+    sessionID: string,
+    oldInputID: string,
+    newInputID: string,
+  ) {
+    return this.repository.atomic((db) => {
+      if (!rebindRoleCompletion(db, operationID, oldInputID, newInputID))
+        throw new Error("Planning completion binding could not be rebound")
+      const changed = db
+        .query(
+          `UPDATE planning_runs SET prompt_message_id=?
+           WHERE id=? AND session_id=? AND state='running' AND prompt_message_id=?`,
+        )
+        .run(newInputID, operationID, sessionID, oldInputID).changes
+      if (changed !== 1) throw new Error("Planning run input changed before completion rebind")
+      return true
     })
   }
 
@@ -649,6 +697,21 @@ export class PlanningStore {
         [reviewID],
       ),
     )
+  }
+
+  /** The one unsettled review owned by an active native child, if it is unambiguous. */
+  reviewForActiveSession(sessionID: string): string | undefined {
+    return this.repository.read((db) => {
+      const rows = db
+        .query<{ review_id: string }, [string]>(
+          `SELECT r.id AS review_id
+           FROM planning_runs p JOIN planning_reviews r ON r.id=p.review_id
+           WHERE p.session_id=? AND p.state IN ('starting','running') AND r.settled_at IS NULL
+           LIMIT 2`,
+        )
+        .all(sessionID)
+      return rows.length === 1 ? rows[0]!.review_id : undefined
+    })
   }
 
   /** Progress facts that do not change state (activity time, session id, token counts). */
@@ -739,11 +802,84 @@ export class PlanningStore {
     this.repository.atomic((db) => insert(db, "planning_tasked", row, "OR REPLACE"))
   }
 
+  /** Same finalization for a caller already inside the runner's submission transaction. */
+  finalizeTaskingIn(
+    db: Database,
+    input: {
+      planningID: string
+      revision: number
+      planID: string
+      tasks: readonly TaskedRow[]
+      now: number
+    },
+  ): TaskingFinalization {
+    registerLifecycleTransitions(db)
+    const planning = db
+      .query<{ state: PlanningState; revision: number; tasked_plan_id: string | null }, [string]>(
+        "SELECT state,revision,tasked_plan_id FROM planning_plannings WHERE id=?",
+      )
+      .get(input.planningID)
+    if (!planning) throw new Error(`Unknown planning ${input.planningID}`)
+
+    const existing = select<TaskedRow>(
+      db,
+      "SELECT planning_id,draft_id,revision,task_id,reference,plan_id,self_review_id,changed_fields_json FROM planning_tasked WHERE planning_id=? ORDER BY rowid",
+      [input.planningID],
+    )
+    const incoming = new Map(input.tasks.map((task) => [task.draftId, task]))
+    if (incoming.size !== input.tasks.length)
+      throw new Error("Planning tasking contains duplicate draft mappings")
+    for (const row of existing) {
+      const task = incoming.get(row.draftId)
+      const matches =
+        task !== undefined &&
+        row.revision === task.revision &&
+        (row.taskId ?? null) === (task.taskId ?? null) &&
+        (row.reference ?? null) === (task.reference ?? null) &&
+        (row.planId ?? null) === (task.planId ?? null) &&
+        (row.selfReviewId ?? null) === (task.selfReviewId ?? null) &&
+        (row.changedFieldsJson ?? null) === (task.changedFieldsJson ?? null)
+      if (!matches) throw new Error("Planning task mappings conflict with the submitted receipt")
+    }
+    if (planning.state === "tasked") {
+      if (planning.revision !== input.revision || planning.tasked_plan_id !== input.planID)
+        throw new Error("Planning tasking already committed for a different receipt")
+      for (const task of input.tasks) {
+        if (!existing.some((row) => row.draftId === task.draftId))
+          insert(db, "planning_tasked", task)
+      }
+      return "replayed"
+    }
+    if (planning.state === "abandoned") throw new Error("Plan was abandoned while tasking")
+    if (planning.revision !== input.revision)
+      throw new Error("Plan revision changed while tasking; retry from the current revision")
+
+    for (const task of input.tasks) {
+      if (!existing.some((row) => row.draftId === task.draftId)) insert(db, "planning_tasked", task)
+    }
+    const changed = db
+      .query(
+        "UPDATE planning_plannings SET tasked_plan_id=?, state=lz_runner_transition('planning',state,?), updated_at=? WHERE id=? AND revision=? AND state=?",
+      )
+      .run(
+        input.planID,
+        "tasked",
+        input.now,
+        input.planningID,
+        input.revision,
+        planning.state,
+      ).changes
+    if (changed !== 1) throw new Error("Plan changed while tasking; retry from current state")
+    return "committed"
+  }
+
   tasked(planningID: string): TaskedRow[] {
     return this.repository.read((db) =>
-      select<TaskedRow>(db, "SELECT * FROM planning_tasked WHERE planning_id=? ORDER BY rowid", [
-        planningID,
-      ]),
+      select<TaskedRow>(
+        db,
+        "SELECT planning_id,draft_id,revision,task_id,reference,plan_id,self_review_id,changed_fields_json FROM planning_tasked WHERE planning_id=? ORDER BY rowid",
+        [planningID],
+      ),
     )
   }
 }

@@ -1,0 +1,369 @@
+import { expect, test } from "bun:test"
+import {
+  acceptIntegrationReview,
+  drive,
+  fixture,
+  includeArtifact,
+  reopenRuntime,
+  runPlan,
+  useRuntimeFixtureCleanup,
+} from "../runtime.fixture.ts"
+import { git } from "../artifacts.ts"
+
+useRuntimeFixtureCleanup()
+
+test("an explicitly reviewed parent uses the local integration path before PR enrollment", async () => {
+  const f = fixture({
+    delayed: true,
+    commit: true,
+    reviewedParents: [[0, 1]],
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+
+  await runPlan(f)
+  await drive(f.runtime, 3)
+  const firstAttempt = f.store.attempts(planID)[0]!
+  f.completeWorker(firstAttempt.session_id)
+  await drive(f.runtime, 8)
+  const parent = f.store.nodes(planID)[0]!
+  const child = f.store.nodes(planID)[1]!
+  expect(parent.state).toBe("accepted")
+  if (!parent.artifact) throw new Error("Parent task did not record an artifact")
+  includeArtifact(f, parent.artifact)
+  const review = await acceptIntegrationReview(f, {
+    planID,
+    taskID: parent.task_id,
+    targetBranch: "main",
+  })
+  if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
+  const reviewedCommit = review.finalCommit
+  const integrated = await f.runtime.command(
+    {
+      requestID: "integrate-local-reviewed-parent",
+      planID,
+      action: "integrated",
+      taskID: parent.task_id,
+      artifact: parent.artifact,
+      targetBranch: "main",
+      expectedTargetHead: reviewedCommit,
+      reason: "Architect accepts the reviewed parent on the local branch.",
+    },
+    "owner",
+  )
+  expect(integrated).toMatchObject({ status: "task-integration-recorded" })
+  await f.runtime.tick()
+  const childAttempt = f.store
+    .attempts(planID)
+    .find((attempt) => attempt.task_id === child!.task_id)
+  expect(childAttempt).toBeDefined()
+  expect(childAttempt!.base_commit).toBe(reviewedCommit)
+})
+
+test("a partially enrolled reviewed parent waits, then wakes when its child target is bound", async () => {
+  const f = fixture({
+    delayed: true,
+    commit: true,
+    reviewedParents: [[0, 1]],
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+
+  await runPlan(f)
+  await drive(f.runtime, 3)
+  const firstAttempt = f.store.attempts(planID)[0]!
+  f.completeWorker(firstAttempt.session_id)
+  await drive(f.runtime, 8)
+  const parent = f.store.nodes(planID)[0]!
+  const child = f.store.nodes(planID)[1]!
+  expect(parent.state).toBe("accepted")
+  if (!parent.artifact) throw new Error("Parent task did not record an artifact")
+  const artifact = parent.artifact
+  const parentBranch = "feature/partial-parent"
+  const childBranch = "feature/partial-child"
+  git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  git(f.root, ["branch", parentBranch, artifact])
+  git(f.root, ["branch", childBranch, artifact])
+  const parentTarget = await f.runtime.command(
+    {
+      requestID: "bind-partial-parent",
+      planID,
+      action: "integration-target",
+      targetBranch: parentBranch,
+      expectedTargetHead: artifact,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [parent.task_id],
+      targetRemote: "github",
+      reason: "Bind the parent PR before its child PR exists.",
+    },
+    "owner",
+  )
+  expect(parentTarget).toMatchObject({ status: "integration-target-recorded" })
+  const review = await acceptIntegrationReview(f, {
+    planID,
+    taskID: parent.task_id,
+    targetBranch: parentBranch,
+  })
+  if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
+  const reviewedCommit = review.finalCommit
+  const integrated = await f.runtime.command(
+    {
+      requestID: "integrate-partial-parent",
+      planID,
+      action: "integrated",
+      taskID: parent.task_id,
+      artifact,
+      targetBranch: parentBranch,
+      expectedTargetHead: reviewedCommit,
+      reason: "Architect accepts the reviewed parent PR.",
+    },
+    "owner",
+  )
+  expect(integrated).toMatchObject({ status: "task-integration-recorded" })
+  await f.runtime.tick()
+  expect(
+    f.store.attempts(planID).find((attempt) => attempt.task_id === child!.task_id),
+  ).toBeUndefined()
+  expect(f.store.nodes(planID)[1]!.state).toBe("queued")
+
+  const childTarget = await f.runtime.command(
+    {
+      requestID: "bind-partial-child",
+      planID,
+      action: "integration-target",
+      targetBranch: childBranch,
+      expectedTargetHead: artifact,
+      targetBaseBranch: parentBranch,
+      targetBaseRevision: artifact,
+      targetTaskIDs: [child!.task_id],
+      targetRemote: "github",
+      reason: "Bind the child PR to its reviewed parent branch.",
+    },
+    "owner",
+  )
+  expect(childTarget).toMatchObject({ status: "integration-target-recorded" })
+  await f.runtime.tick()
+  const childAttempt = f.store
+    .attempts(planID)
+    .find((attempt) => attempt.task_id === child!.task_id)
+  expect(childAttempt).toBeDefined()
+  expect(childAttempt!.base_commit).toBe(reviewedCommit)
+})
+
+test("an unenrolled local target keeps the reviewed-parent dependency on the ordinary proof path", async () => {
+  const f = fixture({
+    delayed: true,
+    commit: true,
+    reviewedParents: [[0, 1]],
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+
+  await runPlan(f)
+  await drive(f.runtime, 3)
+  const firstAttempt = f.store.attempts(planID)[0]!
+  f.completeWorker(firstAttempt.session_id)
+  await drive(f.runtime, 8)
+  const parent = f.store.nodes(planID)[0]!
+  const child = f.store.nodes(planID)[1]!
+  expect(parent.state).toBe("accepted")
+  if (!parent.artifact) throw new Error("Parent task did not record an artifact")
+  const localBranch = "feature/local-reviewed-parent"
+  git(f.root, ["branch", localBranch, parent.artifact])
+  const target = await f.runtime.command(
+    {
+      requestID: "bind-local-reviewed-target",
+      planID,
+      action: "integration-target",
+      targetBranch: localBranch,
+      expectedTargetHead: parent.artifact,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [parent.task_id, child!.task_id],
+      reason: "Bind both tasks to a local target before publishing a PR.",
+    },
+    "owner",
+  )
+  expect(target).toMatchObject({ status: "integration-target-recorded" })
+  const review = await acceptIntegrationReview(f, {
+    planID,
+    taskID: parent.task_id,
+    targetBranch: localBranch,
+  })
+  if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
+  const reviewedCommit = review.finalCommit
+  const integrated = await f.runtime.command(
+    {
+      requestID: "integrate-local-target-parent",
+      planID,
+      action: "integrated",
+      taskID: parent.task_id,
+      artifact: parent.artifact,
+      targetBranch: localBranch,
+      expectedTargetHead: reviewedCommit,
+      reason: "Architect accepts the reviewed local target.",
+    },
+    "owner",
+  )
+  expect(integrated).toMatchObject({ status: "task-integration-recorded" })
+  await f.runtime.tick()
+  const childAttempt = f.store
+    .attempts(planID)
+    .find((attempt) => attempt.task_id === child!.task_id)
+  expect(childAttempt).toBeDefined()
+  expect(childAttempt!.base_commit).toBe(reviewedCommit)
+})
+
+test("an explicitly reviewed parent starts its child before remote integration and survives restart", async () => {
+  const f = fixture({
+    delayed: true,
+    commit: true,
+    reviewedParents: [[0, 1]],
+    taskFiles: [
+      { name: "a", path: "a.txt" },
+      { name: "b", path: "b.txt" },
+    ],
+  })
+  const planID = f.receipt.planID
+
+  await runPlan(f)
+  await drive(f.runtime, 3)
+  const firstAttempt = f.store.attempts(planID)[0]!
+  f.completeWorker(firstAttempt.session_id)
+  await drive(f.runtime, 8)
+  const parent = f.store.nodes(planID)[0]!
+  const child = f.store.nodes(planID)[1]!
+  expect(parent.state).toBe("accepted")
+  if (!parent.artifact) throw new Error("Parent task did not record an artifact")
+  const parentArtifact = parent.artifact
+  expect(child.state).toBe("queued")
+
+  const targetBranch = "feature/reviewed-parent"
+  const childBranch = "feature/reviewed-child"
+  git(f.root, ["remote", "add", "github", "https://github.com/example/lazers.git"])
+  git(f.root, ["branch", targetBranch, parentArtifact])
+  const integrationCandidate = git(f.root, [
+    "commit-tree",
+    git(f.root, ["rev-parse", `${parentArtifact}^{tree}`]),
+    "-p",
+    parentArtifact,
+    "-m",
+    "Architect integration candidate",
+  ])
+  git(f.root, ["update-ref", `refs/heads/${targetBranch}`, integrationCandidate])
+  git(f.root, ["branch", childBranch, integrationCandidate])
+  const parentTarget = await f.runtime.command(
+    {
+      requestID: "select-reviewed-parent-target",
+      planID,
+      action: "integration-target",
+      targetBranch,
+      expectedTargetHead: integrationCandidate,
+      targetBaseBranch: "main",
+      targetBaseRevision: f.base,
+      targetTaskIDs: [parent.task_id],
+      targetRemote: "github",
+      reason: "Bind the parent to its local PR target.",
+    },
+    "owner",
+  )
+  expect(parentTarget).toMatchObject({ status: "integration-target-recorded" })
+  const bindChild = {
+    requestID: "select-reviewed-child-target",
+    planID,
+    action: "integration-target",
+    targetBranch: childBranch,
+    expectedTargetHead: integrationCandidate,
+    targetBaseBranch: targetBranch,
+    targetBaseRevision: integrationCandidate,
+    targetTaskIDs: [child.task_id],
+    targetRemote: "github",
+    reason: "Bind the child to the reviewed parent branch.",
+  } as const
+  await expect(
+    f.runtime.command(
+      {
+        ...bindChild,
+        requestID: "wrong-base",
+        targetBaseBranch: "main",
+        targetBaseRevision: f.base,
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("landing parent's branch")
+  const childTarget = await f.runtime.command(bindChild, "owner")
+  expect(childTarget).toMatchObject({ status: "integration-target-recorded" })
+  const review = await acceptIntegrationReview(f, { planID, taskID: parent.task_id, targetBranch })
+  if (!review.finalCommit) throw new Error("Fixture review did not record a final commit")
+  const reviewedCommit = review.finalCommit
+  expect(reviewedCommit).toBe(integrationCandidate)
+  await f.runtime.tick()
+  expect(f.store.nodes(planID)[1]!.state).toBe("queued")
+  const integrated = await f.runtime.command(
+    {
+      requestID: "integrate-reviewed-parent",
+      planID,
+      action: "integrated",
+      taskID: parent.task_id,
+      artifact: parentArtifact,
+      targetBranch,
+      expectedTargetHead: reviewedCommit,
+      reason: "Architect accepts the reviewed local parent head.",
+    },
+    "owner",
+  )
+  expect(integrated).toMatchObject({ status: "task-integration-recorded" })
+  const landing = f.store.latestTransition<Record<string, unknown>>(
+    planID,
+    parent.task_id,
+    "TASK_INTEGRATION_RECORDED",
+  )
+  expect(landing).toMatchObject({
+    integrationReviewID: review.id,
+    auditorFinalCommit: reviewedCommit,
+  })
+  const movedParent = git(f.root, [
+    "commit-tree",
+    git(f.root, ["rev-parse", `${parentArtifact}^{tree}`]),
+    "-p",
+    reviewedCommit,
+    "-m",
+    "Advance the parent branch after local acceptance",
+  ])
+  git(f.root, ["update-ref", `refs/heads/${targetBranch}`, movedParent])
+
+  await f.runtime.stop()
+  const reopened = reopenRuntime(f)
+  let childPrompted = false
+  const prompt = f.host.prompt
+  f.host.prompt = async (input) => {
+    const attempt = reopened.store
+      .attempts(planID)
+      .find((candidate) => candidate.task_id === child.task_id)
+    if (attempt) {
+      childPrompted = true
+      expect(attempt.base_commit).toBe(reviewedCommit)
+      expect(git(input.directory, ["rev-parse", "HEAD"])).toBe(reviewedCommit)
+    }
+    await prompt(input)
+  }
+  await reopened.runtime.tick()
+  await drive(reopened.runtime, 3)
+  expect(childPrompted).toBe(true)
+  expect(
+    reopened.store.attempts(planID).find((attempt) => attempt.task_id === child.task_id)
+      ?.base_commit,
+  ).toBe(reviewedCommit)
+  expect(movedParent).not.toBe(reviewedCommit)
+  expect(parentArtifact).not.toBe(reviewedCommit)
+})

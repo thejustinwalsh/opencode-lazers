@@ -14,8 +14,8 @@ test("a worker reports checks it ran apart from variants and keeps declared fail
     "A passing variant, or a rerun of unchanged work, does not replace a declared failure",
   )
   expect(worker).toContain("intermittent failure")
-  expect(worker).toContain("Commit the finished change, then end your turn with a concise handoff")
-  expect(worker).toContain("runs the declared acceptance checks after your turn")
+  expect(worker).toContain("call it to run the declared checks")
+  expect(worker).toContain("End the turn when the tool directs you to")
   expect(worker).toContain("tell Architect what to inspect in the live product")
 })
 

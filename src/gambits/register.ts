@@ -20,6 +20,7 @@ export const GAMBIT_BUILDER_PERMISSIONS: readonly Rule[] = [
   ...["edit", "write", "patch", "bash", "shell", "subagent", "task", "lz-*"].map(
     (action): Rule => ({ action, resource: "*", effect: "deny" }),
   ),
+  { action: "lz-complete-gambit-builder", resource: "*", effect: "allow" },
 ]
 
 const GAMBIT_BUILDER_SYSTEM = `You research the packages and APIs a project actually uses and author concise, source-linked Gambit candidates.
@@ -28,7 +29,7 @@ Never edit files, run commands, delegate, change acceptance, or claim observed b
 
 Use official documentation, migration guides, source, and relevant issue records for the exact package version. If evidence is unavailable, say so and return any independently supported partial candidates.
 
-Return one JSON object and no surrounding markdown:
+Build the result in this shape. Follow the delivery instructions on the assignment:
 {"selections":[{"packageName":"exact package","packageVersion":"exact version","reason":"why this package/API merits guidance"}],"candidates":[{"gambitID":"stable-lowercase-id","packageName":"exact package","packageVersion":"exact version","apis":["API names used by this project"],"paths":["workspace-relative source paths"],"situation":"when the guidance applies","pitfall":"the specific failure or subtle behavior","action":"the recommended action","example":"small example or empty string","sources":[{"url":"https://...","title":"source title","retrievedAt":"ISO timestamp","appliesTo":"package/version"}]}]}
 
 Only select packages present in the supplied inventory. Do not fabricate versions, imported APIs, paths, citations, migration behavior, or outcomes. Keep each candidate narrow enough to apply independently.`

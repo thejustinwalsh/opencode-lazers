@@ -40,6 +40,12 @@ export const TaskProposalSchema = z
       "Originating plan document and section, when this task comes from a written plan. Omit for standalone requests; never invent a plan.",
     ),
     objective: text.describe("The observable change and its purpose, stated directly."),
+    sessionName: text
+      .max(72)
+      .optional()
+      .describe(
+        "Short recognizable name for this task’s agent sessions, such as Fix duplicate review wakes. LAZERS adds the role icon and task number.",
+      ),
     // Optional for compatible historical replay and reads. Fresh-key admission
     // requires this explicit, versioned value after checking the replay key.
     classification: TaskClassification.optional(),

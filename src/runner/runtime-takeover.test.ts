@@ -309,7 +309,6 @@ test("a task past an hour of worker time is looked at once: one notice, one stat
   expect(await f.host.session(recipient)).toMatchObject({
     agent: "architect",
     projectID: "project",
-    metadata: { lazersStreamTaskIDs: [worker.task_id] },
   })
   expect(steered.map((sent) => sent.attemptID)).toEqual([worker.id])
   await f.runtime.stop()
@@ -658,7 +657,6 @@ test("takeover: a plan reassigned while its first Architect is still live tells 
   expect(await f.host.session(recipient)).toMatchObject({
     agent: "architect",
     projectID: "project",
-    metadata: { lazersStreamTaskIDs: [worker.task_id] },
   })
   expect(f.store.plan(f.receipt.planID)).toMatchObject({ state: "running", reason: null })
   await drive(f.runtime, 4)

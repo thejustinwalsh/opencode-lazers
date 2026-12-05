@@ -18,6 +18,7 @@ const PackageUse = z.strictObject({
       path: z.string(),
       line: z.int().positive(),
       sourceClass: SourceClass,
+      apis: z.array(z.string()),
     }),
   ),
   sourceClasses: z.record(SourceClass, z.int().nonnegative()),

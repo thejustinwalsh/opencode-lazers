@@ -31,6 +31,7 @@ import {
 } from "./context/repo-map-store.ts"
 import type { RepoMap } from "./context/repo-map.ts"
 import { isWorkerAgent, matchesAttemptWorkerAgent } from "./runner/worker-agent.ts"
+import { renderTaskHandoff } from "./runner/task-handoff-view.ts"
 import { TaskDispositionInput } from "./task-disposition.ts"
 import { TaskClassificationToolInput } from "./task-classification.ts"
 import { tolerantJsonSchema } from "./legacy-fields.ts"
@@ -487,6 +488,9 @@ export function registerTaskTools(
                     return { content: JSON.stringify(detail), output: detail }
                   let instructions = taskInstructions(detail)
                   if (detail.status === "found") {
+                    const handoff = detail.execution?.handoff
+                    if (handoff)
+                      instructions += `\n\n## Current durable handoff\n${renderTaskHandoff(handoff)}`
                     const taskText = instructions
                     // One orientation map per plan, captured when the plan was submitted, so every
                     // worker of the plan carries identical bytes ahead of the task's own source.

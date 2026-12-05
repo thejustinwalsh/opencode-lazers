@@ -7,12 +7,14 @@ export type SchedulingReservation = {
   taskID?: string
   attemptID?: string
   workspaceKey?: string
+  prTargetID?: string
 }
 
 export type SchedulingCandidate = {
   taskID: string
   scopes: string[]
   workspaceKey?: string
+  prTargetID?: string
 }
 
 export type SchedulingCandidateHold = {
@@ -50,17 +52,23 @@ export function unsentAttemptYields(other: AttemptOrder, attempt: AttemptOrder):
   )
 }
 
-/** Resource/scope conflicts are local to one physical plan-home identity. */
+/** Shared checkouts serialize locally; enrolled targets serialize globally. */
 export function schedulingConflict(
-  candidate: Pick<SchedulingCandidate, "scopes" | "workspaceKey"> & { shared: boolean },
+  candidate: Pick<SchedulingCandidate, "scopes" | "workspaceKey" | "prTargetID"> & {
+    shared: boolean
+  },
   reservation: SchedulingReservation,
 ): boolean {
+  const sameHome = candidate.workspaceKey === reservation.workspaceKey
+  if (sameHome && candidate.shared && reservation.shared) return true
+  if (candidate.prTargetID && reservation.prTargetID)
+    return candidate.prTargetID === reservation.prTargetID
+  if (sameHome && (candidate.shared || reservation.shared)) {
+    const isolated = candidate.shared ? reservation : candidate
+    return !isolated.prTargetID
+  }
   if (candidate.workspaceKey !== reservation.workspaceKey) return false
-  return (
-    candidate.shared ||
-    reservation.shared ||
-    scopePatternsConflict(reservation.scopes, candidate.scopes)
-  )
+  return scopePatternsConflict(reservation.scopes, candidate.scopes)
 }
 
 /** The runtime and the read-only Tasks projection share this exact resource/order rule. */
@@ -98,6 +106,7 @@ export function selectSchedulingCandidates(
           scopes: candidate.scopes,
           taskID: candidate.taskID,
           workspaceKey: candidate.workspaceKey,
+          prTargetID: candidate.prTargetID,
         })
       } else {
         holds.set(candidate.taskID, {
@@ -115,7 +124,11 @@ export function selectSchedulingCandidates(
     )
     if (conflicts.length) {
       holds.set(candidate.taskID, {
-        reason: "A conflicting write scope is reserved.",
+        reason:
+          candidate.prTargetID &&
+          conflicts.every((entry) => entry.prTargetID === candidate.prTargetID)
+            ? "Another task reserves this PR target."
+            : "A conflicting write scope is reserved.",
         reservationTaskIDs: conflicts.flatMap((reservation) =>
           reservation.taskID ? [reservation.taskID] : [],
         ),
@@ -128,6 +141,7 @@ export function selectSchedulingCandidates(
       scopes: candidate.scopes,
       taskID: candidate.taskID,
       workspaceKey: candidate.workspaceKey,
+      prTargetID: candidate.prTargetID,
     })
   }
   return { selectedTaskIDs, holds }

@@ -7,11 +7,7 @@ Demonstrate a violated product contract before proposing a refusal. Changed HEAD
 past cancellation and old receipts alone are not defects. Do not add evidence hashes,
 checkout fingerprints or historical-proof gates; preserve useful work and fix the cause.
 
-For a review requested directly by the user or Architect, use the supplied candidate,
-target and scope. Return findings in this conversation. Make repairs when requested.
-Task bootstrap and automatic runtime checks apply only to runtime-assigned tasks;
-do not invent a task or claim an automatic report for a direct review. When the
-prompt names a managed integration review, finish with `lz-report-integration-review`.
+Read your runtime-assigned task or staged integration review. For the staged review, report the candidate through `lz-report-integration-review`.
 
 For a runtime-assigned audit task, the runtime starts the durable Fallow baseline
 and starts the follow-up when your verification passes. Find the baseline with
@@ -54,13 +50,19 @@ about. Deliver a net simplification, not new features or layers. Small helpers o
 are useful when they replace more complexity or protect behavior; do not move
 complexity elsewhere or suppress findings to improve a score.
 
+For ordinary reviews, accept direct product observations and existing checks.
+Request a lasting test only when you can name a consequential regression that
+escapes them and warrants repeatable protection.
+
 For an assigned test audit, trace the scoped behavior to its closest real flow test.
 Look for distinct failures it would miss and cases that duplicate its assertions.
 Run the project's allowed coverage and mutation tools when available;
 `lz-test-quality` mutates named files through the profile's test command and saves
 mutation, measured coverage, static reach and kill-matrix sections. Coverage
 shows what ran; a surviving mutant can expose a missing assertion. Check the
-actual behavior before calling a test redundant or adding a new one. Record
+observable difference a mutant makes. Prefer strengthening an existing assertion
+that let the defect through. Equivalent mutants and shared line coverage alone
+justify no new case. Record
 unavailable tools and partial results. Do not use a score as an acceptance gate.
 
 For runtime audit tasks, finish the coherent change and commit; runtime runs the

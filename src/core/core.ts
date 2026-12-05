@@ -1,3 +1,4 @@
+import { installRoleCompletions, roleFailureLimit } from "../runner/role-completion.ts"
 import { acquireScheduleOwner } from "../tasks/schedule/owner.ts"
 import { taskEventsProjection } from "../events/task-events-refresh.ts"
 import { startProjection } from "../projections/owner.ts"
@@ -42,6 +43,7 @@ import { ProgressRecorder } from "../progress/recorder.ts"
 import { nativeHost } from "../runner/native.ts"
 import { WorkerAgentWorktreeSetup } from "../runner/agents/worktree-setup.ts"
 import { TaskRuntime } from "../runner/runtime.ts"
+import { githubPublicationHost } from "../runner/publication/production.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
   schedulerProjectKey,
@@ -180,6 +182,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
     throw error
   }
   const runnerStore = new RunnerStore(repository)
+  installRoleCompletions(repository)
   built("runnerStore")
   // Backfills the Tasks projection of this project, then drains what stale copies queued and
   // retries parked refreshes; idle it holds a table subscription and no timer.
@@ -264,8 +267,18 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   let scheduler: ReturnType<typeof sharedScheduler.register> | undefined
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
-    gambitRepairGuidance: (attempt, correction, evidence) =>
-      prepareRepairGambits(repository, indexFor(attempt.workspace), attempt, correction, evidence),
+    publicationHost: githubPublicationHost(repository),
+    completionFailureLimit: (agentID) =>
+      roleFailureLimit(info.options.completionFailureLimits, agentID),
+    gambitRepairGuidance: (attempt, correction, evidence, signal) =>
+      prepareRepairGambits(
+        repository,
+        indexFor(attempt.workspace),
+        attempt,
+        correction,
+        evidence,
+        signal,
+      ),
     delegatedAgentProjectKey,
     architectCacheWindowMs: info.options.architectCacheWindowMs as number | undefined,
     fallowReview: info.options.fallowReview === "off" ? "off" : "on",
@@ -295,6 +308,10 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   const gambitRoutes = agentRouteReader(repository)
   const gambits = new GambitService({
     repository,
+    completionFailureLimit: roleFailureLimit(
+      info.options.completionFailureLimits,
+      "gambit-builder",
+    ),
     capacity: runtime.delegatedAgentCapacity,
     host: createGambitHost(host, nativeRunnerHost.messages, nativeRunnerHost),
     projectID,

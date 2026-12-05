@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { fixture, prepareIdleArchitect, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
+import { fixture, seedLegacyArchitectRenewal, useRuntimeFixtureCleanup } from "./runtime.fixture.ts"
 
 useRuntimeFixtureCleanup()
 
@@ -17,7 +17,15 @@ async function liveSource() {
     now: () => now,
     taskFiles: [{ name: "a", path: "reload.txt" }],
   })
-  await prepareIdleArchitect(f, now, 1_000)
+  const { renewal } = await seedLegacyArchitectRenewal(f, now, 1_000)
+  // Seed the legacy operation explicitly, then settle it before testing reload observation.
+  f.store.atomic((db) => {
+    db.query("UPDATE runner_architect_renewals SET state='committed' WHERE id=?").run(renewal.id)
+    db.query(
+      "UPDATE runner_architect_sources SET state='active',scan_complete_at=NULL WHERE session_id=?",
+    ).run("owner")
+  })
+  f.runtime.observeArchitectSourceEvent()
   for (let i = 0; i < 3; i++) await f.runtime.tick()
   f.sessions.get("owner")!.archived = false
   f.runtime.observeArchitectSourceEvent("owner")

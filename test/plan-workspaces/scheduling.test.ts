@@ -76,3 +76,33 @@ test("runtime selection and Tasks blockers isolate unrelated plan homes", () => 
     }),
   ).toMatchObject({ status: "blocked", blockers: ["other-a"] })
 })
+
+test("Tasks projection reports a target serialization blocker across isolated homes", () => {
+  const facts: StatusFacts = {
+    node: { state: "ready", reason: null },
+    plan: { state: "running", reason: null, workspaceKey: "/repo/next" },
+    adoption: null,
+    waitingOn: [],
+    waits: [],
+    pause: undefined,
+    planMode: "isolated",
+    workspaceKey: "/repo/next",
+    prTargetID: "target-1",
+    scope: ["src/shared.ts"],
+    reservations: [
+      {
+        taskID: "active",
+        shared: false,
+        scopes: ["src/other.ts"],
+        workspaceKey: "/repo/active",
+        prTargetID: "target-1",
+      },
+    ],
+    reference: (taskID: string) => taskID,
+  }
+  expect(effectiveStatus(facts)).toMatchObject({
+    status: "blocked",
+    reason: "Waiting for PR target: active",
+    blockers: ["active"],
+  })
+})

@@ -20,6 +20,7 @@ import {
   validateBody,
   type Validation,
 } from "./draft.ts"
+import { GithubWatch, observeGithub } from "./github-observation.ts"
 import { isStale } from "./view-assembly.ts"
 import { planMarkdownLink } from "./links.ts"
 import { renderBreakdown } from "./render.ts"
@@ -61,7 +62,10 @@ export const PlanDraftInput = z.discriminatedUnion("action", [
   }),
   z.strictObject({
     action: z.literal("guide"),
-    topic: z.enum(["draft", "show", "resolve", "brainstorm"]),
+    topic: z.enum(["draft", "show", "resolve", "brainstorm", "github"]),
+    watch: GithubWatch.optional().describe(
+      "For the GitHub guide, read the named project remote, recent merges into the target base and an optional PR number.",
+    ),
   }),
   z.strictObject({ action: z.literal("evidence"), planningID: z.uuid(), draftID: DraftID }),
 ])
@@ -84,7 +88,12 @@ export type PlanDraftResult =
   | { status: "conflict"; currentRevision: number }
   | { status: "invalid"; errors: { path: string; message: string }[] }
   | { status: "abandoned"; planningID: string }
-  | { status: "guide"; topic: string; guidance: string }
+  | {
+      status: "guide"
+      topic: string
+      guidance: string
+      observation?: Awaited<ReturnType<typeof observeGithub>>
+    }
   | { status: "evidence"; evidence: string[] }
 
 type Caller = { sessionID: string }
@@ -170,14 +179,18 @@ export class PlanDrafts {
       case "abandon":
         return this.abandon(input.planningID)
       case "guide":
+        if (input.watch && input.topic !== "github")
+          return invalid("watch", "Choose the github guide to inspect a remote")
         return {
           status: "guide",
           topic: input.topic,
+          ...(input.watch ? { observation: await observeGithub(this.directory, input.watch) } : {}),
           guidance: {
             draft: runbook("planning-draft"),
             show: runbook("planning-show"),
             resolve: runbook("planning-resolve"),
             brainstorm: runbook("planning-brainstorm"),
+            github: runbook("planning-github"),
           }[input.topic],
         }
       case "evidence":
@@ -891,7 +904,7 @@ export function registerPlanTaskTool(
             Effect.flatMap(() =>
               Effect.tryPromise({
                 try: async () => {
-                  const output = await tasker.call(input, { sessionID: call.sessionID })
+                  const output = await tasker.call(input)
                   return { content: JSON.stringify(output), output: output as never }
                 },
                 catch: (error) => new Tool.Error({ message: String(error) }),

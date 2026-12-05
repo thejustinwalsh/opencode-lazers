@@ -82,13 +82,13 @@ test("runtime dispatch breaks submission ties by plan order and shared ordinal o
   expect(actual).toEqual([f.tasks[0]!.id])
 })
 
-test("a verification retry returns to dispatch priority when it releases an overlapping reservation", async () => {
+test("check feedback retains the task reservation until the same worker finishes the correction", async () => {
   const f = fixture({
     independent: true,
     commit: true,
     repair: true,
     delayed: true,
-    checkCommand: (name) => (name === "repair" ? "exit 7" : "true"),
+    checkCommand: (name) => (name === "repair" ? "grep -qx fixed src/repair.txt" : "true"),
     taskFiles: [{ name: "repair", path: "src/repair.txt", scope: ["src/**"] }],
   })
   const repairing = f.receipt.planID
@@ -107,26 +107,18 @@ test("a verification retry returns to dispatch priority when it releases an over
 
   f.completeWorker(original.session_id)
   await drive(f.runtime, 12)
-  expect(f.store.attempts(waiting)).toMatchObject([{ state: "running" }])
-  expect(f.store.attempts(repairing)).toMatchObject([{ state: "failed" }])
-  expect(f.store.nodes(repairing)[0]?.state).toBe("ready")
-
-  await f.runtime.command(
-    {
-      requestID: "verification-priority-amend",
-      action: "amend-scope",
-      planID: repairing,
-      taskID: original.task_id,
-      scopeAdditions: ["extra.ts"],
-      reason: "Include the related test in the pending repair.",
-    },
-    "owner",
-  )
-  f.completeWorker(f.store.attempts(waiting)[0]!.session_id)
+  expect(f.store.attempts(waiting)).toHaveLength(0)
+  expect(f.store.attempts(repairing)).toMatchObject([
+    { id: original.id, session_id: original.session_id, state: "running" },
+  ])
+  expect(f.store.attempts(repairing)[0]!.message_id).not.toBe(original.message_id)
+  writeFileSync(join(original.workspace, "src/repair.txt"), "fixed\n")
+  git(original.workspace, ["add", "src/repair.txt"])
+  git(original.workspace, ["commit", "-m", "fix: correct the scoped file"])
+  f.completeWorker(original.session_id)
   await drive(f.runtime, 12)
-  const repair = f.store.attempts(repairing)[1]!
-  expect(repair.state).toBe("running")
-  expect(JSON.parse(repair.policy).repairAttempt).toBe(true)
+  expect(f.store.attempts(repairing)).toMatchObject([{ id: original.id, state: "accepted" }])
+  expect(f.store.attempts(waiting)).toMatchObject([{ state: "running" }])
 })
 
 test("afterPlans dispatches from combined integration while prerequisite cleanup is still pending", async () => {

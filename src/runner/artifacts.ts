@@ -1,17 +1,20 @@
 import { execFile, spawnSync } from "node:child_process"
 import {
   lstat,
+  mkdtemp,
   mkdir,
   open,
   readdir,
   readFile,
   readlink,
   rename,
+  rm,
   writeFile,
 } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { constants } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { tmpdir } from "node:os"
 import { promisify } from "node:util"
 import { canonical } from "../identity.ts"
 import { checkEnvironment, checkSucceeded } from "./checks.ts"
@@ -161,15 +164,25 @@ export function scopePatternsConflict(left: string[], right: string[]): boolean 
  * `git commit-tree` ignores `commit.gpgsign`, so honor the configured signing
  * preference explicitly. Never disable signing and never choose a key here.
  */
-async function signingArguments(directory: string): Promise<string[]> {
+export async function signingArguments(directory: string): Promise<string[]> {
+  let configured: string
   try {
-    return (await gitAsync(directory, ["config", "--type=bool", "--get", "commit.gpgsign"])) ===
-      "true"
-      ? ["-S"]
-      : []
-  } catch {
-    return []
+    configured = await gitAsync(directory, ["config", "--get", "commit.gpgsign"])
+  } catch (error) {
+    // A missing key is the only expected failure. Preserve malformed config and Git failures.
+    const cause = error instanceof Error ? error.cause : undefined
+    if (
+      cause &&
+      typeof cause === "object" &&
+      "code" in cause &&
+      (cause as { code?: unknown }).code === 1
+    )
+      return []
+    throw error
   }
+  if (configured === "true") return ["-S"]
+  if (configured === "false" || configured === "") return []
+  throw new Error(`Invalid commit.gpgsign value: ${configured}`)
 }
 
 /**
@@ -389,6 +402,21 @@ async function workspaceStatus(directory: string): Promise<WorkspaceStatus> {
   return { head, changed, untracked }
 }
 
+/** Return every tracked or untracked path that differs from the supplied tree. */
+export async function worktreeDirtyPaths(directory: string, head = "HEAD"): Promise<string[]> {
+  const tracked = (
+    await gitAsync(directory, ["diff", "--name-only", "--no-renames", "-z", head, "--"])
+  )
+    .split("\0")
+    .filter(Boolean)
+  const untracked = (
+    await gitAsync(directory, ["ls-files", "--others", "--exclude-standard", "-z", "--"])
+  )
+    .split("\0")
+    .filter(Boolean)
+  return [...new Set([...tracked, ...untracked])].sort()
+}
+
 export async function artifactUnchanged(
   directory: string,
   commit: string,
@@ -404,6 +432,93 @@ export async function artifactUnchanged(
     return true
   } catch {
     return false
+  }
+}
+
+/**
+ * Report edits made after a committed candidate without changing the checkout. The completion
+ * handoff uses this to keep later work recoverable while preserving the approved artifact.
+ */
+export async function artifactDrift(
+  directory: string,
+  commit: string,
+  approvedPaths: readonly string[] = [],
+  sourceHead?: string,
+): Promise<{ head: string | undefined; headChanged: boolean; paths: string[] }> {
+  const status = await workspaceStatus(directory)
+  const tracked = (
+    await gitAsync(directory, ["diff", "--name-only", "--no-renames", "-z", commit, "--"])
+  )
+    .split("\0")
+    .filter(Boolean)
+  const selected = new Set(approvedPaths)
+  let selectedChanged = new Set<string>()
+  if (selected.size) {
+    // Compare the real index to the approved tree first. A staged blob may differ from the
+    // worktree bytes; it is still user work and must not be overwritten by cleanup.
+    const stagedFromSource = (
+      await gitAsync(directory, [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        sourceHead ?? commit,
+        "--",
+        ...[...selected].map((path) => `:(literal)${path}`),
+      ])
+    )
+      .split("\0")
+      .filter(Boolean)
+    const stagedAgainstApproved = (
+      await gitAsync(directory, [
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        commit,
+        "--",
+        ...[...selected].map((path) => `:(literal)${path}`),
+      ])
+    )
+      .split("\0")
+      .filter(Boolean)
+    const stagedChanged = stagedAgainstApproved.filter((path) => stagedFromSource.includes(path))
+    const indexDirectory = await mkdtemp(join(tmpdir(), "lazers-drift-compare-"))
+    const environment = { GIT_INDEX_FILE: join(indexDirectory, "index") }
+    try {
+      // Seed from the observed source tree, not the approved tree. This preserves the
+      // source-side entry needed to compare an approved deletion accurately.
+      await gitAsync(directory, ["read-tree", sourceHead ?? commit], undefined, environment)
+      await gitAsync(
+        directory,
+        ["add", "--all", "--", ...[...selected].map((path) => `:(literal)${path}`)],
+        undefined,
+        environment,
+      )
+      const worktreeChanged = (
+        await gitAsync(
+          directory,
+          ["diff", "--cached", "--name-only", "--no-renames", "-z", commit, "--"],
+          undefined,
+          environment,
+        )
+      )
+        .split("\0")
+        .filter(Boolean)
+      selectedChanged = new Set([...stagedChanged, ...worktreeChanged])
+    } finally {
+      await rm(indexDirectory, { recursive: true, force: true })
+    }
+  }
+  const paths = [...new Set([...tracked, ...status.untracked, ...selectedChanged])].filter(
+    (path) => !selected.has(path) || selectedChanged.has(path),
+  )
+  return {
+    head: status.head,
+    headChanged: sourceHead !== undefined && status.head !== sourceHead,
+    paths: paths.sort(),
   }
 }
 
@@ -492,6 +607,7 @@ export async function commitArtifact(
   guard: ScopeGuard,
   snapshot = true,
   reviewedHead?: string,
+  message = "chore: snapshot candidate",
 ): Promise<{ commit: string; paths: string[]; identity: string; scopeBase: string }> {
   const head = await gitAsync(directory, ["rev-parse", "HEAD"])
   await gitAsync(directory, ["merge-base", "--is-ancestor", base, head])
@@ -516,7 +632,7 @@ export async function commitArtifact(
   const commit = await gitAsync(
     directory,
     ["commit-tree", ...(await signingArguments(directory)), tree, "-p", head],
-    "chore: snapshot candidate\n",
+    `${message.trim()}\n`,
   )
   return { commit, paths, identity: commit, scopeBase }
 }

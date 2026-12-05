@@ -221,9 +221,17 @@ export type AdoptionSeed = {
 export type CommandContext = {
   command: PlanCommand
   caller: string
+  callerIsArchitect: boolean
   baseVersion: number
   continuedOwner: string | undefined
-  configuredWorker: ModelPolicy | undefined
+  returnWorker?: {
+    attemptID: string
+    inputID: string
+    sessionID: string
+    replaceSession: boolean
+    scopePaths?: string[]
+  }
+  configuredWorkers: ReadonlyMap<string, ModelPolicy | undefined>
   ownerSession: HostSession | null | undefined
   preflight: {
     bases: Map<string, BaseReach>

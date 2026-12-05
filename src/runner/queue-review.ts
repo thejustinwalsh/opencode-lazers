@@ -1,4 +1,4 @@
-import { phaseOwnsNextAction } from "./task-phase.ts"
+import { queueWaitHasPhaseOwner, phaseOwnsNextAction } from "./task-phase.ts"
 import type { OutboxRow } from "./store.ts"
 import { PROJECT_RECONCILIATION_INTERVAL_MS } from "./scheduler-coordinator.ts"
 import { verificationActivitiesForDatabase } from "./verification-activities.ts"
@@ -94,7 +94,11 @@ export class QueueReview {
       const waiting = new Map<string, { wait: QueueWait; owner: string }>()
       for (const wait of waits) {
         const plan = this.store.plan(wait.planID)
-        if (plan?.state === "running" && !this.store.effectiveDispatchPause(wait.planID))
+        if (
+          plan?.state === "running" &&
+          !this.store.effectiveDispatchPause(wait.planID) &&
+          !queueWaitHasPhaseOwner(this.store, wait)
+        )
           waiting.set(wait.planID, { wait, owner: plan.owner })
       }
       // A delivered notice is not resolution. Revisit unfinished review on the normal cadence.

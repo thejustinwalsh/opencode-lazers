@@ -10,10 +10,12 @@ type ActiveAdoptionReservation = { plan_id: string; task_id: string }
 type ReservationInput = {
   db: Database
   projectDirectory: string
+  taskID: string
   workspaceKey: string
   writeScope: string[]
   activeAdoptions: readonly ActiveAdoptionReservation[]
   reservationScope(taskID: string): string[]
+  prTargetID(taskID: string): string | undefined
   workspaceKeyForPlan(planID: string): string
 }
 
@@ -31,16 +33,19 @@ function conflictsWithAttempt(
   attempt: { body: string; task_id: string; workspace: string },
 ): boolean {
   const workspaceKey = workspaceKeyFromBody(attempt.body, input.projectDirectory)
-  return (
-    workspaceKey === input.workspaceKey &&
-    schedulingConflict(
-      { shared: false, scopes: input.writeScope, workspaceKey: input.workspaceKey },
-      {
-        shared: physicalWorkspaceKey(attempt.workspace) === workspaceKey,
-        scopes: input.reservationScope(attempt.task_id),
-        workspaceKey,
-      },
-    )
+  return schedulingConflict(
+    {
+      shared: false,
+      scopes: input.writeScope,
+      workspaceKey: input.workspaceKey,
+      prTargetID: input.prTargetID(input.taskID),
+    },
+    {
+      shared: physicalWorkspaceKey(attempt.workspace) === workspaceKey,
+      scopes: input.reservationScope(attempt.task_id),
+      workspaceKey,
+      prTargetID: input.prTargetID(attempt.task_id),
+    },
   )
 }
 
@@ -74,11 +79,17 @@ function hasConflictingAdoption(input: ReservationInput): boolean {
   return input.activeAdoptions.some((adoption) => {
     const workspaceKey = input.workspaceKeyForPlan(adoption.plan_id)
     return schedulingConflict(
-      { shared: false, scopes: input.writeScope, workspaceKey: input.workspaceKey },
+      {
+        shared: false,
+        scopes: input.writeScope,
+        workspaceKey: input.workspaceKey,
+        prTargetID: input.prTargetID(input.taskID),
+      },
       {
         shared: false,
         scopes: input.reservationScope(adoption.task_id),
         workspaceKey,
+        prTargetID: input.prTargetID(adoption.task_id),
       },
     )
   })

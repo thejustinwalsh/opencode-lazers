@@ -1,3 +1,4 @@
+import { completionContracts, completionRole } from "./task-completion.ts"
 import { registerNamedAgent } from "../agents/register-named.ts"
 import { currentAgentID } from "../agents/names.ts"
 import { timedHooks } from "../diagnostics/stall-probe.ts"
@@ -30,7 +31,15 @@ export const AUDITOR_DEFAULT_MODEL = {
 
 export const delegationTool = (tool: string) =>
   /(?:^|[._/])subagent(?:$|[._/])/.test(tool) ||
-  ["lz-research", "lz-submit-plan", "lz-plan-command", "lz-submit-task"].includes(tool)
+  ["lz-research", "lz-submit-plan", "lz-plan-command", "lz-submit-task", "lz-plan-task"].includes(
+    tool,
+  )
+
+function delegatesIntegrationReview(call: WorkerToolCall) {
+  if (call.tool !== "lz-integration-review") return false
+  if (!Predicate.isObject(call.input)) return true
+  return ["stage", "start", "resume"].includes(call.input.action as string)
+}
 
 function knownPreChildFailure(message: string) {
   return (
@@ -144,22 +153,25 @@ function unownedWorkerToolBefore(
   store: RunnerStore,
   capacity: DelegatedAgentCapacity | undefined,
 ) {
-  if (typeof call.agent === "string" && currentAgentID(call.agent) === "implementor")
+  if (
+    typeof call.agent === "string" &&
+    ["implementor", "verifier"].includes(currentAgentID(call.agent))
+  )
     return Effect.fail(
-      new Tool.Error({ message: "Implementor requires an admitted runtime assignment" }),
+      new Tool.Error({ message: "This worker requires an admitted runtime assignment" }),
     )
   if (
     call.agent === "auditor" &&
-    store.repository.read((db) =>
+    !store.repository.read((db) =>
       db
-        .query("SELECT 1 AS present FROM runner_attempts WHERE session_id=? LIMIT 1")
+        .query(
+          "SELECT 1 FROM runner_integration_reviews WHERE session_id=? AND (state='running' OR (state='reported' AND EXISTS (SELECT 1 FROM runner_task_phases p WHERE p.operation_id=runner_integration_reviews.id AND p.session_id=runner_integration_reviews.session_id AND p.phase='settling'))) LIMIT 1",
+        )
         .get(call.sessionID),
     )
   )
     return Effect.fail(
-      new Tool.Error({
-        message: "Auditor runtime assignment is no longer active; ask Architect to resume it",
-      }),
+      new Tool.Error({ message: "Auditor requires a runtime-assigned task or integration review" }),
     )
   if (!capacity) return Effect.void
   const input = nativeSubagentInput(call)
@@ -167,7 +179,7 @@ function unownedWorkerToolBefore(
 }
 
 function ownedWorkerToolBefore(call: WorkerToolCall, store: RunnerStore, owned: OwnedAttempt) {
-  if (!delegationTool(call.tool)) {
+  if (!delegationTool(call.tool) && !delegatesIntegrationReview(call)) {
     store.atomic((db) =>
       db.query("UPDATE runner_attempts SET tool_count=tool_count+1 WHERE id=?").run(owned.id),
     )
@@ -185,6 +197,15 @@ function workerToolBefore(
   attempt: AttemptLookup,
 ) {
   return Effect.suspend(() => {
+    if (
+      isNativeSubagentTool(call.tool) &&
+      Predicate.isObject(call.input) &&
+      typeof call.input.agent === "string" &&
+      Object.hasOwn(packagedWorkers, currentAgentID(call.input.agent))
+    )
+      return Effect.fail(
+        new Tool.Error({ message: "Request these workers through the task runtime" }),
+      )
     const owned = attempt(call.sessionID)
     return owned
       ? ownedWorkerToolBefore(call, store, owned)
@@ -309,14 +330,20 @@ function registerPackagedWorker(
     const [name, description] = packagedWorkers[id]
     agent.name = Agent.Name.make(name)
     agent.description = description
-    const direct = id === "auditor" || id === "verifier"
-    agent.mode = direct ? "all" : "subagent"
-    agent.hidden = !direct
+    agent.mode = "subagent"
+    agent.hidden = true
     agent.system = composePackagedAgentSystem(id, PACKAGED_AGENT_INSTRUCTIONS[id], agent.system)
     applyWorkerModel(id, agent, routes)
     const permissions: typeof agent.permissions = [
       ...Agent.Info.default(Agent.ID.make(id)).permissions,
       ...agent.permissions,
+      ...Object.keys(completionContracts)
+        .filter((tool) => tool !== completionRole(id).tool)
+        .map((action) => ({ action, resource: "*", effect: "deny" as const })),
+      { action: completionRole(id).tool, resource: "*", effect: "allow" },
+      ...(id === "auditor"
+        ? [{ action: "lz-report-integration-review", resource: "*", effect: "allow" as const }]
+        : []),
       { action: "subagent", resource: "*", effect: "deny" },
       { action: "lz-research", resource: "*", effect: "deny" },
       { action: "lz-submit-plan", resource: "*", effect: "deny" },
@@ -351,6 +378,7 @@ export function registerWorker(
   routes?: AgentRouteReader,
   capacity?: DelegatedAgentCapacity,
   wakeScheduler?: () => void,
+  checkIdleSubmission?: (sessionID: string) => Promise<boolean | void>,
 ) {
   return Effect.gen(function* () {
     yield* ctx.agent.transform((editor) => {
@@ -399,22 +427,32 @@ export function registerWorker(
       yield* timedHooks(ctx.tool, "tool").hook("execute.after", (call) =>
         settleNativeTool(call, capacity, nativeChildren, wakeScheduler),
       )
-    if (capacity)
+    if (capacity || wakeScheduler)
       yield* timedHooks(ctx.session, "session").hook("experimental.idle", (idle) =>
         Effect.promise(async () => {
           try {
             const owned = attempt(idle.sessionID)
             if (owned && !idle.background.some((work) => work.sessionID === idle.sessionID)) {
-              if (await capacity.releaseRunnerSlot(owned.id, idle.sessionID)) wakeScheduler?.()
-            }
+              await capacity?.releaseRunnerSlot(owned.id, idle.sessionID)
+              try {
+                if (idle.background.length === 0) await checkIdleSubmission?.(idle.sessionID)
+              } finally {
+                wakeScheduler?.()
+              }
+            } else if (
+              !owned &&
+              !idle.background.length &&
+              (await checkIdleSubmission?.(idle.sessionID))
+            )
+              wakeScheduler?.()
             for (const background of idle.background) {
               if (background.kind !== "subagent") continue
-              const request = await capacity.nativeRequestForChild(
+              const request = await capacity?.nativeRequestForChild(
                 background.sessionID,
                 background.agent,
                 background.description,
               )
-              if (!request) continue
+              if (!request || !capacity) continue
               await capacity.bindNativeChild(request.id, background.childSessionID)
             }
             if (nativeChildren) await Effect.runPromise(nativeChildren.watch(idle.sessionID))

@@ -1,0 +1,170 @@
+import { randomUUID } from "node:crypto"
+import type { TaskRepository } from "../../storage.ts"
+import {
+  CodeReviewIntegrationTargetStore,
+  assertDeliveryBranchAvailable,
+  assertPullRequestAvailable,
+} from "../../code-review/integrations/target-store.ts"
+import {
+  PublicationStore,
+  type PublicationInput,
+  type PublicationResult,
+  type PublicationRow,
+} from "./store.ts"
+
+export type PublicationHost = {
+  publish(
+    input: PublicationInput & {
+      directory: string
+      expectedRemoteHead?: string | null
+      boundPullRequest?: { id: string; number: number; url: string }
+    },
+    signal: AbortSignal,
+  ): Promise<PublicationResult>
+}
+
+export type PublicationServiceOptions = {
+  repository: TaskRepository
+  host: PublicationHost
+  now?: () => number
+  leaseMs?: number
+  timeoutMs?: number
+  batchSize?: number
+  owner?: string
+  wake?: (at: number) => void
+}
+
+export class PublicationService {
+  readonly store: PublicationStore
+  private readonly now: () => number
+  private readonly leaseMs: number
+  private readonly timeoutMs: number
+  private readonly batchSize: number
+  private readonly owner: string
+  private readonly targets: CodeReviewIntegrationTargetStore
+  private readonly inFlight = new Map<AbortController, Promise<void>>()
+  private tickPromise: Promise<number> | undefined
+  private stopped = false
+
+  constructor(private readonly options: PublicationServiceOptions) {
+    this.store = new PublicationStore(options.repository)
+    this.now = options.now ?? Date.now
+    this.leaseMs = options.leaseMs ?? 120_000
+    this.timeoutMs = options.timeoutMs ?? 90_000
+    this.batchSize = options.batchSize ?? 4
+    this.owner = options.owner ?? `publication-${randomUUID()}`
+    this.targets = new CodeReviewIntegrationTargetStore(options.repository)
+    this.options.wake?.(this.now())
+  }
+
+  enqueue(input: PublicationInput): PublicationRow {
+    const row = this.store.enqueue(input, this.now())
+    this.options.wake?.(row.nextAttemptAt)
+    return row
+  }
+
+  async tick(): Promise<number> {
+    if (this.stopped) return 0
+    if (this.tickPromise) return this.tickPromise
+    const running = this.runTick()
+    this.tickPromise = running
+    try {
+      return await running
+    } finally {
+      if (this.tickPromise === running) this.tickPromise = undefined
+    }
+  }
+
+  private async runTick(): Promise<number> {
+    if (this.stopped) return 0
+    const rows = this.store.claimDue(this.owner, this.now(), this.leaseMs, this.batchSize)
+    await Promise.all(rows.map((row) => this.publish(row)))
+    if (!this.stopped) {
+      const next = this.store.nextWakeAt()
+      if (next !== undefined) this.options.wake?.(next)
+    }
+    return rows.length
+  }
+
+  async drain(): Promise<void> {
+    const tick = this.tickPromise
+    if (tick) await tick
+    await Promise.all(this.inFlight.values())
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true
+    for (const controller of this.inFlight.keys()) controller.abort()
+    await this.drain()
+  }
+
+  private async publish(row: PublicationRow): Promise<void> {
+    const controller = new AbortController()
+    if (this.stopped) {
+      this.store.markRetry(row.leaseOwner!, row.id, "Publication service stopped", this.now())
+      return
+    }
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
+    const operation = (async () => {
+      try {
+        const result = await this.options.host.publish(
+          {
+            ...row,
+            directory: row.projectDirectory,
+            expectedRemoteHead: row.publishedCommit,
+            boundPullRequest: this.boundPullRequest(row),
+          },
+          controller.signal,
+        )
+        if (!this.store.markPublished(row.leaseOwner!, row.id, result, this.now()))
+          throw new Error("Publication lease was lost before recording success")
+      } catch (error) {
+        this.store.markRetry(row.leaseOwner!, row.id, error, this.now())
+      } finally {
+        clearTimeout(timeout)
+      }
+    })()
+    this.inFlight.set(controller, operation)
+    try {
+      await operation
+    } finally {
+      this.inFlight.delete(controller)
+    }
+  }
+
+  private boundPullRequest(
+    row: PublicationRow,
+  ): { id: string; number: number; url: string } | undefined {
+    return this.options.repository.read((db) => {
+      const target = this.targets.targetIn(db, row.targetID)?.target
+      if (
+        !target ||
+        target.landingTaskID !== row.taskID ||
+        target.remote !== row.remote ||
+        target.repository !== row.repository ||
+        target.branch !== row.headBranch ||
+        target.baseBranch !== row.baseBranch
+      )
+        throw new Error(
+          "Reconcile the landing task and its recorded GitHub target before publication",
+        )
+      assertDeliveryBranchAvailable(
+        db,
+        row.projectDirectory,
+        row.targetID,
+        row.repository,
+        row.headBranch,
+      )
+      const pullRequest = target.pullRequest
+      if (!pullRequest || pullRequest.number === null) return undefined
+      assertPullRequestAvailable(
+        db,
+        row.projectDirectory,
+        row.targetID,
+        pullRequest,
+        row.repository,
+      )
+      return { id: pullRequest.id, number: pullRequest.number, url: pullRequest.url }
+    })
+  }
+}

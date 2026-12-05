@@ -76,13 +76,7 @@ export async function changePlanModel(
     throw new Error("Expected model does not match the retained attempt's current route")
   const owner = await host.session(caller)
   if (!pending) {
-    const prepared = await prepare(
-      plan,
-      { ...command, action: "resume" },
-      caller,
-      owner,
-      command.taskID,
-    )
+    const prepared = await prepare(plan, { ...command, action: "resume" }, owner, command.taskID)
     if (!prepared.terminalContinuation)
       throw new Error("Model change requires an exact stopped native worker continuation")
   }

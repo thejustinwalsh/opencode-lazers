@@ -91,3 +91,39 @@ test("isolated plan homes conflict by path and scope only within the same home",
   expect(result.selectedTaskIDs).toEqual(["a-disjoint", "b-same-path"])
   expect(result.holds.get("a-conflict")?.reservationTaskIDs).toEqual(["a-active"])
 })
+
+test("one scheduling pass reserves each enrolled PR while preserving legacy scope holds", () => {
+  const candidate = (
+    taskID: string,
+    workspaceKey: string,
+    scopes: string[],
+    prTargetID?: string,
+  ) => ({ taskID, workspaceKey, scopes, prTargetID })
+  const selection = selectSchedulingCandidates(
+    "isolated",
+    [
+      candidate("first", "/home", ["shared.ts"], "pr-one"),
+      candidate("same-target", "/other-home", ["disjoint.ts"], "pr-one"),
+      candidate("other-target", "/home", ["shared.ts"], "pr-two"),
+      candidate("legacy", "/home", ["shared.ts"]),
+    ],
+    [],
+  )
+  expect(selection.selectedTaskIDs).toEqual(["first", "other-target"])
+  expect(selection.holds.get("same-target")?.reservationTaskIDs).toEqual(["first"])
+  expect(selection.holds.get("legacy")?.reservationTaskIDs).toEqual(["first", "other-target"])
+})
+
+test("a shared trunk writer and an isolated PR can progress in either admission order", () => {
+  const trunk = { taskID: "trunk", workspaceKey: "/repo", scopes: ["shared.ts"] }
+  const pr = { ...trunk, taskID: "pr", prTargetID: "pr-one" }
+  expect(
+    selectSchedulingCandidates("isolated", [pr], [{ ...trunk, shared: true }]).selectedTaskIDs,
+  ).toEqual(["pr"])
+  expect(
+    selectSchedulingCandidates("shared", [trunk], [{ ...pr, shared: false }]).selectedTaskIDs,
+  ).toEqual(["trunk"])
+  expect(
+    selectSchedulingCandidates("shared", [trunk], [{ ...pr, shared: true }]).selectedTaskIDs,
+  ).toEqual([])
+})

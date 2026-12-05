@@ -344,6 +344,19 @@ test("a protected change holds without spending repair; naming the exact path re
   await drive(f.runtime, 5)
   expect(f.store.plan(planID)!.version).toBe(blocked.version)
   expect(f.store.activity(planID, task.id)).toEqual(history)
+  await expect(
+    f.runtime.command(
+      {
+        requestID: "return-protected",
+        action: "request-changes",
+        planID,
+        taskID: task.id,
+        reason: "Revise the change.",
+      },
+      "owner",
+    ),
+  ).rejects.toThrow("current plan hold")
+  expect(f.store.plan(planID)!.version).toBe(blocked.version)
   // A glob does not release protection; an exact reviewed path does.
   await f.runtime.command(
     {
@@ -560,8 +573,8 @@ test("a divergence rides in the one combined repair with the failing check and i
   const f = fixture({
     repair: true,
     writes: [
-      { path: "seed.txt", content: "changed by the worker\n", attempt: 1 },
-      { path: "seed.txt", content: "baseline\n", attempt: 2 },
+      { path: "seed.txt", content: "changed by the worker\n", turn: 1 },
+      { path: "seed.txt", content: "baseline\n", turn: 2 },
     ],
     taskFiles: [{ name: "a", path: "a.txt" }],
     checkCommand: (_name, path) =>
@@ -572,21 +585,21 @@ test("a divergence rides in the one combined repair with the failing check and i
   await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
   await f.runtime.tick()
   await settleVerification(f.runtime)
-  const repairs = taskEvents(f, planID, task.id, "REPAIR")
+  const repairs = taskEvents(f, planID, task.id, "CHECK_FEEDBACK")
   expect(repairs).toHaveLength(1)
   expect(JSON.stringify(repairs[0])).toContain(
     "Scope divergence: 1 change(s) outside the task's scope",
   )
   const attempts = f.store.attempts(planID)
-  expect(attempts).toHaveLength(2)
+  expect(attempts).toHaveLength(1)
   await f.runtime.tick()
-  const prompt = f.sessions.get(attempts[1]!.session_id)!.messages[0]!.text
+  const prompt = f.sessions.get(attempts[0]!.session_id)!.messages.at(-1)!.text
   expect(prompt).toContain("first-try-fails")
   expect(prompt).toContain(
     "These changes are outside the task's scope: move/remove them or say why they are needed.",
   )
   expect(prompt).toContain("seed.txt (existing file, modified")
-  f.completeWorker(attempts[1]!.session_id)
+  f.completeWorker(attempts[0]!.session_id)
   await settleVerification(f.runtime)
   await drive(f.runtime, 3)
   expect(f.store.plan(planID)!.state).toBe("accepted")
@@ -617,6 +630,22 @@ test("a divergence alone holds for the Architect with the repair unspent and the
   expect(plan.reason).toStartWith("Scope divergence needs a decision")
   expect(plan.reason).toContain("seed must match a.txt")
   expect(plan.reason).toContain("(final message)")
+  const feedback = "Keep the seed file untouched."
+  const result = await f.runtime.command(
+    {
+      requestID: "return-scope",
+      action: "request-changes",
+      planID,
+      taskID: task.id,
+      reason: feedback,
+    },
+    "owner",
+  )
+  expect(result).toMatchObject({ status: "changes-requested", sessionID: session })
+  await f.runtime.tick()
+  const prompt = f.sessions.get(session)!.messages.at(-1)!.text
+  expect(prompt).toContain(feedback)
+  expect(prompt).toContain("seed.txt")
 })
 
 test("a held divergence says no reason given when the worker gave none", async () => {
@@ -635,8 +664,8 @@ test("retained-repair sends a held divergence back through the one repair; it th
     const f = fixture({
       repair: true,
       writes: [
-        { path: "seed.txt", content: "changed\n", attempt: 1 },
-        { path: "seed.txt", content: keeps ? "changed again\n" : "baseline\n", attempt: 2 },
+        { path: "seed.txt", content: "changed\n", turn: 1 },
+        { path: "seed.txt", content: keeps ? "changed again\n" : "baseline\n", turn: 2 },
       ],
       taskFiles: [{ name: "a", path: "a.txt" }],
     })
@@ -661,14 +690,14 @@ test("retained-repair sends a held divergence back through the one repair; it th
     expect(taskEvents(f, planID, task.id, "SCOPE_SENT_BACK")).toHaveLength(1)
     await f.runtime.tick()
     const attempts = f.store.attempts(planID)
-    expect(attempts).toHaveLength(2)
-    const prompt = f.sessions.get(attempts[1]!.session_id)!.messages[0]!.text
+    expect(attempts).toHaveLength(1)
+    const prompt = f.sessions.get(attempts[0]!.session_id)!.messages.at(-1)!.text
     expect(prompt).toContain(
       "These changes are outside the task's scope: move/remove them or say why they are needed.",
     )
     expect(prompt).toContain("seed.txt (existing file, modified")
     expect(prompt).toContain("Architect: Keep the seed file untouched.")
-    f.completeWorker(attempts[1]!.session_id)
+    f.completeWorker(attempts[0]!.session_id)
     await settleVerification(f.runtime)
     await drive(f.runtime, 4)
     const plan = f.store.plan(planID)!
@@ -684,8 +713,8 @@ test("retained-repair sends a held divergence back through the one repair; it th
             planID,
             action: "retained-repair",
             taskID: task.id,
-            attemptID: attempts[1]!.id,
-            artifact: f.store.attempts(planID)[1]!.artifact!,
+            attemptID: attempts[0]!.id,
+            artifact: f.store.attempts(planID)[0]!.artifact!,
             reason: "Again.",
           },
           "owner",

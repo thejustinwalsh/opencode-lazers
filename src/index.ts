@@ -3,6 +3,9 @@ import { registerDispatchCache } from "./runner/dispatch-cache.ts"
 import { registerConfiguredTaskReview } from "./webgpu/review-tool.ts"
 import { registerDecisionTool } from "./planning/decision/tool.ts"
 import { configuredDecisions } from "./planning/decision/configured.ts"
+import { registerResearchCompletion } from "./runner/role-completion-tools.ts"
+import { roleFailureLimit } from "./runner/role-completion.ts"
+import { configuredCompletionJev } from "./runner/completion-jev.ts"
 import { registerAuditTools } from "./audit/tools.ts"
 import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
 import { registerBudget } from "./budget/server.ts"
@@ -17,7 +20,7 @@ import { PlanTasker } from "./planning/tasking.ts"
 import { registerLocalInference } from "./webgpu/server.ts"
 import { registerTaskReads } from "./tasks/rpc.ts"
 import { registerStreams } from "./streams/rpc.ts"
-import { registerPlanningAgents } from "./planning/register.ts"
+import { registerPlanningAgents, PLANNING_COMPLETION_TOOL } from "./planning/register.ts"
 import { registerArchitectAutomation } from "./architect-automation.ts"
 import {
   createPlanningDecisions,
@@ -218,6 +221,8 @@ export default Plugin.define({
         }),
       )
       const decisionModels = configuredDecisions(ctx, repository)
+      const completionJudge = configuredCompletionJev(decisionModels)
+      runtime.setCompletionJevJudge(completionJudge)
       const planningDecisions = createPlanningDecisions(decisionModels, repository, projectID)
       const sessionAgents = core.sessionAgents
       yield* sectionEffect("setup:PackagedAgentRequests", () =>
@@ -322,8 +327,13 @@ export default Plugin.define({
       yield* registerDispatchCache(ctx, runtime.store)
       yield* registerColdDispatch(ctx, runtime.store, runtime.host)
       yield* sectionEffect("setup:Worker", () =>
-        registerWorker(ctx, runtime.store, agentRoutes, runtime.delegatedAgentCapacity, () =>
-          core.wake(),
+        registerWorker(
+          ctx,
+          runtime.store,
+          agentRoutes,
+          runtime.delegatedAgentCapacity,
+          () => core.wake(),
+          (sessionID) => runtime.checkIdleSubmission(sessionID),
         ),
       )
       yield* sectionEffect("setup:PlanningAgents", () => registerPlanningAgents(ctx, agentRoutes))
@@ -335,6 +345,18 @@ export default Plugin.define({
         agentRoutes,
         core.host.messages,
         core.host,
+        {
+          tool: () => PLANNING_COMPLETION_TOOL,
+          failureLimit: (agent) => roleFailureLimit(ctx.options.completionFailureLimits, agent),
+        },
+      )
+      yield* registerResearchCompletion(
+        ctx,
+        repository,
+        runtime.host,
+        core.gambits,
+        planningReviews,
+        completionJudge,
       )
       yield* registerPlanningReviewTicks(planningReviews, repository.projectDirectory)
       yield* sectionEffect("setup:PlanningTools", () =>
@@ -362,7 +384,7 @@ export default Plugin.define({
               submitTask: taskSubmitter(ctx, repository, core.verificationDefaults, () =>
                 core.runtime.fallowGate(),
               ),
-              submitPlan: (input, sessionID) =>
+              submitPlan: (input, sessionID, beforeCommit) =>
                 submitPlanReceipt(
                   core.runtime,
                   async (planID) => {
@@ -375,6 +397,7 @@ export default Plugin.define({
                   },
                   input,
                   sessionID,
+                  beforeCommit,
                 ),
               headCommit: async (sessionID) =>
                 (await core.runtime.creatorPlanWorkspace(sessionID)).observation.head,

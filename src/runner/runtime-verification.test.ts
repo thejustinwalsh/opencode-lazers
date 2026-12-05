@@ -15,7 +15,6 @@ import {
   cleanup,
   drive,
   driveWithTaskSourceLandings,
-  expectNoSkillBody,
   fixture,
   includeArtifact,
   prepareInterruptedCombinedCheck,
@@ -298,7 +297,7 @@ test("stale attempts of blocked plans and accepted nodes stop holding dispatch r
   }
 })
 
-test("reopening verification reruns only the interrupted check", async () => {
+test("reopening the checks phase after its worker disappears reruns only the interrupted check", async () => {
   const invocationDirectory = mkdtempSync(join(tmpdir(), "lazers-check-reuse-"))
   const beforeInvocations = join(invocationDirectory, "before.log")
   const contentInvocations = join(invocationDirectory, "content.log")
@@ -338,6 +337,7 @@ test("reopening verification reruns only the interrupted check", async () => {
   )
   await waitForPath(join(f.root, "check-started"), 3_000)
   await f.runtime.stop()
+  f.sessions.delete(attempt.session_id)
 
   const reopened = reopenRuntime(f, {
     inactivityTimeoutMs: 15_000,
@@ -631,77 +631,32 @@ test("whole-plan cancellation interrupts busy siblings and settles past an unset
   }
 })
 
-test("repair handoffs do not copy legacy skill bodies into a new attempt", async () => {
-  const f = fixture({ fail: true, repair: true, skillSuggestions: ["sqlite — Optional helper"] })
-  await f.runtime.command({ requestID: "run", planID: f.receipt.planID, action: "run" }, "owner")
+test("the first failing check goes to the bound worker before later checks run", async () => {
+  const f = fixture({
+    repair: true,
+    beforeCheck: "echo first-error >&2; exit 3",
+    checkCommand: "exit 7",
+  })
+  const planID = f.receipt.planID
+  await runPlan(f)
   await f.runtime.tick()
-  const first = f.store.attempts(f.receipt.planID)[0]!
+  const first = f.store.attempts(planID)[0]!
   seedLegacySkillBody(f, first)
   await settleVerification(f.runtime)
-  expect(f.store.nodes(f.receipt.planID)[0]!.state).toBe("running")
-  const attempts = f.store.attempts(f.receipt.planID)
-  expect(attempts).toHaveLength(2)
-  expect(attempts[0]!.policy).toContain(skillBodyCanary)
-  expectNoSkillBody(attempts[1]!.policy)
-})
-
-test("a repair attempt is told about every failing check", async () => {
-  const f = fixture({
-    repair: true,
-    beforeCheck: "echo before-out; echo before-err >&2; exit 3",
-    checkCommand: "echo content-out; echo content-err >&2; exit 7",
+  await f.runtime.tick()
+  const [same] = f.store.attempts(planID)
+  expect(same).toMatchObject({
+    id: first.id,
+    session_id: first.session_id,
+    workspace: first.workspace,
   })
-  const planID = f.receipt.planID
-  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
-  await f.runtime.tick()
-  await settleVerification(f.runtime)
-  const repairs = f.store
-    .activity(planID, f.tasks[0]!.id)
-    .filter((event) => event.event === "REPAIR")
-  expect(repairs).toHaveLength(1)
-  expect(JSON.stringify(repairs[0])).toContain(
-    "Verification before exited with code 3; Verification content exited with code 7",
-  )
-  const attempts = f.store.attempts(planID)
-  expect(attempts).toHaveLength(2)
-  await f.runtime.tick()
-  const prompt = f.sessions.get(attempts[1]!.session_id)!.messages[0]!.text
-  expect(prompt).toContain("- before: `echo before-out; echo before-err >&2; exit 3` exit 3")
-  expect(prompt).toContain("stdout:\n```\nbefore-out\n\n```")
-  expect(prompt).toContain("stderr:\n```\nbefore-err\n\n```")
-  expect(prompt).toContain("- content: `echo content-out; echo content-err >&2; exit 7` exit 7")
-  expect(prompt).toContain("stdout:\n```\ncontent-out\n\n```")
-  expect(prompt).toContain("stderr:\n```\ncontent-err\n\n```")
-})
-
-test("a single failing check keeps its unchanged failure reason", async () => {
-  const f = fixture({ fail: true, repair: true })
-  const planID = f.receipt.planID
-  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
-  await f.runtime.tick()
-  await settleVerification(f.runtime)
-  const repairs = f.store
-    .activity(planID, f.tasks[0]!.id)
-    .filter((event) => event.event === "REPAIR")
-  expect(repairs).toHaveLength(1)
-  expect(JSON.stringify(repairs[0])).toContain("Verification content exited with code 7")
-  expect(JSON.stringify(repairs[0])).not.toContain(";")
-})
-
-test("an ordinary failure beside a timeout still holds without repair", async () => {
-  const f = fixture({
-    repair: true,
-    beforeCheck: "exit 3",
-    checkCommand: "sleep 5",
-  })
-  const planID = f.receipt.planID
-  await f.runtime.command({ requestID: "run", planID, action: "run" }, "owner")
-  await f.runtime.tick()
-  await settleVerification(f.runtime)
-  expect(f.store.plan(planID)?.reason).toBe("Verification content timed out")
-  expect(
-    f.store.activity(planID, f.tasks[0]!.id).filter((event) => event.event === "REPAIR"),
-  ).toHaveLength(0)
+  expect(same!.message_id).not.toBe(first.message_id)
+  const prompt = f.sessions
+    .get(first.session_id)!
+    .messages.find((m) => m.id === same!.message_id)!.text
+  expect(prompt).toContain("first-error")
+  expect(prompt).not.toContain(skillBodyCanary)
+  expect(f.store.effects(planID).some((e) => e.kind === "verify:content")).toBe(false)
   expect(f.store.attempts(planID)).toHaveLength(1)
 })
 

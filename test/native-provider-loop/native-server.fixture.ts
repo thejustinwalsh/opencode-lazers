@@ -11,6 +11,7 @@ const NATIVE_VERSION = "2.4.2"
 const NATIVE_ENDPOINT = "http://native-provider-loop.lazers.invalid"
 
 export type NativeServerFixture = {
+  version: string
   root: string
   state: string
   dataDirectory: string
@@ -24,15 +25,22 @@ export type NativeServerLifecycle = {
   restart(): Promise<void>
 }
 
+type NativeServerOptions = {
+  remoteURL?: string
+}
+
 export async function withNativeServer<A>(
   run: (
     client: OpenCodeClient,
     fixture: NativeServerFixture,
     lifecycle: NativeServerLifecycle,
   ) => Promise<A>,
-  beforeRequest?: (request: Request) => Promise<void>,
+  beforeRequest?: (request: Request, forward: () => Promise<Response>) => Promise<void | Response>,
+  project: "checkout" | "sample" = "checkout",
+  fixtureOptions: NativeServerOptions = {},
 ) {
   const repository = resolve(import.meta.dir, "../..")
+  const hostSource = process.env.LAZERS_TEST_NATIVE_SERVER_ROOT
   // Use one host location before the first native read/session. macOS /var is an alias.
   const state = realpathSync(await mkdtemp(join(tmpdir(), "lazers-native-provider-server-")))
   const root = join(state, "project")
@@ -73,20 +81,34 @@ export async function withNativeServer<A>(
       throw new Error(`External network is disabled in native-provider-loop tests: ${url.origin}`)
     if (!handler) throw new Error("Native ServerFetch handler has not started")
     requests.push({ method: request.method, path: `${url.pathname}${url.search}` })
-    if (beforeRequest) await beforeRequest(request)
+    const serve = handler
+    const intercepted = await beforeRequest?.(request, () => serve(request))
+    if (intercepted) return intercepted
     return handler(request)
   }
 
   try {
     await mkdir(configDirectory, { recursive: true })
     await mkdir(homeDirectory, { recursive: true })
-    await $`git clone --shared --quiet ${repository} ${root}`.quiet()
+    if (project === "sample") {
+      await $`git init --quiet --initial-branch=main ${root}`.quiet()
+      await writeFile(join(root, "README.md"), "Native feature sample\n")
+      await $`git -C ${root} add README.md`.quiet()
+      await $`git -C ${root} commit -qm "chore: initialize sample"`.quiet()
+    } else {
+      await $`git clone --shared --quiet ${repository} ${root}`.quiet()
+    }
+    if (fixtureOptions.remoteURL)
+      await $`git -C ${root} remote add origin ${fixtureOptions.remoteURL}`.quiet()
     await mkdir(join(xdgState, "opencode"), { recursive: true })
+    const hostVersion = hostSource
+      ? (await Bun.file(join(hostSource, "packages/server/package.json")).json()).version
+      : NATIVE_VERSION
     await writeFile(
       join(xdgState, "opencode", "service.json"),
       JSON.stringify({
         id: `lazers-native-provider-loop-${process.pid}`,
-        version: NATIVE_VERSION,
+        version: hostVersion,
         url: NATIVE_ENDPOINT,
         pid: process.pid,
       }),
@@ -98,13 +120,17 @@ export async function withNativeServer<A>(
     await assertPluginEntrypoints()
 
     const [{ ServerFetch }, { OpenCode }, { Effect, Exit, Scope }] = await Promise.all([
-      import("@opencode/server/fetch"),
+      hostSource
+        ? (import(join(hostSource, "packages/server/src/fetch.ts")) as Promise<
+            typeof import("@opencode/server/fetch")
+          >)
+        : import("@opencode/server/fetch"),
       import("@opencode/client/promise"),
       import("effect"),
     ])
     let hostScope: import("effect/Scope").Closeable | undefined
     const options = {
-      app: { version: NATIVE_VERSION },
+      app: { version: hostVersion },
       database: { path: databasePath },
       config: {
         directory: resolve(configDirectory),
@@ -125,11 +151,26 @@ export async function withNativeServer<A>(
                 },
               },
             },
+            "lazers-native-decision": {
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: {
+                baseURL: "https://lazers-native-decision.invalid/v1",
+                apiKey: "test",
+              },
+              models: {
+                fixture: {
+                  type: "decision",
+                  package: "@opencode/ai/providers/openai-compatible/decisions",
+                  limit: { context: 1_000_000, output: 32_000 },
+                },
+              },
+            },
           },
           agents: {
             build: { model: "lazers-native-test/fixture" },
             implementor: { model: "lazers-native-test/fixture" },
             auditor: { model: "lazers-native-test/fixture" },
+            verifier: { model: "lazers-native-test/fixture" },
           },
           permissions: [{ action: "*", resource: "*", effect: "allow" }],
           policies: [
@@ -150,7 +191,33 @@ export async function withNativeServer<A>(
       },
       instructions: { claude: false },
       fs: { filewatcher: false, fff: false },
-      fetch: (async () => {
+      fetch: (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        const url = String(input)
+        if (
+          provider.decisionRepliesEnabled &&
+          url.startsWith("https://lazers-native-decision.invalid/")
+        ) {
+          const request = new Request(input, init)
+          const body = (await request.json()) as {
+            questions?: Record<string, unknown>
+          }
+          const answers = Object.fromEntries(
+            Object.keys(body.questions ?? {}).map((key) => [key, { type: "noul", noul: 1 }]),
+          )
+          provider.decisionRequests.push({
+            providerID: "lazers-native-decision",
+            modelID: "fixture",
+            prompt: [],
+          })
+          return new Response(
+            JSON.stringify({
+              model: "fixture",
+              answers,
+              usage: { input_tokens: 1, output_tokens: 1 },
+            }),
+            { headers: { "content-type": "application/json" } },
+          )
+        }
         throw new Error("External network is disabled in native-provider-loop server tests")
       }) as unknown as typeof fetch,
     }
@@ -182,7 +249,7 @@ export async function withNativeServer<A>(
     // Wait for those actual configured agents, not a delay or an explicit session model.
     const inventory = await waitFor(async () => {
       const current = await client.agent.list({ location: { directory: root } })
-      return ["build", "implementor", "auditor"].every((id) => {
+      return ["build", "implementor", "auditor", "verifier"].every((id) => {
         const agent = current.data.find((entry) => entry.id === id)
         return agent?.model?.providerID === "lazers-native-test" && agent.model.id === "fixture"
       })
@@ -194,6 +261,7 @@ export async function withNativeServer<A>(
     result = await run(
       client as OpenCodeClient,
       {
+        version: hostVersion,
         root: resolve(root),
         state: resolve(state),
         dataDirectory: resolve(dataDirectory),

@@ -1,33 +1,55 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { Database } from "bun:sqlite"
-import { realpathSync } from "node:fs"
+import { realpathSync, rmSync } from "node:fs"
 import { withNativeServer } from "./native-server.fixture.ts"
 import { RECEIPT_PATH, WRITE_TOOL, type CapturedRequest } from "./native-host.fixture.ts"
 import {
   assertNativeWorkerBinding,
   codeModeCall,
+  IMPLEMENTATION_TOOL,
+  implementationResult,
   EXECUTE_TOOL,
   nativePlanInput,
   nativeTaskProposal,
   NATIVE_MODEL,
   PLAN_TOOL,
+  readTaskCode,
   resultOf,
   TASK_TOOL,
   waitFor,
 } from "./native-scheduler-support.ts"
 
 const RECEIPT = "written by the scheduled native worker"
+const workerResult = {
+  summary: implementationResult.summary,
+  evidence: implementationResult.evidence,
+  commitMessage: implementationResult.commitMessage,
+  commitPaths: [RECEIPT_PATH],
+  leaveUncommittedPaths: [],
+}
+const workerPacket = {
+  worked: "The requested receipt was written in the assigned worktree.",
+  wentWrong: "The first receipt content failed its declared check.",
+  struggled: "The worker corrected the receipt after the check feedback.",
+  recommendations: "No further implementation work is needed for this candidate.",
+}
 
 test("native LAZERS plan dispatches a bound worker session and verifies its actual terminal result", async () => {
-  await withNativeServer(async (client, fixture) => {
-    const proposal = nativeTaskProposal({
-      idempotencyKey: "native-provider-loop-scheduler",
-      objective: "Write a native-provider-loop receipt from the scheduled worker",
-      file: RECEIPT_PATH,
-      verificationID: "receipt-content",
-      content: RECEIPT,
-    })
+  await withNativeServer(async (client, fixture, lifecycle) => {
+    const proposal = {
+      sessionName: "Fix receipt delivery",
+      ...nativeTaskProposal({
+        idempotencyKey: "native-provider-loop-scheduler",
+        objective: "Write a native-provider-loop receipt from the scheduled worker",
+        file: RECEIPT_PATH,
+        verificationID: "receipt-content",
+        content: RECEIPT,
+      }),
+    }
+    proposal.verification[0]!.command += " || { echo wrong-receipt-content >&2; exit 1; }"
+    proposal.acceptance[0]!.assertion = "The final receipt has the expected content"
+    const finalReply = fixture.provider.deferReply()
     let architectRequests = 0
     const workerRequests = new Map<string, number>()
     const workerRequestRecords: CapturedRequest[] = []
@@ -50,21 +72,24 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             kind: "tool",
             name: EXECUTE_TOOL,
             id: "call-native-submit-plan",
-            input: codeModeCall(
-              PLAN_TOOL,
-              nativePlanInput({
+            input: codeModeCall(PLAN_TOOL, {
+              workerAgent: "auditor",
+              ...nativePlanInput({
                 requestID: "native-provider-loop-plan",
                 title: "Native provider-loop scheduling",
                 objective: "Dispatch and verify the real native worker execution",
                 taskIDs: [taskID],
                 verificationID: "plan-worktree",
               }),
-            ),
+              nodes: [{ taskID, revision: 1, workerAgent: "implementor" }],
+            }),
           }
         }
         return { kind: "text", text: "The plan was admitted to the native scheduler." }
       }
       if (request.agent === "implementor") {
+        const workerTaskID = resultOf(fixture.provider, TASK_TOOL).taskID
+        if (!workerTaskID) throw new Error("The worker request arrived without a durable task ID")
         const count = (workerRequests.get(request.sessionID) ?? 0) + 1
         workerRequests.set(request.sessionID, count)
         workerRequestRecords.push(request)
@@ -74,16 +99,35 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             message: "temporary scripted provider failure",
             retryable: true,
           }
-        if (count === 2)
+        if (count === 2 || count === 3)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,
-            id: "call-scheduled-native-write",
-            input: {
-              code: `return await tools["${WRITE_TOOL}"](${JSON.stringify({ content: RECEIPT })});`,
-            },
+            id: count === 2 ? "call-incomplete-write" : "call-scheduled-native-write",
+            input: readTaskCode(
+              workerTaskID,
+              `const receipt = await tools[${JSON.stringify(WRITE_TOOL)}](${JSON.stringify({ content: count === 2 ? "incorrect receipt" : RECEIPT })}); const result = await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}](${JSON.stringify(workerResult)}); return { task, receipt, result };`,
+            ),
           }
-        if (count === 3) return { kind: "text", text: "The scoped receipt is written." }
+        if (count === 4)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-worker-self-evaluation",
+            input: codeModeCall(IMPLEMENTATION_TOOL, { selfEvaluation: workerPacket }),
+          }
+        if (count === 5) return finalReply.promise
+        if (count === 6)
+          return {
+            kind: "tool",
+            name: EXECUTE_TOOL,
+            id: "call-replacement-native-work",
+            input: readTaskCode(
+              workerTaskID,
+              `return await tools[${JSON.stringify(IMPLEMENTATION_TOOL)}]( ${JSON.stringify(workerResult)} );`,
+            ),
+          }
+        if (count === 7) return { kind: "text", text: "The approved work is ready." }
       }
       return { kind: "text", text: "Unexpected native request; the test must fail." }
     })
@@ -117,8 +161,10 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )?.sessionID,
       "the scheduled native worker model request",
     )
-    await client.experimental.session.wait({ sessionID: worker })
-
+    await waitFor(
+      () => workerRequests.get(worker) === 5 || undefined,
+      "submitted result with native turn still open",
+    )
     const database = new Database(`${fixture.dataDirectory}/tasks.sqlite`, {
       readonly: true,
       strict: true,
@@ -131,6 +177,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       session_id: string
       message_id: string
       workspace: string
+      base_commit: string
       artifact: string | null
       state: string
     }>
@@ -141,7 +188,63 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       receipt: string | null
       payload: string
     }>
+    let handoffs: Array<{
+      input_id: string
+      source_head: string
+      selected_commit: string
+      checked_commit: string | null
+      final_commit: string | null
+      commit_message: string | null
+      selected_paths: string
+      excluded_paths: string
+      checked_workspace: string | null
+    }>
     try {
+      const before = database
+        .query<{ input_id: string; state: string; result: string }, [string]>(
+          "SELECT r.input_id,r.state,r.result FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? AND r.assignment_id=a.message_id",
+        )
+        .get(taskID)!
+      expect(before.state).toBe("submitted")
+      const responses = fixture.provider.toolExecutions
+        .filter((e) => e.tool === IMPLEMENTATION_TOOL && e.sessionID === worker)
+        .map((e) => JSON.parse(JSON.parse(e.content!)[0].text))
+      expect(responses).toEqual([
+        expect.objectContaining({
+          status: "failed",
+          feedback: expect.stringContaining("wrong-receipt-content"),
+        }),
+        expect.objectContaining({ status: expect.stringMatching(/need.*self.*eval/i) }),
+        expect.objectContaining({ status: expect.stringMatching(/passed|complete/) }),
+      ])
+      expect(
+        database
+          .query(
+            "SELECT count(DISTINCT json_extract(payload,'$.inputID')) AS inputs FROM runner_transitions WHERE plan_id=? AND event='SUBMISSION_CHECKS_STARTED'",
+          )
+          .get(planID),
+      ).toEqual({ inputs: 1 })
+
+      expect(JSON.parse(before.result).summary).toBe("Wrote the scoped receipt")
+      expect(database.query("SELECT state FROM runner_nodes WHERE task_id=?").get(taskID)).toEqual({
+        state: "running",
+      })
+      await lifecycle.restart()
+      await client.agent.list({ location: { directory: fixture.root } })
+      expect(
+        database
+          .query("SELECT state FROM runner_task_results WHERE input_id=?")
+          .get(before.input_id),
+      ).toEqual({ state: "submitted" })
+      expect(
+        database
+          .query(
+            "SELECT count(*) AS n FROM runner_effects WHERE kind='verify:receipt-content' AND json_extract(payload,'$.messageID')=?",
+          )
+          .get(before.input_id),
+      ).toEqual({ n: 2 })
+      finalReply.settle({ kind: "text", text: "The scoped receipt is written." })
+      await client.experimental.session.wait({ sessionID: worker })
       plan = await waitFor(
         () => {
           const row = database
@@ -154,9 +257,33 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         "the admitted plan's terminal runtime state",
         30_000,
       )
+      const records = database
+        .query<{ input_id: string; state: string }, [string]>(
+          "SELECT r.input_id,r.state FROM runner_task_results r JOIN runner_attempts a ON a.id=r.attempt_id WHERE a.task_id=? ORDER BY r.rowid",
+        )
+        .all(taskID)
+      expect(records).toEqual([{ input_id: before.input_id, state: "complete" }])
       nodes = database
         .query<{ task_id: string; state: string; reason: string | null }, [string]>(
           "SELECT task_id, state, reason FROM runner_nodes WHERE plan_id=? ORDER BY ordinal",
+        )
+        .all(planID)
+      handoffs = database
+        .query<
+          {
+            input_id: string
+            source_head: string
+            selected_commit: string
+            checked_commit: string | null
+            final_commit: string | null
+            commit_message: string | null
+            selected_paths: string
+            excluded_paths: string
+            checked_workspace: string | null
+          },
+          [string]
+        >(
+          "SELECT input_id,source_head,selected_commit,checked_commit,final_commit,commit_message,selected_paths,excluded_paths,checked_workspace FROM runner_commit_handoffs WHERE attempt_id=(SELECT id FROM runner_attempts WHERE plan_id=? LIMIT 1) ORDER BY rowid",
         )
         .all(planID)
       attempts = database
@@ -167,12 +294,13 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
             session_id: string
             message_id: string
             workspace: string
+            base_commit: string
             artifact: string | null
             state: string
           },
           [string]
         >(
-          "SELECT id, task_id, session_id, message_id, workspace, artifact, state FROM runner_attempts WHERE plan_id=? ORDER BY started_at, number",
+          "SELECT id, task_id, session_id, message_id, workspace, base_commit, artifact, state FROM runner_attempts WHERE plan_id=? ORDER BY started_at, number",
         )
         .all(planID)
       effects = database
@@ -190,6 +318,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         )
         .all(planID)
     } finally {
+      finalReply.settle({ kind: "text", text: "End the turn." })
       database.close()
     }
 
@@ -202,8 +331,34 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       workspace: fixture.provider.toolEffects[0]?.directory,
       state: "accepted",
     })
+    expect(handoffs).toHaveLength(1)
+    const handoff = handoffs.at(-1)
+    if (!handoff) throw new Error("The accepted route has no durable commit handoff")
+    const sourceWorkspace = attempts[0]?.workspace
+    const artifact = attempts[0]?.artifact
+    const checkedCommit = handoff.checked_commit
+    const checkedWorkspace = handoff.checked_workspace
+    if (typeof sourceWorkspace !== "string")
+      throw new Error("The accepted attempt has no workspace")
+    if (typeof artifact !== "string") throw new Error("The accepted attempt has no final commit")
+    if (typeof checkedCommit !== "string") throw new Error("The route has no checked commit")
+    if (typeof checkedWorkspace !== "string") throw new Error("The route has no checked workspace")
+    const selectedPaths = JSON.parse(handoff.selected_paths) as unknown
+    const excludedPaths = JSON.parse(handoff.excluded_paths) as unknown
+    expect(handoff).toMatchObject({
+      source_head: attempts[0]!.base_commit,
+      checked_commit: checkedCommit,
+      final_commit: artifact,
+      commit_message: "feat(test): write the native receipt",
+      checked_workspace: checkedWorkspace,
+    })
+    expect(selectedPaths).toEqual([RECEIPT_PATH])
+    expect(excludedPaths).toEqual([])
+    expect(handoff.checked_workspace).not.toBe(attempts[0]!.workspace)
     await assertNativeWorkerBinding(client, attempts[0]!, owner.projectID)
-    const artifact = attempts[0]?.artifact ?? ""
+    expect((await client.session.get({ sessionID: worker })).title).toMatch(
+      /^🛠️ .+-[0-9]+ · Fix receipt delivery$/,
+    )
     expect(artifact).toMatch(/^[a-f0-9]{40,64}$/)
     expect(effects.some((effect) => effect.attempt_id === attempts[0]?.id)).toBe(true)
     expect(effects).toContainEqual(
@@ -213,18 +368,31 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         state: "completed",
       }),
     )
-    const verification = effects.find((effect) => effect.kind === "verify:receipt-content")
+    const checked = effects.filter((effect) => effect.kind === "verify:receipt-content")
+    expect(checked.map((effect) => JSON.parse(effect.receipt!).check.exitCode)).toEqual([1, 0])
+    const verification = checked.at(-1)
     expect(JSON.parse(verification?.receipt ?? "null")?.check).toMatchObject({
       id: "receipt-content",
       command: proposal.verification[0]!.command,
-      cwd: attempts[0]!.workspace,
-      artifact,
+      cwd: handoff.checked_workspace,
+      artifact: handoff.checked_commit,
       exitCode: 0,
       timedOut: false,
       processCleanup: { state: "settled" },
     })
-    expect(fixture.provider.toolEffects).toHaveLength(1)
-    expect(fixture.provider.toolEffects[0]).toMatchObject({
+    const finalTreeRef = `${String(artifact)}^{tree}`
+    const checkedTreeRef = `${String(checkedCommit)}^{tree}`
+    expect((await $`git -C ${checkedWorkspace} rev-parse HEAD`).text().trim()).toBe(checkedCommit)
+    const [finalTree, checkedTree] = await Promise.all([
+      $`git -C ${fixture.root} rev-parse ${finalTreeRef}`.text(),
+      $`git -C ${fixture.root} rev-parse ${checkedTreeRef}`.text(),
+    ])
+    expect(finalTree.trim()).toBe(checkedTree.trim())
+    expect(
+      (await $`git -C ${fixture.root} show -s --format=%P ${String(artifact)}`.text()).trim(),
+    ).toBe(handoff.source_head)
+    expect(fixture.provider.toolEffects).toHaveLength(2)
+    expect(fixture.provider.toolEffects.at(-1)).toMatchObject({
       sessionID: worker,
       agent: "implementor",
       directory: attempts[0]?.workspace,
@@ -244,15 +412,31 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
           (part) => part.type === "tool" && part.id === "call-scheduled-native-write",
         ),
     )
-    expect(workerToolParts).toHaveLength(1)
-    expect(workerToolParts[0]?.id).toBe("call-scheduled-native-write")
+    const taskReads = fixture.provider.toolExecutions.filter(
+      (execution) => execution.tool === "lz-get-task" && execution.sessionID === worker,
+    )
+    expect(taskReads.length).toBeGreaterThanOrEqual(3)
+    expect(
+      taskReads.every(
+        (execution) =>
+          (execution.content ?? "").includes(taskID) &&
+          (execution.content ?? "").includes("Write a native-provider-loop receipt"),
+      ),
+    ).toBe(true)
+    expect(workerToolParts).toHaveLength(4)
+    expect(workerToolParts.map((p) => p.id)).toEqual(
+      expect.arrayContaining(["call-worker-self-evaluation", "call-replacement-native-work"]),
+    )
     expect(workerToolParts[0]?.state.status).toBe("completed")
     expect(workerToolMessage).toBeDefined()
-    expect(workerRequestRecords).toHaveLength(3)
+    expect(workerRequestRecords).toHaveLength(7)
+    expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain("wrong-receipt-content")
     expect(JSON.stringify(workerRequestRecords[1]?.prompt)).toBe(
       JSON.stringify(workerRequestRecords[0]?.prompt),
     )
-    expect(JSON.stringify(workerRequestRecords[2]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(JSON.stringify(workerRequestRecords[3]?.prompt)).toContain(`receipt written: ${RECEIPT}`)
+    expect(JSON.stringify(workerRequestRecords[5]?.prompt)).toContain(taskID)
+    expect(JSON.stringify(workerRequestRecords[6]?.prompt)).toContain(artifact)
     expect(fixture.provider.retries).toEqual([
       expect.objectContaining({
         sessionID: worker,
@@ -266,7 +450,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       }),
     ])
     const writeExecution = fixture.provider.toolExecutions.find(
-      (execution) => execution.tool === WRITE_TOOL,
+      (execution) => execution.tool === WRITE_TOOL && execution.messageID === workerToolMessage?.id,
     )
     expect(fixture.provider.toolExecutions).toContainEqual(
       expect.objectContaining({
@@ -274,7 +458,7 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
         sessionID: worker,
         agent: "implementor",
         messageID: workerToolMessage?.id,
-        callID: fixture.provider.toolEffects[0]?.callID,
+        callID: fixture.provider.toolEffects.at(-1)?.callID,
         status: "completed",
       }),
     )
@@ -295,10 +479,13 @@ test("native LAZERS plan dispatches a bound worker session and verifies its actu
       (project) => realpathSync(project.canonical) === realpathSync(fixture.root),
     )
     if (!nativeProject) throw new Error("The fixture root has no native OpenCode project record")
-    const workspace = attempts[0]!.workspace
     const nativeWorktrees = await client.worktree.list({ projectID: nativeProject.id })
-    expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: workspace }))
-    const workspaceStatus = await $`git -C ${workspace} status --porcelain`.text()
-    expect(workspaceStatus).toBe("")
+    expect(nativeWorktrees).toContainEqual(expect.objectContaining({ directory: sourceWorkspace }))
+    const workspaceStatus = await $`git -C ${sourceWorkspace} status --porcelain`.text()
+    expect(workspaceStatus).toContain(`?? ${RECEIPT_PATH}`)
+    expect((await $`git -C ${checkedWorkspace} status --porcelain`).text()).toBe("")
+    // The source checkout intentionally retains the selected worker edit; reconcile only this
+    // scenario-owned disposable file after proving the isolated checked workspace is clean.
+    rmSync(`${sourceWorkspace}/${RECEIPT_PATH}`)
   })
 })

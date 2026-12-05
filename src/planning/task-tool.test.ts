@@ -51,16 +51,31 @@ function fixture() {
     verificationTimeoutDefaults(),
   )
   const plans: unknown[] = []
+  const planOwners: string[] = []
+  const headSessions: string[] = []
   const cancelled: string[] = []
+  let beforePlanSubmit: (() => void) | undefined
   const tasker = new PlanTasker({
     store,
     projectID: "proj",
     submitTask,
-    submitPlan: async (input) => {
-      plans.push(PlanSubmissionInput.parse(input))
+    submitPlan: async (input, sessionID, beforeCommit) => {
+      beforePlanSubmit?.()
+      beforePlanSubmit = undefined
+      const plan = PlanSubmissionInput.parse(input)
+      if (
+        plans.some((existing) => (existing as { requestID: string }).requestID === plan.requestID)
+      )
+        return { planID: "11111111-1111-4111-8111-111111111111" }
+      repository.atomic((db) => beforeCommit?.(db, "11111111-1111-4111-8111-111111111111"))
+      plans.push(plan)
+      planOwners.push(sessionID)
       return { planID: "11111111-1111-4111-8111-111111111111" }
     },
-    headCommit: async () => head,
+    headCommit: async (sessionID) => {
+      headSessions.push(sessionID)
+      return head
+    },
     cancelReviews: async (id) => void cancelled.push(id),
     timeoutDefaults: verificationTimeoutDefaults(),
   })
@@ -73,7 +88,7 @@ function fixture() {
     createdAt: 1,
     updatedAt: 1,
   })
-  const append = (tasks: Record<string, unknown>[]) => {
+  const append = (tasks: Record<string, unknown>[], planExtra: Record<string, unknown> = {}) => {
     const body = PlanningBody.parse({
       title: "Plan",
       ask: "ask",
@@ -81,6 +96,7 @@ function fixture() {
         objective: "Plan it",
         verification: [{ id: "all", command: "bun run verify" }],
         acceptance: [{ id: "plan", assertion: "All tasks done.", evidence: [] }],
+        ...planExtra,
       },
       tasks,
     })
@@ -92,8 +108,24 @@ function fixture() {
     { draftID: "plan-link", dependsOn: ["breakdown"], proposal: proposal("Link it.") },
   ]
   const call = (input: object = {}) =>
-    tasker.call(PlanTaskInput.parse({ planningID: PID, ...input }), { sessionID: "arch" })
-  return { store, append, three, call, plans, cancelled, submitTask }
+    tasker.call(PlanTaskInput.parse({ planningID: PID, ...input }))
+  const mutateBeforePlanSubmit = (mutation: () => void) => {
+    beforePlanSubmit = mutation
+  }
+  return {
+    store,
+    repository,
+    append,
+    three,
+    call,
+    plans,
+    planOwners,
+    headSessions,
+    cancelled,
+    mutateBeforePlanSubmit,
+    submitTask,
+    tasker,
+  }
 }
 
 test("three valid drafts become three tasks and one admitted plan, mapped to their references", async () => {
@@ -122,6 +154,42 @@ test("three valid drafts become three tasks and one admitted plan, mapped to the
     "arch",
   )) as { taskID: string }
   expect(replay.taskID).toBe(id("store-schema"))
+})
+
+test("tasking carries one reviewed parent edge into the runtime plan", async () => {
+  const f = fixture()
+  f.append(
+    [
+      { draftID: "parent", proposal: proposal("Land the parent PR.") },
+      {
+        draftID: "child",
+        dependsOn: ["parent"],
+        reviewedParent: "parent",
+        proposal: proposal("Start from the reviewed parent PR.", {
+          writeScope: ["src/planning/y.ts"],
+        }),
+      },
+    ],
+    { workspaceMode: "isolated" },
+  )
+  const result = await f.call()
+  if (result.status !== "tasked") throw new Error(JSON.stringify(result))
+  const plan = f.plans[0] as {
+    dependencies: { prerequisite: string; successor: string; reviewedParent?: boolean }[]
+  }
+  const parent = result.tasks.find((task) => task.draftID === "parent")!.taskID
+  const child = result.tasks.find((task) => task.draftID === "child")!.taskID
+  expect(plan.dependencies).toEqual([
+    { prerequisite: parent, successor: child, reviewedParent: true },
+  ])
+})
+
+test("stored-plan tasking preserves an opt-in draft for target registration", async () => {
+  const f = fixture()
+  f.append(f.three(), { draft: true })
+  const result = await f.call()
+  expect(result.status).toBe("tasked")
+  expect((f.plans[0] as { draft?: boolean }).draft).toBe(true)
 })
 
 test("an open review is cancelled and the plan is tasked from in-review", async () => {
@@ -180,4 +248,70 @@ test("tasking twice returns the same tasks", async () => {
   const two = await f.call()
   expect(two).toEqual(one)
   expect(f.plans).toHaveLength(1)
+})
+
+test("tasking resumes a partial legacy mapping instead of rejecting it", async () => {
+  const f = fixture()
+  f.append(f.three())
+  const first = f.three()[0]!
+  const receipt = (await f.submitTask(
+    { ...(first.proposal as object), idempotencyKey: `planning:${PID}:${first.draftID}:r1` },
+    "arch",
+  )) as { taskID: string; reference: string }
+  f.store.recordTasked({
+    planningId: PID,
+    draftId: first.draftID,
+    revision: 1,
+    taskId: receipt.taskID,
+    reference: receipt.reference,
+    planId: "11111111-1111-4111-8111-111111111111",
+    selfReviewId: null,
+    changedFieldsJson: "[]",
+  })
+
+  const result = await f.call()
+  expect(result.status).toBe("tasked")
+  expect(f.store.tasked(PID)).toHaveLength(3)
+  expect(f.store.planning(PID)!.state).toBe("tasked")
+})
+
+test("authorized tasking keeps downstream ownership bound to the plan", async () => {
+  const f = fixture()
+  f.append(f.three())
+  const result = await f.call()
+  if (result.status !== "tasked") throw new Error(JSON.stringify(result))
+  expect(f.planOwners).toEqual(["arch"])
+  expect(f.headSessions).toEqual(["arch"])
+  expect(
+    result.tasks.every((task) => f.repository.get(task.taskID)?.provenance.sessionID === "arch"),
+  ).toBe(true)
+})
+
+test("concurrent tasking returns one durable receipt", async () => {
+  const f = fixture()
+  f.append(f.three())
+  const results = await Promise.all([f.call(), f.call()])
+  expect(results[0]).toEqual(results[1])
+  expect(f.plans).toHaveLength(1)
+  expect(f.store.planning(PID)!.state).toBe("tasked")
+})
+
+test("tasking does not commit a stale revision", async () => {
+  const f = fixture()
+  f.append(f.three())
+  f.mutateBeforePlanSubmit(() => f.append(f.three()))
+  await expect(f.call()).rejects.toThrow("Plan revision changed while tasking")
+  expect(f.plans).toEqual([])
+  expect(f.store.planning(PID)!.state).toBe("drafted")
+  expect(f.store.tasked(PID)).toEqual([])
+})
+
+test("tasking does not commit after cancellation", async () => {
+  const f = fixture()
+  f.append(f.three())
+  f.mutateBeforePlanSubmit(() => f.store.move(PID, "abandoned"))
+  await expect(f.call()).rejects.toThrow("Plan was abandoned while tasking")
+  expect(f.plans).toEqual([])
+  expect(f.store.planning(PID)!.state).toBe("abandoned")
+  expect(f.store.tasked(PID)).toEqual([])
 })

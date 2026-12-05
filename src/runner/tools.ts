@@ -1,3 +1,4 @@
+import { completionContracts, type CompletionTool } from "./task-completion.ts"
 import type { Plugin } from "@opencode/plugin/effect"
 import { Tool } from "@opencode/schema/tool"
 import { Effect } from "effect"
@@ -15,8 +16,10 @@ import type { TaskRuntime } from "./runtime.ts"
 import { TakeoverInput, WorkerHandoffInput } from "./takeover.ts"
 import {
   IntegrationReviewInput,
+  IntegrationReviewReportInputSchema,
   IntegrationReviewReportSchema,
 } from "./integration-review/contract.ts"
+import type { PlanSubmitCommit } from "./store.ts"
 
 const WorkerCatalogInput = z.strictObject({ agentID: z.string().min(1).max(200).optional() })
 
@@ -26,8 +29,9 @@ export async function submitPlanReceipt(
   onPlanSubmitted: ((planID: string, sessionID: string) => Promise<unknown>) | undefined,
   input: unknown,
   sessionID: string,
+  beforeCommit?: PlanSubmitCommit,
 ): Promise<unknown> {
-  const receipt = await runtime.submitPlan(input, sessionID)
+  const receipt = await runtime.submitPlan(input, sessionID, beforeCommit)
   const planID = (receipt as { planID?: unknown }).planID
   // Best effort: the first worker read captures the map if this does not.
   if (typeof planID === "string") await onPlanSubmitted?.(planID, sessionID).catch(() => undefined)
@@ -50,10 +54,33 @@ export function registerRunnerTools(
     .join("; ")
   return ctx.tool.transform((editor) => {
     for (const definition of [
+      ...Object.entries(completionContracts).map(([name, schema]) => ({
+        name,
+        schema,
+        description:
+          "Submit the work and required evidence. On commit-bound assignments, select dirty paths with commitPaths, identify exclusions with leaveUncommittedPaths and supply a Conventional Commit commitMessage for the selected edits. Follow the response: address a failed check, supply the requested self-evaluation packet, or revise it. End the turn when the tool instructs you to end.",
+        run: (
+          input: unknown,
+          sessionID: string,
+          agent: string,
+          assistantID: string,
+          signal: AbortSignal,
+          callID: string,
+        ) =>
+          runtime.submitTaskResult(
+            name as CompletionTool,
+            input,
+            sessionID,
+            agent,
+            assistantID,
+            signal,
+            callID,
+          ),
+      })),
       {
         name: "lz-submit-plan",
         description:
-          "Persist a versioned task dependency plan referencing existing exact task revisions. `workerModel` is an optional exact user-selected native route; each node may independently choose one optional UI, Systems or Small task/refactoring persona. Use priority for dispatch order (1 is top, 0 is none, larger integers are lower) and afterPlans for integration prerequisites. Overlapping scopes serialize; resolve duplicate candidates with an explicit relation. Submitting admits the plan and the scheduler runs it, with no separate run command; set draft true only to save it without admitting (run it later with lz-plan-command run). Stable requestID is mandatory for safe retries.",
+          "Persist a versioned task dependency plan referencing existing exact task revisions. `workerModel` is an optional exact user-selected native route; each node may independently choose one optional UI, Systems or Small task/refactoring persona. Use priority for dispatch order (1 is top, 0 is none, larger integers are lower) and afterPlans for integration prerequisites. Overlapping scopes serialize in a shared checkout or for the same enrolled integration target; distinct enrolled isolated targets may overlap. Resolve duplicate candidates with an explicit relation. Submitting admits the plan and the scheduler runs its tasks, with no separate run command; set draft true only to save it without admitting (run it later with lz-plan-command run). Stable requestID is mandatory for safe retries.",
         schema: PlanSubmissionInput,
         run: (input: unknown, sessionID: string) =>
           submitPlanReceipt(runtime, onPlanSubmitted, input, sessionID),
@@ -75,9 +102,15 @@ export function registerRunnerTools(
         name: "lz-report-integration-review",
         description:
           "Auditor only, in a managed integration review session: record this round's findings, fixes, check results and final commit. Earlier rounds' findings and fixes stay recorded; report what changed.",
-        schema: IntegrationReviewReportSchema,
-        run: (input: unknown, sessionID: string) =>
-          runtime.integrationReviewReport(input, sessionID),
+        schema: IntegrationReviewReportInputSchema,
+        run: (
+          input: unknown,
+          sessionID: string,
+          _agent: string,
+          assistantID: string,
+          signal: AbortSignal,
+          callID: string,
+        ) => runtime.integrationReviewReport(input, sessionID, assistantID, callID, signal),
       },
       {
         name: "lz-request-handoff",
@@ -148,7 +181,7 @@ export function registerRunnerTools(
             .pipe(
               Effect.flatMap(() =>
                 Effect.tryPromise({
-                  try: async () => {
+                  try: async (signal) => {
                     if (
                       call.agent !== "architect" &&
                       [
@@ -160,7 +193,14 @@ export function registerRunnerTools(
                       ].includes(definition.name)
                     )
                       throw new Error("Plan orchestration is restricted to Architect")
-                    const output = await definition.run(input, call.sessionID)
+                    const output = await definition.run(
+                      input,
+                      call.sessionID,
+                      call.agent,
+                      call.messageID,
+                      signal,
+                      call.id,
+                    )
                     return { content: JSON.stringify(output) }
                   },
                   catch: (error) =>

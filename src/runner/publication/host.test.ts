@@ -1,0 +1,338 @@
+import { execFile } from "node:child_process"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { promisify } from "node:util"
+import { expect, test } from "bun:test"
+import { publishReviewedCommit, type HostCommand, type PublicationInput } from "./host.ts"
+
+const execFileAsync = promisify(execFile)
+
+const commit = "a".repeat(40)
+const input: PublicationInput = {
+  directory: "/repo",
+  remote: "github",
+  repository: "github.com/acme/widget",
+  branch: "feat/widget",
+  baseBranch: "main",
+  reviewedCommit: commit,
+  title: "feat: publish widget",
+  body: "Reviewed candidate",
+}
+
+async function realGit(directory: string, args: string[]) {
+  try {
+    const result = await execFileAsync("git", args, { cwd: directory })
+    return { code: 0, stdout: String(result.stdout).trim(), stderr: String(result.stderr).trim() }
+  } catch (error) {
+    const failure = error as { code?: number; stdout?: string; stderr?: string }
+    return {
+      code: failure.code ?? 1,
+      stdout: failure.stdout?.trim() ?? "",
+      stderr: failure.stderr?.trim() ?? "",
+    }
+  }
+}
+
+function fakeHost(
+  options: {
+    remoteHead?: string
+    list?: unknown[]
+    pushCode?: number
+    createCode?: number
+    createURL?: string
+    fetchURL?: string
+    pushURL?: string
+    ancestor?: boolean
+    branchAncestor?: boolean
+    baseHead?: string
+  } = {},
+) {
+  const calls: string[][] = []
+  let remoteHead = options.remoteHead
+  let list = options.list ?? []
+  const command: HostCommand = async (_directory, executable, args) => {
+    calls.push([executable, ...args])
+    if (executable === "git" && args[0] === "check-ref-format")
+      return { code: 0, stdout: "", stderr: "" }
+    if (executable === "git" && args[0] === "config") return { code: 1, stdout: "", stderr: "" }
+    if (executable === "git" && args[0] === "remote" && args[1] === "get-url")
+      return {
+        code: 0,
+        stdout: args.includes("--push")
+          ? (options.pushURL ?? "git@github.com:acme/widget.git")
+          : (options.fetchURL ?? "https://github.com/acme/widget.git"),
+        stderr: "",
+      }
+    if (executable === "git" && args[0] === "cat-file") return { code: 0, stdout: "", stderr: "" }
+    if (executable === "git" && args[0] === "merge-base") {
+      const branchCheck = args[2] === remoteHead
+      const isAncestor = branchCheck ? options.branchAncestor !== false : options.ancestor !== false
+      return { code: isAncestor ? 0 : 1, stdout: "", stderr: "" }
+    }
+    if (executable === "git" && args[0] === "ls-remote") {
+      const ref = args.at(-1)
+      if (ref === "refs/heads/main") {
+        const base = options.baseHead ?? "c".repeat(40)
+        return { code: 0, stdout: `${base}\t${ref}`, stderr: "" }
+      }
+      return {
+        code: 0,
+        stdout: remoteHead ? `${remoteHead}\trefs/heads/feat/widget` : "",
+        stderr: "",
+      }
+    }
+    if (executable === "git" && args[0] === "push") {
+      if (options.pushCode && options.pushCode !== 0) {
+        remoteHead = commit
+        return { code: options.pushCode, stdout: "", stderr: "connection lost" }
+      }
+      remoteHead = commit
+      list = list.map((item) =>
+        item && typeof item === "object"
+          ? { ...(item as Record<string, unknown>), headRefOid: commit }
+          : item,
+      )
+      return { code: 0, stdout: "", stderr: "" }
+    }
+    if (executable === "gh" && args[0] === "pr" && args[1] === "list")
+      return { code: 0, stdout: JSON.stringify(list), stderr: "" }
+    if (executable === "gh" && args[0] === "pr" && args[1] === "create") {
+      if (options.createCode && options.createCode !== 0) {
+        if (!options.createURL) list = [pullRequest()]
+        return { code: options.createCode, stdout: options.createURL ?? "", stderr: "request lost" }
+      }
+      list = [{ ...pullRequest(), url: options.createURL ?? pullRequest().url }]
+      return { code: 0, stdout: options.createURL ?? pullRequest().url, stderr: "" }
+    }
+    if (executable === "gh" && args[0] === "pr" && args[1] === "view")
+      return { code: 0, stdout: JSON.stringify(list[0] ?? pullRequest()), stderr: "" }
+    return { code: 127, stdout: "", stderr: "unexpected command" }
+  }
+  return { command, calls }
+}
+
+function pullRequest(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "PR_kwDO123",
+    number: 12,
+    url: "https://github.com/acme/widget/pull/12",
+    title: "feat: publish widget",
+    state: "OPEN",
+    isDraft: true,
+    isCrossRepository: false,
+    baseRefName: "main",
+    headRefName: "feat/widget",
+    headRefOid: commit,
+    headRepository: { nameWithOwner: "acme/widget" },
+    ...overrides,
+  }
+}
+
+test("publishes the reviewed OID without force and creates a draft PR", async () => {
+  const fake = fakeHost()
+  const result = await publishReviewedCommit(input, fake.command)
+  expect(result.pullRequest).toMatchObject({ number: 12, headRefOid: commit, isDraft: true })
+  const push = fake.calls.find((call) => call[0] === "git" && call[1] === "push")
+  expect(push).toEqual([
+    "git",
+    "push",
+    "--no-follow-tags",
+    "--recurse-submodules=no",
+    "--",
+    "git@github.com:acme/widget.git",
+    `${commit}:refs/heads/feat/widget`,
+  ])
+  expect(push).not.toContain("--force")
+})
+
+test("does not invoke host tools after publication abort", async () => {
+  const fake = fakeHost()
+  await expect(publishReviewedCommit(input, fake.command, AbortSignal.abort())).rejects.toThrow(
+    "Publication aborted",
+  )
+  expect(fake.calls).toHaveLength(0)
+})
+
+test("reconciles a lost push acknowledgement from the remote head", async () => {
+  const fake = fakeHost({ pushCode: 1, remoteHead: "b".repeat(40) })
+  const result = await publishReviewedCommit(input, fake.command)
+  expect(result.remoteHead).toBe(commit)
+  expect(result.pushAcknowledged).toBe(false)
+})
+
+test("accepts a reviewed remote head after a previous-head acknowledgement loss", async () => {
+  const fake = fakeHost({ remoteHead: commit })
+  const result = await publishReviewedCommit(
+    { ...input, expectedRemoteHead: "b".repeat(40) },
+    fake.command,
+  )
+  expect(result.remoteHead).toBe(commit)
+  expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
+})
+
+test("refuses a remote branch that moved after review", async () => {
+  const fake = fakeHost({ branchAncestor: false, remoteHead: "b".repeat(40) })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow("remote branch moved")
+  expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
+})
+
+test("refuses divergent fetch and push repositories", async () => {
+  const fake = fakeHost({ pushURL: "git@github.com:other/widget.git" })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow(
+    "fetch and push repositories differ",
+  )
+})
+
+test("rejects an existing PR whose head is not the reviewed commit", async () => {
+  const fake = fakeHost({ list: [pullRequest({ headRefOid: "b".repeat(40) })] })
+  await expect(
+    publishReviewedCommit({ ...input, expectedRemoteHead: commit }, fake.command),
+  ).rejects.toThrow("different head")
+})
+
+test("recovers a lost PR creation acknowledgement by looking it up", async () => {
+  const fake = fakeHost({ createCode: 1, createURL: "https://github.com/acme/widget/pull/12" })
+  const result = await publishReviewedCommit(input, fake.command)
+  expect(result.pullRequest.url).toBe("https://github.com/acme/widget/pull/12")
+})
+
+test("recovers when PR creation returns no acknowledgement or URL", async () => {
+  const fake = fakeHost({ createCode: 1 })
+  const result = await publishReviewedCommit(input, fake.command)
+  expect(result.pullRequest.number).toBe(12)
+})
+
+test("rejects a pull request from a fork with the same branch name", async () => {
+  const fake = fakeHost({
+    list: [pullRequest({ headRepository: { nameWithOwner: "fork/widget" } })],
+  })
+  await expect(
+    publishReviewedCommit({ ...input, expectedRemoteHead: commit }, fake.command),
+  ).rejects.toThrow("not from the recorded repository")
+})
+
+test("holds a pull request that targets a different base", async () => {
+  const fake = fakeHost({ list: [pullRequest({ baseRefName: "release" })] })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow("different base")
+  expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
+})
+
+test("holds a closed or merged pull request instead of creating another", async () => {
+  const fake = fakeHost({ list: [pullRequest({ state: "MERGED" })] })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow("must be dispositioned")
+  expect(
+    fake.calls.some((call) => call[0] === "gh" && call[1] === "pr" && call[2] === "create"),
+  ).toBe(false)
+})
+
+test("holds a reviewed commit when the target base is no longer contained", async () => {
+  const fake = fakeHost({ ancestor: false })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow(
+    "Refresh the target base",
+  )
+  expect(fake.calls.some((call) => call[0] === "git" && call[1] === "push")).toBe(false)
+})
+
+test("requires a same-repository head identity", async () => {
+  const fake = fakeHost({ list: [pullRequest({ isCrossRepository: undefined })] })
+  await expect(publishReviewedCommit(input, fake.command)).rejects.toThrow(
+    "not from the recorded repository",
+  )
+})
+
+test("updates and re-reads a bound pull request after an ancestor push", async () => {
+  const old = "b".repeat(40)
+  const pull = pullRequest({ headRefOid: old })
+  const fake = fakeHost({ list: [pull], remoteHead: old })
+  const result = await publishReviewedCommit(
+    {
+      ...input,
+      expectedRemoteHead: old,
+      boundPullRequest: {
+        id: "PR_kwDO123",
+        number: 12,
+        url: "https://github.com/acme/widget/pull/12",
+      },
+    },
+    fake.command,
+  )
+  expect(result.pullRequest.headRefOid).toBe(commit)
+})
+
+test("publishes through a real local bare Git remote with fake GitHub", async () => {
+  const root = await mkdtemp(join(tmpdir(), "lazers-host-test-"))
+  const checkout = join(root, "checkout")
+  const bare = join(root, "remote.git")
+  await mkdir(checkout)
+  let pull: Record<string, unknown> | undefined
+  try {
+    await realGit(root, ["init", "--bare", bare])
+    await realGit(checkout, ["init", "-b", "main"])
+    await realGit(checkout, ["config", "user.name", "Test"])
+    await realGit(checkout, ["config", "user.email", "test@example.invalid"])
+    await writeFile(join(checkout, "README.md"), "base\n")
+    await realGit(checkout, ["add", "README.md"])
+    await realGit(checkout, ["commit", "-m", "chore: base"])
+    const base = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+    await realGit(checkout, ["checkout", "-b", "feat/widget"])
+    await writeFile(join(checkout, "README.md"), "reviewed\n")
+    await realGit(checkout, ["commit", "-am", "feat: widget"])
+    const reviewed = (await realGit(checkout, ["rev-parse", "HEAD"])).stdout
+    await realGit(checkout, ["remote", "add", "github", "https://github.com/acme/widget.git"])
+    await realGit(checkout, [
+      "remote",
+      "set-url",
+      "--push",
+      "github",
+      "https://github.com/acme/widget.git",
+    ])
+    await realGit(checkout, ["push", bare, `${base}:refs/heads/main`])
+    const command: HostCommand = async (directory, executable, args) => {
+      if (executable === "gh") {
+        if (args[0] === "pr" && args[1] === "list")
+          return { code: 0, stdout: JSON.stringify(pull ? [pull] : []), stderr: "" }
+        if (args[0] === "pr" && args[1] === "create") {
+          pull = {
+            id: "PR_kwDO123",
+            number: 12,
+            url: "https://github.com/acme/widget/pull/12",
+            title: "feat: widget",
+            state: "OPEN",
+            isDraft: true,
+            isCrossRepository: false,
+            baseRefName: "main",
+            headRefName: "feat/widget",
+            headRefOid: reviewed,
+            headRepository: { nameWithOwner: "acme/widget" },
+          }
+          return { code: 0, stdout: String(pull.url), stderr: "" }
+        }
+        if (args[0] === "pr" && args[1] === "view")
+          return { code: 0, stdout: JSON.stringify(pull), stderr: "" }
+      }
+      if (executable !== "git") return { code: 127, stdout: "", stderr: "unexpected executable" }
+      const rewritten = [...args]
+      if (args[0] === "ls-remote") rewritten[2] = bare
+      if (args[0] === "push") {
+        const separator = rewritten.indexOf("--")
+        rewritten[separator + 1] = bare
+      }
+      return realGit(directory, rewritten)
+    }
+    const result = await publishReviewedCommit(
+      {
+        ...input,
+        directory: checkout,
+        reviewedCommit: reviewed,
+      },
+      command,
+    )
+    expect(result.pullRequest.headRefOid).toBe(reviewed)
+    expect(
+      (await realGit(checkout, ["ls-remote", bare, "refs/heads/feat/widget"])).stdout,
+    ).toContain(reviewed)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -22,6 +22,7 @@ import { TaskRepository } from "../storage.ts"
 import { fakeTools } from "../../test/fixtures/profile/toolchain.ts"
 import { registerProfileTools } from "./profile-tools.ts"
 import { activeProfile, profileRevisions } from "./profile-store.ts"
+import type { HostCapabilities } from "./host-capability.ts"
 
 type Registered = Parameters<ToolEditor["add"]>[0]
 const cleanups: (() => void)[] = []
@@ -34,7 +35,12 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
 })
 
-async function setup(options: { register?: boolean } = {}) {
+async function setup(
+  options: {
+    register?: boolean
+    hostCapabilities?: (directory: string, remote?: string) => Promise<HostCapabilities>
+  } = {},
+) {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), "lazers-profile-tools-")))
   const root = join(parent, "project")
   mkdirSync(join(root, "src"), { recursive: true })
@@ -72,6 +78,7 @@ async function setup(options: { register?: boolean } = {}) {
     Effect.scoped(
       registerProfileTools(ctx, repository, {
         dataDirectory: join(parent, "data"),
+        ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
         workspace: {
           async create({ base, name }) {
             const target = join(`${root}.worktrees`, name)
@@ -159,6 +166,33 @@ test("show on a fresh project lists the derived source and the hardened installs
   expect(out.hardenedInstalls.cargo).toBe("cargo fetch --locked")
   expect(out.fallowConfig).toEqual({ repositoryFile: false, stored: false })
   expect(f.actions).toContain("lz-project-profile")
+})
+
+test("doctor uses the selected remote and returns host capabilities through the public tool", async () => {
+  const calls: Array<{ directory: string; remote?: string }> = []
+  const doctor: HostCapabilities = {
+    remote: "upstream",
+    remotePush: "github.com/owner/repo",
+    repository: "github.com/owner/repo",
+    git: { status: "ready", detail: "git", checked: true },
+    gh: { status: "ready", detail: "gh", checked: true },
+    authentication: { status: "ready", detail: "authenticated", checked: true },
+    repositoryRead: { status: "ready", detail: "readable", checked: true },
+    repositoryWrite: { status: "ready", detail: "writable", checked: true },
+    stack: { status: "ready", detail: "gh stack", checked: true },
+    localOnly: false,
+    retryable: false,
+  }
+  const f = await setup({
+    hostCapabilities: async (directory, remote) => {
+      calls.push({ directory, remote })
+      return doctor
+    },
+  })
+  const result = await f.invoke({ mode: "doctor", remote: "upstream" })
+  expect(result.host.remote).toBe("upstream")
+  expect(result.host.repositoryRead.status).toBe("ready")
+  expect(calls[0]?.remote).toBe("upstream")
 })
 
 test("an unregistered project is refused", async () => {

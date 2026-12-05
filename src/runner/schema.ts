@@ -113,6 +113,9 @@ const StrictPlanInput = z
         z.strictObject({
           taskID: z.uuid(),
           revision: z.literal(1),
+          workerAgent: WorkerAgent.optional().describe(
+            "Native agent for this task. Overrides the plan workerAgent.",
+          ),
           persona: TaskPersonaSchema.optional().describe(
             "Optional model-independent worker guidance for this task.",
           ),
@@ -120,7 +123,15 @@ const StrictPlanInput = z
       )
       .min(1)
       .max(100),
-    dependencies: z.array(z.strictObject({ prerequisite: z.uuid(), successor: z.uuid() })).max(500),
+    dependencies: z
+      .array(
+        z.strictObject({
+          prerequisite: z.uuid(),
+          successor: z.uuid(),
+          reviewedParent: z.boolean().optional(),
+        }),
+      )
+      .max(500),
     integrationOrder: z.array(z.uuid()).min(1).max(100),
     verification: TaskProposalSchema.shape.verification,
     acceptance: TaskProposalSchema.shape.acceptance,
@@ -147,11 +158,22 @@ const StrictPlanInput = z
       plan.integrationOrder.some((id) => !ids.has(id))
     )
       fail("integrationOrder", "List each node once in deterministic topological order")
+    const reviewedChildren = new Set<string>()
     const edges = new Set<string>()
     for (const edge of plan.dependencies) {
       const key = `${edge.prerequisite}:${edge.successor}`
       if (edges.has(key)) fail("dependencies", "Duplicate dependency")
       edges.add(key)
+      if (edge.reviewedParent) {
+        if (reviewedChildren.has(edge.successor))
+          fail("dependencies", "A stacked PR has one immediate parent branch")
+        if (plan.workspaceMode !== "isolated")
+          fail(
+            "workspaceMode",
+            "Use isolated worktrees to start stacked work from its reviewed parent commit",
+          )
+        reviewedChildren.add(edge.successor)
+      }
       if (!ids.has(edge.prerequisite) || !ids.has(edge.successor))
         fail("dependencies", "Missing dependency node")
       if (
@@ -211,6 +233,10 @@ type IntegrationCommandFields = {
   targetBaseBranch?: string
   targetBaseRevision?: string
   targetTaskIDs?: string[]
+  targetRemote?: string
+  landingTaskID?: string
+  mergePolicy?: "manual" | "auto"
+  stackPolicy?: "independent" | "together"
   targetPullRequest?: unknown
   reconcileTargetHead?: boolean
   batchTaskIDs?: string[]
@@ -232,11 +258,20 @@ const INTEGRATION_TARGET_REQUIRED_FIELDS = [
 ] as const
 
 function targetReconciliationIssues(input: IntegrationCommandFields): CommandValidationIssue[] {
-  return input.reconcileTargetHead && input.targetPullRequest !== undefined
+  if (!input.reconcileTargetHead) return []
+  const fields = [
+    ["targetPullRequest", input.targetPullRequest],
+    ["targetRemote", input.targetRemote],
+    ["landingTaskID", input.landingTaskID],
+    ["mergePolicy", input.mergePolicy],
+    ["stackPolicy", input.stackPolicy],
+  ] as const
+  const field = fields.find(([, value]) => value !== undefined)
+  return field
     ? [
         {
-          path: ["targetPullRequest"],
-          message: "Target reconciliation preserves the existing PR association",
+          path: [field[0]],
+          message: "Target reconciliation preserves the existing target identity",
         },
       ]
     : []
@@ -247,6 +282,10 @@ function hasTargetMetadata(input: IntegrationCommandFields): boolean {
     input.targetBaseBranch,
     input.targetBaseRevision,
     input.targetTaskIDs,
+    input.targetRemote,
+    input.landingTaskID,
+    input.mergePolicy,
+    input.stackPolicy,
     input.targetPullRequest,
     input.reconcileTargetHead,
   ].some((value) => value !== undefined)
@@ -370,6 +409,7 @@ export const planCommandRequiredFields = {
     "artifact",
     "reason",
   ],
+  "request-changes": ["taskID", "reason"],
   "retained-repair": ["taskID", "attemptID", "artifact", "reason"],
   "settle-startup": ["taskID", "attemptID", "reason"],
   "takeover-submit": ["taskID", "reason"],
@@ -400,13 +440,14 @@ export const CommandInput = z
         "amend-scope",
         "adopt-descendant",
         "settle-startup",
+        "request-changes",
         "retained-repair",
         "verify-retained",
         "takeover-submit",
         "change-model",
       ])
       .describe(
-        "Plan controls include schedule/run/cancel and pause/unpause. Pause stops new dispatch while active workers finish; resumeAfterPlans optionally unpauses after integration. Use integration-target before landing to bind selected tasks to an existing local branch created or inspected through configured repository tooling, its reviewed base, exact observed head and optional external PR metadata; integrated records reviewed target ranges without switching checkouts or merging into the default branch. For a reviewed branch rewrite, integration-target with reconcileTargetHead=true explicitly acknowledges the new head against the prior observation without claiming the intervening range was integrated. Cancellation is an intentional stop, not temporary coordination. Other controls include audit/reconcile, evidence, and reviewed integration. A held cleanup retries by itself when its observed facts change; it never forces removal. resume continues the exact retained terminal worker; it also narrowly recovers the original cancelled retained-repair attempt only when durable/native evidence proves the runtime's unprompted repair-fence failure. Supply exact taskID and attemptID; resume does not silently override intentional cancellation or unrelated holds; resolve the reason and choose explicit resume/retry, reconciliation or replanning as appropriate. Without taskID, resume re-runs the combined check of a blocked, unaccepted plan on its current candidate; it never prompts accepted workers. verify-retained binds projectID, planRevision, taskID/taskRevision, latest attemptID and exact artifact; it verifies that commit in a temporary worktree with the task's ordinary checks, without an implementation turn, and records pass or fail. Run it again after a failure; combined acceptance is the ordinary combined check. takeover-submit (taskID, reason) sends a task you took over with lz-request-handoff, as committed in its workspace, to the ordinary verification. See each field description for the narrow retained-repair, descendant-adoption and startup-settlement bindings.",
+        "Use request-changes with taskID and reason to return accepted work or a verified scope divergence to its bound worker. Include the finding when a combined check failed. Plan controls include schedule/run/cancel and pause/unpause. Pause stops new dispatch while active workers finish; resumeAfterPlans optionally unpauses after integration. Use integration-target before landing to bind selected tasks to an existing local branch created or inspected through configured repository tooling, its reviewed base, exact observed head and optional external PR metadata; integrated records reviewed target ranges without switching checkouts or merging into the default branch. For a reviewed branch rewrite, integration-target with reconcileTargetHead=true explicitly acknowledges the new head against the prior observation without claiming the intervening range was integrated. Cancellation is an intentional stop, not temporary coordination. Other controls include audit/reconcile, evidence, and reviewed integration. A held cleanup retries by itself when its observed facts change; it never forces removal. resume continues the exact retained terminal worker; it also narrowly recovers the original cancelled retained-repair attempt only when durable/native evidence proves the runtime's unprompted repair-fence failure. Supply exact taskID and attemptID; resume does not silently override intentional cancellation or unrelated holds; resolve the reason and choose explicit resume/retry, reconciliation or replanning as appropriate. Without taskID, resume re-runs the combined check of a blocked, unaccepted plan on its current candidate; it never prompts accepted workers. verify-retained binds projectID, planRevision, taskID/taskRevision, latest attemptID and exact artifact; it verifies that commit in a temporary worktree with the task's ordinary checks, without an implementation turn, and records pass or fail. Run it again after a failure; combined acceptance is the ordinary combined check. takeover-submit (taskID, reason) sends a task you took over with lz-request-handoff, as committed in its workspace, to the ordinary verification. See each field description for the narrow retained-repair, descendant-adoption and startup-settlement bindings.",
       ),
     reason: z
       .string()
@@ -523,6 +564,18 @@ export const CommandInput = z
       .refine((taskIDs) => new Set(taskIDs).size === taskIDs.length)
       .optional()
       .describe("Selected same-project tasks bound to one shared integration target."),
+    targetRemote: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Named Git remote whose push repository owns the PR target."),
+    landingTaskID: z
+      .uuid()
+      .optional()
+      .describe("The one selected task that owns delivery for this integration target."),
+    mergePolicy: z.enum(["manual", "auto"]).optional(),
+    stackPolicy: z.enum(["independent", "together"]).optional(),
     reconcileTargetHead: z
       .boolean()
       .optional()

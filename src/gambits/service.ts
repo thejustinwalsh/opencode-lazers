@@ -5,7 +5,7 @@ import type { PackageInventory } from "./inventory.ts"
 import type { DelegatedAgentCapacity } from "../runner/delegated-agent-capacity.ts"
 import type { ModelPolicy } from "../runner/schema.ts"
 import type { TaskRepository } from "../storage.ts"
-import { candidatePayload, parseBuilderResult } from "./candidate.ts"
+import { candidatePayload, parseBuilderResult, type ParsedBuilderResult } from "./candidate.ts"
 import { scanPackageUsage } from "./inventory.ts"
 import type { GambitHost, GambitReply, GambitSessionObservation } from "./host.ts"
 import { GambitStore } from "./store.ts"
@@ -24,6 +24,15 @@ import { recordRegression } from "./evaluation/regression.ts"
 import { builderEffectRejected } from "./failure.ts"
 import { gambitBuilderPrompt } from "./builder-prompt.ts"
 import type { ManagedUsageIndexReader } from "../models/managed-usage-valuation.ts"
+import type { Database } from "bun:sqlite"
+import type { CompletionInvocation } from "../runner/completion-replay.ts"
+import type { CompletionJevJudge } from "../runner/completion-jev.ts"
+import {
+  openRoleCompletion,
+  readRoleCompletion,
+  rebindRoleCompletion,
+  submitRoleCompletion,
+} from "../runner/role-completion.ts"
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const sessionID = () => `ses_${randomUUID()}`
@@ -51,6 +60,8 @@ export type GambitServiceDeps = {
   wake(): void
   now?: () => number
   readEconomicPrices?: ManagedUsageIndexReader
+  /** Frozen into the native completion assignment at admission. */
+  completionFailureLimit?: number
 }
 
 type Parent = Extract<GambitSessionObservation, { found: true }>
@@ -61,6 +72,7 @@ type SavedBuilderResults = {
   selections: number
   candidates: number
 }
+type RoleCompletionRoute = NonNullable<ReturnType<typeof readRoleCompletion>>
 
 const safeError = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).slice(0, 1000)
@@ -71,6 +83,17 @@ function routeIsExact(route: ModelPolicy | null): route is ModelPolicy {
 
 function packageCount(inventory: Awaited<ReturnType<typeof scanPackageUsage>>) {
   return inventory.packages.filter((entry) => entry.versionStatus === "resolved").length
+}
+
+function isParsedBuilderResult(value: unknown): value is ParsedBuilderResult {
+  if (!value || typeof value !== "object") return false
+  const result = value as Partial<ParsedBuilderResult>
+  return (
+    typeof result.validJson === "boolean" &&
+    Array.isArray(result.invalid) &&
+    Array.isArray(result.selections) &&
+    Array.isArray(result.candidates)
+  )
 }
 
 export class GambitService {
@@ -89,6 +112,69 @@ export class GambitService {
 
   private projectKey() {
     return this.deps.projectKey
+  }
+
+  private async openCompletion(run: GambitRun) {
+    if (!run.completionEnabled) return
+    this.deps.repository.atomic((db) =>
+      openRoleCompletion(db, {
+        operationID: run.id,
+        sessionID: run.sessionID,
+        inputID: run.messageID,
+        role: "gambitBuilder",
+        failureLimit: this.deps.completionFailureLimit,
+      }),
+    )
+  }
+
+  private completionRoute(run: GambitRun) {
+    if (!run.completionEnabled) return undefined
+    return this.deps.repository.read((db) => readRoleCompletion(db, run.id))
+  }
+
+  private validateCompletionWork(run: GambitRun, work: unknown) {
+    const inventory = this.store.inventory(run.inventoryID)
+    if (!inventory) return { error: "The Gambit inventory is unavailable." }
+    const text = typeof work === "string" ? work : JSON.stringify(work)
+    if (!text) return { error: "Builder completion payload is empty" }
+    const parsed = parseBuilderResult(text, inventory.inventory)
+    if (!parsed.validJson || parsed.invalid.length)
+      return { error: parsed.invalid.join("; ") || "Builder payload is invalid" }
+    return { data: parsed }
+  }
+
+  /** Native tool registration delegates here so the chart remains runtime-owned. */
+  async submitCompletion(input: {
+    key: CompletionInvocation
+    sessionID: string
+    submission: { work?: unknown; selfEvaluation?: unknown }
+    judge: CompletionJevJudge
+    currentInput?: () => Promise<string | undefined>
+    signal?: AbortSignal
+  }) {
+    const run = this.store.run(input.key.operationID)
+    if (!run || !run.completionEnabled) throw new Error("Gambit completion is not enabled")
+    return submitRoleCompletion({
+      repository: this.deps.repository,
+      key: input.key,
+      sessionID: input.sessionID,
+      role: "gambitBuilder",
+      submission: input.submission,
+      validate: (work) => this.validateCompletionWork(run, work),
+      judge: input.judge,
+      currentInput: input.currentInput,
+      active: (db: Database) => {
+        const current = db
+          .query<{ session_id: string; state: GambitRunState }, [string]>(
+            "SELECT session_id,state FROM gambit_builder_runs WHERE id=?",
+          )
+          .get(run.id)
+        return (
+          current?.session_id === input.sessionID && ["creating", "running"].includes(current.state)
+        )
+      },
+      signal: input.signal,
+    })
   }
 
   private async parent(sessionID: string): Promise<Parent | undefined> {
@@ -153,6 +239,7 @@ export class GambitService {
           purpose === "review"
             ? gambitBuilderPrompt(inventory.inventory, JSON.stringify(input)).hash
             : inputHash,
+        completionEnabled: this.deps.completionFailureLimit !== undefined,
         at: this.now(),
         inventorySpan,
       })
@@ -162,10 +249,14 @@ export class GambitService {
   }
 
   private promptFor(run: GambitRun, inventory: PackageInventory) {
-    return gambitBuilderPrompt(
+    const brief = gambitBuilderPrompt(
       inventory,
       run.purpose === "review" ? savedReviewInput(this.deps.repository, run.id) : undefined,
     )
+    const delivery = run.completionEnabled
+      ? "Call lz-complete-gambit-builder with your research result in work. Submit selfEvaluation in a separate call when requested. Follow feedback until the tool tells you to end this turn."
+      : "Return the research result as one JSON object in your final message."
+    return { ...brief, text: brief.text + "\n\n" + delivery }
   }
 
   private scheduleInitialization(parent: Parent, projectKey: string) {
@@ -362,7 +453,11 @@ export class GambitService {
     const latest = this.store.latestRun(projectKey)
     const route = await this.deps.configuredRoute().catch(() => null)
     const inventorySummary: Omit<PackageInventory, "repositoryMap"> | null = inventory
-      ? (({ repositoryMap: _repositoryMap, ...summary }) => summary)(inventory.inventory)
+      ? (({ repositoryMap: _repositoryMap, executionSpan: _executionSpan, ...summary }) => summary)(
+          inventory.inventory as PackageInventory & {
+            executionSpan?: { startedAt: number; endedAt: number }
+          },
+        )
       : null
     return {
       projectKey,
@@ -460,6 +555,19 @@ export class GambitService {
       this.tickPromise = undefined
     })
     return this.tickPromise
+  }
+
+  /**
+   * Reconcile one native Builder after its input becomes idle. The lookup is
+   * project-scoped and the session must be the durable run binding, so an idle
+   * event from another Builder cannot wake or advance this run.
+   */
+  async checkIdleSubmission(sessionID: string): Promise<boolean> {
+    const run = this.store.openRun(await this.projectKey())
+    if (!run || run.sessionID !== sessionID) return false
+    if (run.state !== "running" && run.state !== "cancelling") return false
+    await this.advanceOpenRun(run)
+    return true
   }
 
   /** Retire the local coordinator, not the durable native run a replacement core will resume. */
@@ -835,6 +943,7 @@ export class GambitService {
     inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
   ) {
     if (!this.launchable(run)) return
+    await this.openCompletion(run)
     const prompt = this.promptFor(run, inventory.inventory)
     await this.deps.host.prompt({
       sessionID: run.sessionID,
@@ -856,8 +965,9 @@ export class GambitService {
   }
 
   private async observeRun(run: GambitRun) {
-    if (run.state === "cancelling" && !(await this.deps.host.stop(run.sessionID, run.messageID)))
-      return
+    if (run.state === "cancelling") {
+      if (!(await this.deps.host.stop(run.sessionID, run.messageID))) return
+    }
     const observation = await this.deps.host.observe(run.sessionID, run.messageID)
     if (!observation.found) {
       if (run.state === "cancelling") return this.settleRun(run, observation, "interrupted")
@@ -873,6 +983,7 @@ export class GambitService {
       )
     if (run.state === "cancelling") return this.settleRun(run, observation, "interrupted")
     if (observation.inputState === "missing") {
+      await this.openCompletion(run)
       await this.deps.host.prompt({
         sessionID: run.sessionID,
         messageID: run.messageID,
@@ -881,7 +992,59 @@ export class GambitService {
       return
     }
     if (observation.inputState !== "settled") return
-    await this.settleRun(run, observation, observation.outcome)
+    const completion = this.completionRoute(run)
+    if (completion && completion.inputID !== run.messageID)
+      return this.failRun(run, "The Gambit completion input does not match the native input.")
+    if (completion && observation.outcome && observation.outcome !== "succeeded")
+      return this.settleRun(run, observation, observation.outcome, completion)
+    if (completion && !["passed", "failed"].includes(completion.routeState))
+      return this.remindCompletion(run, inventory, completion)
+    await this.settleRun(run, observation, observation.outcome, completion)
+  }
+
+  /** A native turn can settle without calling the end tool. Rebind one fresh input on the same session. */
+  private async remindCompletion(
+    run: GambitRun,
+    inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
+    route: RoleCompletionRoute,
+  ) {
+    if (route.reminderCount >= 1)
+      return this.failRun(run, "Gambit Builder ended before completion after one reminder.")
+    const nextInputID = messageID()
+    const rebound = this.deps.repository.atomic((db) => {
+      const current = db
+        .query<{ state: GambitRunState; session_id: string; message_id: string }, [string]>(
+          "SELECT state,session_id,message_id FROM gambit_builder_runs WHERE id=?",
+        )
+        .get(run.id)
+      if (
+        !current ||
+        current.session_id !== run.sessionID ||
+        current.message_id !== route.inputID ||
+        (current.state !== "running" && current.state !== "creating")
+      )
+        return "stale" as const
+      if (!rebindRoleCompletion(db, run.id, route.inputID, nextInputID)) return false
+      const updated = db
+        .query(
+          "UPDATE gambit_builder_runs SET message_id=?,updated_at=? WHERE id=? AND session_id=? AND message_id=? AND state IN ('running','creating')",
+        )
+        .run(nextInputID, this.now(), run.id, run.sessionID, route.inputID)
+      return updated.changes === 1
+    })
+    if (rebound === "stale") return
+    if (!rebound) {
+      const current = this.store.run(run.id)
+      // Another idle observer may have won the CAS. Preserve that valid continuation.
+      if (current && current.sessionID === run.sessionID && current.messageID !== route.inputID)
+        return
+      return this.failRun(run, "The Gambit completion route could not be rebound to its session.")
+    }
+    await this.deps.host.prompt({
+      sessionID: run.sessionID,
+      messageID: nextInputID,
+      text: `${this.promptFor(run, inventory.inventory).text}\n\nThe previous native turn did not submit the Gambit completion tool. Continue the same research. ${route.routeState === "awaiting_work" ? "Submit the research result as work." : "Your work is already checked. Submit only selfEvaluation."}`,
+    })
   }
 
   private ownsChild(
@@ -904,6 +1067,7 @@ export class GambitService {
     outcome: GambitOutcome = observation.found
       ? (observation.outcome ?? "succeeded")
       : "session-missing",
+    completion?: RoleCompletionRoute,
   ) {
     const inventory = this.store.inventory(run.inventoryID)
     if (!inventory) return this.failRun(run, "The completed run's inventory is unavailable.")
@@ -913,11 +1077,26 @@ export class GambitService {
     this.deps.repository.atomic(() => {
       const current = this.store.run(run.id)!
       if (current.state !== "running" && current.state !== "cancelling") return
-      const saved = this.saveBuilderResults(current, inventory, reply)
-      const finalOutcome = current.state === "cancelling" ? "interrupted" : outcome
+      const route = this.completionRoute(current) ?? completion
+      const finalOutcome =
+        current.state === "cancelling"
+          ? "interrupted"
+          : route?.routeState === "failed"
+            ? "failed"
+            : outcome
+      // Read legacy final text only for runs admitted under that contract.
+      const saved = this.saveBuilderResults(
+        current,
+        inventory,
+        current.completionEnabled ? undefined : reply,
+        route?.work,
+      )
       const target = this.settlementTarget(current, finalOutcome, saved)
       this.store.patchRun(run.id, {
-        error: this.settlementError(current, finalOutcome, target, saved.invalid),
+        error:
+          route?.routeState === "failed"
+            ? route.feedback
+            : this.settlementError(current, finalOutcome, target, saved.invalid),
       })
       this.store.moveRun(run.id, target, {
         outcome: finalOutcome,
@@ -948,15 +1127,18 @@ export class GambitService {
     run: GambitRun,
     inventory: NonNullable<ReturnType<GambitStore["inventory"]>>,
     reply: GambitReply | undefined,
+    completedWork?: unknown,
   ): SavedBuilderResults {
-    const result = reply?.text
-      ? parseBuilderResult(reply.text, inventory.inventory)
-      : {
-          validJson: false,
-          selections: [],
-          candidates: [],
-          invalid: ["Builder returned no readable final text"],
-        }
+    const result = isParsedBuilderResult(completedWork)
+      ? completedWork
+      : reply?.text
+        ? parseBuilderResult(reply.text, inventory.inventory)
+        : {
+            validJson: false,
+            selections: [],
+            candidates: [],
+            invalid: ["Builder returned no readable final text"],
+          }
     let savedSelections = 0
     let savedCandidates = 0
     for (const selection of result.selections) {

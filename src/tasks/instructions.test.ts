@@ -437,6 +437,6 @@ test("task guidance assigns acceptance to runtime before listing the checks", ()
   expect(instructions.indexOf("Runtime applies mechanical fixes and runs acceptance")).toBeLessThan(
     instructions.indexOf("## Runtime acceptance checks"),
   )
-  expect(instructions).toContain("end your turn with a concise handoff")
+  expect(instructions).not.toMatch(/implement and commit|end your turn/i)
   expect(instructions).not.toContain("Available project commands")
 })

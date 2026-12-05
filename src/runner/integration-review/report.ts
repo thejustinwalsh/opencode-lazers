@@ -91,15 +91,22 @@ async function candidateProblems(
 export async function reviewReportProblems(
   record: IntegrationReviewRecord,
   report: IntegrationReviewReport,
-): Promise<string[]> {
+) {
   const open = report.findings.filter(({ disposition }) => disposition === "open")
   const failed = report.checks.filter(({ exitCode }) => exitCode !== 0)
-  return [
+  const validation = [
     ...(record.workspace
       ? await candidateProblems(record, report, record.workspace)
       : ["The review has no worktree"]),
     ...coverageProblems(record, report),
-    ...(open.length ? [`Findings are open: ${open.map(({ id }) => id).join(", ")}`] : []),
     ...(failed.length ? [`Checks failed: ${failed.map(({ id }) => id).join(", ")}`] : []),
   ]
+  // An open finding is a valid negative audit verdict. It blocks landing and goes to the decision maker.
+  return {
+    validation,
+    problems: [
+      ...validation,
+      ...(open.length ? [`Findings are open: ${open.map(({ id }) => id).join(", ")}`] : []),
+    ],
+  }
 }

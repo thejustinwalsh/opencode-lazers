@@ -22,6 +22,12 @@
 
 **Set.** Call `lz-project-profile` with `mode: "set"`, the profile, a reason, and `proofTargets` for test commands (one small test file each). Setup uses those files for the proof and saves the full verification commands. Read the returned proofs. A revision can be active with failed proofs. A fix or install with a failed proof cannot run unattended. Repair the failing setup, then reprove the corrected profile. Use `mode: "show"` from another project session to read the running step and its latest output.
 
+**GitHub delivery.** When the project uses GitHub, identify the authorized destination among its Git remotes. Read `lz-plan-draft` with `action: "guide", topic: "github", watch: {remote: "<selected remote>"}`. For a release branch or stack parent, pass its name as `base`. Record the remote name, canonical repository URL, branch, permitted merge methods and relevant workflow or required check names in the project’s Architect supplement. Use the observed PR URLs as examples. Empty history is valid. A past merge illustrates a convention and grants no merge permission. Record the project's manual or auto-merge choice separately. If gh is unavailable in the service, surface the failed read and leave GitHub facts unresolved. Preserve existing supplement text and its revision when updating setup.
+
+Run `lz-project-profile` with `mode: "doctor"` after setup and after an access change. Doctor probes the service environment's Git and gh executables, the selected repository remote, gh authentication, repository read access and GitHub write permission. It reports each result separately. A missing executable, missing credentials, unreadable repository or read-only permission does not prevent local work. Retry doctor after restoring access before publishing.
+
+Doctor and the GitHub guide need a canonical GitHub host. An OpenSSH alias such as `git@work:org/repo.git` does not identify the GitHub host to `gh`; select an HTTPS remote or configure the remote with the actual GitHub or Enterprise hostname before enrollment. Enterprise HTTPS hosts may include a non-default port or an underscore, but `gh` and GitHub's PR URL validation remain authoritative: if either rejects that host form, doctor reports the repository as unavailable instead of claiming publication readiness.
+
 **Customize agent prompts.** In `show`, check `agentInstructionRevisions`.
 For each role with an unset supplement, use the project docs and tool catalog to
 identify a project-specific workflow, tool or handoff. Write a short supplement

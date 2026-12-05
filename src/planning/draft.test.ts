@@ -50,6 +50,19 @@ test("an unknown dependency and a cycle are graph problems", () => {
   expect(cycle.graph.map((g) => g.kind)).toEqual(["cycle"])
 })
 
+test("a reviewed parent is a direct dependency and participates in validation", () => {
+  const valid = body([
+    draft("parent"),
+    { ...draft("child", {}, ["parent"]), reviewedParent: "parent" },
+  ])
+  expect(validateBody(valid).drafts).toEqual({})
+  const invalid = body([{ ...draft("child"), reviewedParent: "parent" }])
+  expect(validateBody(invalid).drafts.child).toContainEqual({
+    path: "reviewedParent",
+    message: "The reviewed parent must also be listed in dependsOn",
+  })
+})
+
 test("duplicate draftIDs fail the body schema", () => {
   const result = PlanningBody.safeParse({
     title: "t",

@@ -4,23 +4,31 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runOwnedTestProcess } from "../../src/audit/wasm/owned-test-process.ts"
 // These modules are loaded by owned child processes and OpenCode's plugin loader.
+import type {} from "./native-feature.scenario.ts"
 import type {} from "./native-host.scenario.ts"
 import type {} from "./native-provider-failure.scenario.ts"
+import type {} from "./native-omitted-completion.scenario.ts"
 import type {} from "./native-queue-review.scenario.ts"
 import type {} from "./native-review-wake.scenario.ts"
 import type {} from "./native-restart.scenario.ts"
 import type {} from "./native-scheduler-support.ts"
 import type {} from "./native-scheduler.scenario.ts"
 import type {} from "./native-server.scenario.ts"
+import type {} from "./native-target-handoff.scenario.ts"
+import type {} from "./native-verifier.scenario.ts"
 
 const SCENARIOS = [
+  ["native feature journey through local landing", "native-feature.scenario.ts"],
   ["native embedded provider tool roundtrip", "native-host.scenario.ts"],
   ["public ServerFetch native session transport", "native-server.scenario.ts"],
   ["native scheduler dispatch and retry", "native-scheduler.scenario.ts"],
   ["native terminal failure and independent dispatch", "native-provider-failure.scenario.ts"],
+  ["native omitted completion recovery", "native-omitted-completion.scenario.ts"],
   ["native restart and interrupted-attempt recovery", "native-restart.scenario.ts"],
   ["native review wake ownership across restart", "native-review-wake.scenario.ts"],
   ["native queue review follows the current recipient", "native-queue-review.scenario.ts"],
+  ["native staged verifier dispatch", "native-verifier.scenario.ts"],
+  ["native target handoff survives restart", "native-target-handoff.scenario.ts"],
 ] as const
 
 for (const [name, file] of SCENARIOS) {

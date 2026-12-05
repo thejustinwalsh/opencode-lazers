@@ -1126,7 +1126,11 @@ test("reviewed combined merge removes only owned Git worktrees and preserves for
       notice.text.includes(`[lz-notice kind=accepted plan=${f.receipt.planID} `),
     )!
     expect(acceptance).toBeDefined()
-    const acceptedInbox = f.inbox.get("owner")!.find((entry) => entry.id === acceptance.id)!
+    const acceptedRecipient = f.store.plan(f.receipt.planID)!.owner
+    expect(acceptedRecipient).toBe("owner")
+    const acceptedInbox = f.inbox
+      .get(acceptedRecipient)!
+      .find((entry) => entry.id === acceptance.id)!
     expect(acceptedInbox).toBeDefined()
     writeFileSync(join(foreign, "foreign-work.txt"), "preserve foreign work")
     f.inbox.get("owner")!.push(
@@ -1236,7 +1240,7 @@ test("repairing one parallel branch retains its failed check and usage while its
     .at(-1)!
   expect(
     f.store.attempts(f.receipt.planID).filter((attempt) => attempt.task_id === repaired.task_id),
-  ).toHaveLength(2)
+  ).toHaveLength(1)
   f.completeWorker(repaired.session_id)
   await drive(f.runtime)
   expect(f.store.plan(f.receipt.planID)!.state).toBe("accepted")
@@ -1244,8 +1248,10 @@ test("repairing one parallel branch retains its failed check and usage while its
     .attempts(f.receipt.planID)
     .filter((attempt) => attempt.task_id === repaired.task_id)
   expect(attempts[0]!.token_count).toBe(100)
-  expect(attemptCheck(f, attempts[0]!.task_id, attempts[0]!.id).exitCode).not.toBe(0)
-  expect(attemptCheck(f, attempts[1]!.task_id, attempts[1]!.id).exitCode).toBe(0)
+  const results = f.store
+    .effects(f.receipt.planID)
+    .filter((e) => e.attempt_id === repaired.id && e.kind === "verify:content" && e.receipt)
+  expect(results.map((e) => JSON.parse(e.receipt!).check.exitCode)).toEqual([1, 0])
   expect(f.store.nodes(f.receipt.planID).map((node) => node.state)).toEqual([
     "accepted",
     "accepted",

@@ -12,6 +12,7 @@ import {
 import type { SchemaInstallationExtension } from "../../src/storage/installation/contract.ts"
 import { installExtensions } from "../../src/storage/installation/contract.ts"
 import { TaskRepository, taskDatabasePath } from "../../src/storage.ts"
+import { schemaModules } from "../../src/database-schema.ts"
 import { validProposal } from "../proposal.ts"
 
 const base = "b".repeat(40)
@@ -168,7 +169,7 @@ test("pre-release startup adds review storage without rewriting active work or o
           )
           .get(),
       ),
-    ).toEqual({ generation: 2 })
+    ).toEqual({ generation: schemaModules["integration-review"].generation })
     expect(
       repository.read((db) =>
         db
@@ -239,7 +240,7 @@ test("integration-review installer failure rolls back its module and can retry",
           )
           .get(),
       ),
-    ).toEqual({ generation: 2 })
+    ).toEqual({ generation: schemaModules["integration-review"].generation })
     expect(repository.schemaDrift()).toMatchObject({ missingTables: [], generationDrift: [] })
   } finally {
     repository.close()

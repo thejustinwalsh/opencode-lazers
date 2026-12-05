@@ -9,7 +9,7 @@ import { isTakeoverAttempt } from "../recovery/detector.ts"
 import { existsSync } from "node:fs"
 
 import { ModelPolicy, PlanInput } from "./schema.ts"
-import { workerAgent } from "./worker-agent.ts"
+import { plannedWorkerAgent } from "./worker-agent.ts"
 import type { PlanRow, AttemptRow } from "./store.ts"
 import {
   activeRetainedVerifications,
@@ -30,7 +30,10 @@ type PlanWorkerRoute =
       status: "ready"
       model: ModelPolicy | null
       modelSource:
-        "explicit-plan-selection" | "native-agent-selection" | "persona-mapping-selection"
+        | "explicit-plan-selection"
+        | "native-agent-selection"
+        | "persona-mapping-selection"
+        | "task-agent-selection"
     }
   | { status: "unavailable"; agentID: string }
 
@@ -317,7 +320,7 @@ export class CommandsControl {
     return { status: "cancelling", version: this.store.plan(plan.id)!.version }
   }
   commandRun(db: Database, ctx: CommandContext, plan: PlanRow) {
-    const { configuredWorker, ownerSession, obs } = ctx
+    const { configuredWorkers, ownerSession, obs } = ctx
     if (plan.state !== "draft" && plan.state !== "blocked")
       throw new Error("Execution already requested or ended")
     if (this.store.attempts(plan.id).length)
@@ -325,7 +328,7 @@ export class CommandsControl {
     if (!ownerSession || ownerSession.projectID !== this.projectID)
       throw new Error("An Architect session of this project must command the plan")
     const proposal = PlanInput.parse(JSON.parse(plan.body))
-    const workerRoute = this.planWorkerRoute(proposal, configuredWorker)
+    const workerRoute = this.planWorkerRoute(proposal, configuredWorkers)
     if (workerRoute.status === "unavailable")
       return this.hold(
         plan,
@@ -372,34 +375,35 @@ export class CommandsControl {
 
   private planWorkerRoute(
     proposal: PlanInput,
-    configuredWorker: ModelPolicy | undefined,
+    configuredWorkers: ReadonlyMap<string, ModelPolicy | undefined>,
   ): PlanWorkerRoute {
-    const selectedAgent = workerAgent(proposal.workerAgent)
-    const selectedModel = proposal.workerModel ?? configuredWorker
-    const configuredRoute = proposal.workerModel ? null : (configuredWorker ?? null)
-    const decisions = proposal.nodes.map((node) =>
-      node.persona
+    for (const node of proposal.nodes) {
+      const agent = plannedWorkerAgent(proposal, node)
+      const configured = configuredWorkers.get(agent)
+      const available = node.persona
         ? this.resolveTaskDispatchRoute(
             proposal,
             node.taskID,
             node.persona,
-            selectedAgent,
-            configuredRoute,
-          )
-        : null,
-    )
-    const everyNodeHasRoute = proposal.nodes.every((node, index) =>
-      node.persona ? decisions[index]?.status === "resolved" : selectedModel !== undefined,
-    )
-    if (!everyNodeHasRoute) return { status: "unavailable", agentID: selectedAgent }
+            agent,
+            configured ?? null,
+          )?.status === "resolved"
+        : Boolean(proposal.workerModel ?? configured)
+      if (!available) return { status: "unavailable", agentID: agent }
+    }
+    // Only a shared route belongs in the plan summary. Each attempt freezes its actual model.
+    const shared =
+      configuredWorkers.size === 1 ? configuredWorkers.values().next().value : undefined
     return {
       status: "ready",
-      model: selectedModel ? ModelPolicy.parse(selectedModel) : null,
+      model: proposal.workerModel ?? shared ?? null,
       modelSource: proposal.workerModel
         ? "explicit-plan-selection"
-        : configuredWorker
-          ? "native-agent-selection"
-          : "persona-mapping-selection",
+        : configuredWorkers.size > 1
+          ? "task-agent-selection"
+          : shared
+            ? "native-agent-selection"
+            : "persona-mapping-selection",
     }
   }
 }
