@@ -246,10 +246,25 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(0)
+    expect(row.nextWakeAt).toBe(now + 60_000)
+    await tick(now + 59_999)
+    expect(delivered).toHaveLength(0)
+    remote.review!.comments.push({ ...visitorComment, id: 93, body: "One more question" })
+    await tick(now + 1)
+    expect(delivered).toHaveLength(0)
+    await service.stop()
+    repository.close()
+    repository = new TaskRepository(database, directory)
+    service = start(repository)
+    await tick(now + 59_999)
+    expect(delivered).toHaveLength(0)
+    await tick(now + 1)
     expect(delivered).toHaveLength(1)
     expect(delivered[0]?.kind).toBe("feedback")
     const firstAction = delivered[0]!
     expect(firstAction.brief).toContain("visitor: Can we support this input?")
+    expect(firstAction.brief).toContain("One more question")
     expect(firstAction.brief).toContain("owner: Can we support this input?")
     expect(firstAction.brief).not.toContain("unrelated-automation")
     acknowledgePrFeedback(
@@ -267,7 +282,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
         .get(targetID),
     )
     expect(ackWatch).toBeTruthy()
-    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(4)
+    expect(Object.keys(JSON.parse(ackWatch!.snapshot).acknowledged)).toHaveLength(5)
     expect(await service.tick()).toBe(1)
     expect(delivered).toHaveLength(1)
 
@@ -317,6 +332,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
+    expect(delivered).toHaveLength(1)
+    await tick(now + 60_000)
     expect(delivered).toHaveLength(2)
     expect(delivered[1]?.brief).toContain("visitor: Edited question about this input")
     acknowledgePrFeedback(

@@ -8,6 +8,7 @@ import type { PrDeliveryRow } from "./store.ts"
 export const reviewPollMs = 4 * 60_000
 export const reviewStates = [
   "discovering",
+  "collectingFeedback",
   "waiting",
   "feedback",
   "checkFailed",
@@ -66,6 +67,7 @@ export type PrReviewWatch = {
   actionKey: string | null
   acknowledged: Record<string, string>
   items: Record<string, string>
+  feedbackWindow?: { until: number; versions: Record<string, string> }
   reviewers: string[]
   draft?: boolean
   inaccessibleSince?: number
@@ -225,6 +227,16 @@ function decision(
     .filter((i) => watch.acknowledged[i.id] !== i.version)
     .sort((a, b) => a.id.localeCompare(b.id))
   if (fresh.length) {
+    const previousVersions = watch.feedbackWindow?.versions ?? watch.items
+    const versions = Object.fromEntries(fresh.map((item) => [item.id, item.version]))
+    let until = watch.feedbackWindow?.until ?? now
+    if (fresh.some((item) => previousVersions[item.id] !== item.version)) until = now + 60_000
+    watch.feedbackWindow = { until, versions }
+    if (now < until)
+      return {
+        state: "collectingFeedback",
+        brief: "Waiting for one quiet minute before sending review feedback.",
+      }
     const batch = fresh.slice(0, 12)
     return {
       state: "feedback",
@@ -233,6 +245,7 @@ function decision(
       brief: batch.map((i) => i.text).join("\n"),
     }
   }
+  delete watch.feedbackWindow
   const requiredJobs = new Set(policy.requiredChecks.map(jobName))
   const requiredReviewers = new Set([...policy.requiredReviewers.map(actor), ...reviewApps])
   const isReviewJob = (name: string) => reviewApps.has(actor(name))
@@ -466,7 +479,15 @@ export function observeReviewWatchIn(
     { type: "OBSERVE", next: next.state },
   )[0].value as ReviewState
   watch.brief = next.brief
-  const actionable = watch.state !== "waiting" && watch.state !== "discovering"
+  if (watch.state === "collectingFeedback" && watch.feedbackWindow) {
+    db.query(
+      "UPDATE runner_pr_deliveries SET next_wake_at=? WHERE project_directory=? AND target_id=? AND (next_wake_at IS NULL OR next_wake_at>?)",
+    ).run(watch.feedbackWindow.until, project, target, watch.feedbackWindow.until)
+  }
+  const actionable =
+    watch.state !== "waiting" &&
+    watch.state !== "discovering" &&
+    watch.state !== "collectingFeedback"
   const key = actionable
     ? JSON.stringify([watch.head, watch.baseRevision, watch.state, "key" in next ? next.key : null])
     : null
