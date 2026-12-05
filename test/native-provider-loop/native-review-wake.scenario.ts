@@ -81,7 +81,7 @@ test("only the bound Architect wakes for a settled review across a native restar
             )
           return finished
         }
-        if (request.agent === "lazers-implementor" && ++workerCalls === 1)
+        if (request.agent === "implementor" && ++workerCalls === 1)
           return {
             kind: "tool",
             name: EXECUTE_TOOL,

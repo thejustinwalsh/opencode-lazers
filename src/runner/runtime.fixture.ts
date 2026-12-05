@@ -331,6 +331,7 @@ export function fixture(
     workerModel: async () => options.workerModel ?? { providerID: "openai", id: "test-model" },
     workerAgentDefinition: async (agentID) => {
       if (
+        agentID !== "implementor" &&
         agentID !== "lazers-implementor" &&
         agentID !== "auditor" &&
         agentID !== options.workerAgent

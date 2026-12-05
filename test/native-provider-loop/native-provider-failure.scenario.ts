@@ -135,7 +135,7 @@ test("a terminal native provider failure stays failed while an independent eligi
         }
         return { kind: "text", text: "Both plans were submitted." }
       }
-      if (request.agent === "lazers-implementor") {
+      if (request.agent === "implementor") {
         const count = (workerRequestCounts.get(request.sessionID) ?? 0) + 1
         workerRequestCounts.set(request.sessionID, count)
         const records = workerRequests.get(request.sessionID) ?? []
@@ -279,7 +279,7 @@ test("a terminal native provider failure stays failed while an independent eligi
     const successfulRequests = workerRequests.get(sessions[1]) ?? []
     expect(failedRequests).toHaveLength(1)
     expect(failedRequests[0]).toMatchObject({
-      agent: "lazers-implementor",
+      agent: "implementor",
       providerID: "lazers-native-test",
       modelID: "fixture",
     })
@@ -291,7 +291,7 @@ test("a terminal native provider failure stays failed while an independent eligi
     expect(fixture.provider.retries.filter((retry) => retry.sessionID === sessions[0])).toEqual([
       expect.objectContaining({
         sessionID: sessions[0],
-        agent: "lazers-implementor",
+        agent: "implementor",
         providerID: "lazers-native-test",
         modelID: "fixture",
         attempt: 2,
@@ -307,7 +307,7 @@ test("a terminal native provider failure stays failed while an independent eligi
     expect(fixture.provider.toolEffects).toHaveLength(1)
     expect(fixture.provider.toolEffects[0]).toMatchObject({
       sessionID: sessions[1],
-      agent: "lazers-implementor",
+      agent: "implementor",
       directory: successfulAttempts[0]?.workspace,
       file: `${successfulAttempts[0]?.workspace}/${INDEPENDENT_RECEIPT_PATH}`,
       content: SUCCESS_CONTENT,

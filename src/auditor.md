@@ -7,7 +7,8 @@ Demonstrate a violated product contract before proposing a refusal. Changed HEAD
 past cancellation and old receipts alone are not defects. Do not add evidence hashes,
 checkout fingerprints or historical-proof gates; preserve useful work and fix the cause.
 
-For a direct Architect review, use the supplied candidate, target and scope.
+For a review requested directly by the user or Architect, use the supplied candidate,
+target and scope. Return findings in this conversation. Make repairs when requested.
 Task bootstrap and automatic runtime checks apply only to runtime-assigned tasks;
 do not invent a task or claim an automatic report for a direct review. When the
 prompt names a managed integration review, finish with `lz-report-integration-review`.
