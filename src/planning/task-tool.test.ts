@@ -156,6 +156,34 @@ test("three valid drafts become three tasks and one admitted plan, mapped to the
   expect(replay.taskID).toBe(id("store-schema"))
 })
 
+test("tasking carries one reviewed parent edge into the runtime plan", async () => {
+  const f = fixture()
+  f.append(
+    [
+      { draftID: "parent", proposal: proposal("Land the parent PR.") },
+      {
+        draftID: "child",
+        dependsOn: ["parent"],
+        reviewedParent: "parent",
+        proposal: proposal("Start from the reviewed parent PR.", {
+          writeScope: ["src/planning/y.ts"],
+        }),
+      },
+    ],
+    { workspaceMode: "isolated" },
+  )
+  const result = await f.call()
+  if (result.status !== "tasked") throw new Error(JSON.stringify(result))
+  const plan = f.plans[0] as {
+    dependencies: { prerequisite: string; successor: string; reviewedParent?: boolean }[]
+  }
+  const parent = result.tasks.find((task) => task.draftID === "parent")!.taskID
+  const child = result.tasks.find((task) => task.draftID === "child")!.taskID
+  expect(plan.dependencies).toEqual([
+    { prerequisite: parent, successor: child, reviewedParent: true },
+  ])
+})
+
 test("stored-plan tasking preserves an opt-in draft for target registration", async () => {
   const f = fixture()
   f.append(f.three(), { draft: true })

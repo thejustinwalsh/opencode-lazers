@@ -123,7 +123,15 @@ const StrictPlanInput = z
       )
       .min(1)
       .max(100),
-    dependencies: z.array(z.strictObject({ prerequisite: z.uuid(), successor: z.uuid() })).max(500),
+    dependencies: z
+      .array(
+        z.strictObject({
+          prerequisite: z.uuid(),
+          successor: z.uuid(),
+          reviewedParent: z.boolean().optional(),
+        }),
+      )
+      .max(500),
     integrationOrder: z.array(z.uuid()).min(1).max(100),
     verification: TaskProposalSchema.shape.verification,
     acceptance: TaskProposalSchema.shape.acceptance,
@@ -150,11 +158,22 @@ const StrictPlanInput = z
       plan.integrationOrder.some((id) => !ids.has(id))
     )
       fail("integrationOrder", "List each node once in deterministic topological order")
+    const reviewedChildren = new Set<string>()
     const edges = new Set<string>()
     for (const edge of plan.dependencies) {
       const key = `${edge.prerequisite}:${edge.successor}`
       if (edges.has(key)) fail("dependencies", "Duplicate dependency")
       edges.add(key)
+      if (edge.reviewedParent) {
+        if (reviewedChildren.has(edge.successor))
+          fail("dependencies", "A stacked PR has one immediate parent branch")
+        if (plan.workspaceMode !== "isolated")
+          fail(
+            "workspaceMode",
+            "Use isolated worktrees to start stacked work from its reviewed parent commit",
+          )
+        reviewedChildren.add(edge.successor)
+      }
       if (!ids.has(edge.prerequisite) || !ids.has(edge.successor))
         fail("dependencies", "Missing dependency node")
       if (

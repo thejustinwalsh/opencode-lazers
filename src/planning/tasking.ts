@@ -233,6 +233,7 @@ export class PlanTasker {
         draft.dependsOn.map((dependency) => ({
           prerequisite: taskID(dependency),
           successor: taskID(draft.draftID),
+          ...(draft.reviewedParent === dependency ? { reviewedParent: true } : {}),
         })),
       ),
       integrationOrder: order.map(taskID),

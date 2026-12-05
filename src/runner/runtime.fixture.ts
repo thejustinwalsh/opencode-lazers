@@ -177,6 +177,7 @@ export function fixture(
     delayed?: boolean
     wrongFirstA?: boolean
     allowScopeOverlap?: boolean
+    reviewedParents?: [number, number][]
     taskFiles?: { name: string; path: string; scope?: string[] }[]
     requireVerifierPreparation?: boolean
     loseWorktreeResponse?: boolean | "empty-error"
@@ -713,6 +714,7 @@ export function fixture(
     config: {
       requestID?: string
       dependencies?: [number, number][]
+      reviewedParents?: [number, number][]
       allowScopeOverlap?: boolean
     } = {},
   ) => {
@@ -737,6 +739,11 @@ export function fixture(
       dependencies: dependencies.map(([prerequisite, successor]) => ({
         prerequisite: selected[prerequisite]!.id,
         successor: selected[successor]!.id,
+        ...((config.reviewedParents ?? options.reviewedParents ?? []).some(
+          ([parent, child]) => parent === prerequisite && child === successor,
+        )
+          ? { reviewedParent: true }
+          : {}),
       })),
       integrationOrder: selected.map((task) => task.id),
       verification: [
@@ -784,7 +791,10 @@ export function fixture(
         : {}),
     }
   }
-  const input = inputFor(tasks, { allowScopeOverlap: options.allowScopeOverlap })
+  const input = inputFor(tasks, {
+    allowScopeOverlap: options.allowScopeOverlap,
+    reviewedParents: options.reviewedParents,
+  })
   const receipt = options.startOnly ? undefined : store.submit(input, "owner")
   cleanup.push(async () => {
     await runtime.stop()

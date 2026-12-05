@@ -8,7 +8,8 @@ import { CodeReviewIntegrationStore } from "../../code-review/integrations/store
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import type { ManagedTargetIntegration, ManagedIntegrationRecord } from "./target.ts"
 import { requireIntegration, type IntegrationProof } from "../integration-proof.ts"
-import type { CommandInput } from "../schema.ts"
+import { PlanInput, type CommandInput } from "../schema.ts"
+import { validStackTargets } from "./reviewed-parent.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { integrationTaskSources } from "./task-sources.ts"
 import { acceptedIntegrationSource, sameIntegrationSource } from "./accepted-source.ts"
@@ -539,6 +540,26 @@ function recordSelectedTarget(input: {
     advanced: observed.advanced,
     ...(command.targetPullRequest !== undefined ? { pullRequest: command.targetPullRequest } : {}),
   })
+  if (result.target.repository) {
+    const { dependencies } = PlanInput.parse(JSON.parse(plan.body))
+    for (const edge of dependencies) {
+      if (
+        !edge.reviewedParent ||
+        ![edge.prerequisite, edge.successor].some((id) => result.target.taskIDs.includes(id))
+      )
+        continue
+      const parent = targetStore.targetForTask(edge.prerequisite)?.target
+      const child = targetStore.targetForTask(edge.successor)?.target
+      if (
+        parent?.repository &&
+        child?.repository &&
+        !validStackTargets(edge.prerequisite, parent, child)
+      )
+        throw new Error(
+          "The child must target its landing parent's branch in the same GitHub repository",
+        )
+    }
+  }
   store.record(plan.id, null, "INTEGRATION_TARGET_RECORDED", {
     target: result.target,
     observedHead: observed.head,

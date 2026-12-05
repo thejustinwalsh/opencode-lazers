@@ -1,3 +1,4 @@
+import { reviewedParentBaseline } from "./integration/reviewed-parent.ts"
 import { completionRole } from "./task-completion.ts"
 import { messageID, isCommitID, sessionID } from "./runtime-helpers.ts"
 import { finishWorktreeBranch } from "./plan-workspace/worktree-branch.ts"
@@ -229,6 +230,24 @@ export class Dispatch {
         baseline: candidateBaseline ?? input.baseCommit,
       }
     const directory = this.store.planWorkspaceDirectory(plan.id)
+    const reviewed = input.dependencies.find(
+      (edge) => edge.successor === node.task_id && edge.reviewedParent,
+    )
+    if (reviewed) {
+      const decision = await reviewedParentBaseline({
+        store: this.store,
+        directory,
+        projectID: this.core.projectID,
+        planID: plan.id,
+        childID: node.task_id,
+        parentID: reviewed.prerequisite,
+        prerequisites,
+        candidateBaseline,
+        evidence: this.artifactEvidence,
+      })
+      this.observePrerequisites(plan.id, node.task_id, decision)
+      return decision
+    }
     const target = await managedTaskPrerequisiteTarget({
       repository: this.store.repository,
       projectID: this.core.projectID,
