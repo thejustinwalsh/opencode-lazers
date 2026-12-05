@@ -8,7 +8,7 @@ import { PrDeliveryService } from "./service.ts"
 import { installPrDelivery, type PrDeliveryObservation } from "./store.ts"
 import type { PrDeliveryHost } from "./host.ts"
 
-test("the watcher enrolls a configured reviewer once and retains that fact across restart", async () => {
+test("a failed enrollment retries after restart and a confirmed request is sent only once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "lz-review-enrollment-"))
   const database = join(directory, "tasks.sqlite")
   const targetID = crypto.randomUUID()
@@ -79,6 +79,7 @@ test("the watcher enrolls a configured reviewer once and retains that fact acros
     },
     async enrollPullRequest(input, _signal) {
       enrollments.push([...(input.policy.reviewers ?? [])])
+      if (enrollments.length === 1) throw new Error("GitHub unavailable")
       return {
         status: "updated",
         promoted: false,
@@ -100,7 +101,9 @@ test("the watcher enrolls a configured reviewer once and retains that fact acros
     running = service()
     now = 240_100
     await running.tick()
-    expect(enrollments).toEqual([["alice"], []])
+    now += 240_000
+    await running.tick()
+    expect(enrollments).toEqual([["alice"], ["alice"]])
     await running.stop()
   } finally {
     repository.close()

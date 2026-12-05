@@ -420,7 +420,6 @@ export class PrDeliveryService {
       readReviewWatchIn(db, row.projectDirectory, row.targetID),
     )
     const attempted = watch?.enrollment?.head === observation.head ? watch.enrollment.attempted : []
-    if (watch?.enrollment?.head === observation.head && watch.enrollment.failure) return
     const appNames = new Set(apps.map((reviewer) => reviewer.toLowerCase().replace(/^@/, "")))
     const pendingReviewers = reviewers.filter(
       (reviewer) =>
@@ -434,18 +433,9 @@ export class PrDeliveryService {
           ["APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state),
       )
       .map((review) => review.author!)
-    if (!observation.draft && pendingReviewers.length) {
-      this.options.repository.atomic((db) =>
-        markReviewEnrollmentIn(
-          db,
-          row.projectDirectory,
-          row.targetID,
-          observation.head,
-          pendingReviewers,
-        ),
-      )
-    }
+    if (!observation.draft && !pendingReviewers.length && !watch?.enrollment?.failure) return
     let problem: string | undefined
+    let requested: string[] = []
     try {
       const result = await enroll(
         {
@@ -466,30 +456,27 @@ export class PrDeliveryService {
         },
         signal,
       )
+      requested = result.requestedReviewers
       if (result.failedChecks.length)
         problem = "Draft checks failed: " + result.failedChecks.join(", ")
-      else if (
-        watch?.enrollment?.failure &&
-        pendingReviewers.length === 0 &&
-        !observation.draft &&
-        reviewers.some(
-          (name) =>
-            !reviewed.includes(name) &&
-            !observation.review?.requestedUsers.includes(name) &&
-            !observation.review?.requestedTeams.includes(name),
-        )
-      )
-        problem = watch.enrollment.failure
     } catch (error) {
       signal.throwIfAborted()
       problem =
         "GitHub review setup failed: " +
         (error instanceof Error ? error.message : String(error)).slice(0, 1200)
     }
-    if ((watch?.enrollment?.failure ?? undefined) !== problem) {
+    if (requested.length || watch?.enrollment?.failure !== problem) {
       this.options.repository.atomic((db) => {
         const current = this.store.read(row.projectDirectory, row.targetID)
         if (!current || current.version !== row.version) return
+        if (requested.length)
+          markReviewEnrollmentIn(
+            db,
+            row.projectDirectory,
+            row.targetID,
+            observation.head,
+            requested,
+          )
         markReviewEnrollmentFailureIn(
           db,
           row.projectDirectory,

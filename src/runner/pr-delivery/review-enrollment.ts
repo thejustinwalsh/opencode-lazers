@@ -104,10 +104,6 @@ function assertFacts(value: unknown, expected: ReviewEnrollmentInput): PullReque
   return facts
 }
 
-/**
- * Promote a bound draft and request configured reviewers once the configured draft checks pass.
- * Every write is preceded by a current head read, so a retry after an uncertain response is safe.
- */
 export async function enrollPullRequest(
   input: ReviewEnrollmentInput,
   command: StackHostCommand,
@@ -214,6 +210,16 @@ export async function enrollPullRequest(
     }
   }
   facts = await readFacts()
+  const backToDraft = (): ReviewEnrollmentResult => ({
+    status: "pending",
+    promoted: false,
+    requestedReviewers: [],
+    missingChecks,
+    failedChecks,
+    pendingChecks,
+    reason: "The pull request became draft before reviewer enrollment",
+  })
+  if (facts.draft) return backToDraft()
   const active = new Set([
     ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
       reviewer.login ? [`user:${reviewer.login}`] : [],
@@ -245,10 +251,10 @@ export async function enrollPullRequest(
     const names = toRequest.get(reviewer.kind) ?? []
     names.push(reviewer.name)
     toRequest.set(reviewer.kind, names)
-    requestedReviewers.push(configured)
   }
   if (toRequest.size) {
     facts = await readFacts()
+    if (facts.draft) return backToDraft()
     const currentActive = new Set([
       ...(facts.requested_reviewers ?? []).flatMap((reviewer) =>
         reviewer.login ? [`user:${reviewer.login}`] : [],
@@ -265,6 +271,7 @@ export async function enrollPullRequest(
       ...teams.map((name) => `team_reviewers[]=${name}`),
     ]
     if (requested.length) {
+      requestedReviewers.push(...users, ...teams.map((name) => `team:${name}`))
       const result = await command(
         input.directory,
         "gh",
@@ -282,16 +289,12 @@ export async function enrollPullRequest(
       if (result.code !== 0) throw new Error(result.stderr || "GitHub could not request reviewers")
     }
   }
-  const pending = facts.draft && !promoted
   return {
-    status: promoted || requestedReviewers.length ? "updated" : pending ? "pending" : "unchanged",
+    status: promoted || requestedReviewers.length ? "updated" : "unchanged",
     promoted,
     requestedReviewers,
     missingChecks,
     failedChecks,
     pendingChecks,
-    ...(pending && (missingChecks.length || failedChecks.length)
-      ? { reason: "Configured draft checks have not all passed" }
-      : {}),
   }
 }
