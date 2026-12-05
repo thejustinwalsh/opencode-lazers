@@ -1,8 +1,7 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { z } from "zod"
-import { normalizeRemote } from "../project-key.ts"
-import { gitRun } from "../runner/integration/git.ts"
+import { readGithubRepository } from "../projects/github-remote.ts"
 
 export const GithubWatch = z.strictObject({
   remote: z.string().regex(/^[\w][\w./-]*$/),
@@ -56,13 +55,7 @@ export async function observeGithub(
 ) {
   let stage = "remote"
   try {
-    const remote = await gitRun(directory, ["remote", "get-url", "--", watch.remote])
-    if (remote.code !== 0) throw new Error("Cannot read the selected Git remote")
-    if (!/^(?:https?:\/\/|ssh:\/\/|(?:[^@/\s]+@)?[\w.-]+:)/i.test(remote.stdout))
-      throw new Error("Choose a GitHub HTTPS or SSH remote")
-    const repo = normalizeRemote(remote.stdout)
-    if (!/^[\w.-]+\/[\w.-]+\/[\w.-]+$/.test(repo))
-      throw new Error("Expected a GitHub repository URL")
+    const repo = await readGithubRepository(directory, watch.remote)
     stage = "repository"
     const facts = repository.parse(
       await read(directory, [

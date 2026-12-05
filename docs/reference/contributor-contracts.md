@@ -105,6 +105,8 @@ The runtime records check commands, outcomes, timestamps, and observed environme
 
 ### Project profile
 
+For GitHub delivery, the Architect can run `lz-project-profile` with `mode: "doctor"` and the selected Git remote. The tool probes host Git, gh, authentication for that host, repository access and the gh stack extension from the service process. Read and publish capabilities are reported separately. Rerun doctor after changing the remote or credentials. Local verification can proceed while GitHub access is unavailable.
+
 Each project has at most one active profile (`src/projects/profile.ts`): its toolchains, verify commands, fix commands, install, kept environment names, audit setting and source filter. It is one JSON document with one schema. The Architect's `lz-project-profile` tool sets it, and the runtime proves each command once in a native worktree and makes the result the active revision in the same call; the owner edits the same JSON in Settings, and a save is active at once. Revisions are append-only with author, reason and proofs; a new one supersedes the last, and unattended runs pin the revision they started with. A command whose proof failed is shown as failing, and a failing fix or install never runs unattended. The profile replaces the Bun and TypeScript assumptions in guidance, tool lookup, mechanical auto-fix, command recognition, the isolated recheck, the Fallow audit and the repository map. A project with no active profile behaves as it did before, and no profile ever holds or refuses work. Setup is a notice and a "Needs you" entry; the owner can dismiss it per project. See [the design](../../design/project-profile.md).
 
 ## Ownership, routing and holds
