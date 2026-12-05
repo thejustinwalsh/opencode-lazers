@@ -79,8 +79,8 @@ export function nextPrDeliveryWake(repository: TaskRepository): number | undefin
     (db) =>
       db
         .query<{ next: number | null }, [string]>(
-          `SELECT min(max(next_wake_at,coalesce(lease_expires_at,0))) AS next FROM runner_pr_deliveries
-     WHERE project_directory=? AND next_wake_at IS NOT NULL`,
+          `SELECT min(due) AS next FROM (SELECT min(max(next_wake_at,coalesce(lease_expires_at,0))) AS due FROM runner_pr_deliveries
+     WHERE project_directory=?1 AND next_wake_at IS NOT NULL UNION ALL SELECT min(next_cleanup_at) FROM runner_pr_check_workspaces WHERE project_directory=?1 AND next_cleanup_at IS NOT NULL)`,
         )
         .get(repository.projectDirectory)?.next ?? undefined,
   )

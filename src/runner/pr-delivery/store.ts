@@ -80,7 +80,7 @@ export type PrDeliveryObservation = {
     mergeCommit?: string
   }
   containment?: PrDeliveryContainment
-  rewriteFailure?: string
+  rewriteFailure?: { reason: string }
   authoritative?: boolean
   reason?: string
   nextWakeAt?: number | null
@@ -139,6 +139,13 @@ type DeliverySQLRow = Omit<
 }
 
 const deliveryDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_check_workspaces(
+    project_directory TEXT NOT NULL, target_id TEXT NOT NULL, workspace TEXT PRIMARY KEY,
+    candidate TEXT NOT NULL, next_cleanup_at INTEGER, reason TEXT
+  );
+  CREATE INDEX IF NOT EXISTS runner_pr_check_cleanup
+    ON runner_pr_check_workspaces(project_directory,next_cleanup_at) WHERE next_cleanup_at IS NOT NULL;
+
   CREATE TABLE IF NOT EXISTS runner_pr_deliveries (
     id TEXT PRIMARY KEY,
     project_directory TEXT NOT NULL,
@@ -638,7 +645,7 @@ export class PrDeliveryStore {
         (row.lastStackNumber ?? row.currentStackNumber) !== null
       let actionable =
         identityError ??
-        observation.rewriteFailure ??
+        observation.rewriteFailure?.reason ??
         stackInfo.reason ??
         (!sameReviewedHead ? "Remote pull request head differs from the reviewed head" : undefined)
       if (

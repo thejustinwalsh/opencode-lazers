@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -46,10 +47,20 @@ export async function verifyRestackedChild(
   const review = new IntegrationReviewStore(repository).landedForTarget(row.targetID)
   if (!review) throw new Error("The integration target has no landed mechanical check plan")
   signal.throwIfAborted()
-  const workspace = await host.worktree({
-    directory: canonicalProjectWorktreePath(directory, "restack-" + crypto.randomUUID()),
-    base: candidate,
-  })
+  const requested = canonicalProjectWorktreePath(directory, "restack-" + crypto.randomUUID())
+  repository.atomic((db) =>
+    db
+      .query(
+        "INSERT INTO runner_pr_check_workspaces(project_directory,target_id,workspace,candidate,reason) VALUES(?,?,?,?,?)",
+      )
+      .run(directory, row.targetID, requested, candidate, "Verification has not settled"),
+  )
+  const workspace = await host.worktree({ directory: requested, base: candidate })
+  repository.atomic((db) =>
+    db
+      .query("UPDATE runner_pr_check_workspaces SET workspace=? WHERE workspace=?")
+      .run(workspace, requested),
+  )
   let settled = true
   const assertCandidate = async () => {
     if (
@@ -90,7 +101,60 @@ export async function verifyRestackedChild(
       await rm(receipts, { recursive: true, force: true })
     }
   } finally {
-    if (settled && (await host.observeWorktreeActivity?.(workspace))?.state === "settled")
-      await host.removeWorktree(workspace)
+    if (settled)
+      repository.atomic((db) =>
+        db
+          .query(
+            "UPDATE runner_pr_check_workspaces SET next_cleanup_at=?,reason=NULL WHERE workspace=?",
+          )
+          .run(Date.now(), workspace),
+      )
+  }
+}
+
+export async function cleanRestackWorkspace(
+  repository: TaskRepository,
+  host: RunnerHost,
+  now: number,
+) {
+  const project = repository.projectDirectory
+  const item = repository.atomic((db) =>
+    db
+      .query<{ workspace: string; candidate: string }, [number, string, number]>(
+        `UPDATE runner_pr_check_workspaces SET next_cleanup_at=? WHERE workspace=(
+      SELECT workspace FROM runner_pr_check_workspaces WHERE project_directory=? AND next_cleanup_at<=?
+      ORDER BY next_cleanup_at LIMIT 1) RETURNING workspace,candidate`,
+      )
+      .get(now + 300_000, project, now),
+  )
+  if (!item) return
+  try {
+    const listed = await host.worktrees()
+    if (listed.includes(item.workspace)) {
+      const observation = await host.observeWorktreeActivity?.(item.workspace)
+      if (observation?.state !== "settled")
+        throw new Error(observation?.reason ?? "Native activity unavailable")
+      if (
+        (await gitAsync(item.workspace, ["rev-parse", "HEAD"])) !== item.candidate ||
+        (await gitAsync(item.workspace, ["status", "--porcelain", "--untracked-files=all"]))
+      )
+        throw new Error("Preserving changes in the verification checkout")
+      await host.removeWorktree(item.workspace)
+    } else if (existsSync(item.workspace)) {
+      throw new Error("Existing verification checkout is absent from native inventory")
+    }
+    repository.atomic((db) =>
+      db
+        .query("DELETE FROM runner_pr_check_workspaces WHERE project_directory=? AND workspace=?")
+        .run(project, item.workspace),
+    )
+  } catch (error) {
+    repository.atomic((db) =>
+      db
+        .query(
+          "UPDATE runner_pr_check_workspaces SET reason=? WHERE project_directory=? AND workspace=?",
+        )
+        .run(error instanceof Error ? error.message : String(error), project, item.workspace),
+    )
   }
 }

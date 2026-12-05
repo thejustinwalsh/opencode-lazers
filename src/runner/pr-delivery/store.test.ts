@@ -462,7 +462,7 @@ test("a prefix rewrite updates the target and survivor together only after verif
   })
   const held = store.observe(projectDirectory, targetID, {
     ...rewritten,
-    rewriteFailure: "Architect review required. lint failed",
+    rewriteFailure: { reason: "Architect review required. lint failed" },
   })
   expect(held).toMatchObject({
     state: "reconcile",

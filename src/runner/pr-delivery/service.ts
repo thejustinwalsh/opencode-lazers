@@ -29,6 +29,7 @@ export type PrDeliveryServiceOptions = {
   timeoutMs?: number
   batchSize?: number
   wake?: (delayMs: number) => void
+  cleanWorkspace?: (now: number) => Promise<void>
   verifyRewrite?: (
     row: PrDeliveryRow,
     observation: PrDeliveryObservation,
@@ -128,6 +129,7 @@ export class PrDeliveryService {
   }
 
   private async run(): Promise<number> {
+    await this.options.cleanWorkspace?.(this.now())
     this.refreshTargets()
     const ticket = this.owner + "/" + randomUUID()
     const targetIDs = claimDuePrDeliveries(
@@ -237,7 +239,7 @@ export class PrDeliveryService {
           const previous = row.observation
           if (
             !explicit &&
-            previous?.rewriteFailure &&
+            previous?.rewriteFailure?.reason &&
             previous.head === observation.head &&
             previous.base === observation.base &&
             previous.baseRevision === observation.baseRevision
@@ -283,7 +285,7 @@ export class PrDeliveryService {
               throw new Error(
                 "The stack changed during verification. Re-read its current comparison.",
               )
-            observation = { ...current, ...(failure && { rewriteFailure: failure }) }
+            observation = { ...current, ...(failure && { rewriteFailure: { reason: failure } }) }
             verifiedRewrite = !failure
           }
         }
