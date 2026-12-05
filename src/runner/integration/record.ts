@@ -10,7 +10,7 @@ import type { ManagedTargetIntegration, ManagedIntegrationRecord } from "./targe
 import { requireIntegration, type IntegrationProof } from "../integration-proof.ts"
 import { PlanInput, type CommandInput } from "../schema.ts"
 import { enqueuePublicationIn } from "../publication/store.ts"
-import { validStackTargets } from "./reviewed-parent.ts"
+import { landedParentCommitIn, validStackTargets } from "./reviewed-parent.ts"
 import type { PlanRow, RunnerStore } from "../store.ts"
 import { integrationTaskSources } from "./task-sources.ts"
 import { acceptedIntegrationSource, sameIntegrationSource } from "./accepted-source.ts"
@@ -615,7 +615,11 @@ function recordSelectedTarget(input: {
       if (
         parent?.repository &&
         child?.repository &&
-        !validStackTargets(edge.prerequisite, parent, child)
+        !validStackTargets(edge.prerequisite, parent, child) &&
+        !(
+          parent.landingTaskID === edge.prerequisite &&
+          landedParentCommitIn(db, store.repository.projectDirectory, parent, child)
+        )
       )
         throw new Error(
           "The child must target its landing parent's branch in the same GitHub repository",

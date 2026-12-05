@@ -24,15 +24,25 @@ export function planScopeSummary(
   if (!association) return "Plan/PR scope · native target unavailable."
   if (association.status === "home") return "Plan home fallback · no registered target"
   if (association.status === "unavailable") return `Plan/PR scope · ${association.reason}`
+  const { delivery, stack } = association.target
+  const stackNumber = delivery ? delivery.currentStackNumber : stack?.stackNumber
   return [
     `Plan/PR scope · local branch ${association.target.branch}`,
     `local ${association.baseRevision.slice(0, 7)} → ${association.headRevision.slice(0, 7)}`,
     association.target.pullRequest ? undefined : "no PR attached",
-    association.target.stack &&
-      `stack #${association.target.stack.stackNumber} · ${association.target.stack.memberState ?? "awaiting GitHub"}`,
-    association.target.stack?.lastError,
-    association.target.stack?.selectedUpper &&
-      `merge through PR #${association.target.stack.selectedUpper}`,
+    delivery && `PR #${delivery.pullRequestNumber} · ${delivery.state}`,
+    delivery?.currentBaseBranch && `remote base ${delivery.currentBaseBranch}`,
+    stackNumber && `stack #${stackNumber}`,
+    delivery?.currentBelowPullRequest && `parent PR #${delivery.currentBelowPullRequest}`,
+    delivery?.currentAbovePullRequest && `child PR #${delivery.currentAbovePullRequest}`,
+    delivery?.lastStackNumber &&
+      delivery.lastStackNumber !== stackNumber &&
+      `previous stack #${delivery.lastStackNumber}`,
+    delivery?.reason,
+    stack?.stackNumber === stackNumber && stack?.lastError,
+    stack?.stackNumber === stackNumber &&
+      stack?.selectedUpper &&
+      `merge through PR #${stack.selectedUpper}`,
   ]
     .filter(Boolean)
     .join(" · ")

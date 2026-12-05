@@ -243,13 +243,17 @@ test("a failed stack enrollment retries the same publication before acknowledgin
   let now = 100
   let published = 0
   let enrollmentAttempts = 0
+  const boundPullRequests: unknown[] = []
+  const events: string[] = []
   const service = new PublicationService({
     repository: repo,
     now: () => now,
     owner: "scheduler-stack-enrollment",
     host: {
-      publish: async () => {
+      publish: async (value) => {
         published += 1
+        events.push("publish")
+        boundPullRequests.push(value.boundPullRequest)
         return {
           pullRequestID: "pr-stack-child",
           pullRequestNumber: 22,
@@ -257,6 +261,9 @@ test("a failed stack enrollment retries the same publication before acknowledgin
           pullRequestTitle: "Child",
         }
       },
+    },
+    reconcileTaskPR: async () => {
+      events.push("reconcile")
     },
     onPublished: async () => {
       enrollmentAttempts += 1
@@ -269,6 +276,7 @@ test("a failed stack enrollment retries the same publication before acknowledgin
   await service.tick()
   expect(published).toBe(1)
   expect(enrollmentAttempts).toBe(1)
+  expect(boundPullRequests).toEqual([undefined])
   expect(service.store.read("/project", target1)).toMatchObject({
     state: "queued",
     attempts: 1,
@@ -277,6 +285,12 @@ test("a failed stack enrollment retries the same publication before acknowledgin
   await service.tick()
   expect(published).toBe(2)
   expect(enrollmentAttempts).toBe(2)
+  expect(boundPullRequests[1]).toEqual({
+    id: "pr-stack-child",
+    number: 22,
+    url: "https://github.com/acme/project/pull/22",
+  })
+  expect(events).toEqual(["publish", "reconcile", "publish", "reconcile"])
   expect(service.store.read("/project", target1)?.state).toBe("published")
 })
 

@@ -152,6 +152,8 @@ import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
+import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
+import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
 // Recheck external/native facts periodically, but don't repeat full safety
 // observations on every ordinary scheduler tick when durable facts are stable.
@@ -199,6 +201,7 @@ export type TaskRuntimeOptions = {
   }) => Promise<void>
   publicationHost?: PublicationHost
   stackWatchHost?: StackWatchHost
+  prDeliveryHost?: PrDeliveryHost
 }
 
 /** A plan reconcile longer than this leaves a PLAN_STEP_SLOW record naming where the time went. */
@@ -230,6 +233,7 @@ export class TaskRuntime {
   private readonly retainedVerificationExecution: RetainedVerificationExecution
   private readonly publication?: PublicationService
   private readonly stackWatch?: StackWatchService
+  private readonly prDelivery?: PrDeliveryService
   readonly owner = crypto.randomUUID()
   readonly progress: ProgressRecorder
   private readonly core: RuntimeCore
@@ -352,14 +356,31 @@ export class TaskRuntime {
         wake: (delay) => this.wakeScheduler?.(delay),
       })
     }
+    if (options.prDeliveryHost) {
+      this.prDelivery = new PrDeliveryService({
+        repository: store.repository,
+        host: options.prDeliveryHost,
+        directory: this.directory,
+        now: this.now,
+        onObserved: (before, after) => {
+          this.stackWatch?.synchronizePrDeliveryObservation(before, after)
+        },
+        wake: (delay) => this.wakeScheduler?.(delay),
+      })
+    }
     if (options.publicationHost) {
       this.publication = new PublicationService({
         repository: store.repository,
         host: options.publicationHost,
+        ...(this.prDelivery && {
+          reconcileTaskPR: async (targetID: string) => {
+            await this.reconcileTaskPR(targetID)
+          },
+        }),
         now: this.now,
         wake: (at) => this.wakeScheduler?.(Math.max(0, at - this.now())),
-        onPublished: async (row, result) => {
-          await this.stackWatch?.enrollPublished(row, result)
+        onPublished: async (row, result, context) => {
+          await this.stackWatch?.enrollPublished(row, result, context)
         },
       })
     }
@@ -658,6 +679,7 @@ export class TaskRuntime {
       validArchitect: this.ownership.validArchitect.bind(this.ownership),
     })
     this.commandPipeline = new CommandPipeline(this.core, {
+      checkOpenTaskPR: (targetID) => this.checkOpenTaskPR(targetID),
       ensureArchitectOwner: (...args) => this.ownership.ensureArchitectOwner(...args),
       assertSchedulerActive: (...args) => this.sources.assertSchedulerActive(...args),
       cleanupAuditDiagnostics: (...args) => this.cleanupAudit.cleanupAuditDiagnostics(...args),
@@ -840,6 +862,7 @@ export class TaskRuntime {
       },
     })
     this.dispatchModule = new Dispatch(this.core, {
+      checkOpenTaskPR: (targetID) => this.checkOpenTaskPR(targetID),
       delegatedAgentCapacity: this.delegatedAgentCapacity,
       modelMappingResolver: this.modelMappingResolver,
       fallowReviewEnabled: this.fallowReviewEnabled,
@@ -1732,6 +1755,29 @@ export class TaskRuntime {
     }
   }
 
+  private async checkOpenTaskPR(targetID: string) {
+    const delivery = await this.reconcileTaskPR(targetID)
+    const observed = delivery.observation
+    if (observed?.state === "CLOSED")
+      throw new Error(
+        `PR #${delivery.pullRequestNumber} is closed. Reopen it on GitHub or plan a new landing task.`,
+      )
+    if (observed?.state === "MERGED")
+      throw new Error(
+        `PR #${delivery.pullRequestNumber} already merged. Plan any further work on a new landing task.`,
+      )
+  }
+
+  async reconcileTaskPR(targetID: string) {
+    if (!this.prDelivery) throw new Error("PR delivery reconciliation is not configured")
+    return this.prDelivery.reconcileTaskPR(targetID)
+  }
+
+  async replanTaskPR(input: ReplanTaskPRInput) {
+    if (!this.prDelivery) throw new Error("PR delivery reconciliation is not configured")
+    return this.prDelivery.replanTaskPR(input)
+  }
+
   private async reconcilePlan(
     planID: string,
     fence: number,
@@ -1901,6 +1947,9 @@ export class TaskRuntime {
       void sectionAsync("tick:stackWatch", async () => {
         await this.stackWatch?.tick()
       }).catch(() => this.wakeScheduler?.(15_000))
+      void sectionAsync("tick:prDelivery", async () => {
+        await this.prDelivery?.tick()
+      }).catch(() => this.wakeScheduler?.(15_000))
       await sectionAsync("tick:reconcileTerminalRetained", () =>
         this.retainedVerificationExecution.reconcileTerminalRetainedVerifications(fence),
       )
@@ -2030,6 +2079,7 @@ export class TaskRuntime {
     this.stopped = true
     await this.publication?.stop()
     await this.stackWatch?.stop()
+    await this.prDelivery?.stop()
     for (const controller of this.retainedVerificationAborts.values()) controller.abort()
     const activities = new Map<string, VerificationActivity>()
     const abortOwnedActivities = async () => {

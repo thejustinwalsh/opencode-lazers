@@ -7,6 +7,7 @@ import { CodeReviewIntegrationTargetStore } from "../code-review/integrations/ta
 import type { TaskRepository } from "../storage.ts"
 import {
   mergeStack,
+  observePullRequest,
   observeStack,
   type StackHostCommand,
   type StackSnapshot,
@@ -56,19 +57,38 @@ export const StackControlInput = z.discriminatedUnion("action", [
     taskID: z.uuid(),
     authorized: z.literal(true).describe("Explicit Architect authorization for this base update."),
   }),
+  z.strictObject({
+    action: z.literal("replan"),
+    taskID: z.uuid(),
+    authorized: z
+      .literal(true)
+      .describe(
+        "Explicit Architect authorization to adopt the currently observed PR base after rechecking it.",
+      ),
+    reviewedHead: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i),
+    baseBranch: z.string().trim().min(1),
+    baseRevision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i),
+  }),
 ])
 export type StackControlInput = z.infer<typeof StackControlInput>
 export type StackSelection = z.infer<typeof targetSelection>
 
-export type StackInspection = {
+type StackInspectionFields = {
   targetID: string
-  snapshot: StackSnapshot
+  selectedTrunk: string | null
   selectedUpper: number | null
   selected: StackSelection | null
   mergePolicy: "manual" | "auto" | null | undefined
   stackPolicy: "independent" | "together" | null | undefined
   claim: StackMergeClaim | undefined
 }
+
+export type StackInspection =
+  | (StackInspectionFields & { kind: "stack"; snapshot: StackSnapshot })
+  | (StackInspectionFields & {
+      kind: "standalone"
+      pullRequest: Awaited<ReturnType<typeof observePullRequest>>
+    })
 
 export type StackMergeResult = {
   targetID: string
@@ -95,12 +115,24 @@ export function selectedStackMembers(snapshot: StackSnapshot, selection: StackSe
 export type StackControlResult =
   | { status: "inspected"; stack: StackInspection }
   | { status: "selected"; stack: StackInspection }
+  | { status: "replanned"; stack: StackInspection }
   | { status: "held"; taskID: string; reason: string }
   | { status: "merge-requested"; merge: StackMergeResult }
   | { status: "healed"; taskID: string; targetID: string; snapshot: StackSnapshot }
   | { status: "unavailable"; reason: string }
 
 type Caller = { sessionID: string }
+type CurrentMembership =
+  | { kind: "stack"; snapshot: StackSnapshot }
+  | { kind: "standalone"; pullRequest: Awaited<ReturnType<typeof observePullRequest>> }
+
+export type StackTaskReconciler = (targetID: string) => Promise<unknown>
+export type StackTaskReplanner = (input: {
+  targetID: string
+  expectedHead: string
+  baseBranch: string
+  baseRevision: string
+}) => Promise<unknown>
 
 /** Runtime-owned stack controls bound to the task's enrolled landing target. */
 export class StackControls {
@@ -113,6 +145,8 @@ export class StackControls {
     private readonly directory: string,
     private readonly command?: StackHostCommand,
     private readonly wake?: () => void,
+    private readonly reconcileTaskPR?: StackTaskReconciler,
+    private readonly replanTaskPR?: StackTaskReplanner,
   ) {
     this.targets = new CodeReviewIntegrationTargetStore(repository)
     this.watches = new StackWatchStore(repository)
@@ -131,97 +165,172 @@ export class StackControls {
         status: "unavailable",
         reason: "Publish and bind the task's PR before using stack controls.",
       }
-    const pullRequestNumber = target.pullRequest.number
-    let watch = this.watches.readForTarget(this.repository.projectDirectory, target.id)
-    if (!watch) {
-      const adopted = await observeStack(
-        {
-          directory: this.directory,
-          remote: target.remote,
-          repository: target.repository,
-          pullRequest: target.pullRequest.number,
-        },
-        this.command,
-      )
-      if (adopted.status !== "observed")
-        return {
-          status: "unavailable",
-          reason: adopted.reason,
-        }
-      watch = this.watches.enroll({
-        projectDirectory: this.repository.projectDirectory,
-        taskID: input.taskID,
-        targetID: target.id,
-        pullRequestNumber: target.pullRequest.number,
-        remote: target.remote,
-        repository: target.repository,
-        stackNumber: adopted.snapshot.stackNumber,
-      })
-      this.wake?.()
-    }
-    const claimID = crypto.randomUUID()
-    let submitted = false
-    try {
-      if (input.action === "hold") {
+    if (input.action === "hold") {
+      try {
+        if (!input.confirmedMergeFailed)
+          await this.resolveLandedClaim(target.id, target.remote, target.repository)
         this.watches.clearSelection(
           this.repository.projectDirectory,
           target.id,
           input.confirmedMergeFailed,
         )
         return { status: "held", taskID: input.taskID, reason: input.reason }
+      } catch (error) {
+        return {
+          status: "unavailable",
+          reason: error instanceof Error ? error.message : String(error),
+        }
       }
-      const inspect = async () => {
-        const observation = await observeStack(
-          {
-            directory: this.directory,
-            remote: target.remote!,
-            repository: target.repository!,
-            stackNumber: watch.stackNumber,
-          },
-          this.command,
+    }
+    if (input.action !== "replan") {
+      const reconciliation = await this.reconcileTaskPR?.(target.id)
+      if (
+        input.action === "merge" &&
+        reconciliation &&
+        typeof reconciliation === "object" &&
+        "state" in reconciliation &&
+        reconciliation.state === "reconcile"
+      )
+        return {
+          status: "unavailable",
+          reason: "The PR base or reviewed range still requires reconciliation before merging.",
+        }
+    }
+    const pullRequestNumber = target.pullRequest.number
+    let initialWatch = this.watches.readForTarget(this.repository.projectDirectory, target.id)
+    let membership: CurrentMembership | undefined
+    try {
+      membership = await this.observeMembership(target.remote, target.repository, pullRequestNumber)
+    } catch (error) {
+      return {
+        status: "unavailable",
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    }
+    if (!initialWatch) {
+      if (!membership) return { status: "unavailable", reason: "The PR membership is unavailable." }
+      if (membership.kind === "standalone") {
+        if (input.action === "inspect")
+          return {
+            status: "inspected",
+            stack: this.standaloneView(
+              target.id,
+              membership.pullRequest,
+              target.mergePolicy,
+              target.stackPolicy,
+            ),
+          }
+        if (input.action === "replan")
+          return this.replanPullRequest(input, target, storedTarget, membership.pullRequest)
+        return {
+          status: "unavailable",
+          reason: "The task's PR is standalone and has no stack controls to change.",
+        }
+      }
+      initialWatch = this.watches.enroll({
+        projectDirectory: this.repository.projectDirectory,
+        taskID: input.taskID,
+        targetID: target.id,
+        pullRequestNumber: target.pullRequest.number,
+        remote: target.remote,
+        repository: target.repository,
+        stackNumber: membership.snapshot.stackNumber,
+      })
+      this.wake?.()
+    }
+    if (!initialWatch) throw new Error("The task's stack binding could not be recorded")
+    let watch = initialWatch
+    const claimID = crypto.randomUUID()
+    let submitted = false
+    try {
+      if (input.action === "replan") {
+        if (!membership) throw new Error("The PR membership is unavailable")
+        if (membership.kind === "standalone")
+          return this.replanPullRequest(input, target, storedTarget, membership.pullRequest)
+        const member = membership.snapshot.members.find(
+          (candidate) => candidate.number === pullRequestNumber,
         )
+        if (!member) throw new Error("The task's bound PR is not in the observed GitHub stack")
+        const branch = member.branch
+        const head = member.head
+        const base = member.base
+        const baseRevision = member.baseHead
         if (
-          observation.status === "observed" &&
-          observation.snapshot.members.some((member) => member.number === pullRequestNumber)
+          input.reviewedHead !== storedTarget.observedHead ||
+          branch !== target.branch ||
+          head !== input.reviewedHead
         )
-          return this.view(
+          throw new Error("The reviewed PR identity changed; inspect and rebind the task first")
+        if (!base || base === target.baseBranch)
+          throw new Error("The task's PR base is unchanged; no replan is required")
+        await this.resolveLandedClaim(target.id, target.remote, target.repository)
+        if (
+          watch.selectedMembers?.length ||
+          this.watches.readMergeClaim(this.repository.projectDirectory, target.id)
+        )
+          throw new Error("Hold or resolve the previous stack selection before replanning its base")
+        if (!baseRevision)
+          throw new Error(
+            "GitHub did not provide the new PR base commit; re-inspect before replanning",
+          )
+        if (input.baseBranch !== base || input.baseRevision !== baseRevision)
+          throw new Error(
+            "The requested PR base changed since review; re-inspect and replan it again",
+          )
+        if (!this.replanTaskPR)
+          throw new Error("The runtime has not registered the task PR replan service")
+        await this.replanTaskPR({
+          targetID: target.id,
+          expectedHead: storedTarget.observedHead,
+          baseBranch: base,
+          baseRevision,
+        })
+        await this.reconcileTaskPR?.(target.id)
+        return {
+          status: "replanned",
+          stack: this.view(
             target.id,
             watch,
-            observation.snapshot,
+            membership.snapshot,
             target.mergePolicy,
             target.stackPolicy,
+          ),
+        }
+      }
+      const inspect = async () => {
+        if (!membership) throw new Error("The PR membership is unavailable")
+        if (membership.kind === "standalone")
+          return this.standaloneView(
+            target.id,
+            membership.pullRequest,
+            target.mergePolicy,
+            target.stackPolicy,
+            watch,
           )
-        if (observation.status === "unavailable" && !observation.reason.includes("(404)"))
-          throw new Error(observation.reason)
-        if (input.action !== "inspect")
-          throw new Error(
-            "The task's bound PR moved. Inspect this task again before changing its stack.",
+        this.assertBoundTarget(membership.snapshot, target, storedTarget.observedHead)
+        if (watch.stackNumber !== membership.snapshot.stackNumber) {
+          if (
+            watch.selectedMembers?.length ||
+            this.watches.readMergeClaim(this.repository.projectDirectory, target.id)
           )
-        const actual = await observeStack(
-          {
-            directory: this.directory,
+            throw new Error(
+              "The task's PR moved after stack state was selected; hold or reconcile the previous claim before rebinding it.",
+            )
+          watch = this.watches.enroll({
+            projectDirectory: this.repository.projectDirectory,
+            taskID: input.taskID,
+            targetID: target.id,
+            pullRequestNumber,
             remote: target.remote!,
             repository: target.repository!,
-            pullRequest: pullRequestNumber,
-          },
-          this.command,
-        )
-        if (actual.status !== "observed") throw new Error(actual.reason)
-        this.assertBoundTarget(actual.snapshot, target, storedTarget.observedHead)
-        const rebound = this.watches.enroll({
-          projectDirectory: this.repository.projectDirectory,
-          taskID: input.taskID,
-          targetID: target.id,
-          pullRequestNumber,
-          remote: target.remote!,
-          repository: target.repository!,
-          stackNumber: actual.snapshot.stackNumber,
-        })
-        this.wake?.()
+            stackNumber: membership.snapshot.stackNumber,
+          })
+          this.wake?.()
+        }
         return this.view(
           target.id,
-          rebound,
-          actual.snapshot,
+          watch,
+          membership.snapshot,
           target.mergePolicy,
           target.stackPolicy,
         )
@@ -229,6 +338,8 @@ export class StackControls {
       if (input.action === "inspect") return { status: "inspected", stack: await inspect() }
       if (input.action === "heal") {
         const current = await inspect()
+        if (current.kind !== "stack")
+          return { status: "unavailable", reason: "A standalone PR has no stack base to heal." }
         this.assertBoundTarget(current.snapshot, target, storedTarget.observedHead)
         const healed = await healStackSurvivor(
           {
@@ -241,6 +352,7 @@ export class StackControls {
           },
           this.command ?? stackHostCommand,
         )
+        await this.reconcileTaskPR?.(target.id)
         return {
           status: "healed",
           taskID: input.taskID,
@@ -250,22 +362,41 @@ export class StackControls {
       }
       if (input.action === "select") {
         const stack = await inspect()
+        if (stack.kind !== "stack")
+          return { status: "unavailable", reason: "Select requires an observed GitHub stack." }
         this.assertBoundTarget(stack.snapshot, target, storedTarget.observedHead)
         const selected = selectedStackMembers(stack.snapshot, input.selection)
         const members = stack.snapshot.members
           .filter((member) => selected.includes(member.number))
-          .map((member) => ({ number: member.number, branch: member.branch, head: member.head }))
-        const next = this.watches.select(this.repository.projectDirectory, target.id, {
-          mode: input.selection.kind === "whole" ? "top" : "through",
-          through: input.selection.kind === "whole" ? null : input.selection.through,
-          members,
-        })
+          .map((member, index, selectedMembers) => ({
+            number: member.number,
+            branch: member.branch,
+            head: member.head,
+            base: member.base,
+            ...(member.baseHead ? { baseHead: member.baseHead } : {}),
+            predecessor: selectedMembers[index - 1]?.number ?? null,
+          }))
+        const next = this.watches.select(
+          this.repository.projectDirectory,
+          target.id,
+          {
+            mode: input.selection.kind === "whole" ? "top" : "through",
+            through: input.selection.kind === "whole" ? null : input.selection.through,
+            members,
+          },
+          stack.snapshot.trunk,
+        )
         return {
           status: "selected",
           stack: this.view(target.id, next, stack.snapshot, target.mergePolicy, target.stackPolicy),
         }
       }
       const current = await inspect()
+      if (current.kind !== "stack")
+        return {
+          status: "unavailable",
+          reason: "A standalone PR cannot merge through stack controls.",
+        }
       this.assertBoundTarget(current.snapshot, target, storedTarget.observedHead)
       const selection = selectionForWatch(watch)
       if (!selection)
@@ -276,6 +407,15 @@ export class StackControls {
           status: "unavailable",
           reason: "The selected prefix has no approved member heads.",
         }
+      if (!watch.selectedTrunk)
+        return { status: "unavailable", reason: "The selected stack has no pinned destination." }
+      if (!watch.selectedTrunk)
+        return {
+          status: "unavailable",
+          reason:
+            "The selected prefix predates destination tracking; select it again before merging.",
+        }
+      const selectedTrunk = watch.selectedTrunk
       const merged = await mergeStack(
         {
           directory: this.directory,
@@ -283,6 +423,7 @@ export class StackControls {
           repository: target.repository,
           stackNumber: watch.stackNumber,
           targetPullRequest: approved.at(-1)!.number,
+          expectedTrunk: watch.selectedTrunk ?? undefined,
           beforeSubmit: () => {
             this.watches.claimMerge(
               this.repository.projectDirectory,
@@ -290,6 +431,7 @@ export class StackControls {
               {
                 mode: watch.mode,
                 through: watch.selectedThrough,
+                trunk: selectedTrunk,
                 members: approved,
               },
               claimID,
@@ -308,6 +450,7 @@ export class StackControls {
         "submitted",
         null,
       )
+      await this.reconcileTaskPR?.(target.id)
       return {
         status: "merge-requested",
         merge: {
@@ -318,17 +461,24 @@ export class StackControls {
         },
       }
     } catch (error) {
+      let reason = error instanceof Error ? error.message : String(error)
       if (submitted)
         this.watches.finishMerge(
           this.repository.projectDirectory,
           target.id,
           claimID,
           "pending",
-          error instanceof Error ? error.message : String(error),
+          reason,
         )
+      if (submitted)
+        try {
+          await this.reconcileTaskPR?.(target.id)
+        } catch (reconciliationError) {
+          reason = `${reason}; task PR reconciliation failed: ${reconciliationError instanceof Error ? reconciliationError.message : String(reconciliationError)}`
+        }
       return {
         status: "unavailable",
-        reason: error instanceof Error ? error.message : String(error),
+        reason,
       }
     }
   }
@@ -341,13 +491,134 @@ export class StackControls {
     stackPolicy: "independent" | "together" | null | undefined,
   ): StackInspection {
     return {
+      kind: "stack",
       targetID,
       snapshot,
+      selectedTrunk: watch.selectedTrunk,
       selected: selectionForWatch(watch),
       selectedUpper: watch.selectedMembers?.at(-1)?.number ?? null,
       mergePolicy,
       stackPolicy,
-      claim: this.watches.readMergeClaim(this.repository.projectDirectory, targetID),
+      claim: watch
+        ? this.watches.readMergeClaim(this.repository.projectDirectory, targetID)
+        : undefined,
+    }
+  }
+
+  private async observeMembership(
+    remote: string,
+    repository: string,
+    pullRequest: number,
+  ): Promise<CurrentMembership> {
+    const stack = await observeStack(
+      { directory: this.directory, remote, repository, pullRequest },
+      this.command,
+    )
+    if (stack.status === "observed") return { kind: "stack", snapshot: stack.snapshot }
+    if (stack.reason !== "No GitHub stack contains this pull request") throw new Error(stack.reason)
+    return {
+      kind: "standalone",
+      pullRequest: await observePullRequest(
+        { directory: this.directory, remote, repository, pullRequest },
+        this.command,
+      ),
+    }
+  }
+
+  private standaloneView(
+    targetID: string,
+    pullRequest: Awaited<ReturnType<typeof observePullRequest>>,
+    mergePolicy: "manual" | "auto" | null | undefined,
+    stackPolicy: "independent" | "together" | null | undefined,
+    watch?: StackWatchRow,
+  ): StackInspection {
+    return {
+      kind: "standalone",
+      targetID,
+      pullRequest,
+      selectedTrunk: watch?.selectedTrunk ?? null,
+      selected: watch ? selectionForWatch(watch) : null,
+      selectedUpper: watch?.selectedMembers?.at(-1)?.number ?? null,
+      mergePolicy,
+      stackPolicy,
+      claim: watch
+        ? this.watches.readMergeClaim(this.repository.projectDirectory, targetID)
+        : undefined,
+    }
+  }
+
+  private async replanPullRequest(
+    input: Extract<StackControlInput, { action: "replan" }>,
+    target: NonNullable<ReturnType<CodeReviewIntegrationTargetStore["targetForTask"]>>["target"],
+    storedTarget: NonNullable<ReturnType<CodeReviewIntegrationTargetStore["targetForTask"]>>,
+    pullRequest: Awaited<ReturnType<typeof observePullRequest>>,
+  ): Promise<StackControlResult> {
+    if (!this.replanTaskPR)
+      return {
+        status: "unavailable",
+        reason: "The runtime has not registered the task PR replan service",
+      }
+    if (
+      input.reviewedHead !== storedTarget.observedHead ||
+      pullRequest.branch !== target.branch ||
+      pullRequest.head !== input.reviewedHead
+    )
+      return {
+        status: "unavailable",
+        reason: "The reviewed PR identity changed; inspect and rebind the task first",
+      }
+    if (pullRequest.base === target.baseBranch)
+      return {
+        status: "unavailable",
+        reason: "The task's PR base is unchanged; no replan is required",
+      }
+    if (!pullRequest.baseHead)
+      return {
+        status: "unavailable",
+        reason: "GitHub did not provide the new PR base commit; re-inspect before replanning",
+      }
+    if (input.baseBranch !== pullRequest.base || input.baseRevision !== pullRequest.baseHead)
+      return {
+        status: "unavailable",
+        reason: "The requested PR base changed since review; re-inspect and replan it again",
+      }
+    await this.replanTaskPR({
+      targetID: target.id,
+      expectedHead: input.reviewedHead,
+      baseBranch: input.baseBranch,
+      baseRevision: input.baseRevision,
+    })
+    await this.reconcileTaskPR?.(target.id)
+    return {
+      status: "replanned",
+      stack: this.standaloneView(target.id, pullRequest, target.mergePolicy, target.stackPolicy),
+    }
+  }
+
+  private async resolveLandedClaim(
+    targetID: string,
+    remote: string,
+    repository: string,
+  ): Promise<void> {
+    const claim = this.watches.readMergeClaim(this.repository.projectDirectory, targetID)
+    if (!claim || (claim.state !== "pending" && claim.state !== "submitted")) return
+    try {
+      const observations = await Promise.all(
+        claim.members.map((member) =>
+          observePullRequest(
+            {
+              directory: this.directory,
+              remote,
+              repository,
+              pullRequest: member.number,
+            },
+            this.command,
+          ),
+        ),
+      )
+      this.watches.resolveSubmittedMerge(this.repository.projectDirectory, targetID, observations)
+    } catch {
+      return
     }
   }
 
@@ -366,6 +637,17 @@ export class StackControls {
       throw new Error(
         "The task's reviewed PR head changed; reconcile the target before changing stack state",
       )
+  }
+
+  private assertBoundPullRequest(
+    pullRequest: Awaited<ReturnType<typeof observePullRequest>>,
+    target: NonNullable<ReturnType<CodeReviewIntegrationTargetStore["targetForTask"]>>["target"],
+    observedHead: string,
+  ): void {
+    if (pullRequest.number !== target.pullRequest?.number)
+      throw new Error("The observed GitHub pull request does not match the enrolled target")
+    if (pullRequest.branch !== target.branch || pullRequest.head !== observedHead)
+      throw new Error("The task's reviewed PR identity changed; inspect and rebind the task")
   }
 }
 

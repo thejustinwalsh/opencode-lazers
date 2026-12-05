@@ -4,7 +4,7 @@ import { reconcileStackWatchIn } from "./reconcile.ts"
 
 const head = (digit: string) => digit.repeat(40)
 
-test("database reconciliation updates only the surviving enrolled target after a partial merge", () => {
+test("a group observation recognizes a retarget while leaving task and publication updates to the task reconciler", () => {
   const db = new Database(":memory:")
   db.exec(`
     CREATE TABLE code_review_integration_targets (
@@ -81,10 +81,10 @@ test("database reconciliation updates only the surviving enrolled target after a
         `SELECT base_branch,base_revision FROM code_review_integration_targets WHERE target_id='target-middle'`,
       )
       .get(),
-  ).toEqual({ base_branch: "main", base_revision: head("d") })
+  ).toEqual({ base_branch: "feat/base", base_revision: head("b") })
   expect(
     db.query(`SELECT base_branch FROM runner_publications WHERE target_id='target-middle'`).get(),
-  ).toEqual({ base_branch: "main" })
+  ).toEqual({ base_branch: "feat/base" })
 })
 
 test("database reconciliation waits when GitHub has not retargeted the survivor", () => {

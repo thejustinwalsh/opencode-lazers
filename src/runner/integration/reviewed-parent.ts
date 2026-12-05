@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import type { CodeReviewIntegrationTarget } from "../../code-review/integrations/contract.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { gitAsync } from "../artifacts.ts"
@@ -9,7 +10,8 @@ import {
 import type { RunnerStore } from "../store.ts"
 import { projectTaskPrerequisiteIntegrationRows } from "./task-prerequisite-rows.ts"
 import { isAncestorAsync, isObjectID } from "./git.ts"
-import { resolveLocalTargetHead } from "./target-ref.ts"
+import { containedTargetHead, resolveLocalTargetHead } from "./target-ref.ts"
+import { readPrDeliveryIn } from "../pr-delivery/store.ts"
 
 export function validStackTargets(
   parentID: string,
@@ -23,6 +25,29 @@ export function validStackTargets(
     child.repository === parent.repository &&
     child.baseBranch === parent.branch
   )
+}
+
+export function landedParentCommitIn(
+  db: Database,
+  project: string,
+  parent: CodeReviewIntegrationTarget,
+  child: CodeReviewIntegrationTarget,
+): string | undefined {
+  if (
+    !parent.repository ||
+    child.repository !== parent.repository ||
+    child.projectID !== parent.projectID
+  )
+    return
+  const upstream = readPrDeliveryIn(db, project, parent.id)
+  if (upstream?.state !== "merged" || !upstream.currentMergeCommit) return
+  const downstream = readPrDeliveryIn(db, project, child.id)
+  if (
+    downstream?.expectedBaseBranch !== child.baseBranch ||
+    downstream.currentBaseBranch !== child.baseBranch
+  )
+    return
+  return upstream.currentMergeCommit
 }
 
 export async function reviewedParentBaseline(input: {
@@ -45,61 +70,87 @@ export async function reviewedParentBaseline(input: {
     !parent ||
     !child ||
     parent.projectID !== input.projectID ||
-    !validStackTargets(input.parentID, parent, child)
+    !parent.repository ||
+    parent.landingTaskID !== input.parentID ||
+    parent.repository !== child.repository ||
+    parent.projectID !== child.projectID
   ) {
     return {
       status: "waiting",
-      reason: !parent?.repository
-        ? "Enroll the parent PR target and bind the child to its head branch in the same repository."
-        : "Bind the child PR to its immediate parent's branch in the same repository.",
+      reason: "Enroll the parent and child landing tasks in the same GitHub repository.",
     }
   }
+  const retargeted = child.baseBranch !== parent.branch
   const rows = projectTaskPrerequisiteIntegrationRows(input.store, input.prerequisites)
-  const parentRow = rows.find((row) => row.task_id === input.parentID)
-  let receipt: {
-    integrationReviewID?: string
-    targetID?: string
-    auditorFinalCommit?: string
-  } | null
+  let baseline: string
   try {
-    receipt = JSON.parse(parentRow?.integration_payload ?? "null")
-  } catch {
-    return {
-      status: "waiting",
-      reason: "The parent integration record is unreadable. Reconcile its local landing.",
-    }
-  }
-  if (
-    !receipt?.integrationReviewID ||
-    receipt.targetID !== parent.id ||
-    !isObjectID(receipt.auditorFinalCommit)
-  ) {
-    return {
-      status: "waiting",
-      reason: "The Architect must accept the parent's reviewed commit on its PR branch.",
-    }
-  }
-  const reviewed: string = receipt.auditorFinalCommit
-  const baseline = input.candidateBaseline ?? reviewed
-  try {
-    const [head, childHead] = await Promise.all([
-      resolveLocalTargetHead(input.directory, parent.branch),
-      resolveLocalTargetHead(input.directory, child.branch),
-    ])
-    if (!(await isAncestorAsync(input.directory, childHead, baseline)))
-      return {
-        status: "waiting",
-        reason:
-          "Reconcile existing child branch work with the reviewed parent before starting this worker.",
+    if (retargeted) {
+      const merge = input.store.read((db) =>
+        landedParentCommitIn(db, input.store.repository.projectDirectory, parent, child),
+      )
+      if (!merge)
+        return {
+          status: "waiting",
+          reason:
+            "Verify the parent's GitHub landing and reconcile the child's current PR base before dispatch.",
+        }
+      const childHead = await containedTargetHead(input.directory, child)
+      baseline = input.candidateBaseline ?? childHead
+      if (
+        !(await isAncestorAsync(input.directory, merge, baseline)) ||
+        !(await isAncestorAsync(input.directory, childHead, baseline))
+      )
+        return {
+          status: "waiting",
+          reason:
+            "Update the child checkout with the landed parent and recheck its base before dispatch.",
+        }
+    } else {
+      const parentRow = rows.find((row) => row.task_id === input.parentID)
+      let receipt: {
+        integrationReviewID?: string
+        targetID?: string
+        auditorFinalCommit?: string
+      } | null
+      try {
+        receipt = JSON.parse(parentRow?.integration_payload ?? "null")
+      } catch {
+        return {
+          status: "waiting",
+          reason: "The parent integration record is unreadable. Reconcile its local landing.",
+        }
       }
-    if (
-      !(await isAncestorAsync(input.directory, reviewed, head)) ||
-      (baseline !== reviewed && !(await isAncestorAsync(input.directory, reviewed, baseline)))
-    ) {
-      return {
-        status: "waiting",
-        reason:
-          "Reconcile the parent branch or retained worker baseline with the accepted parent commit.",
+      if (
+        !receipt?.integrationReviewID ||
+        receipt.targetID !== parent.id ||
+        !isObjectID(receipt.auditorFinalCommit)
+      ) {
+        return {
+          status: "waiting",
+          reason: "The Architect must accept the parent's reviewed commit on its PR branch.",
+        }
+      }
+      const reviewed = receipt.auditorFinalCommit
+      baseline = input.candidateBaseline ?? reviewed
+      const [head, childHead] = await Promise.all([
+        resolveLocalTargetHead(input.directory, parent.branch),
+        resolveLocalTargetHead(input.directory, child.branch),
+      ])
+      if (!(await isAncestorAsync(input.directory, childHead, baseline)))
+        return {
+          status: "waiting",
+          reason:
+            "Reconcile existing child branch work with the reviewed parent before starting this worker.",
+        }
+      if (
+        !(await isAncestorAsync(input.directory, reviewed, head)) ||
+        (baseline !== reviewed && !(await isAncestorAsync(input.directory, reviewed, baseline)))
+      ) {
+        return {
+          status: "waiting",
+          reason:
+            "Reconcile the parent branch or retained worker baseline with the accepted parent commit.",
+        }
       }
     }
   } catch {
@@ -110,6 +161,7 @@ export async function reviewedParentBaseline(input: {
   }
   for (const taskID of input.prerequisites) {
     const row = rows.find((row) => row.task_id === taskID)
+    if (retargeted && taskID === input.parentID) continue
     const target = taskID === input.parentID ? parent : targets.targetForTask(taskID)?.target
     if (!row || (target?.repository && target.repository !== parent.repository))
       return {

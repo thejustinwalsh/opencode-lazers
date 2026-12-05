@@ -384,8 +384,18 @@ export default Plugin.define({
           )
           yield* registerStackControls(
             ctx,
-            new StackControls(repository, projectID, repository.projectDirectory, undefined, () =>
-              core.wake(),
+            new StackControls(
+              repository,
+              projectID,
+              repository.projectDirectory,
+              undefined,
+              () => core.wake(),
+              async (targetID) => {
+                await runtime.reconcileTaskPR(targetID)
+              },
+              async (input) => {
+                await runtime.replanTaskPR(input)
+              },
             ),
           )
           yield* registerPlanResolveTool(

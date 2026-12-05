@@ -45,6 +45,15 @@ export type PublicationView = {
   nextAttemptAt: number | null
 }
 
+export class PublicationReconciliationRequired extends Error {
+  readonly code = "publication_reconciliation_required"
+
+  constructor(message: string) {
+    super(message)
+    this.name = "PublicationReconciliationRequired"
+  }
+}
+
 const publicationDDL = `
   CREATE TABLE IF NOT EXISTS runner_publications (
     id TEXT PRIMARY KEY,
@@ -295,7 +304,11 @@ export class PublicationStore {
         const result = db
           .query(
             `UPDATE runner_publications
-             SET state=?, lease_owner=?, lease_expires_at=?, updated_at=?
+             SET state=?, lease_owner=?, lease_expires_at=?, updated_at=?,
+                 base_branch=coalesce((SELECT t.base_branch FROM code_review_integration_targets t
+                    WHERE t.project_directory=runner_publications.project_directory AND t.target_id=runner_publications.target_id
+                      AND t.repository=runner_publications.repository AND t.observed_head=runner_publications.reviewed_commit),
+                    base_branch)
              WHERE id=? AND project_directory=?
                AND (state='queued' OR (state='publishing' AND lease_expires_at<=?))`,
           )

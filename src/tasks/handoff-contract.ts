@@ -35,6 +35,7 @@ export const TaskHandoffSchema = z.strictObject({
     mergePolicy: true,
     stackPolicy: true,
     stack: true,
+    delivery: true,
   })
     .extend({
       publication: z

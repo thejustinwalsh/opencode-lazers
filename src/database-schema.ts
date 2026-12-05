@@ -65,7 +65,7 @@ export const schemaModules = {
     tables: ["runner_publications"],
   },
   "runner-stack-watch": {
-    generation: 1,
+    generation: 2,
     source: "src/runner/stack-watch/store.ts",
     tables: [
       "runner_stack_watches",
@@ -73,6 +73,11 @@ export const schemaModules = {
       "runner_stack_watch_targets",
       "runner_stack_merge_claims",
     ],
+  },
+  "runner-pr-delivery": {
+    generation: 1,
+    source: "src/runner/pr-delivery/store.ts",
+    tables: ["runner_pr_deliveries"],
   },
   runner: {
     // 34: index reviewed parent relationships for cross-plan handoffs.

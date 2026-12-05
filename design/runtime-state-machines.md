@@ -760,6 +760,8 @@ state.
 
 ## GitHub stack delivery
 
-Each project watches a GitHub stack once, keyed by repository and remote stack number. Its ordered snapshot supplies the top PR and the current state of each bound task's PR. An open stack schedules its next poll. A failed read schedules a retry. A stopped process leaves a recoverable polling lease. When all members have merged or closed, the watch stops polling. Re-enrollment schedules a fresh observation.
+The task’s delivery record is keyed to its landing target and bound GitHub PR. It retains the last observed PR head, immediate base, merge outcome and stack order across restart. If a stack disappears, use the PR to discover its current stack or confirm standalone delivery. Retain the previous membership for recovery. A failed discovery leaves the previous observation intact. Open and closed-unmerged PRs have a scheduled observation. When GitHub confirms delivery to the authorized destination, the task can stop polling.
+
+A shared stack watch provides the ordered chain for group operations. A stack number can change during the lifetime of a PR. The task’s PR identity survives that change.
 
 An Architect's merge selection pins the ordered PRs through the chosen upper member. The merge machine records the request before invoking the host CLI. An acknowledged request waits for observation, and a lost reply leaves the same request pending across restart. Observing all selected members merged clears that request. A changed head or an unresolved GitHub request is visible for disposition. A newly appended suffix stays outside the selected scope. See the [packaged stack procedure](../src/guidance/planning-github.md) and [XState definitions](../src/runner/stack-watch/machine.ts).

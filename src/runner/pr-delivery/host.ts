@@ -1,0 +1,281 @@
+import { githubRepositoryFromRemote } from "../../projects/github-remote.ts"
+import {
+  observePullRequest as observeRemotePullRequest,
+  observeStack,
+  stackHostCommand,
+  type StackHostCommand,
+} from "../stack-watch/host.ts"
+import type { PrDeliveryContainment, PrDeliveryObservation, PrDeliveryStack } from "./store.ts"
+
+export type PrDeliveryHostInput = {
+  directory: string
+  remote: string
+  repository: string
+  pullRequestNumber: number
+  expectedStackNumber?: number
+  previousParent?: { number: number; branch: string }
+}
+
+export type PrDeliveryHost = {
+  observePullRequest(
+    input: PrDeliveryHostInput,
+    signal?: AbortSignal,
+  ): Promise<PrDeliveryObservation>
+}
+
+type RemoteRepository = { full_name?: unknown; default_branch?: unknown }
+type RemoteCompare = { status?: unknown; ahead_by?: unknown; behind_by?: unknown }
+
+function repositoryName(value: string): string {
+  const parsed = githubRepositoryFromRemote(value) ?? githubRepositoryFromRemote(`https://${value}`)
+  if (!parsed) throw new Error("The selected GitHub repository is invalid")
+  return parsed
+}
+
+function repositoryPath(repository: string): { host: string; path: string } {
+  const canonical = repositoryName(repository)
+  const slash = canonical.indexOf("/")
+  if (slash < 1 || slash === canonical.length - 1)
+    throw new Error("The selected GitHub repository is invalid")
+  return { host: canonical.slice(0, slash), path: canonical.slice(slash + 1) }
+}
+
+function stackForObservation(
+  value: Awaited<ReturnType<typeof observeStack>>,
+  repository: string,
+  pullRequestNumber: number,
+): { stack?: PrDeliveryStack; stackStatus: "stacked" | "standalone" | "gone" } {
+  if (value.status === "unavailable") {
+    if (value.reason === "No GitHub stack contains this pull request")
+      return { stackStatus: "standalone" }
+    throw new Error(value.reason)
+  }
+  const member = value.snapshot.members.find((entry) => entry.number === pullRequestNumber)
+  if (!member) throw new Error("GitHub stack observation omitted the requested pull request")
+  return {
+    stackStatus: "stacked",
+    stack: {
+      number: value.snapshot.stackNumber,
+      repository,
+      trunk: value.snapshot.trunk,
+      ...(value.snapshot.trunkHead ? { trunkHead: value.snapshot.trunkHead } : {}),
+      members: value.snapshot.members.map((entry) => ({
+        number: entry.number,
+        branch: entry.branch,
+        head: entry.head,
+        base: entry.base,
+        ...(entry.baseHead ? { baseRevision: entry.baseHead } : {}),
+        state: entry.state,
+        draft: entry.draft,
+        mergedAt: entry.mergedAt,
+        ...(entry.mergeCommit !== undefined ? { mergeCommit: entry.mergeCommit } : {}),
+      })),
+      authoritative: true,
+    },
+  }
+}
+
+function parseRepository(value: unknown, repository: string): string {
+  if (!value || typeof value !== "object") throw new Error("GitHub returned an invalid repository")
+  const row = value as RemoteRepository
+  const slash = repository.indexOf("/")
+  const expectedFullName = slash < 0 ? repository : repository.slice(slash + 1)
+  if (typeof row.full_name !== "string" || row.full_name.toLowerCase() !== expectedFullName)
+    throw new Error("GitHub returned a different repository")
+  if (typeof row.default_branch !== "string" || !row.default_branch)
+    throw new Error("GitHub returned no default branch")
+  return row.default_branch
+}
+
+function parseCompare(
+  value: unknown,
+): Omit<
+  Extract<PrDeliveryContainment, { status: "checked" }>,
+  "status" | "mergeCommit" | "defaultBranch" | "contained"
+> {
+  if (!value || typeof value !== "object")
+    throw new Error("GitHub returned an invalid compare result")
+  const row = value as RemoteCompare
+  if (
+    row.status !== "ahead" &&
+    row.status !== "behind" &&
+    row.status !== "diverged" &&
+    row.status !== "identical"
+  )
+    throw new Error("GitHub returned an invalid compare status")
+  if (!Number.isSafeInteger(row.ahead_by) || !Number.isSafeInteger(row.behind_by))
+    throw new Error("GitHub returned invalid compare counts")
+  if ((row.ahead_by as number) < 0 || (row.behind_by as number) < 0)
+    throw new Error("GitHub returned invalid compare counts")
+  return {
+    compareStatus: row.status,
+    aheadBy: row.ahead_by as number,
+    behindBy: row.behind_by as number,
+  }
+}
+
+async function readJSON(
+  command: StackHostCommand,
+  input: PrDeliveryHostInput,
+  args: string[],
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const result = await command(input.directory, "gh", args, signal)
+  if (result.code !== 0) throw new Error(result.stderr || "GitHub remote read failed")
+  try {
+    return JSON.parse(result.stdout)
+  } catch {
+    throw new Error("GitHub returned invalid JSON")
+  }
+}
+
+async function containmentFor(
+  command: StackHostCommand,
+  input: PrDeliveryHostInput,
+  repository: string,
+  defaultBranch: string,
+  state: PrDeliveryObservation["state"],
+  base: string,
+  mergeCommit: string | null,
+  signal?: AbortSignal,
+): Promise<PrDeliveryContainment> {
+  if (state !== "MERGED" || base === defaultBranch) return { status: "not-required" }
+  if (!mergeCommit) return { status: "not-checked", reason: "merged-pr-has-no-merge-commit" }
+  const { host, path } = repositoryPath(repository)
+  const value = await readJSON(
+    command,
+    input,
+    [
+      "api",
+      "--hostname",
+      host,
+      `repos/${path}/compare/${mergeCommit}...${encodeURIComponent(defaultBranch)}`,
+      "--jq",
+      "{status,ahead_by,behind_by}",
+    ],
+    signal,
+  )
+  const compare = parseCompare(value)
+  return {
+    status: "checked",
+    ...compare,
+    contained:
+      compare.behindBy === 0 &&
+      (compare.compareStatus === "ahead" || compare.compareStatus === "identical"),
+    mergeCommit,
+    defaultBranch,
+  }
+}
+
+export function githubPrDeliveryHost(command: StackHostCommand = stackHostCommand): PrDeliveryHost {
+  return {
+    async observePullRequest(input, signal) {
+      const repository = repositoryName(input.repository)
+      const remote = await observeRemotePullRequest(
+        {
+          directory: input.directory,
+          remote: input.remote,
+          repository,
+          pullRequest: input.pullRequestNumber,
+        },
+        command,
+        signal,
+      )
+      const { host, path } = repositoryPath(repository)
+      const repositoryValue = await readJSON(
+        command,
+        input,
+        ["api", "--hostname", host, `repos/${path}`, "--jq", "{full_name,default_branch}"],
+        signal,
+      )
+      const defaultBranch = parseRepository(repositoryValue, repository)
+      const containment = await containmentFor(
+        command,
+        input,
+        repository,
+        defaultBranch,
+        remote.state,
+        remote.base,
+        remote.mergeCommit ?? null,
+        signal,
+      )
+      const observedStack = await observeStack(
+        {
+          directory: input.directory,
+          remote: input.remote,
+          repository,
+          pullRequest: input.pullRequestNumber,
+        },
+        command,
+        signal,
+      )
+      const stack = stackForObservation(observedStack, repository, input.pullRequestNumber)
+      if (stack.stack) {
+        const member = stack.stack.members.find(
+          (entry) => entry.number === input.pullRequestNumber,
+        )!
+        if (
+          member.branch !== remote.branch ||
+          member.head !== remote.head ||
+          member.base !== remote.base ||
+          member.state !== remote.state ||
+          member.draft !== remote.draft ||
+          member.mergedAt !== remote.mergedAt
+        )
+          throw new Error("GitHub PR and stack observations disagree; re-read before delivery")
+      }
+      let landedParent: PrDeliveryObservation["landedParent"]
+      const prior = input.previousParent
+      if (
+        prior &&
+        remote.state === "OPEN" &&
+        remote.base === defaultBranch &&
+        prior.branch !== defaultBranch &&
+        !stack.stack?.members.some((member) => member.number === prior.number)
+      ) {
+        const parent = await observeRemotePullRequest(
+          { ...input, pullRequest: prior.number },
+          command,
+          signal,
+        )
+        if (parent.branch === prior.branch && parent.state === "MERGED" && parent.mergedAt) {
+          const reached = await containmentFor(
+            command,
+            input,
+            repository,
+            defaultBranch,
+            parent.state,
+            parent.base,
+            parent.mergeCommit ?? null,
+            signal,
+          )
+          if (parent.base === defaultBranch || (reached.status === "checked" && reached.contained))
+            landedParent = {
+              number: parent.number,
+              branch: parent.branch,
+              destination: defaultBranch,
+              mergedAt: parent.mergedAt,
+            }
+        }
+      }
+      return {
+        ...(landedParent && { landedParent }),
+        repository,
+        pullRequestNumber: remote.number,
+        pullRequestURL: remote.url ?? `https://${repository}/pull/${remote.number}`,
+        branch: remote.branch,
+        head: remote.head,
+        base: remote.base,
+        baseRevision: remote.baseHead,
+        state: remote.state,
+        draft: remote.draft,
+        mergedAt: remote.mergedAt,
+        mergeCommit: remote.mergeCommit ?? null,
+        defaultBranch,
+        containment,
+        ...stack,
+        authoritative: true,
+      }
+    },
+  }
+}

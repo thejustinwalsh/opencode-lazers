@@ -1,7 +1,32 @@
 import type { TaskHandoff } from "../tasks/handoff-contract.ts"
 import { taskPhaseAction, type TaskPhase } from "./lifecycle-machines.ts"
 
-export function nextDuty(phase: TaskPhase, role: string): TaskHandoff["nextDuty"] {
+export function nextDuty(
+  phase: TaskPhase,
+  role: string,
+  delivery?: NonNullable<TaskHandoff["target"]>["delivery"],
+): TaskHandoff["nextDuty"] {
+  if (phase === "available" && delivery) {
+    if (delivery.state === "closed" || delivery.state === "reconcile")
+      return {
+        role: "architect",
+        action: "inspectPullRequest",
+        brief:
+          delivery.reason ??
+          `Inspect PR #${delivery.pullRequestNumber} and decide whether to reopen or replan it.`,
+      }
+    if (delivery.state === "merged")
+      return {
+        role: "runtime",
+        action: "delivered",
+        brief: `GitHub confirmed delivery of PR #${delivery.pullRequestNumber}.`,
+      }
+    return {
+      role: "runtime",
+      action: "observePullRequest",
+      brief: `Follow PR #${delivery.pullRequestNumber} on GitHub until its merge is confirmed.`,
+    }
+  }
   const action = taskPhaseAction(phase)!
   const runtime = (brief: string) => ({ role: "runtime", action, brief })
   switch (action) {
@@ -78,8 +103,18 @@ function landingTarget({ target, binding }: TaskHandoff) {
   const status = publication
     ? ` · publication ${publication.state} at ${publication.reviewedCommit}${publication.reason ? ` · ${publication.reason}` : ""}${publication.nextAttemptAt !== null && publication.state !== "published" ? ` · next attempt ${new Date(publication.nextAttemptAt).toISOString()}` : ""}`
     : ""
-  const stack = target.stack
+  const delivery = target.delivery
+  const stack =
+    delivery && delivery.currentStackNumber !== target.stack?.stackNumber ? undefined : target.stack
   const membership = [
+    delivery &&
+      `PR delivery ${delivery.state} · observed base ${delivery.currentBaseBranch ?? "pending"}`,
+    delivery?.currentBelowPullRequest && `parent PR #${delivery.currentBelowPullRequest}`,
+    delivery?.currentAbovePullRequest && `child PR #${delivery.currentAbovePullRequest}`,
+    delivery?.lastStackNumber &&
+      delivery.lastStackNumber !== delivery.currentStackNumber &&
+      `previous stack #${delivery.lastStackNumber}`,
+    delivery?.reason,
     stack &&
       `GitHub stack #${stack.stackNumber} · PR #${stack.memberPullRequest ?? "?"} ${stack.memberState ?? "awaiting observation"}${stack.topPullRequest ? ` · top #${stack.topPullRequest}` : ""}`,
     stack?.lastError && `stack watch: ${stack.lastError}`,

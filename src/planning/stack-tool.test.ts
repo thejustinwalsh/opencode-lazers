@@ -80,6 +80,16 @@ test("stack controls accept inspection, prefix and explicitly authorized merge i
   expect(
     StackControlInput.parse({ action: "heal", taskID: crypto.randomUUID(), authorized: true }),
   ).toMatchObject({ action: "heal", authorized: true })
+  expect(
+    StackControlInput.parse({
+      action: "replan",
+      taskID: crypto.randomUUID(),
+      authorized: true,
+      reviewedHead: "a".repeat(40),
+      baseBranch: "main",
+      baseRevision: "b".repeat(40),
+    }),
+  ).toMatchObject({ action: "replan", authorized: true })
 })
 
 test("a prefix selects every lower layer through the requested PR", () => {
@@ -110,7 +120,7 @@ function stackControlFixture() {
   installPublication(repository)
   repository.installSchema(
     "runner-stack-watch-test",
-    1,
+    2,
     ["runner_stack_watches", "runner_stack_watch_members"],
     installStackWatchSchema,
   )
@@ -219,6 +229,10 @@ function remoteStack(mergedThrough: number, top: number) {
   })
 }
 
+function remoteStackDiscovery(mergedThrough: number, top: number) {
+  return JSON.stringify([JSON.parse(remoteStack(mergedThrough, top))])
+}
+
 afterEach(() => {
   for (const repository of integrationRepositories.splice(0)) repository.close()
   for (const path of integrationPaths.splice(0)) rmSync(path, { recursive: true, force: true })
@@ -239,6 +253,8 @@ test("stack controls select a prefix, hold it, and retain one canonical merge cl
     }
     if (args.some((arg) => arg.includes("/stacks/103")))
       return { code: 1, stdout: "", stderr: "HTTP 404" }
+    if (args.some((arg) => arg.endsWith("/stacks")))
+      return { code: 0, stdout: remoteStackDiscovery(mergedThrough, top), stderr: "" }
     return { code: 0, stdout: remoteStack(mergedThrough, top), stderr: "" }
   }
   const controls = new StackControls(fixture.repository, "project", "/project", command)
@@ -310,4 +326,235 @@ test("stack controls select a prefix, hold it, and retain one canonical merge cl
   })
   expect(mergeCalls).toBe(1)
   await watcher.stop()
+})
+
+test("stack controls reconcile the bound task before controls and after delivery changes", async () => {
+  const fixture = stackControlFixture()
+  const taskID = fixture.targets[1]![0]
+  const reconciled: string[] = []
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks")))
+      return { code: 0, stdout: remoteStackDiscovery(0, 105), stderr: "" }
+    return { code: 0, stdout: remoteStack(0, 105), stderr: "" }
+  }
+  const controls = new StackControls(
+    fixture.repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    async (targetID) => {
+      reconciled.push(targetID)
+    },
+  )
+  await controls.call({ action: "inspect", taskID }, { sessionID: "session" })
+  await controls.call(
+    { action: "select", taskID, selection: { kind: "prefix", through: 103 } },
+    { sessionID: "session" },
+  )
+  await controls.call({ action: "hold", taskID, reason: "pause" }, { sessionID: "session" })
+  expect(reconciled).toEqual([fixture.targets[1]![1], fixture.targets[1]![1]])
+})
+
+test("replan requires the reviewed head and delegates the new base to the task store", async () => {
+  const fixture = stackControlFixture()
+  const taskID = fixture.targets[1]![0]
+  const replans: Array<{
+    targetID: string
+    expectedHead: string
+    baseBranch: string
+    baseRevision: string
+  }> = []
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks")))
+      return { code: 0, stdout: remoteStackDiscovery(0, 105), stderr: "" }
+    const value = JSON.parse(remoteStack(0, 105)) as {
+      pull_requests: Array<{ number: number; base: { ref: string; repo: { url: string } } }>
+    }
+    for (const member of value.pull_requests)
+      member.base = {
+        ...member.base,
+        ...(member.number === 102 ? { sha: "1".repeat(40) } : {}),
+      } as typeof member.base
+    return { code: 0, stdout: JSON.stringify(value), stderr: "" }
+  }
+  const controls = new StackControls(
+    fixture.repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    async (input) => replans.push(input),
+  )
+  const result = await controls.call(
+    {
+      action: "replan",
+      taskID,
+      authorized: true,
+      reviewedHead: "2".repeat(40),
+      baseBranch: "feat/101",
+      baseRevision: "1".repeat(40),
+    },
+    { sessionID: "session" },
+  )
+  expect(result.status).toBe("replanned")
+  expect(replans).toEqual([
+    {
+      targetID: fixture.targets[1]![1],
+      expectedHead: "2".repeat(40),
+      baseBranch: "feat/101",
+      baseRevision: "1".repeat(40),
+    },
+  ])
+  const stale = await controls.call(
+    {
+      action: "replan",
+      taskID,
+      authorized: true,
+      reviewedHead: "2".repeat(40),
+      baseBranch: "feat/101",
+      baseRevision: "f".repeat(40),
+    },
+    { sessionID: "session" },
+  )
+  expect(stale.status).toBe("unavailable")
+  expect(replans).toHaveLength(1)
+})
+
+test("replan can adopt the exact base of a PR that split out of a deleted stack", async () => {
+  const fixture = stackControlFixture()
+  const taskID = fixture.targets[1]![0]
+  const replans: string[] = []
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks"))) return { code: 0, stdout: "[]", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks/7")))
+      return { code: 1, stdout: "", stderr: "GitHub stack was not found (404)" }
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        number: 102,
+        html_url: "https://github.com/acme/project/pull/102",
+        state: "open",
+        draft: false,
+        merged_at: null,
+        merge_commit_sha: null,
+        base: {
+          ref: "feat/101",
+          sha: "1".repeat(40),
+          repo: { url: "https://api.github.com/repos/acme/project" },
+        },
+        head: {
+          ref: "feat/102",
+          sha: "2".repeat(40),
+          repo: { url: "https://api.github.com/repos/acme/project" },
+        },
+      }),
+      stderr: "",
+    }
+  }
+  const controls = new StackControls(
+    fixture.repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    async (input) => replans.push(`${input.baseBranch}:${input.baseRevision}`),
+  )
+  const result = await controls.call(
+    {
+      action: "replan",
+      taskID,
+      authorized: true,
+      reviewedHead: "2".repeat(40),
+      baseBranch: "feat/101",
+      baseRevision: "1".repeat(40),
+    },
+    { sessionID: "session" },
+  )
+  expect(result.status).toBe("replanned")
+  expect(replans).toEqual([`feat/101:${"1".repeat(40)}`])
+})
+
+test("inspection reaches a standalone PR even when its old watch binding is gone", async () => {
+  const fixture = stackControlFixture()
+  const taskID = fixture.targets[1]![0]
+  const targetID = fixture.targets[1]![1]
+  fixture.repository.atomic((db) => {
+    db.query("DELETE FROM runner_stack_watch_targets WHERE target_id=?").run(targetID)
+    db.query("UPDATE runner_stack_watches SET target_id=NULL,task_id=NULL WHERE target_id=?").run(
+      targetID,
+    )
+  })
+  const command = async (_directory: string, executable: "git" | "gh", args: string[]) => {
+    if (executable === "git")
+      return { code: 0, stdout: "https://github.com/acme/project.git", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks"))) return { code: 0, stdout: "[]", stderr: "" }
+    if (args.some((arg) => arg.endsWith("/stacks/7")))
+      return { code: 1, stdout: "", stderr: "GitHub stack was not found (404)" }
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        number: 102,
+        html_url: "https://github.com/acme/project/pull/102",
+        state: "open",
+        draft: false,
+        merged_at: null,
+        merge_commit_sha: null,
+        base: {
+          ref: "feat/101",
+          sha: "1".repeat(40),
+          repo: { url: "https://api.github.com/repos/acme/project" },
+        },
+        head: {
+          ref: "feat/102",
+          sha: "2".repeat(40),
+          repo: { url: "https://api.github.com/repos/acme/project" },
+        },
+      }),
+      stderr: "",
+    }
+  }
+  const controls = new StackControls(fixture.repository, "project", "/project", command)
+  const result = await controls.call({ action: "inspect", taskID }, { sessionID: "session" })
+  if (result.status === "unavailable") throw new Error(result.reason)
+  expect(result.status).toBe("inspected")
+  if (result.status !== "inspected") throw new Error("inspection failed")
+  expect(result.stack.kind).toBe("standalone")
+  if (result.stack.kind !== "standalone") throw new Error("standalone observation failed")
+  expect(result.stack.pullRequest).toMatchObject({
+    number: 102,
+    base: "feat/101",
+    head: "2".repeat(40),
+  })
+  const replans: string[] = []
+  const replanControls = new StackControls(
+    fixture.repository,
+    "project",
+    "/project",
+    command,
+    undefined,
+    undefined,
+    async (input) => replans.push(`${input.baseBranch}:${input.baseRevision}`),
+  )
+  const replanned = await replanControls.call(
+    {
+      action: "replan",
+      taskID,
+      authorized: true,
+      reviewedHead: "2".repeat(40),
+      baseBranch: "feat/101",
+      baseRevision: "1".repeat(40),
+    },
+    { sessionID: "session" },
+  )
+  expect(replanned.status).toBe("replanned")
+  expect(replans).toEqual([`feat/101:${"1".repeat(40)}`])
 })

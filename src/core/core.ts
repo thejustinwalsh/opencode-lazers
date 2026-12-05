@@ -44,6 +44,7 @@ import { nativeHost } from "../runner/native.ts"
 import { WorkerAgentWorktreeSetup } from "../runner/agents/worktree-setup.ts"
 import { TaskRuntime } from "../runner/runtime.ts"
 import { githubPublicationHost } from "../runner/publication/production.ts"
+import { githubPrDeliveryHost } from "../runner/pr-delivery/host.ts"
 import { appendStack, linkStack, observeStack } from "../runner/stack-watch/host.ts"
 import {
   PROJECT_RECONCILIATION_INTERVAL_MS,
@@ -269,6 +270,7 @@ export function createLazersCore(hub: CapabilityHub<Plugin.Context>, info: Lazer
   setFallowThreads(parseFallowThreads(info.options.fallowThreads))
   const runtime: TaskRuntime = new TaskRuntime(runnerStore, nativeRunnerHost, projectID, progress, {
     publicationHost: githubPublicationHost(repository),
+    prDeliveryHost: githubPrDeliveryHost(),
     stackWatchHost: { observeStack, appendStack, linkStack },
     completionFailureLimit: (agentID) =>
       roleFailureLimit(info.options.completionFailureLimits, agentID),

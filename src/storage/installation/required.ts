@@ -32,6 +32,7 @@ import { installAttemptAgentSchema } from "../../trajectory/attempt-agent-schema
 import { attemptAgentProjection } from "../../trajectory/attempt-agent-projection.ts"
 import { installPublication } from "../../runner/publication/store.ts"
 import { installStackWatchSchema } from "../../runner/stack-watch/store.ts"
+import { installPrDeliverySchema } from "../../runner/pr-delivery/store.ts"
 import {
   installExtensions,
   type InstallationParticipant,
@@ -148,6 +149,12 @@ function installRuntimeSchemas(repository: TaskRepository) {
     schemaModules["runner-stack-watch"].generation,
     schemaModules["runner-stack-watch"].tables,
     installStackWatchSchema,
+  )
+  repository.installSchema(
+    "runner-pr-delivery",
+    schemaModules["runner-pr-delivery"].generation,
+    schemaModules["runner-pr-delivery"].tables,
+    installPrDeliverySchema,
   )
   new ManagedUsageStore(repository)
   new GambitStore(repository)

@@ -23,6 +23,11 @@ export type PublicationHost = {
   ): Promise<PublicationResult>
 }
 
+export type PublicationDeliveryContext = {
+  hadBoundPullRequest: boolean
+  initialLinkPending: boolean
+}
+
 export type PublicationServiceOptions = {
   repository: TaskRepository
   host: PublicationHost
@@ -32,7 +37,12 @@ export type PublicationServiceOptions = {
   batchSize?: number
   owner?: string
   wake?: (at: number) => void
-  onPublished?: (row: PublicationRow, result: PublicationResult) => Promise<void> | void
+  reconcileTaskPR?: (targetID: string) => Promise<void> | void
+  onPublished?: (
+    row: PublicationRow,
+    result: PublicationResult,
+    context: PublicationDeliveryContext,
+  ) => Promise<void> | void
 }
 
 export class PublicationService {
@@ -108,16 +118,26 @@ export class PublicationService {
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
     const operation = (async () => {
       try {
+        let boundPullRequest = this.boundPullRequest(row)
+        if (boundPullRequest) {
+          await this.options.reconcileTaskPR?.(row.targetID)
+          boundPullRequest = this.boundPullRequest(row)
+        }
         const result = await this.options.host.publish(
           {
             ...row,
             directory: row.projectDirectory,
             expectedRemoteHead: row.publishedCommit,
-            boundPullRequest: this.boundPullRequest(row),
+            boundPullRequest,
           },
           controller.signal,
         )
-        await this.options.onPublished?.(row, result)
+        this.bindPublishedPullRequest(row, result)
+        await this.options.onPublished?.(row, result, {
+          hadBoundPullRequest: Boolean(boundPullRequest),
+          initialLinkPending: row.publishedCommit === null,
+        })
+        await this.options.reconcileTaskPR?.(row.targetID)
         if (!this.store.markPublished(row.leaseOwner!, row.id, result, this.now()))
           throw new Error("Publication lease was lost before recording success")
       } catch (error) {
@@ -132,6 +152,28 @@ export class PublicationService {
     } finally {
       this.inFlight.delete(controller)
     }
+  }
+
+  private bindPublishedPullRequest(row: PublicationRow, result: PublicationResult): void {
+    this.options.repository.atomic((db) => {
+      const current = db
+        .query(
+          "SELECT 1 FROM runner_publications WHERE id=? AND state='publishing' AND lease_owner=? AND reviewed_commit=?",
+        )
+        .get(row.id, row.leaseOwner, row.reviewedCommit)
+      if (!current) throw new Error("Publication was superseded before binding the PR")
+      this.targets.bindPullRequestIn(
+        db,
+        row.targetID,
+        {
+          id: result.pullRequestID,
+          number: result.pullRequestNumber,
+          url: result.pullRequestURL,
+          title: result.pullRequestTitle,
+        },
+        this.now(),
+      )
+    })
   }
 
   private boundPullRequest(

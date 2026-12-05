@@ -1,0 +1,799 @@
+import { randomUUID } from "node:crypto"
+import type { Database } from "bun:sqlite"
+import { schemaModules } from "../../database-schema.ts"
+import type { TaskRepository } from "../../storage.ts"
+import { prDeliveryTransition, type PrDeliveryState } from "./machine.ts"
+
+const MAX_STACK_MEMBERS = 100
+
+export type PrDeliveryMember = {
+  number: number
+  branch: string
+  head: string
+  base: string
+  baseRevision?: string
+  state: "OPEN" | "CLOSED" | "MERGED"
+  draft?: boolean
+  mergedAt: string | null
+  mergeCommit?: string | null
+}
+
+export type PrDeliveryStack = {
+  repository?: string
+  number: number
+  trunk: string
+  trunkHead?: string
+  members: readonly PrDeliveryMember[]
+  authoritative?: boolean
+}
+
+export type PrDeliveryContainment =
+  | { status: "not-required" }
+  | { status: "not-checked"; reason: "merged-pr-has-no-merge-commit" }
+  | {
+      status: "checked"
+      contained: boolean
+      compareStatus: "ahead" | "behind" | "diverged" | "identical"
+      aheadBy: number
+      behindBy: number
+      mergeCommit: string
+      defaultBranch: string
+    }
+
+export type PrDeliveryInput = {
+  projectDirectory: string
+  taskID: string
+  targetID: string
+  remote: string
+  repository: string
+  pullRequestID: string
+  pullRequestNumber: number
+  pullRequestURL: string
+  branch: string
+  baseBranch: string
+  baseRevision: string
+  reviewedHead: string
+  now?: number
+}
+
+export type PrDeliveryObservation = {
+  repository: string
+  pullRequestID?: string
+  pullRequestNumber: number
+  pullRequestURL?: string
+  branch: string
+  head: string
+  base: string
+  baseRevision?: string
+  state: "OPEN" | "CLOSED" | "MERGED"
+  draft?: boolean
+  mergedAt: string | null
+  mergeCommit?: string | null
+  stack?: PrDeliveryStack
+  stackStatus?: "stacked" | "standalone" | "gone"
+  defaultBranch?: string
+  landedParent?: { number: number; branch: string; destination: string; mergedAt: string }
+  containment?: PrDeliveryContainment
+  authoritative?: boolean
+  reason?: string
+  nextWakeAt?: number | null
+  now?: number
+}
+
+export type PrDeliveryRow = {
+  id: string
+  projectDirectory: string
+  taskID: string
+  targetID: string
+  remote: string
+  repository: string
+  pullRequestID: string
+  pullRequestNumber: number
+  pullRequestURL: string
+  branch: string
+  destinationBaseBranch: string
+  destinationBaseRevision: string
+  expectedBaseBranch: string
+  expectedBaseRevision: string
+  reviewedHead: string
+  state: PrDeliveryState
+  stackStatus?: "stacked" | "standalone" | "gone"
+  reason: string | null
+  nextWakeAt: number | null
+  currentStackNumber: number | null
+  currentStackMembers: number[] | null
+  currentBelowPullRequest: number | null
+  currentAbovePullRequest: number | null
+  lastStackNumber: number | null
+  lastStackMembers: number[] | null
+  lastBelowPullRequest: number | null
+  lastAbovePullRequest: number | null
+  currentBaseBranch: string | null
+  currentBaseRevision: string | null
+  currentHead: string | null
+  currentMergedAt: string | null
+  currentMergeCommit: string | null
+  lastObservedAt: number | null
+  leaseOwner?: string | null
+  leaseExpiresAt?: number | null
+  observation?: PrDeliveryObservation
+  version: number
+  createdAt: number
+  updatedAt: number
+}
+
+type DeliverySQLRow = Omit<
+  PrDeliveryRow,
+  "currentStackMembers" | "lastStackMembers" | "observation"
+> & {
+  currentStackMembersJSON: string | null
+  lastStackMembersJSON: string | null
+  observationJSON: string | null
+}
+
+const deliveryDDL = `
+  CREATE TABLE IF NOT EXISTS runner_pr_deliveries (
+    id TEXT PRIMARY KEY,
+    project_directory TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    remote TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    pull_request_id TEXT NOT NULL,
+    pull_request_number INTEGER NOT NULL,
+    pull_request_url TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    destination_base_branch TEXT NOT NULL,
+    destination_base_revision TEXT NOT NULL,
+    expected_base_branch TEXT NOT NULL,
+    expected_base_revision TEXT NOT NULL,
+    reviewed_head TEXT NOT NULL,
+    state TEXT NOT NULL,
+    reason TEXT,
+    next_wake_at INTEGER,
+    current_stack_number INTEGER,
+    current_stack_members_json TEXT,
+    current_below_pull_request INTEGER,
+    current_above_pull_request INTEGER,
+    last_stack_number INTEGER,
+    last_stack_members_json TEXT,
+    last_below_pull_request INTEGER,
+    last_above_pull_request INTEGER,
+    current_base_branch TEXT,
+    current_base_revision TEXT,
+    current_head TEXT,
+    current_merged_at TEXT,
+    current_merge_commit TEXT,
+    last_observed_at INTEGER,
+    version INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    lease_owner TEXT,
+    lease_expires_at INTEGER,
+    observation_json TEXT,
+    UNIQUE(project_directory,target_id)
+  );
+  CREATE INDEX IF NOT EXISTS runner_pr_deliveries_task
+    ON runner_pr_deliveries(project_directory,task_id);
+  CREATE INDEX IF NOT EXISTS runner_pr_deliveries_wake
+    ON runner_pr_deliveries(project_directory,next_wake_at)
+    WHERE next_wake_at IS NOT NULL;
+`
+
+function jsonNumbers(value: string | null): number[] | null {
+  if (!value) return null
+  try {
+    const parsed: unknown = JSON.parse(value)
+    if (!Array.isArray(parsed)) return null
+    const values = parsed.filter((item): item is number => Number.isSafeInteger(item))
+    return values.length === parsed.length ? values : null
+  } catch {
+    return null
+  }
+}
+
+function columns(): string {
+  return `id,project_directory AS projectDirectory,task_id AS taskID,target_id AS targetID,
+    remote,repository,pull_request_id AS pullRequestID,pull_request_number AS pullRequestNumber,
+    pull_request_url AS pullRequestURL,branch,destination_base_branch AS destinationBaseBranch,
+    destination_base_revision AS destinationBaseRevision,expected_base_branch AS expectedBaseBranch,
+    expected_base_revision AS expectedBaseRevision,reviewed_head AS reviewedHead,state,reason,
+    next_wake_at AS nextWakeAt,current_stack_number AS currentStackNumber,
+    current_stack_members_json AS currentStackMembersJSON,
+    current_below_pull_request AS currentBelowPullRequest,
+    current_above_pull_request AS currentAbovePullRequest,last_stack_number AS lastStackNumber,
+    last_stack_members_json AS lastStackMembersJSON,last_below_pull_request AS lastBelowPullRequest,
+    last_above_pull_request AS lastAbovePullRequest,current_base_branch AS currentBaseBranch,
+    current_base_revision AS currentBaseRevision,current_head AS currentHead,
+    current_merged_at AS currentMergedAt,current_merge_commit AS currentMergeCommit,
+    last_observed_at AS lastObservedAt,version,created_at AS createdAt,updated_at AS updatedAt,
+    lease_owner AS leaseOwner,lease_expires_at AS leaseExpiresAt,observation_json AS observationJSON`
+}
+
+function rowFromSQL(row: DeliverySQLRow | null | undefined): PrDeliveryRow | undefined {
+  if (!row) return undefined
+  return {
+    ...row,
+    stackStatus:
+      row.currentStackNumber !== null
+        ? "stacked"
+        : row.reason?.includes("stack no longer exists")
+          ? "gone"
+          : "standalone",
+    currentStackMembers: jsonNumbers(row.currentStackMembersJSON),
+    lastStackMembers: jsonNumbers(row.lastStackMembersJSON),
+    ...(row.observationJSON
+      ? { observation: JSON.parse(row.observationJSON) as PrDeliveryObservation }
+      : {}),
+  }
+}
+
+function rowIn(
+  db: Database,
+  projectDirectory: string,
+  targetID: string,
+): PrDeliveryRow | undefined {
+  const row = db
+    .query<DeliverySQLRow, [string, string]>(
+      `SELECT ${columns()} FROM runner_pr_deliveries
+       WHERE project_directory=? AND target_id=? LIMIT 1`,
+    )
+    .get(projectDirectory, targetID)
+  return rowFromSQL(row)
+}
+
+function assertFullRevision(value: string, label: string): void {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value))
+    throw new Error(`${label} must be a full commit ID`)
+}
+
+function assertIdentity(row: PrDeliveryRow, input: PrDeliveryInput): void {
+  const pairs: Array<[string, string, string]> = [
+    ["task", row.taskID, input.taskID],
+    ["remote", row.remote, input.remote],
+    ["repository", row.repository, input.repository],
+    ["pull request", String(row.pullRequestNumber), String(input.pullRequestNumber)],
+    ["branch", row.branch, input.branch],
+  ]
+  const changed = pairs.find(([, actual, expected]) => actual !== expected)
+  if (changed) throw new Error(`PR delivery target is already bound to a different ${changed[0]}`)
+  if (row.pullRequestID !== input.pullRequestID || row.pullRequestURL !== input.pullRequestURL)
+    throw new Error("PR delivery target has a different pull request identity")
+  if (row.expectedBaseBranch !== input.baseBranch)
+    throw new Error("PR delivery target has a different authorized destination")
+}
+
+function eventFor(observation: PrDeliveryObservation, stacked: boolean) {
+  if (observation.state === "MERGED") return { type: "OBSERVED_MERGED" } as const
+  if (observation.state === "CLOSED") return { type: "OBSERVED_CLOSED" } as const
+  return stacked
+    ? ({ type: "OBSERVED_STACKED" } as const)
+    : ({ type: "OBSERVED_STANDALONE" } as const)
+}
+
+function checkedStack(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): {
+  stack: PrDeliveryStack | undefined
+  members: readonly PrDeliveryMember[]
+  index: number
+  validBase: boolean
+  reason?: string
+} {
+  if (observation.stackStatus === "gone")
+    return {
+      stack: undefined,
+      members: [],
+      index: -1,
+      validBase: false,
+      reason: "The previously observed GitHub stack no longer exists",
+    }
+  const stack = observation.stack
+  if (!stack) return { stack: undefined, members: [], index: -1, validBase: true }
+  if (!stack.authoritative && observation.authoritative !== true)
+    return {
+      stack,
+      members: stack.members,
+      index: -1,
+      validBase: false,
+      reason: "Stack membership is not an authoritative remote observation",
+    }
+  if (stack.repository !== observation.repository)
+    return {
+      stack,
+      members: stack.members,
+      index: -1,
+      validBase: false,
+      reason: "Stack observation belongs to a different repository",
+    }
+  if (stack.members.length === 0 || stack.members.length > MAX_STACK_MEMBERS)
+    return {
+      stack,
+      members: stack.members,
+      index: -1,
+      validBase: false,
+      reason: "Stack membership is empty or exceeds the retained limit",
+    }
+  const index = stack.members.findIndex((member) => member.number === row.pullRequestNumber)
+  if (index < 0)
+    return {
+      stack,
+      members: stack.members,
+      index,
+      validBase: false,
+      reason: `PR #${row.pullRequestNumber} is not in the authoritative stack membership`,
+    }
+  const member = stack.members[index]!
+  if (member.branch !== row.branch || member.head !== row.reviewedHead)
+    return {
+      stack,
+      members: stack.members,
+      index,
+      validBase: false,
+      reason: `PR #${row.pullRequestNumber} no longer has the reviewed branch or head`,
+    }
+  const previous = stack.members[index - 1]
+  const validBase = observation.base === stack.trunk || observation.base === previous?.branch
+  return {
+    stack,
+    members: stack.members,
+    index,
+    validBase,
+    ...(validBase ? {} : { reason: `PR #${row.pullRequestNumber} targets an unrelated base` }),
+  }
+}
+
+function updateRow(
+  db: Database,
+  row: PrDeliveryRow,
+  values: Record<string, unknown>,
+  now: number,
+): PrDeliveryRow {
+  const assignments = Object.keys(values)
+    .map((key) => `${key}=?`)
+    .join(",")
+  const args = [...Object.values(values), now, row.id, row.version] as Array<string | number | null>
+  const result = db
+    .query(
+      `UPDATE runner_pr_deliveries SET ${assignments},version=version+1,updated_at=?
+       WHERE id=? AND version=?`,
+    )
+    .run(...args)
+  if (result.changes !== 1)
+    throw new Error("PR delivery changed concurrently; re-read remote state")
+  return rowIn(db, row.projectDirectory, row.targetID)!
+}
+
+export function installPrDeliverySchema(db: Database): void {
+  db.exec(deliveryDDL)
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='code_review_integration_targets'").get())
+    return
+  db.exec(`
+    INSERT OR IGNORE INTO runner_pr_deliveries(
+      id,project_directory,task_id,target_id,remote,repository,pull_request_id,pull_request_number,pull_request_url,
+      branch,destination_base_branch,destination_base_revision,expected_base_branch,expected_base_revision,
+      reviewed_head,state,next_wake_at,created_at,updated_at)
+    SELECT lower(hex(randomblob(16))),t.project_directory,
+      coalesce(t.landing_task_id,(SELECT m.task_id FROM code_review_integration_target_tasks m
+        WHERE m.project_directory=t.project_directory AND m.target_id=t.target_id ORDER BY m.ordinal,m.task_id LIMIT 1)),
+      t.target_id,t.remote_name,t.repository,json_extract(t.pull_request_json,'$.id'),
+      json_extract(t.pull_request_json,'$.number'),json_extract(t.pull_request_json,'$.url'),
+      t.branch,t.base_branch,t.base_revision,t.base_branch,t.base_revision,t.observed_head,'bound',0,t.created_at,t.updated_at
+    FROM code_review_integration_targets t
+    WHERE t.remote_name IS NOT NULL AND t.repository IS NOT NULL AND json_valid(t.pull_request_json)
+      AND json_type(t.pull_request_json,'$.number')='integer'
+  `)
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='runner_stack_watch_targets'").get()) return
+  db.exec(`
+    WITH members AS (
+      SELECT m.watch_id,m.pull_request_number,
+        lag(m.pull_request_number) OVER ordered AS below,lead(m.pull_request_number) OVER ordered AS above,
+        json_group_array(m.pull_request_number) OVER (ordered ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS numbers
+      FROM runner_stack_watch_members m WINDOW ordered AS (PARTITION BY m.watch_id ORDER BY m.rowid)
+    )
+    UPDATE runner_pr_deliveries AS d SET current_stack_number=w.stack_number,
+      current_stack_members_json=CASE WHEN json_array_length(m.numbers)<=100 THEN m.numbers END,current_below_pull_request=m.below,current_above_pull_request=m.above
+    FROM runner_stack_watch_targets t JOIN runner_stack_watches w ON w.id=t.watch_id
+    LEFT JOIN members m ON m.watch_id=t.watch_id AND m.pull_request_number=t.pull_request_number
+    WHERE d.project_directory=w.project_directory AND d.repository=w.repository AND d.target_id=t.target_id
+      AND d.pull_request_number=t.pull_request_number AND d.state='bound' AND d.last_observed_at IS NULL
+  `)
+}
+
+export function installPrDelivery(repository: TaskRepository): void {
+  const schema = schemaModules["runner-pr-delivery"]
+  repository.installSchema(
+    "runner-pr-delivery",
+    schema.generation,
+    schema.tables,
+    installPrDeliverySchema,
+  )
+}
+
+export class PrDeliveryStore {
+  constructor(readonly repository: TaskRepository) {}
+
+  bind(input: PrDeliveryInput): PrDeliveryRow {
+    assertFullRevision(input.baseRevision, "Base revision")
+    assertFullRevision(input.reviewedHead, "Reviewed head")
+    if (!Number.isSafeInteger(input.pullRequestNumber) || input.pullRequestNumber < 1)
+      throw new Error("Pull request number must be positive")
+    const now = input.now ?? Date.now()
+    return this.repository.atomic((db) => {
+      const existing = rowIn(db, input.projectDirectory, input.targetID)
+      if (existing) {
+        assertIdentity(existing, input)
+        if (
+          existing.reviewedHead === input.reviewedHead &&
+          existing.expectedBaseBranch === input.baseBranch &&
+          existing.expectedBaseRevision === input.baseRevision
+        )
+          return existing
+        const nextState =
+          existing.reviewedHead === input.reviewedHead
+            ? existing.state
+            : existing.state === "bound"
+              ? "bound"
+              : prDeliveryTransition(existing.state, { type: "REBIND" })
+        return updateRow(
+          db,
+          existing,
+          {
+            task_id: input.taskID,
+            remote: input.remote,
+            repository: input.repository,
+            pull_request_id: input.pullRequestID,
+            pull_request_number: input.pullRequestNumber,
+            pull_request_url: input.pullRequestURL,
+            branch: input.branch,
+            expected_base_branch: input.baseBranch,
+            expected_base_revision: input.baseRevision,
+            reviewed_head: input.reviewedHead,
+            state: nextState,
+            reason: null,
+            next_wake_at: now,
+          },
+          now,
+        )
+      }
+      const id = randomUUID()
+      db.query(
+        `INSERT INTO runner_pr_deliveries(
+          id,project_directory,task_id,target_id,remote,repository,pull_request_id,pull_request_number,
+          pull_request_url,branch,destination_base_branch,destination_base_revision,expected_base_branch,
+          expected_base_revision,reviewed_head,state,reason,next_wake_at,created_at,updated_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(
+        id,
+        input.projectDirectory,
+        input.taskID,
+        input.targetID,
+        input.remote,
+        input.repository,
+        input.pullRequestID,
+        input.pullRequestNumber,
+        input.pullRequestURL,
+        input.branch,
+        input.baseBranch,
+        input.baseRevision,
+        input.baseBranch,
+        input.baseRevision,
+        input.reviewedHead,
+        "bound",
+        null,
+        now,
+        now,
+        now,
+      )
+      return rowIn(db, input.projectDirectory, input.targetID)!
+    })
+  }
+
+  read(projectDirectory: string, targetID: string): PrDeliveryRow | undefined {
+    return this.repository.read((db) => rowIn(db, projectDirectory, targetID))
+  }
+
+  replanIn(
+    db: Database,
+    projectDirectory: string,
+    input: {
+      targetID: string
+      expectedHead: string
+      baseBranch: string
+      baseRevision: string
+      now?: number
+    },
+  ): PrDeliveryRow {
+    const row = rowIn(db, projectDirectory, input.targetID)
+    if (!row) throw new Error("PR delivery target is not bound")
+    if (row.reviewedHead !== input.expectedHead)
+      throw new Error("PR delivery reviewed head changed; re-inspect before replanning")
+    assertFullRevision(input.baseRevision, "Replanned base revision")
+    if (row.currentHead && row.currentHead !== input.expectedHead)
+      throw new Error("PR delivery head changed; re-inspect before replanning")
+    return updateRow(
+      db,
+      row,
+      {
+        destination_base_branch: input.baseBranch,
+        destination_base_revision: input.baseRevision,
+        expected_base_branch: input.baseBranch,
+        expected_base_revision: input.baseRevision,
+        state: prDeliveryTransition(row.state, { type: "RECONCILE" }),
+        reason: "PR base was explicitly replanned; remote acceptance is required before merge",
+        next_wake_at: input.now ?? Date.now(),
+      },
+      input.now ?? Date.now(),
+    )
+  }
+
+  rowsForTask(projectDirectory: string, taskID: string): PrDeliveryRow[] {
+    return this.repository.read((db) =>
+      db
+        .query<DeliverySQLRow, [string, string]>(
+          `SELECT ${columns()} FROM runner_pr_deliveries
+         WHERE project_directory=? AND task_id=? ORDER BY target_id LIMIT 100`,
+        )
+        .all(projectDirectory, taskID)
+        .map(rowFromSQL)
+        .filter((row): row is PrDeliveryRow => !!row),
+    )
+  }
+
+  observe(
+    projectDirectory: string,
+    targetID: string,
+    observation: PrDeliveryObservation,
+    expectedVersion?: number,
+  ): PrDeliveryRow {
+    const now = observation.now ?? Date.now()
+    return this.repository.atomic((db) => {
+      const row = rowIn(db, projectDirectory, targetID)
+      if (!row) throw new Error("PR delivery target is not bound")
+      if (expectedVersion !== undefined && row.version !== expectedVersion)
+        throw new Error("A newer task reconciliation superseded this GitHub observation")
+      const identityError =
+        observation.repository !== row.repository
+          ? "Remote observation belongs to a different repository"
+          : observation.pullRequestNumber !== row.pullRequestNumber
+            ? "Remote observation belongs to a different pull request"
+            : observation.branch !== row.branch
+              ? "Remote observation belongs to a different branch"
+              : undefined
+      const stackInfo = checkedStack(row, observation)
+      const sameReviewedHead = observation.head === row.reviewedHead
+      const canSyncBase = stackInfo.validBase && sameReviewedHead && !identityError
+      const verifiedMergedContainment =
+        observation.state === "MERGED" &&
+        observation.containment?.status === "checked" &&
+        observation.containment.contained &&
+        (row.lastStackNumber ?? row.currentStackNumber) !== null
+      let actionable =
+        identityError ??
+        stackInfo.reason ??
+        (!sameReviewedHead ? "Remote pull request head differs from the reviewed head" : undefined)
+      if (
+        verifiedMergedContainment &&
+        stackInfo.reason === "The previously observed GitHub stack no longer exists"
+      )
+        actionable =
+          identityError ??
+          (!sameReviewedHead
+            ? "Remote pull request head differs from the reviewed head"
+            : undefined)
+      if (
+        !actionable &&
+        observation.state === "MERGED" &&
+        observation.base !== row.destinationBaseBranch &&
+        !stackInfo.stack &&
+        row.currentStackNumber === null &&
+        row.lastStackNumber === null
+      )
+        actionable = "Merged pull request targets an unauthorized destination"
+      if (
+        !actionable &&
+        observation.state === "MERGED" &&
+        observation.base !== row.destinationBaseBranch &&
+        observation.containment?.status !== "checked"
+      )
+        actionable = "Merged pull request has no verified containment in the authorized destination"
+      if (
+        !actionable &&
+        observation.containment?.status === "checked" &&
+        !observation.containment.contained
+      )
+        actionable = "Merged pull request is not contained by the authorized destination"
+      if (
+        stackInfo.stack &&
+        observation.defaultBranch &&
+        stackInfo.stack.trunk !== observation.defaultBranch
+      )
+        actionable ??= `Stack trunk ${stackInfo.stack.trunk} differs from repository default ${observation.defaultBranch}. Review the destination.`
+      if (observation.state === "MERGED" && observation.containment?.status === "not-checked")
+        actionable ??= "GitHub has not confirmed the merge commit reached the destination."
+      const prefix = stackInfo.members.slice(0, Math.max(0, stackInfo.index))
+      const parent = prefix.at(-1)
+      const prior = observation.landedParent
+      const priorVerified =
+        !!prior &&
+        prior.branch === row.expectedBaseBranch &&
+        prior.destination === observation.base &&
+        prior.number === (row.currentBelowPullRequest ?? row.lastBelowPullRequest) &&
+        !!prior.mergedAt
+      const verifiedRetarget =
+        observation.state === "OPEN" &&
+        observation.base !== row.expectedBaseBranch &&
+        observation.base === (observation.defaultBranch ?? stackInfo.stack?.trunk) &&
+        prefix.every((member) => member.state === "MERGED" && member.mergedAt) &&
+        (parent?.branch === row.expectedBaseBranch || priorVerified) &&
+        !!(observation.baseRevision ?? stackInfo.stack?.trunkHead)
+      if (
+        observation.state === "OPEN" &&
+        observation.base !== row.expectedBaseBranch &&
+        !verifiedRetarget
+      )
+        actionable ??= `Review the changed base ${observation.base} before adopting it for PR #${row.pullRequestNumber}.`
+      let syncBase = canSyncBase && !actionable && !!verifiedRetarget
+      if (syncBase && observation.base !== row.expectedBaseBranch) {
+        const targetExists = db
+          .query(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='code_review_integration_targets'",
+          )
+          .get()
+        if (targetExists) {
+          const target = db
+            .query<
+              {
+                repository: string | null
+                base_branch: string
+                base_revision: string
+                observed_head: string
+              },
+              [string, string]
+            >(
+              `SELECT repository,base_branch,base_revision,observed_head
+               FROM code_review_integration_targets WHERE project_directory=? AND target_id=? LIMIT 1`,
+            )
+            .get(projectDirectory, targetID)
+          if (
+            !target ||
+            target.repository !== row.repository ||
+            target.observed_head !== row.reviewedHead
+          ) {
+            syncBase = false
+            actionable ??= "The integration target changed; re-inspect and replan its destination"
+          } else if (
+            target.base_branch !== row.expectedBaseBranch ||
+            target.base_revision !== row.expectedBaseRevision
+          ) {
+            syncBase = false
+            actionable ??= "The integration target base changed outside the reviewed stack"
+          } else {
+            const changed = db
+              .query(
+                `UPDATE code_review_integration_targets
+                 SET base_branch=?,base_revision=?,updated_at=?
+                 WHERE project_directory=? AND target_id=? AND repository=?
+                   AND observed_head=? AND base_branch=? AND base_revision=?`,
+              )
+              .run(
+                observation.base,
+                observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision,
+                now,
+                projectDirectory,
+                targetID,
+                row.repository,
+                row.reviewedHead,
+                row.expectedBaseBranch,
+                row.expectedBaseRevision,
+              )
+            if (changed.changes !== 1) {
+              syncBase = false
+              actionable ??= "The integration target changed during stack reconciliation"
+            } else if (
+              db
+                .query(
+                  "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_publications'",
+                )
+                .get()
+            ) {
+              db.query(
+                `UPDATE runner_publications SET base_branch=?,updated_at=?
+                 WHERE project_directory=? AND target_id=? AND state='queued'`,
+              ).run(observation.base, now, projectDirectory, targetID)
+            }
+          }
+        }
+      }
+      const stacked =
+        !!stackInfo.stack &&
+        stackInfo.index >= 0 &&
+        !stackInfo.reason &&
+        sameReviewedHead &&
+        !identityError
+      const event = actionable ? ({ type: "RECONCILE" } as const) : eventFor(observation, stacked)
+      const state = prDeliveryTransition(row.state, event)
+      const numbers = stackInfo.members.map((member) => member.number)
+      const previous =
+        stackInfo.index > 0 ? (stackInfo.members[stackInfo.index - 1]?.number ?? null) : null
+      const next =
+        stackInfo.index >= 0 ? (stackInfo.members[stackInfo.index + 1]?.number ?? null) : null
+      const currentStack = stackInfo.stack && stackInfo.index >= 0 ? stackInfo.stack.number : null
+      const preserveStack = row.currentStackMembers ?? row.lastStackMembers
+      const stackChanged =
+        currentStack !== null &&
+        (row.currentStackNumber !== currentStack ||
+          JSON.stringify(row.currentStackMembers ?? []) !== JSON.stringify(numbers) ||
+          row.currentBelowPullRequest !== previous ||
+          row.currentAbovePullRequest !== next)
+      const lastStackNumber = currentStack
+        ? stackChanged && row.currentStackNumber !== null
+          ? row.currentStackNumber
+          : row.lastStackNumber
+        : (row.currentStackNumber ?? row.lastStackNumber)
+      const lastStackMembers = currentStack
+        ? stackChanged && row.currentStackMembers
+          ? row.currentStackMembers
+          : row.lastStackMembers
+        : preserveStack
+      const lastBelow = currentStack
+        ? stackChanged && row.currentStackNumber !== null
+          ? row.currentBelowPullRequest
+          : row.lastBelowPullRequest
+        : (row.currentBelowPullRequest ?? row.lastBelowPullRequest)
+      const lastAbove = currentStack
+        ? stackChanged && row.currentStackNumber !== null
+          ? row.currentAbovePullRequest
+          : row.lastAbovePullRequest
+        : (row.currentAbovePullRequest ?? row.lastAbovePullRequest)
+      return updateRow(
+        db,
+        row,
+        {
+          state,
+          reason: actionable ?? observation.reason ?? null,
+          next_wake_at: state === "merged" ? null : (observation.nextWakeAt ?? now + 60_000),
+          current_stack_number: currentStack,
+          current_stack_members_json: currentStack
+            ? JSON.stringify(numbers.slice(0, MAX_STACK_MEMBERS))
+            : null,
+          current_below_pull_request: currentStack ? previous : null,
+          current_above_pull_request: currentStack ? next : null,
+          last_stack_number: lastStackNumber,
+          last_stack_members_json: lastStackMembers
+            ? JSON.stringify(lastStackMembers.slice(0, MAX_STACK_MEMBERS))
+            : null,
+          last_below_pull_request: lastBelow,
+          last_above_pull_request: lastAbove,
+          expected_base_branch: syncBase ? observation.base : row.expectedBaseBranch,
+          expected_base_revision: syncBase
+            ? (observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision)
+            : row.expectedBaseRevision,
+          current_base_branch: observation.base,
+          current_base_revision: observation.baseRevision ?? null,
+          current_head: observation.head,
+          current_merged_at: observation.mergedAt,
+          current_merge_commit: observation.mergeCommit ?? null,
+          last_observed_at: now,
+          observation_json: JSON.stringify(observation),
+        },
+        now,
+      )
+    })
+  }
+}
+
+export function readPrDeliveryIn(
+  db: Database,
+  projectDirectory: string,
+  targetID: string,
+): PrDeliveryRow | undefined {
+  if (
+    !db
+      .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_pr_deliveries'")
+      .get()
+  )
+    return undefined
+  return rowIn(db, projectDirectory, targetID)
+}

@@ -1,0 +1,426 @@
+import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { TaskRepository } from "../../storage.ts"
+import {
+  installPrDelivery,
+  installPrDeliverySchema,
+  PrDeliveryStore,
+  type PrDeliveryInput,
+  type PrDeliveryObservation,
+} from "./store.ts"
+import { replanTaskPR } from "./replan.ts"
+
+const roots: string[] = []
+const repos: TaskRepository[] = []
+const projectDirectory = "/project"
+const taskID = "11111111-1111-4111-8111-111111111111"
+const targetID = "22222222-2222-4222-8222-222222222222"
+const commit = (digit: string) => digit.repeat(40)
+
+function repository() {
+  const root = mkdtempSync(join(tmpdir(), "lazers-pr-delivery-"))
+  roots.push(root)
+  const repo = new TaskRepository(join(root, "tasks.sqlite"), projectDirectory)
+  repos.push(repo)
+  repo.atomic((db) =>
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS code_review_integration_targets (
+      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,project_id TEXT NOT NULL,
+      branch TEXT NOT NULL,base_branch TEXT NOT NULL,base_revision TEXT NOT NULL,
+      remote_name TEXT,repository TEXT,landing_task_id TEXT,merge_policy TEXT,stack_policy TEXT,
+      pull_request_json TEXT,observed_head TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
+      PRIMARY KEY(project_directory,target_id)
+    );
+    CREATE TABLE IF NOT EXISTS code_review_integration_target_tasks (
+      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,task_id TEXT NOT NULL,ordinal INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS runner_publications (
+      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,base_branch TEXT NOT NULL,state TEXT NOT NULL,updated_at INTEGER NOT NULL
+    );
+  `),
+  )
+  installPrDelivery(repo)
+  return repo
+}
+
+function input(overrides: Partial<PrDeliveryInput> = {}): PrDeliveryInput {
+  return {
+    projectDirectory,
+    taskID,
+    targetID,
+    remote: "github",
+    repository: "github.com/acme/project",
+    pullRequestID: "PR_kwDO123",
+    pullRequestNumber: 12,
+    pullRequestURL: "https://github.com/acme/project/pull/12",
+    branch: "feature/task",
+    baseBranch: "main",
+    baseRevision: commit("a"),
+    reviewedHead: commit("b"),
+    ...overrides,
+  }
+}
+
+function target(repo: TaskRepository, value = input()) {
+  repo.atomic((db) => {
+    db.query(
+      `INSERT INTO code_review_integration_targets(
+        project_directory,target_id,project_id,branch,base_branch,base_revision,remote_name,repository,
+        landing_task_id,merge_policy,stack_policy,pull_request_json,observed_head,created_at,updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      projectDirectory,
+      targetID,
+      "project",
+      value.branch,
+      value.baseBranch,
+      value.baseRevision,
+      value.remote,
+      value.repository,
+      taskID,
+      "manual",
+      "independent",
+      JSON.stringify({
+        id: value.pullRequestID,
+        number: value.pullRequestNumber,
+        url: value.pullRequestURL,
+        title: "Task PR",
+      }),
+      value.reviewedHead,
+      1,
+      1,
+    )
+    db.query("INSERT INTO code_review_integration_target_tasks VALUES(?,?,?,?)").run(
+      projectDirectory,
+      targetID,
+      taskID,
+      0,
+    )
+  })
+}
+
+function observation(overrides: Partial<PrDeliveryObservation> = {}): PrDeliveryObservation {
+  return {
+    repository: "github.com/acme/project",
+    pullRequestNumber: 12,
+    pullRequestURL: "https://github.com/acme/project/pull/12",
+    branch: "feature/task",
+    head: commit("b"),
+    base: "main",
+    baseRevision: commit("a"),
+    state: "OPEN",
+    mergedAt: null,
+    authoritative: true,
+    ...overrides,
+  }
+}
+
+afterEach(() => {
+  for (const repo of repos.splice(0)) repo.close()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+test("delivery keeps a durable stack snapshot and moves the prior snapshot to last on change", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  store.observe(projectDirectory, targetID, observation())
+  const stacked = [
+    {
+      number: 11,
+      branch: "feature/base",
+      head: commit("c"),
+      base: "main",
+      state: "MERGED" as const,
+      mergedAt: "2026-12-05T12:00:00Z",
+    },
+    {
+      number: 12,
+      branch: "feature/task",
+      head: commit("b"),
+      base: "main",
+      baseRevision: commit("d"),
+      state: "OPEN" as const,
+      mergedAt: null,
+    },
+  ]
+  const first = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      stack: { number: 42, repository: "github.com/acme/project", trunk: "main", members: stacked },
+    }),
+  )
+  expect(first).toMatchObject({
+    state: "stacked",
+    currentStackNumber: 42,
+    currentBelowPullRequest: 11,
+  })
+  const second = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      stack: {
+        number: 42,
+        repository: "github.com/acme/project",
+        trunk: "main",
+        members: [
+          stacked[0]!,
+          { ...stacked[1]!, baseRevision: commit("e") },
+          {
+            number: 13,
+            branch: "feature/top",
+            head: commit("f"),
+            base: "feature/task",
+            state: "OPEN",
+            mergedAt: null,
+          },
+        ],
+      },
+    }),
+  )
+  expect(second).toMatchObject({
+    currentAbovePullRequest: 13,
+    lastStackNumber: 42,
+    lastStackMembers: [11, 12],
+  })
+})
+
+test("delivery holds an unrelated destination and does not mutate the authorized target", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  const row = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      base: "release",
+      baseRevision: commit("d"),
+      stack: {
+        number: 42,
+        repository: "github.com/acme/project",
+        trunk: "main",
+        members: [
+          {
+            number: 12,
+            branch: "feature/task",
+            head: commit("b"),
+            base: "release",
+            state: "OPEN",
+            mergedAt: null,
+          },
+        ],
+      },
+    }),
+  )
+  expect(row).toMatchObject({ state: "reconcile", reason: "PR #12 targets an unrelated base" })
+  expect(
+    repo.read((db) =>
+      db
+        .query<{ base_branch: string }, [string, string]>(
+          "SELECT base_branch FROM code_review_integration_targets WHERE project_directory=? AND target_id=?",
+        )
+        .get(projectDirectory, targetID),
+    ),
+  ).toEqual({ base_branch: "main" })
+})
+
+test("delivery does not autopromote a PR split out of its approved stack", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      stack: {
+        number: 7,
+        repository: "github.com/acme/project",
+        trunk: "main",
+        members: [
+          {
+            number: 12,
+            branch: "feature/task",
+            head: commit("b"),
+            base: "main",
+            state: "OPEN",
+            mergedAt: null,
+          },
+        ],
+      },
+    }),
+  )
+  const row = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      base: "release",
+      baseRevision: commit("d"),
+      stackStatus: "standalone",
+    }),
+  )
+  expect(row).toMatchObject({ state: "reconcile", currentBaseBranch: "release" })
+  expect(row.nextWakeAt).toBeGreaterThan(0)
+})
+
+test("delivery makes an uncontained merge actionable instead of treating it as delivered", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  const row = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      state: "MERGED",
+      base: "release",
+      mergedAt: "2026-12-05T12:00:00Z",
+      mergeCommit: commit("e"),
+    }),
+  )
+  expect(row.state).toBe("reconcile")
+  expect(row.reason).toContain("unauthorized destination")
+})
+
+test("delivery does not accept a merged PR in an unrelated base even when the commit is contained", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  const row = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      state: "MERGED",
+      base: "release",
+      mergedAt: "2026-12-05T12:00:00Z",
+      mergeCommit: commit("e"),
+      containment: {
+        status: "checked",
+        contained: true,
+        compareStatus: "ahead",
+        aheadBy: 0,
+        behindBy: 0,
+        mergeCommit: commit("e"),
+        defaultBranch: "main",
+      },
+    }),
+  )
+  expect(row.state).toBe("reconcile")
+  expect(row.reason).toContain("unauthorized destination")
+})
+
+test("delivery accepts a merged intermediate-base PR after its stack disappears when containment is verified", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      stack: {
+        number: 8,
+        repository: "github.com/acme/project",
+        trunk: "main",
+        members: [
+          {
+            number: 12,
+            branch: "feature/task",
+            head: commit("b"),
+            base: "main",
+            state: "OPEN",
+            mergedAt: null,
+          },
+        ],
+      },
+    }),
+  )
+  const row = store.observe(
+    projectDirectory,
+    targetID,
+    observation({
+      state: "MERGED",
+      base: "feature/base",
+      mergedAt: "2026-12-05T12:00:00Z",
+      mergeCommit: commit("e"),
+      stackStatus: "gone",
+      containment: {
+        status: "checked",
+        contained: true,
+        compareStatus: "ahead",
+        aheadBy: 0,
+        behindBy: 0,
+        mergeCommit: commit("e"),
+        defaultBranch: "main",
+      },
+    }),
+  )
+  expect(row.state).toBe("merged")
+  expect(row.currentMergedAt).toBe("2026-12-05T12:00:00Z")
+})
+
+test("replan adopts an explicitly reviewed base and requires a fresh remote observation", () => {
+  const repo = repository()
+  target(repo)
+  const store = new PrDeliveryStore(repo)
+  store.bind(input())
+  replanTaskPR(repo, {
+    targetID,
+    expectedHead: commit("b"),
+    baseBranch: "feature/base",
+    baseRevision: commit("c"),
+  })
+  expect(
+    repo.read((db) =>
+      db
+        .query<{ base_branch: string; base_revision: string }, [string, string]>(
+          "SELECT base_branch,base_revision FROM code_review_integration_targets WHERE project_directory=? AND target_id=?",
+        )
+        .get(projectDirectory, targetID),
+    ),
+  ).toEqual({ base_branch: "feature/base", base_revision: commit("c") })
+  expect(store.read(projectDirectory, targetID)).toMatchObject({
+    state: "reconcile",
+    expectedBaseBranch: "feature/base",
+    expectedBaseRevision: commit("c"),
+  })
+})
+
+test("schema upgrade backfills every existing PR target with its landing task owner", () => {
+  const db = new Database(":memory:")
+  db.exec(`
+    CREATE TABLE code_review_integration_targets (
+      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,project_id TEXT NOT NULL,
+      branch TEXT NOT NULL,base_branch TEXT NOT NULL,base_revision TEXT NOT NULL,
+      remote_name TEXT,repository TEXT,landing_task_id TEXT,merge_policy TEXT,stack_policy TEXT,
+      pull_request_json TEXT,observed_head TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
+      PRIMARY KEY(project_directory,target_id)
+    );
+    CREATE TABLE code_review_integration_target_tasks (
+      project_directory TEXT NOT NULL,target_id TEXT NOT NULL,task_id TEXT NOT NULL,ordinal INTEGER NOT NULL
+    );
+    INSERT INTO code_review_integration_targets VALUES(
+      '/project','target-old','project','feature/old','main','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'github','github.com/acme/project','99999999-9999-4999-8999-999999999999','manual','independent',
+      '{"id":"PR_old","number":99,"url":"https://github.com/acme/project/pull/99","title":"Old"}',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',1,2
+    );
+    INSERT INTO code_review_integration_target_tasks VALUES('/project','target-old','88888888-8888-4888-8888-888888888888',0);
+  `)
+  installPrDeliverySchema(db)
+  expect(
+    db
+      .query<{ task_id: string; pull_request_number: number }, []>(
+        "SELECT task_id,pull_request_number FROM runner_pr_deliveries",
+      )
+      .get(),
+  ).toEqual({ task_id: "99999999-9999-4999-8999-999999999999", pull_request_number: 99 })
+  db.close()
+})

@@ -3,6 +3,7 @@ import type { TaskRepository } from "../../storage.ts"
 import {
   appendStack,
   linkStack,
+  observePullRequest,
   observeStack,
   type StackObservation as HostObservation,
   type StackSnapshot,
@@ -14,12 +15,21 @@ import {
   type StackWatchInput,
   type StackWatchRow,
 } from "./store.ts"
-import type { PublicationResult, PublicationRow } from "../publication/store.ts"
+import {
+  PublicationReconciliationRequired,
+  type PublicationResult,
+  type PublicationRow,
+} from "../publication/store.ts"
+import type { PublicationDeliveryContext } from "../publication/service.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
+import type { CodeReviewIntegrationTarget } from "../../code-review/integrations/contract.ts"
+import { stackWatchMembershipChange } from "./membership.ts"
+import type { PrDeliveryRow } from "../pr-delivery/store.ts"
 
 export type StackObservationMember = Omit<StackMemberRow, "watchID" | "observedAt">
 export type StackWatchHost = {
   observeStack(input: HostWatchInput, signal?: AbortSignal): Promise<HostObservation>
+  observePullRequest?: typeof observePullRequest
   linkStack?: typeof linkStack
   appendStack?: typeof appendStack
 }
@@ -101,9 +111,22 @@ export class StackWatchService {
   async enrollPublished(
     row: PublicationRow,
     result: PublicationResult,
+    context: PublicationDeliveryContext = {
+      hadBoundPullRequest: false,
+      initialLinkPending: true,
+    },
   ): Promise<StackWatchRow | undefined> {
     const child = this.targets.target(row.targetID)?.target
     if (!child?.repository || !child.remote) return
+    if (
+      child.landingTaskID !== row.taskID ||
+      child.branch !== row.headBranch ||
+      child.baseBranch !== row.baseBranch ||
+      child.repository !== row.repository
+    )
+      throw new PublicationReconciliationRequired(
+        "The landing task target changed while its pull request was being published; reconcile the target before stack enrollment",
+      )
     const parentID = this.reviewedParentTask(row)
     if (!parentID) return
     const parent = this.targets.targetForTask(parentID)?.target
@@ -117,6 +140,44 @@ export class StackWatchService {
       directory: row.projectDirectory,
       remote: child.remote,
       repository: child.repository,
+    }
+    const localWatch = this.store.readForTarget(row.projectDirectory, row.targetID)
+    const reconcileBoundPR =
+      context.hadBoundPullRequest ||
+      context.initialLinkPending === false ||
+      localWatch !== undefined
+    if (reconcileBoundPR) {
+      const childObserved = await this.options.host.observeStack({
+        ...input,
+        pullRequest: result.pullRequestNumber,
+      })
+      if (childObserved.status === "observed") {
+        const parentIndex = childObserved.snapshot.members.findIndex(
+          (member) => member.number === parent.pullRequest!.number,
+        )
+        const childIndex = childObserved.snapshot.members.findIndex(
+          (member) => member.number === result.pullRequestNumber,
+        )
+        const parentMember = childObserved.snapshot.members[parentIndex]
+        const childMember = childObserved.snapshot.members[childIndex]
+        const mergedPrefix =
+          childIndex >= 0 &&
+          childObserved.snapshot.members
+            .slice(0, childIndex)
+            .every((member) => member.state === "MERGED")
+        const adjacent =
+          parentMember !== undefined &&
+          childMember !== undefined &&
+          childIndex === parentIndex + 1 &&
+          (childMember.base === parentMember.branch ||
+            (childMember.base === childObserved.snapshot.trunk && mergedPrefix))
+        if (adjacent)
+          return this.enrollPublishedSnapshot(row, parentID, child, result, childObserved.snapshot)
+        return this.enrollObservedChild(row, child, result, childObserved.snapshot)
+      }
+      if (!childObserved.reason.includes("No GitHub stack contains"))
+        throw new Error(childObserved.reason)
+      if (context.initialLinkPending === false || localWatch) return
     }
     const observed = await this.options.host.observeStack({
       ...input,
@@ -159,6 +220,25 @@ export class StackWatchService {
       if (!requireImmediateParent(snapshot, parent.pullRequest.number, result.pullRequestNumber))
         throw new Error("The linked child PR was not present in the confirmed GitHub stack")
     } else throw new Error(observed.reason)
+    return this.enrollPublishedSnapshot(row, parentID, child, result, snapshot)
+  }
+
+  private enrollPublishedSnapshot(
+    row: PublicationRow,
+    parentID: string,
+    child: CodeReviewIntegrationTarget,
+    result: PublicationResult,
+    snapshot: StackSnapshot,
+  ): StackWatchRow {
+    const parent = this.targets.targetForTask(parentID)?.target
+    if (!parent?.pullRequest?.number)
+      throw new PublicationReconciliationRequired(
+        "The reviewed parent PR disappeared while recording stack membership; reconcile the parent target before retrying",
+      )
+    if (!child.remote || !child.repository)
+      throw new PublicationReconciliationRequired(
+        "The landing target lost its remote identity while recording stack membership; reconcile the target before retrying",
+      )
     const watchInput = {
       projectDirectory: row.projectDirectory,
       remote: child.remote,
@@ -173,6 +253,27 @@ export class StackWatchService {
     })
     return this.enroll({
       ...watchInput,
+      taskID: row.taskID,
+      targetID: row.targetID,
+      pullRequestNumber: result.pullRequestNumber,
+    })
+  }
+
+  private enrollObservedChild(
+    row: PublicationRow,
+    child: CodeReviewIntegrationTarget,
+    result: PublicationResult,
+    snapshot: StackSnapshot,
+  ): StackWatchRow {
+    if (!child.remote || !child.repository)
+      throw new PublicationReconciliationRequired(
+        "The landing target lost its remote identity while recording stack membership; reconcile the target before retrying",
+      )
+    return this.enroll({
+      projectDirectory: row.projectDirectory,
+      remote: child.remote,
+      repository: child.repository,
+      stackNumber: snapshot.stackNumber,
       taskID: row.taskID,
       targetID: row.targetID,
       pullRequestNumber: result.pullRequestNumber,
@@ -195,6 +296,33 @@ export class StackWatchService {
     const row = this.store.enroll(input, this.now())
     this.options.wake?.(0)
     return row
+  }
+
+  synchronizePrDeliveryObservation(_before: PrDeliveryRow, after: PrDeliveryRow): boolean {
+    const current = this.store.readForTarget(after.projectDirectory, after.targetID)
+    const change = stackWatchMembershipChange(current?.stackNumber ?? null, after)
+    if (change.kind === "unchanged") {
+      if (
+        current?.state === "terminal" &&
+        after.currentStackNumber === current.stackNumber &&
+        after.observation?.state === "OPEN" &&
+        this.store.wakeTerminal(current.id, this.now())
+      ) {
+        this.options.wake?.(0)
+        return true
+      }
+      return false
+    }
+    return this.store.synchronizeMembership({
+      projectDirectory: after.projectDirectory,
+      targetID: after.targetID,
+      taskID: after.taskID,
+      remote: after.remote,
+      repository: after.repository,
+      pullRequestNumber: after.pullRequestNumber,
+      change,
+      now: this.now(),
+    })
   }
 
   async tick(): Promise<number> {
@@ -229,6 +357,64 @@ export class StackWatchService {
         },
         controller.signal,
       )
+      const claim = this.store.readMergeClaimForWatch(
+        row.projectDirectory,
+        row.repository,
+        row.stackNumber,
+      )
+      const claimMissingFromStack =
+        claim !== undefined &&
+        (result.status !== "observed" ||
+          !claim.trunk ||
+          claim.members.some((member) => !member.base) ||
+          claim.members.some(
+            (member) =>
+              !result.snapshot.members.some((observed) => {
+                if (observed.number !== member.number || observed.head !== member.head) return false
+                return member.base === undefined || observed.base === member.base
+              }),
+          ))
+      if (claimMissingFromStack && this.options.host.observePullRequest) {
+        const observed = await Promise.all(
+          claim.members.map((member) =>
+            this.options.host!.observePullRequest!(
+              {
+                directory: this.options.directory,
+                remote: row.remote,
+                repository: row.repository,
+                pullRequest: member.number,
+              },
+              controller.signal,
+            ),
+          ),
+        )
+        if (
+          this.store.resolveSubmittedMerge(
+            row.projectDirectory,
+            claim.targetID,
+            observed,
+            this.now(),
+            row.id,
+          ) ||
+          this.store.retireLegacySubmittedMerge(
+            row.projectDirectory,
+            claim.targetID,
+            observed,
+            this.now(),
+            row.id,
+          )
+        ) {
+          if (result.status !== "observed" && result.reason.includes("(404)")) {
+            this.store.recordTerminal(
+              this.owner,
+              row.id,
+              "The former stack disappeared; GitHub confirmed the selected PRs merged at their recorded heads and destinations.",
+              this.now(),
+            )
+            return
+          }
+        }
+      }
       if (result.status !== "observed") throw new Error(result.reason)
       this.store.recordObserved(
         this.owner,

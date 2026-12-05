@@ -57,6 +57,7 @@ type WorkerDispatchRoute = {
 
 /** What dispatch reads from the coordinator and its sibling modules; each call is a lazy arrow. */
 export type DispatchDeps = {
+  checkOpenTaskPR: (targetID: string) => Promise<void>
   delegatedAgentCapacity: DelegatedAgentCapacity
   modelMappingResolver: ModelMappingResolver
   fallowReviewEnabled: boolean
@@ -92,7 +93,7 @@ export class Dispatch {
 
   constructor(
     private readonly core: RuntimeCore,
-    deps: DispatchDeps,
+    private readonly deps: DispatchDeps,
   ) {
     this.delegatedAgentCapacity = deps.delegatedAgentCapacity
     this.modelMappingResolver = deps.modelMappingResolver
@@ -369,9 +370,12 @@ export class Dispatch {
       input.workspaceMode === "shared"
         ? await this.core.observePlanWorkspace(plan.body, plan.id)
         : undefined
-    const selectedTarget = new CodeReviewIntegrationTargetStore(
-      this.store.repository,
-    ).targetForTask(taskID)
+    const targets = new CodeReviewIntegrationTargetStore(this.store.repository)
+    let selectedTarget = targets.targetForTask(taskID)
+    if (selectedTarget?.target.repository && selectedTarget.target.pullRequest?.number) {
+      await this.deps.checkOpenTaskPR(selectedTarget.target.id)
+      selectedTarget = targets.targetForTask(taskID)
+    }
     const source = await resolveDispatchSource({
       input,
       attemptID,

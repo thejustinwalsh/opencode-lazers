@@ -298,12 +298,37 @@ test("rejects a changed selected prefix while allowing suffix drift", async () =
         targetPullRequest: 22,
         mergeMethod: "squash",
         expectedMembers: [
-          { number: 21, branch: "feat/base", head: oid("1") },
+          { number: 21, branch: "feat/base", head: oid("1"), base: "release" },
           { number: 22, branch: "feat/top", head: oid("2") },
         ],
       },
       command,
     ),
   ).rejects.toThrow("changed")
+  expect(calls).toHaveLength(2)
+})
+
+test("refuses a merge when the recorded destination changed", async () => {
+  const before = response({
+    number: 9,
+    base: "release",
+    members: [{ number: 21, branch: "feat/base", head: oid("1") }],
+  })
+  const { calls, command } = commandFor(["https://github.com/acme/project.git", before])
+  await expect(
+    mergeStack(
+      {
+        directory: "/tmp/project",
+        remote: "github",
+        repository,
+        stackNumber: 9,
+        targetPullRequest: 21,
+        mergeMethod: "merge",
+        expectedTrunk: "main",
+        expectedMembers: [{ number: 21, branch: "feat/base", head: oid("1") }],
+      },
+      command,
+    ),
+  ).rejects.toThrow("destination changed")
   expect(calls).toHaveLength(2)
 })

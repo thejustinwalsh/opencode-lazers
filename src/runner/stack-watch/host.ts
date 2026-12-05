@@ -14,7 +14,7 @@ export type StackHostCommand = (
 
 export type StackMember = {
   number: number
-  url: string
+  url?: string
   state: "OPEN" | "MERGED" | "CLOSED"
   draft: boolean
   branch: string
@@ -22,6 +22,7 @@ export type StackMember = {
   baseHead?: string
   head: string
   mergedAt: string | null
+  mergeCommit?: string | null
 }
 
 export type StackSnapshot = {
@@ -35,7 +36,14 @@ export type StackSnapshot = {
 export type StackExpectation = {
   stackNumber?: number
   trunk?: string
-  members?: Array<{ number: number; branch?: string; head?: string }>
+  trunkHead?: string
+  members?: Array<{
+    number: number
+    branch?: string
+    head?: string
+    base?: string
+    baseHead?: string
+  }>
 }
 
 export type StackObservation =
@@ -65,9 +73,26 @@ export type StackLinkInput = StackWatchInput & {
 export type StackMergeInput = StackWatchInput & {
   beforeSubmit?: () => void
   stackNumber: number
+  expectedTrunk?: string
   targetPullRequest?: number
   mergeMethod: "merge" | "squash" | "rebase"
-  expectedMembers: Array<number | { number: number; branch?: string; head?: string }>
+  expectedMembers: Array<
+    number | { number: number; branch?: string; head?: string; base?: string; baseHead?: string }
+  >
+}
+
+export type PullRequestSnapshot = {
+  repository: string
+  number: number
+  url: string
+  state: "OPEN" | "MERGED" | "CLOSED"
+  draft: boolean
+  branch: string
+  base: string
+  baseHead?: string
+  head: string
+  mergedAt: string | null
+  mergeCommit?: string | null
 }
 
 const exec = promisify(execFile)
@@ -79,6 +104,7 @@ const remoteMember = z.object({
   state: z.enum(["open", "closed"]),
   draft: z.boolean(),
   merged_at: z.iso.datetime().nullable(),
+  merge_commit_sha: z.string().regex(objectID).nullable().optional(),
   html_url: z.url().optional(),
   base: z.object({
     ref: z.string().min(1),
@@ -95,6 +121,28 @@ const remoteStack = z.object({
   number: positive,
   base: z.object({ ref: z.string().min(1), sha: z.string().regex(objectID).optional() }),
   pull_requests: z.array(remoteMember),
+})
+const remoteStackReference = z.object({
+  number: positive,
+  pull_requests: z.array(z.object({ number: positive })),
+})
+const remotePullRequest = z.object({
+  number: positive,
+  html_url: z.url().optional(),
+  state: z.enum(["open", "closed"]),
+  draft: z.boolean(),
+  merged_at: z.iso.datetime().nullable(),
+  merge_commit_sha: z.string().regex(objectID).nullable().optional(),
+  base: z.object({
+    ref: z.string().min(1),
+    sha: z.string().regex(objectID).optional(),
+    repo: z.object({ url: z.url() }),
+  }),
+  head: z.object({
+    ref: z.string().min(1),
+    sha: z.string().regex(objectID),
+    repo: z.object({ url: z.url() }),
+  }),
 })
 
 const defaultCommand: StackHostCommand = async (directory, executable, args, signal, extraEnv) => {
@@ -220,7 +268,7 @@ async function readRemoteStack(
     } catch {
       fail("GitHub returned invalid stack JSON")
     }
-    const stacks = z.array(remoteStack).safeParse(values)
+    const stacks = z.array(remoteStackReference).safeParse(values)
     if (!stacks.success) fail("GitHub returned invalid stack JSON")
     if (stacks.data.length === 0) fail("No GitHub stack contains this pull request")
     if (stacks.data.length !== 1) fail("The pull request belongs to multiple GitHub stacks")
@@ -293,6 +341,7 @@ function parseSnapshot(
       ...(member.base.sha ? { baseHead: member.base.sha } : {}),
       head: member.head.sha,
       mergedAt,
+      ...(member.merge_commit_sha !== undefined ? { mergeCommit: member.merge_commit_sha } : {}),
     }
   })
   if (new Set(members.map((member) => member.number)).size !== members.length)
@@ -308,6 +357,8 @@ function parseSnapshot(
     fail("GitHub stack number differs from the recorded target")
   if (expected?.trunk !== undefined && snapshot.trunk !== expected.trunk)
     fail("GitHub stack trunk differs from the recorded target")
+  if (expected?.trunkHead !== undefined && snapshot.trunkHead !== expected.trunkHead)
+    fail("GitHub stack trunk commit differs from the recorded target")
   if (expected?.members) {
     if (expected.members.length !== members.length)
       fail("GitHub stack membership differs from the recorded target")
@@ -317,7 +368,9 @@ function parseSnapshot(
         !actual ||
         actual.number !== recorded.number ||
         (recorded.branch && actual.branch !== recorded.branch) ||
-        (recorded.head && actual.head !== recorded.head)
+        (recorded.head && actual.head !== recorded.head) ||
+        (recorded.base && actual.base !== recorded.base) ||
+        (recorded.baseHead && actual.baseHead !== recorded.baseHead)
       )
         fail("GitHub stack changed: member identity differs from the recorded target")
     })
@@ -352,9 +405,62 @@ export async function observeStack(
   }
 }
 
+export async function observePullRequest(
+  input: StackWatchInput & { pullRequest: number },
+  commandOrSignal?: StackHostCommand | AbortSignal,
+  signal?: AbortSignal,
+): Promise<PullRequestSnapshot> {
+  const repository = repositoryName(input.repository)
+  const command =
+    typeof commandOrSignal === "function" ? commandOrSignal : boundDefaultCommand(repository)
+  const requestSignal = typeof commandOrSignal === "function" ? signal : commandOrSignal
+  await verifyRemote(input, command, requestSignal)
+  const { host, path } = githubRepositoryPath(repository)
+  const result = await command(
+    input.directory,
+    "gh",
+    ["api", "--hostname", host, `repos/${path}/pulls/${input.pullRequest}`],
+    requestSignal,
+  )
+  if (result.code !== 0) {
+    if (/\b404\b|not found/i.test(result.stderr))
+      fail(`GitHub pull request #${input.pullRequest} was not found (404)`)
+    fail("Cannot inspect the GitHub pull request")
+  }
+  let payload: unknown
+  try {
+    payload = JSON.parse(result.stdout)
+  } catch {
+    fail("GitHub returned invalid pull request JSON")
+  }
+  const parsed = remotePullRequest.safeParse(payload)
+  if (!parsed.success) fail("GitHub returned an incomplete pull request snapshot")
+  assertRepositoryURL(parsed.data.base.repo.url, repository, "base")
+  assertRepositoryURL(parsed.data.head.repo.url, repository, "head")
+  if (parsed.data.number !== input.pullRequest)
+    fail("GitHub returned a different pull request than the requested target")
+  return {
+    repository,
+    number: parsed.data.number,
+    url: parsed.data.html_url ?? `https://${repository}/pull/${parsed.data.number}`,
+    state: parsed.data.merged_at
+      ? "MERGED"
+      : (parsed.data.state.toUpperCase() as PullRequestSnapshot["state"]),
+    draft: parsed.data.draft,
+    branch: parsed.data.head.ref,
+    base: parsed.data.base.ref,
+    ...(parsed.data.base.sha ? { baseHead: parsed.data.base.sha } : {}),
+    head: parsed.data.head.sha,
+    mergedAt: parsed.data.merged_at,
+    mergeCommit: parsed.data.merge_commit_sha ?? null,
+  }
+}
+
 function assertStackTarget(
   snapshot: StackSnapshot,
-  expectedMembers: Array<number | { number: number; branch?: string; head?: string }>,
+  expectedMembers: Array<
+    number | { number: number; branch?: string; head?: string; base?: string; baseHead?: string }
+  >,
 ): void {
   if (
     snapshot.members.length !== expectedMembers.length ||
@@ -365,7 +471,9 @@ function assertStackTarget(
       return (
         member.number !== expected.number ||
         (expected.branch !== undefined && member.branch !== expected.branch) ||
-        (expected.head !== undefined && member.head !== expected.head)
+        (expected.head !== undefined && member.head !== expected.head) ||
+        (expected.base !== undefined && member.base !== expected.base) ||
+        (expected.baseHead !== undefined && member.baseHead !== expected.baseHead)
       )
     })
   )
@@ -443,15 +551,30 @@ export async function mergeStack(
     run,
   )
   if (before.status !== "observed") fail(before.reason)
+  if (input.expectedTrunk !== undefined && before.snapshot.trunk !== input.expectedTrunk)
+    fail(
+      `The stack destination changed from ${input.expectedTrunk} to ${before.snapshot.trunk}; select the destination again before merging`,
+    )
   const target = input.targetPullRequest
   const targetIndex =
     target === undefined
       ? before.snapshot.members.length - 1
       : before.snapshot.members.findIndex((member) => member.number === target)
   if (targetIndex < 0) fail("The requested merge pull request is not in the recorded stack")
-  const selectedExpected = input.expectedMembers.slice(0, targetIndex + 1)
-  if (selectedExpected.length !== targetIndex + 1)
-    fail("The recorded merge prefix is shorter than the selected remote stack prefix")
+  const recordedTargetIndex =
+    target === undefined
+      ? input.expectedMembers.length - 1
+      : input.expectedMembers.findIndex((member) =>
+          typeof member === "number" ? member === target : member.number === target,
+        )
+  if (
+    recordedTargetIndex < 0 ||
+    (target === undefined && recordedTargetIndex !== input.expectedMembers.length - 1)
+  )
+    fail("The recorded merge prefix does not end at the requested pull request")
+  if (targetIndex !== recordedTargetIndex)
+    fail("The remote merge prefix changed; re-inspect before mutating it")
+  const selectedExpected = input.expectedMembers.slice(0, recordedTargetIndex + 1)
   if (
     selectedExpected.some((member) => typeof member === "number" || !member.branch || !member.head)
   )

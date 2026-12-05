@@ -97,6 +97,14 @@ type IntegrationTargetReconciliation = {
   now?: number
 }
 
+export type IntegrationTargetBaseReplan = {
+  targetID: string
+  expectedHead: string
+  baseBranch: string
+  baseRevision: string
+  now?: number
+}
+
 function assertReconciliationIdentity(
   existing: StoredIntegrationTarget | undefined,
   input: IntegrationTargetReconciliation,
@@ -577,6 +585,38 @@ export class CodeReviewIntegrationTargetStore {
       )
     if (updated.changes !== 1)
       throw new Error("Integration target observed head changed; re-inspect before reconciliation")
+    return targetByIDIn(db, this.repository, input.targetID)!.target
+  }
+
+  replanBaseIn(db: Database, input: IntegrationTargetBaseReplan): CodeReviewIntegrationTarget {
+    const existing = targetByIDIn(db, this.repository, input.targetID)
+    if (!existing) throw new Error("Integration target is unavailable")
+    if (existing.observedHead !== input.expectedHead)
+      throw new Error("Integration target reviewed head changed; re-inspect before replanning")
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.baseRevision))
+      throw new Error("Replanned base must be a full commit ID")
+    if (
+      existing.target.baseBranch === input.baseBranch &&
+      existing.target.baseRevision === input.baseRevision
+    )
+      throw new Error("Integration target base is already current")
+    assertNoLiveWritersInTarget(db, this.repository, existing.target.taskIDs)
+    const changed = db
+      .query(
+        `UPDATE code_review_integration_targets
+         SET base_branch=?,base_revision=?,updated_at=?
+         WHERE project_directory=? AND target_id=? AND observed_head=?`,
+      )
+      .run(
+        input.baseBranch,
+        input.baseRevision,
+        input.now ?? Date.now(),
+        this.repository.projectDirectory,
+        input.targetID,
+        input.expectedHead,
+      )
+    if (changed.changes !== 1)
+      throw new Error("Integration target changed while replanning; re-inspect before retrying")
     return targetByIDIn(db, this.repository, input.targetID)!.target
   }
 }

@@ -59,6 +59,7 @@ import { prepareReviewLanding, type ReviewLanding } from "./integration-review/g
 
 /** What `CommandPipeline` reads from the coordinator and its sibling modules; calls are lazy arrows. */
 export type CommandPipelineDeps = {
+  checkOpenTaskPR: (targetID: string) => Promise<void>
   ensureArchitectOwner: ArchitectOwnership["ensureArchitectOwner"]
   assertSchedulerActive: ArchitectSources["assertSchedulerActive"]
   cleanupAuditDiagnostics: CleanupAudit["cleanupAuditDiagnostics"]
@@ -133,7 +134,7 @@ export class CommandPipeline {
 
   constructor(
     private readonly core: RuntimeCore,
-    deps: CommandPipelineDeps,
+    private readonly deps: CommandPipelineDeps,
   ) {
     this.ensureArchitectOwner = (...args) => deps.ensureArchitectOwner(...args)
     this.assertSchedulerActive = (...args) => deps.assertSchedulerActive(...args)
@@ -236,6 +237,12 @@ export class CommandPipeline {
       new CodeReviewIntegrationTargetStore(this.store.repository).targetByBranch(
         command.targetBranch,
       )
+    if (
+      registeredTarget &&
+      registeredTarget.target.repository &&
+      registeredTarget.target.pullRequest?.number
+    )
+      await this.deps.checkOpenTaskPR(registeredTarget.target.id)
     const attempt = command.taskID
       ? this.store
           .attempts(plan.id)

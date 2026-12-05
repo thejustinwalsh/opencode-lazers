@@ -7,6 +7,7 @@ export type StackWatchEvent =
   | { type: "TERMINAL" }
   | { type: "RETRY" }
   | { type: "LEASE_EXPIRED" }
+  | { type: "WAKE" }
 
 export const stackWatchMachine = createMachine({
   id: "runner-stack-watch",
@@ -23,7 +24,7 @@ export const stackWatchMachine = createMachine({
     },
     ready: { on: { CLAIM: "polling" } },
     retrying: { on: { CLAIM: "polling" } },
-    terminal: { on: { CLAIM: "polling" } },
+    terminal: { on: { CLAIM: "polling", WAKE: "queued" } },
   },
 })
 

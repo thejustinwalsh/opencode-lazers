@@ -17,7 +17,7 @@ type Observation = {
 }
 
 export function reconcileStackWatchIn(input: Observation): string | null {
-  const { db, members, projectDirectory, repository, trunk, now } = input
+  const { db, members, projectDirectory, repository, trunk } = input
   if (!members.length) return "The GitHub stack has no members. Inspect its bound PRs."
   const targets = db
     .query<Target, [string, string, string, number]>(
@@ -71,14 +71,6 @@ export function reconcileStackWatchIn(input: Observation): string | null {
       issue ??= `Pull request #${member.number} was retargeted but the new trunk head is unavailable`
       continue
     }
-    db.query(
-      `UPDATE code_review_integration_targets SET base_branch=?,base_revision=?,updated_at=?
-      WHERE project_directory=? AND target_id=?`,
-    ).run(trunk, baseRevision, now, projectDirectory, target.id)
-    db.query(
-      `UPDATE runner_publications SET base_branch=?,updated_at=?
-      WHERE project_directory=? AND target_id=? AND state<>'published'`,
-    ).run(trunk, now, projectDirectory, target.id)
   }
   return issue
 }

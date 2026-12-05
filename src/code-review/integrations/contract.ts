@@ -18,12 +18,41 @@ export const TaskStackSummarySchema = z.object({
   memberState: z.enum(["OPEN", "CLOSED", "MERGED"]).nullable(),
   topPullRequest: z.int().positive().nullable(),
   selectedThrough: z.int().positive().nullable(),
+  selectedTrunk: z.string().min(1).nullable(),
   selectedUpper: z.int().positive().nullable(),
+  predecessorPullRequest: z.int().positive().nullable(),
+  successorPullRequest: z.int().positive().nullable(),
   lastObservedAt: z.int().nullable(),
   watchState: z.enum(["queued", "polling", "ready", "retrying", "terminal"]),
   lastError: z.string().nullable(),
   nextAttemptAt: z.int(),
 })
+
+export const TaskPrDeliverySchema = z.strictObject({
+  state: z.enum(["bound", "standalone", "stacked", "merged", "closed", "reconcile"]),
+  pullRequestNumber: z.int().positive(),
+  pullRequestURL: z.url(),
+  reviewedHead: z.string().min(1),
+  destinationBaseBranch: z.string().min(1),
+  expectedBaseBranch: z.string().min(1),
+  currentBaseBranch: z.string().nullable(),
+  currentBaseRevision: z.string().nullable(),
+  currentHead: z.string().nullable(),
+  currentMergedAt: z.string().nullable(),
+  currentMergeCommit: z.string().nullable(),
+  currentStackNumber: z.int().positive().nullable(),
+  currentStackMembers: z.array(z.int().positive()).max(100).nullable(),
+  currentBelowPullRequest: z.int().positive().nullable(),
+  currentAbovePullRequest: z.int().positive().nullable(),
+  lastStackNumber: z.int().positive().nullable(),
+  lastStackMembers: z.array(z.int().positive()).max(100).nullable(),
+  lastBelowPullRequest: z.int().positive().nullable(),
+  lastAbovePullRequest: z.int().positive().nullable(),
+  reason: z.string().nullable(),
+  nextWakeAt: z.int().nullable(),
+  lastObservedAt: z.int().nullable(),
+})
+export type TaskPrDelivery = z.infer<typeof TaskPrDeliverySchema>
 
 export const CodeReviewIntegrationTargetSchema = z.strictObject({
   id: z.string().uuid(),
@@ -42,6 +71,7 @@ export const CodeReviewIntegrationTargetSchema = z.strictObject({
   stackPolicy: z.enum(["independent", "together"]).nullable().optional(),
   pullRequest: CodeReviewIntegrationPullRequestSchema.nullable(),
   stack: TaskStackSummarySchema.optional(),
+  delivery: TaskPrDeliverySchema.optional(),
   createdAt: z.int().nonnegative(),
   updatedAt: z.int().nonnegative(),
 })

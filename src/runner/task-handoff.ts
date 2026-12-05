@@ -1,4 +1,5 @@
 import { readStackTaskIn } from "./stack-watch/store.ts"
+import { readTaskPrDeliveryIn } from "../code-review/integrations/task-delivery.ts"
 import { readPublicationIn } from "./publication/store.ts"
 import { stagedCompletion } from "./task-completion.ts"
 import { attemptWorkerAgent } from "./worker-agent.ts"
@@ -250,7 +251,7 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       .get()
   )
     return undefined
-  const delivery = db
+  const deliveryColumns = db
     .query(
       "SELECT 1 FROM pragma_table_info('code_review_integration_targets') WHERE name='landing_task_id'",
     )
@@ -272,7 +273,7 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
       },
       [string, string]
     >(
-      `SELECT t.target_id, t.branch, t.base_branch, t.pull_request_json${delivery}
+      `SELECT t.target_id, t.branch, t.base_branch, t.pull_request_json${deliveryColumns}
        FROM code_review_integration_target_tasks m JOIN code_review_integration_targets t
        ON t.project_directory=m.project_directory AND t.target_id=m.target_id
      WHERE m.project_directory=? AND m.task_id=?`,
@@ -289,8 +290,10 @@ function targetForHandoff(db: Database, project: string, taskID: string) {
     db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_stack_watches'").get()
       ? readStackTaskIn(db, project, row.target_id)
       : undefined
+  const prDelivery = readTaskPrDeliveryIn(db, project, row.target_id)
   return {
     ...(stack && { stack }),
+    ...(prDelivery && { delivery: prDelivery }),
     ...(publication && {
       publication: {
         state: publication.state,
@@ -491,9 +494,10 @@ export function taskHandoff(
           : [],
       }
     : undefined
+  const target = targetForHandoff(db, input.projectDirectory, input.taskID)
   return TaskHandoffSchema.parse({
     binding,
-    target: targetForHandoff(db, input.projectDirectory, input.taskID),
+    target,
     stackRelations: reviewedParentRelationsForTask(db, input.projectDirectory, input.taskID),
     ...(retainedWorkspace ? { retainedWorkspace } : {}),
     taskState: placement.state,
@@ -511,6 +515,14 @@ export function taskHandoff(
     ...(acceptedResult ? { acceptedResult } : {}),
     checkEvidence: evidence,
     ...(integrationReview ? { integrationReview } : {}),
-    nextDuty: nextDuty(assignment.phase, role),
+    nextDuty: nextDuty(
+      assignment.phase,
+      role,
+      placement.state === "accepted" &&
+        target?.landingTaskID === input.taskID &&
+        target.publication?.state === "published"
+        ? target.delivery
+        : undefined,
+    ),
   })
 }

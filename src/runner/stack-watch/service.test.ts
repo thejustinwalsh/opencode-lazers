@@ -22,7 +22,7 @@ function repository() {
   const value = new TaskRepository(join(root, "tasks.sqlite"), "/project")
   value.installSchema(
     "runner-stack-watch-test",
-    1,
+    2,
     ["runner_stack_watches", "runner_stack_watch_members"],
     installStackWatchSchema,
   )
@@ -413,9 +413,11 @@ test("canonical stack merge claims prevent duplicate submission and require a fr
     },
     1_000,
   )
-  const members = [{ number: 81, branch: "feat/claim", head: "a".repeat(40) }]
-  const selection = { mode: "through" as const, through: 81, members }
-  store.select("/project", "target-claim", selection, 1_000)
+  const members = [
+    { number: 81, branch: "feat/claim", head: "a".repeat(40), base: "main", predecessor: null },
+  ]
+  const selection = { mode: "through" as const, through: 81, trunk: "main", members }
+  store.select("/project", "target-claim", selection, "main", 1_000)
   expect(() =>
     store.claimMerge("/project", "target-claim", selection, "session-a", 1_000, 100),
   ).not.toThrow()
@@ -426,6 +428,22 @@ test("canonical stack merge claims prevent duplicate submission and require a fr
     store.claimMerge("/project", "target-claim", selection, "session-b", 2_000, 100),
   ).toThrow("already in progress")
   store.finishMerge("/project", "target-claim", "session-a", "submitted", null, 2_002)
+  expect(
+    store.resolveSubmittedMerge("/project", "target-claim", [
+      {
+        repository: "github.com/acme/project",
+        number: 81,
+        url: "https://github.com/acme/project/pull/81",
+        state: "MERGED",
+        draft: false,
+        branch: "feat/claim",
+        base: "main",
+        head: "a".repeat(40),
+        mergedAt: "2026-12-05T00:00:01Z",
+        mergeCommit: null,
+      },
+    ]),
+  ).toBe(true)
   store.clearSelection("/project", "target-claim", true, 2_003)
   store.select(
     "/project",
@@ -433,8 +451,11 @@ test("canonical stack merge claims prevent duplicate submission and require a fr
     {
       mode: "through",
       through: 81,
-      members: [{ number: 81, branch: "feat/claim", head: "b".repeat(40) }],
+      members: [
+        { number: 81, branch: "feat/claim", head: "b".repeat(40), base: "main", predecessor: null },
+      ],
     },
+    "main",
     2_004,
   )
   expect(() =>
@@ -442,7 +463,9 @@ test("canonical stack merge claims prevent duplicate submission and require a fr
   ).toThrow("changed the merge selection")
   const changed = {
     ...selection,
-    members: [{ number: 81, branch: "feat/claim", head: "b".repeat(40) }],
+    members: [
+      { number: 81, branch: "feat/claim", head: "b".repeat(40), base: "main", predecessor: null },
+    ],
   }
   expect(() =>
     store.claimMerge("/project", "target-claim", changed, "session-b", 2_006, 100),
@@ -461,13 +484,243 @@ test("canonical stack merge claims prevent duplicate submission and require a fr
       {
         mode: "through",
         through: 81,
-        members: [{ number: 81, branch: "feat/claim", head: "b".repeat(40) }],
+        trunk: "main",
+        members: [
+          {
+            number: 81,
+            branch: "feat/claim",
+            head: "b".repeat(40),
+            base: "main",
+            predecessor: null,
+          },
+        ],
       },
       "session-b",
       2_006,
       100,
     ),
   ).not.toThrow()
+})
+
+test("same-stack confirmation requires the selected destination and immediate chain", () => {
+  const repo = watchRepository()
+  repo.atomic((db) =>
+    db
+      .query(
+        "INSERT INTO code_review_integration_targets(project_directory,target_id,project_id,repository,branch,base_branch,base_revision,observed_head,pull_request_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        "/project",
+        "target-same-stack",
+        "project",
+        "github.com/acme/project",
+        "feat/same-stack",
+        "main",
+        "a".repeat(40),
+        "a".repeat(40),
+        JSON.stringify({ number: 91 }),
+        0,
+        0,
+      ),
+  )
+  const store = new StackWatchStore(repo)
+  const watch = store.enroll({
+    projectDirectory: "/project",
+    targetID: "target-same-stack",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 11,
+    pullRequestNumber: 91,
+  })
+  const selection = {
+    mode: "through" as const,
+    through: 91,
+    trunk: "main",
+    members: [
+      {
+        number: 91,
+        branch: "feat/same-stack",
+        head: "a".repeat(40),
+        base: "main",
+        predecessor: null,
+      },
+    ],
+  }
+  store.select("/project", "target-same-stack", selection, "main")
+  store.claimMerge("/project", "target-same-stack", selection, "same-stack-owner")
+  store.finishMerge("/project", "target-same-stack", "same-stack-owner", "submitted", null)
+  const [claimed] = store.due("same-stack-watcher", Date.now(), 10_000, 1)
+  expect(claimed).toBeDefined()
+  expect(
+    store.recordObserved(
+      "same-stack-watcher",
+      watch.id,
+      [
+        {
+          watchID: watch.id,
+          number: 91,
+          state: "MERGED",
+          mergedAt: "2026-12-05T00:00:01Z",
+          headRefName: "feat/same-stack",
+          headRefOid: "a".repeat(40),
+          baseRefName: "release",
+          baseRefOid: null,
+          observedAt: Date.now(),
+        },
+      ],
+      Date.now(),
+      { trunk: "main" },
+    ),
+  ).toBe(true)
+  expect(store.readMergeClaim("/project", "target-same-stack")).toBeDefined()
+  expect(store.due("restart-watcher", Date.now() + 61_000, 10_000, 1).map((row) => row.id)).toEqual(
+    [watch.id],
+  )
+})
+
+test("a moved task resolves its own old claim instead of another watch", () => {
+  const repo = watchRepository()
+  const store = new StackWatchStore(repo)
+  const oldWatch = store.enroll({
+    projectDirectory: "/project",
+    targetID: "bottom",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 8,
+    pullRequestNumber: 500,
+  })
+  const newWatch = store.enroll({
+    projectDirectory: "/project",
+    targetID: "middle",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 9,
+    pullRequestNumber: 3,
+  })
+  const selection = {
+    mode: "through" as const,
+    through: 500,
+    trunk: "main",
+    members: [
+      { number: 500, branch: "feat/bottom", head: "a".repeat(40), base: "main", predecessor: null },
+    ],
+  }
+  store.select("/project", "bottom", selection, "main")
+  store.claimMerge("/project", "bottom", selection, "old-owner")
+  store.finishMerge("/project", "bottom", "old-owner", "submitted", null)
+  repo.atomic((db) => {
+    db.query("DELETE FROM runner_stack_watch_targets WHERE watch_id=? AND target_id=?").run(
+      oldWatch.id,
+      "bottom",
+    )
+    db.query(
+      "INSERT INTO runner_stack_watch_targets(watch_id,target_id,task_id,pull_request_number,ordinal,created_at) VALUES(?,?,?,?,?,?)",
+    ).run(newWatch.id, "bottom", null, 500, 99, Date.now())
+  })
+  expect(store.readMergeClaim("/project", "bottom")?.trunk).toBe("main")
+  expect(
+    store.resolveSubmittedMerge("/project", "bottom", [
+      {
+        repository: "github.com/acme/project",
+        number: 500,
+        url: "https://github.com/acme/project/pull/500",
+        state: "MERGED",
+        draft: false,
+        branch: "feat/bottom",
+        base: "main",
+        head: "a".repeat(40),
+        mergedAt: "2026-12-05T00:00:01Z",
+        mergeCommit: null,
+      },
+    ]),
+  ).toBe(true)
+  expect(store.readMergeClaim("/project", "bottom")).toBeUndefined()
+})
+
+test("legacy submitted claims can be retired after exact-head merge observations", () => {
+  const repo = watchRepository()
+  const store = new StackWatchStore(repo)
+  const watch = store.enroll({
+    projectDirectory: "/project",
+    targetID: "bottom",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 12,
+    pullRequestNumber: 500,
+  })
+  repo.atomic((db) =>
+    db
+      .query(
+        `INSERT INTO runner_stack_merge_claims(project_directory,repository,stack_number,target_id,state,selection,selected_through,selected_trunk,members_json,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        "/project",
+        "github.com/acme/project",
+        12,
+        "bottom",
+        "submitted",
+        "through",
+        500,
+        null,
+        JSON.stringify([{ number: 500, branch: "feat/bottom", head: "a".repeat(40) }]),
+        0,
+        0,
+      ),
+  )
+  expect(
+    store.retireLegacySubmittedMerge("/project", "bottom", [
+      {
+        repository: "github.com/acme/project",
+        number: 500,
+        url: "https://github.com/acme/project/pull/500",
+        state: "MERGED",
+        draft: false,
+        branch: "feat/bottom",
+        base: "main",
+        head: "a".repeat(40),
+        mergedAt: "2026-12-05T00:00:01Z",
+        mergeCommit: null,
+      },
+    ]),
+  ).toBe(true)
+  expect(store.readMergeClaim("/project", "bottom")).toBeUndefined()
+  expect(watch.selectedMembers).toBeNull()
+})
+
+test("a PR cannot be claimed by two stack groups", () => {
+  const repo = watchRepository()
+  const store = new StackWatchStore(repo)
+  store.enroll({
+    projectDirectory: "/project",
+    targetID: "bottom",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 13,
+    pullRequestNumber: 500,
+  })
+  store.enroll({
+    projectDirectory: "/project",
+    targetID: "middle",
+    remote: "github",
+    repository: "github.com/acme/project",
+    stackNumber: 14,
+    pullRequestNumber: 3,
+  })
+  const selection = {
+    mode: "through" as const,
+    through: 500,
+    trunk: "main",
+    members: [
+      { number: 500, branch: "feat/bottom", head: "a".repeat(40), base: "main", predecessor: null },
+    ],
+  }
+  store.select("/project", "bottom", selection, "main")
+  store.claimMerge("/project", "bottom", selection, "first-owner")
+  store.select("/project", "middle", selection, "main")
+  expect(() => store.claimMerge("/project", "middle", selection, "second-owner")).toThrow(
+    "another outstanding stack merge claim",
+  )
 })
 
 test("each target reads its bound member despite PR-number order and can resume after a closed hold", async () => {
@@ -711,6 +964,75 @@ test("publication enrollment recovers when linking succeeded before its response
   expect(store.readForTarget("/project", fixture.childID)?.id).toBe(enrolled?.id)
 })
 
+test("a restart after remote linking adopts the observed stack before attempting another link", async () => {
+  const fixture = publicationEnrollmentFixture()
+  fixture.repo.atomic((db) =>
+    db
+      .query(
+        "UPDATE code_review_integration_targets SET pull_request_json=? WHERE project_directory=? AND target_id=?",
+      )
+      .run(
+        JSON.stringify({
+          id: fixture.result.pullRequestID,
+          number: fixture.result.pullRequestNumber,
+          url: fixture.result.pullRequestURL,
+          title: fixture.result.pullRequestTitle,
+        }),
+        "/project",
+        fixture.childID,
+      ),
+  )
+  const calls: string[] = []
+  const service = new StackWatchService({
+    repository: fixture.repo,
+    directory: "/project",
+    host: {
+      observeStack: async (input: { pullRequest?: number }) => {
+        calls.push(`observe:${input.pullRequest}`)
+        return {
+          status: "observed" as const,
+          snapshot: {
+            repository: "github.com/acme/project",
+            stackNumber: 9,
+            trunk: "main",
+            members: [
+              {
+                number: 21,
+                url: "https://github.com/acme/project/pull/21",
+                state: "OPEN" as const,
+                draft: false,
+                branch: "feat/parent",
+                head: "a".repeat(40),
+                base: "main",
+                mergedAt: null,
+              },
+              {
+                number: 22,
+                url: "https://github.com/acme/project/pull/22",
+                state: "OPEN" as const,
+                draft: false,
+                branch: "feat/child",
+                head: "b".repeat(40),
+                base: "feat/parent",
+                mergedAt: null,
+              },
+            ],
+          },
+        }
+      },
+      linkStack: async () => {
+        throw new Error("the remote link already happened")
+      },
+    },
+  })
+  const enrolled = await service.enrollPublished(fixture.row, fixture.result, {
+    hadBoundPullRequest: true,
+    initialLinkPending: true,
+  })
+  expect(calls).toEqual(["observe:22"])
+  expect(enrolled).toMatchObject({ stackNumber: 9, targetID: fixture.childID })
+})
+
 test("publication enrollment accepts an adjacent child retargeted after the parent merged", async () => {
   const fixture = publicationEnrollmentFixture()
   let appends = 0
@@ -818,4 +1140,103 @@ test("publication enrollment surfaces a recoverable parent-merged outcome", asyn
   await expect(service.enrollPublished(fixture.row, fixture.result)).rejects.toThrow(
     "merged or its branch was deleted",
   )
+})
+
+test("a bound standalone child is never relinked to its former reviewed parent", async () => {
+  const fixture = publicationEnrollmentFixture()
+  fixture.repo.atomic((db) =>
+    db
+      .query(
+        "UPDATE code_review_integration_targets SET pull_request_json=? WHERE project_directory=? AND target_id=?",
+      )
+      .run(
+        JSON.stringify({
+          id: fixture.result.pullRequestID,
+          number: fixture.result.pullRequestNumber,
+          url: fixture.result.pullRequestURL,
+          title: fixture.result.pullRequestTitle,
+        }),
+        "/project",
+        fixture.childID,
+      ),
+  )
+  const calls: number[] = []
+  const service = new StackWatchService({
+    repository: fixture.repo,
+    directory: "/project",
+    host: {
+      observeStack: async (input: { pullRequest?: number }) => {
+        calls.push(input.pullRequest ?? 0)
+        return {
+          status: "unavailable" as const,
+          stage: "stack",
+          reason: "No GitHub stack contains this pull request",
+        }
+      },
+      linkStack: async () => {
+        throw new Error("must not relink a standalone child")
+      },
+    },
+  })
+  await expect(
+    service.enrollPublished(fixture.row, fixture.result, {
+      hadBoundPullRequest: true,
+      initialLinkPending: false,
+    }),
+  ).resolves.toBeUndefined()
+  expect(calls).toEqual([fixture.result.pullRequestNumber])
+})
+
+test("a bound child in another stack is held for reconciliation", async () => {
+  const fixture = publicationEnrollmentFixture()
+  fixture.repo.atomic((db) =>
+    db
+      .query(
+        "UPDATE code_review_integration_targets SET pull_request_json=? WHERE project_directory=? AND target_id=?",
+      )
+      .run(
+        JSON.stringify({
+          id: fixture.result.pullRequestID,
+          number: fixture.result.pullRequestNumber,
+          url: fixture.result.pullRequestURL,
+          title: fixture.result.pullRequestTitle,
+        }),
+        "/project",
+        fixture.childID,
+      ),
+  )
+  const service = new StackWatchService({
+    repository: fixture.repo,
+    directory: "/project",
+    host: {
+      observeStack: async () => ({
+        status: "observed" as const,
+        snapshot: {
+          repository: "github.com/acme/project",
+          stackNumber: 12,
+          trunk: "main",
+          members: [
+            {
+              number: 22,
+              url: "https://github.com/acme/project/pull/22",
+              state: "OPEN" as const,
+              draft: false,
+              branch: "feat/child",
+              head: "b".repeat(40),
+              base: "main",
+              mergedAt: null,
+            },
+          ],
+        },
+      }),
+      linkStack: async () => {
+        throw new Error("must not relink a child in another stack")
+      },
+    },
+  })
+  const enrolled = await service.enrollPublished(fixture.row, fixture.result, {
+    hadBoundPullRequest: true,
+    initialLinkPending: false,
+  })
+  expect(enrolled).toMatchObject({ stackNumber: 12, targetID: fixture.childID })
 })
