@@ -152,6 +152,7 @@ import { RuntimeOperations } from "./runtime-operations.ts"
 import { PublicationService, type PublicationHost } from "./publication/service.ts"
 import { installPublication } from "./publication/store.ts"
 import { StackWatchService, type StackWatchHost } from "./stack-watch/service.ts"
+import { verifyRestackedChild } from "./pr-delivery/restack.ts"
 import { PrDeliveryService, type PrDeliveryHost } from "./pr-delivery/service.ts"
 import type { ReplanTaskPRInput } from "./pr-delivery/replan.ts"
 
@@ -360,6 +361,8 @@ export class TaskRuntime {
       this.prDelivery = new PrDeliveryService({
         repository: store.repository,
         host: options.prDeliveryHost,
+        verifyRewrite: (row, observation, parent, signal) =>
+          verifyRestackedChild(store.repository, this.host, row, observation, parent, signal),
         directory: this.directory,
         now: this.now,
         onObserved: (before, after) => {

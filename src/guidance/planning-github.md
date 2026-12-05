@@ -49,4 +49,8 @@ Read the task’s delivery target. Call `lz-plan-draft` with `{"action":"guide",
 
 Compare the observed repository, PR, base, branch and head commit to the task. For the current head, inspect draft status, reviewer feedback and `gh pr checks <recorded PR URL>`. Report readiness and who acts next. A queue entry keeps the task pending. Confirm a landing from the member’s own `state=MERGED` and non-null `mergedAt`; record the URL, time and merge commit when available. A closed-unmerged PR needs an Architect decision. Retry a failed read before considering another write.
 
+After a prefix merge, read each surviving PR before running any stack command. Prefer keeping its head commit and accepting GitHub’s clean base change. A prefix merge can rewrite a child even with the merge-commit method. Skip an extra sync or force-push when GitHub already retargeted it. LAZERS can adopt a rewritten child after verifying the landed parent, identical Git trees and a passing mechanical check on the current comparison. A conflict, different tree or failed check requires Architect review.
+
+When the project uses Pullfrog, promote only the PRs selected for review. Wait for the review on each selected head, inspect its findings, and respond to actionable feedback before merging. A cancelled run leaves review pending. After GitHub changes a child’s head, check which reviews and checks still apply on GitHub before including it in another merge prefix.
+
 Adapted from [GitHub’s gh-stack skill at v0.3.0](https://github.com/github/gh-stack/blob/v0.3.0/skills/gh-stack/SKILL.md) and the [LAZERS contributor workflow](https://github.com/thejustinwalsh/opencode-lazers/blob/3508d30ef/.agents/skills/gh-stack/SKILL.md).

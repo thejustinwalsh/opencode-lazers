@@ -231,7 +231,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
         remote.state === "OPEN" &&
         remote.base === defaultBranch &&
         prior.branch !== defaultBranch &&
-        !stack.stack?.members.some((member) => member.number === prior.number)
+        !stack.stack?.members.some((member) => member.number === prior.number && member.mergeCommit)
       ) {
         const parent = await observeRemotePullRequest(
           { ...input, pullRequest: prior.number },
@@ -255,6 +255,7 @@ export function githubPrDeliveryHost(command: StackHostCommand = stackHostComman
               branch: parent.branch,
               destination: defaultBranch,
               mergedAt: parent.mergedAt,
+              ...(parent.mergeCommit && { mergeCommit: parent.mergeCommit }),
             }
         }
       }

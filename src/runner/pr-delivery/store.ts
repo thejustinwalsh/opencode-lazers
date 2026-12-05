@@ -72,8 +72,15 @@ export type PrDeliveryObservation = {
   stack?: PrDeliveryStack
   stackStatus?: "stacked" | "standalone" | "gone"
   defaultBranch?: string
-  landedParent?: { number: number; branch: string; destination: string; mergedAt: string }
+  landedParent?: {
+    number: number
+    branch: string
+    destination: string
+    mergedAt: string
+    mergeCommit?: string
+  }
   containment?: PrDeliveryContainment
+  rewriteFailure?: string
   authoritative?: boolean
   reason?: string
   nextWakeAt?: number | null
@@ -344,6 +351,63 @@ function checkedStack(
   }
 }
 
+function landedPrefixRetarget(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+  stackInfo: ReturnType<typeof checkedStack>,
+) {
+  const prefix = stackInfo.members.slice(0, Math.max(0, stackInfo.index))
+  const parent = prefix.at(-1)
+  const prior = observation.landedParent
+  const priorVerified =
+    !!prior &&
+    prior.branch === row.expectedBaseBranch &&
+    prior.destination === observation.base &&
+    prior.number === (row.currentBelowPullRequest ?? row.lastBelowPullRequest) &&
+    !!prior.mergedAt
+  return (
+    observation.state === "OPEN" &&
+    observation.base !== row.expectedBaseBranch &&
+    observation.base === (observation.defaultBranch ?? stackInfo.stack?.trunk) &&
+    prefix.every((member) => member.state === "MERGED" && member.mergedAt) &&
+    (parent?.branch === row.expectedBaseBranch || priorVerified) &&
+    !!(observation.baseRevision ?? stackInfo.stack?.trunkHead)
+  )
+}
+
+export function restackedParent(
+  row: PrDeliveryRow,
+  observation: PrDeliveryObservation,
+): string | undefined {
+  if (
+    !observation.authoritative ||
+    observation.repository !== row.repository ||
+    observation.pullRequestNumber !== row.pullRequestNumber ||
+    observation.branch !== row.branch ||
+    observation.head === row.reviewedHead ||
+    !observation.baseRevision ||
+    observation.pullRequestURL !== row.pullRequestURL ||
+    observation.base !== observation.defaultBranch
+  )
+    return
+  const info = checkedStack({ ...row, reviewedHead: observation.head }, observation)
+  if (
+    info.reason ||
+    !info.validBase ||
+    (info.stack && info.stack.trunk !== observation.base) ||
+    !landedPrefixRetarget(row, observation, info)
+  )
+    return
+  const prior = row.currentBelowPullRequest ?? row.lastBelowPullRequest
+  if (!prior) return
+  const member = info.members[info.index - 1]
+  if (member && (member.number !== prior || member.branch !== row.expectedBaseBranch)) return
+  return (
+    member?.mergeCommit ??
+    (observation.landedParent?.number === prior ? observation.landedParent.mergeCommit : undefined)
+  )
+}
+
 function updateRow(
   db: Database,
   row: PrDeliveryRow,
@@ -546,6 +610,7 @@ export class PrDeliveryStore {
     targetID: string,
     observation: PrDeliveryObservation,
     expectedVersion?: number,
+    verifiedRewrite = false,
   ): PrDeliveryRow {
     const now = observation.now ?? Date.now()
     return this.repository.atomic((db) => {
@@ -561,8 +626,10 @@ export class PrDeliveryStore {
             : observation.branch !== row.branch
               ? "Remote observation belongs to a different branch"
               : undefined
-      const stackInfo = checkedStack(row, observation)
-      const sameReviewedHead = observation.head === row.reviewedHead
+      const rewrite = verifiedRewrite && !!restackedParent(row, observation)
+      const reviewedHead = rewrite ? observation.head : row.reviewedHead
+      const stackInfo = checkedStack({ ...row, reviewedHead }, observation)
+      const sameReviewedHead = observation.head === reviewedHead
       const canSyncBase = stackInfo.validBase && sameReviewedHead && !identityError
       const verifiedMergedContainment =
         observation.state === "MERGED" &&
@@ -571,6 +638,7 @@ export class PrDeliveryStore {
         (row.lastStackNumber ?? row.currentStackNumber) !== null
       let actionable =
         identityError ??
+        observation.rewriteFailure ??
         stackInfo.reason ??
         (!sameReviewedHead ? "Remote pull request head differs from the reviewed head" : undefined)
       if (
@@ -612,22 +680,7 @@ export class PrDeliveryStore {
         actionable ??= `Stack trunk ${stackInfo.stack.trunk} differs from repository default ${observation.defaultBranch}. Review the destination.`
       if (observation.state === "MERGED" && observation.containment?.status === "not-checked")
         actionable ??= "GitHub has not confirmed the merge commit reached the destination."
-      const prefix = stackInfo.members.slice(0, Math.max(0, stackInfo.index))
-      const parent = prefix.at(-1)
-      const prior = observation.landedParent
-      const priorVerified =
-        !!prior &&
-        prior.branch === row.expectedBaseBranch &&
-        prior.destination === observation.base &&
-        prior.number === (row.currentBelowPullRequest ?? row.lastBelowPullRequest) &&
-        !!prior.mergedAt
-      const verifiedRetarget =
-        observation.state === "OPEN" &&
-        observation.base !== row.expectedBaseBranch &&
-        observation.base === (observation.defaultBranch ?? stackInfo.stack?.trunk) &&
-        prefix.every((member) => member.state === "MERGED" && member.mergedAt) &&
-        (parent?.branch === row.expectedBaseBranch || priorVerified) &&
-        !!(observation.baseRevision ?? stackInfo.stack?.trunkHead)
+      const verifiedRetarget = landedPrefixRetarget(row, observation, stackInfo)
       if (
         observation.state === "OPEN" &&
         observation.base !== row.expectedBaseBranch &&
@@ -673,13 +726,14 @@ export class PrDeliveryStore {
             const changed = db
               .query(
                 `UPDATE code_review_integration_targets
-                 SET base_branch=?,base_revision=?,updated_at=?
+                 SET base_branch=?,base_revision=?,observed_head=?,updated_at=?
                  WHERE project_directory=? AND target_id=? AND repository=?
                    AND observed_head=? AND base_branch=? AND base_revision=?`,
               )
               .run(
                 observation.base,
                 observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision,
+                reviewedHead,
                 now,
                 projectDirectory,
                 targetID,
@@ -766,6 +820,7 @@ export class PrDeliveryStore {
             : null,
           last_below_pull_request: lastBelow,
           last_above_pull_request: lastAbove,
+          reviewed_head: syncBase ? reviewedHead : row.reviewedHead,
           expected_base_branch: syncBase ? observation.base : row.expectedBaseBranch,
           expected_base_revision: syncBase
             ? (observation.baseRevision ?? stackInfo.stack?.trunkHead ?? row.expectedBaseRevision)

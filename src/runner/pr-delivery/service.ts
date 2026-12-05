@@ -3,6 +3,7 @@ import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import {
   PrDeliveryStore,
+  restackedParent,
   type PrDeliveryInput,
   type PrDeliveryObservation,
   type PrDeliveryRow,
@@ -28,6 +29,12 @@ export type PrDeliveryServiceOptions = {
   timeoutMs?: number
   batchSize?: number
   wake?: (delayMs: number) => void
+  verifyRewrite?: (
+    row: PrDeliveryRow,
+    observation: PrDeliveryObservation,
+    parent: string,
+    signal: AbortSignal,
+  ) => Promise<void>
   owner?: string
   onObserved?: (before: PrDeliveryRow, after: PrDeliveryRow) => void
 }
@@ -76,7 +83,7 @@ export class PrDeliveryService {
     const ticket = this.owner + "/" + randomUUID()
     if (!claimPrDelivery(this.options.repository, targetID, this.now(), this.leaseMs, ticket))
       throw new Error("The PR reconciliation was claimed by another runtime")
-    return this.observe(targetID, ticket)
+    return this.observe(targetID, ticket, true)
   }
 
   async replanTaskPR(input: ReplanTaskPRInput): Promise<PrDeliveryRow> {
@@ -196,29 +203,91 @@ export class PrDeliveryService {
     }
   }
 
-  private async observe(targetID: string, ticket: string): Promise<PrDeliveryRow> {
+  private async observe(
+    targetID: string,
+    ticket: string,
+    explicit = false,
+  ): Promise<PrDeliveryRow> {
     const row = this.store.read(this.options.repository.projectDirectory, targetID)
     if (!row) throw new Error("The PR delivery target is not bound")
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    let renew: ReturnType<typeof setInterval> | undefined
     const previousParent = row.currentBelowPullRequest ?? row.lastBelowPullRequest
-    const operation = this.options.host.observePullRequest(
-      {
-        directory: this.options.directory,
-        remote: row.remote,
-        repository: row.repository,
-        pullRequestNumber: row.pullRequestNumber,
-        ...(previousParent && {
-          previousParent: { number: previousParent, branch: row.expectedBaseBranch },
-        }),
-        ...((row.currentStackNumber ?? row.lastStackNumber)
-          ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
-          : {}),
-      },
-      controller.signal,
-    )
-    const tracked = operation
-      .then((observation) => {
+    const read = () =>
+      this.options.host.observePullRequest(
+        {
+          directory: this.options.directory,
+          remote: row.remote,
+          repository: row.repository,
+          pullRequestNumber: row.pullRequestNumber,
+          ...(previousParent && {
+            previousParent: { number: previousParent, branch: row.expectedBaseBranch },
+          }),
+          ...((row.currentStackNumber ?? row.lastStackNumber)
+            ? { expectedStackNumber: row.currentStackNumber ?? row.lastStackNumber! }
+            : {}),
+        },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(this.timeoutMs)]),
+      )
+    const tracked = read()
+      .then(async (observation) => {
+        const parent = restackedParent(row, observation)
+        let verifiedRewrite = false
+        if (parent && this.options.verifyRewrite) {
+          const previous = row.observation
+          if (
+            !explicit &&
+            previous?.rewriteFailure &&
+            previous.head === observation.head &&
+            previous.base === observation.base &&
+            previous.baseRevision === observation.baseRevision
+          ) {
+            observation = { ...observation, rewriteFailure: previous.rewriteFailure }
+          } else {
+            renew = setInterval(
+              () => {
+                const held = this.options.repository.atomic(
+                  (db) =>
+                    db
+                      .query(
+                        "UPDATE runner_pr_deliveries SET lease_expires_at=? WHERE project_directory=? AND target_id=? AND version=? AND lease_owner=?",
+                      )
+                      .run(
+                        this.now() + this.leaseMs,
+                        row.projectDirectory,
+                        targetID,
+                        row.version,
+                        ticket,
+                      ).changes,
+                )
+                if (!held) controller.abort()
+              },
+              Math.max(1, Math.floor(this.leaseMs / 3)),
+            )
+            let failure: string | undefined
+            try {
+              await this.options.verifyRewrite(row, observation, parent, controller.signal)
+            } catch (error) {
+              failure =
+                "Architect review required. " +
+                (error instanceof Error ? error.message : String(error))
+            }
+            controller.signal.throwIfAborted()
+            const current = await read()
+            if (
+              current.head !== observation.head ||
+              current.base !== observation.base ||
+              current.baseRevision !== observation.baseRevision ||
+              restackedParent(row, current) !== parent
+            )
+              throw new Error(
+                "The stack changed during verification. Re-read its current comparison.",
+              )
+            observation = { ...current, ...(failure && { rewriteFailure: failure }) }
+            verifiedRewrite = !failure
+          }
+        }
+        controller.signal.throwIfAborted()
         const next: PrDeliveryObservation = {
           ...observation,
           now: this.now(),
@@ -233,6 +302,7 @@ export class PrDeliveryService {
             targetID,
             next,
             row.version,
+            verifiedRewrite,
           )
           this.options.onObserved?.(row, observed)
           if (
@@ -254,7 +324,7 @@ export class PrDeliveryService {
         throw error
       })
       .finally(() => {
-        clearTimeout(timer)
+        clearInterval(renew)
         releasePrDelivery(this.options.repository, targetID, ticket)
         this.scheduleNext()
       })
