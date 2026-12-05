@@ -270,9 +270,7 @@ test("a queued native review follows a reassigned plan after restart without ret
           text: expect.stringContaining(planID),
         })
         expect(await inbox(controller.id)).toEqual([])
-        expect(
-          fixture.provider.requests.filter(({ agent }) => agent === "lazers-implementor"),
-        ).toEqual([])
+        expect(fixture.provider.requests.filter(({ agent }) => agent === "implementor")).toEqual([])
       },
       async (request) => {
         if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/synthetic"))
