@@ -1090,6 +1090,7 @@ test("native worker selection survives role registration and reaches native crea
       transform: (transform: (editor: unknown) => void) =>
         Effect.sync(() =>
           transform({
+            get: () => undefined,
             update: (_id: string, update: (value: typeof agent) => void) => update(agent),
           }),
         ),

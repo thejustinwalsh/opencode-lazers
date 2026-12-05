@@ -379,7 +379,7 @@ export class DelegatedAgentCapacity {
     if (canonical) {
       db.query(
         `UPDATE delegated_agent_admissions
-         SET project_key=?,project_directory=?,attempt_id=?,root_key=?,agent='lazers-implementor',
+         SET project_key=?,project_directory=?,attempt_id=?,root_key=?,agent='implementor',
              priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,attempt_number=?
          WHERE id=?`,
       ).run(
@@ -406,7 +406,7 @@ export class DelegatedAgentCapacity {
       db.query(
         `UPDATE delegated_agent_admissions
           SET request_key=?,project_key=?,project_directory=?,root_key=?,state=lz_runner_transition('capacity',state,'admitted'),
-             agent='lazers-implementor',priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,
+             agent='implementor',priority=?,plan_order=?,task_order=?,plan_id=?,task_id=?,
              attempt_number=?,attempt_id=?,updated_at=?
          WHERE id=?`,
       ).run(
@@ -430,7 +430,7 @@ export class DelegatedAgentCapacity {
       `INSERT INTO delegated_agent_admissions
         (id,project_key,project_directory,request_key,kind,state,agent,priority,plan_order,
          task_order,queue_order,plan_id,task_id,attempt_number,attempt_id,root_key,created_at,updated_at)
-        VALUES(?,?,?,?,'runner','admitted','lazers-implementor',?,?,?,?,?,?,?,?,?,?,?)`,
+        VALUES(?,?,?,?,'runner','admitted','implementor',?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       attempt.id,
       projectKey,

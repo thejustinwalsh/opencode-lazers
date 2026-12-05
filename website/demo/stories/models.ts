@@ -147,7 +147,7 @@ const initial: ModelsData = {
   tasks,
   assignments: [
     {
-      subject: "lazers-implementor",
+      subject: "implementor",
       scope: "project",
       route: { providerID: "anthropic", id: "claude-opus-5-5", variant: "high" },
     },
@@ -233,7 +233,7 @@ export default defineStory<ModelsData>({
       chapter: "assign",
       actions: [
         { do: "click", sel: "#lazers-models-assignments-tab" },
-        { do: "click", sel: '[data-agent="lazers-implementor"]' },
+        { do: "click", sel: '[data-agent="implementor"]' },
         { do: "wait", ms: 800 },
         { do: "click", sel: ".lazers-models-assignment-choice button" },
         { do: "click", sel: pick('["opencode-go","deepseek-v4-pro"]') },
