@@ -334,10 +334,10 @@ export class WorkerPreparation {
           id: attempt.session_id,
           // Managed completion is delivered by the task phase. Native children also notify their parent.
           ...(JSON.parse(attempt.policy).completionTool ? {} : { parentID: plan.owner }),
-          agent: workerAgent(JSON.parse(attempt.policy).agent),
+          agent: workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"),
           model: attemptModel(this.store, attempt),
           directory: attempt.workspace,
-          title: this.sessionTitle(workerAgent(JSON.parse(attempt.policy).agent), plan.id, [
+          title: this.sessionTitle(workerAgent(JSON.parse(attempt.policy).agent ?? "lazers-implementor"), plan.id, [
             attempt.task_id,
           ]),
           attemptID: attempt.id,
@@ -493,7 +493,7 @@ export class WorkerPreparation {
           ? `\n\nSelected ${workerPersonaLabels[selectedPersona.data]} persona (advisory, independent of model/provider):\n${workerPersonaOverlay(selectedPersona.data)}`
           : ""
         const assignment = workerTaskAssignment(
-          workerAgent(policy.agent),
+          workerAgent(policy.agent ?? "lazers-implementor"),
           attempt.task_id,
           attempt.workspace,
           retainedRepair && {

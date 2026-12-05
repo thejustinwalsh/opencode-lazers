@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util"
 import type { AgentRouteReader } from "../../models/agent-route-apply.ts"
 import { applyAgentRoute } from "../../models/agent-route-apply.ts"
 
-const RUNTIME_WORKERS = new Set(["lazers-implementor", "auditor"])
+const RUNTIME_WORKERS = new Set(["implementor", "lazers-implementor", "auditor"])
 
 export type NativeWorkerAgentDefinition = AgentSchema.Info
 

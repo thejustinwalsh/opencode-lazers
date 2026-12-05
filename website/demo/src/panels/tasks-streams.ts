@@ -262,7 +262,7 @@ function detailRowsOf(answers: DetailAnswers, open: Open): DemoRow[] | undefined
           attempt_id: activity.attemptID,
           attempt_session_id: activity.workerSessionID ?? null,
           attempt_workspace: "/demo/worktree",
-          host_agent: activity.foreground === "unknown" ? null : "lazers-implementor",
+          host_agent: activity.foreground === "unknown" ? null : "implementor",
           host_attempt_id: activity.attemptID,
           host_directory: "/demo/worktree",
           busy: activity.foreground === "unknown" ? null : activity.foreground === "active",

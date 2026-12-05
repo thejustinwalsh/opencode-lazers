@@ -287,7 +287,7 @@ function callRows(worker: DemoWorker, ids: RadarIds): DemoRow[] {
       call_id: `call-${call.at}`,
       tool: call.tool,
       status: call.failed ? "failed" : call.ms === undefined ? "running" : "succeeded",
-      agent: "lazers-implementor",
+      agent: "implementor",
       result: null,
       error: call.failed ?? null,
       route_provider: null,

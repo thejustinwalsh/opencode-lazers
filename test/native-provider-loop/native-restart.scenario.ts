@@ -183,7 +183,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
         return { kind: "text", text: "Both native plans were admitted." }
       }
 
-      if (request.agent === "lazers-implementor") {
+      if (request.agent === "implementor") {
         const taskID = taskForSession(request.sessionID)
         const count = (requestCounts.get(request.sessionID) ?? 0) + 1
         requestCounts.set(request.sessionID, count)
@@ -337,7 +337,7 @@ test("native restart recovers the exact interrupted attempt without replay or cr
     expect(fixture.provider.toolEffects).toContainEqual(
       expect.objectContaining({
         sessionID: interruptedSession,
-        agent: "lazers-implementor",
+        agent: "implementor",
         directory: retainedAttempt.workspace,
         file: `${retainedAttempt.workspace}/${RECEIPT_PATH}`,
         content: RECEIPT,

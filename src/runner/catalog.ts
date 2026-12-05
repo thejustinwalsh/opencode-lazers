@@ -5,7 +5,7 @@ import { Effect } from "effect"
 /** Read-only native catalog context for an Architect's user-guided route choice. */
 export async function nativeWorkerOptions(
   ctx: Pick<Plugin.Context, "agent" | "location" | "model">,
-  agentID = "lazers-implementor",
+  agentID = "implementor",
 ) {
   const [{ data: models }, { data: worker }] = await Promise.all([
     Effect.runPromise(ctx.model.list({ location: { directory: ctx.location.directory } })),

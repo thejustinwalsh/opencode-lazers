@@ -56,9 +56,9 @@ test("worker route advice reads live native choices without gating catalog metad
   const result = await nativeWorkerOptions(ctx)
   expect(listedAt).toEqual(["/project"])
   expect(result.advisoryOnly).toBe(true)
-  expect(lookedUp).toEqual([{ agentID: "lazers-implementor", location: { directory: "/project" } }])
+  expect(lookedUp).toEqual([{ agentID: "implementor", location: { directory: "/project" } }])
   expect(result.configuredAgent).toMatchObject({
-    agentID: "lazers-implementor",
+    agentID: "implementor",
     route: selected,
   })
   expect(result.options).toHaveLength(2)

@@ -154,7 +154,7 @@ export function registerRunnerTools(
       {
         name: "lz-worker-catalog",
         description:
-          "Read the live native OpenCode model catalog and one native agent's exact configured route, listed prices, variants and capability metadata to advise the user. Pass agentID to inspect a selected custom worker; omission uses lazers-implementor. Informational only: does not infer a ranking, validate or change a route, or launch model inference.",
+          "Read the live native OpenCode model catalog and one native agent's exact configured route, listed prices, variants and capability metadata to advise the user. Pass agentID to inspect a selected custom worker; omission uses implementor. Informational only: does not infer a ranking, validate or change a route, or launch model inference.",
         schema: WorkerCatalogInput,
         run: (input: unknown, _sessionID: string) =>
           nativeWorkerOptions(ctx, WorkerCatalogInput.parse(input).agentID),
