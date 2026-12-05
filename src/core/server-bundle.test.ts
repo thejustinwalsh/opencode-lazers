@@ -201,7 +201,6 @@ test("the bundled fallow worker finds both modules and its thread script, and an
 
 test("the server bundle carries the planning agents: names, prompts, shared text once each", () => {
   const bundle = readFileSync(`${dist}server.js`, "utf8")
-  expect(bundle).toContain("lazers-planning-")
   const shared = sharedPrompt.trim()
   for (const id of PLANNING_AGENT_IDS) {
     const prompt = planningAgent(id).prompt
@@ -212,6 +211,5 @@ test("the server bundle carries the planning agents: names, prompts, shared text
   }
   // The shared text is bundled once; the composed prompt joins it to each agent at load.
   expect(bundle.split(shared.split("\n")[0]!).length - 1).toBe(1)
-  expect(bundle).toContain("`lazers-planning-${id}`")
   expect(bundle).toContain("PLANNING_AGENT_IDS")
 })

@@ -104,10 +104,10 @@ test("the demo's assignment rows compose to the settings the panel shows", () =>
     "systems",
     "small-refactoring",
     "architect",
-    "lazers-implementor",
+    "implementor",
     "auditor",
-    "lazers-verifier",
-    "lazers-planning",
+    "verifier",
+    "planning",
     "gambit-builder",
   ])
   for (const saved of story.initial.assignments) {

@@ -265,21 +265,20 @@ test("project setup seeds only unset role instructions without re-running profil
   const input = {
     mode: "agent-instructions",
     agentInstructions: {
-      "lazers-verifier":
-        "Open the existing Desktop app. Use the demo project; observe the requested panel.",
+      verifier: "Open the existing Desktop app. Use the demo project; observe the requested panel.",
       architect: "Select the demo target for visual checks.",
     },
   }
   const first = await f.invoke(input)
-  expect(first.agentInstructions).toEqual({ "lazers-verifier": "saved", architect: "saved" })
+  expect(first.agentInstructions).toEqual({ verifier: "saved", architect: "saved" })
   const second = await f.invoke({
     ...input,
-    agentInstructions: { "lazers-verifier": "Replace the existing instructions." },
+    agentInstructions: { verifier: "Replace the existing instructions." },
   })
-  expect(second.agentInstructions).toEqual({ "lazers-verifier": "kept-existing" })
+  expect(second.agentInstructions).toEqual({ verifier: "kept-existing" })
   const show = await f.invoke({ mode: "show" })
   expect(show.agentInstructionRevisions).toMatchObject({
-    "lazers-verifier": 1,
+    verifier: 1,
     architect: 1,
     auditor: 0,
   })

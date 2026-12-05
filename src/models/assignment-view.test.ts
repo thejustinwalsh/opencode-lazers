@@ -58,7 +58,7 @@ const hostModels: Record<string, { providerID: string; id: string; variant?: str
   {
     architect: route("architect-native"),
     auditor: { providerID: AUDITOR_DEFAULT_MODEL.providerID, id: AUDITOR_DEFAULT_MODEL.id },
-    "lazers-planning-comprehension": "missing",
+    comprehension: "missing",
   }
 const fakeHost = {
   agent: {
