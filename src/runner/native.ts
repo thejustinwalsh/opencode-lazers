@@ -1109,7 +1109,7 @@ export function nativeHost(
     switchModel: (input) => switchOwnedNativeModel(ctx, host, input),
     retainedInputID,
     nativeProjectCanonicalDirectory,
-    async workerModel(agentID = "lazers-implementor") {
+    async workerModel(agentID = "implementor") {
       const agent = await Effect.runPromise(
         ctx.agent.get({
           agentID: Agent.ID.make(agentID),
