@@ -23,6 +23,8 @@ const STREAMS_CONTRACT = "Streams"
 
 /** `Contract.method` → why GUI code may call it outside the streams. */
 export const ALLOWED: Record<string, string> = {
+  "SessionBindings.list":
+    "one bounded page of active session IDs to reattach native tabs on window reconnect",
   "Projects.agentInstructions": "one selected agent's project instruction composition and revision",
   "Projects.setAgentInstructions": "write: compare-and-set one project agent supplement",
   "Projects.setCapacitySetting": "write: global or project delegated capacity setting",

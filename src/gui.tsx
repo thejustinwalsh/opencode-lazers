@@ -1,3 +1,5 @@
+import { setupSessionTabsMain } from "./runner/session-tabs-ipc.ts"
+import { setupSessionTabs } from "./runner/session-tabs.ts"
 import { Plugin, SettingsPage, Store, Style, bindPlugin } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js"
@@ -89,6 +91,7 @@ const stores = {
 export default Plugin.define({
   stores: globalStores(stores),
   async main(ctx) {
+    setupSessionTabsMain(ctx)
     const cleanupInference = await setupMain(ctx)
     let cleanupRadarLayout: Awaited<ReturnType<typeof setupRadarLayoutMain>> | undefined
     try {
@@ -116,6 +119,7 @@ export default Plugin.define({
   },
   setup(host) {
     const ctx = withSessionStores(host, stores)
+    setupSessionTabs(ctx)
     const pageID = "lazers"
     const BudgetSection = setupBudget(ctx, ctx.stores.budget, pageID)
     const ProjectsSection = setupProjects(ctx)
@@ -710,8 +714,7 @@ export default Plugin.define({
                       !usesGPU(features()) ||
                       runtime.state() === "loading" ||
                       runtime.state() === "ready" ||
-                      runtime.state() === "busy" ||
-                      Boolean(cache()?.occupied)
+                      runtime.state() === "busy"
                     }
                     onClick={() => {
                       void perform("load", runtime.load)

@@ -50,6 +50,7 @@ import {
 } from "./runner/roles.ts"
 import { architectCacheWindowMs } from "./runner/architect-routing.ts"
 import { registerArchitectContact } from "./runner/architect-contact-rpc.ts"
+import { registerSessionBindings } from "./runner/session-bindings-rpc.ts"
 import type { ProjectIndex } from "./context/index.ts"
 import { registerContextTools } from "./context/tools.ts"
 import { ensureArchitectMap } from "./context/architect-map.ts"
@@ -433,6 +434,9 @@ export default Plugin.define({
         )
       yield* sectionEffect("setup:ArchitectContact", () =>
         registerArchitectContact(ctx, runtime.store, () => core.wake()).pipe(Effect.orDie),
+      )
+      yield* sectionEffect("setup:SessionBindings", () =>
+        registerSessionBindings(ctx, runtime.store).pipe(Effect.orDie),
       )
       yield* sectionEffect("setup:Projects", () =>
         registerProjects(ctx, repository, {

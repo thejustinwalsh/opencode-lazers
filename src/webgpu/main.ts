@@ -68,12 +68,34 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
     storedLease && (!storedLease.processIdentity || storedLease.processIdentity === processIdentity)
       ? storedLease
       : undefined
+  let inheritedLease = previousLease
+  if (
+    previousLease?.state === "retired" &&
+    previousLease.windowID !== undefined &&
+    !ctx.windows.get(previousLease.windowID)
+  ) {
+    const { BrowserWindow } = require("electron") as {
+      BrowserWindow: { fromId(id: number): object | null }
+    }
+    if (BrowserWindow.fromId(previousLease.windowID) === null) {
+      inheritedLease = {
+        schemaVersion: 1,
+        providerEpoch: previousLease.providerEpoch,
+        state: "idle",
+        acquisitions: [],
+        retirements: [],
+      }
+      ctx.log.write("info", "LAZERS released retired GPU reservation for closed window", {
+        windowID: previousLease.windowID,
+      })
+    }
+  }
   let providerEpoch = ""
   const lease = new ModelLease(
     async () => {
       await cache.stop()
     },
-    previousLease,
+    inheritedLease,
     (state) => {
       const current = persistedLease.value
       if (current !== null) {
@@ -93,9 +115,10 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
   lease.persist()
   const lastTrace = new Map<number, InferenceTraceEvent>()
   const freezeCaptures = new Set<number>()
-  const watchedWindows = new Map<number, () => void>()
+  type Window = NonNullable<ReturnType<typeof ctx.windows.get>>
+  const watchedWindows = new Map<Window, { id: number; stop(): void }>()
   ctx.onCleanup(() => {
-    for (const stop of watchedWindows.values()) stop()
+    for (const watcher of watchedWindows.values()) watcher.stop()
     watchedWindows.clear()
   })
   const diagnosticsDirectory = join(dirname(dirname(cache.directory)), "diagnostics")
@@ -187,22 +210,23 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
       })
     })
   }
-  const watch = (window: NonNullable<ReturnType<typeof ctx.windows.get>>) => {
-    if (watchedWindows.has(window.id)) return
-    rendererActivity.watch(window.webContents)
-    const disconnected = () => lost(window.id)
+  const watch = (window: Window) => {
+    if (watchedWindows.has(window)) return
+    const { id, webContents } = window
+    rendererActivity.watch(webContents)
+    const disconnected = () => lost(id)
     const unresponsive = () => {
       const correlation = lifecycleData(window)
       writeLog("warn", "LAZERS WebGPU renderer unresponsive", correlation)
-      if (armedCaptures.hasActive(window.id)) {
-        void armedCaptures.lifecycleLost(window.id, "unresponsive")
+      if (armedCaptures.hasActive(id)) {
+        void armedCaptures.lifecycleLost(id, "unresponsive")
         return
       }
-      if (armedCaptures.suppressesAutomaticCapture(window.id)) return
-      if (freezeCaptures.has(window.id)) return
-      freezeCaptures.add(window.id)
+      if (armedCaptures.suppressesAutomaticCapture(id)) return
+      if (freezeCaptures.has(id)) return
+      freezeCaptures.add(id)
       void captureRendererDebug({
-        renderer: window.webContents,
+        renderer: webContents,
         correlation,
         directory: diagnosticsDirectory,
         signal: ctx.signal,
@@ -229,11 +253,11 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
         })
     }
     const responsive = () => {
-      freezeCaptures.delete(window.id)
+      freezeCaptures.delete(id)
       writeLog("info", "LAZERS WebGPU renderer responsive", lifecycleData(window))
     }
     const rendererGone = (_event: unknown, details: { reason?: string }) => {
-      void armedCaptures.lifecycleLost(window.id, "lifecycle-loss")
+      void armedCaptures.lifecycleLost(id, "lifecycle-loss")
       writeLog("error", "LAZERS WebGPU renderer process gone", {
         ...lifecycleData(window),
         ...(details.reason ? { reason: details.reason.slice(0, 80) } : {}),
@@ -241,33 +265,39 @@ export const setupMain: Plugin.MainSetup = (ctx) => {
     }
     const navigated = () => {
       writeLog("info", "LAZERS WebGPU renderer navigated", lifecycleData(window))
-      void armedCaptures.lifecycleLost(window.id, "lifecycle-loss")
+      void armedCaptures.lifecycleLost(id, "lifecycle-loss")
       disconnected()
     }
     window.on("unresponsive", unresponsive)
     window.on("responsive", responsive)
-    window.webContents.on("render-process-gone", rendererGone)
-    window.webContents.on("render-process-gone", disconnected)
+    webContents.on("render-process-gone", rendererGone)
+    webContents.on("render-process-gone", disconnected)
     // A reload destroys this renderer's GPU resources even when the BrowserWindow survives.
-    window.webContents.on("did-navigate", navigated)
-    watchedWindows.set(window.id, () => {
-      window.removeListener("unresponsive", unresponsive)
-      window.removeListener("responsive", responsive)
-      window.webContents.removeListener("render-process-gone", rendererGone)
-      window.webContents.removeListener("render-process-gone", disconnected)
-      window.webContents.removeListener("did-navigate", navigated)
-      rendererActivity.unwatch(window.webContents)
+    webContents.on("did-navigate", navigated)
+    watchedWindows.set(window, {
+      id,
+      stop() {
+        window.removeListener("unresponsive", unresponsive)
+        window.removeListener("responsive", responsive)
+        webContents.removeListener("render-process-gone", rendererGone)
+        webContents.removeListener("render-process-gone", disconnected)
+        webContents.removeListener("did-navigate", navigated)
+        rendererActivity.unwatch(webContents)
+      },
     })
   }
   for (const window of ctx.windows.list()) watch(window)
   ctx.windows.on("open", watch)
   ctx.windows.on("close", (window) => {
-    watchedWindows.get(window.id)?.()
-    watchedWindows.delete(window.id)
-    lastTrace.delete(window.id)
-    freezeCaptures.delete(window.id)
-    void armedCaptures.close(window.id)
-    lost(window.id, true)
+    const watcher = watchedWindows.get(window)
+    if (!watcher) return
+    const { id } = watcher
+    lost(id, true)
+    watchedWindows.delete(window)
+    watcher.stop()
+    lastTrace.delete(id)
+    freezeCaptures.delete(id)
+    void armedCaptures.close(id)
   })
   ctx.provide(ModelFiles, {
     identity: (_input, caller) => ({

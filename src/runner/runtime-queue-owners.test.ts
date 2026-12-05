@@ -141,7 +141,6 @@ for (const [condition, set] of [
     expect(t.reviews("owner")).toEqual([])
     expect(t.reviews("second")).toHaveLength(1)
     expect(t.waiting("second")).toEqual([other])
-    // On its cadence it is asked again, once, while the first owner is still unavailable.
     consume(t.f, "second")
     t.clock.at += CADENCE - 1
     await t.f.runtime.tick()
@@ -149,7 +148,7 @@ for (const [condition, set] of [
     t.clock.at += 1
     await t.f.runtime.tick()
     await t.f.runtime.tick()
-    expect(t.reviews("second")).toHaveLength(2)
+    expect(t.reviews("second")).toHaveLength(1)
     expect(t.reviews("owner")).toEqual([])
     // The first owner is asked as soon as it is available.
     Object.assign(t.f.sessions.get("owner")!, {
@@ -159,7 +158,7 @@ for (const [condition, set] of [
     })
     await t.f.runtime.tick()
     expect(t.reviews("owner")).toHaveLength(1)
-    expect(t.reviews("second")).toHaveLength(2)
+    expect(t.reviews("second")).toHaveLength(1)
   })
 
 test("one owner's waits stay in one review, in priority order, and each owner sees its own", async () => {
@@ -173,6 +172,109 @@ test("one owner's waits stay in one review, in priority order, and each owner se
   expect(t.reviews("second")).toHaveLength(1)
   expect(t.waiting("owner")).toEqual([high, low])
   expect(t.waiting("second")).toEqual([theirs])
+})
+
+test("a consumed review is not repeated until the plan changes", async () => {
+  const t = twoOwners()
+  const planID = t.held("owner")
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  consume(t.f, "owner")
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  t.f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(planID),
+  )
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
+})
+
+test("a review whose native delivery is missing is retried", async () => {
+  const t = twoOwners()
+  t.held("owner")
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  t.f.inbox.set("owner", [])
+  t.clock.at += 1
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  t.clock.at += CADENCE - 1
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
+})
+
+test("a delivered legacy review stays quiet while the Architect waits for input", async () => {
+  const t = twoOwners()
+  t.held("owner")
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  t.f.sessions.get("owner")!.pendingForms = 1
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+})
+
+test("a combined review observes the native carrier instead of its merged row", async () => {
+  const t = twoOwners()
+  const planID = t.held("owner")
+  await t.f.runtime.tick()
+  const first = t.reviews("owner")[0]!
+  consume(t.f, "owner")
+  t.f.store.atomic((db) =>
+    db.query("UPDATE runner_plans SET version=version+1 WHERE id=?").run(planID),
+  )
+  const prior = t.f.store.outboxRowByMessage("owner", first.id)!
+  const waiting = (JSON.parse(prior.payload) as { waiting: unknown[] }).waiting
+  const journal = Reflect.get(t.f.runtime, "journal") as {
+    outcome(id: string, payload: unknown, resume: boolean): void
+  }
+  journal.outcome(planID, { status: "queue-review", waiting }, true)
+  journal.outcome(planID, { status: "blocked", reason: "combined" }, true)
+  const delivery = Reflect.get(t.f.runtime, "outcomeDelivery") as {
+    deliver(fence: number): Promise<boolean>
+  }
+  await delivery.deliver(t.f.store.claim(t.f.runtime.owner)!)
+  expect(t.reviews("owner")).toHaveLength(2)
+  consume(t.f, "owner")
+
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
+})
+
+test("changed waits create the next review and unpause does not repeat it", async () => {
+  const t = twoOwners()
+  const first = t.held("owner")
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(1)
+
+  consume(t.f, "owner")
+  const second = t.held("owner")
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
+  expect(t.waiting("owner")).toEqual([first, second])
+
+  await t.f.runtime.command(
+    { requestID: "pause-review", planID: second, action: "pause", reason: "Pause review" },
+    "owner",
+  )
+  t.clock.at += CADENCE
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
+
+  await t.f.runtime.command(
+    { requestID: "unpause-review", planID: second, action: "unpause" },
+    "owner",
+  )
+  await t.f.runtime.tick()
+  expect(t.reviews("owner")).toHaveLength(2)
 })
 
 test("a delivered review follows its replacement recipient after restart and respects queued ownership", async () => {
@@ -402,7 +504,7 @@ test("an idle Architect is asked to finish its takeover while its worker on anot
   consume(f, "owner")
   cadence += CADENCE
   await drive(f.runtime, 2)
-  expect(t.reviews("owner")).toHaveLength(2)
+  expect(t.reviews("owner")).toHaveLength(1)
   expect(otherBusy()).toBe(true)
   expect(f.store.attempts(otherPlan)).toHaveLength(1)
 })

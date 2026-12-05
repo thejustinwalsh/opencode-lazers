@@ -168,7 +168,9 @@ test("registered handoff waits for proven renderer disposal, drains atomically, 
   expect(() => lease.assert(1, a)).toThrow()
   await expect(lease.clear(async () => {})).rejects.toThrow("Unload the model")
   register(lease, 2, "other-window", 1)
-  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("cleaned up")
+  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow(
+    "releasing the previous local GPU session",
+  )
   draining.resolve()
 
   const b = await pending
@@ -183,7 +185,7 @@ test("registered handoff waits for proven renderer disposal, drains atomically, 
   })
   expect(() => lease.assert(1, a)).toThrow()
   expect(() => lease.assert(2, b)).toThrow()
-  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("owned")
+  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("local GPU")
   await expect(lease.clear(async () => {})).rejects.toThrow("Unload the model")
   lease.assert(1, b)
 })
@@ -201,7 +203,7 @@ test("failed or stale handoffs keep the predecessor occupied and never accept a 
   expect(lease.occupied()).toBe(true)
   lease.assert(1, a)
   register(lease, 2, "foreign", 1)
-  expect(() => lease.acquire(2, request(lease, "foreign", 1))).toThrow("owned")
+  expect(() => lease.acquire(2, request(lease, "foreign", 1))).toThrow("Another OpenCode window")
 
   const foreign = {
     ...handoff(lease, a, "generation-b", 2, "foreign-operation"),
@@ -375,7 +377,7 @@ test("a replacement main adopts only the exact predecessor persisted after provi
   expect(persisted?.state).toBe("active")
 
   register(replacement, 2, "foreign", 1)
-  expect(() => replacement.acquire(2, request(replacement, "foreign", 1))).toThrow("owned")
+  expect(() => replacement.acquire(2, request(replacement, "foreign", 1))).toThrow("local GPU")
   await expect(replacement.clear(async () => {})).rejects.toThrow("Unload the model")
 })
 
@@ -389,7 +391,7 @@ test("an exact host-observed window loss drains once, permits a reset sequence, 
   expect(() => lease.registerGeneration(1, "forged-reset", 1)).toThrow("stale renderer generation")
   register(lease, 2, "other-window", 1)
   await lease.lost(2)
-  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("owned")
+  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("local GPU")
 
   const loss = lease.lost(1)
   expect(lease.lost(1)).toBe(loss)
@@ -397,7 +399,7 @@ test("an exact host-observed window loss drains once, permits a reset sequence, 
   expect(nextRegistration).toBeInstanceOf(Promise)
   await Promise.resolve()
   expect(lease.occupied()).toBe(true)
-  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow(/owned|cleaned up/)
+  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow(/local GPU/)
   await expect(lease.clear(async () => {})).rejects.toThrow("Unload the model")
 
   draining.resolve()
@@ -445,7 +447,7 @@ test("failed host-loss drain keeps ownership occupied until an exact retry settl
   lease.assert(1, original)
   expect(() => lease.registerGeneration(1, "page-b", 1)).toThrow("did not settle")
   register(lease, 2, "other-window", 1)
-  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("owned")
+  expect(() => lease.acquire(2, request(lease, "other-window", 1))).toThrow("local GPU")
   await expect(lease.clear(async () => {})).rejects.toThrow("Unload the model")
 
   failDrain = false
@@ -478,7 +480,9 @@ test("only a demonstrably retired inherited owner can use host-loss recovery", a
   expect(successor.providerEpoch).toBe(replacement.providerEpoch)
   expect(successor.retired).toBeUndefined()
   register(replacement, 2, "foreign-window", 1)
-  expect(() => replacement.acquire(2, request(replacement, "foreign-window", 1))).toThrow("owned")
+  expect(() => replacement.acquire(2, request(replacement, "foreign-window", 1))).toThrow(
+    "local GPU",
+  )
 })
 
 test("unknown provider shutdown stays occupied and lost retirement replies reconcile after replacement", async () => {
@@ -496,7 +500,9 @@ test("unknown provider shutdown stays occupied and lost retirement replies recon
   await unproven.lost(1)
   expect(unproven.occupied()).toBe(true)
   register(unproven, 1, "unproven-successor", 2)
-  expect(() => unproven.acquire(1, request(unproven, "unproven-successor", 2))).toThrow("owned")
+  expect(() => unproven.acquire(1, request(unproven, "unproven-successor", 2))).toThrow(
+    "previous local GPU session",
+  )
   await expect(unproven.clear(async () => {})).rejects.toThrow("Unload the model")
 
   const inconsistentIdle = new ModelLease(async () => {}, { ...persisted!, state: "idle" })

@@ -1,3 +1,6 @@
+export const LOCAL_GPU_BUSY = "Another OpenCode window is handling local GPU inference."
+export const LOCAL_GPU_RELEASING = "OpenCode is releasing the previous local GPU session."
+
 export interface DisposableModel {
   dispose(): Promise<void>
 }
