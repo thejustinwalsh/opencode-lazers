@@ -5,6 +5,7 @@ import {
   type ProjectAgentInstructionOutcome,
   type ProjectAgentInstructionView,
 } from "../../projects/contract.ts"
+import { currentAgentID } from "../names.ts"
 import { AgentAttempts } from "./attempts.tsx"
 import { resolvePanelProject } from "../../panel-project.ts"
 import { WorkerAgent } from "../../runner/worker-agent.ts"
@@ -112,15 +113,16 @@ export function setupAgents(
           if (generation !== readEpoch) return
           if (!status.ok) return setError(status.message)
           setProject({ key: status.key, code: status.code, directory })
+          const agents = inventory.data.filter((agent) => currentAgentID(agent.id) === agent.id)
           setAgents(
-            inventory.data.map((agent) => ({
+            agents.map((agent) => ({
               id: agent.id,
               name: agent.name,
               mode: agent.mode,
               instructions: agent.instructions,
             })),
           )
-          setSelected(inventory.data[0]?.id ?? "")
+          setSelected(agents[0]?.id ?? "")
         })
         .catch((cause) => {
           if (generation === readEpoch) setError(`Agents unavailable: ${String(cause)}`)

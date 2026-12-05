@@ -176,7 +176,7 @@ export class ScriptedProvider {
     }
     const prompt =
       this.omitToolResultFromProviderInput &&
-      modelRequest.agent === "lazers-implementor" &&
+      modelRequest.agent === "implementor" &&
       JSON.stringify(input.prompt).includes("receipt written:")
         ? (suppressReceiptText(input.prompt) as CapturedRequest["prompt"])
         : input.prompt
@@ -505,7 +505,7 @@ function configContent() {
     },
     agents: {
       build: { model: `${SCRIPTED_PROVIDER}/${SCRIPTED_MODEL}` },
-      "lazers-implementor": { model: `${SCRIPTED_PROVIDER}/${SCRIPTED_MODEL}` },
+      implementor: { model: `${SCRIPTED_PROVIDER}/${SCRIPTED_MODEL}` },
       auditor: { model: `${SCRIPTED_PROVIDER}/${SCRIPTED_MODEL}` },
     },
     permissions: [{ action: "*", resource: "*", effect: "allow" }],

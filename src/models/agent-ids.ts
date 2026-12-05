@@ -1,13 +1,14 @@
+import { currentAgentID } from "../agents/names.ts"
 import { z } from "zod"
 import { WorkerPersona } from "../runner/schema.ts"
 
 /** The agents LAZERS starts, in display order. OpenCode's own built-ins are not here. */
 export const LAZERS_AGENTS = [
   { agentID: "architect", label: "Architect" },
-  { agentID: "lazers-implementor", label: "Implementor" },
+  { agentID: "implementor", label: "Implementor" },
   { agentID: "auditor", label: "Auditor" },
-  { agentID: "lazers-verifier", label: "Verifier" },
-  { agentID: "lazers-planning", label: "Planning agents" },
+  { agentID: "verifier", label: "Verifier" },
+  { agentID: "planning", label: "Planning agents" },
   { agentID: "gambit-builder", label: "Gambit Builder" },
 ] as const
 
@@ -25,7 +26,7 @@ const NativeAgentID = z.string().min(1).max(200)
  * projects, this project), revisions and history as persona routes.
  */
 /** Mapping subjects are one of the historical personas or an exact native agent ID. */
-export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID])
+export const ModelMappingSubject = z.union([WorkerPersona, NativeAgentID]).transform(currentAgentID)
 export type ModelMappingSubject = z.infer<typeof ModelMappingSubject>
 
 export const ModelMappingSubjectKind = z.enum(["persona", "native-agent"])
@@ -36,10 +37,10 @@ export const isAgentSubject = (subject: string, kind?: ModelMappingSubjectKind):
 
 const agentLabels: Record<string, string> = {
   architect: "Architect",
-  "lazers-implementor": "Implementor",
+  implementor: "Implementor",
   auditor: "Auditor",
-  "lazers-verifier": "Verifier",
-  "lazers-planning": "Planning agents",
+  verifier: "Verifier",
+  planning: "Planning agents",
   "gambit-builder": "Gambit Builder",
 }
 
