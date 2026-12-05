@@ -6,6 +6,7 @@ import type { TaskRepository } from "../storage.ts"
 import {
   GLOBAL_SCOPE,
   globalSettingDefs,
+  reviewTimingDefs,
   projectSettingDefs,
   type GlobalSettings,
   type ProjectSettings,
@@ -175,6 +176,18 @@ function write(
         `INSERT INTO lazers_settings VALUES(?,?,?,?)
          ON CONFLICT(scope,name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
       ).run(scope, name, JSON.stringify(value), Date.now())
+    if (
+      scope === GLOBAL_SCOPE &&
+      Object.hasOwn(reviewTimingDefs, name) &&
+      db
+        .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_pr_review_watches'")
+        .get()
+    )
+      db.query(
+        `UPDATE runner_pr_deliveries SET next_wake_at=min(next_wake_at,?)
+        WHERE (project_directory,target_id) IN (SELECT project_directory,target_id FROM runner_pr_review_watches)
+        AND next_wake_at IS NOT NULL`,
+      ).run(Date.now())
     repository.changed()
   })
 }

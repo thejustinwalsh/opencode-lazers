@@ -5,7 +5,8 @@ import type { TaskRepository } from "../../storage.ts"
 import type { GithubReviewFacts } from "./github-review.ts"
 import type { PrDeliveryRow } from "./store.ts"
 
-export const reviewPollMs = 4 * 60_000
+import { globalSettingsIn } from "../../projects/settings.ts"
+import type { ReviewTiming } from "../../projects/setting-schemas.ts"
 export const reviewStates = [
   "discovering",
   "collectingFeedback",
@@ -67,7 +68,7 @@ export type PrReviewWatch = {
   actionKey: string | null
   acknowledged: Record<string, string>
   items: Record<string, string>
-  feedbackWindow?: { until: number; versions: Record<string, string> }
+  feedbackWindow?: { until: number; changedAt?: number; versions: Record<string, string> }
   reviewers: string[]
   draft?: boolean
   inaccessibleSince?: number
@@ -139,7 +140,13 @@ export function markReviewEnrollmentFailureIn(
   writeWatch(db, project, targetID, watch)
 }
 type Item = { id: string; version: string; text: string }
-type ReviewDecision = { state: ReviewState; brief: string; key?: string; items?: Item[] }
+type ReviewDecision = {
+  nextReadAt?: number
+  state: ReviewState
+  brief: string
+  key?: string
+  items?: Item[]
+}
 function actor(login: string) {
   return login
     .toLowerCase()
@@ -157,6 +164,7 @@ function decision(
   policy: ReviewPolicy,
   watch: PrReviewWatch,
   now: number,
+  timing: ReviewTiming,
 ): ReviewDecision {
   if (!facts.complete || facts.head !== watch.head)
     return {
@@ -229,14 +237,19 @@ function decision(
   if (fresh.length) {
     const previousVersions = watch.feedbackWindow?.versions ?? watch.items
     const versions = Object.fromEntries(fresh.map((item) => [item.id, item.version]))
-    let until = watch.feedbackWindow?.until ?? now
-    if (fresh.some((item) => previousVersions[item.id] !== item.version)) until = now + 60_000
-    watch.feedbackWindow = { until, versions }
+    let changedAt = watch.feedbackWindow?.changedAt
+    if (fresh.some((item) => previousVersions[item.id] !== item.version)) changedAt = now
+    const until =
+      changedAt === undefined
+        ? (watch.feedbackWindow?.until ?? now)
+        : changedAt + timing.reviewDebounceSeconds * 1_000
+    watch.feedbackWindow = { until, changedAt, versions }
     if (now < until)
       return {
         state: "collectingFeedback",
-        brief: "Waiting for one quiet minute before sending review feedback.",
+        brief: "Waiting for the review comment quiet period to end.",
       }
+    delete watch.feedbackWindow.changedAt
     const batch = fresh.slice(0, 12)
     return {
       state: "feedback",
@@ -277,10 +290,12 @@ function decision(
           .map((c) => c.name)
           .join(", "),
     }
-  if (now < watch.openedAt + reviewPollMs)
+  const discoveryEnds = watch.openedAt + timing.reviewDiscoverySeconds * 1_000
+  if (now < discoveryEnds)
     return {
       state: "discovering",
-      brief: "Waiting four minutes for reviewer assignment and GitHub jobs.",
+      nextReadAt: discoveryEnds,
+      brief: "Waiting for reviewer assignment and GitHub jobs.",
     }
   const missingJobs = [...requiredJobs].filter(
     (n) => !facts.checks.some((c) => jobName(c.name) === n),
@@ -305,8 +320,12 @@ function decision(
     const brief =
       "Waiting for " +
       [...missingJobs.map((j) => "job " + j), ...missing.map((r) => "reviewer " + r)].join(", ")
-    return now < watch.openedAt + 2 * reviewPollMs
-      ? { state: "waiting", brief }
+    return now < discoveryEnds + timing.reviewMissingGraceSeconds * 1_000
+      ? {
+          state: "waiting",
+          brief,
+          nextReadAt: discoveryEnds + timing.reviewMissingGraceSeconds * 1_000,
+        }
       : { state: "reviewSetup", brief, key: brief }
   }
   if (facts.threads.some((t) => !t.resolved) || facts.decision === "CHANGES_REQUESTED")
@@ -321,7 +340,14 @@ function decision(
       !assigned.has(name) &&
       checks.some((c) => actor(c.name) === name && c.status.toUpperCase() === "COMPLETED"),
   )
-  if (absentReports.length && now >= watch.openedAt + 2 * reviewPollMs) {
+  if (absentReports.length) {
+    const due = discoveryEnds + timing.reviewMissingGraceSeconds * 1_000
+    if (now < due)
+      return {
+        state: "waiting",
+        brief: "Waiting for the completed review job to submit its review.",
+        nextReadAt: due,
+      }
     const brief =
       "The review job finished without a submitted review for " +
       absentReports.join(", ") +
@@ -390,6 +416,7 @@ export function observeReviewWatchIn(
   facts: GithubReviewFacts | undefined,
   policy: ReviewPolicy | undefined,
   now: number,
+  timing = globalSettingsIn(db),
 ) {
   const project = row.projectDirectory,
     target = row.targetID
@@ -452,6 +479,7 @@ export function observeReviewWatchIn(
   const accessProblem = row.observation.reviewProblem
   if (accessProblem) watch.inaccessibleSince ??= now
   else delete watch.inaccessibleSince
+  const discoveryEnds = watch.openedAt + timing.reviewDiscoverySeconds * 1_000
   const next: ReviewDecision = enrollmentProblem
     ? {
         state: "reviewSetup",
@@ -463,15 +491,18 @@ export function observeReviewWatchIn(
       : accessProblem
         ? {
             state:
-              now - (watch.inaccessibleSince ?? now) >= reviewPollMs ? "reviewSetup" : "waiting",
+              now - (watch.inaccessibleSince ?? now) >= timing.reviewPollSeconds * 1_000
+                ? "reviewSetup"
+                : "waiting",
             brief: "GitHub review data is unavailable. " + accessProblem,
             key: accessProblem,
           }
         : facts
-          ? decision(facts, policy ?? defaultPolicy, watch, now)
+          ? decision(facts, policy ?? defaultPolicy, watch, now, timing)
           : {
               state: "discovering",
               brief: "Waiting for the scheduled GitHub review observation.",
+              nextReadAt: !continuing || now < discoveryEnds ? discoveryEnds : undefined,
             }
   watch.state = transition(
     prReviewMachine,
@@ -479,10 +510,12 @@ export function observeReviewWatchIn(
     { type: "OBSERVE", next: next.state },
   )[0].value as ReviewState
   watch.brief = next.brief
-  if (watch.state === "collectingFeedback" && watch.feedbackWindow) {
+  const nextReadAt =
+    watch.state === "collectingFeedback" ? watch.feedbackWindow?.until : next.nextReadAt
+  if (nextReadAt !== undefined) {
     db.query(
       "UPDATE runner_pr_deliveries SET next_wake_at=? WHERE project_directory=? AND target_id=? AND (next_wake_at IS NULL OR next_wake_at>?)",
-    ).run(watch.feedbackWindow.until, project, target, watch.feedbackWindow.until)
+    ).run(nextReadAt, project, target, nextReadAt)
   }
   const actionable =
     watch.state !== "waiting" &&

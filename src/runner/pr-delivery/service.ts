@@ -4,9 +4,9 @@ import {
   markReviewEnrollmentFailureIn,
   observeReviewWatchIn,
   readReviewWatchIn,
-  reviewPollMs,
   type PrReviewAction,
 } from "./review-watch.ts"
+import { globalSettingsIn } from "../../projects/settings.ts"
 import { randomUUID } from "node:crypto"
 import type { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
@@ -319,20 +319,21 @@ export class PrDeliveryService {
           }
         }
         controller.signal.throwIfAborted()
-        const next: PrDeliveryObservation = {
-          ...observation,
-          now: this.now(),
-          nextWakeAt:
-            observation.state === "MERGED"
-              ? null
-              : this.now() +
-                (observation.state === "CLOSED"
-                  ? 5 * 60_000
-                  : observation.draft === false
-                    ? reviewPollMs
-                    : 60_000),
-        }
         const observed = this.options.repository.atomic((db) => {
+          const timing = globalSettingsIn(db)
+          const next: PrDeliveryObservation = {
+            ...observation,
+            now: this.now(),
+            nextWakeAt:
+              observation.state === "MERGED"
+                ? null
+                : this.now() +
+                  (observation.state === "CLOSED"
+                    ? 5 * 60_000
+                    : observation.draft === false
+                      ? timing.reviewPollSeconds * 1_000
+                      : 60_000),
+          }
           const observed = this.store.observe(
             this.options.repository.projectDirectory,
             targetID,
@@ -346,6 +347,7 @@ export class PrDeliveryService {
             next.review,
             this.targets.target(targetID)?.target.reviewPolicy ?? undefined,
             this.now(),
+            timing,
           )
           this.options.onObserved?.(row, observed)
           if (
@@ -362,7 +364,7 @@ export class PrDeliveryService {
             this.options.repository.changed()
           return observed
         })
-        await this.enroll(observed, next, controller.signal)
+        await this.enroll(observed, observation, controller.signal)
         return observed
       })
       .catch((error) => {

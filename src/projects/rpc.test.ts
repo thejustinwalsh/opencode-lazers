@@ -149,6 +149,13 @@ test("settings save, validate, and clearing falls back to the option default", a
   })
   expect(f.ops.setSetting({ kind: "global" }, "globalSlots", 4)).toEqual({ ok: true })
   expect(f.ops.list().globalSettings.globalSlots).toBe(4)
+  const quiet = (value: number | null) =>
+    f.ops.setSetting({ kind: "global" }, "reviewDebounceSeconds", value)
+  expect(quiet(0)).toEqual({ ok: true })
+  expect(quiet(-1).ok).toBe(false)
+  expect(f.ops.list().globalSettings.reviewDebounceSeconds).toBe(0)
+  expect(quiet(null)).toEqual({ ok: true })
+  expect(f.ops.list().globalSettings.reviewDebounceSeconds).toBe(60)
 })
 
 test("structured and boolean settings save through the RPC and list back", async () => {

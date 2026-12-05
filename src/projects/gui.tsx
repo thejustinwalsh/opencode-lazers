@@ -4,6 +4,7 @@ import { createStore, reconcile } from "solid-js/store"
 import type { JSX } from "solid-js"
 import { Label } from "../details/components.tsx"
 import { SettingLabel, settingLabelStyles } from "../settings-label.tsx"
+import { reviewTimingDefs, type ReviewTiming } from "./setting-schemas.ts"
 import { Projects } from "./contract.ts"
 import type { ProjectScope, ProjectsListing, ProjectsOutcome, ProjectView } from "./contract.ts"
 import { VerificationGroup, verificationStyles } from "./profile-gui.tsx"
@@ -283,6 +284,63 @@ export function setupProjects(ctx: Ctx) {
       )
     }
 
+    const timingFields: ReadonlyArray<{ name: keyof ReviewTiming; label: string }> = [
+      { name: "reviewDebounceSeconds", label: "Comment quiet period" },
+      { name: "reviewPollSeconds", label: "Check GitHub every" },
+      { name: "reviewDiscoverySeconds", label: "Initial reviewer discovery" },
+      { name: "reviewMissingGraceSeconds", label: "Extra wait for missing reviewers or jobs" },
+    ]
+    const ReviewTimingRows = (props: { settings: ReviewTiming }) => (
+      <For each={timingFields}>
+        {({ name, label }) => {
+          const [draft, setDraft] = createSignal<string>()
+          const save = async () => {
+            const text = draft()?.trim()
+            if (text === undefined) return
+            const value = text === "" ? null : Number(text)
+            if (value !== null && !reviewTimingDefs[name].schema.safeParse(value).success)
+              return refuse(
+                name,
+                name === "reviewPollSeconds"
+                  ? "Enter a positive whole number of seconds."
+                  : "Enter a nonnegative whole number of seconds.",
+              )
+            if (
+              (await write(name, () =>
+                ctx.client
+                  .rpc(Projects)
+                  .setSetting({ scope: { kind: "global" }, name, value }, { signal: signal() }),
+              )) &&
+              draft()?.trim() === text
+            )
+              setDraft(undefined)
+          }
+          return (
+            <Ui.SettingsRow
+              title={label}
+              description={
+                <Show when={refusals()[name]}>
+                  {(message) => <span role="alert">{message()}</span>}
+                </Show>
+              }
+            >
+              <Ui.TextInput
+                label={label + " in seconds"}
+                class="lazers-settings-number"
+                value={draft() ?? String(props.settings[name] ?? reviewTimingDefs[name].builtIn)}
+                onInput={setDraft}
+                onSubmit={save}
+              />
+              <span>seconds</span>
+              <Ui.Button size="small" disabled={draft() === undefined} onClick={save}>
+                Save
+              </Ui.Button>
+            </Ui.SettingsRow>
+          )
+        }}
+      </For>
+    )
+
     const PlanningRows = (props: { settings: ProjectsListing["globalSettings"] }) => {
       type Route = ProjectsListing["globalSettings"]["decisionModel"]
       const view = () =>
@@ -416,59 +474,66 @@ export function setupProjects(ctx: Ctx) {
     )
 
     return (
-      <Ui.SettingsSection
-        title="Projects"
-        footer={
-          <Show when={unreachable()}>
-            <p class="lazers-settings-hint" role="alert">
-              Projects are unavailable. Reconnecting…
-            </p>
-          </Show>
-        }
-      >
-        <Ui.SettingsRow
-          title={
-            <SettingLabel
-              name="Pause all"
-              hint={
-                listing.value?.globalPause
-                  ? [listing.value!.globalPause!.by, listing.value!.globalPause!.reason]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : "no new dispatch in any project; running work finishes"
-              }
-            />
-          }
-          description={
-            <Show when={refusals().global}>
-              {(message) => (
-                <span class="lazers-projects-refusal" role="alert">
-                  {message()}
-                </span>
-              )}
+      <>
+        <Ui.SettingsSection
+          title="Projects"
+          footer={
+            <Show when={unreachable()}>
+              <p class="lazers-settings-hint" role="alert">
+                Projects are unavailable. Reconnecting…
+              </p>
             </Show>
           }
         >
-          <PauseSwitch
-            label="Pause all"
-            paused={listing.value?.globalPause != null}
-            onPause={(reason) => void setPause({ kind: "global" }, true, reason)}
-            onResume={() => void setPause({ kind: "global" }, false)}
-          />
-        </Ui.SettingsRow>
-        <Show when={listing.value}>
-          {(current) => <PlanningRows settings={current().globalSettings} />}
-        </Show>
-        <For each={listing.value?.projects ?? []}>
-          {(project) => (
-            <>
-              <Row project={project} />
-              <VerificationGroup ctx={ctx} project={project} transport={transport} />
-              <PlanningSwitch project={project} />
-            </>
-          )}
-        </For>
-      </Ui.SettingsSection>
+          <Ui.SettingsRow
+            title={
+              <SettingLabel
+                name="Pause all"
+                hint={
+                  listing.value?.globalPause
+                    ? [listing.value!.globalPause!.by, listing.value!.globalPause!.reason]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : "no new dispatch in any project; running work finishes"
+                }
+              />
+            }
+            description={
+              <Show when={refusals().global}>
+                {(message) => (
+                  <span class="lazers-projects-refusal" role="alert">
+                    {message()}
+                  </span>
+                )}
+              </Show>
+            }
+          >
+            <PauseSwitch
+              label="Pause all"
+              paused={listing.value?.globalPause != null}
+              onPause={(reason) => void setPause({ kind: "global" }, true, reason)}
+              onResume={() => void setPause({ kind: "global" }, false)}
+            />
+          </Ui.SettingsRow>
+          <Show when={listing.value}>
+            {(current) => <PlanningRows settings={current().globalSettings} />}
+          </Show>
+          <For each={listing.value?.projects ?? []}>
+            {(project) => (
+              <>
+                <Row project={project} />
+                <VerificationGroup ctx={ctx} project={project} transport={transport} />
+                <PlanningSwitch project={project} />
+              </>
+            )}
+          </For>
+        </Ui.SettingsSection>
+        <Ui.SettingsSection title="Pull request reviews">
+          <Show when={listing.value}>
+            {(current) => <ReviewTimingRows settings={current().globalSettings} />}
+          </Show>
+        </Ui.SettingsSection>
+      </>
     )
   })
   return Section as () => JSX.Element

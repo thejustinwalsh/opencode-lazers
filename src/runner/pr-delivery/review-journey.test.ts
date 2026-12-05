@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { setGlobalSetting } from "../../projects/settings.ts"
 import { TaskRepository } from "../../storage.ts"
 import { CodeReviewIntegrationTargetStore } from "../../code-review/integrations/target-store.ts"
 import { installPublication } from "../publication/store.ts"
@@ -286,6 +287,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     expect(await service.tick()).toBe(1)
     expect(delivered).toHaveLength(1)
 
+    setGlobalSetting(repository, "reviewDebounceSeconds", 12)
+    setGlobalSetting(repository, "reviewPollSeconds", 90)
     remote = observation(
       reviewed,
       factsFor(reviewed, {
@@ -333,7 +336,8 @@ test("PR Watch survives restart, delivers each current action once, and closes a
     )
     row = await tick(now + 4 * 60_000)
     expect(delivered).toHaveLength(1)
-    await tick(now + 60_000)
+    expect(row.nextWakeAt).toBe(now + 12_000)
+    await tick(now + 12_000)
     expect(delivered).toHaveLength(2)
     expect(delivered[1]?.brief).toContain("visitor: Edited question about this input")
     acknowledgePrFeedback(
@@ -369,6 +373,7 @@ test("PR Watch survives restart, delivers each current action once, and closes a
       }),
     )
     row = await tick(now + 4 * 60_000)
+    expect(row.nextWakeAt).toBe(now + 90_000)
     expect(delivered.at(-1)?.kind).toBe("checkFailed")
     const failedAction = delivered.at(-1)!
     expect(delivered.filter((action) => action.id === failedAction.id)).toHaveLength(1)

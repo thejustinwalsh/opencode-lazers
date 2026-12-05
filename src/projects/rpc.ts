@@ -43,6 +43,7 @@ import { proveProfile } from "./profile-proof.ts"
 import type { ProofWorkspace } from "./profile-proof.ts"
 import { activeProfileForKey, activateRevision, profileRevisions } from "./profile-store.ts"
 import type { ProfileRevisionRow } from "./profile-store.ts"
+import { reviewTimingDefs } from "./setting-schemas.ts"
 import type { GlobalSettings, ProjectSettings } from "./settings.ts"
 import type { ProjectsDefaults } from "./overview-store.ts"
 import {
@@ -418,7 +419,8 @@ export function projectsOperations(
       )
       if (
         outcome.ok &&
-        ((scope.kind === "global" && ["globalSlots", "rootSlots"].includes(name)) ||
+        ((scope.kind === "global" &&
+          (["globalSlots", "rootSlots"].includes(name) || Object.hasOwn(reviewTimingDefs, name))) ||
           (scope.kind === "project" && name === "limit"))
       )
         options.wake?.()
