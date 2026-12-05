@@ -17,7 +17,7 @@ async function hostAgentFact(
   signal?: AbortSignal,
 ): Promise<HostAgentFact> {
   try {
-    const hostID = agentID === "lazers-planning" ? "lazers-planning-comprehension" : agentID
+    const hostID = agentID === "planning" ? "comprehension" : agentID
     const { data } = await Effect.runPromise(
       ctx.agent.get({ agentID: Agent.ID.make(hostID) }),
       signal ? { signal } : undefined,
