@@ -180,7 +180,7 @@ Use strict TypeScript and Bun's native formatter, linter, and typechecker. Keep 
 
 Before you start a project development, preview, documentation, Storybook, application, or networked verification server, follow `$portless-dev-servers`. Route project servers through Portless. One-shot tests without a listening socket are exempt. Use OpenCode Desktop and its service through their supported developer-tool lifecycle.
 
-When you create stacked pull requests, use the real `gh stack` workflow. Root the stack on the remote default branch. Submit with `gh stack submit --auto`. Inspect with `gh stack view --json`. Merge with `gh stack merge`.
+An independent feature branch off the remote default uses ordinary pushes and a standalone PR. When a child PR needs its unmerged code, adopt the existing PR as the bottom layer and use the real `gh stack` workflow. Root the stack on the remote default branch. Submit with `gh stack submit --auto`. Inspect with `gh stack view --json`. Merge with `gh stack merge`.
 
 Keep source and docs in this one plugin package. Read [DESIGN.md](../../DESIGN.md) for panel design work. Read the [OpenCode v2 plugin API docs](https://opencode.ai/v2/docs/build/plugins/) before changing host integration.
 

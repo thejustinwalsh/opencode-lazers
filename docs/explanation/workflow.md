@@ -16,7 +16,7 @@ flowchart LR
 
 Describe the requested behavior and any important limits, or provide a plan. OpenCode permissions govern tool calls and workspace access. Architect integrates authorized work; you review the result and decide when to publish it.
 
-Local integration is the default. To publish, ask for a GitHub PR or a stack, or set that expectation in the project instructions. An independent task can have its own PR. For a stack, say whether the ready bottom PR can land separately or the stack must land together. Opening a PR leaves the merge decision with you unless you authorize automatic landing. The Architect can retrieve the [GitHub delivery guide](../../src/guidance/planning-github.md) from the installed plugin.
+Local integration is the default. To publish, ask for a GitHub PR or a stack, or set that expectation in the project instructions. An independent task gets a standalone PR against the remote default branch. Convert that PR to a stack when another task needs its unmerged changes. For a stack, say whether the ready bottom PR can land separately or the stack must land together. Opening a PR leaves the merge decision with you unless you authorize automatic landing. The plugin provides the [GitHub delivery guide](../../src/guidance/planning-github.md) as the native OpenCode skill `lz-gh-stack`. The Architect can also retrieve it with `lz-plan-draft` using `action: "guide", topic: "github"`.
 
 ## Architect plans the work
 

@@ -11,6 +11,7 @@ import { acquireFallowAnalyzer } from "./audit/wasm-analyzer.ts"
 import { registerBudget } from "./budget/server.ts"
 import { registerRetention } from "./retention/rpc.ts"
 import { Plugin } from "@opencode/plugin/effect"
+import { Skill } from "@opencode/schema/skill"
 import { dirname, join } from "node:path"
 import { Effect } from "effect"
 import { registerArchitect } from "./architect.ts"
@@ -79,7 +80,7 @@ import { startHeapSampler } from "./diagnostics/heap-sampler.ts"
 import { sectionAsync, sectionEffect, stallProbe, timedHooks } from "./diagnostics/stall-probe.ts"
 import { loadLazersCore } from "./core/load.ts"
 import { nativeEventSubscriptions } from "./core/event-hub.ts"
-import { guidanceLedgerFor } from "./guidance/index.ts"
+import { guidanceLedgerFor, runbook } from "./guidance/index.ts"
 import { coreSnapshot, loadedProjectDirectories } from "./core/registry.ts"
 import { registerProjects } from "./projects/rpc.ts"
 import { registerProjectAgentInstructionDelivery } from "./projects/agent-instructions/delivery.ts"
@@ -336,6 +337,18 @@ export default Plugin.define({
           (sessionID) => runtime.checkIdleSubmission(sessionID),
         ),
       )
+      yield* ctx.skill.transform((editor) => {
+        editor.add(
+          Skill.Info.make({
+            id: Skill.ID.make("lz-gh-stack"),
+            name: Skill.Name.make("GitHub pull requests and stacks"),
+            description:
+              "Use when planning GitHub delivery, publishing a standalone PR, adopting a PR into a dependent stack, or checking what can merge.",
+            path: Skill.Info.fields.path.make("skill://lz-gh-stack/SKILL.md"),
+            content: runbook("planning-github"),
+          }),
+        )
+      })
       yield* sectionEffect("setup:PlanningAgents", () => registerPlanningAgents(ctx, agentRoutes))
       yield* registerPlanningDecisionHooks(ctx, planningDecisions)
       yield* registerPlanningRpc(ctx, repository, projectID).pipe(Effect.orDie)

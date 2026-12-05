@@ -21,12 +21,26 @@ describe("OpenCode native ServerFetch transport", () => {
         return { kind: "text", text: "The ServerFetch receipt is written and verified." }
       })
 
+      const skills = await client.skill.list({ location: { directory: fixture.root } })
+      const delivery = skills.data.filter((skill) => skill.id === "lz-gh-stack")
+      expect(delivery).toHaveLength(1)
+      expect(delivery[0]?.content).toBe(
+        (
+          await readFile(new URL("../../src/guidance/planning-github.md", import.meta.url), "utf8")
+        ).trim(),
+      )
+
       const { Service } = await import("@opencode/client/service")
       const discovered = await Service.discover({ version: fixture.version })
       const session = await client.session.create({
         location: { directory: fixture.root },
         agent: "build",
         model: { id: "fixture", providerID: "lazers-native-test" },
+      })
+      await client.experimental.session.skill({
+        sessionID: session.id,
+        id: "lz-gh-stack",
+        resume: false,
       })
       await client.session.prompt({
         sessionID: session.id,
@@ -45,6 +59,9 @@ describe("OpenCode native ServerFetch transport", () => {
         fixture.requests.filter((request) => request.path === "/api/info").length,
       ).toBeGreaterThan(1)
       expect(primaryRequests).toHaveLength(2)
+      expect(JSON.stringify(primaryRequests[0]?.prompt)).toContain(
+        "Adopt and operate a dependent stack",
+      )
       expect(fixture.provider.requests.map((request) => [request.sessionID, request.kind])).toEqual(
         fixture.provider.modelRequests.map((request) => [request.sessionID, request.kind]),
       )
