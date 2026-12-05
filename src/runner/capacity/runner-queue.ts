@@ -140,7 +140,7 @@ function insertAdmission(
     `INSERT INTO delegated_agent_admissions
      (id,project_key,project_directory,request_key,kind,state,agent,priority,plan_order,
       task_order,queue_order,plan_id,task_id,attempt_number,attempt_id,root_key,created_at,updated_at)
-     VALUES(?,?,?,?,'runner','queued','lazers-implementor',?,?,?,?,?,?,?,?,?,?,?)`,
+     VALUES(?,?,?,?,'runner','queued','implementor',?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     input.projectKey,
