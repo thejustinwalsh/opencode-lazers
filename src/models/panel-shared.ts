@@ -65,10 +65,10 @@ const knownModelPersonaLabels: Record<string, string> = {
   systems: "Systems",
   "small-refactoring": "Small task / refactoring",
   architect: "Architect",
-  "lazers-implementor": "Implementor",
+  implementor: "Implementor",
   auditor: "Auditor",
-  "lazers-verifier": "Verifier",
-  "lazers-planning": "Planning agents",
+  verifier: "Verifier",
+  planning: "Planning agents",
   "gambit-builder": "Gambit Builder",
 }
 export const modelPersonaLabels = new Proxy(knownModelPersonaLabels, {

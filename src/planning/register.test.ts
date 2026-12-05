@@ -4,12 +4,7 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { collectTools } from "../../test/tool-inventory.ts"
 import { PLANNING_AGENT_IDS } from "./contract.ts"
 import { planningAgent } from "./index.ts"
-import {
-  PLANNING_PERMISSIONS,
-  PLANNING_ROUTE_ID,
-  planningHostID,
-  registerPlanningAgents,
-} from "./register.ts"
+import { PLANNING_PERMISSIONS, PLANNING_ROUTE_ID, registerPlanningAgents } from "./register.ts"
 
 type Registered = Record<string, Record<string, any>>
 
@@ -20,6 +15,7 @@ async function register(routes?: (id: string) => unknown) {
       transform: (transform: (editor: unknown) => void) =>
         Effect.sync(() =>
           transform({
+            get: (id: string) => agents[id],
             update: (id: string, update: (value: unknown) => void) =>
               update(
                 (agents[id] ??= { permissions: [{ action: "*", resource: "*", effect: "allow" }] }),
@@ -45,11 +41,13 @@ const effect = (
 
 test("five hidden read-only subagents with the composed prompt", async () => {
   const agents = await register()
-  expect(Object.keys(agents).sort()).toEqual(
-    PLANNING_AGENT_IDS.map((id) => `lazers-planning-${id}`).sort(),
-  )
+  expect(
+    Object.keys(agents)
+      .filter((id) => !id.startsWith("lazers-"))
+      .sort(),
+  ).toEqual([...PLANNING_AGENT_IDS].sort())
   for (const id of PLANNING_AGENT_IDS) {
-    const agent = agents[planningHostID(id)]!
+    const agent = agents[id]!
     expect(agent.hidden).toBe(true)
     expect(agent.mode).toBe("subagent")
     expect(agent.system).toBe(planningAgent(id).prompt)
@@ -88,15 +86,11 @@ test("route: shared planning route, else the Implementor's, else native", async 
     revision: 1,
   })
   const own = await register((id) =>
-    id === PLANNING_ROUTE_ID
-      ? route("p", "mid")
-      : id === "lazers-implementor"
-        ? route("i", "big")
-        : null,
+    id === PLANNING_ROUTE_ID ? route("p", "mid") : id === "implementor" ? route("i", "big") : null,
   )
-  const inherit = await register((id) => (id === "lazers-implementor" ? route("i", "big") : null))
+  const inherit = await register((id) => (id === "implementor" ? route("i", "big") : null))
   for (const id of PLANNING_AGENT_IDS) {
-    expect(String(own[planningHostID(id)]!.model.id)).toBe("mid")
-    expect(String(inherit[planningHostID(id)]!.model.id)).toBe("big")
+    expect(String(own[id]!.model.id)).toBe("mid")
+    expect(String(inherit[id]!.model.id)).toBe("big")
   }
 })
